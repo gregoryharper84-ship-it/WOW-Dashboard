@@ -65,4 +65,5 @@ The closure evidence above stands for its date: the post-merge signal existed an
 - Reason: under native `checksPass`, optional QA/Release `workflow_run` failures made Render skip 10 of 26 merge commits between 2026-11-23 and 2026-11-25, leaving merges undeployed until hand-deployed.
 - `wow-v17-render-production-deploy.yml` still exists at HEAD and targets the web service only, so "single writer" describes the native path and is not exclusive.
 - `v17/lean_production_readback.py` and `v17/live_deploy_ancestry.py` accept `CI_GATED_TRIGGERS = {"checksPass", "off"}`; the topology invariant now rests on live-SHA equality with `main`, not on the trigger string.
+- `wow-checkspass-probe` still exercises real `checksPass`, but it no longer mirrors the production service shape.
 - Not reopened by this update: the 2026-09-04 defect (Blueprint/live mismatch, missing post-merge signal). Whether live Render actually reads `off` is confirmed only by a Blueprint sync plus a deploy receipt.

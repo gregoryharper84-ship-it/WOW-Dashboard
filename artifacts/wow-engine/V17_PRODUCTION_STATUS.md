@@ -16,6 +16,7 @@ This is the current-status pointer for the governed WOW V17 system. Historical p
 - No wager/order execution path is authorized.
 - Deploy trigger: repository Blueprint declares `autoDeployTrigger: "off"` for the web service and the worker. Production deploys are posted by `.github/workflows/wow-v17-required-checks-deploy.yml`, which requires the three required checks green on the exact current `main` SHA, deploys once per service, and verifies `LIVE` plus `/health/live`. Native Render checks-pass auto-deploy was retired 2026-11-25 (PR #2872).
 - `render.yaml` is not live state: the live Render trigger changes only when the Blueprint is synced, so the bullet above is confirmed by a deploy receipt, not by repository text alone.
+- `wow-checkspass-probe` still exercises real `checksPass`, but it no longer mirrors the production service shape.
 
 ## Routing and probability contract
 
