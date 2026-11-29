@@ -85,7 +85,7 @@ def _nfl_package(**overrides):
     return package
 
 
-def test_selected_side_contract_codes_are_registered():
+def test_team_event_selection_contract_codes_are_registered():
     # Registry policy: a typed code is documented in the change that introduces
     # it. Scope is deliberately the LLP team-event selected-side contract only;
     # NFL-specific participant codes are owned by that lane and are not absorbed
@@ -94,7 +94,10 @@ def test_selected_side_contract_codes_are_registered():
     source = (root / "team_event_request_runtime.py").read_text()
     registry = (root / "docs/failure_codes.md").read_text()
     codes = set(re.findall(r'"(TEAM_EVENT_SELECTED_[A-Z_]+)"', source))
-    assert codes, "expected the selected-side contract to emit typed codes"
+    # The NFL lane's participant check is the same contract on a sport-specific
+    # code, so it is covered here without absorbing unrelated NFL_* families.
+    codes |= set(re.findall(r'"(NFL_SELECTED_PARTICIPANT_[A-Z_]+)"', source))
+    assert codes, "expected the selection contract to emit typed codes"
     undocumented = sorted(code for code in codes if f"`{code}`" not in registry)
     assert not undocumented, undocumented
 
