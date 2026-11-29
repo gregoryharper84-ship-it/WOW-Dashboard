@@ -482,10 +482,6 @@ def _completed_registered(row: TeamEventRequestRow, scored: dict[str, Any]) -> d
     it only prevents the batch boundary from discarding a valid governed package
     returned by an already-registered controlling specialist.
     """
-    keys = ("calibrated_probability", "calibrated_lower_bound", "calibrated_upper_bound")
-    if not all(isinstance(scored.get(k), (int, float)) and not isinstance(scored.get(k), bool) for k in keys):
-        blockers = [str(value) for value in (scored.get("blockers") or [])]
-        return _held(row, str(scored.get("code") or "MODEL_OUTPUT_INVALID"), blockers[0] if blockers else "GOVERNED_PROBABILITY_FIELDS_INVALID", scored)
     invalid = _governed_package_blocker(scored, (
         ("calibrated_probability", "calibrated_lower_bound", "calibrated_upper_bound"),
     ))
@@ -508,10 +504,10 @@ def _completed_registered(row: TeamEventRequestRow, scored: dict[str, Any]) -> d
             "calibrated_away_lower_bound",
             "calibrated_away_upper_bound",
         )
-        if not all(
-            isinstance(scored.get(key), (int, float)) and not isinstance(scored.get(key), bool)
-            for key in (probability_key, lower_key, upper_key)
-        ):
+        # A wholly or partly absent side pair is a missing-input defect, not a
+        # malformed value; present-but-invalid values fall through to the strict
+        # governed check below so they keep their own blocker typing.
+        if any(scored.get(key) is None for key in (probability_key, lower_key, upper_key)):
             return _held(
                 row, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_SELECTED_SIDE_PROBABILITY_MISSING", scored
             )

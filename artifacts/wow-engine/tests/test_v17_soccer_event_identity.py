@@ -350,6 +350,13 @@ def test_partial_provider_record_cannot_establish_identity():
     assert exc.value.code == "SOCCER_CANONICAL_EVENT_NOT_FOUND"
 
 
+def test_kickoff_drift_budget_can_never_reach_an_adjacent_day():
+    # The budget absorbs broadcast/reschedule movement. It exists only because
+    # the fetch window spans adjacent UTC dates; a budget near 24h would defeat
+    # the day check it is meant to enforce.
+    assert 0 < identity.MAX_KICKOFF_DRIFT_MINUTES < 12 * 60
+
+
 def test_soccer_failure_codes_are_registered():
     registry = (Path(__file__).resolve().parents[1] / "docs/failure_codes.md").read_text()
     source = Path(identity.__file__).read_text()

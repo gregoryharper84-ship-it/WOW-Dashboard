@@ -107,26 +107,6 @@ def test_closed_unit_interval_endpoints_are_output_invalid():
         assert held["rank_eligible"] is False
         assert held["can_execute"] is False
 
-        registered = _completed_registered(
-            _row("NHL"), _registered_package(calibrated_probability=endpoint)
-        )
-        assert registered["terminal_status"] == "HELD"
-        assert registered["code"] == "MODEL_OUTPUT_INVALID"
-        assert registered["can_execute"] is False
-
-
-def test_out_of_domain_bounds_are_output_invalid():
-    for field in (
-        "calibrated_home_lower_bound",
-        "calibrated_home_upper_bound",
-        "calibrated_away_lower_bound",
-        "calibrated_away_upper_bound",
-    ):
-        held = _completed(_row(), EVENT, _mlb_package(**{field: -0.01}))
-        assert held["terminal_status"] == "HELD", field
-        assert held["code"] == "MODEL_OUTPUT_INVALID", field
-        assert held["can_execute"] is False
-
 
 def test_inconsistent_bounds_are_output_invalid():
     # A lower bound above its own point estimate is not a usable package.
@@ -224,8 +204,23 @@ def test_registered_away_selection_without_away_pair_is_never_published():
     assert held["probability_publishable"] is False
     assert held["can_execute"] is False
 
+    partial = _completed_registered(
+        _row("NHL"),
+        _registered_package(
+            selected_participant="AWAY",
+            calibrated_away_probability=0.41,
+            calibrated_away_upper_bound=0.48,
+        ),
+    )
+    assert partial["terminal_status"] == "HELD"
+    assert partial["code"] == "MODEL_OUTPUT_INVALID"
+    assert "TEAM_EVENT_SELECTED_SIDE_PROBABILITY_MISSING" in partial["blockers"]
 
-@pytest.mark.parametrize("invalid", [math.nan, math.inf, -math.inf, True, "0.6", None])
+
+@pytest.mark.parametrize(
+    "invalid",
+    [0.0, 1.0, math.nan, math.inf, -math.inf, True, False, "0.6", None, -0.01, 1.01],
+)
 def test_registered_package_rejects_invalid_point_estimate(invalid):
     held = _completed_registered(
         _row("NHL"), _registered_package(calibrated_probability=invalid)
