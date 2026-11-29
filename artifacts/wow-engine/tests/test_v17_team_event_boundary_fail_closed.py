@@ -7,6 +7,8 @@ lower bound (ENGINE_ALIGNMENT_CONTRACT: probability_domain_strict,
 point_estimate_is_not_lower_bound).
 """
 import math
+import re
+from pathlib import Path
 
 import pytest
 
@@ -81,6 +83,20 @@ def _nfl_package(**overrides):
     }
     package.update(overrides)
     return package
+
+
+def test_selected_side_contract_codes_are_registered():
+    # Registry policy: a typed code is documented in the change that introduces
+    # it. Scope is deliberately the LLP team-event selected-side contract only;
+    # NFL-specific participant codes are owned by that lane and are not absorbed
+    # into this check.
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "team_event_request_runtime.py").read_text()
+    registry = (root / "docs/failure_codes.md").read_text()
+    codes = set(re.findall(r'"(TEAM_EVENT_SELECTED_[A-Z_]+)"', source))
+    assert codes, "expected the selected-side contract to emit typed codes"
+    undocumented = sorted(code for code in codes if f"`{code}`" not in registry)
+    assert not undocumented, undocumented
 
 
 def test_valid_packages_still_complete_with_execution_disabled():
