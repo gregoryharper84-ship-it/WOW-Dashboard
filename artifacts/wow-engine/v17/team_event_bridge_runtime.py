@@ -568,6 +568,9 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
                 "lifecycle_state": chain["lifecycle_state"],
                 "probe_error": chain["probe_error"],
                 "probed_at": chain["probed_at"],
+                # A reused last-good row after an exhausted probe budget is not
+                # a fresh resolution; carry that distinction to consumers.
+                "stale": bool(chain.get("stale")),
                 "can_execute": False,
             },
             "adapter_importable": probe.adapter_importable,

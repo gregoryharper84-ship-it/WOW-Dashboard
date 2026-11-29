@@ -407,9 +407,52 @@ def test_health_rows_expose_the_chain_and_stay_non_executable():
     for sport in EXPECTED_TEAM_EVENT_SPORTS:
         row = health[sport]
         assert row["artifact_chain_status"] in {NOT_DECLARED, DECLARED}
+        assert row["artifact_chain_resolution"]["stale"] is False
         assert row["artifact_chain_resolution"]["can_execute"] is False
         assert row["can_execute"] is False
         assert row["probability_publishable"] is False
+
+
+def test_health_and_readiness_carry_stale_for_a_reused_snapshot():
+    chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": lambda client: chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)},
+        ttl_seconds=300,
+        clock=lambda: 1000.0,
+    )
+
+    release = threading.Event()
+
+    def _overrunning(client):
+        release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    exhausted = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _overrunning},
+        ttl_seconds=300,
+        probe_budget_seconds=0.1,
+        clock=lambda: 1301.0,
+    )
+    release.set()
+
+    assert exhausted["MLB"]["stale"] is True
+
+    from v17.all_sport_capability_readiness import _readiness
+    from v17.team_event_bridge_runtime import team_event_bridge_health
+
+    health = team_event_bridge_health()["MLB"]
+    assert health["artifact_chain_status"] == PROMOTION_PROVEN
+    assert health["artifact_chain_resolution"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+    assert health["artifact_chain_resolution"]["stale"] is True
+
+    readiness = _readiness("MLB", health)
+    assert readiness["artifact_chain_status"] == PROMOTION_PROVEN
+    assert readiness["artifact_chain_resolution"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+    assert readiness["artifact_chain_resolution"]["stale"] is True
+    assert readiness["can_execute"] is False
 
 
 def test_readiness_reports_chain_state_without_changing_outcomes():
