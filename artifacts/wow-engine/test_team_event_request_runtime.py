@@ -124,6 +124,40 @@ def test_mlb_row_scorer_failure_keeps_its_typed_blocker():
     assert b["rows"][0]["can_execute"] is False
 
 
+def test_mlb_builder_value_error_is_an_identity_input_defect():
+    # A hydrated record that cannot satisfy the request identity/schema contract
+    # is an input class; calling it a transport failure moves the blame to a
+    # layer that never ran.
+    class Invalid(API):
+        class ScoreEventRequest:
+            def __init__(self, **_payload):
+                raise ValueError("identity incomplete")
+
+    b = client(DB([EVENT]), Invalid).post(
+        "/score-team-event-request", json={"rows": [row()]}
+    ).json()
+    assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert b["rows"][0]["blockers"] == ["TEAM_EVENT_IDENTITY_INCOMPLETE"]
+    assert b["rows"][0]["detail"]["error_type"] == "ValueError"
+    assert b["rows"][0]["probability_publishable"] is False
+    assert b["run_status"] == "BLOCKED"
+    assert b["can_execute"] is False
+
+
+def test_mlb_builder_key_error_fails_the_request(monkeypatch):
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(
+        team_request_runtime, "_mlb_v17_score_request",
+        lambda *_a, **_k: (_ for _ in ()).throw(KeyError("venue_name")),
+    )
+    resp = client(DB([EVENT])).post("/score-team-event-request", json={"rows": [row()]})
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert detail["error_type"] == "KeyError"
+    assert detail["can_execute"] is False
+
+
 def _raise_value_error(*_args, **_kwargs):
     raise ValueError("TEAM_EVENT_IDENTITY_INCOMPLETE")
 

@@ -700,13 +700,30 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
             prior = completed_cache.get(cache_key)
             if prior is not None and str(prior.get("event_key") or "") != row.event_key:
                 outcomes.append(_reuse_completed(row, event, prior)); continue
+            v17_active = os.getenv("WOW_V17_ACTIVE", "0") == "1"
+            try:
+                if v17_active:
+                    req = _mlb_v17_score_request(row, event)
+                else:
+                    req = event_api.ScoreEventRequest(**_score_request(row, event))
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+                code, blocker = _typed_mlb_failure(detail)
+                outcomes.append(_held(row, code, blocker, detail)); continue
+            except ValueError as exc:
+                # The hydrated record cannot satisfy the request identity/schema
+                # contract: an identity-input class, not a transport fault.
+                outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
+            except Exception as exc:  # noqa: BLE001 - our own defect must stop the batch
+                # A builder defect is not evidence about the candidate and is
+                # invisible in a held row, so it fails the request instead.
+                raise _construction_fault(exc) from exc
             try:
                 with stage_timer("fitted_scoring"):
-                    if os.getenv("WOW_V17_ACTIVE", "0") == "1":
-                        req = _mlb_v17_score_request(row, event)
+                    if v17_active:
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=False)
                     else:
-                        req = event_api.ScoreEventRequest(**_score_request(row, event)); scored = event_api.score_event(req)
+                        scored = event_api.score_event(req)
             except HTTPException as exc:
                 detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
                 code, blocker = _typed_mlb_failure(detail)
