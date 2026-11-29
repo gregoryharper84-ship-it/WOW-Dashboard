@@ -97,6 +97,13 @@ def test_team_event_selection_contract_codes_are_registered():
     # The NFL lane's participant check is the same contract on a sport-specific
     # code, so it is covered here without absorbing unrelated NFL_* families.
     codes |= set(re.findall(r'"(NFL_SELECTED_PARTICIPANT_[A-Z_]+)"', source))
+    # Governed-package blockers live in the same module; GOVERNED_PROBABILITY_
+    # COMPLETE is a decision label, so the shared prefix is enumerated rather
+    # than wildcarded.
+    codes |= set(re.findall(
+        r'"(GOVERNED_PROBABILITY_(?:FIELDS_INVALID|BOUNDS_INCONSISTENT))"', source
+    ))
+    codes |= set(re.findall(r'"(NFL_GOVERNED_[A-Z_]+)"', source))
     assert codes, "expected the selection contract to emit typed codes"
     undocumented = sorted(code for code in codes if f"`{code}`" not in registry)
     assert not undocumented, undocumented
@@ -285,6 +292,35 @@ def test_registered_case_insensitive_side_matching_is_unchanged():
     assert away["terminal_status"] == "COMPLETED"
     assert away["selected_team"] == "away"
     assert away["calibrated_probability"] == 0.39
+
+
+def test_governed_probability_fields_invalid_is_the_typed_blocker():
+    held = _completed(_row(), EVENT, _mlb_package(calibrated_home_upper_bound="0.69"))
+    assert held["terminal_status"] == "HELD"
+    assert held["code"] == "MODEL_OUTPUT_INVALID"
+    assert "GOVERNED_PROBABILITY_FIELDS_INVALID" in held["blockers"]
+    assert held["probability_publishable"] is False
+    assert held["can_execute"] is False
+
+
+def test_nfl_inconsistent_bounds_are_the_nfl_governed_blocker():
+    held = _completed_nfl(_row("NFL"), _nfl_package(calibrated_home_upper_bound=0.50))
+    assert held["terminal_status"] == "HELD"
+    assert held["code"] == "MODEL_OUTPUT_INVALID"
+    assert "NFL_GOVERNED_PROBABILITY_BOUNDS_INCONSISTENT" in held["blockers"]
+    assert held["can_execute"] is False
+
+
+def test_nfl_unproven_publication_falls_back_to_the_typed_blocker():
+    # No publishability, no blockers, no code: the fallback must be typed and
+    # must not complete the row.
+    held = _completed_nfl(_row("NFL"), {})
+    assert held["terminal_status"] == "HELD"
+    assert held["code"] == "NFL_GOVERNED_PUBLICATION_NOT_PROVEN"
+    assert "NFL_GOVERNED_PUBLICATION_NOT_PROVEN" in held["blockers"]
+    assert held["probability_publishable"] is False
+    assert held["rank_eligible"] is False
+    assert held["can_execute"] is False
 
 
 def test_registered_package_without_selection_is_held_not_defaulted_to_home():

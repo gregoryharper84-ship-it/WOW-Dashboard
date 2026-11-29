@@ -113,6 +113,19 @@ The following detail blockers remain underneath the registered `MODEL_INPUTS_INS
 
 The following proof-validation details remain underneath `TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED`, `TEAM_EVENT_INDEPENDENT_VERIFICATION_NOT_PASS`, or the registered common package class and must not be rewritten to `MODEL_UNAVAILABLE`: `TEAM_EVENT_CERTIFICATION_INVALID`, `TEAM_EVENT_CERTIFICATION_FIELD_MISSING`, `TEAM_EVENT_CERTIFICATION_HASH_INVALID`, `TEAM_EVENT_CERTIFICATION_TIMESTAMP_INVALID`, `TEAM_EVENT_CERTIFICATION_CAN_EXECUTE_FORBIDDEN`, `TEAM_EVENT_CERTIFICATION_SPORT_UNSUPPORTED`.
 
+## Team-event governed probability package blockers
+
+These are boundary validation defects, not model-capability failures. Every row terminates `HELD` with `MODEL_OUTPUT_INVALID` and is ineligible for probability publication and ranking; `can_execute` is false. Regression: `tests/test_v17_team_event_boundary_fail_closed.py`.
+
+| Code | Owning lane/stage | Exact condition | Rank eligible? |
+|---|---|---|---:|
+| `GOVERNED_PROBABILITY_FIELDS_INVALID` | LLP team/event batch boundary (`_governed_package_blocker`) | A governed probability, lower-bound or upper-bound field is absent, non-numeric, boolean, non-finite, or outside the strict `0 < p < 1` domain. A blocker inherited from the package is preserved instead of this fallback. | No |
+| `GOVERNED_PROBABILITY_BOUNDS_INCONSISTENT` | LLP team/event batch boundary (`_governed_package_blocker`) | All three fields are in-domain but `lower <= point <= upper` does not hold. A point estimate outside its own bounds is never published. | No |
+| `NFL_GOVERNED_PROBABILITY_FIELDS_INVALID` | NFL team-event governed publication (`_completed_nfl`) | After side resolution, the selected calibrated probability, lower bound or upper bound is absent or non-numeric. A ranking/point value is never accepted as a calibrated lower bound. | No |
+| `NFL_GOVERNED_PROBABILITY_DOMAIN_INVALID` | NFL team-event governed publication (`_completed_nfl`) | The selected probability fields are numeric but violate the strict `0 < p < 1` domain. | No |
+| `NFL_GOVERNED_PROBABILITY_BOUNDS_INCONSISTENT` | NFL team-event governed publication (`_completed_nfl`) | The selected fields are in-domain but `lower <= point <= upper` does not hold. | No |
+| `NFL_GOVERNED_PUBLICATION_NOT_PROVEN` | NFL team-event governed publication (`_completed_nfl`) | The package is not `probability_publishable`/`FINAL_APPROVED` and carries no more specific blocker or code, so the boundary falls back to this typed code and blocker rather than completing. | No |
+
 ## Existing provider/discovery statuses preserved by V17
 
 The following existing statuses remain authoritative in their owning modules and are intentionally not collapsed into the generic codes above: `NO_CONFIGURED_DISCOVERY_FEED`, `PROVIDER_REQUEST_FAILED`, `PROVIDER_RATE_LIMITED`, `PROVIDER_SCHEMA_FAILURE`, `DISCOVERY_BUDGET_EXHAUSTED`, `EVENT_WRONG_DATE`, `EVENT_STARTED_OR_FINAL`, `EVENT_CANCELLED_OR_POSTPONED`, and `EVENT_IDENTITY_UNRESOLVED`.
