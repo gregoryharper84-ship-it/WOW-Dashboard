@@ -30,6 +30,16 @@ timeout across four resolvers.
 
 ``WOW_V17_ARTIFACT_CHAIN_PROBE=0`` disables probing entirely.
 
+Freshness rule.  A row is fresh only when ``probe_state == "PROBED"`` and its
+``probed_at`` falls inside the TTL window.  ``stale=False`` alone does **not**
+prove a fresh resolution: it is the default for a row that was never probed
+(``NOT_PROBED``, ``DISABLED``, ``CLIENT_UNAVAILABLE``), for a failed probe, and
+for a carried-forward sport that had no prior row to reuse when the budget
+expired (``BUDGET_EXHAUSTED`` with ``stale=False``).  ``stale=True`` marks a
+prior resolution that was reused.  Consumers that need freshness must read
+``probe_state`` (and ``probed_at``) and treat ``stale`` only as the
+carry-forward marker — never as the inverse of freshness.
+
 Nothing here changes probability, publication, ranking or execution: every row
 carries ``can_execute=False``, and no readiness gate consumes the resolved
 state.
@@ -354,6 +364,10 @@ def _carry_forward(
                 "stale": True,
             }
         else:
+            # Nothing was reused because there was no last-good row.
+            # ``stale=False`` here is not a freshness claim (see the module
+            # freshness rule); the exhausted ``probe_state`` is what tells a
+            # consumer the probe did not complete.
             rows[sport] = {
                 **row,
                 "probe_state": PROBE_BUDGET_EXHAUSTED,
@@ -383,6 +397,10 @@ def artifact_chain_snapshot(
     only when the cached snapshot has expired, inside a wall-clock budget: when
     it expires the refresh returns with the last good rows and honest
     ``BUDGET_EXHAUSTED`` probe states.
+
+    Rows prove freshness only through ``probe_state == PROBED`` plus a
+    ``probed_at`` inside the TTL; ``stale`` marks a reused row and must not be
+    read as the inverse of freshness.
     """
     if not refresh:
         return _snapshot()
