@@ -1,0 +1,326 @@
+"""Regression tests for the three-state V17 artifact chain.
+
+Declaration, runtime resolution and governed promotion are separate facts.  The
+probe is bounded to the HTTP health boundary, so these tests also pin the call
+budget: scoring-path health must never touch the database.
+"""
+from __future__ import annotations
+
+import sys
+import types
+
+import pytest
+
+from v17 import team_event_artifact_chain as chain
+from v17.team_event_artifact_chain import (
+    DECLARED,
+    NOT_DECLARED,
+    PROMOTION_PROVEN,
+    PROBE_CLIENT_UNAVAILABLE,
+    PROBE_DISABLED,
+    PROBE_FAILED,
+    PROBE_NOT_PROBED,
+    PROBE_PROBED,
+    RESOLVED_AT_RUNTIME,
+)
+from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
+
+
+class _Executable:
+    def __init__(self, data):
+        self._data = data
+
+    def execute(self):
+        return types.SimpleNamespace(data=self._data)
+
+
+class _RpcClient:
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def rpc(self, name, params=None):
+        self.calls.append((name, params))
+        value = self.routes[name]
+        return _Executable(value(params) if callable(value) else value)
+
+
+class _ExplodingClient:
+    def rpc(self, *args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("artifact chain performed IO where none is allowed")
+
+    def table(self, *args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("artifact chain performed IO where none is allowed")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_chain_cache(monkeypatch):
+    monkeypatch.delenv(chain.ENV_PROBE_ENABLED, raising=False)
+    monkeypatch.delenv(chain.ENV_TTL_SECONDS, raising=False)
+    chain.reset_artifact_chain_cache()
+    yield
+    chain.reset_artifact_chain_cache()
+
+
+def test_declared_chains_are_reported_without_probing():
+    snapshot = chain.artifact_chain_snapshot()
+
+    assert set(snapshot) == set(EXPECTED_TEAM_EVENT_SPORTS)
+    for sport in ("MLB", "NFL", "NBA", "NCAAF"):
+        assert snapshot[sport]["status"] == DECLARED
+        assert snapshot[sport]["probe_state"] == PROBE_NOT_PROBED
+        assert snapshot[sport]["resolver"]
+    for sport in ("WNBA", "NHL", "SOCCER", "TENNIS", "MMA"):
+        assert snapshot[sport]["status"] == NOT_DECLARED
+    assert all(row["can_execute"] is False for row in snapshot.values())
+
+
+def test_scoring_path_snapshot_never_touches_the_database(monkeypatch):
+    def _forbidden():
+        raise AssertionError("scoring path requested a database client")
+
+    monkeypatch.setattr(chain, "_production_client", _forbidden)
+
+    snapshot = chain.artifact_chain_snapshot(refresh=False)
+
+    assert snapshot["MLB"]["probe_state"] == PROBE_NOT_PROBED
+    assert snapshot["NFL"]["status"] == DECLARED
+
+
+def test_mlb_resolver_reads_the_governed_registry_row(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "mlb_event_specialist_v16",
+        types.SimpleNamespace(FEATURE_SCHEMA_VERSION="MLB_PREGAME_FEATURES_V1"),
+    )
+    from v17.mlb_event_bridge_repair import resolve_mlb_certified_artifact
+
+    client = _RpcClient(
+        {
+            "wow_mlb_event_certified_model_artifact": {
+                "ok": True,
+                "lifecycle_state": "CHAMPION",
+                "model_artifact_version": "MLB_V16_CHAMPION",
+            }
+        }
+    )
+
+    artifact = resolve_mlb_certified_artifact(client)
+
+    assert artifact["model_artifact_version"] == "MLB_V16_CHAMPION"
+    assert client.calls == [
+        (
+            "wow_mlb_event_certified_model_artifact",
+            {"p_feature_schema_version": "MLB_PREGAME_FEATURES_V1"},
+        )
+    ]
+    assert resolve_mlb_certified_artifact(
+        _RpcClient({"wow_mlb_event_certified_model_artifact": {"ok": True, "lifecycle_state": "RETIRED"}})
+    ) is None
+    assert resolve_mlb_certified_artifact(
+        _RpcClient({"wow_mlb_event_certified_model_artifact": {"ok": False}})
+    ) is None
+
+
+def test_mlb_champion_is_promotion_proven_and_prospective_is_resolved(monkeypatch):
+    monkeypatch.setattr(
+        "v17.mlb_event_bridge_repair.resolve_mlb_certified_artifact",
+        lambda client: {
+            "lifecycle_state": "CHAMPION",
+            "model_artifact_version": "MLB_V16_CHAMPION",
+        },
+    )
+    promoted = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=60)
+    assert promoted["MLB"]["status"] == PROMOTION_PROVEN
+    assert promoted["MLB"]["probe_state"] == PROBE_PROBED
+    assert promoted["MLB"]["artifact_version"] == "MLB_V16_CHAMPION"
+
+    chain.reset_artifact_chain_cache()
+    monkeypatch.setattr(
+        "v17.mlb_event_bridge_repair.resolve_mlb_certified_artifact",
+        lambda client: {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "model_artifact_version": "MLB_V16_PROSPECTIVE",
+        },
+    )
+    resolved = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=60)
+    assert resolved["MLB"]["status"] == RESOLVED_AT_RUNTIME
+    assert resolved["MLB"]["lifecycle_state"] == "PROSPECTIVE_CERTIFIED"
+
+
+def test_ncaaf_distinguishes_resolved_artifact_from_promoted_champion(monkeypatch):
+    import ncaaf_fitted_provider
+
+    monkeypatch.setattr(
+        ncaaf_fitted_provider,
+        "resolve_certified_artifact",
+        lambda client, *, feature_schema_version: types.SimpleNamespace(
+            lifecycle_state="PROSPECTIVE_CERTIFIED",
+            model_artifact_version="NCAAF_V1_PROSPECTIVE",
+        ),
+    )
+    resolved = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=60)
+    assert resolved["NCAAF"]["status"] == RESOLVED_AT_RUNTIME
+
+    chain.reset_artifact_chain_cache()
+    monkeypatch.setattr(
+        ncaaf_fitted_provider,
+        "resolve_certified_artifact",
+        lambda client, *, feature_schema_version: types.SimpleNamespace(
+            lifecycle_state="CHAMPION",
+            model_artifact_version="NCAAF_V1_CHAMPION",
+        ),
+    )
+    promoted = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=60)
+    assert promoted["NCAAF"]["status"] == PROMOTION_PROVEN
+    assert promoted["NCAAF"]["lifecycle_state"] == "CHAMPION"
+
+
+def test_nfl_and_nba_champion_resolvers_prove_promotion(monkeypatch):
+    import nfl_event_model_v17
+    import v17.fitted_team_event_certification as certification
+    import v17.nba_current_pregame_scorer as nba
+
+    monkeypatch.setattr(
+        nfl_event_model_v17,
+        "load_champion_model",
+        lambda client: types.SimpleNamespace(model_artifact_version="NFL_V17_CHAMPION"),
+    )
+    monkeypatch.setattr(
+        certification,
+        "resolve_certification",
+        lambda client, *, sport, league_scope=None: types.SimpleNamespace(
+            sport=sport, model_version="NBA_V1"
+        ),
+    )
+    monkeypatch.setattr(
+        nba,
+        "resolve_nba_champion_artifact",
+        lambda client, cert: {"model_artifact_version": "NBA_V1_CHAMPION"},
+    )
+
+    snapshot = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=60)
+
+    assert snapshot["NFL"]["status"] == PROMOTION_PROVEN
+    assert snapshot["NFL"]["artifact_version"] == "NFL_V17_CHAMPION"
+    assert snapshot["NBA"]["status"] == PROMOTION_PROVEN
+    assert snapshot["NBA"]["artifact_version"] == "NBA_V1_CHAMPION"
+
+
+def test_probe_budget_is_one_call_per_sport_per_ttl():
+    calls = []
+
+    def _counting(sport):
+        def probe(client):
+            calls.append(sport)
+            return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+        return probe
+
+    probes = {"MLB": _counting("MLB"), "NFL": _counting("NFL")}
+    now = [1000.0]
+
+    chain.artifact_chain_snapshot(
+        refresh=True, client=object(), probes=probes, ttl_seconds=300, clock=lambda: now[0]
+    )
+    assert calls == ["MLB", "NFL"]
+
+    chain.artifact_chain_snapshot(
+        refresh=True, client=object(), probes=probes, ttl_seconds=300, clock=lambda: now[0] + 299
+    )
+    assert calls == ["MLB", "NFL"]
+
+    now[0] += 301
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True, client=object(), probes=probes, ttl_seconds=300, clock=lambda: now[0]
+    )
+    assert calls == ["MLB", "NFL", "MLB", "NFL"]
+    assert snapshot["MLB"]["status"] == PROMOTION_PROVEN
+
+
+def test_failed_probe_stays_declared_and_never_raises():
+    def _broken(client):
+        raise RuntimeError("registry down")
+
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True, client=object(), probes={"NBA": _broken}, ttl_seconds=60
+    )
+
+    assert snapshot["NBA"]["status"] == DECLARED
+    assert snapshot["NBA"]["probe_state"] == PROBE_FAILED
+    assert snapshot["NBA"]["probe_error"] == "RuntimeError"
+    assert snapshot["NBA"]["can_execute"] is False
+    assert snapshot["MLB"]["status"] == DECLARED
+
+
+def test_missing_client_is_reported_without_probing(monkeypatch):
+    monkeypatch.setattr(chain, "_production_client", lambda: None)
+
+    snapshot = chain.artifact_chain_snapshot(refresh=True, ttl_seconds=300)
+
+    assert snapshot["MLB"]["status"] == DECLARED
+    assert snapshot["MLB"]["probe_state"] == PROBE_CLIENT_UNAVAILABLE
+
+
+def test_probing_can_be_disabled(monkeypatch):
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("probing was disabled but a probe ran")
+
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True, client=object(), probes={"MLB": _forbidden}, ttl_seconds=0
+    )
+
+    assert snapshot["MLB"]["status"] == DECLARED
+    assert snapshot["MLB"]["probe_state"] == PROBE_DISABLED
+
+    monkeypatch.setenv(chain.ENV_PROBE_ENABLED, "0")
+    chain.reset_artifact_chain_cache()
+    disabled = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=300)
+    assert disabled["NFL"]["probe_state"] == PROBE_DISABLED
+
+
+def test_health_rows_expose_the_chain_and_stay_non_executable():
+    from v17.team_event_bridge_runtime import team_event_bridge_health
+
+    health = team_event_bridge_health()
+
+    for sport in EXPECTED_TEAM_EVENT_SPORTS:
+        row = health[sport]
+        assert row["artifact_chain_status"] in {NOT_DECLARED, DECLARED}
+        assert row["artifact_chain_resolution"]["can_execute"] is False
+        assert row["can_execute"] is False
+        assert row["probability_publishable"] is False
+
+
+def test_readiness_reports_chain_state_without_changing_outcomes():
+    from v17.all_sport_capability_readiness import _readiness
+
+    base = {
+        "registered": True,
+        "scorer_resolvable": True,
+        "model_artifact_present": True,
+        "certification_status": "CERTIFIED",
+    }
+    declared = _readiness("MLB", {**base, "artifact_chain_status": DECLARED})
+    proven = _readiness(
+        "MLB",
+        {
+            **base,
+            "artifact_chain_status": PROMOTION_PROVEN,
+            "artifact_chain_resolution": {
+                "probe_state": PROBE_PROBED,
+                "artifact_version": "MLB_V16_CHAMPION",
+                "can_execute": False,
+            },
+        },
+    )
+    absent = _readiness("WNBA", {"registered": False})
+
+    assert declared["artifact_chain_status"] == DECLARED
+    assert proven["artifact_chain_status"] == PROMOTION_PROVEN
+    assert proven["artifact_chain_resolution"]["probe_state"] == PROBE_PROBED
+    assert absent["artifact_chain_status"] == NOT_DECLARED
+    # Chain state is diagnostic: outcomes and execution are unchanged.
+    assert proven["model_capability_ready"] == declared["model_capability_ready"]
+    assert proven["readiness_blockers"] == declared["readiness_blockers"]
+    assert proven["can_execute"] is False

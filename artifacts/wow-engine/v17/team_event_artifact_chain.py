@@ -1,0 +1,368 @@
+"""Runtime artifact-chain state for every V17 team/event sport.
+
+One boolean previously answered three different questions. They are separated:
+
+* ``DECLARED`` - the repository names a fitted module and its artifact resolver
+  (``fitted_artifact_backed``).  Nothing has been loaded or resolved.
+* ``RESOLVED_AT_RUNTIME`` - the sport's own resolver returned an artifact for
+  this capability, but it is not the promoted champion.
+* ``PROMOTION_PROVEN`` - the resolver returned the active champion (for NBA, an
+  artifact that matches the certified identity).
+* ``NOT_DECLARED`` - the sport has no fitted chain at all.
+
+Probe cost is bounded on purpose.  Resolvers run only from
+``artifact_chain_snapshot(refresh=True)``, which the HTTP ``/health`` endpoint
+calls.  One database client is acquired per refresh and at most one resolver
+call per sport is made; the result is cached for a TTL (default 300s,
+``WOW_V17_ARTIFACT_CHAIN_TTL_SECONDS``, clamped to 3600; 0 disables probing),
+behind a single lock so concurrent requests cannot multiply calls.  Health that
+runs on the scoring path (health -> readiness -> parity, evaluated per score
+request) reads the cache and performs no IO.
+
+``WOW_V17_ARTIFACT_CHAIN_PROBE=0`` disables probing entirely.
+
+Nothing here changes probability, publication, ranking or execution: every row
+carries ``can_execute=False``, and no readiness gate consumes the resolved
+state.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
+
+from v17.team_event_capability_manifest import (
+    EXPECTED_TEAM_EVENT_SPORTS,
+    normalize_team_event_sport,
+)
+from v17.team_event_model_registry_audit import (
+    CapabilityProbe,
+    fitted_artifact_backed,
+    probe_sport,
+)
+
+CAN_EXECUTE = False
+CONTRACT_VERSION = "V17_TEAM_EVENT_ARTIFACT_CHAIN_V1"
+
+NOT_DECLARED = "NOT_DECLARED"
+DECLARED = "DECLARED"
+RESOLVED_AT_RUNTIME = "RESOLVED_AT_RUNTIME"
+PROMOTION_PROVEN = "PROMOTION_PROVEN"
+CHAIN_STATES = (NOT_DECLARED, DECLARED, RESOLVED_AT_RUNTIME, PROMOTION_PROVEN)
+
+PROBE_NOT_PROBED = "NOT_PROBED"
+PROBE_PROBED = "PROBED"
+PROBE_DISABLED = "DISABLED"
+PROBE_CLIENT_UNAVAILABLE = "CLIENT_UNAVAILABLE"
+PROBE_FAILED = "FAILED"
+PROBE_STATES = (
+    PROBE_NOT_PROBED,
+    PROBE_PROBED,
+    PROBE_DISABLED,
+    PROBE_CLIENT_UNAVAILABLE,
+    PROBE_FAILED,
+)
+
+PROBED_SPORTS = ("MLB", "NFL", "NBA", "NCAAF")
+RESOLVER_SYMBOLS = {
+    "MLB": "v17.mlb_event_bridge_repair:resolve_mlb_certified_artifact",
+    "NFL": "nfl_event_model_v17:load_champion_model",
+    "NBA": "v17.nba_current_pregame_scorer:resolve_nba_champion_artifact",
+    "NCAAF": "ncaaf_fitted_provider:resolve_certified_artifact",
+}
+ENV_TTL_SECONDS = "WOW_V17_ARTIFACT_CHAIN_TTL_SECONDS"
+ENV_PROBE_ENABLED = "WOW_V17_ARTIFACT_CHAIN_PROBE"
+DEFAULT_TTL_SECONDS = 300
+MAX_TTL_SECONDS = 3600
+# An unavailable database client is cached briefly: long enough to stop a
+# polling loop from retrying, short enough to recover without a restart.
+CLIENT_UNAVAILABLE_TTL_SECONDS = 30
+
+
+def _evidence(
+    status: str,
+    probe_state: str,
+    *,
+    resolver: str | None = None,
+    artifact_version: str | None = None,
+    lifecycle_state: str | None = None,
+    probe_error: str | None = None,
+    probed_at: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "status": status,
+        "probe_state": probe_state,
+        "resolver": resolver,
+        "artifact_version": artifact_version,
+        "lifecycle_state": lifecycle_state,
+        "probe_error": probe_error,
+        "probed_at": probed_at,
+        "probability_publishable": False,
+        "can_execute": False,
+    }
+
+
+def _promotion_state(lifecycle_state: object) -> str:
+    """Promotion is the champion lifecycle, not merely a resolved row."""
+    return (
+        PROMOTION_PROVEN
+        if str(lifecycle_state or "").upper() == "CHAMPION"
+        else RESOLVED_AT_RUNTIME
+    )
+
+
+def _probe_mlb(client: Any) -> dict[str, Any]:
+    """MLB's in-process specialist reads this same governed artifact registry."""
+    from v17.mlb_event_bridge_repair import resolve_mlb_certified_artifact
+
+    resolver = RESOLVER_SYMBOLS["MLB"]
+    artifact = resolve_mlb_certified_artifact(client)
+    if artifact is None:
+        return _evidence(DECLARED, PROBE_PROBED, resolver=resolver)
+    lifecycle = artifact.get("lifecycle_state")
+    return _evidence(
+        _promotion_state(lifecycle),
+        PROBE_PROBED,
+        resolver=resolver,
+        artifact_version=str(artifact.get("model_artifact_version") or "") or None,
+        lifecycle_state=str(lifecycle or "") or None,
+    )
+
+
+def _probe_nfl(client: Any) -> dict[str, Any]:
+    """The NFL loader returns only an active/promoted champion with a PASS calibrator."""
+    from nfl_event_model_v17 import load_champion_model
+
+    resolver = RESOLVER_SYMBOLS["NFL"]
+    champion = load_champion_model(client)
+    return _evidence(
+        PROMOTION_PROVEN,
+        PROBE_PROBED,
+        resolver=resolver,
+        artifact_version=str(getattr(champion, "model_artifact_version", "") or "") or None,
+        lifecycle_state="CHAMPION",
+    )
+
+
+def _probe_nba(client: Any) -> dict[str, Any]:
+    """A certified identity plus the matching champion row proves promotion."""
+    from v17.fitted_team_event_certification import resolve_certification
+    from v17.nba_current_pregame_scorer import resolve_nba_champion_artifact
+
+    resolver = RESOLVER_SYMBOLS["NBA"]
+    certification = resolve_certification(client, sport="NBA")
+    row = resolve_nba_champion_artifact(client, certification)
+    return _evidence(
+        PROMOTION_PROVEN,
+        PROBE_PROBED,
+        resolver=resolver,
+        artifact_version=str(row.get("model_artifact_version") or "") or None,
+        lifecycle_state="CHAMPION",
+    )
+
+
+def _probe_ncaaf(client: Any) -> dict[str, Any]:
+    """NCAAF distinguishes a certified-but-not-promoted row from the champion."""
+    from ncaaf_fitted_provider import resolve_certified_artifact
+
+    resolver = RESOLVER_SYMBOLS["NCAAF"]
+    artifact = resolve_certified_artifact(client, feature_schema_version="NCAAF_FEATURES_V1")
+    if artifact is None:
+        return _evidence(DECLARED, PROBE_PROBED, resolver=resolver)
+    lifecycle = getattr(artifact, "lifecycle_state", None)
+    return _evidence(
+        _promotion_state(lifecycle),
+        PROBE_PROBED,
+        resolver=resolver,
+        artifact_version=str(getattr(artifact, "model_artifact_version", "") or "") or None,
+        lifecycle_state=str(lifecycle or "") or None,
+    )
+
+
+PROBES: dict[str, Callable[[Any], dict[str, Any]]] = {
+    "MLB": _probe_mlb,
+    "NFL": _probe_nfl,
+    "NBA": _probe_nba,
+    "NCAAF": _probe_ncaaf,
+}
+
+_CACHE: dict[str, Any] = {"rows": {}, "expires_at": 0.0}
+_LOCK = threading.Lock()
+
+
+def artifact_chain_ttl_seconds() -> int:
+    raw = str(os.getenv(ENV_TTL_SECONDS, "") or "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_TTL_SECONDS
+    except ValueError:
+        value = DEFAULT_TTL_SECONDS
+    return max(0, min(MAX_TTL_SECONDS, value))
+
+
+def artifact_chain_probing_enabled() -> bool:
+    return os.getenv(ENV_PROBE_ENABLED, "1") != "0"
+
+
+def reset_artifact_chain_cache() -> None:
+    """Test/rollback seam: drop the cached snapshot."""
+    with _LOCK:
+        _CACHE["rows"] = {}
+        _CACHE["expires_at"] = 0.0
+
+
+def _declared(sport: str, probe: CapabilityProbe) -> bool:
+    """A chain is declared by the inventory or by a resolver bound here.
+
+    The runtime resolver registry is authoritative for the sports this module
+    can actually probe, so a bound resolver keeps the chain ``DECLARED`` even
+    before the inventory advertises the fitted module.  This does not feed the
+    ``model_artifact_present`` field or any readiness gate.
+    """
+    return fitted_artifact_backed(probe) or sport in PROBES
+
+
+def _static_evidence(sport: str, probe: CapabilityProbe) -> dict[str, Any]:
+    declared = _declared(sport, probe)
+    resolver = (
+        probe.model_artifact_loader or RESOLVER_SYMBOLS.get(sport) if declared else None
+    )
+    return _evidence(
+        DECLARED if declared else NOT_DECLARED,
+        PROBE_NOT_PROBED,
+        resolver=resolver,
+    )
+
+
+def _static_rows() -> dict[str, dict[str, Any]]:
+    return {
+        sport: _static_evidence(sport, probe_sport(sport))
+        for sport in EXPECTED_TEAM_EVENT_SPORTS
+    }
+
+
+def artifact_chain_evidence(
+    sport: str,
+    *,
+    probe: CapabilityProbe | None = None,
+) -> dict[str, Any]:
+    """Cached chain state for one sport. Never performs IO."""
+    normalized = normalize_team_event_sport(sport)
+    cached = _CACHE["rows"].get(normalized)
+    if cached is not None:
+        return dict(cached)
+    return _static_evidence(normalized, probe or probe_sport(normalized))
+
+
+def _production_client() -> Any:
+    """One service-role client per refresh, or None when it cannot resolve."""
+    try:
+        import api_prod_market_acceptance as production_base
+    except Exception:  # noqa: BLE001 - health must survive an import failure
+        return None
+    getter = getattr(
+        getattr(getattr(production_base, "market_api", None), "prod", None),
+        "get_client",
+        None,
+    )
+    if not callable(getter):
+        return None
+    try:
+        return getter()
+    except Exception:  # noqa: BLE001 - availability is an answer, not a crash
+        return None
+
+
+def _snapshot() -> dict[str, dict[str, Any]]:
+    return {
+        sport: artifact_chain_evidence(sport) for sport in EXPECTED_TEAM_EVENT_SPORTS
+    }
+
+
+def artifact_chain_snapshot(
+    *,
+    refresh: bool = False,
+    client: Any = None,
+    probes: Mapping[str, Callable[[Any], dict[str, Any]]] | None = None,
+    ttl_seconds: int | None = None,
+    clock: Callable[[], float] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return chain state for every cataloged sport.
+
+    ``refresh=False`` (the scoring path, readiness overlays) never touches the
+    database. ``refresh=True`` probes at most one resolver call per sport and
+    only when the cached snapshot has expired.
+    """
+    if not refresh:
+        return _snapshot()
+
+    ttl = artifact_chain_ttl_seconds() if ttl_seconds is None else ttl_seconds
+    ttl = max(0, min(MAX_TTL_SECONDS, int(ttl)))
+    now = (clock or time.monotonic)()
+
+    with _LOCK:
+        if _CACHE["rows"] and _CACHE["expires_at"] > now:
+            return _snapshot()
+
+        rows = _static_rows()
+        if not artifact_chain_probing_enabled() or ttl == 0:
+            for row in rows.values():
+                row["probe_state"] = PROBE_DISABLED
+            _CACHE.update(rows=rows, expires_at=0.0)
+            return _snapshot()
+
+        db = client if client is not None else _production_client()
+        if db is None:
+            for row in rows.values():
+                row["probe_state"] = PROBE_CLIENT_UNAVAILABLE
+            _CACHE.update(
+                rows=rows,
+                expires_at=now + min(ttl, CLIENT_UNAVAILABLE_TTL_SECONDS),
+            )
+            return _snapshot()
+
+        stamp = datetime.now(timezone.utc).isoformat()
+        for sport, probe in (probes or PROBES).items():
+            row = rows.get(sport)
+            if row is None or row["status"] == NOT_DECLARED:
+                continue
+            try:
+                result = dict(probe(db))
+            except Exception as exc:  # noqa: BLE001 - a failed probe stays declared
+                result = _evidence(
+                    DECLARED,
+                    PROBE_FAILED,
+                    resolver=row.get("resolver"),
+                    probe_error=type(exc).__name__,
+                )
+            result["probe_state"] = PROBE_PROBED if result.get("probe_error") is None else PROBE_FAILED
+            result["probed_at"] = stamp
+            rows[sport] = result
+        _CACHE.update(rows=rows, expires_at=now + ttl)
+        return _snapshot()
+
+
+__all__ = [
+    "CAN_EXECUTE",
+    "CHAIN_STATES",
+    "CONTRACT_VERSION",
+    "DECLARED",
+    "NOT_DECLARED",
+    "PROMOTION_PROVEN",
+    "PROBES",
+    "PROBED_SPORTS",
+    "PROBE_CLIENT_UNAVAILABLE",
+    "PROBE_DISABLED",
+    "PROBE_FAILED",
+    "PROBE_NOT_PROBED",
+    "PROBE_PROBED",
+    "PROBE_STATES",
+    "RESOLVED_AT_RUNTIME",
+    "artifact_chain_evidence",
+    "artifact_chain_probing_enabled",
+    "artifact_chain_snapshot",
+    "artifact_chain_ttl_seconds",
+    "reset_artifact_chain_cache",
+]

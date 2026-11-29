@@ -97,8 +97,11 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
         "fitted_module": "v17.mlb_event_bridge_repair",
         "adapter_module": "v17.team_event_request_runtime",
         "scorer_symbol": "score_team_event_request",
-        "model_artifact_loader": "v17.mlb_event_bridge_repair:score_event_v17_bridge",
-        "notes": "Certified MLB game-win specialist with its own canonical hydration contract.",
+        "model_artifact_loader": "v17.mlb_event_bridge_repair:resolve_mlb_certified_artifact",
+        "notes": (
+            "Certified MLB game-win specialist with its own canonical hydration contract. "
+            "Its artifact is the governed registry row the in-process specialist consumes."
+        ),
     },
     "NFL": {
         "fitted_module": "nfl_event_model_v17",
