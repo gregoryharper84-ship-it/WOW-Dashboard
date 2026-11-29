@@ -69,6 +69,19 @@ def _held(row: TeamEventRequestRow, code: str, blocker: str, detail: Any = None)
     }
 
 
+def _hold_http_failure(row: TeamEventRequestRow, exc: HTTPException) -> dict[str, Any]:
+    """Terminal HOLD for a typed provider/acquisition HTTPException.
+
+    Preserves the upstream code and blocker exactly. A typed failure is never
+    relabelled as an identity-input or scorer defect.
+    """
+    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+    raw_code = str(detail.get("code") or "PROVIDER_UNAVAILABLE")
+    blockers = [str(value) for value in (detail.get("blockers") or [])]
+    blocker = str(detail.get("blocker_code") or (blockers[0] if blockers else raw_code))
+    return _held(row, raw_code, blocker, detail)
+
+
 def _event_id(row: TeamEventRequestRow) -> str:
     prefix = f"{row.sport.strip().upper()}:"
     return row.event_key[len(prefix):] if row.event_key.upper().startswith(prefix) else row.event_key
@@ -598,9 +611,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
                 except HTTPException as exc:
-                    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
-                    raw_code = str(detail.get("code") or "PROVIDER_UNAVAILABLE")
-                    outcomes.append(_held(row, raw_code, str(detail.get("blocker_code") or (detail.get("blockers") or [raw_code])[0]), detail)); continue
+                    outcomes.append(_hold_http_failure(row, exc)); continue
                 except Exception as exc:
                     outcomes.append(_held(row, "MODEL_SCORER_FAILED", "NFL_ROW_SCORER_FAILURE", {"error_type": type(exc).__name__})); continue
                 outcomes.append(_completed_nfl(row, scored)); continue
@@ -612,13 +623,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 try:
                     req = _registered_score_request(row)
                 except HTTPException as exc:
-                    # A typed provider/acquisition failure raised during construction
-                    # keeps its own code; it is not an identity-input defect.
-                    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
-                    raw_code = str(detail.get("code") or "PROVIDER_UNAVAILABLE")
-                    blockers = [str(value) for value in (detail.get("blockers") or [])]
-                    blocker = str(detail.get("blocker_code") or (blockers[0] if blockers else raw_code))
-                    outcomes.append(_held(row, raw_code, blocker, detail)); continue
+                    outcomes.append(_hold_http_failure(row, exc)); continue
                 except Exception as exc:  # noqa: BLE001 - envelope construction is an input contract
                     # Construction proves the identity inputs insufficient; that is
                     # an input class, not a scorer fault. Scoring runs in its own
@@ -628,11 +633,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
                 except HTTPException as exc:
-                    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
-                    raw_code = str(detail.get("code") or "PROVIDER_UNAVAILABLE")
-                    blockers = [str(value) for value in (detail.get("blockers") or [])]
-                    blocker = str(detail.get("blocker_code") or (blockers[0] if blockers else raw_code))
-                    outcomes.append(_held(row, raw_code, blocker, detail)); continue
+                    outcomes.append(_hold_http_failure(row, exc)); continue
                 except Exception as exc:
                     outcomes.append(_held(row, "MODEL_SCORER_FAILED", "TEAM_EVENT_ROW_SCORER_FAILURE", {"error_type": type(exc).__name__})); continue
                 if not isinstance(scored, dict):
