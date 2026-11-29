@@ -227,6 +227,31 @@ def _uncertainty_width(
     }
 
 
+def _selection_fields(package: Mapping[str, Any]) -> dict[str, Any]:
+    """Name the side the publication guard would select.
+
+    The shared package's calibrated_* pair is home-oriented, so an away
+    selection needs an explicit side or the home number is published under the
+    away label. The official publication guard already ranks BEST_SIDE by the
+    higher calibrated lower bound and prefers selected_calibrated_* scalars, so
+    emit exactly those from one deterministic rule. This chooses a side; it
+    creates no probability and changes no bound.
+    """
+    home = str(package.get("home_team") or "").strip()
+    away = str(package.get("away_team") or "").strip()
+    home_lower = _number(package.get("calibrated_home_lower_bound"))
+    away_lower = _number(package.get("calibrated_away_lower_bound"))
+    if not home or not away or home_lower is None or away_lower is None:
+        return {}
+    side = "home" if home_lower >= away_lower else "away"
+    return {
+        "selected_participant": home if side == "home" else away,
+        "selected_calibrated_probability": package[f"calibrated_{side}_probability"],
+        "selected_calibrated_lower_bound": package[f"calibrated_{side}_lower_bound"],
+        "selected_calibrated_upper_bound": package[f"calibrated_{side}_upper_bound"],
+    }
+
+
 def _apply_governed_calibration(req: Any, package: Mapping[str, Any]) -> dict[str, Any]:
     """Replace provisional model bounds with history-backed governed calibration."""
     sport = str(package.get("sport") or getattr(req, "sport", "") or "").upper()
@@ -323,6 +348,7 @@ def _apply_governed_calibration(req: Any, package: Mapping[str, Any]) -> dict[st
             "calibration_artifact_certified": True,
             "confidence_level": "HISTORICAL_RESIDUAL_Q90",
             "uncertainty_method": "FITTED_CALIBRATION_RESIDUAL_PLUS_CURRENT_STATUS_AND_MODEL_DISAGREEMENT",
+            **_selection_fields(out),
             "probability_publishable": False,
             "rank_eligible": False,
             "can_execute": False,

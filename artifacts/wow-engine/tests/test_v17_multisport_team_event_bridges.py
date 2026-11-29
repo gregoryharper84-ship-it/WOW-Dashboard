@@ -6,6 +6,7 @@ import pytest
 
 import v17.multisport_team_event_bridges as multisport_bridges
 import v17.team_event_bridge_runtime as bridge_runtime
+import team_event_request_runtime as batch_runtime
 import v17.team_event_request_runtime as base_runtime
 from v17.llp_governed_package_scoring import PASS, validate_governed_scoring_package
 from v17.multisport_team_event_governance import MODEL_QUALIFIED_HOLD, reduce_multisport_team_event
@@ -19,6 +20,7 @@ from v17.multisport_team_event_models import (
     score_wnba_team_event,
 )
 from v17.team_event_capability_manifest import CERTIFIED_TEAM_EVENT_SPORTS
+from v17.team_event_official_publication_guard import evaluate_team_event_official_publication
 from v17.team_event_model_registry_audit import (
     CANDIDATE_REGISTERED_UNCERTIFIED,
     certification_state,
@@ -336,3 +338,79 @@ def test_full_wnba_bridge_stays_hold_without_fitted_artifact_certification(monke
         bridge_runtime.TEAM_EVENT_BRIDGES.clear()
         bridge_runtime.TEAM_EVENT_BRIDGES.update(previous_registry)
         multisport_bridges._INSTALLED = previous_installed
+
+
+def _row_for(package: dict) -> batch_runtime.TeamEventRequestRow:
+    return batch_runtime.TeamEventRequestRow(
+        research_run_id="bridge-selection-test",
+        objective_lane="OUTRIGHT_WIN_PROBABILITY",
+        sport=str(package["sport"]),
+        league=str(package["sport"]),
+        event_key=str(package["event_key"]),
+        event_state="PREGAME",
+        event_date="2026-12-31",
+        timezone="UTC",
+        price_required_for_objective=False,
+        event_start_time_utc=FUTURE_START,
+        home_team=str(package["home_team"]),
+        away_team=str(package["away_team"]),
+    )
+
+
+@pytest.mark.parametrize("sport", ["WNBA", "NHL", "SOCCER", "TENNIS", "MMA"])
+def test_every_registered_bridge_emits_the_selected_participant(sport):
+    scorers = {
+        "WNBA": score_wnba_team_event,
+        "NHL": score_nhl_team_event,
+        "SOCCER": score_soccer_team_event,
+        "TENNIS": score_tennis_team_event,
+        "MMA": score_mma_team_event,
+    }
+    request = _req(sport)
+    package = multisport_bridges._apply_governed_calibration(
+        request, scorers[sport](request)
+    )
+    expected = (
+        "Alpha"
+        if package["calibrated_home_lower_bound"] >= package["calibrated_away_lower_bound"]
+        else "Beta"
+    )
+    assert package["selected_participant"] == expected
+    assert validate_governed_scoring_package(package).status == PASS
+
+
+def test_away_favoured_package_publishes_the_away_side_pair_at_the_boundary():
+    evidence = _base_evidence("WNBA")
+    evidence.update(
+        {"home_win_pct": 0.28, "away_win_pct": 0.80, "home_elo": 1440, "away_elo": 1630}
+    )
+    request = _req("WNBA", evidence=evidence)
+    package = multisport_bridges._apply_governed_calibration(
+        request, score_wnba_team_event(request)
+    )
+    assert package["selected_participant"] == "Beta"
+    assert package["calibrated_away_lower_bound"] > package["calibrated_home_lower_bound"]
+    guard = evaluate_team_event_official_publication(dict(package))
+    assert guard["selected_calibrated_probability"] == package["calibrated_away_probability"]
+    assert guard["selected_calibrated_lower_bound"] == package["calibrated_away_lower_bound"]
+    assert guard["can_execute"] is False
+
+    outcome = batch_runtime._completed_registered(_row_for(package), package)
+    assert outcome["terminal_status"] == "COMPLETED"
+    assert outcome["selected_team"] == "Beta"
+    assert outcome["calibrated_probability"] == package["calibrated_away_probability"]
+    assert outcome["calibrated_lower_bound"] == package["calibrated_away_lower_bound"]
+    assert outcome["calibrated_upper_bound"] == package["calibrated_away_upper_bound"]
+    assert outcome["can_execute"] is False
+
+
+def test_selectionless_calibrated_package_still_holds_at_the_boundary():
+    request = _req("WNBA")
+    package = multisport_bridges._apply_governed_calibration(
+        request, score_wnba_team_event(request)
+    )
+    package.pop("selected_participant")
+    held = batch_runtime._completed_registered(_row_for(package), package)
+    assert held["terminal_status"] == "HELD"
+    assert "TEAM_EVENT_SELECTED_PARTICIPANT_IDENTITY_MISSING" in held["blockers"]
+    assert held["can_execute"] is False
