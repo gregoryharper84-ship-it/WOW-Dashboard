@@ -283,3 +283,34 @@ def test_nfl_completion_fault_holds_row_and_keeps_the_partial_run(monkeypatch):
     assert b["rows"][0]["code"] == "MODEL_OUTPUT_INVALID"
     assert b["rows"][1]["terminal_status"] == "COMPLETED"
     assert b["can_execute"] is False
+
+
+def test_nfl_construction_fault_is_input_class_while_scorer_fault_is_not(monkeypatch):
+    def build(row_):
+        if row_.research_run_id == "build-fail":
+            raise ValueError("identity inputs unusable")
+        return {"research_run_id": row_.research_run_id}
+
+    def score(req, **_kwargs):
+        if req["research_run_id"] == "score-fail":
+            raise ValueError("scorer exploded")
+        raise AssertionError("unexpected scoring request")
+
+    monkeypatch.setattr(team_request_runtime, "_nfl_score_request", build)
+    monkeypatch.setattr(team_request_runtime, "score_v17_team_event_request", score)
+    payload = {"rows": [
+        row(sport="NFL", league="NFL", event_key="NFL:1", research_run_id="build-fail",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+        row(sport="NFL", league="NFL", event_key="NFL:2", research_run_id="score-fail",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+    ]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows_completed"] == 0 and b["rows_held"] == 2
+    construction, scorer = b["rows"]
+    assert construction["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert construction["blockers"] == ["NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE"]
+    assert construction["detail"]["error_type"] == "ValueError"
+    assert scorer["code"] == "MODEL_SCORER_FAILED"
+    assert scorer["blockers"] == ["NFL_ROW_SCORER_FAILURE"]
+    assert scorer["detail"]["error_type"] == "ValueError"
+    assert b["can_execute"] is False

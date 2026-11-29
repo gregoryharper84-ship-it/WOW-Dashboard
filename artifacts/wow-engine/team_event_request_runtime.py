@@ -620,6 +620,11 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE")); continue
                 try:
                     req = _nfl_score_request(row)
+                except HTTPException as exc:
+                    outcomes.append(_hold_http_failure(row, exc)); continue
+                except Exception as exc:  # noqa: BLE001 - envelope construction is an input contract
+                    outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE")); continue
+                try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
                 except HTTPException as exc:
