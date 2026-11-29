@@ -20,7 +20,7 @@ from team_event_request_runtime import (
 EVENT = {"home_team": "HOME", "away_team": "AWAY"}
 
 
-def _row(sport="MLB", lane="OUTRIGHT_WIN_PROBABILITY"):
+def _row(sport="MLB", lane="OUTRIGHT_WIN_PROBABILITY", home="HOME", away="AWAY"):
     return TeamEventRequestRow(
         research_run_id="boundary-contract-test",
         objective_lane=lane,
@@ -32,8 +32,8 @@ def _row(sport="MLB", lane="OUTRIGHT_WIN_PROBABILITY"):
         timezone="America/Chicago",
         price_required_for_objective=False,
         event_start_time_utc="2026-11-06T00:00:00Z",
-        home_team="HOME",
-        away_team="AWAY",
+        home_team=home,
+        away_team=away,
     )
 
 
@@ -229,6 +229,22 @@ def test_registered_unmatched_selection_holds_instead_of_publishing_home():
     assert held["probability_publishable"] is False
     assert held["rank_eligible"] is False
     assert held["can_execute"] is False
+
+
+def test_registered_identical_participant_identity_still_takes_home_pair():
+    # Characterization, not endorsement: when the row's home and away identities
+    # normalize to the same club, both side matches succeed and the home pair is
+    # published. That is a canonical event-identity conflict owned by upstream
+    # identity resolution, so this boundary does not silently change it; pinning
+    # it keeps any future rejection a deliberate decision.
+    outcome = _completed_registered(
+        _row("NHL", home="Same Club", away="same club"),
+        _registered_package(selected_participant="Same Club"),
+    )
+    assert outcome["terminal_status"] == "COMPLETED"
+    assert outcome["selected_team"] == "Same Club"
+    assert outcome["calibrated_probability"] == 0.61
+    assert outcome["can_execute"] is False
 
 
 def test_registered_case_insensitive_side_matching_is_unchanged():
