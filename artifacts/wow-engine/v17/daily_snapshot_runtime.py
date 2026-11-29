@@ -70,6 +70,69 @@ class DailySnapshotRequest(BaseModel):
     response_mode: Literal["COMPACT", "FULL"] = "COMPACT"
 
 
+SLATE_DATE_UTC_DERIVED = "REQUESTED_SLATE_DATE_DERIVED_IN_UTC"
+
+
+def evaluate_slate_date_alignment(
+    requested_slate_date: Any,
+    requested_timezone: Any,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Compare the requested slate day with the caller's declared local day.
+
+    ``requested_slate_date`` names a calendar day in ``requested_timezone``, not
+    a UTC day. A caller that formats its date on a UTC host after 18:00 Central
+    asks for the *next* local day; the slate window then opens at local
+    midnight, the evening's games fall outside it, and every family reconciles
+    as a false empty board.
+
+    That signature -- requested day equals the caller's UTC day while its
+    declared local day is still the previous one -- is reported as
+    ``UTC_DERIVED_DATE`` so an empty board can name its cause. The request is
+    never rewritten from it: the same day is also the correct next-day slate
+    for a caller that means it, and choosing between those intents is not this
+    boundary's decision.
+    """
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    requested = str(requested_slate_date or "").strip()
+    alignment: dict[str, Any] = {
+        "requested_slate_date": requested,
+        "requested_timezone": str(requested_timezone or ""),
+        "caller_utc_date": moment.astimezone(timezone.utc).date().isoformat(),
+        "caller_local_date": None,
+        "delta_days": None,
+        "status": "TIMEZONE_INVALID",
+        "can_execute": False,
+    }
+    try:
+        local_date = moment.astimezone(ZoneInfo(str(requested_timezone))).date()
+    except Exception:  # noqa: BLE001 - an unusable zone is reported, not guessed
+        return alignment
+
+    alignment["caller_local_date"] = local_date.isoformat()
+    try:
+        requested_date = date.fromisoformat(requested)
+    except (TypeError, ValueError):
+        alignment["status"] = "REQUESTED_SLATE_DATE_INVALID"
+        return alignment
+
+    delta = (requested_date - local_date).days
+    alignment["delta_days"] = delta
+    if delta == 0:
+        alignment["status"] = "ALIGNED"
+    elif delta > 0 and requested_date.isoformat() == alignment["caller_utc_date"]:
+        alignment["status"] = "UTC_DERIVED_DATE"
+        alignment["code"] = SLATE_DATE_UTC_DERIVED
+    elif delta > 0:
+        alignment["status"] = "AHEAD_OF_CALLER_LOCAL_DATE"
+    else:
+        alignment["status"] = "BEHIND_CALLER_LOCAL_DATE"
+    return alignment
+
+
 def _render_deployed_sha() -> str | None:
     sha = str(os.getenv("RENDER_GIT_COMMIT") or "").strip().lower()
     return sha if len(sha) == 40 and all(c in "0123456789abcdef" for c in sha) else None
@@ -1117,6 +1180,21 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     except ValueError:
         return {"run_id": f"v17-daily-{uuid4()}", "terminal": True, "run_status": "RUN_INVALID_REQUEST", "rows": [], "blockers": ["REQUESTED_SLATE_DATE_INVALID"], "can_execute": False}
 
+    # The requested day is reported against the caller's own declared local
+    # day. An explicitly requested future or historical slate is legitimate, so
+    # this is a receipt rather than a rewrite of caller intent; the empty-board
+    # diagnosis below is what keeps a UTC-derived date from reading as a real
+    # no-game slate.
+    alignment = evaluate_slate_date_alignment(req.requested_slate_date, req.requested_timezone)
+    if alignment["status"] == "UTC_DERIVED_DATE":
+        logging.getLogger("wow.v17.daily_snapshot").warning(
+            "WOW_V17_DAILY_SLATE_DATE_UTC_DERIVED requested=%s caller_local=%s "
+            "requested_timezone=%s can_execute=false",
+            req.requested_slate_date,
+            alignment["caller_local_date"],
+            req.requested_timezone,
+        )
+
     run_id = f"v17-daily-{uuid4()}"
     # Server-generated, non-secret provenance; never trust a client-supplied identity.
     # The same context is persisted with every detail row, so two concurrent
@@ -1425,6 +1503,27 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     elif blockers:
         run_status = "COMPLETED_WITH_ACQUISITION_BLOCKERS"
 
+    # A zero-row board caused by asking for the UTC day must say so instead of
+    # presenting an empty slate. This annotates the run; it changes no row
+    # terminal, blocker, probability, or publication decision.
+    empty_board_diagnosis = (
+        {
+            "code": SLATE_DATE_UTC_DERIVED,
+            "requested_slate_date": req.requested_slate_date,
+            "requested_timezone": req.requested_timezone,
+            "caller_local_date": alignment["caller_local_date"],
+            "caller_utc_date": alignment["caller_utc_date"],
+            "message": (
+                "requested_slate_date matches the caller's UTC date but not its "
+                "date in requested_timezone; an empty board here may reflect the "
+                "wrong local day rather than a schedule with no games"
+            ),
+            "can_execute": False,
+        }
+        if not rows and alignment["status"] == "UTC_DERIVED_DATE"
+        else None
+    )
+
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]
     scoring_run_status = _compute_scoring_run_status(rows, stage_progression)
@@ -1439,10 +1538,12 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         "stage_progression_by_sport": stage_progression_by_sport,
         "requested_slate_date": req.requested_slate_date,
         "requested_timezone": req.requested_timezone,
+        "slate_date_alignment": alignment,
         "request_trace_id": request_context["request_trace_id"],
         "caller_class": request_context["caller_class"],
         "requested_lanes": sorted(requested_lanes),
         "rows": rows,
+        **({"empty_board_diagnosis": empty_board_diagnosis} if empty_board_diagnosis else {}),
         "reconciliation": _reconcile(rows),
         "lane_reconciliation": lane_reconciliation,
         "cross_sport_discovery_audit": cross_sport_audit,
