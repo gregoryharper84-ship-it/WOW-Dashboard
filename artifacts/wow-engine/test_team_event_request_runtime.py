@@ -195,3 +195,91 @@ def test_registered_envelope_typed_provider_failure_keeps_its_code(monkeypatch):
     assert "PROVIDER_EVIDENCE_UNAVAILABLE" in b["rows"][0]["blockers"]
     assert "TEAM_EVENT_IDENTITY_INCOMPLETE" not in b["rows"][0]["blockers"]
     assert b["rows"][0]["can_execute"] is False
+
+
+def _flaky_completion(real):
+    def complete(row_, *args):
+        if row_.research_run_id == "bad-row":
+            raise RuntimeError("completion bug")
+        return real(row_, *args)
+
+    return complete
+
+
+def test_mlb_completion_fault_holds_row_and_keeps_the_partial_run(monkeypatch):
+    monkeypatch.setattr(
+        team_request_runtime, "_completed",
+        _flaky_completion(team_request_runtime._completed),
+    )
+    payload = {"rows": [row(research_run_id="bad-row"), row(research_run_id="good-row")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["run_status"] == "RUN_PARTIAL"
+    assert b["rows_completed"] == 1 and b["rows_held"] == 1
+    assert b["rows"][0]["code"] == "MODEL_OUTPUT_INVALID"
+    assert "TEAM_EVENT_BACKEND_INVALID_RESPONSE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
+    assert b["rows"][1]["terminal_status"] == "COMPLETED"
+    assert b["can_execute"] is False
+
+
+def test_registered_completion_fault_holds_row_and_keeps_the_partial_run(monkeypatch):
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", lambda _row: object())
+    package = {
+        "calibrated_probability": 0.61,
+        "calibrated_lower_bound": 0.54,
+        "calibrated_upper_bound": 0.68,
+        "selected_participant": "Home",
+        "probability_publishable": True,
+        "rank_eligible": True,
+        "can_execute": False,
+    }
+    monkeypatch.setattr(team_request_runtime, "score_v17_team_event_request", lambda *a, **k: dict(package))
+    monkeypatch.setattr(
+        team_request_runtime, "_completed_registered",
+        _flaky_completion(team_request_runtime._completed_registered),
+    )
+    payload = {"rows": [
+        row(sport="NHL", league="NHL", event_key="NHL:1", research_run_id="bad-row",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+        row(sport="NHL", league="NHL", event_key="NHL:2", research_run_id="good-row",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+    ]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["run_status"] == "RUN_PARTIAL"
+    assert b["rows_completed"] == 1 and b["rows_held"] == 1
+    assert b["rows"][0]["code"] == "MODEL_OUTPUT_INVALID"
+    assert b["rows"][1]["terminal_status"] == "COMPLETED"
+    assert b["can_execute"] is False
+
+
+def test_nfl_completion_fault_holds_row_and_keeps_the_partial_run(monkeypatch):
+    package = {
+        "code": "GOVERNED_PROBABILITY_PUBLISHED",
+        "terminal_label": "FINAL_APPROVED",
+        "selected_participant": "Home",
+        "calibrated_selection_probability": 0.61,
+        "rank_calibrated_lower_bound": 0.55,
+        "calibrated_home_upper_bound": 0.69,
+        "probability_publishable": True,
+        "rank_eligible": True,
+        "can_execute": False,
+    }
+    monkeypatch.setattr(team_request_runtime, "_nfl_score_request", lambda _row: object())
+    monkeypatch.setattr(team_request_runtime, "score_v17_team_event_request", lambda *a, **k: dict(package))
+    monkeypatch.setattr(
+        team_request_runtime, "_completed_nfl",
+        _flaky_completion(team_request_runtime._completed_nfl),
+    )
+    payload = {"rows": [
+        row(sport="NFL", league="NFL", event_key="NFL:1", research_run_id="bad-row",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+        row(sport="NFL", league="NFL", event_key="NFL:2", research_run_id="good-row",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+    ]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["run_status"] == "RUN_PARTIAL"
+    assert b["rows_completed"] == 1 and b["rows_held"] == 1
+    assert b["rows"][0]["code"] == "MODEL_OUTPUT_INVALID"
+    assert b["rows"][1]["terminal_status"] == "COMPLETED"
+    assert b["can_execute"] is False

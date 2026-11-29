@@ -626,7 +626,10 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     outcomes.append(_hold_http_failure(row, exc)); continue
                 except Exception as exc:
                     outcomes.append(_hold_exception(row, exc, "MODEL_SCORER_FAILED", "NFL_ROW_SCORER_FAILURE")); continue
-                outcomes.append(_completed_nfl(row, scored)); continue
+                try:
+                    outcomes.append(_completed_nfl(row, scored)); continue
+                except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
+                    outcomes.append(_hold_exception(row, exc, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
             if sport != "MLB" or league != "MLB":
                 if os.getenv("WOW_V17_ACTIVE", "0") != "1":
                     outcomes.append(_held(row, "MODEL_UNAVAILABLE", "SPORT_SPECIFIC_MODEL_UNAVAILABLE")); continue
@@ -650,7 +653,10 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     outcomes.append(_hold_exception(row, exc, "MODEL_SCORER_FAILED", "TEAM_EVENT_ROW_SCORER_FAILURE")); continue
                 if not isinstance(scored, dict):
                     outcomes.append(_held(row, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
-                outcomes.append(_completed_registered(row, scored)); continue
+                try:
+                    outcomes.append(_completed_registered(row, scored)); continue
+                except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
+                    outcomes.append(_hold_exception(row, exc, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
             try:
                 with stage_timer("hydration"):
                     event = _hydrate(db_client_fn(), row)
@@ -677,7 +683,10 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 outcomes.append(_hold_exception(row, exc, "TRANSPORT_FAILURE", "ROW_SCORER_FAILURE")); continue
             if not isinstance(scored, dict):
                 outcomes.append(_held(row, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
-            outcome = _completed(row, event, scored)
+            try:
+                outcome = _completed(row, event, scored)
+            except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
+                outcomes.append(_hold_exception(row, exc, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
             if outcome.get("terminal_status") == "COMPLETED":
                 completed_cache[cache_key] = dict(outcome)
             outcomes.append(outcome)
