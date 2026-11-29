@@ -93,6 +93,20 @@ def _hold_exception(
     return _held(row, code, blocker or code, {"error_type": type(exc).__name__})
 
 
+def _construction_fault(exc: Exception) -> HTTPException:
+    """A defect in our own builder is a request failure, not a row outcome.
+
+    A held row is only visible in the response body, which incident intake never
+    reads; a 500 is what `RECONCILIATION_FAILURE` already uses for a broken
+    invariant and is what surfaces in the access log as `HTTP_5XX`.
+    """
+    return HTTPException(status_code=500, detail={
+        "code": "TEAM_EVENT_CONSTRUCTION_FAULT",
+        "error_type": type(exc).__name__,
+        "can_execute": False,
+    })
+
+
 def _identity_incomplete(row: TeamEventRequestRow) -> bool:
     """Pre-scoring identity admission shared by the NFL and registered routes."""
     return not row.event_start_time_utc or not row.home_team or not row.away_team
@@ -629,10 +643,10 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 except ValueError as exc:
                     # Identity absence is this lane's input contract.
                     outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE")); continue
-                except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
-                    # A defect in our own builder is not evidence about the
-                    # candidate, so it must not borrow the input class.
-                    outcomes.append(_hold_exception(row, exc, "TEAM_EVENT_CONSTRUCTION_FAULT")); continue
+                except Exception as exc:  # noqa: BLE001 - our own defect must stop the batch
+                    # A builder defect is not evidence about the candidate and is
+                    # invisible in a held row, so it fails the request instead.
+                    raise _construction_fault(exc) from exc
                 try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
@@ -658,11 +672,10 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     # ValueError: missing or malformed candidate inputs are an
                     # input class, not a scorer fault.
                     outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
-                except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
-                    # Anything else is a defect in our own envelope builder, not
-                    # evidence about the candidate, so it must not borrow the
-                    # input class. The exception class survives in detail.
-                    outcomes.append(_hold_exception(row, exc, "TEAM_EVENT_CONSTRUCTION_FAULT")); continue
+                except Exception as exc:  # noqa: BLE001 - our own defect must stop the batch
+                    # A builder defect is not evidence about the candidate and is
+                    # invisible in a held row, so it fails the request instead.
+                    raise _construction_fault(exc) from exc
                 try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
