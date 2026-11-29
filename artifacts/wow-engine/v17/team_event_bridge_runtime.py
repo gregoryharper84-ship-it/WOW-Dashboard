@@ -48,6 +48,7 @@ from v17.cross_sport_evidence_integrity import (
 )
 from v17.team_event_model_registry_audit import (
     certification_state,
+    fitted_artifact_backed,
     probe_sport,
     resolve_state,
 )
@@ -544,7 +545,9 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "supported_regimes": list(
                 registration.supported_regimes if registered else ()
             ),
-            "model_artifact_present": bool(probe.fitted_module) and probe.scorer_resolvable,
+            # Same definition as the audit table's fitted_artifact_backed:
+            # a fitted module counts only with its declared artifact resolver.
+            "model_artifact_present": fitted_artifact_backed(probe),
             "adapter_importable": probe.adapter_importable,
             "implementation_resolvable": probe.scorer_resolvable,
             "scorer_resolvable": bool(registered and probe.scorer_resolvable),
