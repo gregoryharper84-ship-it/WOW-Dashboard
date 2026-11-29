@@ -626,8 +626,13 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     req = _nfl_score_request(row)
                 except HTTPException as exc:
                     outcomes.append(_hold_http_failure(row, exc)); continue
-                except Exception as exc:  # noqa: BLE001 - envelope construction is an input contract
+                except ValueError as exc:
+                    # Identity absence is this lane's input contract.
                     outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE")); continue
+                except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
+                    # A defect in our own builder is not evidence about the
+                    # candidate, so it must not borrow the input class.
+                    outcomes.append(_hold_exception(row, exc, "TEAM_EVENT_CONSTRUCTION_FAULT")); continue
                 try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
@@ -648,9 +653,10 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     req = _registered_score_request(row)
                 except HTTPException as exc:
                     outcomes.append(_hold_http_failure(row, exc)); continue
-                except (ValueError, TypeError) as exc:
-                    # The identity/schema contract: missing or malformed candidate
-                    # inputs are an input class, not a scorer fault.
+                except ValueError as exc:
+                    # Identity absence and pydantic schema validation both raise
+                    # ValueError: missing or malformed candidate inputs are an
+                    # input class, not a scorer fault.
                     outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
                 except Exception as exc:  # noqa: BLE001 - one bad row must not abort the batch
                     # Anything else is a defect in our own envelope builder, not

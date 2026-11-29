@@ -161,17 +161,21 @@ def _raise_type_error(*_args, **_kwargs):
     raise TypeError("envelope shape invalid")
 
 
-def test_registered_envelope_construction_fault_keeps_the_input_class(monkeypatch):
-    # Construction failures are input contract defects regardless of exception
-    # type; only faults raised once the envelope exists are scorer failures.
+def test_registered_envelope_type_error_is_a_construction_fault(monkeypatch):
+    # Identity and schema validation raise ValueError; a TypeError can only come
+    # from calling the builder with the wrong shape, so it is our defect and must
+    # not be reported as an input insufficiency.
     monkeypatch.setenv("WOW_V17_ACTIVE", "1")
     monkeypatch.setattr(team_request_runtime, "_registered_score_request", _raise_type_error)
     payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1",
                             event_start_time_utc="2026-09-02T23:00:00Z",
                             home_team="Home", away_team="Away")]}
     b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
-    assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
-    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert b["rows"][0]["blockers"] == ["TEAM_EVENT_CONSTRUCTION_FAULT"]
+    assert b["rows"][0]["detail"]["error_type"] == "TypeError"
+    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" not in b["rows"][0]["blockers"]
+    assert b["rows"][0]["probability_publishable"] is False
     assert b["rows"][0]["can_execute"] is False
 
 
@@ -312,6 +316,37 @@ def test_nfl_completion_fault_holds_row_and_keeps_the_partial_run(monkeypatch):
     assert b["rows_completed"] == 1 and b["rows_held"] == 1
     assert b["rows"][0]["code"] == "MODEL_OUTPUT_INVALID"
     assert b["rows"][1]["terminal_status"] == "COMPLETED"
+    assert b["can_execute"] is False
+
+
+def test_nfl_builder_defects_are_faults_while_identity_value_error_is_input(monkeypatch):
+    def build(row_):
+        if row_.research_run_id == "identity-fail":
+            raise ValueError("NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE")
+        if row_.research_run_id == "type-fail":
+            raise TypeError("envelope shape invalid")
+        raise KeyError("home_team")
+
+    monkeypatch.setattr(team_request_runtime, "_nfl_score_request", build)
+    payload = {"rows": [
+        row(sport="NFL", league="NFL", event_key="NFL:1", research_run_id="identity-fail",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+        row(sport="NFL", league="NFL", event_key="NFL:2", research_run_id="type-fail",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+        row(sport="NFL", league="NFL", event_key="NFL:3", research_run_id="key-fail",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+    ]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    identity, type_fault, key_fault = b["rows"]
+    assert identity["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert identity["blockers"] == ["NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE"]
+    assert type_fault["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert type_fault["blockers"] == ["TEAM_EVENT_CONSTRUCTION_FAULT"]
+    assert type_fault["detail"]["error_type"] == "TypeError"
+    assert key_fault["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert key_fault["detail"]["error_type"] == "KeyError"
+    assert b["rows_held"] == 3 and b["rows_completed"] == 0
+    assert all(item["can_execute"] is False for item in b["rows"])
     assert b["can_execute"] is False
 
 
