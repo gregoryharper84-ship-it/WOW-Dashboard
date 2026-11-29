@@ -334,9 +334,17 @@ def artifact_chain_probe_summary(
 ) -> dict[str, Any]:
     """Small top-level probe summary for ``/health``.
 
-    Counts are per row; ``all_fresh`` covers rows that carry a declared chain
-    and are not deliberately disabled, so unprobed catalog entries (WNBA, NHL,
-    ...) do not make it permanently false. Diagnostic only: never a gate.
+    The summary does not restate the rows, it saves the reader a 13-row walk:
+    ``probe_counts`` keeps the failure *kind* visible in one key where
+    ``all_fresh`` collapses every kind into a single boolean, and
+    ``ttl_seconds`` is the one fact no row carries -- what ``fresh`` on a row
+    was measured against.  The snapshot size is deliberately absent: it is
+    already ``team_event_bridge_summary.cataloged`` in the same payload.
+
+    ``all_fresh`` covers rows that carry a declared chain and are not
+    deliberately disabled, so unprobed catalog entries (WNBA, NHL, ...) do not
+    make it permanently false; ``fresh_count`` counts fresh rows across the
+    whole snapshot. Diagnostic only: never a gate.
     """
     snapshot = dict(rows) if rows is not None else _snapshot()
     counts = {state: 0 for state in PROBE_STATES}
@@ -356,9 +364,8 @@ def artifact_chain_probe_summary(
     ]
     return {
         "contract_version": CONTRACT_VERSION,
-        "sports": len(snapshot),
         "ttl_seconds": _rows_ttl_seconds(),
-        "fresh": sum(1 for row in snapshot.values() if row.get("fresh")),
+        "fresh_count": sum(1 for row in snapshot.values() if row.get("fresh")),
         "all_fresh": bool(probeable)
         and all(bool(row.get("fresh")) for row in probeable),
         "probe_counts": counts,

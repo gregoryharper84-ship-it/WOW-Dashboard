@@ -434,7 +434,7 @@ def test_freshness_is_derived_from_probe_state_and_probed_at(monkeypatch):
     assert aged["MLB"]["probe_age_seconds"] >= 300
 
     summary = chain.artifact_chain_probe_summary(aged)
-    assert summary["fresh"] == 0
+    assert summary["fresh_count"] == 0
     assert summary["all_fresh"] is False
     assert summary["can_execute"] is False
 
@@ -460,7 +460,10 @@ def test_health_carries_freshness_and_a_probe_summary():
     assert health["MLB"]["artifact_chain_resolution"]["can_execute"] is False
 
     summary = chain.artifact_chain_probe_summary()
-    assert summary["fresh"] == 4
+    assert summary["fresh_count"] == 4
+    # The snapshot size is already team_event_bridge_summary.cataloged; the
+    # summary must not restate it.
+    assert "sports" not in summary
     assert summary["all_fresh"] is True
     assert summary["probe_counts"][PROBE_PROBED] == 4
     assert summary["ttl_seconds"] == 300
