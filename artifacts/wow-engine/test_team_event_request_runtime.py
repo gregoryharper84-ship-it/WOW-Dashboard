@@ -175,6 +175,36 @@ def test_registered_envelope_construction_fault_keeps_the_input_class(monkeypatc
     assert b["rows"][0]["can_execute"] is False
 
 
+def test_registered_construction_bug_is_not_reported_as_an_input_defect(monkeypatch):
+    # An identity/schema ValueError belongs to the input class; a KeyError from
+    # the builder itself is a construction defect and must not borrow that class.
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+
+    def build(row_):
+        if row_.research_run_id == "identity-fail":
+            raise ValueError("TEAM_EVENT_IDENTITY_INCOMPLETE")
+        raise KeyError("home_team")
+
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", build)
+    payload = {"rows": [
+        row(sport="NHL", league="NHL", event_key="NHL:1", research_run_id="identity-fail",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+        row(sport="NHL", league="NHL", event_key="NHL:2", research_run_id="bug-row",
+            event_start_time_utc="2026-09-02T23:00:00Z", home_team="Home", away_team="Away"),
+    ]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    identity, bug = b["rows"]
+    assert identity["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert identity["blockers"] == ["TEAM_EVENT_IDENTITY_INCOMPLETE"]
+    assert identity["detail"]["error_type"] == "ValueError"
+    assert bug["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert bug["blockers"] == ["TEAM_EVENT_CONSTRUCTION_FAULT"]
+    assert bug["detail"]["error_type"] == "KeyError"
+    assert bug["code"] != identity["code"]
+    assert bug["probability_publishable"] is False and bug["can_execute"] is False
+    assert b["rows_held"] == 2 and b["can_execute"] is False
+
+
 def test_registered_envelope_typed_provider_failure_keeps_its_code(monkeypatch):
     # Construction can raise a typed provider failure; it must not be relabelled
     # as an identity-input defect.
