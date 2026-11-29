@@ -46,7 +46,10 @@ for a carried-forward sport that had no prior row to reuse when the budget
 expired (``BUDGET_EXHAUSTED`` with ``stale=False``).  ``stale=True`` marks a
 prior resolution that was reused.  Consumers that need freshness must read
 ``probe_state`` (and ``probed_at``) and treat ``stale`` only as the
-carry-forward marker — never as the inverse of freshness.
+carry-forward marker — never as the inverse of freshness.  Rows therefore
+carry the derived ``fresh`` flag and ``probe_age_seconds`` so a consumer never
+has to recombine ``probe_state``, ``probed_at`` and ``stale`` itself, and
+``artifact_chain_probe_summary()`` gives ``/health`` one small aggregate.
 
 Nothing here changes probability, publication, ranking or execution: every row
 carries ``can_execute=False``, and no readiness gate consumes the resolved
@@ -240,7 +243,7 @@ PROBES: dict[str, Callable[[Any], dict[str, Any]]] = {
     "NCAAF": _probe_ncaaf,
 }
 
-_CACHE: dict[str, Any] = {"rows": {}, "expires_at": 0.0}
+_CACHE: dict[str, Any] = {"rows": {}, "expires_at": 0.0, "ttl_seconds": None}
 # Probe workers are tracked as a list, not one slot: an abandoned stuck worker
 # is still alive but must no longer count as "probing in flight".
 _PROBE_STATE: dict[str, Any] = {"workers": []}
@@ -283,6 +286,85 @@ def reset_artifact_chain_cache() -> None:
     with _LOCK:
         _CACHE["rows"] = {}
         _CACHE["expires_at"] = 0.0
+        _CACHE["ttl_seconds"] = None
+
+
+def _utcnow() -> datetime:
+    """Single clock seam for probe stamps and derived freshness."""
+    return datetime.now(timezone.utc)
+
+
+def _rows_ttl_seconds() -> int:
+    """TTL the cached rows were produced under (env default before any probe)."""
+    cached = _CACHE.get("ttl_seconds")
+    return int(cached) if isinstance(cached, int) else artifact_chain_ttl_seconds()
+
+
+def _with_freshness(
+    row: dict[str, Any], ttl_seconds: int
+) -> dict[str, Any]:
+    """Derive ``fresh`` and ``probe_age_seconds`` so consumers need not.
+
+    Freshness is ``probe_state == PROBED`` *and* a ``probed_at`` inside the TTL.
+    ``stale`` is only the carry-forward marker; a row can be neither fresh nor
+    stale (never probed).
+    """
+    age: float | None = None
+    stamp = row.get("probed_at")
+    if stamp:
+        try:
+            moment = datetime.fromisoformat(str(stamp))
+        except ValueError:
+            moment = None
+        if moment is not None:
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            age = max(0.0, (_utcnow() - moment).total_seconds())
+    row["fresh"] = bool(
+        row.get("probe_state") == PROBE_PROBED
+        and age is not None
+        and age <= ttl_seconds
+    )
+    row["probe_age_seconds"] = None if age is None else round(age, 3)
+    return row
+
+
+def artifact_chain_probe_summary(
+    rows: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Small top-level probe summary for ``/health``.
+
+    Counts are per row; ``all_fresh`` covers rows that carry a declared chain
+    and are not deliberately disabled, so unprobed catalog entries (WNBA, NHL,
+    ...) do not make it permanently false. Diagnostic only: never a gate.
+    """
+    snapshot = dict(rows) if rows is not None else _snapshot()
+    counts = {state: 0 for state in PROBE_STATES}
+    for row in snapshot.values():
+        state = str(row.get("probe_state") or PROBE_NOT_PROBED)
+        counts[state] = counts.get(state, 0) + 1
+    probeable = [
+        row
+        for row in snapshot.values()
+        if row.get("status") != NOT_DECLARED
+        and row.get("probe_state") != PROBE_DISABLED
+    ]
+    ages = [
+        float(row["probe_age_seconds"])
+        for row in snapshot.values()
+        if row.get("probe_age_seconds") is not None
+    ]
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "sports": len(snapshot),
+        "ttl_seconds": _rows_ttl_seconds(),
+        "fresh": sum(1 for row in snapshot.values() if row.get("fresh")),
+        "all_fresh": bool(probeable)
+        and all(bool(row.get("fresh")) for row in probeable),
+        "probe_counts": counts,
+        "oldest_probe_age_seconds": round(max(ages), 3) if ages else None,
+        "can_execute": False,
+    }
 
 
 def _declared(sport: str, probe: CapabilityProbe) -> bool:
@@ -324,8 +406,11 @@ def artifact_chain_evidence(
     normalized = normalize_team_event_sport(sport)
     cached = _CACHE["rows"].get(normalized)
     if cached is not None:
-        return dict(cached)
-    return _static_evidence(normalized, probe or probe_sport(normalized))
+        return _with_freshness(dict(cached), _rows_ttl_seconds())
+    return _with_freshness(
+        _static_evidence(normalized, probe or probe_sport(normalized)),
+        _rows_ttl_seconds(),
+    )
 
 
 def _production_client() -> Any:
@@ -483,7 +568,7 @@ def artifact_chain_snapshot(
         if not artifact_chain_probing_enabled() or ttl == 0:
             for row in rows.values():
                 row["probe_state"] = PROBE_DISABLED
-            _CACHE.update(rows=rows, expires_at=0.0)
+            _CACHE.update(rows=rows, expires_at=0.0, ttl_seconds=ttl)
             return _snapshot()
 
         previous = {sport: dict(row) for sport, row in _CACHE["rows"].items()}
@@ -494,6 +579,7 @@ def artifact_chain_snapshot(
             _CACHE.update(
                 rows=rows,
                 expires_at=now + min(ttl, CLIENT_UNAVAILABLE_TTL_SECONDS),
+                ttl_seconds=ttl,
             )
             return _snapshot()
 
@@ -509,7 +595,7 @@ def artifact_chain_snapshot(
             if stuck_after_seconds is None
             else max(0.0, float(stuck_after_seconds))
         )
-        stamp = datetime.now(timezone.utc).isoformat()
+        stamp = _utcnow().isoformat()
         results: dict[str, dict[str, Any]] = {}
         expected = {
             sport
@@ -588,6 +674,7 @@ def artifact_chain_snapshot(
             rows=rows,
             expires_at=now
             + (min(ttl, BUDGET_EXHAUSTED_TTL_SECONDS) if exhausted else ttl),
+            ttl_seconds=ttl,
         )
         return _snapshot()
 
@@ -613,6 +700,7 @@ __all__ = [
     "RESOLVED_AT_RUNTIME",
     "artifact_chain_evidence",
     "artifact_chain_probe_budget_seconds",
+    "artifact_chain_probe_summary",
     "artifact_chain_probing_enabled",
     "artifact_chain_snapshot",
     "artifact_chain_ttl_seconds",

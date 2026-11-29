@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import types
+from datetime import timedelta
 
 import pytest
 
@@ -400,6 +401,71 @@ def test_inflight_worker_is_not_stacked_by_the_next_refresh():
 
     assert calls == []
     assert snapshot["MLB"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+
+
+def test_freshness_is_derived_from_probe_state_and_probed_at(monkeypatch):
+    def _proven(client):
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={sport: _proven for sport in ("MLB", "NFL", "NBA", "NCAAF")},
+        ttl_seconds=300,
+        clock=lambda: 1000.0,
+    )
+
+    assert snapshot["MLB"]["probe_state"] == PROBE_PROBED
+    assert snapshot["MLB"]["fresh"] is True
+    assert snapshot["MLB"]["probe_age_seconds"] is not None
+    # Never probed: neither fresh nor stale.
+    assert snapshot["WNBA"]["fresh"] is False
+    assert snapshot["WNBA"]["probe_age_seconds"] is None
+    assert snapshot["WNBA"]["stale"] is False
+
+    # Inside the TTL window but past it: the derived flag, not the raw state,
+    # is what a consumer reads.
+    later = chain._utcnow() + timedelta(seconds=301)
+    monkeypatch.setattr(chain, "_utcnow", lambda: later)
+    aged = chain.artifact_chain_snapshot()
+
+    assert aged["MLB"]["probe_state"] == PROBE_PROBED
+    assert aged["MLB"]["fresh"] is False
+    assert aged["MLB"]["probe_age_seconds"] >= 300
+
+    summary = chain.artifact_chain_probe_summary(aged)
+    assert summary["fresh"] == 0
+    assert summary["all_fresh"] is False
+    assert summary["can_execute"] is False
+
+
+def test_health_carries_freshness_and_a_probe_summary():
+    def _proven(client):
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={sport: _proven for sport in ("MLB", "NFL", "NBA", "NCAAF")},
+        ttl_seconds=300,
+        clock=lambda: 1000.0,
+    )
+
+    from v17.team_event_bridge_runtime import team_event_bridge_health
+
+    health = team_event_bridge_health()
+    assert health["MLB"]["artifact_chain_resolution"]["fresh"] is True
+    assert health["MLB"]["artifact_chain_resolution"]["probe_age_seconds"] is not None
+    assert health["WNBA"]["artifact_chain_resolution"]["fresh"] is False
+    assert health["MLB"]["artifact_chain_resolution"]["can_execute"] is False
+
+    summary = chain.artifact_chain_probe_summary()
+    assert summary["fresh"] == 4
+    assert summary["all_fresh"] is True
+    assert summary["probe_counts"][PROBE_PROBED] == 4
+    assert summary["ttl_seconds"] == 300
+    assert summary["oldest_probe_age_seconds"] is not None
+    assert summary["can_execute"] is False
 
 
 def test_stuck_probe_worker_is_reported_as_stuck_not_as_a_budget_expiry():

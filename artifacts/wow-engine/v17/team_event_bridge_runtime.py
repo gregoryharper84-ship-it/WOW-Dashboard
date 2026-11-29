@@ -55,6 +55,7 @@ from v17.team_event_model_registry_audit import (
 )
 from v17.team_event_artifact_chain import (
     artifact_chain_evidence,
+    artifact_chain_probe_summary,
     artifact_chain_snapshot,
 )
 
@@ -571,6 +572,11 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
                 # A stuck probe worker is not a transient budget expiry; its
                 # age explains why the chain stopped resolving.
                 "probe_worker_age_seconds": chain.get("probe_worker_age_seconds"),
+                # Derived for consumers: PROBED and inside the TTL. ``stale`` is
+                # only the carry-forward marker, so a row can be neither fresh
+                # nor stale (never probed).
+                "fresh": bool(chain.get("fresh")),
+                "probe_age_seconds": chain.get("probe_age_seconds"),
                 # A reused last-good row after an exhausted probe budget is not
                 # a fresh resolution; carry that distinction to consumers.
                 "stale": bool(chain.get("stale")),
@@ -707,9 +713,10 @@ def _install_health_overlay() -> None:
         # Bounded artifact-chain probe: one client and at most one resolver
         # call per sport per TTL, only on this HTTP boundary.
         try:
-            artifact_chain_snapshot(refresh=True)
+            chain_probe = artifact_chain_snapshot(refresh=True)
         except Exception:  # noqa: BLE001 - probing must never break /health
             _LOGGER.warning("v17 artifact chain probe failed", exc_info=True)
+            chain_probe = artifact_chain_snapshot()
         bridges = team_event_bridge_health()
         return {
             **base_payload,
@@ -717,6 +724,8 @@ def _install_health_overlay() -> None:
             "runtime_generation": (
                 "V17_ACTIVE" if os.getenv("WOW_V17_ACTIVE", "0") == "1" else "V17_INACTIVE"
             ),
+            # Diagnostic only; no status or gate reads it.
+            "artifact_chain_probe_summary": artifact_chain_probe_summary(chain_probe),
             "team_event_bridges": bridges,
             "team_event_bridge_summary": {
                 "registered": sum(1 for value in bridges.values() if value["registered"]),
