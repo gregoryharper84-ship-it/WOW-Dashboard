@@ -531,3 +531,35 @@ def test_registered_scorer_invalid_context_timestamp_holds_instead_of_publishing
     assert scored["probability_publishable"] is False
     assert scored["rank_eligible"] is False
     assert scored["can_execute"] is False
+
+
+def test_registered_ncaaf_and_ncaab_bridges_report_their_bound_scorers(monkeypatch):
+    """A registered scorer must never be reported as unresolved by health.
+
+    The static audit inventory previously had no NCAAF/NCAAB declaration, so
+    these live bridges reported ``status=UP`` while claiming their scorer was
+    unresolved. Health now takes scorer resolution from registration, which is
+    the runtime truth; the inventory records repository coverage only.
+    """
+    from v17.team_event_bridge_runtime import (
+        _register_ncaab_bridge_if_available,
+        _register_ncaaf_bridge_if_available,
+    )
+
+    monkeypatch.setenv("WOW_V17_NCAAF_TEAM_EVENT_BRIDGE", "1")
+    monkeypatch.setenv("WOW_V17_NCAAB_TEAM_EVENT_BRIDGE", "1")
+    assert _register_ncaab_bridge_if_available() is True
+    assert _register_ncaaf_bridge_if_available() is True
+
+    health = team_event_bridge_health()
+    for sport in ("NCAAF", "NCAAB"):
+        assert health[sport]["registered"] is True
+        assert health[sport]["status"] == "UP"
+        assert health[sport]["scorer_resolvable"] is True
+        assert health[sport]["implementation_resolvable"] is True
+        assert health[sport]["certification_status"] == "CANDIDATE_REGISTERED_UNCERTIFIED"
+        # Neither bridge has a promoted serving artifact: NCAAF resolves its
+        # provider from the governed registry and NCAAB holds its candidate at
+        # research only. A provider module must not be reported as an artifact.
+        assert health[sport]["model_artifact_present"] is False
+        assert health[sport]["can_execute"] is False
