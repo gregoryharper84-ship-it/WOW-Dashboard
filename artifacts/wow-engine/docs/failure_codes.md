@@ -126,6 +126,18 @@ These are boundary validation defects, not model-capability failures. Every row 
 | `NFL_GOVERNED_PROBABILITY_BOUNDS_INCONSISTENT` | NFL team-event governed publication (`_completed_nfl`) | The selected fields are in-domain but `lower <= point <= upper` does not hold. | No |
 | `NFL_GOVERNED_PUBLICATION_NOT_PROVEN` | NFL team-event governed publication (`_completed_nfl`) | The package is not `probability_publishable`/`FINAL_APPROVED` and carries no more specific blocker or code, so the boundary falls back to this typed code and blocker rather than completing. | No |
 
+## Team-event row scorer and identity blockers
+
+Batch-route defects that occur before or during fitted scoring. They are not `MODEL_UNAVAILABLE`: a selected model or bridge was invoked (or its identity inputs were absent), which is a different class from absent capability. `can_execute` stays false and the row is never published or ranked. Regression: `test_team_event_request_runtime.py`.
+
+| Code | Owning lane/stage | Exact condition | Rank eligible? |
+|---|---|---|---:|
+| `TEAM_EVENT_ROW_SCORER_FAILURE` | LLP batch route, registered non-MLB sport | The registered bridge scorer raised an untyped exception rather than a typed `HTTPException`; row terminates `HELD` with `MODEL_SCORER_FAILED` and `model_invoked=true`. | No |
+| `NFL_ROW_SCORER_FAILURE` | NFL row path | The NFL scorer raised an untyped exception; row terminates `HELD` with `MODEL_SCORER_FAILED`. | No |
+| `ROW_SCORER_FAILURE` | MLB row path | The MLB scorer raised an untyped exception; row terminates `HELD` with `TRANSPORT_FAILURE`. Sporting probability is absent, not zero. | No |
+| `TEAM_EVENT_IDENTITY_INCOMPLETE` | Registered sport row admission | Kickoff time, home team or away team is absent before scoring; row terminates `HELD` with `MODEL_INPUTS_INSUFFICIENT`. | No |
+| `NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE` | NFL row admission | Kickoff time, home team or away team is absent before NFL scoring; row terminates `HELD` with `MODEL_INPUTS_INSUFFICIENT`. | No |
+
 ## Existing provider/discovery statuses preserved by V17
 
 The following existing statuses remain authoritative in their owning modules and are intentionally not collapsed into the generic codes above: `NO_CONFIGURED_DISCOVERY_FEED`, `PROVIDER_REQUEST_FAILED`, `PROVIDER_RATE_LIMITED`, `PROVIDER_SCHEMA_FAILURE`, `DISCOVERY_BUDGET_EXHAUSTED`, `EVENT_WRONG_DATE`, `EVENT_STARTED_OR_FINAL`, `EVENT_CANCELLED_OR_POSTPONED`, and `EVENT_IDENTITY_UNRESOLVED`.

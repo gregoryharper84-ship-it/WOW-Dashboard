@@ -104,6 +104,13 @@ def test_team_event_selection_contract_codes_are_registered():
         r'"(GOVERNED_PROBABILITY_(?:FIELDS_INVALID|BOUNDS_INCONSISTENT))"', source
     ))
     codes |= set(re.findall(r'"(NFL_GOVERNED_[A-Z_]+)"', source))
+    codes |= set(re.findall(
+        r'"(TEAM_EVENT_(?:ROW_SCORER_FAILURE|IDENTITY_INCOMPLETE))"', source
+    ))
+    codes |= set(re.findall(
+        r'"(NFL_(?:ROW_SCORER_FAILURE|SCOUT_EVENT_IDENTITY_INCOMPLETE))"', source
+    ))
+    codes |= {"ROW_SCORER_FAILURE"} if '"ROW_SCORER_FAILURE"' in source else set()
     assert codes, "expected the selection contract to emit typed codes"
     undocumented = sorted(code for code in codes if f"`{code}`" not in registry)
     assert not undocumented, undocumented

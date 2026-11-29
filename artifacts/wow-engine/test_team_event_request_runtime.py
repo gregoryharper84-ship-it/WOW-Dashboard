@@ -1,5 +1,6 @@
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+import team_event_request_runtime as team_request_runtime
 from team_event_request_runtime import install_team_event_request_routes
 
 EVENT = {"official_event_id":"123","official_date":"2026-09-02",
@@ -60,6 +61,7 @@ def test_one_row_failure_is_partial():
 def test_certified_nfl_lane_with_incomplete_identity_is_inputs_insufficient():
     b=client(DB([EVENT])).post("/score-team-event-request",json={"rows":[row(sport="NFL",league="NFL",event_key="NFL:1")]}).json()
     assert b["rows"][0]["code"]=="MODEL_INPUTS_INSUFFICIENT"
+    assert "NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE" in b["rows"][0]["blockers"]
     assert b["rows"][0]["probability_publishable"] is False
     assert b["rows"][0]["can_execute"] is False
 
@@ -67,4 +69,56 @@ def test_genuinely_unsupported_sport_is_model_unavailable():
     b=client(DB([EVENT])).post("/score-team-event-request",json={"rows":[row(sport="NHL",league="NHL",event_key="NHL:1")]}).json()
     assert b["rows"][0]["code"]=="MODEL_UNAVAILABLE"
     assert b["rows"][0]["probability_publishable"] is False
+    assert b["rows"][0]["can_execute"] is False
+
+
+def _boom(*_args, **_kwargs):
+    raise RuntimeError("scorer exploded")
+
+
+def test_nfl_row_scorer_failure_keeps_its_typed_blocker(monkeypatch):
+    monkeypatch.setattr(team_request_runtime, "_nfl_score_request", lambda _row: object())
+    monkeypatch.setattr(team_request_runtime, "score_v17_team_event_request", _boom)
+    payload = {"rows": [row(sport="NFL", league="NFL", event_key="NFL:1",
+                            event_start_time_utc="2026-09-02T23:00:00Z",
+                            home_team="Home", away_team="Away")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "MODEL_SCORER_FAILED"
+    assert "NFL_ROW_SCORER_FAILURE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
+
+
+def test_registered_row_scorer_failure_keeps_its_typed_blocker(monkeypatch):
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", lambda _row: object())
+    monkeypatch.setattr(team_request_runtime, "score_v17_team_event_request", _boom)
+    payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1",
+                            event_start_time_utc="2026-09-02T23:00:00Z",
+                            home_team="Home", away_team="Away")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "MODEL_SCORER_FAILED"
+    assert "TEAM_EVENT_ROW_SCORER_FAILURE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
+
+
+def test_registered_identity_incomplete_keeps_its_typed_blocker(monkeypatch):
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
+
+
+def test_mlb_row_scorer_failure_keeps_its_typed_blocker():
+    class Exploding(API):
+        @staticmethod
+        def score_event(_req):
+            raise RuntimeError("boom")
+
+    b = client(DB([EVENT]), Exploding).post(
+        "/score-team-event-request", json={"rows": [row()]}
+    ).json()
+    assert b["rows"][0]["code"] == "TRANSPORT_FAILURE"
+    assert "ROW_SCORER_FAILURE" in b["rows"][0]["blockers"]
     assert b["rows"][0]["can_execute"] is False
