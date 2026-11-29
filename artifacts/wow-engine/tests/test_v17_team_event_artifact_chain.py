@@ -24,6 +24,7 @@ from v17.team_event_artifact_chain import (
     PROBE_FAILED,
     PROBE_NOT_PROBED,
     PROBE_PROBED,
+    PROBE_WORKER_STUCK,
     RESOLVED_AT_RUNTIME,
 )
 from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
@@ -61,12 +62,16 @@ def _isolated_chain_cache(monkeypatch):
     monkeypatch.delenv(chain.ENV_PROBE_ENABLED, raising=False)
     monkeypatch.delenv(chain.ENV_TTL_SECONDS, raising=False)
     monkeypatch.delenv(chain.ENV_PROBE_BUDGET_SECONDS, raising=False)
+    monkeypatch.delenv(chain.ENV_STUCK_AFTER_SECONDS, raising=False)
     chain.reset_artifact_chain_cache()
+    chain._PROBE_STATE["workers"] = []
+    chain._PROBE_STATE["abandoned"] = 0
     yield
+    for worker in list(chain._PROBE_STATE["workers"]):
+        worker["thread"].join(2.0)
+    chain._PROBE_STATE["workers"] = []
+    chain._PROBE_STATE["abandoned"] = 0
     chain.reset_artifact_chain_cache()
-    thread = chain._PROBE_STATE.get("thread")
-    if thread is not None:
-        thread.join(2.0)
 
 
 def test_declared_chains_are_reported_without_probing():
@@ -397,6 +402,141 @@ def test_inflight_worker_is_not_stacked_by_the_next_refresh():
 
     assert calls == []
     assert snapshot["MLB"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+
+
+def test_stuck_probe_worker_is_reported_as_stuck_not_as_a_budget_expiry():
+    chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": lambda client: chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)},
+        ttl_seconds=300,
+        clock=lambda: 1000.0,
+    )
+
+    first_release = threading.Event()
+    first_started = threading.Event()
+
+    def _hangs(client):
+        first_started.set()
+        first_release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    # One overrun is an ordinary budget expiry, not a hang.
+    transient = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _hangs},
+        ttl_seconds=300,
+        probe_budget_seconds=0.1,
+        clock=lambda: 1301.0,
+    )
+    assert first_started.wait(2.0)
+    assert transient["MLB"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+    assert transient["MLB"]["probe_worker_age_seconds"] is None
+
+    # The worker is still alive past the stuck threshold: that is a hang, and
+    # the row must say so instead of repeating the transient state forever.
+    time.sleep(0.02)
+    second_release = threading.Event()
+
+    def _also_hangs(client):
+        second_release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    stuck = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _also_hangs},
+        ttl_seconds=300,
+        probe_budget_seconds=0.1,
+        stuck_after_seconds=0.01,
+        clock=lambda: 1600.0,
+    )
+    first_release.set()
+    second_release.set()
+
+    assert stuck["MLB"]["status"] == PROMOTION_PROVEN
+    assert stuck["MLB"]["probe_state"] == PROBE_WORKER_STUCK
+    assert stuck["MLB"]["stale"] is True
+    assert stuck["MLB"]["probe_worker_age_seconds"] >= 0.01
+    assert stuck["MLB"]["can_execute"] is False
+    assert chain._PROBE_STATE["abandoned"] >= 1
+
+
+def test_stuck_probe_worker_is_replaced_so_probing_recovers():
+    release = threading.Event()
+
+    def _hangs(client):
+        release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _hangs},
+        ttl_seconds=300,
+        probe_budget_seconds=0.1,
+        clock=lambda: 1000.0,
+    )
+    time.sleep(0.02)
+    calls = []
+
+    def _recovers(client):
+        calls.append("MLB")
+        return chain._evidence(
+            PROMOTION_PROVEN, PROBE_PROBED, lifecycle_state="CHAMPION"
+        )
+
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _recovers},
+        ttl_seconds=300,
+        probe_budget_seconds=1.0,
+        stuck_after_seconds=0.01,
+        clock=lambda: 1301.0,
+    )
+    release.set()
+
+    assert calls == ["MLB"]
+    assert snapshot["MLB"]["status"] == PROMOTION_PROVEN
+    assert snapshot["MLB"]["probe_state"] == PROBE_PROBED
+    assert snapshot["MLB"]["stale"] is False
+    assert snapshot["MLB"]["probe_worker_age_seconds"] is None
+    assert chain._PROBE_STATE["abandoned"] >= 1
+    assert snapshot["MLB"]["can_execute"] is False
+
+
+def test_stuck_probe_workers_never_accumulate_past_the_cap():
+    release = threading.Event()
+
+    def _hangs(client):
+        release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    snapshot = {}
+    for tick in range(6):
+        snapshot = chain.artifact_chain_snapshot(
+            refresh=True,
+            client=object(),
+            probes={"MLB": _hangs},
+            ttl_seconds=60,
+            probe_budget_seconds=0.05,
+            stuck_after_seconds=0.0,
+            clock=lambda: 1000.0 + tick * 100,
+        )
+        time.sleep(0.01)
+
+    alive = [
+        worker
+        for worker in chain._PROBE_STATE["workers"]
+        if worker["thread"].is_alive()
+    ]
+    release.set()
+
+    assert len(alive) <= chain.MAX_LIVE_PROBE_WORKERS
+    assert snapshot["MLB"]["probe_state"] == PROBE_WORKER_STUCK
+    assert all(row["can_execute"] is False for row in snapshot.values())
 
 
 def test_health_rows_expose_the_chain_and_stay_non_executable():

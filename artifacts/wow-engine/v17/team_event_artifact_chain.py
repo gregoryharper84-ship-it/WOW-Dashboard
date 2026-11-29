@@ -28,6 +28,14 @@ and the affected sports report ``probe_state="BUDGET_EXHAUSTED"`` (with
 therefore delay health by at most the budget, not by the client library's
 timeout across four resolvers.
 
+A budget expiry is transient; a resolver call that never returns is not.  A
+worker still alive after ``WOW_V17_ARTIFACT_CHAIN_STUCK_AFTER_SECONDS`` (default
+60s) is reported as ``probe_state="WORKER_STUCK"`` with its age, so a process
+that can never probe again is distinguishable from one that merely overran a
+budget.  The stuck worker is then abandoned and replaced so probing recovers;
+live workers are capped (``MAX_LIVE_PROBE_WORKERS``) so a permanently hung
+registry cannot accumulate threads.
+
 ``WOW_V17_ARTIFACT_CHAIN_PROBE=0`` disables probing entirely.
 
 Freshness rule.  A row is fresh only when ``probe_state == "PROBED"`` and its
@@ -77,6 +85,9 @@ PROBE_DISABLED = "DISABLED"
 PROBE_CLIENT_UNAVAILABLE = "CLIENT_UNAVAILABLE"
 PROBE_FAILED = "FAILED"
 PROBE_BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+# A worker that outlived the stuck threshold is not a transient budget expiry:
+# it may never return, so probing would stay skipped for the process lifetime.
+PROBE_WORKER_STUCK = "WORKER_STUCK"
 PROBE_STATES = (
     PROBE_NOT_PROBED,
     PROBE_PROBED,
@@ -84,6 +95,7 @@ PROBE_STATES = (
     PROBE_CLIENT_UNAVAILABLE,
     PROBE_FAILED,
     PROBE_BUDGET_EXHAUSTED,
+    PROBE_WORKER_STUCK,
 )
 
 PROBED_SPORTS = ("MLB", "NFL", "NBA", "NCAAF")
@@ -96,11 +108,18 @@ RESOLVER_SYMBOLS = {
 ENV_TTL_SECONDS = "WOW_V17_ARTIFACT_CHAIN_TTL_SECONDS"
 ENV_PROBE_ENABLED = "WOW_V17_ARTIFACT_CHAIN_PROBE"
 ENV_PROBE_BUDGET_SECONDS = "WOW_V17_ARTIFACT_CHAIN_PROBE_BUDGET_SECONDS"
+ENV_STUCK_AFTER_SECONDS = "WOW_V17_ARTIFACT_CHAIN_STUCK_AFTER_SECONDS"
 DEFAULT_TTL_SECONDS = 300
 MAX_TTL_SECONDS = 3600
 DEFAULT_PROBE_BUDGET_SECONDS = 2.5
 MIN_PROBE_BUDGET_SECONDS = 0.1
 MAX_PROBE_BUDGET_SECONDS = 30.0
+DEFAULT_STUCK_AFTER_SECONDS = 60.0
+MIN_STUCK_AFTER_SECONDS = 0.5
+MAX_STUCK_AFTER_SECONDS = 3600.0
+# One worker may be in flight, plus one abandoned worker from a previous hang.
+# Past that a permanently hung registry must not accumulate threads.
+MAX_LIVE_PROBE_WORKERS = 2
 # An unavailable database client is cached briefly: long enough to stop a
 # polling loop from retrying, short enough to recover without a restart.
 CLIENT_UNAVAILABLE_TTL_SECONDS = 30
@@ -118,6 +137,7 @@ def _evidence(
     lifecycle_state: str | None = None,
     probe_error: str | None = None,
     probed_at: str | None = None,
+    probe_worker_age_seconds: float | None = None,
 ) -> dict[str, Any]:
     return {
         "contract_version": CONTRACT_VERSION,
@@ -128,6 +148,8 @@ def _evidence(
         "lifecycle_state": lifecycle_state,
         "probe_error": probe_error,
         "probed_at": probed_at,
+        # Only set when a stuck worker's age explains the probe state.
+        "probe_worker_age_seconds": probe_worker_age_seconds,
         "stale": False,
         "probability_publishable": False,
         "can_execute": False,
@@ -219,7 +241,9 @@ PROBES: dict[str, Callable[[Any], dict[str, Any]]] = {
 }
 
 _CACHE: dict[str, Any] = {"rows": {}, "expires_at": 0.0}
-_PROBE_STATE: dict[str, Any] = {"thread": None}
+# Probe workers are tracked as a list, not one slot: an abandoned stuck worker
+# is still alive but must no longer count as "probing in flight".
+_PROBE_STATE: dict[str, Any] = {"workers": [], "abandoned": 0}
 _LOCK = threading.Lock()
 
 
@@ -243,6 +267,15 @@ def artifact_chain_probe_budget_seconds() -> float:
     except ValueError:
         value = DEFAULT_PROBE_BUDGET_SECONDS
     return max(MIN_PROBE_BUDGET_SECONDS, min(MAX_PROBE_BUDGET_SECONDS, value))
+
+
+def artifact_chain_stuck_after_seconds() -> float:
+    raw = str(os.getenv(ENV_STUCK_AFTER_SECONDS, "") or "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_STUCK_AFTER_SECONDS
+    except ValueError:
+        value = DEFAULT_STUCK_AFTER_SECONDS
+    return max(MIN_STUCK_AFTER_SECONDS, min(MAX_STUCK_AFTER_SECONDS, value))
 
 
 def reset_artifact_chain_cache() -> None:
@@ -348,8 +381,15 @@ def _carry_forward(
     results: Mapping[str, dict[str, Any]],
     previous: Mapping[str, dict[str, Any]],
     probes: Mapping[str, Callable[[Any], dict[str, Any]]],
+    *,
+    probe_state: str = PROBE_BUDGET_EXHAUSTED,
+    worker_age_seconds: float | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Adopt completed probes; keep the last good row for the rest."""
+    """Adopt completed probes; keep the last good row for the rest.
+
+    ``probe_state`` labels what is left over: a transient budget expiry, or a
+    probe worker that outlived the stuck threshold.
+    """
     for sport, row in rows.items():
         if sport in results:
             rows[sport] = results[sport]
@@ -360,25 +400,52 @@ def _carry_forward(
         if prior is not None:
             rows[sport] = {
                 **prior,
-                "probe_state": PROBE_BUDGET_EXHAUSTED,
+                "probe_state": probe_state,
+                "probe_worker_age_seconds": worker_age_seconds,
                 "stale": True,
             }
         else:
             # Nothing was reused because there was no last-good row.
             # ``stale=False`` here is not a freshness claim (see the module
-            # freshness rule); the exhausted ``probe_state`` is what tells a
-            # consumer the probe did not complete.
+            # freshness rule); the probe state is what tells a consumer the
+            # probe did not complete.
             rows[sport] = {
                 **row,
-                "probe_state": PROBE_BUDGET_EXHAUSTED,
+                "probe_state": probe_state,
+                "probe_worker_age_seconds": worker_age_seconds,
                 "stale": False,
             }
     return rows
 
 
-def _probe_thread_alive() -> bool:
-    thread = _PROBE_STATE.get("thread")
-    return bool(thread is not None and thread.is_alive())
+def _probe_worker_state() -> dict[str, Any]:
+    """Live probe workers, split into in-flight and abandoned.
+
+    A worker stuck in a resolver call keeps ``is_alive()`` true for the process
+    lifetime, so its age is the only honest signal that it will never finish.
+    """
+    now = time.monotonic()
+    live = [w for w in _PROBE_STATE["workers"] if w["thread"].is_alive()]
+    _PROBE_STATE["workers"] = live
+    ages = [
+        max(0.0, now - float(worker["started_at"]))
+        for worker in live
+        if not worker.get("abandoned")
+    ]
+    abandoned_ages = [
+        max(0.0, now - float(worker["started_at"]))
+        for worker in live
+        if worker.get("abandoned")
+    ]
+    return {
+        "in_flight": sum(1 for worker in live if not worker.get("abandoned")),
+        "abandoned_alive": len(abandoned_ages),
+        "oldest_age_seconds": max(ages) if ages else None,
+        "oldest_abandoned_age_seconds": (
+            max(abandoned_ages) if abandoned_ages else None
+        ),
+        "abandoned_total": int(_PROBE_STATE["abandoned"]),
+    }
 
 
 def artifact_chain_snapshot(
@@ -388,6 +455,7 @@ def artifact_chain_snapshot(
     probes: Mapping[str, Callable[[Any], dict[str, Any]]] | None = None,
     ttl_seconds: int | None = None,
     probe_budget_seconds: float | None = None,
+    stuck_after_seconds: float | None = None,
     clock: Callable[[], float] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return chain state for every cataloged sport.
@@ -401,6 +469,12 @@ def artifact_chain_snapshot(
     Rows prove freshness only through ``probe_state == PROBED`` plus a
     ``probed_at`` inside the TTL; ``stale`` marks a reused row and must not be
     read as the inverse of freshness.
+
+    When a probe worker has been alive longer than the stuck threshold, the
+    refresh reports ``WORKER_STUCK`` (with the worker's age) instead of the
+    transient ``BUDGET_EXHAUSTED``, abandons that worker and starts a
+    replacement so probing can recover.  ``stuck_after_seconds`` overrides the
+    threshold for tests.
     """
     if not refresh:
         return _snapshot()
@@ -438,6 +512,11 @@ def artifact_chain_snapshot(
             else float(probe_budget_seconds)
         )
         budget = max(0.0, budget)
+        stuck_after = (
+            artifact_chain_stuck_after_seconds()
+            if stuck_after_seconds is None
+            else max(0.0, float(stuck_after_seconds))
+        )
         stamp = datetime.now(timezone.utc).isoformat()
         results: dict[str, dict[str, Any]] = {}
         expected = {
@@ -447,7 +526,36 @@ def artifact_chain_snapshot(
             and rows[sport]["status"] != NOT_DECLARED
         }
 
-        if budget > 0 and not _probe_thread_alive():
+        workers = _probe_worker_state()
+        oldest = workers["oldest_age_seconds"]
+        stuck_age = oldest if oldest is not None and oldest >= stuck_after else None
+        # An abandoned worker that is still alive is a hang already observed,
+        # even when the replacement has not overrun its own threshold yet.
+        hang_age = (
+            stuck_age
+            if stuck_age is not None
+            else workers["oldest_abandoned_age_seconds"]
+        )
+        live_total = workers["in_flight"] + workers["abandoned_alive"]
+        if workers["in_flight"] == 0:
+            may_start = workers["abandoned_alive"] + 1 <= MAX_LIVE_PROBE_WORKERS
+        else:
+            # An in-flight worker younger than the threshold is respected.
+            # One older than it will not return in a useful window: abandon it
+            # and probe again, so a single permanent hang cannot disable the
+            # chain probe for the process lifetime.
+            may_start = (
+                stuck_age is not None
+                and live_total + 1 <= MAX_LIVE_PROBE_WORKERS
+            )
+
+        thread = None
+        if budget > 0 and may_start:
+            if stuck_age is not None:
+                for worker in _PROBE_STATE["workers"]:
+                    if not worker.get("abandoned"):
+                        worker["abandoned"] = True
+                        _PROBE_STATE["abandoned"] += 1
             deadline = time.monotonic() + budget
 
             def _work() -> None:
@@ -464,15 +572,35 @@ def artifact_chain_snapshot(
                 name="v17-artifact-chain-probe",
                 daemon=True,
             )
-            _PROBE_STATE["thread"] = thread
+            _PROBE_STATE["workers"].append(
+                {
+                    "thread": thread,
+                    "started_at": time.monotonic(),
+                    "abandoned": False,
+                }
+            )
             thread.start()
             thread.join(budget)
-        else:
-            # A budget of zero, or a previous probe worker still stuck in a
-            # resolver call: never stack another worker against the registry.
-            thread = None
+        elif budget <= 0:
+            # Probing disabled for this call: nothing ran, so no worker can be
+            # blamed for the missing evidence.
+            stuck_age = None
+            hang_age = None
 
-        rows = _carry_forward(rows, results, previous, probe_map)
+        rows = _carry_forward(
+            rows,
+            results,
+            previous,
+            probe_map,
+            probe_state=(
+                PROBE_WORKER_STUCK
+                if hang_age is not None
+                else PROBE_BUDGET_EXHAUSTED
+            ),
+            worker_age_seconds=(
+                round(hang_age, 3) if hang_age is not None else None
+            ),
+        )
         complete = expected.issubset(results)
         exhausted = not complete or (
             thread is not None and thread.is_alive()
@@ -496,6 +624,8 @@ __all__ = [
     "PROBED_SPORTS",
     "PROBE_BUDGET_EXHAUSTED",
     "PROBE_CLIENT_UNAVAILABLE",
+    "PROBE_WORKER_STUCK",
+    "artifact_chain_stuck_after_seconds",
     "PROBE_DISABLED",
     "PROBE_FAILED",
     "PROBE_NOT_PROBED",

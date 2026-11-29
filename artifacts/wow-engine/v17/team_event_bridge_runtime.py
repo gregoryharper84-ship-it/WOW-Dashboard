@@ -568,6 +568,9 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
                 "lifecycle_state": chain["lifecycle_state"],
                 "probe_error": chain["probe_error"],
                 "probed_at": chain["probed_at"],
+                # A stuck probe worker is not a transient budget expiry; its
+                # age explains why the chain stopped resolving.
+                "probe_worker_age_seconds": chain.get("probe_worker_age_seconds"),
                 # A reused last-good row after an exhausted probe budget is not
                 # a fresh resolution; carry that distinction to consumers.
                 "stale": bool(chain.get("stale")),
