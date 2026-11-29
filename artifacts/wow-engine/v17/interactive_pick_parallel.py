@@ -20,7 +20,7 @@ import logging
 import os
 from typing import Any, Optional
 
-from fastapi import Header
+from fastapi import Header, HTTPException
 
 import pick_request_runtime_core as pick_runtime
 from pick_request_runtime_core import PickRequestBatch
@@ -97,6 +97,19 @@ def _held_row_codes(merged: dict[str, Any]) -> list[str]:
         and row.get("code")
     }
     return sorted(codes)
+
+
+def _construction_fault(exc: Exception) -> HTTPException:
+    """A defect in our own parser or merge fails the request, not the row.
+
+    A row outcome lives only in the response body, where incident intake never
+    reads it; a 500 is what surfaces in the access log as `HTTP_5XX`.
+    """
+    return HTTPException(status_code=500, detail={
+        "code": "TEAM_EVENT_CONSTRUCTION_FAULT",
+        "error_type": type(exc).__name__,
+        "can_execute": False,
+    })
 
 
 def _extract_single_outcome(row: Any, index: int, response: Any) -> dict[str, Any]:
@@ -254,17 +267,25 @@ def install_interactive_pick_parallel_wrapper(app: Any, *, market_api: Any) -> b
                 for future in as_completed(pending):
                     index, row = pending[future]
                     try:
-                        results[index] = _extract_single_outcome(row, index, future.result())
-                    except Exception as exc:
+                        response = future.result()
+                    except Exception as exc:  # noqa: BLE001 - the endpoint itself failed
                         results[index] = _unexpected_row_failure(row, index, exc)
+                        continue
+                    try:
+                        results[index] = _extract_single_outcome(row, index, response)
+                    except Exception as exc:  # noqa: BLE001 - our own parser defect
+                        raise _construction_fault(exc) from exc
 
         outcomes = [
             results.get(index)
             or _unexpected_row_failure(row, index, RuntimeError("ROW_RESULT_MISSING"))
             for index, row in enumerate(prepared.rows)
         ]
-        with stage_timer("reconciliation"):
-            merged = _merge_compact_response(prepared, outcomes, workers=max_workers)
+        try:
+            with stage_timer("reconciliation"):
+                merged = _merge_compact_response(prepared, outcomes, workers=max_workers)
+        except Exception as exc:  # noqa: BLE001 - our own merge defect
+            raise _construction_fault(exc) from exc
         _LOG.warning(
             "WOW_V17_INTERACTIVE_SCORING status=PARALLEL rows_in=%s workers=%s completed=%s held=%s rejected=%s reconciliation=%s codes=%s can_execute=false",
             merged.get("rows_in"),

@@ -213,3 +213,78 @@ def test_held_row_codes_ignores_completed_rows():
         {"terminal_status": "HELD"},
     ]}
     assert subject._held_row_codes(merged) == ["ROW_SCORING_UNAVAILABLE"]
+
+
+def _parallel_app(monkeypatch, endpoint):
+    monkeypatch.setenv("WOW_INTERACTIVE_PROP_SCORE_WORKERS", "2")
+    monkeypatch.setattr(subject, "prehydrate_batch", lambda batch, market_api: batch)
+    monkeypatch.setattr(subject, "annotate_request", lambda **kwargs: None)
+    monkeypatch.setattr(subject, "enforce_top10_completion", lambda response, rows: response)
+    monkeypatch.setattr(
+        subject.pick_runtime, "_apply_portfolio_governance",
+        lambda request_id, scored_legs: None,
+    )
+    app = FastAPI()
+    app.post("/score-pick-request")(endpoint)
+    assert subject.install_interactive_pick_parallel_wrapper(app, market_api=object()) is True
+    return TestClient(app)
+
+
+def _post_compact(client):
+    return client.post(
+        "/score-pick-request",
+        json={"request_id": "split", "response_mode": "COMPACT",
+              "rows": [_row("a"), _row("b")]},
+    )
+
+
+def test_endpoint_failure_still_terminates_the_row(monkeypatch):
+    def endpoint(batch: PickRequestBatch):
+        return {"rows": [{"row_key": batch.rows[0].row_key, "terminal_status": "COMPLETED"}],
+                "can_execute": False}
+
+    client = _parallel_app(monkeypatch, endpoint)
+    monkeypatch.setattr(
+        subject, "_invoke_captured_endpoint",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("upstream blew up")),
+    )
+    body = _post_compact(client).json()
+    assert body["rows_held"] == 2
+    assert {row["code"] for row in body["rows"]} == {"ROW_SCORING_UNAVAILABLE"}
+    assert body["can_execute"] is False
+
+
+def test_extraction_defect_fails_the_request(monkeypatch):
+    def endpoint(batch: PickRequestBatch):
+        return {"rows": [{"row_key": batch.rows[0].row_key}], "can_execute": False}
+
+    client = _parallel_app(monkeypatch, endpoint)
+    monkeypatch.setattr(
+        subject, "_extract_single_outcome",
+        lambda *_a, **_k: (_ for _ in ()).throw(KeyError("rows")),
+    )
+    resp = _post_compact(client)
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert detail["error_type"] == "KeyError"
+    assert detail["can_execute"] is False
+    assert "ROW_SCORING_UNAVAILABLE" not in resp.text
+
+
+def test_compact_merge_defect_fails_the_request(monkeypatch):
+    def endpoint(batch: PickRequestBatch):
+        return {"rows": [{"row_key": batch.rows[0].row_key, "terminal_status": "HELD"}],
+                "can_execute": False}
+
+    client = _parallel_app(monkeypatch, endpoint)
+    monkeypatch.setattr(
+        subject, "_merge_compact_response",
+        lambda *_a, **_k: (_ for _ in ()).throw(TypeError("merge shape invalid")),
+    )
+    resp = _post_compact(client)
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert detail["error_type"] == "TypeError"
+    assert detail["can_execute"] is False
