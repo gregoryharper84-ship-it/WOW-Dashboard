@@ -918,7 +918,8 @@ def install_cross_sport_discovery_evidence_handoff() -> bool:
                     ),
                     sport_specific_evidence=evidence,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except ValueError as exc:
+                # Identity/schema validation: a malformed candidate, not a fault.
                 return {
                     "code": "MODEL_INPUTS_INSUFFICIENT",
                     "blockers": ["TEAM_EVENT_REQUEST_CONTRACT_INVALID"],
@@ -932,6 +933,14 @@ def install_cross_sport_discovery_evidence_handoff() -> bool:
                     "rank_eligible": False,
                     "can_execute": False,
                 }
+            except Exception as exc:  # noqa: BLE001 - our own defect must stop the request
+                # Mirrors the Daily runtime: a builder defect fails the request
+                # instead of borrowing the input contract for one row.
+                raise HTTPException(status_code=500, detail={
+                    "code": "TEAM_EVENT_CONSTRUCTION_FAULT",
+                    "error_type": type(exc).__name__,
+                    "can_execute": False,
+                }) from exc
             try:
                 return daily.score_team_event_request(
                     request,

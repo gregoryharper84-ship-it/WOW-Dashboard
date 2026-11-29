@@ -1351,6 +1351,10 @@ def route_discovered_slate(
             # model/input/identity code. Preserve it instead of inventing an
             # invocation failure; only untyped exceptions become scorer failures.
             native_detail = getattr(exc, "detail", None)
+            if isinstance(native_detail, Mapping) and native_detail.get("code") == "TEAM_EVENT_CONSTRUCTION_FAULT":
+                # Our own builder broke; that is a request-level defect, not
+                # evidence about this row, so it must not become a row outcome.
+                raise
             if isinstance(native_detail, Mapping) and native_detail.get("code"):
                 payload = {
                     **dict(native_detail),

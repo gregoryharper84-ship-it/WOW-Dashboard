@@ -837,3 +837,26 @@ def test_winner_market_ids_are_never_guessed(monkeypatch):
 
     monkeypatch.setenv("WOW_RUNDOWN_MARKET_ID_MAP_JSON", json.dumps({"1": "moneyline", "2": "spread"}))
     assert sources.rundown_winner_market_ids() == ("1",)
+
+
+def test_rt_a21_a_construction_fault_aborts_the_request_instead_of_joining_the_batch():
+    def builder_fault(event, model):
+        raise HTTPException(status_code=500, detail={
+            "code": "TEAM_EVENT_CONSTRUCTION_FAULT",
+            "error_type": "KeyError",
+            "can_execute": False,
+        })
+
+    _register("NFL", lambda *a, **k: _valid_package("nfl"))
+    with pytest.raises(HTTPException) as caught:
+        _scan({"NFL": [_discovered("NFL", "nfl-1")]}, score_row=builder_fault, sports=("NFL",))
+    assert caught.value.status_code == 500
+    assert caught.value.detail["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+
+    # The same per-row boundary still absorbs a genuine scorer failure.
+    _, rows, _ = _scan(
+        {"NFL": [_discovered("NFL", "nfl-2")]},
+        score_row=lambda event, model: (_ for _ in ()).throw(RuntimeError("scorer blew up")),
+        sports=("NFL",),
+    )
+    assert rows[0].as_dict()["model_status"] == "MODEL_SCORER_FAILED"

@@ -1,4 +1,7 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -420,4 +423,66 @@ def test_moneyline_lane_degrades_cleanly_when_cross_sport_discovery_is_disabled(
     assert payload["cross_sport_discovery_audit"] is None
     assert [row for row in payload["rows"] if row["lane"] == "MONEYLINE"]
     assert payload["reconciliation"]["balanced"] is True
+    assert payload["can_execute"] is False
+
+
+# ---------------------------------------------------------------------------
+# Team-event construction: a builder defect fails the request, identity does not
+# ---------------------------------------------------------------------------
+
+def _cross_event():
+    return SimpleNamespace(
+        official_event_id="nhl-fault-1", event_key="NHL:nhl-fault-1",
+        commence_time_utc="2026-09-15T18:00:00Z", sport="NHL", league="NHL",
+        home_team="Alpha", away_team="Beta", sport_key="NHL", provider="test",
+    )
+
+
+def _cross_request():
+    return SimpleNamespace(requested_slate_date="2026-09-15", requested_timezone="UTC")
+
+
+def _stub_cross_scan(monkeypatch, daily):
+    monkeypatch.setattr(daily.discovery_feed, "enabled", lambda: True)
+    captured = {}
+
+    def scan(*, score_row, **_kwargs):
+        captured["payload"] = score_row(_cross_event(), object())
+        return {"rows": []}
+
+    monkeypatch.setattr(daily.discovery, "run_cross_sport_winner_scan", scan)
+    return captured
+
+
+def test_daily_construction_type_error_fails_the_request(monkeypatch):
+    from v17 import daily_snapshot_runtime as daily
+
+    _stub_cross_scan(monkeypatch, daily)
+    monkeypatch.setattr(daily, "TeamEventRequest", lambda **_kwargs: (_ for _ in ()).throw(TypeError("envelope shape invalid")))
+    with pytest.raises(HTTPException) as caught:
+        daily._cross_sport_moneyline_rows(
+            _cross_request(), run_id="run", event_api=object(),
+            covered_event_ids=set(), fetch_sport_events=lambda *a, **k: [],
+        )
+    detail = caught.value.detail
+    assert caught.value.status_code == 500
+    assert detail["code"] == "TEAM_EVENT_CONSTRUCTION_FAULT"
+    assert detail["error_type"] == "TypeError"
+    assert detail["can_execute"] is False
+
+
+def test_daily_construction_value_error_keeps_the_input_contract(monkeypatch):
+    from v17 import daily_snapshot_runtime as daily
+
+    captured = _stub_cross_scan(monkeypatch, daily)
+    monkeypatch.setattr(daily, "TeamEventRequest", lambda **_kwargs: (_ for _ in ()).throw(ValueError("identity incomplete")))
+    daily._cross_sport_moneyline_rows(
+        _cross_request(), run_id="run", event_api=object(),
+        covered_event_ids=set(), fetch_sport_events=lambda *a, **k: [],
+    )
+    payload = captured["payload"]
+    assert payload["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert payload["blockers"] == ["TEAM_EVENT_REQUEST_CONTRACT_INVALID"]
+    assert payload["error_type"] == "ValueError"
+    assert payload["probability_publishable"] is False
     assert payload["can_execute"] is False

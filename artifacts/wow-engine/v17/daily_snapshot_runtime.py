@@ -395,7 +395,9 @@ def _cross_sport_moneyline_rows(
                 away_team=str(event.away_team),
                 source_snapshot_id=f"discovery:{event.sport_key}:{event.official_event_id}",
             )
-        except Exception as exc:  # noqa: BLE001 - a malformed row is inputs-insufficient
+        except ValueError as exc:
+            # Identity absence and pydantic schema validation both raise
+            # ValueError: a malformed candidate is an input contract defect.
             return {
                 "code": "MODEL_INPUTS_INSUFFICIENT",
                 "blockers": ["TEAM_EVENT_REQUEST_CONTRACT_INVALID"],
@@ -404,6 +406,14 @@ def _cross_sport_moneyline_rows(
                 "rank_eligible": False,
                 "can_execute": False,
             }
+        except Exception as exc:  # noqa: BLE001 - our own defect must stop the request
+            # A builder defect is not evidence about the candidate, and a Daily
+            # row is only visible in the response body, so it fails the request.
+            raise HTTPException(status_code=500, detail={
+                "code": "TEAM_EVENT_CONSTRUCTION_FAULT",
+                "error_type": type(exc).__name__,
+                "can_execute": False,
+            }) from exc
         try:
             # The registered bridge owns its own canonical acquisition, so a
             # discovered row that cannot be hydrated terminates as
@@ -588,6 +598,9 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             produced = _cross_sport_moneyline_rows(
                 req, run_id=run_id, event_api=event_api, covered_event_ids=covered
             )
+        except HTTPException:
+            # A construction fault is a request failure, never a run blocker.
+            raise
         except Exception as exc:  # noqa: BLE001 - discovery defects must not void the lane
             produced = None
             blockers.append(f"CROSS_SPORT_DISCOVERY_FAILED:{type(exc).__name__}")
