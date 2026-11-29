@@ -1,0 +1,145 @@
+import copy
+import pytest
+from v17 import engineering_pr_keep_current as kc
+
+REPO = 'gregoryharper84-ship-it/WOW-Dashboard'
+PATH = f'/repos/{REPO}/pulls/2908'
+OLD, NEW, BASE = 'a'*40, 'b'*40, 'c'*40
+
+
+def row(**over):
+    r = dict(number=2908, state='open', draft=False, user={'login': kc.ENGINEERING_BOT_LOGIN},
+             mergeable_state='behind', auto_merge=None, body='',
+             head={'sha': OLD, 'ref': 'wow-engineering/replay', 'repo': {'full_name': REPO}},
+             base={'ref': 'main', 'repo': {'full_name': REPO}})
+    r.update(over)
+    return r
+
+
+def updated(**over):
+    r = row(mergeable_state='clean', **over)
+    r['head']['sha'] = NEW
+    return r
+
+
+def run(responses, attempts=2):
+    calls = []
+    def request(method, path, body):
+        calls.append((method, path, body))
+        assert responses, 'unexpected request'
+        expected_method, expected_path, status, data = responses.pop(0)
+        assert (method, path) == (expected_method, expected_path)
+        if method == 'PUT':
+            assert body == {'expected_head_sha': OLD}
+        return status, copy.deepcopy(data)
+    return calls, lambda: kc.sync_targeted_pr(request, repository=REPO, number=2908, sleep=lambda _: None, attempts=attempts)
+
+
+def get(r):
+    return ('GET', PATH, 200, r)
+
+
+def put(status=202):
+    return ('PUT', PATH+'/update-branch', status, {})
+
+
+def cmp(behind=0):
+    return ('GET', f'/repos/{REPO}/compare/main...{NEW}', 200, {'behind_by': behind, 'base_commit': {'sha': BASE}})
+
+
+def main(sha=BASE):
+    return ('GET', f'/repos/{REPO}/commits/main', 200, {'sha': sha})
+
+
+def test_keep_current_targeted_app_pr_syncs_only_requested_pr_without_auto_merge():
+    responses = [get(row()), put(), get(row()), get(updated()), cmp(), get(updated()), main()]
+    calls, execute = run(responses)
+    result = execute()
+    assert result == dict(pr_number=2908, old_head_sha=OLD, new_head_sha=NEW, main_sha=BASE, behind_by=0, can_execute=False)
+    assert not responses
+    assert [x for x in calls if x[0] == 'PUT'] == [('PUT', PATH+'/update-branch', {'expected_head_sha': OLD})]
+    assert not any('auto-merge' in x[1] or x[1].endswith('/pulls') for x in calls)
+
+
+def test_keep_current_polls_async_202_and_fails_closed_when_head_unchanged():
+    calls, execute = run([get(row()), put(), get(row()), get(row())])
+    with pytest.raises(kc.TargetedSyncError, match='BRANCH_SYNC_TIMEOUT'):
+        execute()
+    assert sum(x[0] == 'PUT' for x in calls) == 1
+
+
+@pytest.mark.parametrize('status', [403, 429, 500, 503, 401])
+def test_keep_current_separates_non_conflict_http_errors_from_merge_conflicts(status):
+    _, execute = run([get(row()), put(status)])
+    with pytest.raises(kc.TargetedSyncError, match=f'BRANCH_SYNC_HTTP_ERROR:update:{status}'):
+        execute()
+
+
+@pytest.mark.parametrize('status', [409, 422])
+def test_ambiguous_conflict_needs_actual_dirty_readback(status):
+    _, execute = run([get(row()), put(status), get(row())])
+    with pytest.raises(kc.TargetedSyncError, match=f'BRANCH_SYNC_HTTP_ERROR:update:{status}'):
+        execute()
+    _, execute = run([get(row()), put(status), get(row(mergeable_state='dirty'))])
+    with pytest.raises(kc.TargetedSyncError, match=f'PR_UPDATE_CONFLICT:update:{status}'):
+        execute()
+
+
+@pytest.mark.parametrize('over', [dict(user={'login':'owner'}), dict(mergeable_state='dirty'),
+    dict(draft=True), dict(state='closed'), dict(number=2909), dict(auto_merge={'enabled': True}),
+    dict(head={'sha': OLD, 'repo': {'full_name':'fork/repo'}}), dict(base={'ref':'other','repo':{'full_name':REPO}})])
+def test_keep_current_rejects_non_app_author_or_dirty_conflict(over):
+    calls, execute = run([get(row(**over))])
+    with pytest.raises(kc.TargetedSyncError):
+        execute()
+    assert not any(x[0] == 'PUT' for x in calls)
+
+
+def test_changed_head_still_behind_never_counts_as_success():
+    _, execute = run([get(row()), put(), get(updated()), cmp(2), get(updated()), cmp(1)])
+    with pytest.raises(kc.TargetedSyncError, match='BRANCH_SYNC_TIMEOUT'):
+        execute()
+
+
+def test_main_moves_before_final_readback():
+    _, execute = run([get(row()), put(), get(updated()), cmp(), get(updated()), main('d'*40)], attempts=1)
+    with pytest.raises(kc.TargetedSyncError, match='BRANCH_SYNC_TIMEOUT'):
+        execute()
+
+
+def test_ordinary_opt_in_preserved():
+    over = dict(user={'login':'owner'}, body=kc.ORDINARY_OPT_IN)
+    _, execute = run([get(row(**over)), put(), get(updated(**over)), cmp(), get(updated(**over)), main()])
+    assert execute()['behind_by'] == 0
+
+
+def test_cli_fails_nonzero_on_sync_timeout(monkeypatch, capsys):
+    monkeypatch.setenv('GH_TOKEN', 'mock-not-real')
+    def fail(*args, **kwargs):
+        raise kc.TargetedSyncError('BRANCH_SYNC_TIMEOUT', 'poll_head_or_ancestry')
+    monkeypatch.setattr(kc, 'sync_targeted_pr', fail)
+    assert kc.main(['sync-targeted', '--repository', REPO, '--pr-number', '2908']) == 1
+    assert 'BRANCH_SYNC_TIMEOUT' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('exit_code', [0, 1])
+def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
+    import os
+    import subprocess
+    from pathlib import Path
+    workflow = Path(__file__).resolve().parents[2] / '.github/workflows/wow-v17-engineering-pr-keep-current.yml'
+    content = workflow.read_text()
+    marker = '          set -euo pipefail\n\n          if [ -n "${ORDINARY_PR:-}" ]; then\n'
+    shell = marker + content.split(marker, 1)[1]
+    script = '\n'.join(line[10:] if line.startswith(' '*10) else line for line in shell.splitlines())
+    calls = tmp_path / 'calls'
+    fake = tmp_path / 'python'
+    fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nexit {exit_code}\n')
+    fake.chmod(0o755)
+    gh = tmp_path / 'gh'
+    gh.write_text('#!/bin/bash\necho UNEXPECTED_GH >> "$CALLS"\nexit 99\n')
+    gh.chmod(0o755)
+    result = subprocess.run(['bash', '-c', script], env={**os.environ, 'PATH': str(tmp_path)+':'+os.environ['PATH'],
+        'ORDINARY_PR':'2908', 'GITHUB_REPOSITORY':REPO, 'GITHUB_STEP_SUMMARY':str(tmp_path/'summary'), 'CALLS':str(calls)}, capture_output=True)
+    assert result.returncode == exit_code
+    assert calls.read_text().splitlines() == [f'artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted --pr-number 2908 --repository {REPO}']
