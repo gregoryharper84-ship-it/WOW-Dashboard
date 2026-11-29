@@ -217,6 +217,22 @@ def test_registered_away_selection_without_away_pair_is_never_published():
     assert "TEAM_EVENT_SELECTED_SIDE_PROBABILITY_MISSING" in partial["blockers"]
 
 
+def test_registered_package_without_selection_is_held_not_defaulted_to_home():
+    # None of the five registered multisport model packages emits a selection
+    # field: _base_package describes a home-oriented pair only. The boundary
+    # must not infer a side from that orientation, so a genuinely selectionless
+    # package stays held. This pins the current contract; if a bridge begins
+    # emitting selected_participant, it must do so explicitly.
+    package = _registered_package()
+    package.pop("selected_participant")
+    held = _completed_registered(_row("NHL"), package)
+    assert held["terminal_status"] == "HELD"
+    assert held["code"] == "MODEL_OUTPUT_INVALID"
+    assert "TEAM_EVENT_SELECTED_PARTICIPANT_IDENTITY_MISSING" in held["blockers"]
+    assert held["probability_publishable"] is False
+    assert held["can_execute"] is False
+
+
 @pytest.mark.parametrize(
     "invalid",
     [0.0, 1.0, math.nan, math.inf, -math.inf, True, False, "0.6", None, -0.01, 1.01],
