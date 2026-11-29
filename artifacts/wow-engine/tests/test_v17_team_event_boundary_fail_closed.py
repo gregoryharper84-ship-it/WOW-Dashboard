@@ -217,6 +217,41 @@ def test_registered_away_selection_without_away_pair_is_never_published():
     assert "TEAM_EVENT_SELECTED_SIDE_PROBABILITY_MISSING" in partial["blockers"]
 
 
+def test_registered_unmatched_selection_holds_instead_of_publishing_home():
+    # A present but unrecognized selection was previously published as the home
+    # pair under that label. It now holds explicitly.
+    held = _completed_registered(
+        _row("NHL"), _registered_package(selected_participant="SOME OTHER CLUB")
+    )
+    assert held["terminal_status"] == "HELD"
+    assert held["code"] == "MODEL_OUTPUT_INVALID"
+    assert "TEAM_EVENT_SELECTED_PARTICIPANT_IDENTITY_UNMATCHED" in held["blockers"]
+    assert held["probability_publishable"] is False
+    assert held["rank_eligible"] is False
+    assert held["can_execute"] is False
+
+
+def test_registered_case_insensitive_side_matching_is_unchanged():
+    home = _completed_registered(
+        _row("NHL"), _registered_package(selected_participant="home")
+    )
+    assert home["terminal_status"] == "COMPLETED"
+    assert home["calibrated_probability"] == 0.61
+
+    away = _completed_registered(
+        _row("NHL"),
+        _registered_package(
+            selected_participant="away",
+            calibrated_away_probability=0.39,
+            calibrated_away_lower_bound=0.33,
+            calibrated_away_upper_bound=0.45,
+        ),
+    )
+    assert away["terminal_status"] == "COMPLETED"
+    assert away["selected_team"] == "away"
+    assert away["calibrated_probability"] == 0.39
+
+
 def test_registered_package_without_selection_is_held_not_defaulted_to_home():
     # None of the five registered multisport model packages emits a selection
     # field: _base_package describes a home-oriented pair only. The boundary

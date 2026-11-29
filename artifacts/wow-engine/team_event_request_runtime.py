@@ -495,10 +495,21 @@ def _completed_registered(row: TeamEventRequestRow, scored: dict[str, Any]) -> d
     # side explicitly so an away selection can never publish the home number.
     home_team = str(row.home_team or "").strip()
     away_team = str(row.away_team or "").strip()
+    matched_home = bool(home_team) and selected.casefold() == home_team.casefold()
+    matched_away = bool(away_team) and selected.casefold() == away_team.casefold()
+    if not matched_home and not matched_away:
+        # A present but unrecognized selection cannot be attributed to either
+        # side. Publishing the home pair under an unrelated label would be a
+        # mislabel, not a governed completion.
+        return _held(
+            row,
+            "MODEL_OUTPUT_INVALID",
+            "TEAM_EVENT_SELECTED_PARTICIPANT_IDENTITY_UNMATCHED",
+            scored,
+        )
     probability_key, lower_key, upper_key = (
         "calibrated_probability", "calibrated_lower_bound", "calibrated_upper_bound")
-    if (away_team and selected.casefold() == away_team.casefold()
-            and selected.casefold() != home_team.casefold()):
+    if matched_away and not matched_home:
         probability_key, lower_key, upper_key = (
             "calibrated_away_probability",
             "calibrated_away_lower_bound",
