@@ -137,9 +137,19 @@ def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
     fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nexit {exit_code}\n')
     fake.chmod(0o755)
     gh = tmp_path / 'gh'
-    gh.write_text('#!/bin/bash\necho UNEXPECTED_GH >> "$CALLS"\nexit 99\n')
+    gh.write_text(
+        '#!/bin/bash\n'
+        'if [ "$#" -ne 2 ] || [ "$1" != api ] || [ "$2" != "/repos/$GITHUB_REPOSITORY/pulls/2908" ]; then\n'
+        '  echo UNEXPECTED_GH >> "$CALLS"; exit 99\n'
+        'fi\n'
+        'echo "gh $*" >> "$CALLS"\n'
+        'printf \'%s\\n\' \'{"user":{"login":"wow-engineering[bot]"},"mergeable_state":"behind"}\'\n'
+    )
     gh.chmod(0o755)
     result = subprocess.run(['bash', '-c', script], env={**os.environ, 'PATH': str(tmp_path)+':'+os.environ['PATH'],
         'ORDINARY_PR':'2908', 'GITHUB_REPOSITORY':REPO, 'GITHUB_STEP_SUMMARY':str(tmp_path/'summary'), 'CALLS':str(calls)}, capture_output=True)
     assert result.returncode == exit_code
-    assert calls.read_text().splitlines() == [f'artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted --pr-number 2908 --repository {REPO}']
+    assert calls.read_text().splitlines() == [
+        f'gh api /repos/{REPO}/pulls/2908',
+        f'artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted --pr-number 2908 --repository {REPO}',
+    ]
