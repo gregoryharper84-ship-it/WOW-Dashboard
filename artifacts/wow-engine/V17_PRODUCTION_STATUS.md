@@ -1,6 +1,6 @@
 # WOW V17 production status
 
-Updated: 2026-09-23
+Updated: 2026-11-29
 
 This is the current-status pointer for the governed WOW V17 system. Historical proposal, migration, review, and incident documents remain archival and must not override this file when they describe an older lifecycle state.
 
