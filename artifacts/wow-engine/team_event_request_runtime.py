@@ -82,6 +82,18 @@ def _hold_http_failure(row: TeamEventRequestRow, exc: HTTPException) -> dict[str
     return _held(row, raw_code, blocker, detail)
 
 
+def _hold_exception(
+    row: TeamEventRequestRow, exc: Exception, code: str, blocker: str
+) -> dict[str, Any]:
+    """Terminal HOLD for an untyped failure, preserving its exception class."""
+    return _held(row, code, blocker, {"error_type": type(exc).__name__})
+
+
+def _identity_incomplete(row: TeamEventRequestRow) -> bool:
+    """Pre-scoring identity admission shared by the NFL and registered routes."""
+    return not row.event_start_time_utc or not row.home_team or not row.away_team
+
+
 def _event_id(row: TeamEventRequestRow) -> str:
     prefix = f"{row.sport.strip().upper()}:"
     return row.event_key[len(prefix):] if row.event_key.upper().startswith(prefix) else row.event_key
@@ -604,7 +616,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 outcomes.append(_held(row, "INPUT_INCOMPLETE", "EVENT_DATE_INVALID")); continue
             sport = row.sport.strip().upper(); league = row.league.strip().upper()
             if sport == "NFL" and league == "NFL":
-                if not row.event_start_time_utc or not row.home_team or not row.away_team:
+                if _identity_incomplete(row):
                     outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE")); continue
                 try:
                     req = _nfl_score_request(row)
@@ -613,12 +625,12 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 except HTTPException as exc:
                     outcomes.append(_hold_http_failure(row, exc)); continue
                 except Exception as exc:
-                    outcomes.append(_held(row, "MODEL_SCORER_FAILED", "NFL_ROW_SCORER_FAILURE", {"error_type": type(exc).__name__})); continue
+                    outcomes.append(_hold_exception(row, exc, "MODEL_SCORER_FAILED", "NFL_ROW_SCORER_FAILURE")); continue
                 outcomes.append(_completed_nfl(row, scored)); continue
             if sport != "MLB" or league != "MLB":
                 if os.getenv("WOW_V17_ACTIVE", "0") != "1":
                     outcomes.append(_held(row, "MODEL_UNAVAILABLE", "SPORT_SPECIFIC_MODEL_UNAVAILABLE")); continue
-                if not row.event_start_time_utc or not row.home_team or not row.away_team:
+                if _identity_incomplete(row):
                     outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
                 try:
                     req = _registered_score_request(row)
@@ -628,14 +640,14 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     # Construction proves the identity inputs insufficient; that is
                     # an input class, not a scorer fault. Scoring runs in its own
                     # try below, so a later fault keeps the scorer classification.
-                    outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE", {"error_type": type(exc).__name__})); continue
+                    outcomes.append(_hold_exception(row, exc, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
                 try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
                 except HTTPException as exc:
                     outcomes.append(_hold_http_failure(row, exc)); continue
                 except Exception as exc:
-                    outcomes.append(_held(row, "MODEL_SCORER_FAILED", "TEAM_EVENT_ROW_SCORER_FAILURE", {"error_type": type(exc).__name__})); continue
+                    outcomes.append(_hold_exception(row, exc, "MODEL_SCORER_FAILED", "TEAM_EVENT_ROW_SCORER_FAILURE")); continue
                 if not isinstance(scored, dict):
                     outcomes.append(_held(row, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
                 outcomes.append(_completed_registered(row, scored)); continue
@@ -643,7 +655,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 with stage_timer("hydration"):
                     event = _hydrate(db_client_fn(), row)
             except Exception as exc:
-                outcomes.append(_held(row, "PROVIDER_UNAVAILABLE", "EVENT_EVIDENCE_PROVIDER_UNAVAILABLE", {"error_type": type(exc).__name__})); continue
+                outcomes.append(_hold_exception(row, exc, "PROVIDER_UNAVAILABLE", "EVENT_EVIDENCE_PROVIDER_UNAVAILABLE")); continue
             if not event or event.get("feature_hydration_status") != "PASS":
                 outcomes.append(_held(row, "INPUT_INCOMPLETE", "EVENT_EVIDENCE_INCOMPLETE")); continue
             cache_key = (str(event["official_event_id"]), row.objective_lane)
@@ -662,7 +674,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                 code, blocker = _typed_mlb_failure(detail)
                 outcomes.append(_held(row, code, blocker, detail)); continue
             except Exception as exc:
-                outcomes.append(_held(row, "TRANSPORT_FAILURE", "ROW_SCORER_FAILURE", {"error_type": type(exc).__name__})); continue
+                outcomes.append(_hold_exception(row, exc, "TRANSPORT_FAILURE", "ROW_SCORER_FAILURE")); continue
             if not isinstance(scored, dict):
                 outcomes.append(_held(row, "MODEL_OUTPUT_INVALID", "TEAM_EVENT_BACKEND_INVALID_RESPONSE")); continue
             outcome = _completed(row, event, scored)
