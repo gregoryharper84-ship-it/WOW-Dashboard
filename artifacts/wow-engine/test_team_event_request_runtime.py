@@ -1,4 +1,4 @@
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import team_event_request_runtime as team_request_runtime
 from team_event_request_runtime import install_team_event_request_routes
@@ -172,4 +172,26 @@ def test_registered_envelope_construction_fault_keeps_the_input_class(monkeypatc
     b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
     assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
     assert "TEAM_EVENT_IDENTITY_INCOMPLETE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
+
+
+def test_registered_envelope_typed_provider_failure_keeps_its_code(monkeypatch):
+    # Construction can raise a typed provider failure; it must not be relabelled
+    # as an identity-input defect.
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+
+    def _typed_failure(_row):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "PROVIDER_UNAVAILABLE", "blocker_code": "PROVIDER_EVIDENCE_UNAVAILABLE"},
+        )
+
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", _typed_failure)
+    payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1",
+                            event_start_time_utc="2026-09-02T23:00:00Z",
+                            home_team="Home", away_team="Away")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "PROVIDER_UNAVAILABLE"
+    assert "PROVIDER_EVIDENCE_UNAVAILABLE" in b["rows"][0]["blockers"]
+    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" not in b["rows"][0]["blockers"]
     assert b["rows"][0]["can_execute"] is False

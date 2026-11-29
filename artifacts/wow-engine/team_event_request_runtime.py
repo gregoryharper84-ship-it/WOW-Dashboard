@@ -611,6 +611,14 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
                 try:
                     req = _registered_score_request(row)
+                except HTTPException as exc:
+                    # A typed provider/acquisition failure raised during construction
+                    # keeps its own code; it is not an identity-input defect.
+                    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+                    raw_code = str(detail.get("code") or "PROVIDER_UNAVAILABLE")
+                    blockers = [str(value) for value in (detail.get("blockers") or [])]
+                    blocker = str(detail.get("blocker_code") or (blockers[0] if blockers else raw_code))
+                    outcomes.append(_held(row, raw_code, blocker, detail)); continue
                 except Exception as exc:  # noqa: BLE001 - envelope construction is an input contract
                     # Construction proves the identity inputs insufficient; that is
                     # an input class, not a scorer fault. Scoring runs in its own
