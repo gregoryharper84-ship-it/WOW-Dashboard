@@ -135,7 +135,7 @@ Batch-route defects that occur before or during fitted scoring. They are not `MO
 | `TEAM_EVENT_ROW_SCORER_FAILURE` | LLP batch route, registered non-MLB sport | The registered bridge scorer raised an untyped exception rather than a typed `HTTPException`; row terminates `HELD` with `MODEL_SCORER_FAILED` and `model_invoked=true`. | No |
 | `NFL_ROW_SCORER_FAILURE` | NFL row path | The NFL scorer raised an untyped exception; row terminates `HELD` with `MODEL_SCORER_FAILED`. | No |
 | `ROW_SCORER_FAILURE` | MLB row path | The MLB scorer raised an untyped exception; row terminates `HELD` with `TRANSPORT_FAILURE`. Sporting probability is absent, not zero. | No |
-| `TEAM_EVENT_IDENTITY_INCOMPLETE` | Registered sport row admission | Kickoff time, home team or away team is absent before scoring; row terminates `HELD` with `MODEL_INPUTS_INSUFFICIENT`. Also preserves that input class when envelope construction raises the identity `ValueError`, instead of reporting `TEAM_EVENT_ROW_SCORER_FAILURE`. | No |
+| `TEAM_EVENT_IDENTITY_INCOMPLETE` | Registered sport row admission | Kickoff time, home team or away team is absent before scoring; row terminates `HELD` with `MODEL_INPUTS_INSUFFICIENT`. Also preserves that input class when envelope construction itself fails, instead of reporting `TEAM_EVENT_ROW_SCORER_FAILURE`. | No |
 | `NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE` | NFL row admission | Kickoff time, home team or away team is absent before NFL scoring; row terminates `HELD` with `MODEL_INPUTS_INSUFFICIENT`. | No |
 
 ## Existing provider/discovery statuses preserved by V17

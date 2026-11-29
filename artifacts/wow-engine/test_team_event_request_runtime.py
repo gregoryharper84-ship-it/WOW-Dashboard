@@ -155,3 +155,21 @@ def test_registered_scorer_value_error_remains_a_scorer_failure(monkeypatch):
     assert "TEAM_EVENT_ROW_SCORER_FAILURE" in b["rows"][0]["blockers"]
     assert "TEAM_EVENT_IDENTITY_INCOMPLETE" not in b["rows"][0]["blockers"]
     assert b["rows"][0]["can_execute"] is False
+
+
+def _raise_type_error(*_args, **_kwargs):
+    raise TypeError("envelope shape invalid")
+
+
+def test_registered_envelope_construction_fault_keeps_the_input_class(monkeypatch):
+    # Construction failures are input contract defects regardless of exception
+    # type; only faults raised once the envelope exists are scorer failures.
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", _raise_type_error)
+    payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1",
+                            event_start_time_utc="2026-09-02T23:00:00Z",
+                            home_team="Home", away_team="Away")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False

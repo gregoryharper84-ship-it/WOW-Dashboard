@@ -609,22 +609,16 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     outcomes.append(_held(row, "MODEL_UNAVAILABLE", "SPORT_SPECIFIC_MODEL_UNAVAILABLE")); continue
                 if not row.event_start_time_utc or not row.home_team or not row.away_team:
                     outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE")); continue
-                req = None
                 try:
                     req = _registered_score_request(row)
+                except Exception as exc:  # noqa: BLE001 - envelope construction is an input contract
+                    # Construction proves the identity inputs insufficient; that is
+                    # an input class, not a scorer fault. Scoring runs in its own
+                    # try below, so a later fault keeps the scorer classification.
+                    outcomes.append(_held(row, "MODEL_INPUTS_INSUFFICIENT", "TEAM_EVENT_IDENTITY_INCOMPLETE", {"error_type": type(exc).__name__})); continue
+                try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
-                except ValueError as exc:
-                    # Envelope construction proves the identity inputs insufficient;
-                    # that is an input class, not a scorer fault. The same exception
-                    # raised after envelope construction is still a scorer failure.
-                    identity = req is None and str(exc) == "TEAM_EVENT_IDENTITY_INCOMPLETE"
-                    outcomes.append(_held(
-                        row,
-                        "MODEL_INPUTS_INSUFFICIENT" if identity else "MODEL_SCORER_FAILED",
-                        "TEAM_EVENT_IDENTITY_INCOMPLETE" if identity else "TEAM_EVENT_ROW_SCORER_FAILURE",
-                        {"error_type": type(exc).__name__},
-                    )); continue
                 except HTTPException as exc:
                     detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
                     raw_code = str(detail.get("code") or "PROVIDER_UNAVAILABLE")
