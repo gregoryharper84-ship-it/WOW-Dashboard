@@ -395,6 +395,34 @@ jobs:
               raise SystemExit("NBA_CALIBRATOR_DB_CONTRACT_NOT_PROVEN")
           print("NBA_CALIBRATOR_DB_CONTRACT_VERIFIED")
           PY
+      - name: Execute the Daily row-detail jsonb round-trip against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          contract="tests/test_v17_daily_row_detail_postgres.py"
+          if [ ! -f "$contract" ]; then
+            echo "DAILY_ROW_DETAIL_DB_CONTRACT_MISSING: $contract must exist"
+            exit 1
+          fi
+          python -m pytest -q -ra "$contract" --junitxml="$RUNNER_TEMP/daily-row-detail-db-junit.xml"
+          python - "$RUNNER_TEMP/daily-row-detail-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"DAILY_ROW_DETAIL_REAL_POSTGRES_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 6 or skipped or failures or errors:
+              raise SystemExit("DAILY_ROW_DETAIL_DB_CONTRACT_NOT_PROVEN")
+          print("DAILY_ROW_DETAIL_DB_CONTRACT_VERIFIED")
+          PY
 
   governed-probability-backend:
     name: WOW governed probability backend
