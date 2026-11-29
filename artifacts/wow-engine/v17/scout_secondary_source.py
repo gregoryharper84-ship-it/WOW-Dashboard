@@ -15,12 +15,13 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from time import monotonic
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 ESPN_BASE = os.environ.get("WOW_SCOUT_ESPN_BASE_URL", "https://site.api.espn.com/apis/site/v2/sports").rstrip("/")
 SECONDARY_ENABLED = os.environ.get("WOW_SCOUT_SECONDARY_SOURCE_ENABLED", "true").strip().lower() == "true"
@@ -74,18 +75,46 @@ def _date_key(value: str | None) -> str:
     return (dt or datetime.now(timezone.utc)).strftime("%Y%m%d")
 
 
+def _local_partition_day(value: Any) -> date | None:
+    """Scoreboard day ESPN files a game under: its Eastern calendar day.
+
+    ESPN partitions ``dates=YYYYMMDD`` by the game's local (Eastern) day, not
+    its UTC day. A game listed at 01:15Z still belongs to the previous evening's
+    scoreboard, so a UTC-derived partition set alone can miss it entirely.
+    """
+    instant = _parse_utc(value)
+    if instant is None:
+        return None
+    try:
+        local = instant.astimezone(ZoneInfo("America/New_York"))
+    except Exception:  # noqa: BLE001 - an unusable zone must not widen the query
+        return None
+    return local.date()
+
+
 def _date_keys(params: dict[str, Any] | None) -> list[str]:
     params = params or {}
-    start = _date_key(str(params.get("commenceTimeFrom") or ""))
+    raw_start = str(params.get("commenceTimeFrom") or "")
+    start = _date_key(raw_start)
     end = _date_key(str(params.get("commenceTimeTo") or ""))
     start_date = datetime.strptime(start, "%Y%m%d").date()
     end_date = datetime.strptime(end, "%Y%m%d").date()
     if end_date < start_date:
         return []
-    return [
-        (start_date + timedelta(days=offset)).strftime("%Y%m%d")
+    keys = [
+        start_date + timedelta(days=offset)
         for offset in range((end_date - start_date).days + 1)
     ]
+    # A timestamp window that opens after 00:00Z (19:00 CT / 20:00 ET) still
+    # contains the previous local evening's games, which the provider files
+    # under the prior scoreboard day. Add only that earlier partition; the
+    # exact-window filter in ``_within_exact_window`` still bounds which rows
+    # are returned. A date-only request names one partition explicitly and is
+    # left exactly as asked.
+    local_start = _local_partition_day(raw_start) if "T" in raw_start else None
+    if local_start is not None and local_start < start_date:
+        keys.insert(0, local_start)
+    return [key.strftime("%Y%m%d") for key in keys]
 
 
 def _date_range(params: dict[str, Any] | None) -> str:
