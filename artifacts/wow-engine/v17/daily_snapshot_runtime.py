@@ -690,6 +690,33 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         db, run_id=run_id, rows=rows, request_context=request_context
     )
     blockers.extend(detail_persistence.get("blockers") or [])
+    # Row failures are otherwise visible only inside the response body, where
+    # incident intake cannot see them. One aggregated warning per run carries
+    # the native codes, never a renamed substitute.
+    held_row_codes: set[str] = set()
+    for row in rows:
+        if row.get("row_status") != "HELD" or not isinstance(row.get("result"), dict):
+            continue
+        payloads = [row["result"]]
+        payloads.extend(
+            outcome.get("payload")
+            for outcome in (row["result"].get("outcomes") or [])
+            if isinstance(outcome, dict)
+        )
+        held_row_codes.update(
+            str(payload["code"]) for payload in payloads
+            if isinstance(payload, dict) and payload.get("code")
+        )
+    held_codes = sorted(
+        held_row_codes - {"MODEL_UNAVAILABLE", "MODEL_INPUTS_INSUFFICIENT"}
+    )
+    if held_codes:
+        _ROW_LOGGER.warning(
+            "WOW_V17_DAILY_ROW_FAILURES codes=%s rows_held=%s rows_in=%s can_execute=false",
+            ",".join(held_codes),
+            sum(1 for row in rows if row.get("row_status") == "HELD"),
+            len(rows),
+        )
 
     run_status = "COMPLETED"
     if "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE" in blockers:
@@ -748,6 +775,7 @@ def run_daily_snapshot(
 
 
 _ACQUISITION_LOGGER = logging.getLogger("wow.v17.prop_evidence_acquisition")
+_ROW_LOGGER = logging.getLogger("wow.v17.daily.row_failures")
 _ACQUISITION_STATE_KEY = "wow_prop_evidence_acquisition_scheduler_installed"
 
 

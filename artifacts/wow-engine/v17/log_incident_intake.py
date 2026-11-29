@@ -34,7 +34,10 @@ MAX_PAGES = 4
 PAGE_LIMIT = 250
 MAX_EVENTS = MAX_PAGES * PAGE_LIMIT
 SAFE_SHA = re.compile(r"^[a-f0-9]{40}$")
-CODE_PATTERN = re.compile(r"\b(WOW_V17_[A-Z0-9_]{3,96}|WOW_PROP_[A-Z0-9_]{3,96}|MODEL_[A-Z0-9_]{3,96})\b")
+CODE_PATTERN = re.compile(r"\b(WOW_V17_[A-Z0-9_]{3,96}|WOW_PROP_[A-Z0-9_]{3,96}|MODEL_[A-Z0-9_]{3,96}"
+                           r"|PROP_SCORER_EXCEPTION|TEAM_EVENT_SCORER_EXCEPTION|ROW_SCORING_UNAVAILABLE)\b")
+ROW_SCORING_CODES = frozenset({"PROP_SCORER_EXCEPTION", "TEAM_EVENT_SCORER_EXCEPTION",
+                               "ROW_SCORING_UNAVAILABLE"})
 HTTP_PATTERN = re.compile(r'"(GET|POST|PUT|PATCH|DELETE)\s+([^\s"]+)\s+HTTP/[0-9.]+"\s+(\d{3})')
 WORKER_FAILURE_CODES = frozenset({"REMOTE_WRITER_RECONCILIATION_REQUIRED",
                                   "DISPATCH_RECONCILIATION_REQUIRED",
@@ -47,6 +50,7 @@ ALLOWED_TYPED_CODES = frozenset({
     "MODEL_SCORER_FAILED", "MODEL_INPUTS_INSUFFICIENT", "MODEL_OUTPUT_INVALID",
     "MODEL_UNAVAILABLE", "MODEL_RECONCILIATION_FAILED",
     "WOW_V17_PRODUCTION_PERSISTENCE_FAILED",
+    "PROP_SCORER_EXCEPTION", "TEAM_EVENT_SCORER_EXCEPTION", "ROW_SCORING_UNAVAILABLE",
 })
 
 
@@ -98,8 +102,13 @@ def _parse_event(item: Mapping[str, Any], begin: datetime, end: datetime) -> dic
     service = attrs["service"]
     worker_match = WORKER_PATTERN.search(message) if service == WORKER_SERVICE else None
     worker_code = worker_match.group(1) if worker_match and worker_match.group(1) in WORKER_FAILURE_CODES else None
-    code_match = CODE_PATTERN.search(message) if service == SERVICE else None
-    code = worker_code or (code_match.group(1) if code_match and code_match.group(1) in ALLOWED_TYPED_CODES else None)
+    # The leftmost token is often an unlisted WOW_V17_ run marker, so take the
+    # first token that the allowlist actually authorizes.
+    code = worker_code or (next(
+        (match.group(1) for match in CODE_PATTERN.finditer(message)
+         if match.group(1) in ALLOWED_TYPED_CODES),
+        None,
+    ) if service == SERVICE else None)
     if service == WORKER_SERVICE and not worker_code:
         return None
     # Evidence is not an incident solely because a known token is present.
@@ -116,7 +125,7 @@ def _parse_event(item: Mapping[str, Any], begin: datetime, end: datetime) -> dic
             route = "PICKEM_QUEUE_CLAIM"
         elif code == "WOW_PROP_MODEL_SELF_ACCEPTANCE":
             route = "PROP_SELF_ACCEPTANCE"
-        elif code.startswith("MODEL_"):
+        elif code.startswith("MODEL_") or code in ROW_SCORING_CODES:
             route = "FITTED_MODEL"
         else:
             route = "PERSISTENCE"

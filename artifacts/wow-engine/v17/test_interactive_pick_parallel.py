@@ -164,3 +164,54 @@ def test_full_mode_keeps_canonical_serial_boundary(monkeypatch):
     assert response.status_code == 200
     assert response.json()["can_execute"] is False
     assert calls == [2]
+
+
+def test_parallel_summary_line_carries_held_row_codes(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("WOW_INTERACTIVE_PROP_SCORE_WORKERS", "2")
+    monkeypatch.setattr(subject, "prehydrate_batch", lambda batch, market_api: batch)
+    monkeypatch.setattr(subject, "annotate_request", lambda **kwargs: None)
+    monkeypatch.setattr(
+        subject,
+        "_merge_compact_response",
+        lambda prepared, outcomes, workers: {
+            "rows_in": 2,
+            "rows_completed": 1,
+            "rows_held": 1,
+            "rows_rejected": 0,
+            "reconciliation_pass": True,
+            "can_execute": False,
+            "rows": [
+                {"terminal_status": "COMPLETED", "code": "GOVERNED_PROBABILITY_PUBLISHED"},
+                {"terminal_status": "HELD", "code": "ROW_SCORING_UNAVAILABLE"},
+            ],
+        },
+    )
+    app = FastAPI()
+
+    @app.post("/score-pick-request")
+    def canonical(batch: PickRequestBatch):
+        row = batch.rows[0]
+        return {"rows": [{"row_key": row.row_key, "terminal_status": "COMPLETED"}], "can_execute": False}
+
+    assert subject.install_interactive_pick_parallel_wrapper(app, market_api=object()) is True
+    caplog.set_level(logging.WARNING, logger="wow.v17.interactive.parallel")
+    TestClient(app).post(
+        "/score-pick-request",
+        json={"request_id": "codes", "response_mode": "COMPACT", "rows": [_row("a"), _row("b")]},
+    )
+    messages = [r.getMessage() for r in caplog.records
+                if "WOW_V17_INTERACTIVE_SCORING" in r.getMessage()]
+    assert messages, "the summary line must be emitted"
+    assert "codes=ROW_SCORING_UNAVAILABLE" in messages[-1]
+    assert "can_execute=false" in messages[-1]
+
+
+def test_held_row_codes_ignores_completed_rows():
+    merged = {"rows": [
+        {"terminal_status": "HELD", "code": "ROW_SCORING_UNAVAILABLE"},
+        {"terminal_status": "COMPLETED", "code": "GOVERNED_PROBABILITY_PUBLISHED"},
+        {"terminal_status": "HELD"},
+    ]}
+    assert subject._held_row_codes(merged) == ["ROW_SCORING_UNAVAILABLE"]

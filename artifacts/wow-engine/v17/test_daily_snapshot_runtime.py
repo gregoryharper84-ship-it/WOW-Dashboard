@@ -486,3 +486,25 @@ def test_daily_construction_value_error_keeps_the_input_contract(monkeypatch):
     assert payload["error_type"] == "ValueError"
     assert payload["probability_publishable"] is False
     assert payload["can_execute"] is False
+
+
+def test_daily_row_failure_codes_are_logged_for_incident_intake(caplog):
+    import logging
+
+    class ExplodingMarket(Market):
+        @staticmethod
+        def score_prop(*_args):
+            raise RuntimeError("scorer blew up")
+
+    caplog.set_level(logging.WARNING, logger="wow.v17.daily.row_failures")
+    result = run_daily_snapshot(
+        DailySnapshotRequest(requested_slate_date=SLATE_DATE,
+                             requested_timezone="America/Chicago", lanes=["PROPS"]),
+        db=DB(), market_api=ExplodingMarket(), event_api=Event(),
+    )
+    assert result["rows"][0]["row_status"] == "HELD"
+    messages = [r.getMessage() for r in caplog.records
+                if "WOW_V17_DAILY_ROW_FAILURES" in r.getMessage()]
+    assert messages, "a held row must reach the log, not only the response body"
+    assert "codes=PROP_SCORER_EXCEPTION" in messages[0]
+    assert "can_execute=false" in messages[0]

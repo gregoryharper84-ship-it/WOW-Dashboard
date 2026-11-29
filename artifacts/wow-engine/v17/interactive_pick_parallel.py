@@ -87,6 +87,18 @@ def _unexpected_row_failure(row: Any, index: int, exc: Exception) -> dict[str, A
     )
 
 
+def _held_row_codes(merged: dict[str, Any]) -> list[str]:
+    """Native codes of held rows, so intake sees them on the summary line."""
+    codes = {
+        str(row.get("code"))
+        for row in (merged.get("rows") or [])
+        if isinstance(row, dict)
+        and str(row.get("terminal_status") or "").upper() == "HELD"
+        and row.get("code")
+    }
+    return sorted(codes)
+
+
 def _extract_single_outcome(row: Any, index: int, response: Any) -> dict[str, Any]:
     if not isinstance(response, dict) or response.get("can_execute") is not False:
         return _unexpected_row_failure(row, index, RuntimeError("INVALID_SINGLE_ROW_RESPONSE"))
@@ -254,13 +266,14 @@ def install_interactive_pick_parallel_wrapper(app: Any, *, market_api: Any) -> b
         with stage_timer("reconciliation"):
             merged = _merge_compact_response(prepared, outcomes, workers=max_workers)
         _LOG.warning(
-            "WOW_V17_INTERACTIVE_SCORING status=PARALLEL rows_in=%s workers=%s completed=%s held=%s rejected=%s reconciliation=%s can_execute=false",
+            "WOW_V17_INTERACTIVE_SCORING status=PARALLEL rows_in=%s workers=%s completed=%s held=%s rejected=%s reconciliation=%s codes=%s can_execute=false",
             merged.get("rows_in"),
             max_workers,
             merged.get("rows_completed"),
             merged.get("rows_held"),
             merged.get("rows_rejected"),
             str(merged.get("reconciliation_pass") is True).lower(),
+            ",".join(_held_row_codes(merged)) or "NONE",
         )
         return merged
 

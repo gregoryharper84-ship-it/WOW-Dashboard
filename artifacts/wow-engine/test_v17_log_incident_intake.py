@@ -221,3 +221,20 @@ def test_worker_and_api_same_error_have_separate_fingerprint():
 def result_services_are_explicit(*reports):
     from v17.log_incident_intake import SERVICES
     return all(r["services"] == sorted(SERVICES) for r in reports)
+
+
+def test_row_scoring_codes_are_typed_candidates_on_the_fitted_model_boundary():
+    for code in ("PROP_SCORER_EXCEPTION", "TEAM_EVENT_SCORER_EXCEPTION",
+                 "ROW_SCORING_UNAVAILABLE"):
+        r = report(event(f"WOW_V17_DAILY_ROW_FAILURES codes={code} rows_held=1 can_execute=false"))
+        assert r["status"] == "CANDIDATES"
+        finding = r["findings"][0]
+        assert finding["typed_failure"] == code
+        assert finding["failure_boundary"] == "FITTED_MODEL"
+        assert finding["can_execute"] is False
+
+
+def test_unlisted_prop_or_row_tokens_are_still_not_incidents():
+    # The pattern matches only the three named literals, never a family prefix.
+    r = report(event("PROP_OTHER_FAILURE observed"))
+    assert r["findings"] == []
