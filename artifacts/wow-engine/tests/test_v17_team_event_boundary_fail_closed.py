@@ -387,3 +387,27 @@ def test_nfl_out_of_domain_probability_is_output_invalid():
     assert held["code"] == "MODEL_OUTPUT_INVALID"
     assert "NFL_GOVERNED_PROBABILITY_DOMAIN_INVALID" in held["blockers"]
     assert held["can_execute"] is False
+
+
+def test_row_scoring_exception_codes_are_registered_and_intake_visible():
+    # A row code only raises an incident if all three links hold: the route emits
+    # it, the registry documents it, and intake both matches and allows it. Pin
+    # the whole chain, because any single link going missing is silent.
+    root = Path(__file__).resolve().parents[1]
+    registry = (root / "docs/failure_codes.md").read_text()
+    emitters = {
+        "PROP_SCORER_EXCEPTION": (root / "v17/daily_snapshot_runtime.py").read_text(),
+        "TEAM_EVENT_SCORER_EXCEPTION": (root / "v17/daily_snapshot_runtime.py").read_text(),
+        "ROW_SCORING_UNAVAILABLE": (root / "v17/interactive_pick_parallel.py").read_text(),
+    }
+    from v17.log_incident_intake import ALLOWED_TYPED_CODES, CODE_PATTERN
+
+    for code, source in emitters.items():
+        assert f'"{code}"' in source, f"{code} is no longer emitted"
+        assert f"`{code}`" in registry, f"{code} has no registry row"
+        assert code in ALLOWED_TYPED_CODES, f"{code} is dropped by the allowlist"
+        assert CODE_PATTERN.search(f"WOW_V17_RUN codes={code}"), f"{code} does not match the pattern"
+
+    daily = emitters["PROP_SCORER_EXCEPTION"]
+    assert "WOW_V17_DAILY_ROW_FAILURES codes=%s" in daily
+    assert "codes=%s" in emitters["ROW_SCORING_UNAVAILABLE"]

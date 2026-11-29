@@ -139,6 +139,21 @@ Batch-route defects that occur before or during fitted scoring. They are not `MO
 | `TEAM_EVENT_CONSTRUCTION_FAULT` | Batch admission (request-level): registered/NFL builder, Daily cross-sport construction | Construction raised neither a typed `HTTPException` nor an identity/schema `ValueError` (for example `TypeError` or `KeyError`) — a defect in the route's own builder rather than evidence about the candidate. Fails the request with `500` and the code plus exception class in `detail`, as `RECONCILIATION_FAILURE` does for a broken invariant, so the access log surfaces it as `HTTP_5XX`; no row receipt is produced and nothing is published. Never substitutes for the input class. | No |
 | `NFL_SCOUT_EVENT_IDENTITY_INCOMPLETE` | NFL row admission | Kickoff time, home team or away team is absent before NFL scoring; row terminates `HELD` with `MODEL_INPUTS_INSUFFICIENT`. | No |
 
+## Row scorer exception statuses (incident-visible)
+
+These three codes are row outcomes rather than request failures, so nothing
+about them changes probability, rank or `can_execute=false`. They are not
+renamed to a `MODEL_*` code: the native code is what the route logs, and incident
+intake is taught the native names instead. Each is documented here so the
+incident boundary is explicit — a route that stops emitting the code in its log
+line would silently stop raising the incident.
+
+| Code | Owning lane/stage | Exact condition | Rank eligible? |
+|---|---|---|---:|
+| `PROP_SCORER_EXCEPTION` | Daily snapshot, props lane (`_run_daily_snapshot_impl`, per-direction scoring) | The prop scorer raised an untyped exception for one direction; that direction terminates `HELD` with this code and `probability_publishable=false`, while the opposite direction is assessed independently. A typed `HTTPException` keeps its own code instead. Incident boundary: the aggregated `WOW_V17_DAILY_ROW_FAILURES codes=…` warning carries it as a `FITTED_MODEL` finding, P2, one finding per code per run (default threshold 1). | No |
+| `TEAM_EVENT_SCORER_EXCEPTION` | Daily snapshot, moneyline lane (registered team-event scoring per discovered event) | The registered team-event scorer raised an untyped exception for one discovered event; the row terminates `HELD` with this code. Typed provider/model failures raised as `HTTPException` preserve their native code instead. Incident boundary: the same `WOW_V17_DAILY_ROW_FAILURES` warning, `FITTED_MODEL`, P2. | No |
+| `ROW_SCORING_UNAVAILABLE` | Interactive pick request, parallel COMPACT scoring (`_unexpected_row_failure`) | The per-row scoring call raised, returned a response that failed single-row extraction or reconciliation, or produced no result; the row terminates `HELD` `ROW_SCORING_UNAVAILABLE` with `specialist_invoked=true` and `scoring_attempted=true`. This currently also absorbs parse and merge defects, which are not model-side failures; separating those into a request failure is a separate change. Incident boundary: `codes=` on the `WOW_V17_INTERACTIVE_SCORING` summary line, `FITTED_MODEL`, P2. | No |
+
 ## Existing provider/discovery statuses preserved by V17
 
 The following existing statuses remain authoritative in their owning modules and are intentionally not collapsed into the generic codes above: `NO_CONFIGURED_DISCOVERY_FEED`, `PROVIDER_REQUEST_FAILED`, `PROVIDER_RATE_LIMITED`, `PROVIDER_SCHEMA_FAILURE`, `DISCOVERY_BUDGET_EXHAUSTED`, `EVENT_WRONG_DATE`, `EVENT_STARTED_OR_FINAL`, `EVENT_CANCELLED_OR_POSTPONED`, and `EVENT_IDENTITY_UNRESOLVED`.
