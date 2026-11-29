@@ -243,7 +243,7 @@ PROBES: dict[str, Callable[[Any], dict[str, Any]]] = {
 _CACHE: dict[str, Any] = {"rows": {}, "expires_at": 0.0}
 # Probe workers are tracked as a list, not one slot: an abandoned stuck worker
 # is still alive but must no longer count as "probing in flight".
-_PROBE_STATE: dict[str, Any] = {"workers": [], "abandoned": 0}
+_PROBE_STATE: dict[str, Any] = {"workers": []}
 _LOCK = threading.Lock()
 
 
@@ -419,10 +419,11 @@ def _carry_forward(
 
 
 def _probe_worker_state() -> dict[str, Any]:
-    """Live probe workers, split into in-flight and abandoned.
+    """Live probe workers: how many are probing, and the oldest one's age.
 
     A worker stuck in a resolver call keeps ``is_alive()`` true for the process
     lifetime, so its age is the only honest signal that it will never finish.
+    An abandoned worker still occupies a thread but no longer probes.
     """
     now = time.monotonic()
     live = [w for w in _PROBE_STATE["workers"] if w["thread"].is_alive()]
@@ -432,19 +433,10 @@ def _probe_worker_state() -> dict[str, Any]:
         for worker in live
         if not worker.get("abandoned")
     ]
-    abandoned_ages = [
-        max(0.0, now - float(worker["started_at"]))
-        for worker in live
-        if worker.get("abandoned")
-    ]
     return {
         "in_flight": sum(1 for worker in live if not worker.get("abandoned")),
-        "abandoned_alive": len(abandoned_ages),
+        "live_total": len(live),
         "oldest_age_seconds": max(ages) if ages else None,
-        "oldest_abandoned_age_seconds": (
-            max(abandoned_ages) if abandoned_ages else None
-        ),
-        "abandoned_total": int(_PROBE_STATE["abandoned"]),
     }
 
 
@@ -528,34 +520,22 @@ def artifact_chain_snapshot(
 
         workers = _probe_worker_state()
         oldest = workers["oldest_age_seconds"]
+        # Older than the threshold means it will not return in a useful window.
         stuck_age = oldest if oldest is not None and oldest >= stuck_after else None
-        # An abandoned worker that is still alive is a hang already observed,
-        # even when the replacement has not overrun its own threshold yet.
-        hang_age = (
-            stuck_age
-            if stuck_age is not None
-            else workers["oldest_abandoned_age_seconds"]
+        # An in-flight worker younger than the threshold is respected. One past
+        # it is abandoned and replaced so a permanent hang cannot disable the
+        # chain probe for the process lifetime; the cap keeps at most one
+        # abandoned thread plus one probing thread, since threads cannot be
+        # killed and a hung registry must not accumulate them.
+        may_start = workers["live_total"] < MAX_LIVE_PROBE_WORKERS and (
+            workers["in_flight"] == 0 or stuck_age is not None
         )
-        live_total = workers["in_flight"] + workers["abandoned_alive"]
-        if workers["in_flight"] == 0:
-            may_start = workers["abandoned_alive"] + 1 <= MAX_LIVE_PROBE_WORKERS
-        else:
-            # An in-flight worker younger than the threshold is respected.
-            # One older than it will not return in a useful window: abandon it
-            # and probe again, so a single permanent hang cannot disable the
-            # chain probe for the process lifetime.
-            may_start = (
-                stuck_age is not None
-                and live_total + 1 <= MAX_LIVE_PROBE_WORKERS
-            )
 
         thread = None
         if budget > 0 and may_start:
             if stuck_age is not None:
                 for worker in _PROBE_STATE["workers"]:
-                    if not worker.get("abandoned"):
-                        worker["abandoned"] = True
-                        _PROBE_STATE["abandoned"] += 1
+                    worker["abandoned"] = True
             deadline = time.monotonic() + budget
 
             def _work() -> None:
@@ -585,7 +565,6 @@ def artifact_chain_snapshot(
             # Probing disabled for this call: nothing ran, so no worker can be
             # blamed for the missing evidence.
             stuck_age = None
-            hang_age = None
 
         rows = _carry_forward(
             rows,
@@ -594,11 +573,11 @@ def artifact_chain_snapshot(
             probe_map,
             probe_state=(
                 PROBE_WORKER_STUCK
-                if hang_age is not None
+                if stuck_age is not None
                 else PROBE_BUDGET_EXHAUSTED
             ),
             worker_age_seconds=(
-                round(hang_age, 3) if hang_age is not None else None
+                round(stuck_age, 3) if stuck_age is not None else None
             ),
         )
         complete = expected.issubset(results)

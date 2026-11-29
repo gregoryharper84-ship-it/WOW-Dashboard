@@ -65,12 +65,10 @@ def _isolated_chain_cache(monkeypatch):
     monkeypatch.delenv(chain.ENV_STUCK_AFTER_SECONDS, raising=False)
     chain.reset_artifact_chain_cache()
     chain._PROBE_STATE["workers"] = []
-    chain._PROBE_STATE["abandoned"] = 0
     yield
     for worker in list(chain._PROBE_STATE["workers"]):
         worker["thread"].join(2.0)
     chain._PROBE_STATE["workers"] = []
-    chain._PROBE_STATE["abandoned"] = 0
     chain.reset_artifact_chain_cache()
 
 
@@ -438,8 +436,10 @@ def test_stuck_probe_worker_is_reported_as_stuck_not_as_a_budget_expiry():
     # the row must say so instead of repeating the transient state forever.
     time.sleep(0.02)
     second_release = threading.Event()
+    replacement_calls = []
 
     def _also_hangs(client):
+        replacement_calls.append("MLB")
         second_release.wait(10)
         return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
 
@@ -460,7 +460,8 @@ def test_stuck_probe_worker_is_reported_as_stuck_not_as_a_budget_expiry():
     assert stuck["MLB"]["stale"] is True
     assert stuck["MLB"]["probe_worker_age_seconds"] >= 0.01
     assert stuck["MLB"]["can_execute"] is False
-    assert chain._PROBE_STATE["abandoned"] >= 1
+    # Reporting the hang does not end probing: a replacement was started.
+    assert replacement_calls == ["MLB"]
 
 
 def test_stuck_probe_worker_is_replaced_so_probing_recovers():
@@ -503,7 +504,6 @@ def test_stuck_probe_worker_is_replaced_so_probing_recovers():
     assert snapshot["MLB"]["probe_state"] == PROBE_PROBED
     assert snapshot["MLB"]["stale"] is False
     assert snapshot["MLB"]["probe_worker_age_seconds"] is None
-    assert chain._PROBE_STATE["abandoned"] >= 1
     assert snapshot["MLB"]["can_execute"] is False
 
 
