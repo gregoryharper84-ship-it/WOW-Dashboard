@@ -122,3 +122,36 @@ def test_mlb_row_scorer_failure_keeps_its_typed_blocker():
     assert b["rows"][0]["code"] == "TRANSPORT_FAILURE"
     assert "ROW_SCORER_FAILURE" in b["rows"][0]["blockers"]
     assert b["rows"][0]["can_execute"] is False
+
+
+def _raise_value_error(*_args, **_kwargs):
+    raise ValueError("TEAM_EVENT_IDENTITY_INCOMPLETE")
+
+
+def test_registered_identity_value_error_keeps_the_identity_class(monkeypatch):
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", _raise_value_error)
+    payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1",
+                            event_start_time_utc="2026-09-02T23:00:00Z",
+                            home_team="Home", away_team="Away")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" in b["rows"][0]["blockers"]
+    assert "TEAM_EVENT_ROW_SCORER_FAILURE" not in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
+
+
+def test_registered_scorer_value_error_remains_a_scorer_failure(monkeypatch):
+    # Same exception type and message, but raised by the scoring call: origin,
+    # not the message, decides the class.
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(team_request_runtime, "_registered_score_request", lambda _row: object())
+    monkeypatch.setattr(team_request_runtime, "score_v17_team_event_request", _raise_value_error)
+    payload = {"rows": [row(sport="NHL", league="NHL", event_key="NHL:1",
+                            event_start_time_utc="2026-09-02T23:00:00Z",
+                            home_team="Home", away_team="Away")]}
+    b = client(DB([EVENT])).post("/score-team-event-request", json=payload).json()
+    assert b["rows"][0]["code"] == "MODEL_SCORER_FAILED"
+    assert "TEAM_EVENT_ROW_SCORER_FAILURE" in b["rows"][0]["blockers"]
+    assert "TEAM_EVENT_IDENTITY_INCOMPLETE" not in b["rows"][0]["blockers"]
+    assert b["rows"][0]["can_execute"] is False
