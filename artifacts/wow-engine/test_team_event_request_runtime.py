@@ -144,6 +144,27 @@ def test_mlb_builder_value_error_is_an_identity_input_defect():
     assert b["can_execute"] is False
 
 
+def test_mlb_v17_builder_value_error_keeps_the_identity_class(monkeypatch):
+    # The V17 builder is the one production uses; its identity/schema ValueError
+    # must land on the input class, not on the 500 residual arm.
+    monkeypatch.setenv("WOW_V17_ACTIVE", "1")
+    monkeypatch.setattr(
+        team_request_runtime, "_mlb_v17_score_request",
+        lambda *_a, **_k: (_ for _ in ()).throw(ValueError("identity incomplete")),
+    )
+    b = client(DB([EVENT])).post(
+        "/score-team-event-request", json={"rows": [row()]}
+    ).json()
+    assert b["rows"][0]["code"] == "MODEL_INPUTS_INSUFFICIENT"
+    assert b["rows"][0]["blockers"] == ["TEAM_EVENT_IDENTITY_INCOMPLETE"]
+    assert b["rows"][0]["detail"]["error_type"] == "ValueError"
+    assert b["rows"][0]["terminal_status"] == "HELD"
+    assert b["rows"][0]["probability_publishable"] is False
+    assert b["rows_held"] == 1 and b["rows_completed"] == 0
+    assert b["run_status"] == "BLOCKED"
+    assert b["can_execute"] is False
+
+
 def test_mlb_builder_key_error_fails_the_request(monkeypatch):
     monkeypatch.setenv("WOW_V17_ACTIVE", "1")
     monkeypatch.setattr(
