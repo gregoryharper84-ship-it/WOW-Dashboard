@@ -105,7 +105,7 @@ def test_team_event_selection_contract_codes_are_registered():
     ))
     codes |= set(re.findall(r'"(NFL_GOVERNED_[A-Z_]+)"', source))
     codes |= set(re.findall(
-        r'"(TEAM_EVENT_(?:ROW_SCORER_FAILURE|IDENTITY_INCOMPLETE))"', source
+        r'"(TEAM_EVENT_(?:ROW_SCORER_FAILURE|IDENTITY_INCOMPLETE|CONSTRUCTION_FAULT))"', source
     ))
     codes |= set(re.findall(
         r'"(NFL_(?:ROW_SCORER_FAILURE|SCOUT_EVENT_IDENTITY_INCOMPLETE))"', source

@@ -83,10 +83,14 @@ def _hold_http_failure(row: TeamEventRequestRow, exc: HTTPException) -> dict[str
 
 
 def _hold_exception(
-    row: TeamEventRequestRow, exc: Exception, code: str, blocker: str
+    row: TeamEventRequestRow, exc: Exception, code: str, blocker: str | None = None
 ) -> dict[str, Any]:
-    """Terminal HOLD for an untyped failure, preserving its exception class."""
-    return _held(row, code, blocker, {"error_type": type(exc).__name__})
+    """Terminal HOLD for an untyped failure, preserving its exception class.
+
+    A code that is its own blocker omits the argument, matching how
+    `_hold_http_failure` falls back to the code.
+    """
+    return _held(row, code, blocker or code, {"error_type": type(exc).__name__})
 
 
 def _identity_incomplete(row: TeamEventRequestRow) -> bool:
@@ -652,7 +656,7 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
                     # Anything else is a defect in our own envelope builder, not
                     # evidence about the candidate, so it must not borrow the
                     # input class. The exception class survives in detail.
-                    outcomes.append(_hold_exception(row, exc, "TEAM_EVENT_CONSTRUCTION_FAULT", "TEAM_EVENT_CONSTRUCTION_FAULT")); continue
+                    outcomes.append(_hold_exception(row, exc, "TEAM_EVENT_CONSTRUCTION_FAULT")); continue
                 try:
                     with stage_timer("fitted_scoring"):
                         scored = score_v17_team_event_request(req, event_api=event_api, canonical_hydration_required=True)
