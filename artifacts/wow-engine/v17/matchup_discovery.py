@@ -271,9 +271,12 @@ def _conflicting_observations(rows: list[Any], checks: list[str], metric: str) -
     compared separately. Numeric disagreement is flagged for research review;
     this layer does not decide materiality or invent reconciliation.
     """
-    if metric == "exact_current_quote":
+    if metric in ("exact_current_quote", "confirmed_starting_goalies"):
         # Opposite book sides and differing prices are competing quotes,
-        # not a contradictory player/lineup fact.
+        # not a contradictory player/lineup fact. Goalie starter pairs are
+        # compared after identity normalization in
+        # `_screen_confirmed_starting_goalies`; raw JSON disagreement here
+        # would falsely quarantine casing/whitespace/shape-equivalent IDs.
         return False
     observations: dict[tuple[str, str, str], str] = {}
     for row, check in zip(rows, checks):

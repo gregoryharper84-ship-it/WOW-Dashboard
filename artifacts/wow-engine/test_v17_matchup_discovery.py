@@ -297,6 +297,40 @@ def test_numeric_and_nested_goalie_identities_screen_when_two_official_sources_a
         assert report["prediction_authority"] is False
 
 
+def test_cross_shape_and_casing_goalie_identities_agree_after_normalization():
+    # Raw JSON differs; canonical identity must still dual-source screen.
+    for left, right in (
+        (
+            {"home": "Shesterkin", "away": "AwayStarter"},
+            {"home": "shesterkin", "away": " AwayStarter "},
+        ),
+        (
+            {"home": 8471234, "away": 8479999},
+            {
+                "home": {"player_id": 8471234},
+                "away": {"player_id": 8479999},
+            },
+        ),
+    ):
+        c = candidate()
+        c["matchup_metric_evidence"] = {
+            "confirmed_starting_goalies": [
+                _goalie_row(value=left),
+                _goalie_row(
+                    source_class="LEAGUE_OFFICIAL",
+                    source_id="league-2",
+                    value=right,
+                ),
+            ]
+        }
+        report = discover_matchup(c, now=NOW)
+        assert "confirmed_starting_goalies" in report["screened_features"], (
+            left, right, report.get("invalid_or_stale_features")
+        )
+        assert report["review_status"] != "CONFLICT_QUARANTINED"
+        assert report["prediction_authority"] is False
+
+
 def test_unresolved_nested_goalie_identity_shape_disagreement_holds_closed():
     # player_id vs name-only shapes remain distinct pending canonical resolver.
     c = candidate()
