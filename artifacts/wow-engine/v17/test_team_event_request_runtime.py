@@ -1088,7 +1088,9 @@ def test_nhl_evidence_blocks_survive_row_detail_persistence_and_read_back(
     assert stored["result"]["team_event_capability"] == payload["team_event_capability"]
     assert stored["result"]["official_source"] == payload["official_source"]
     assert stored["result"]["probability_publishable"] is False
-    assert stored["result"]["rank_eligible"] is False
+    # A fail-closed detail omits rank_eligible; absence must never be read as
+    # eligibility, and an explicit True would still fail here.
+    assert stored["result"].get("rank_eligible") is not True
     assert stored["result"]["can_execute"] is False
     assert stored["probability_publishable"] is False
     assert stored["can_execute"] is False

@@ -365,3 +365,42 @@ def test_repersisting_a_run_replaces_detail_without_duplicating_rows(conn, monke
     assert stored["daily_request_context"]["caller_class"] == "RETRY"
     assert stored["result"]["official_source"] == row["result"]["official_source"]
     assert stored["result"]["team_event_capability"] == row["result"]["team_event_capability"]
+
+
+@pytest.mark.parametrize("nonfinite", [float("nan"), float("inf"), float("-inf")])
+def test_real_jsonb_rejects_non_finite_evidence_fail_closed(conn, nonfinite):
+    """Database parity for the in-process fake's non-finite contract.
+
+    The unit test proves the fake rejects a jsonb-incompatible number; this
+    proves PostgreSQL itself does, and that the failure stays a typed,
+    non-silent persistence result rather than a partial write.
+    """
+    from v17.daily_snapshot_runtime import _terminal_row
+
+    row = _terminal_row(
+        "MONEYLINE",
+        {"sport": "NHL", "can_execute": False},
+        {
+            "official_source": {"nonfinite_evidence": nonfinite},
+            "probability_publishable": False,
+            "rank_eligible": False,
+            "can_execute": False,
+        },
+        {"final_terminal": "HELD", "can_execute": False},
+    )
+
+    receipt = persist_row_detail(
+        _PgPostgrest(conn), run_id="v17-nhl-invalid-jsonb", rows=[row]
+    )
+
+    assert receipt["status"] == "PERSISTENCE_UNAVAILABLE"
+    assert receipt["detail_available"] is False
+    assert receipt["rows_persisted"] == 0
+    assert receipt["can_execute"] is False
+    assert receipt["blockers"][0].startswith(
+        "DAILY_ROW_DETAIL_PERSISTENCE_UNAVAILABLE:"
+    )
+    stored = conn.execute(
+        f"select count(*) as total from public.{DAILY_ROW_DETAIL_TABLE}"
+    ).fetchone()["total"]
+    assert stored == 0
