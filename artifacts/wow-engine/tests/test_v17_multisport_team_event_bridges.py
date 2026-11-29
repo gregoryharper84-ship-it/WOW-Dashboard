@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from fastapi import HTTPException
+
 import pytest
 
 import v17.multisport_team_event_bridges as multisport_bridges
@@ -377,6 +379,24 @@ def test_every_registered_bridge_emits_the_selected_participant(sport):
     )
     assert package["selected_participant"] == expected
     assert validate_governed_scoring_package(package).status == PASS
+
+
+def test_identical_participants_fail_closed_at_registered_route_admission():
+    # Admission already owns this: v17._base_errors rejects identical
+    # participants before any scorer, so the completed-package boundary never
+    # sees the conflict on a real route. This pins that ordering; the boundary
+    # keeps its own home-pair characterization for direct callers.
+    request = _req("NHL").model_copy(
+        update={"home_team": "Alpha", "away_team": "alpha"}
+    )
+    with pytest.raises(HTTPException) as exc:
+        multisport_bridges.score_nhl_team_event_request(request, event_api=None)
+    detail = exc.value.detail
+    assert detail["code"] == "TEAM_EVENT_CONTRACT_INVALID"
+    assert "EVENT_PARTICIPANTS_NOT_MUTUALLY_EXCLUSIVE" in detail["errors"]
+    assert detail["probability_publishable"] is False
+    assert detail["rank_eligible"] is False
+    assert detail["can_execute"] is False
 
 
 def test_away_favoured_package_publishes_the_away_side_pair_at_the_boundary():
