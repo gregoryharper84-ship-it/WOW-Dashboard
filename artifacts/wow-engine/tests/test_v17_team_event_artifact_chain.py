@@ -7,6 +7,8 @@ budget: scoring-path health must never touch the database.
 from __future__ import annotations
 
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -16,6 +18,7 @@ from v17.team_event_artifact_chain import (
     DECLARED,
     NOT_DECLARED,
     PROMOTION_PROVEN,
+    PROBE_BUDGET_EXHAUSTED,
     PROBE_CLIENT_UNAVAILABLE,
     PROBE_DISABLED,
     PROBE_FAILED,
@@ -57,9 +60,13 @@ class _ExplodingClient:
 def _isolated_chain_cache(monkeypatch):
     monkeypatch.delenv(chain.ENV_PROBE_ENABLED, raising=False)
     monkeypatch.delenv(chain.ENV_TTL_SECONDS, raising=False)
+    monkeypatch.delenv(chain.ENV_PROBE_BUDGET_SECONDS, raising=False)
     chain.reset_artifact_chain_cache()
     yield
     chain.reset_artifact_chain_cache()
+    thread = chain._PROBE_STATE.get("thread")
+    if thread is not None:
+        thread.join(2.0)
 
 
 def test_declared_chains_are_reported_without_probing():
@@ -277,6 +284,119 @@ def test_probing_can_be_disabled(monkeypatch):
     chain.reset_artifact_chain_cache()
     disabled = chain.artifact_chain_snapshot(refresh=True, client=object(), ttl_seconds=300)
     assert disabled["NFL"]["probe_state"] == PROBE_DISABLED
+
+
+def test_probe_budget_stops_probing_and_keeps_the_last_good_snapshot():
+    chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={
+            "MLB": lambda client: chain._evidence(PROMOTION_PROVEN, PROBE_PROBED),
+            "NFL": lambda client: chain._evidence(PROMOTION_PROVEN, PROBE_PROBED),
+        },
+        ttl_seconds=300,
+        clock=lambda: 1000.0,
+    )
+
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    def _overrunning(client):
+        calls.append("MLB")
+        started.set()
+        release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    def _second(client):
+        calls.append("NFL")
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    began = time.monotonic()
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _overrunning, "NFL": _second},
+        ttl_seconds=300,
+        probe_budget_seconds=0.2,
+        clock=lambda: 1301.0,
+    )
+    elapsed = time.monotonic() - began
+    release.set()
+
+    assert started.is_set()
+    # Health waited for the budget, not for the stuck resolver.
+    assert elapsed < 2.0
+    # Probing stopped: the second sport was never called.
+    assert "NFL" not in calls
+    # The last good resolution is kept and labelled honestly.
+    assert snapshot["MLB"]["status"] == PROMOTION_PROVEN
+    assert snapshot["MLB"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+    assert snapshot["MLB"]["stale"] is True
+    assert snapshot["NFL"]["status"] == PROMOTION_PROVEN
+    assert snapshot["NFL"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+    assert snapshot["NFL"]["stale"] is True
+
+
+def test_budget_exhaustion_without_prior_snapshot_reports_declared():
+    release = threading.Event()
+
+    def _overrunning(client):
+        release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    began = time.monotonic()
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _overrunning},
+        ttl_seconds=60,
+        probe_budget_seconds=0.1,
+    )
+    elapsed = time.monotonic() - began
+    release.set()
+
+    assert elapsed < 2.0
+    assert snapshot["MLB"]["status"] == DECLARED
+    assert snapshot["MLB"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
+    assert snapshot["MLB"]["stale"] is False
+    assert snapshot["MLB"]["can_execute"] is False
+
+
+def test_inflight_worker_is_not_stacked_by_the_next_refresh():
+    release = threading.Event()
+
+    def _overrunning(client):
+        release.wait(10)
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _overrunning},
+        ttl_seconds=300,
+        probe_budget_seconds=0.1,
+        clock=lambda: 1000.0,
+    )
+
+    calls = []
+
+    def _second(client):
+        calls.append("called")
+        return chain._evidence(PROMOTION_PROVEN, PROBE_PROBED)
+
+    snapshot = chain.artifact_chain_snapshot(
+        refresh=True,
+        client=object(),
+        probes={"MLB": _second},
+        ttl_seconds=300,
+        probe_budget_seconds=1.0,
+        clock=lambda: 2000.0,
+    )
+    release.set()
+
+    assert calls == []
+    assert snapshot["MLB"]["probe_state"] == PROBE_BUDGET_EXHAUSTED
 
 
 def test_health_rows_expose_the_chain_and_stay_non_executable():

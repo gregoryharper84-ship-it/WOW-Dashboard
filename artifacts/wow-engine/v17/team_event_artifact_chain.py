@@ -19,6 +19,15 @@ behind a single lock so concurrent requests cannot multiply calls.  Health that
 runs on the scoring path (health -> readiness -> parity, evaluated per score
 request) reads the cache and performs no IO.
 
+A refresh is also bounded by wall-clock time
+(``WOW_V17_ARTIFACT_CHAIN_PROBE_BUDGET_SECONDS``, default 2.5s, clamped
+0.1-30).  Probes execute in one daemon worker and ``/health`` waits at most the
+budget.  If the budget expires, probing stops, the last good snapshot is kept,
+and the affected sports report ``probe_state="BUDGET_EXHAUSTED"`` (with
+``stale=True`` when a previous resolution was reused).  A hung registry can
+therefore delay health by at most the budget, not by the client library's
+timeout across four resolvers.
+
 ``WOW_V17_ARTIFACT_CHAIN_PROBE=0`` disables probing entirely.
 
 Nothing here changes probability, publication, ranking or execution: every row
@@ -57,12 +66,14 @@ PROBE_PROBED = "PROBED"
 PROBE_DISABLED = "DISABLED"
 PROBE_CLIENT_UNAVAILABLE = "CLIENT_UNAVAILABLE"
 PROBE_FAILED = "FAILED"
+PROBE_BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
 PROBE_STATES = (
     PROBE_NOT_PROBED,
     PROBE_PROBED,
     PROBE_DISABLED,
     PROBE_CLIENT_UNAVAILABLE,
     PROBE_FAILED,
+    PROBE_BUDGET_EXHAUSTED,
 )
 
 PROBED_SPORTS = ("MLB", "NFL", "NBA", "NCAAF")
@@ -74,11 +85,18 @@ RESOLVER_SYMBOLS = {
 }
 ENV_TTL_SECONDS = "WOW_V17_ARTIFACT_CHAIN_TTL_SECONDS"
 ENV_PROBE_ENABLED = "WOW_V17_ARTIFACT_CHAIN_PROBE"
+ENV_PROBE_BUDGET_SECONDS = "WOW_V17_ARTIFACT_CHAIN_PROBE_BUDGET_SECONDS"
 DEFAULT_TTL_SECONDS = 300
 MAX_TTL_SECONDS = 3600
+DEFAULT_PROBE_BUDGET_SECONDS = 2.5
+MIN_PROBE_BUDGET_SECONDS = 0.1
+MAX_PROBE_BUDGET_SECONDS = 30.0
 # An unavailable database client is cached briefly: long enough to stop a
 # polling loop from retrying, short enough to recover without a restart.
 CLIENT_UNAVAILABLE_TTL_SECONDS = 30
+# Same reasoning for an exhausted budget: do not re-probe a hanging registry
+# on every poll, but recover promptly once it responds again.
+BUDGET_EXHAUSTED_TTL_SECONDS = 30
 
 
 def _evidence(
@@ -100,6 +118,7 @@ def _evidence(
         "lifecycle_state": lifecycle_state,
         "probe_error": probe_error,
         "probed_at": probed_at,
+        "stale": False,
         "probability_publishable": False,
         "can_execute": False,
     }
@@ -190,6 +209,7 @@ PROBES: dict[str, Callable[[Any], dict[str, Any]]] = {
 }
 
 _CACHE: dict[str, Any] = {"rows": {}, "expires_at": 0.0}
+_PROBE_STATE: dict[str, Any] = {"thread": None}
 _LOCK = threading.Lock()
 
 
@@ -204,6 +224,15 @@ def artifact_chain_ttl_seconds() -> int:
 
 def artifact_chain_probing_enabled() -> bool:
     return os.getenv(ENV_PROBE_ENABLED, "1") != "0"
+
+
+def artifact_chain_probe_budget_seconds() -> float:
+    raw = str(os.getenv(ENV_PROBE_BUDGET_SECONDS, "") or "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_PROBE_BUDGET_SECONDS
+    except ValueError:
+        value = DEFAULT_PROBE_BUDGET_SECONDS
+    return max(MIN_PROBE_BUDGET_SECONDS, min(MAX_PROBE_BUDGET_SECONDS, value))
 
 
 def reset_artifact_chain_cache() -> None:
@@ -281,19 +310,79 @@ def _snapshot() -> dict[str, dict[str, Any]]:
     }
 
 
+def _probe_one(
+    probe: Callable[[Any], dict[str, Any]],
+    db: Any,
+    row: Mapping[str, Any],
+    stamp: str,
+) -> dict[str, Any]:
+    try:
+        result = dict(probe(db))
+    except Exception as exc:  # noqa: BLE001 - a failed probe stays declared
+        result = _evidence(
+            DECLARED,
+            PROBE_FAILED,
+            resolver=row.get("resolver"),
+            probe_error=type(exc).__name__,
+        )
+    result["probe_state"] = (
+        PROBE_PROBED if result.get("probe_error") is None else PROBE_FAILED
+    )
+    result["probed_at"] = stamp
+    result["stale"] = False
+    return result
+
+
+def _carry_forward(
+    rows: dict[str, dict[str, Any]],
+    results: Mapping[str, dict[str, Any]],
+    previous: Mapping[str, dict[str, Any]],
+    probes: Mapping[str, Callable[[Any], dict[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Adopt completed probes; keep the last good row for the rest."""
+    for sport, row in rows.items():
+        if sport in results:
+            rows[sport] = results[sport]
+            continue
+        if sport not in probes or row["status"] == NOT_DECLARED:
+            continue
+        prior = previous.get(sport)
+        if prior is not None:
+            rows[sport] = {
+                **prior,
+                "probe_state": PROBE_BUDGET_EXHAUSTED,
+                "stale": True,
+            }
+        else:
+            rows[sport] = {
+                **row,
+                "probe_state": PROBE_BUDGET_EXHAUSTED,
+                "stale": False,
+            }
+    return rows
+
+
+def _probe_thread_alive() -> bool:
+    thread = _PROBE_STATE.get("thread")
+    return bool(thread is not None and thread.is_alive())
+
+
 def artifact_chain_snapshot(
     *,
     refresh: bool = False,
     client: Any = None,
     probes: Mapping[str, Callable[[Any], dict[str, Any]]] | None = None,
     ttl_seconds: int | None = None,
+    probe_budget_seconds: float | None = None,
     clock: Callable[[], float] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return chain state for every cataloged sport.
 
     ``refresh=False`` (the scoring path, readiness overlays) never touches the
     database. ``refresh=True`` probes at most one resolver call per sport and
-    only when the cached snapshot has expired.
+    only when the cached snapshot has expired, inside a wall-clock budget: when
+    it expires the refresh returns with the last good rows and honest
+    ``BUDGET_EXHAUSTED`` probe states.
     """
     if not refresh:
         return _snapshot()
@@ -313,6 +402,7 @@ def artifact_chain_snapshot(
             _CACHE.update(rows=rows, expires_at=0.0)
             return _snapshot()
 
+        previous = {sport: dict(row) for sport, row in _CACHE["rows"].items()}
         db = client if client is not None else _production_client()
         if db is None:
             for row in rows.values():
@@ -323,24 +413,57 @@ def artifact_chain_snapshot(
             )
             return _snapshot()
 
+        probe_map = dict(probes or PROBES)
+        budget = (
+            artifact_chain_probe_budget_seconds()
+            if probe_budget_seconds is None
+            else float(probe_budget_seconds)
+        )
+        budget = max(0.0, budget)
         stamp = datetime.now(timezone.utc).isoformat()
-        for sport, probe in (probes or PROBES).items():
-            row = rows.get(sport)
-            if row is None or row["status"] == NOT_DECLARED:
-                continue
-            try:
-                result = dict(probe(db))
-            except Exception as exc:  # noqa: BLE001 - a failed probe stays declared
-                result = _evidence(
-                    DECLARED,
-                    PROBE_FAILED,
-                    resolver=row.get("resolver"),
-                    probe_error=type(exc).__name__,
-                )
-            result["probe_state"] = PROBE_PROBED if result.get("probe_error") is None else PROBE_FAILED
-            result["probed_at"] = stamp
-            rows[sport] = result
-        _CACHE.update(rows=rows, expires_at=now + ttl)
+        results: dict[str, dict[str, Any]] = {}
+        expected = {
+            sport
+            for sport in probe_map
+            if rows.get(sport) is not None
+            and rows[sport]["status"] != NOT_DECLARED
+        }
+
+        if budget > 0 and not _probe_thread_alive():
+            deadline = time.monotonic() + budget
+
+            def _work() -> None:
+                for sport, probe in probe_map.items():
+                    if time.monotonic() >= deadline:
+                        return
+                    row = rows.get(sport)
+                    if row is None or row["status"] == NOT_DECLARED:
+                        continue
+                    results[sport] = _probe_one(probe, db, row, stamp)
+
+            thread = threading.Thread(
+                target=_work,
+                name="v17-artifact-chain-probe",
+                daemon=True,
+            )
+            _PROBE_STATE["thread"] = thread
+            thread.start()
+            thread.join(budget)
+        else:
+            # A budget of zero, or a previous probe worker still stuck in a
+            # resolver call: never stack another worker against the registry.
+            thread = None
+
+        rows = _carry_forward(rows, results, previous, probe_map)
+        complete = expected.issubset(results)
+        exhausted = not complete or (
+            thread is not None and thread.is_alive()
+        )
+        _CACHE.update(
+            rows=rows,
+            expires_at=now
+            + (min(ttl, BUDGET_EXHAUSTED_TTL_SECONDS) if exhausted else ttl),
+        )
         return _snapshot()
 
 
@@ -353,6 +476,7 @@ __all__ = [
     "PROMOTION_PROVEN",
     "PROBES",
     "PROBED_SPORTS",
+    "PROBE_BUDGET_EXHAUSTED",
     "PROBE_CLIENT_UNAVAILABLE",
     "PROBE_DISABLED",
     "PROBE_FAILED",
@@ -361,6 +485,7 @@ __all__ = [
     "PROBE_STATES",
     "RESOLVED_AT_RUNTIME",
     "artifact_chain_evidence",
+    "artifact_chain_probe_budget_seconds",
     "artifact_chain_probing_enabled",
     "artifact_chain_snapshot",
     "artifact_chain_ttl_seconds",
