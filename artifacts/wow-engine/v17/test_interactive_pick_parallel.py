@@ -167,46 +167,44 @@ def test_full_mode_keeps_canonical_serial_boundary(monkeypatch):
 
 
 def test_parallel_summary_line_carries_held_row_codes(monkeypatch, caplog):
+    # Drives a real held row through _unexpected_row_failure/_terminal and the
+    # real _merge_compact_response, so the codes= field is proven against the
+    # shape pick_runtime actually produces rather than a hand-built row.
     import logging
 
     monkeypatch.setenv("WOW_INTERACTIVE_PROP_SCORE_WORKERS", "2")
     monkeypatch.setattr(subject, "prehydrate_batch", lambda batch, market_api: batch)
     monkeypatch.setattr(subject, "annotate_request", lambda **kwargs: None)
+    monkeypatch.setattr(subject, "enforce_top10_completion", lambda response, rows: response)
     monkeypatch.setattr(
-        subject,
-        "_merge_compact_response",
-        lambda prepared, outcomes, workers: {
-            "rows_in": 2,
-            "rows_completed": 1,
-            "rows_held": 1,
-            "rows_rejected": 0,
-            "reconciliation_pass": True,
-            "can_execute": False,
-            "rows": [
-                {"terminal_status": "COMPLETED", "code": "GOVERNED_PROBABILITY_PUBLISHED"},
-                {"terminal_status": "HELD", "code": "ROW_SCORING_UNAVAILABLE"},
-            ],
-        },
+        subject.pick_runtime, "_apply_portfolio_governance",
+        lambda request_id, scored_legs: None,
     )
     app = FastAPI()
 
     @app.post("/score-pick-request")
     def canonical(batch: PickRequestBatch):
-        row = batch.rows[0]
-        return {"rows": [{"row_key": row.row_key, "terminal_status": "COMPLETED"}], "can_execute": False}
+        # No row comes back, so _extract_single_outcome hands this row to
+        # _unexpected_row_failure, which terminates it through _terminal.
+        return {"rows": [], "can_execute": False}
 
     assert subject.install_interactive_pick_parallel_wrapper(app, market_api=object()) is True
     caplog.set_level(logging.WARNING, logger="wow.v17.interactive.parallel")
-    TestClient(app).post(
+    body = TestClient(app).post(
         "/score-pick-request",
-        json={"request_id": "codes", "response_mode": "COMPACT", "rows": [_row("a"), _row("b")]},
-    )
+        json={"request_id": "codes", "response_mode": "COMPACT",
+              "rows": [_row("a"), _row("b")]},
+    ).json()
+
+    assert body["rows_held"] == 2
+    assert {row["code"] for row in body["rows"]} == {"ROW_SCORING_UNAVAILABLE"}
+    assert all(row["terminal_status"] == "HELD" for row in body["rows"])
     messages = [r.getMessage() for r in caplog.records
                 if "WOW_V17_INTERACTIVE_SCORING" in r.getMessage()]
     assert messages, "the summary line must be emitted"
     assert "codes=ROW_SCORING_UNAVAILABLE" in messages[-1]
+    assert "held=2" in messages[-1]
     assert "can_execute=false" in messages[-1]
-
 
 def test_held_row_codes_ignores_completed_rows():
     merged = {"rows": [
