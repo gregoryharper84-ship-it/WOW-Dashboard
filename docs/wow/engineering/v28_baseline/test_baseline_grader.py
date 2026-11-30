@@ -248,6 +248,56 @@ class TestLanguage(unittest.TestCase):
         self.assertFalse(unsupported_claim("chore: bump", "", test_touched=False))
 
 
+class TestTestPathDetection(unittest.TestCase):
+    """2026-11-30 audit: plural `*_tests.py` / `*_tests.ts` are test paths.
+
+    The pattern matched singular `_test.` and the `test_*` prefix only, so nine
+    graded commits that touched no other test path lost their test-touch credit:
+    `red_first` fell and `unsupported_claim` could be charged wrongly.
+    """
+
+    def test_plural_suffix_counts_as_test_alongside_source(self):
+        meta = [
+            {
+                "hash": "a",
+                "ts": 1000,
+                "subject": "fix: scorer",
+                "body": "because the client pool is shared; fixed",
+            },
+            {
+                "hash": "b",
+                "ts": 2000,
+                "subject": "fix: adapter",
+                "body": "because the digest drifts",
+            },
+        ]
+        ns = {
+            "a": [
+                ("artifacts/wow-engine/v17/scorer.py", 4, 1),
+                ("artifacts/wow-engine/v17/scorer_tests.py", 9, 0),
+            ],
+            "b": [
+                ("web/src/adapter.ts", 2, 2),
+                ("web/src/adapter_tests.ts", 5, 1),
+            ],
+        }
+        recs = {r["hash"]: r for r in build_records(meta, ns)}
+        for h in ("a", "b"):
+            with self.subTest(commit=h):
+                self.assertTrue(recs[h]["test_touched"])
+                self.assertTrue(recs[h]["src_touched"])
+                self.assertTrue(recs[h]["red_first"])
+                self.assertFalse(recs[h]["unsupported_claim"])
+
+    def test_plural_test_only_commit_is_not_red_first(self):
+        meta = [{"hash": "c", "ts": 1000, "subject": "add fixtures", "body": ""}]
+        ns = {"c": [("artifacts/wow-engine/engine_tests.py", 20, 0)]}
+        rec = build_records(meta, ns)[0]
+        self.assertTrue(rec["test_touched"])
+        self.assertFalse(rec["src_touched"])
+        self.assertFalse(rec["red_first"])
+
+
 class TestParsing(unittest.TestCase):
     def test_metadata_does_not_leak_timestamp_into_subject(self):
         text = f"abc123{FLD}1000{FLD}fix: scorer{FLD}body line 1\nbody line 2{REC}"

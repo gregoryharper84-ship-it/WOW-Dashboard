@@ -25,7 +25,7 @@ REC = "\x1e"
 TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|spec)/"
     r"|(^|/)test_[^/]*\.(py|ts|tsx|js|jsx)$"
-    r"|_test\.(py|ts|tsx|js|jsx)$"
+    r"|_tests?\.(py|ts|tsx|js|jsx)$"
     r"|\.(test|spec)\.(ts|tsx|js|jsx)$",
     re.I,
 )
