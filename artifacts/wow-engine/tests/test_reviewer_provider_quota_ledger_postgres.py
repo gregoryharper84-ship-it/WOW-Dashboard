@@ -50,11 +50,14 @@ def _connect() -> "psycopg.Connection":
 def ledger():
     conn = _connect()
     with conn.cursor() as cur:
-        cur.execute("TRUNCATE wow_reviewer_quota.quarantine_resolution")
-        cur.execute("TRUNCATE wow_reviewer_quota.audit_log")
-        cur.execute("TRUNCATE wow_reviewer_quota.reservation")
-        cur.execute("TRUNCATE wow_reviewer_quota.quota_window")
-        cur.execute("TRUNCATE wow_reviewer_quota.provider_scope_lock")
+        cur.execute(
+            "TRUNCATE "
+            "wow_reviewer_quota.quarantine_resolution, "
+            "wow_reviewer_quota.audit_log, "
+            "wow_reviewer_quota.reservation, "
+            "wow_reviewer_quota.quota_window, "
+            "wow_reviewer_quota.provider_scope_lock"
+        )
     conn.commit()
     yield ReviewerProviderQuotaLedger(conn)
     conn.close()
