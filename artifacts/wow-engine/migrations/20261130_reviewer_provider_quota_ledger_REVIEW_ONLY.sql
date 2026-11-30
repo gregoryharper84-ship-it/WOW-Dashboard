@@ -305,6 +305,7 @@ BEGIN
     END IF;
 
     SELECT * INTO v_existing FROM wow_reviewer_quota.reservation WHERE logical_request_key = p_logical_request_key FOR UPDATE;
+    RAISE NOTICE 'DEBUG v_existing_is_null=% state=%', (v_existing IS NULL), v_existing.state;
     IF v_existing IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED') THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
     END IF;
