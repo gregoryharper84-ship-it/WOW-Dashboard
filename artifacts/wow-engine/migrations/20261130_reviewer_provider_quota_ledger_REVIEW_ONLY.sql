@@ -75,8 +75,11 @@ CREATE TABLE IF NOT EXISTS wow_reviewer_quota.reservation (
     CONSTRAINT expired_implies_never_consumed CHECK (
         NOT (state = 'EXPIRED' AND consumed_at IS NOT NULL)
     ),
-    CONSTRAINT consumed_requires_consumed_at CHECK (
-        (state = 'CONSUMED') = (consumed_at IS NOT NULL)
+    -- consumed_at is set the moment transport is authorized and stays set
+    -- afterward as audit evidence, including once the row moves on to
+    -- UNKNOWN_QUARANTINE -- so this is one-directional, not a biconditional.
+    CONSTRAINT consumed_or_quarantined_requires_consumed_at CHECK (
+        state NOT IN ('CONSUMED', 'UNKNOWN_QUARANTINE') OR consumed_at IS NOT NULL
     ),
     CONSTRAINT quarantine_requires_quarantined_at CHECK (
         (state = 'UNKNOWN_QUARANTINE') = (quarantined_at IS NOT NULL)

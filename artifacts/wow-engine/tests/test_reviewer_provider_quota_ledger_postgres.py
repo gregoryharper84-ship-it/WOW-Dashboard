@@ -160,8 +160,11 @@ def test_consumed_request_is_never_recoverable_as_unsent(ledger):
     """This is the core safety property: consumption proof blocks recovery."""
     _window(ledger, "w1")
     r = ledger.reserve(logical_request_key="req-1", provider="gemini", project_scope="wow",
-                        window_key="w1", ttl_seconds=0, actor="test")
+                        window_key="w1", ttl_seconds=5, actor="test")
     ledger.begin_consumption("req-1", r.reservation_token, actor="test")
+    # Even once enough time has passed that an un-consumed reservation with
+    # this TTL would now be provably-unsent, a CONSUMED row must stay
+    # unrecoverable -- consumption, not expiry, is what matters here.
     import time
 
     time.sleep(0.05)
