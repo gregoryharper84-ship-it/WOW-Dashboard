@@ -209,7 +209,7 @@ def test_verify_source_parquets_with_tmp_fixture(tmp_path: Path, monkeypatch: py
     assert reg.report.status_code == "ENROLLED_VERIFIED"
 
 
-def test_fastapi_offline_prop_routes() -> None:
+def test_fastapi_offline_prop_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 
     from fastapi import FastAPI
@@ -221,16 +221,31 @@ def test_fastapi_offline_prop_routes() -> None:
 
     from v17.offline_prop_routes import install_offline_prop_routes
 
-    app = FastAPI()
-    install_offline_prop_routes(app, repo_root=REPO_ROOT)
-    client = TestClient(app)
+    from api_prod import _require_action_api_key
 
-    h = client.get("/api/v17/offline-props/health")
+    monkeypatch.setenv("WOW_ACTION_API_KEY", "offline-prop-test-key")
+    monkeypatch.setenv("WOW_MCP_ACCEPTANCE_AUTH_ENABLED", "0")
+    app = FastAPI()
+    install_offline_prop_routes(app, auth_dependency=_require_action_api_key, repo_root=REPO_ROOT)
+    client = TestClient(app)
+    health_path = "/api/v17/offline-props/health"
+    score_path = "/api/v17/offline-props/score"
+    fixture = {"sport": "nba", "market": "player-points", "line": 20.5, "features": {}}
+    for headers in ({}, {"Authorization": "Bearer invalid-test-key"}):
+        assert client.get(health_path, headers=headers).status_code == 401
+        assert client.post(score_path, json=fixture, headers=headers).status_code == 401
+    client.headers.update({"Authorization": "Bearer offline-prop-test-key"})
+
+    h = client.get(health_path)
     assert h.status_code == 200
     h_json = h.json()
     assert h_json["enrolled"] is True
     assert h_json["status_code"] == "ENROLLED_VERIFIED"
     assert h_json["can_execute"] is False
+    assert h_json["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    assert len(h_json["verified_markets"]["nba"]) == 11
+    assert len(h_json["verified_markets"]["nfl"]) == 7
+    assert "player-fta" in h_json["held_markets"]["nba"]
 
     r_ok = client.post(
         "/api/v17/offline-props/score",
@@ -252,12 +267,24 @@ def test_fastapi_offline_prop_routes() -> None:
     assert r_ok.status_code == 200
     body = r_ok.json()
     assert body["producer_id"] == "wow_offline_calibrator_v3"
+    assert body["distribution"] == "ridge_gamma"
     assert body["can_execute"] is False
     assert body["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
+    r_nfl = client.post(score_path, json={
+        "sport": "nfl", "market": "passing-yards", "line": 245.5,
+        "features": {"prior_5g_avg": 265.0, "prior_10g_avg": 252.0,
+                     "prior_4g_opp_share": 1.85, "prior_4g_target_carry_share": 0.0,
+                     "opp_overall_def_edge": 0.25},
+    })
+    assert r_nfl.status_code == 200
+    assert r_nfl.json()["distribution"] == "ridge_hetero_normal"
+    assert r_nfl.json()["can_execute"] is False
+    assert r_nfl.json()["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
     r_held = client.post(
         "/api/v17/offline-props/score",
-        json={"sport": "nba", "market": "player-fta", "line": 4.5, "features": {"prior_10g_avg": 4.8}},
+        json={"sport": "nba", "market": "player-fta", "line": 6.5, "features": {"prior_10g_avg": 4.8}},
     )
     assert r_held.status_code == 403
 
@@ -271,11 +298,14 @@ def test_openapi_schema_exposes_offline_prop_operations() -> None:
     health_op = spec["paths"]["/api/v17/offline-props/health"]["get"]
     assert health_op["operationId"] == "getWowV17OfflinePropsHealth"
     assert health_op["x-openai-isConsequential"] is False
+    assert health_op["security"] == [{"actionBearer": []}]
+    assert "401" in health_op["responses"]
 
     score_op = spec["paths"]["/api/v17/offline-props/score"]["post"]
     assert score_op["operationId"] == "scoreWowV17OfflineProp"
     assert score_op["x-openai-isConsequential"] is False
     assert score_op["security"] == [{"actionBearer": []}]
+    assert "401" in score_op["responses"]
     assert "403" in score_op["responses"]
 
     schemas = spec["components"]["schemas"]

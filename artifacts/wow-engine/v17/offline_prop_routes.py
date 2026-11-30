@@ -6,12 +6,6 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from v17.team_event_bridge_runtime import (
-    offline_prop_producer_health,
-    score_offline_prop_via_v17,
-)
-
-
 class OfflinePropScoreRequest(BaseModel):
     sport: Literal["nba", "nfl"]
     market: str
@@ -26,17 +20,21 @@ def install_offline_prop_routes(
     repo_root: Path | None = None,
 ) -> None:
     """Register read-only V17 offline-calibrated prop routes (can_execute=False)."""
-    deps = []
-    if auth_dependency is not None:
-        deps = [Depends(auth_dependency) if callable(auth_dependency) else auth_dependency]
-    route_kwargs = {"dependencies": deps} if deps else {}
+    if auth_dependency is None:
+        raise ValueError("offline prop routes require Action authentication")
+    deps = [Depends(auth_dependency) if callable(auth_dependency) else auth_dependency]
+    route_kwargs = {"dependencies": deps}
 
     @app.get("/api/v17/offline-props/health", **route_kwargs)
     def get_offline_props_health() -> dict[str, Any]:
+        from v17.team_event_bridge_runtime import offline_prop_producer_health
+
         return offline_prop_producer_health(repo_root=repo_root)
 
     @app.post("/api/v17/offline-props/score", **route_kwargs)
     def post_offline_props_score(req: OfflinePropScoreRequest) -> dict[str, Any]:
+        from v17.team_event_bridge_runtime import score_offline_prop_via_v17
+
         try:
             return score_offline_prop_via_v17(
                 sport=req.sport,

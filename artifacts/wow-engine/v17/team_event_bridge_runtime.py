@@ -599,13 +599,17 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
 
 
 def _offline_prop_registry(*, repo_root: Any = None):
+    import sys
+    from pathlib import Path
+
+    source_root = Path(__file__).resolve().parents[3]
+    if str(source_root) not in sys.path:
+        sys.path.insert(0, str(source_root))
     from wow.scoring.offline_producer_registry import V17OfflinePropProducerRegistry
 
-    if repo_root is None:
-        from pathlib import Path
-
-        repo_root = Path(__file__).resolve().parents[3]
-    return V17OfflinePropProducerRegistry(repo_root=repo_root)
+    return V17OfflinePropProducerRegistry(
+        repo_root=source_root if repo_root is None else Path(repo_root)
+    )
 
 
 def offline_prop_producer_health(*, repo_root: Any = None) -> dict[str, Any]:
