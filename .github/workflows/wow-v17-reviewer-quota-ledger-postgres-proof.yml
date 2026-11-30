@@ -44,6 +44,8 @@ jobs:
       PGUSER: postgres
       PGPASSWORD: local-ci-test-only
       WOW_REVIEWER_QUOTA_TEST_DSN: postgresql://postgres:local-ci-test-only@127.0.0.1:5432/wow_reviewer_quota_test
+      WOW_REVIEWER_QUOTA_CONTROLLER_DSN: postgresql://wow_quota_controller:CI_LEDGER_CONTROLLER_EPHEMERAL_ONLY@127.0.0.1:5432/wow_reviewer_quota_test
+      WOW_REVIEWER_QUOTA_AUDITOR_DSN: postgresql://wow_quota_auditor:CI_LEDGER_AUDITOR_EPHEMERAL_ONLY@127.0.0.1:5432/wow_reviewer_quota_test
       PYTHONPATH: artifacts/wow-engine
     steps:
       - name: Checkout exact same-repo pull-request head
@@ -74,11 +76,15 @@ jobs:
         run: |
           set -euo pipefail
           psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_quota_owner NOLOGIN;"
+          # Isolated CI only: both application-facing roles get a *real
+          # authenticated PostgreSQL login* so tests exercise genuine
+          # server-side privilege enforcement under their own sessions,
+          # never a superuser standing in for them. Never reuse these
+          # passwords or grants in production.
           psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_quota_auditor NOLOGIN;"
-          # Isolated CI only: exercise a *real authenticated PostgreSQL login*
-          # with narrow rights; never reuse this password or grant in production.
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_auditor LOGIN PASSWORD 'CI_LEDGER_AUDITOR_EPHEMERAL_ONLY';"
           psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_quota_controller NOLOGIN;"
-          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_controller LOGIN PASSWORD 'CI_LEDGER_EPHEMERAL_ONLY';"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_controller LOGIN PASSWORD 'CI_LEDGER_CONTROLLER_EPHEMERAL_ONLY';"
       - name: Apply review schema ONLY to isolated local PostgreSQL
         shell: bash
         run: |

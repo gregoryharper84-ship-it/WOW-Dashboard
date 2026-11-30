@@ -11,14 +11,24 @@ no HTTP client. Its only job is to make it *safe* to meter a future paid
 provider call: default-deny admission, zero paid-call allowance (it issues
 no calls itself), atomic quota accounting, consume-before-transport
 enforcement, and recovery of reservations that are provably unsent. A
-consumed or ambiguous-outcome request is never retried automatically —
+consumed or ambiguous-outcome request is never retried automatically --
 recovery of those requires a distinct, explicitly authenticated
 administrative reconciliation action logged to an append-only audit trail.
+
+Hardening pass (2026-11-30): every state transition below is a thin wrapper
+around a SECURITY DEFINER PostgreSQL function (see the migration). This
+module holds *no* enforcement authority itself -- the enforcement lives in
+the database, under roles this module's own connection may not even be
+granted to bypass. A connection authenticated as wow_quota_controller has no
+UPDATE grant on any of these tables; it can only EXECUTE the functions below,
+and those functions are the only place `session_user` (the real, server
+-verified identity) is written to the audit log.
 
 Schema: artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,37 +36,87 @@ from typing import Any, Literal
 
 try:  # pragma: no cover - exercised only when psycopg is installed
     import psycopg
-    from psycopg import errors as psycopg_errors
 except ImportError:  # pragma: no cover
     psycopg = None  # type: ignore[assignment]
-    psycopg_errors = None  # type: ignore[assignment]
 
 
 State = Literal["RESERVED", "CONSUMED", "RELEASED", "EXPIRED", "UNKNOWN_QUARANTINE"]
+
+# Maps the ERRCODE each SQL function raises to a typed Python exception.
+# Keeping this as data (rather than scattered try/except per call site)
+# means adding a new typed failure is a one-line change, not a new
+# exception-handling branch at every call site.
+_ERRCODE_TO_EXCEPTION: dict[str, type["QuotaLedgerError"]] = {}
 
 
 class QuotaLedgerError(Exception):
     """Base error for all ledger rejections. Never silently swallowed."""
 
+    errcode: str = ""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if cls.errcode:
+            _ERRCODE_TO_EXCEPTION[cls.errcode] = cls
+
+
+class ScopeLockUnavailableError(QuotaLedgerError):
+    errcode = "WOW01"
+
+
+class QuotaWindowNotFoundError(QuotaLedgerError):
+    errcode = "WOW02"
+
+
+class QuotaWindowNotActiveError(QuotaLedgerError):
+    """Reservation/consumption attempted outside the window's own
+    [window_start, window_end) interval."""
+
+    errcode = "WOW03"
+
+
+class QuotaWindowScopeMismatchError(QuotaLedgerError):
+    errcode = "WOW04"
+
 
 class DuplicateReservationError(QuotaLedgerError):
-    """A logical_request_key already has a live (non-terminal) reservation."""
+    """A logical_request_key already has a live (non-terminal) reservation,
+    including the case where two sessions raced the same brand-new key."""
+
+    errcode = "WOW05"
 
 
 class QuotaExhaustedError(QuotaLedgerError):
-    """The aggregate quota window has no remaining capacity."""
+    errcode = "WOW06"
 
 
 class StaleTokenError(QuotaLedgerError):
-    """The caller presented a reservation_token that is no longer current."""
+    """The caller presented a reservation_token that is no longer current,
+    or the reservation is not in a state eligible for this transition."""
+
+    errcode = "WOW07"
 
 
 class NotConsumableError(QuotaLedgerError):
-    """The reservation is not in a state that may transition to CONSUMED."""
+    errcode = "WOW08"
 
 
 class NotRecoverableError(QuotaLedgerError):
-    """The reservation cannot be proven unsent, so it cannot be recovered."""
+    errcode = "WOW09"
+
+
+class AuditorIdentityRequiredError(QuotaLedgerError):
+    """Raised server-side if a non-auditor session calls reconcile."""
+
+    errcode = "WOW10"
+
+
+def _raise_for_errcode(exc: "psycopg.errors.Error") -> None:
+    sqlstate = getattr(exc, "sqlstate", None)
+    cls = _ERRCODE_TO_EXCEPTION.get(sqlstate or "")
+    if cls is not None:
+        raise cls(str(exc).strip()) from exc
+    raise
 
 
 @dataclass(frozen=True)
@@ -71,307 +131,168 @@ class Reservation:
     expires_at: datetime
 
 
-class ReviewerProviderQuotaLedger:
-    """Thin, transaction-scoped wrapper around the quota-ledger schema.
+def canonical_request_key(
+    *,
+    repo: str,
+    pr: str,
+    head_sha: str,
+    base_sha: str,
+    diff_digest: str,
+    reviewer: str,
+    provider: str,
+    project_scope: str,
+    model: str,
+    policy: str,
+    entitlement: str,
+    payload_digest: str,
+) -> str:
+    """Pure-Python mirror of fn_canonical_request_key, for callers that want
+    to predict a key without a round trip. The database function is always
+    the authoritative source of truth actually written to a reservation
+    row; this must stay byte-for-byte identical to it (same concat_ws
+    separator, same SHA-256 digest) or the two will silently diverge.
+    """
+    joined = "|".join(
+        [repo, pr, head_sha, base_sha, diff_digest, reviewer, provider,
+         project_scope, model, policy, entitlement, payload_digest]
+    )
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
-    Every public method opens its own transaction (or takes one already
-    open on ``self._conn``) and relies on database constraints -- not
-    application-level locking -- for correctness under concurrency: the
-    UNIQUE key on ``logical_request_key``, the CHECK constraints tying state
-    to timestamps, and ``UPDATE ... WHERE reserved_count < limit_count`` for
-    atomic quota admission.
+
+class ReviewerProviderQuotaLedger:
+    """Thin RPC wrapper: every method is one call to a SECURITY DEFINER
+    PostgreSQL function. This class holds no enforcement logic of its own
+    -- that is the point. A direct SQL session authenticated as
+    wow_quota_controller has the same capability this class exposes, no
+    more: EXECUTE on these functions, SELECT on the tables, nothing else.
     """
 
     def __init__(self, conn: "psycopg.Connection[Any]") -> None:
         self._conn = conn
 
-    # -- Property 1: shared provider/project scope locking -----------------
-    def acquire_scope_lock(self, provider: str, project_scope: str, holder: str, ttl_seconds: int) -> bool:
-        now = datetime.now(timezone.utc)
+    def acquire_scope_lock(self, provider: str, project_scope: str, ttl_seconds: int) -> tuple[bool, int | None]:
         with self._conn.cursor() as cur:
             cur.execute(
-                """
-                INSERT INTO wow_reviewer_quota.provider_scope_lock
-                    (provider, project_scope, locked_by, locked_at, locked_until)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (provider, project_scope) DO UPDATE SET
-                    locked_by = EXCLUDED.locked_by,
-                    locked_at = EXCLUDED.locked_at,
-                    locked_until = EXCLUDED.locked_until
-                WHERE wow_reviewer_quota.provider_scope_lock.locked_until < %s
-                RETURNING locked_by
-                """,
-                (provider, project_scope, holder, now, now + timedelta(seconds=ttl_seconds), now),
+                "SELECT locked, epoch FROM wow_reviewer_quota.fn_acquire_scope_lock(%s, %s, %s)",
+                (provider, project_scope, ttl_seconds),
             )
-            row = cur.fetchone()
+            locked, epoch = cur.fetchone()
         self._conn.commit()
-        return row is not None and row[0] == holder
+        return locked, epoch
 
-    # -- Property 3: atomic aggregate quota reservation ---------------------
+    def renew_scope_lock(self, provider: str, project_scope: str, epoch: int, ttl_seconds: int) -> bool:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT wow_reviewer_quota.fn_renew_scope_lock(%s, %s, %s, %s)",
+                (provider, project_scope, epoch, ttl_seconds),
+            )
+            (renewed,) = cur.fetchone()
+        self._conn.commit()
+        return bool(renewed)
+
     def ensure_quota_window(
-        self, window_key: str, provider: str, window_start: datetime, window_end: datetime, limit_count: int
+        self, window_key: str, provider: str, project_scope: str,
+        window_start: datetime, window_end: datetime, limit_count: int,
     ) -> None:
         with self._conn.cursor() as cur:
             cur.execute(
-                """
-                INSERT INTO wow_reviewer_quota.quota_window
-                    (window_key, provider, window_start, window_end, limit_count)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (window_key) DO NOTHING
-                """,
-                (window_key, provider, window_start, window_end, limit_count),
+                "SELECT wow_reviewer_quota.fn_ensure_quota_window(%s, %s, %s, %s, %s, %s)",
+                (window_key, provider, project_scope, window_start, window_end, limit_count),
             )
         self._conn.commit()
 
     def reserve(
-        self,
-        *,
-        logical_request_key: str,
-        provider: str,
-        project_scope: str,
-        window_key: str,
-        ttl_seconds: int,
-        actor: str,
+        self, *, logical_request_key: str, provider: str, project_scope: str,
+        window_key: str, ttl_seconds: int, lock_ttl_seconds: int = 30,
     ) -> Reservation:
-        """Atomically admit one reservation against the quota window.
-
-        Property 2: logical_request_key is the stable identity -- callers
-        must reuse the same key across entitlement/credential renewals so a
-        renewal can never create a second chargeable attempt.
-        Property 8: a key with any existing non-RELEASED/EXPIRED row is
-        rejected outright; quota is never double-charged for the same
-        logical request.
-        """
-        now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(seconds=ttl_seconds)
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT state FROM wow_reviewer_quota.reservation WHERE logical_request_key = %s FOR UPDATE",
-                (logical_request_key,),
-            )
-            existing = cur.fetchone()
-            if existing is not None and existing[0] not in ("RELEASED", "EXPIRED"):
-                raise DuplicateReservationError(
-                    f"{logical_request_key} already has a live reservation in state {existing[0]}"
-                )
-
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.quota_window
-                   SET reserved_count = reserved_count + 1
-                 WHERE window_key = %s AND reserved_count < limit_count
-                RETURNING window_key
-                """,
-                (window_key,),
-            )
-            if cur.fetchone() is None:
-                self._conn.rollback()
-                raise QuotaExhaustedError(f"quota window {window_key} has no remaining capacity")
-
-            token = uuid.uuid4()
-            if existing is not None:
+        try:
+            with self._conn.cursor() as cur:
                 cur.execute(
-                    """
-                    UPDATE wow_reviewer_quota.reservation
-                       SET state = 'RESERVED', reservation_token = %s,
-                           attempt_count = attempt_count + 1, reserved_at = %s,
-                           expires_at = %s, consumed_at = NULL, quarantined_at = NULL,
-                           provider = %s, project_scope = %s, window_key = %s
-                     WHERE logical_request_key = %s
-                    RETURNING attempt_count
-                    """,
-                    (token, now, expires_at, provider, project_scope, window_key, logical_request_key),
+                    "SELECT reservation_token, attempt_count, expires_at "
+                    "FROM wow_reviewer_quota.fn_reserve(%s, %s, %s, %s, %s, %s)",
+                    (logical_request_key, provider, project_scope, window_key, ttl_seconds, lock_ttl_seconds),
                 )
-                attempt_count = cur.fetchone()[0]
-            else:
-                cur.execute(
-                    """
-                    INSERT INTO wow_reviewer_quota.reservation
-                        (logical_request_key, provider, project_scope, window_key,
-                         state, reservation_token, attempt_count, reserved_at, expires_at)
-                    VALUES (%s, %s, %s, %s, 'RESERVED', %s, 1, %s, %s)
-                    """,
-                    (logical_request_key, provider, project_scope, window_key, token, now, expires_at),
-                )
-                attempt_count = 1
-
-            self._audit(cur, logical_request_key, "RESERVE", actor, {"token": str(token)})
+                token, attempt_count, expires_at = cur.fetchone()
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover - _raise_for_errcode always raises
         self._conn.commit()
         return Reservation(
-            logical_request_key=logical_request_key,
-            provider=provider,
-            project_scope=project_scope,
-            window_key=window_key,
-            state="RESERVED",
-            reservation_token=token,
-            attempt_count=attempt_count,
-            expires_at=expires_at,
+            logical_request_key=logical_request_key, provider=provider, project_scope=project_scope,
+            window_key=window_key, state="RESERVED", reservation_token=token,
+            attempt_count=attempt_count, expires_at=expires_at,
         )
 
-    # -- Property 4: consume-before-transport enforcement -------------------
-    def begin_consumption(self, logical_request_key: str, reservation_token: uuid.UUID, actor: str) -> None:
-        """Durably commit CONSUMED *before* the caller is allowed to transport.
-
-        Callers must not attempt the actual provider call until this method
-        returns without raising -- the commit below is the only authority
-        that a paid call is allowed to happen, and it happens exactly once
-        per logical_request_key because of the UNIQUE key and state guard.
-        """
-        now = datetime.now(timezone.utc)
-        with self._conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.reservation
-                   SET state = 'CONSUMED', consumed_at = %s
-                 WHERE logical_request_key = %s AND state = 'RESERVED'
-                   AND reservation_token = %s AND expires_at > %s
-                RETURNING window_key
-                """,
-                (now, logical_request_key, reservation_token, now),
-            )
-            row = cur.fetchone()
-            if row is None:
-                self._conn.rollback()
-                raise StaleTokenError(
-                    f"{logical_request_key} is not an active RESERVED reservation for this token"
+    def begin_consumption(self, logical_request_key: str, reservation_token: uuid.UUID) -> None:
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_begin_consumption(%s, %s)",
+                    (logical_request_key, reservation_token),
                 )
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.quota_window
-                   SET consumed_count = consumed_count + 1
-                 WHERE window_key = %s
-                """,
-                (row[0],),
-            )
-            self._audit(cur, logical_request_key, "CONSUME_BEGIN", actor, {})
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
 
-    # -- Property 7: durable quarantine of uncertain outcomes ---------------
-    def mark_uncertain_outcome(self, logical_request_key: str, actor: str, detail: dict[str, Any]) -> None:
-        """Record that a CONSUMED call's outcome is unknown (timeout, crash).
+    def mark_uncertain_outcome(self, logical_request_key: str, detail: dict[str, Any]) -> None:
+        import json
 
-        This never transitions back to RESERVED. The only path out of
-        UNKNOWN_QUARANTINE is ``reconcile_quarantine`` by an auditor.
-        """
-        now = datetime.now(timezone.utc)
-        with self._conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.reservation
-                   SET state = 'UNKNOWN_QUARANTINE', quarantined_at = %s
-                 WHERE logical_request_key = %s AND state = 'CONSUMED'
-                RETURNING logical_request_key
-                """,
-                (now, logical_request_key),
-            )
-            if cur.fetchone() is None:
-                self._conn.rollback()
-                raise NotConsumableError(
-                    f"{logical_request_key} is not CONSUMED; cannot quarantine"
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_mark_uncertain_outcome(%s, %s)",
+                    (logical_request_key, json.dumps(detail)),
                 )
-            self._audit(cur, logical_request_key, "QUARANTINE_UNCERTAIN", actor, detail)
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
 
-    # -- Property 5 & 6: recovery of provably-unsent reservations -----------
-    def recover_unsent(self, logical_request_key: str, actor: str) -> None:
-        """Release quota for a reservation that expired *before* consumption.
+    def recover_unsent(self, logical_request_key: str) -> None:
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute("SELECT wow_reviewer_quota.fn_recover_unsent(%s)", (logical_request_key,))
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
+        self._conn.commit()
 
-        Property 5: the ``expired_implies_never_consumed`` CHECK constraint
-        is the proof obligation -- this can only succeed for a row that is
-        still RESERVED and past expiry, i.e. one whose consumed_at is
-        necessarily NULL. A CONSUMED or UNKNOWN_QUARANTINE row is invisible
-        to this method; it is not "unsent" and must go through
-        ``reconcile_quarantine`` instead (never an automatic retry).
-        """
-        now = datetime.now(timezone.utc)
-        with self._conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.reservation
-                   SET state = 'EXPIRED'
-                 WHERE logical_request_key = %s AND state = 'RESERVED' AND expires_at <= %s
-                RETURNING window_key
-                """,
-                (logical_request_key, now),
-            )
-            row = cur.fetchone()
-            if row is None:
-                self._conn.rollback()
-                raise NotRecoverableError(
-                    f"{logical_request_key} is not a provably-unsent expired reservation"
+    def release(self, logical_request_key: str, reservation_token: uuid.UUID) -> None:
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_release(%s, %s)",
+                    (logical_request_key, reservation_token),
                 )
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.quota_window
-                   SET reserved_count = reserved_count - 1
-                 WHERE window_key = %s
-                """,
-                (row[0],),
-            )
-            self._audit(cur, logical_request_key, "RECOVER_UNSENT", actor, {})
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
 
-    def release(self, logical_request_key: str, reservation_token: uuid.UUID, actor: str) -> None:
-        """Voluntary release of a still-RESERVED, not-yet-consumed attempt."""
-        with self._conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE wow_reviewer_quota.reservation
-                   SET state = 'RELEASED'
-                 WHERE logical_request_key = %s AND state = 'RESERVED' AND reservation_token = %s
-                RETURNING window_key
-                """,
-                (logical_request_key, reservation_token),
-            )
-            row = cur.fetchone()
-            if row is None:
-                self._conn.rollback()
-                raise StaleTokenError(f"{logical_request_key} is not an active reservation for this token")
-            cur.execute(
-                "UPDATE wow_reviewer_quota.quota_window SET reserved_count = reserved_count - 1 WHERE window_key = %s",
-                (row[0],),
-            )
-            self._audit(cur, logical_request_key, "RELEASE", actor, {})
-        self._conn.commit()
-
-    # -- Property 10: authenticated administrative reconciliation -----------
     def reconcile_quarantine(
-        self,
-        logical_request_key: str,
-        *,
-        resolved_by: str,
-        resolution: Literal["CONFIRMED_UNUSED", "CONFIRMED_BILLED", "UNRESOLVED_CLOSED"],
-        reason: str,
+        self, logical_request_key: str, *,
+        resolution: Literal["CONFIRMED_UNUSED", "CONFIRMED_BILLED", "UNRESOLVED_CLOSED"], reason: str,
     ) -> None:
-        """Close out an UNKNOWN_QUARANTINE row. Never reopens it for reuse.
-
-        This is a record of fact, not a retry mechanism: no branch of this
-        method ever sets state back to RESERVED or CONSUMED.
+        """Only succeeds if this connection's authenticated role is a
+        member of wow_quota_auditor -- enforced inside fn_reconcile_quarantine
+        via pg_has_role(session_user, ...), not by anything this class does.
         """
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT state FROM wow_reviewer_quota.reservation WHERE logical_request_key = %s FOR UPDATE",
-                (logical_request_key,),
-            )
-            row = cur.fetchone()
-            if row is None or row[0] != "UNKNOWN_QUARANTINE":
-                self._conn.rollback()
-                raise NotConsumableError(f"{logical_request_key} is not in UNKNOWN_QUARANTINE")
-            cur.execute(
-                """
-                INSERT INTO wow_reviewer_quota.quarantine_resolution
-                    (logical_request_key, resolved_by, resolution, reason)
-                VALUES (%s, %s, %s, %s)
-                """,
-                (logical_request_key, resolved_by, resolution, reason),
-            )
-            self._audit(
-                cur,
-                logical_request_key,
-                "RECONCILE_QUARANTINE",
-                resolved_by,
-                {"resolution": resolution, "reason": reason},
-            )
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_reconcile_quarantine(%s, %s, %s)",
+                    (logical_request_key, resolution, reason),
+                )
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
 
     def get(self, logical_request_key: str) -> Reservation | None:
@@ -389,15 +310,3 @@ class ReviewerProviderQuotaLedger:
         if row is None:
             return None
         return Reservation(*row)
-
-    @staticmethod
-    def _audit(cur: Any, logical_request_key: str, event: str, actor: str, detail: dict[str, Any]) -> None:
-        import json
-
-        cur.execute(
-            """
-            INSERT INTO wow_reviewer_quota.audit_log (logical_request_key, event, actor, detail)
-            VALUES (%s, %s, %s, %s)
-            """,
-            (logical_request_key, event, actor, json.dumps(detail)),
-        )
