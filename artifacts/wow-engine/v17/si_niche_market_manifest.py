@@ -70,12 +70,13 @@ def _build_required(sport: str, stat_type: str, *, period: str, blocker: str, no
     )
 
 
+# Blocker IDs are shared with prop_capability_manifest niche rows (single identity).
 DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
     ("NBA", NBA_THREE_POINT_ATTEMPTS): _build_required(
         "NBA",
         NBA_THREE_POINT_ATTEMPTS,
         period="FULL_GAME",
-        blocker="SI_NBA_3PA_ROUTE_BUILD_REQUIRED",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
         notes=(
             "Exact 3PA distribution research lane. Distinct from THREE_POINTERS_MADE / 3PM. "
             "Not publishable until fitted specialist, actual-offer cohort, and certification exist."
@@ -85,7 +86,7 @@ DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
         "NBA",
         NBA_TURNOVERS,
         period="FULL_GAME",
-        blocker="SI_NBA_TURNOVERS_ROUTE_BUILD_REQUIRED",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
         notes=(
             "Reuse incumbent turnover research candidate where present; this declaration does not "
             "promote or publish. Exact TO route remains non-publishable pending certification."
@@ -95,7 +96,7 @@ DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
         "NBA",
         NBA_PERSONAL_FOULS,
         period="FULL_GAME",
-        blocker="SI_NBA_PERSONAL_FOULS_ROUTE_BUILD_REQUIRED",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
         notes="Exact personal-fouls research lane; not interchangeable with other counting stats.",
     ),
     ("NBA", NBA_FREE_THROW_ATTEMPTS): SiNicheMarketLane(
@@ -105,7 +106,7 @@ DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
         publication_allowed=False,
         both_sides_required=True,
         period="FULL_GAME",
-        blocker="SI_NBA_FTA_HELD_FAILED_GATE",
+        blocker="B05_FTA_HOLD_FAILED_GATE",
         notes=(
             "FTA remains held after offline candidate HOLD_FAILED_GATE. Preserve hold until earned "
             "actual-line certification; do not promote from pseudo-line diagnostics."
@@ -115,7 +116,7 @@ DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
         "SOCCER",
         SOCCER_PASSES_ATTEMPTED,
         period="FULL_MATCH",
-        blocker="SI_SOCCER_PASSES_ATTEMPTED_BUILD_REQUIRED",
+        blocker="B06_SOCCER_PASSES_RIGHTS_AND_FIT_OUTSTANDING",
         notes=(
             "Goblin first-challenger research lane. Requires approved source rights, confirmed XI/"
             "minutes/possession-share inputs, and exact fitted route before any publication claim."
@@ -125,7 +126,7 @@ DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
         "NFL",
         NFL_Q1_COMBINED_KICKER_FGM,
         period="FIRST_QUARTER",
-        blocker="SI_NFL_Q1_COMBINED_KICKER_FGM_BUILD_REQUIRED",
+        blocker="B07_NFL_Q1_COMBINED_KICKER_UNBUILT",
         notes=(
             "Exact two-kicker first-quarter combined FGM market (one offered contract). "
             "Never substitute full-game kicker or single-player FG models."

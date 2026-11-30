@@ -364,6 +364,12 @@ def _opportunity_blockers(leg: Mapping[str, Any], as_of: datetime, start: dateti
         reviewed = _time(news.get("last_reviewed_at_utc"))
         if reviewed is None or observed is None or observed < reviewed:
             reasons.append("PROP_OPPORTUNITY_RESCENARIO_REQUIRED")
+    # WOW-SI-20261130 SI-A: additive fail-closed when SI-shaped inputs are present.
+    try:
+        from v17.si_opportunity_adapter import si_opportunity_research_blockers
+    except ImportError:  # pragma: no cover
+        from si_opportunity_adapter import si_opportunity_research_blockers
+    reasons.extend(si_opportunity_research_blockers(leg))
     return reasons
 
 

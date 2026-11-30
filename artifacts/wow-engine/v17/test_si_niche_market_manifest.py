@@ -36,7 +36,26 @@ def test_fta_remains_explicitly_held():
     lane = si_niche_market_capability("NBA", NBA_FREE_THROW_ATTEMPTS)
     assert lane is not None
     assert lane.lane_status == SUPPORTED_HOLD_ONLY
-    assert lane.blocker == "SI_NBA_FTA_HELD_FAILED_GATE"
+    assert lane.blocker == "B05_FTA_HOLD_FAILED_GATE"
+
+
+def test_si_niche_and_prop_capability_share_blocker_identity():
+    from v17.prop_capability_manifest import DECLARED_PROP_LANES
+
+    for key, si_lane in (
+        (("NBA", NBA_THREE_POINT_ATTEMPTS), si_niche_market_capability("NBA", NBA_THREE_POINT_ATTEMPTS)),
+        (("NBA", NBA_TURNOVERS), si_niche_market_capability("NBA", NBA_TURNOVERS)),
+        (("NBA", NBA_PERSONAL_FOULS), si_niche_market_capability("NBA", NBA_PERSONAL_FOULS)),
+        (("NBA", NBA_FREE_THROW_ATTEMPTS), si_niche_market_capability("NBA", NBA_FREE_THROW_ATTEMPTS)),
+        (("SOCCER", SOCCER_PASSES_ATTEMPTED), si_niche_market_capability("SOCCER", SOCCER_PASSES_ATTEMPTED)),
+        (("NFL", NFL_Q1_COMBINED_KICKER_FGM), si_niche_market_capability("NFL", NFL_Q1_COMBINED_KICKER_FGM)),
+    ):
+        prop = DECLARED_PROP_LANES[key]
+        assert si_lane is not None
+        assert prop.lane_status == si_lane.lane_status
+        assert prop.blocker == si_lane.blocker
+        assert prop.publication_allowed is False
+        assert si_lane.publication_allowed is False
 
 
 def test_3pa_is_not_threes_made_and_q1_combo_is_period_specific():
