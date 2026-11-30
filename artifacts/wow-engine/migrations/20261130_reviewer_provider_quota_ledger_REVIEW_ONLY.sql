@@ -334,13 +334,18 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
         END;
     ELSE
-        UPDATE wow_reviewer_quota.reservation
+        -- "attempt_count" alone is ambiguous here: this function's own
+        -- RETURNS TABLE(..., attempt_count integer, ...) implicitly
+        -- declares a PL/pgSQL variable of that name, which collides with
+        -- the table column of the same name. Qualify every reference
+        -- with the table alias to disambiguate.
+        UPDATE wow_reviewer_quota.reservation r
            SET state = 'RESERVED', reservation_token = v_token,
-               attempt_count = attempt_count + 1, reserved_at = v_now,
+               attempt_count = r.attempt_count + 1, reserved_at = v_now,
                expires_at = v_expires_at, consumed_at = NULL, quarantined_at = NULL,
                provider = p_provider, project_scope = p_project_scope, window_key = p_window_key
-         WHERE logical_request_key = p_logical_request_key
-        RETURNING reservation.attempt_count INTO v_attempt;
+         WHERE r.logical_request_key = p_logical_request_key
+        RETURNING r.attempt_count INTO v_attempt;
     END IF;
 
     PERFORM wow_reviewer_quota.fn_audit(p_logical_request_key, 'RESERVE', jsonb_build_object('token', v_token));
