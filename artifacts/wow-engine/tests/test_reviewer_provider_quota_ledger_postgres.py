@@ -188,12 +188,26 @@ def test_quota_exhaustion_rejects_reservation_past_limit(ledger, auditor_ledger)
 
 
 def test_cross_project_isolation_separate_windows(ledger, auditor_ledger):
+    """An in-flight reservation in project-a must not block project-b, and
+    after project-a completes, its own limit_count=1 window still exhausts
+    independently of project-b."""
+    from reviewer_provider_quota_ledger import ScopeInFlightError
+
     _window(auditor_ledger, "w-proj-a", limit=1, project_scope="project-a")
     _window(auditor_ledger, "w-proj-b", limit=1, project_scope="project-b")
-    ledger.reserve(**_ident(project_scope="project-a", window_key="w-proj-a", head_sha="a1"))
-    ledger.reserve(**_ident(project_scope="project-b", window_key="w-proj-b", head_sha="b1"))
-    with pytest.raises(QuotaExhaustedError):
+    a1 = ledger.reserve(**_ident(project_scope="project-a", window_key="w-proj-a", head_sha="a1"))
+    # Cross-project: project-b still admits while project-a is in flight.
+    b1 = ledger.reserve(**_ident(project_scope="project-b", window_key="w-proj-b", head_sha="b1"))
+    # Same-scope second key is blocked by in-flight exclusivity first.
+    with pytest.raises(ScopeInFlightError):
         ledger.reserve(**_ident(project_scope="project-a", window_key="w-proj-a", head_sha="a2"))
+    # Complete a1 so the scope slot frees, then prove project-a's own
+    # limit_count=1 still exhausts without touching project-b's window.
+    ledger.begin_consumption(a1.logical_request_key, a1.reservation_token)
+    ledger.mark_completed(a1.logical_request_key)
+    with pytest.raises(QuotaExhaustedError):
+        ledger.reserve(**_ident(project_scope="project-a", window_key="w-proj-a", head_sha="a3"))
+    assert ledger.get(b1.logical_request_key).state == "RESERVED"
 
 
 def test_reservation_outside_window_bounds_rejected(ledger, auditor_ledger):

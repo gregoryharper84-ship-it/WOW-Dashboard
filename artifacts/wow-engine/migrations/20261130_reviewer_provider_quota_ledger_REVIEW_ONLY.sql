@@ -403,7 +403,9 @@ BEGIN
     END IF;
 
     SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = p_window_key FOR UPDATE;
-    IF v_window IS NULL THEN
+    -- Never test "record_var IS NULL" for multi-column records; window_key
+    -- is NOT NULL and is the reliable found/not-found probe.
+    IF v_window.window_key IS NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW02', MESSAGE = 'quota_window_not_found';
     END IF;
     IF v_now < v_window.window_start OR v_now >= v_window.window_end THEN
@@ -417,11 +419,13 @@ BEGIN
     -- multi-column record with nullable columns -- see fn_begin_
     -- consumption's sibling comment for why. logical_request_key is
     -- NOT NULL, so testing it is the reliable "was a row found" check.
-    -- Table-qualified: this function's own RETURNS TABLE(logical_request_key
-    -- ...) implicitly declares a same-named OUT variable, which would
-    -- otherwise collide with the column reference here exactly like the
-    -- attempt_count collision fixed earlier in this file.
-    SELECT * INTO v_existing FROM wow_reviewer_quota.reservation rv WHERE rv.logical_request_key = v_key FOR UPDATE;
+    -- Qualify the column: RETURNS TABLE(... logical_request_key ...)
+    -- creates a PL/pgSQL variable of the same name that otherwise makes
+    -- an unqualified WHERE clause AmbiguousColumn.
+    SELECT * INTO v_existing
+      FROM wow_reviewer_quota.reservation r
+     WHERE r.logical_request_key = v_key
+     FOR UPDATE;
     IF v_existing.logical_request_key IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED', 'COMPLETED') THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
     END IF;
@@ -431,9 +435,9 @@ BEGIN
     -- just this one. The advisory lock held above makes this check and
     -- the eventual insert/update atomic together.
     SELECT count(*) INTO v_inflight_other
-      FROM wow_reviewer_quota.reservation rv2
-     WHERE rv2.provider = p_provider AND rv2.project_scope = p_project_scope
-       AND rv2.state IN ('RESERVED', 'CONSUMED') AND rv2.logical_request_key <> v_key;
+      FROM wow_reviewer_quota.reservation r
+     WHERE r.provider = p_provider AND r.project_scope = p_project_scope
+       AND r.state IN ('RESERVED', 'CONSUMED') AND r.logical_request_key <> v_key;
     IF v_inflight_other > 0 THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW11', MESSAGE = 'scope_already_in_flight';
     END IF;
