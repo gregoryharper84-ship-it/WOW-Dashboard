@@ -1172,7 +1172,9 @@ def _nov29_nfl_context(stat="RECEIVING_YARDS", side="OVER"):
     ("playing_time_scenario_source_id", "NFL_OFFENSIVE_DOWNSIDE_SCENARIOS_UNVERIFIED"),
 ])
 def test_nov29_receiving_context_missing_evidence_holds(field, blocker):
+    # Strong-confidence claims promote NFL downside findings to blockers (1a37d4c).
     row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
     row["nfl_opportunity_downside_evidence"].pop(field)
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert blocker in out["cards"][0]["legs"][0]["blockers"]
@@ -1186,6 +1188,7 @@ def test_nov29_receiving_context_missing_evidence_holds(field, blocker):
 ])
 def test_nov29_receiving_context_exact_binding(field, value):
     row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
     row["nfl_opportunity_downside_evidence"][field] = value
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["blockers"]
@@ -1206,6 +1209,7 @@ def test_nov29_complete_claims_are_only_reviewable(stat, side):
 
 def test_nov29_missing_context_and_qb_rush_components():
     row = _nov29_nfl_context("RUSHING_YARDS")
+    row["confidence_label"] = "STRONG"
     del row["nfl_opportunity_downside_evidence"]["scramble_distribution_source_id"]
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_QB_RUSHING_COMPONENTS_UNVERIFIED" in out["cards"][0]["blockers"]
@@ -1216,6 +1220,7 @@ def test_nov29_missing_context_and_qb_rush_components():
 
 def test_nov29_context_before_material_news_is_stale():
     row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
     row["news_evidence"].update(material_change=True, last_reviewed_at_utc=AS_OF)
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_DOWNSIDE_CONTEXT_RESCENARIO_REQUIRED" in out["cards"][0]["blockers"]
@@ -1235,19 +1240,34 @@ def test_nov29_and_nov25_research_blockers_are_registered():
     assert all(f"| `{code}` |" in registry for code in required)
 
 @pytest.mark.parametrize("field", [
-    "official_event_id", "official_player_id", "stat_type",
+    # Empty stat_type is intentionally out of scope: NFL downside only applies
+    # to receiving/rushing props, so blanking stat_type short-circuits the gate.
+    "official_event_id", "official_player_id",
     "side", "market_period", "settlement_basis",
 ])
 def test_nov29_missing_identity_on_both_sides_never_matches(field):
     row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
     row[field] = ""
     row["nfl_opportunity_downside_evidence"][field] = ""
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
 
 
+def test_nov29_blank_stat_type_does_not_emit_nfl_downside_codes():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["stat_type"] = ""
+    row["nfl_opportunity_downside_evidence"]["stat_type"] = ""
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    leg_blockers = out["cards"][0]["legs"][0]["blockers"]
+    assert not any(b.startswith("NFL_") for b in leg_blockers)
+    assert "PROP_PLAYER_OR_STAT_ID_MISSING" in leg_blockers or "PROP_STAT_ID_UNVERIFIED" in leg_blockers
+
+
 def test_nov29_missing_numeric_line_on_both_sides_never_matches():
     row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
     row["exact_line"] = None
     row["nfl_opportunity_downside_evidence"]["exact_line"] = None
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
