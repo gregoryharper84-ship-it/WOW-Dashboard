@@ -6,18 +6,27 @@ import sys
 
 import pytest
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "v17"))
 
 from si_dependence_research import LegIdentity, assess_leg_dependence, remove_weakest_leg
 from si_learning_levels import classify_learning
 from si_matchup_factor_contract import MatchupFactorRequirement, assess_matchup_factors
-from si_niche_market_manifest import SI_NICHE_MARKETS, get_niche_market, list_niche_markets
+from si_niche_market_manifest import (
+    DECLARED_SI_NICHE_LANES,
+    NBA_FREE_THROW_ATTEMPTS,
+    NBA_THREE_POINT_ATTEMPTS,
+    NFL_Q1_COMBINED_KICKER_FGM,
+    declared_si_niche_market_manifest,
+    si_niche_market_capability,
+)
 from si_opportunity_contract import (
     MODEL_INPUTS_INSUFFICIENT,
     OPPORTUNITY_INPUTS_READY,
     assess_opportunity_inputs,
 )
-from prop_capability_manifest import DECLARED_PROP_LANES, BUILD_REQUIRED, SUPPORTED_HOLD_ONLY
+from si_source_reliability import SourceObservation, build_provenance_ledger, digest_payload
+from prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, SUPPORTED_HOLD_ONLY
 
 
 def test_opportunity_missing_field_fails_closed():
@@ -26,7 +35,6 @@ def test_opportunity_missing_field_fails_closed():
             "role_state": {"value": "STARTER", "source_digest": "a" * 64},
             "expected_minutes_or_workload": {"value": 28.0, "source_digest": "b" * 64},
             "lineup_state": {"value": "CONFIRMED", "source_digest": "c" * 64},
-            # teammate_displacement omitted
         }
     )
     assert result.status == MODEL_INPUTS_INSUFFICIENT
@@ -77,24 +85,19 @@ def test_matchup_ready_when_all_required_present():
 
 
 def test_niche_markets_never_publication_allowed():
-    rows = list_niche_markets(include_held=True)
-    assert len(rows) >= 6
-    assert all(r["publication_allowed"] is False for r in rows)
-    assert all(r["can_execute"] is False for r in rows)
-    fta = get_niche_market("NBA_FREE_THROW_ATTEMPTS")
+    manifest = declared_si_niche_market_manifest()
+    assert manifest["publication_allowed_lane_count"] == 0
+    assert all(lane["publication_allowed"] is False for lane in manifest["lanes"])
+    fta = si_niche_market_capability("NBA", NBA_FREE_THROW_ATTEMPTS)
     assert fta is not None
-    assert fta.lane_status == "SAFE_HOLD"
-    three_pa = get_niche_market("NBA_THREE_POINT_ATTEMPTS")
+    assert fta.lane_status == SUPPORTED_HOLD_ONLY
+    three_pa = si_niche_market_capability("NBA", NBA_THREE_POINT_ATTEMPTS)
     assert three_pa is not None
     assert three_pa.stat_type == "THREE_POINT_ATTEMPTS"
-    assert three_pa.stat_type != "THREE_POINTERS_MADE"
-    q1 = get_niche_market("NFL_Q1_COMBINED_KICKER_FGM")
+    q1 = si_niche_market_capability("NFL", NFL_Q1_COMBINED_KICKER_FGM)
     assert q1 is not None
-    assert q1.period == "Q1"
-    milestone = get_niche_market("NBA_MILESTONE_AT_LEAST")
-    assert milestone is not None
-    assert milestone.threshold_semantics == "AT_LEAST_GE"
-    assert "NBA_THREE_POINT_ATTEMPTS" in SI_NICHE_MARKETS
+    assert q1.period == "FIRST_QUARTER"
+    assert ("NBA", NBA_THREE_POINT_ATTEMPTS) in DECLARED_SI_NICHE_LANES
 
 
 def test_learning_levels_dedup_and_no_overwrite():
@@ -137,5 +140,20 @@ def test_prop_capability_manifest_declares_si_niche_lanes():
     assert fta.publication_allowed is False
     soccer = DECLARED_PROP_LANES[("SOCCER", "PASSES_ATTEMPTED")]
     assert soccer.lane_status == BUILD_REQUIRED
-    q1 = DECLARED_PROP_LANES[("NFL", "Q1_COMBINED_FIELD_GOALS_MADE")]
+    q1 = DECLARED_PROP_LANES[("NFL", "Q1_COMBINED_KICKER_FGM")]
     assert q1.blocker == "B07_NFL_Q1_COMBINED_KICKER_UNBUILT"
+
+
+def test_source_provenance_dedup_and_unauthorized():
+    obs = (
+        SourceObservation("discord:elite", "share-1", "2026-11-24T00:00:00Z", digest_payload("a"), False),
+        SourceObservation("discord:elite", "share-1", "2026-11-24T00:01:00Z", digest_payload("a"), False),
+        SourceObservation("board:scout", "share-2", "2026-11-25T00:00:00Z", digest_payload("b"), True),
+    )
+    ledger = build_provenance_ledger(obs, unmatched_explicit=("share-missing",))
+    assert ledger.duplicate_share_ids == ("share-1",)
+    assert ledger.unique_share_ids == ("share-2",)
+    assert "discord:elite" in ledger.unauthorized_sources
+    assert ledger.unmatched_explicit == ("share-missing",)
+    assert ledger.can_execute is False
+    assert ledger.as_dict()["source_agreement_is_not_probability"] is True

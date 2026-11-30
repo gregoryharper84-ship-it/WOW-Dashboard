@@ -301,9 +301,9 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
         blocker="B06_SOCCER_PASSES_RIGHTS_AND_FIT_OUTSTANDING",
         notes="Requires rights-cleared XI/minutes/possession; Open Matchday not production-authorized.",
     ),
-    ("NFL", "Q1_COMBINED_FIELD_GOALS_MADE"): _build_required(
+    ("NFL", "Q1_COMBINED_KICKER_FGM"): _build_required(
         "NFL",
-        "Q1_COMBINED_FIELD_GOALS_MADE",
+        "Q1_COMBINED_KICKER_FGM",
         blocker="B07_NFL_Q1_COMBINED_KICKER_UNBUILT",
         notes="Exact two-kicker first-quarter FGM > 0.5; never substitute full-game/single-player model.",
     ),
