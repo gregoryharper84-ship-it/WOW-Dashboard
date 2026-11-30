@@ -1236,8 +1236,9 @@ class SimpleSecurityReviewTests(unittest.TestCase):
                 with patch.object(m.HTTP_CLIENT, "open",
                     side_effect=HTTPError(url, 404, "not found", {}, io.BytesIO(b'{}'))):
                     with self.assertRaises(m.Hold) as caught:
-                        m.request_json(url, token="read" if "github.com" in url else None,
-                                       data=None if "github.com" in url else {})
+                        github = url.startswith("https://api.github.com/")
+                        m.request_json(url, token="read" if github else None,
+                                       data=None if github else {})
                     self.assertEqual(str(caught.exception), reason)
                     self.assertNotIsInstance(caught.exception, m.ProviderUnavailable)
         url = "https://api.anthropic.com/v1/messages"

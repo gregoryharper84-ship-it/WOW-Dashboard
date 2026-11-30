@@ -237,9 +237,11 @@ def request_json(url, *, token=None, data=None, headers=None, method=None):
                     and "not supported for generatecontent" in words):
                 raise ProviderUnavailable("PROVIDER_MODEL_UNAVAILABLE") from None
             # Native missing-model identification (Anthropic/Gemini) may fail over.
-            model = ("claude-sonnet-4-6" if "api.anthropic.com" in url
+            # Prefix-match hosts only — never substring-search the full URL.
+            model = ("claude-sonnet-4-6" if url.startswith("https://api.anthropic.com/")
                      else url.split("/models/", 1)[1].split(":", 1)[0]
-                     if "/models/" in url else "")
+                     if url.startswith("https://generativelanguage.googleapis.com/")
+                     and "/models/" in url else "")
             native_missing = (error_type == "not_found_error"
                               or error_status == "NOT_FOUND")
             identifies_model = (model in words and (
