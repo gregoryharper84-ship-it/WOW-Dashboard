@@ -87,15 +87,15 @@ class HttpAttributionTests(unittest.TestCase):
                     with self.assertRaises(m.Hold) as error:
                         fail(url, 404, {"message": "Not Found"},
                              data={} if url.endswith("/check-runs") else None)
-                self.assertEqual(str(error.exception), "HTTP_404")
+                self.assertEqual(str(error.exception), "GITHUB_HTTP_404")
                 self.assertIn("REVIEW_HTTP_DIAGNOSTIC:HTTP_404:" + expected,
                               stderr.getvalue())
                 self.assertNotIn("Not Found", stderr.getvalue())
 
     def test_provider_404_stays_a_plain_hold_and_is_attributable(self):
-        for url, expected in (
-            (ANTHROPIC, "ANTHROPIC_API:POST:MESSAGES"),
-            (GEMINI, "GEMINI_API:POST:GENERATE_CONTENT"),
+        for url, expected, typed in (
+            (ANTHROPIC, "ANTHROPIC_API:POST:MESSAGES", "ANTHROPIC_HTTP_404"),
+            (GEMINI, "GEMINI_API:POST:GENERATE_CONTENT", "GEMINI_HTTP_404"),
         ):
             with self.subTest(url=url):
                 import contextlib
@@ -105,7 +105,7 @@ class HttpAttributionTests(unittest.TestCase):
                         fail(url, 404, {"error": {"message": "SECRET provider body"}},
                              data={"model": "claude-sonnet-4-6"}, headers={"x-api-key": "k"})
                 self.assertNotIsInstance(error.exception, m.ProviderUnavailable)
-                self.assertEqual(str(error.exception), "HTTP_404")
+                self.assertEqual(str(error.exception), typed)
                 self.assertIn("REVIEW_HTTP_DIAGNOSTIC:HTTP_404:" + expected,
                               stderr.getvalue())
                 self.assertNotIn("SECRET", stderr.getvalue())
@@ -129,7 +129,7 @@ class HttpAttributionTests(unittest.TestCase):
                 with self.assertRaises(m.Hold) as hold:
                     fail(GEMINI, 404, body, data={"contents": []})
                 self.assertNotIsInstance(hold.exception, m.ProviderUnavailable)
-                self.assertEqual(str(hold.exception), "HTTP_404")
+                self.assertEqual(str(hold.exception), "GEMINI_HTTP_404")
 
     def test_safe_preflight_get_metadata_endpoint_label(self):
         metadata_url = ("https://generativelanguage.googleapis.com/v1beta/models/"
