@@ -222,3 +222,26 @@ def test_props_share_all_13_canonical_sports_without_publishing_missing_models()
         assert lane.can_execute is False
     # LPGA requires independent data/fit/entitlement, never inherits PGA.
     assert prop_capability("LPGA", "BIRDIES").lane_status == NOT_DECLARED
+
+def test_si_niche_aliases_normalize_to_declared_lanes():
+    """WOW-SI-20261130: shorthand aliases resolve to exact niche lanes, never 3PM."""
+    three_pa = prop_capability("NBA", "3PA")
+    assert three_pa.stat_type == "THREE_POINT_ATTEMPTS"
+    assert three_pa.lane_status == BUILD_REQUIRED
+    assert three_pa.publication_allowed is False
+    assert three_pa.stat_type != "THREE_POINTERS_MADE"
+
+    fta = prop_capability("NBA", "FTA")
+    assert fta.stat_type == "FREE_THROW_ATTEMPTS"
+    assert fta.lane_status == SUPPORTED_HOLD_ONLY
+    assert fta.publication_allowed is False
+
+    soccer = prop_capability("SOCCER", "PASSES")
+    assert soccer.stat_type == "PASSES_ATTEMPTED"
+    assert soccer.publication_allowed is False
+
+    q1 = prop_capability("NFL", "Q1_COMBINED_FG")
+    assert q1.stat_type == "Q1_COMBINED_KICKER_FGM"
+    assert q1.publication_allowed is False
+    assert q1.can_execute is False
+

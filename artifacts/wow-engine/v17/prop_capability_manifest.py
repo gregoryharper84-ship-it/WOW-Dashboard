@@ -385,6 +385,24 @@ for _basketball_sport in ("NBA", "NCAAB"):
         (_basketball_sport, "REB+AST"): BASKETBALL_REBOUNDS_ASSISTS,
     })
 
+# WOW-SI-20261130 niche aliases — normalize offered shorthand to exact declared lanes.
+# Never map 3PA→3PM or Q1 combo→full-game kicker.
+STAT_ALIASES.update({
+    ("NBA", "3PA"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "THREE_POINT_ATTEMPT"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "THREES_ATTEMPTED"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "TO"): "TURNOVERS",
+    ("NBA", "TURNOVER"): "TURNOVERS",
+    ("NBA", "PF"): "PERSONAL_FOULS",
+    ("NBA", "FOULS"): "PERSONAL_FOULS",
+    ("NBA", "FTA"): "FREE_THROW_ATTEMPTS",
+    ("NBA", "FREE_THROW_ATTEMPT"): "FREE_THROW_ATTEMPTS",
+    ("SOCCER", "PASSES"): "PASSES_ATTEMPTED",
+    ("SOCCER", "PASS_ATTEMPTS"): "PASSES_ATTEMPTED",
+    ("NFL", "Q1_COMBINED_FG"): "Q1_COMBINED_KICKER_FGM",
+    ("NFL", "Q1_KICKER_COMBINED_FGM"): "Q1_COMBINED_KICKER_FGM",
+})
+
 for _football_sport in ("NFL", "NCAAF"):
     STAT_ALIASES.update({
         (_football_sport, "PASS_YDS"): "PASSING_YARDS", (_football_sport, "PASSING_YDS"): "PASSING_YARDS",
