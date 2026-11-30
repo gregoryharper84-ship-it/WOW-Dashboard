@@ -598,6 +598,62 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
     return health
 
 
+def _offline_prop_registry_type_and_root(*, repo_root: Any = None):
+    import sys
+    from pathlib import Path
+
+    source_root = Path(__file__).resolve().parents[3]
+    if str(source_root) not in sys.path:
+        sys.path.insert(0, str(source_root))
+    from wow.scoring.offline_producer_registry import V17OfflinePropProducerRegistry
+
+    return V17OfflinePropProducerRegistry, source_root if repo_root is None else Path(repo_root)
+
+
+def _offline_prop_registry(*, repo_root: Any = None):
+    registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
+    return registry_type(repo_root=root)
+
+
+def offline_prop_producer_health(*, repo_root: Any = None) -> dict[str, Any]:
+    """Return the enrolled offline prop producer's read-only health contract."""
+    registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
+    report = registry_type.verify_enrollment(repo_root=root)
+    return {
+        "producer_id": report.producer_id,
+        "enrolled": report.enrolled,
+        "status_code": report.status_code,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+        "verified_markets": report.verified_markets,
+        "held_markets": report.held_markets,
+        "errors": report.errors,
+    }
+
+
+def score_offline_prop_via_v17(
+    *,
+    sport: str,
+    market: str,
+    features: Mapping[str, Any],
+    line: float,
+    repo_root: Any = None,
+) -> dict[str, Any]:
+    """Resolve and invoke the existing enrolled producer registry."""
+    registry = _offline_prop_registry(repo_root=repo_root)
+    from wow.scoring.offline_calibrator_scorer import OfflinePropInputError
+
+    try:
+        return registry.score_prop_for_v17(
+            sport=str(sport).strip().lower(),
+            market=str(market).strip(),
+            features=dict(features),
+            line=float(line),
+        )
+    except OfflinePropInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def discovery_only_candidate(sport: str, *, candidate_id: str | None = None) -> dict[str, Any]:
     normalized = normalize_team_event_sport(sport)
     return {
@@ -1061,6 +1117,8 @@ __all__ = [
     "score_ncaaf_team_event_request",
     "score_registered_team_event_request",
     "team_event_bridge_health",
+    "offline_prop_producer_health",
+    "score_offline_prop_via_v17",
     "unregister_team_event_bridge",
     "verified_three_team_parlay_status",
 ]
