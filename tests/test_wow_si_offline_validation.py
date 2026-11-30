@@ -51,7 +51,58 @@ def test_real_training_path_uses_past_only_feature_selection_and_baseline():
     assert result['holdout_metrics']['frozen_baseline_rate']==0.25
     assert result['holdout_metrics']['frozen_baseline_brier']==0.1875
     assert result['holdout_metrics']['holdout_oracle_brier']==result['holdout_metrics']['baseline_brier']
+    assert result['holdout_metrics']['holdout_inputs_complete'] is True
+    assert result['holdout_metrics']['holdout_incomplete_frac'] == 0.0
     assert len(result['active_features'])==len(result['std_coefs'])==len(result['impute_medians'])
+
+
+def test_holdout_oracle_brier_does_not_control_gate():
+    """P0-1: beat/lose oracle must not flip gate; frozen Brier alone controls probability side."""
+    # Beats holdout oracle, loses frozen → fail (legacy gate would have needed oracle win)
+    assert model.evaluate_candidate_gate(
+        model_rmse=1.0,
+        baseline_rmse=1.2,
+        within_1sd=0.70,
+        theo_1sd=0.68,
+        brier=0.10,  # would beat oracle 0.15
+        frozen_brier=0.09,  # loses frozen
+        holdout_inputs_complete=True,
+    ) is False
+    # Loses holdout oracle, beats frozen → pass when other conditions hold
+    assert model.evaluate_candidate_gate(
+        model_rmse=1.0,
+        baseline_rmse=1.2,
+        within_1sd=0.70,
+        theo_1sd=0.68,
+        brier=0.16,  # loses oracle 0.15
+        frozen_brier=0.20,  # beats frozen
+        holdout_inputs_complete=True,
+    ) is True
+    # Incomplete holdout features always fail closed
+    assert model.evaluate_candidate_gate(
+        model_rmse=1.0,
+        baseline_rmse=1.2,
+        within_1sd=0.70,
+        theo_1sd=0.68,
+        brier=0.05,
+        frozen_brier=0.20,
+        holdout_inputs_complete=False,
+    ) is False
+
+
+def test_missing_holdout_features_fail_gate_without_median_qualification():
+    """P0-3: pre-imputation NaNs on holdout active features hold the candidate."""
+    source = fixture()
+    # Inject missingness into a non-filter feature that remains active after selection.
+    # prior_5g_avg/prior_10g_avg NaNs are dropped by filter_eligible_rows; use prior_5g_fga.
+    holdout = source['season'] == '26/27'
+    source.loc[holdout, 'prior_5g_fga'] = np.nan
+    result = model.calibrate_market(source, 'nba', 'player-turnovers')
+    assert 'prior_5g_fga' in result['active_features']
+    assert result['gate_passed'] is False
+    assert result['holdout_metrics']['holdout_inputs_complete'] is False
+    assert result['holdout_metrics']['holdout_incomplete_frac'] > 0.0
+    assert result['status'] == 'HOLD_FAILED_GATE'
 
 
 def test_overlapping_outer_holdout_is_blocked():

@@ -76,8 +76,16 @@ class V17OfflinePropProducerRegistry:
         market: str,
         features: dict[str, float | int | bool | None],
         line: float,
+        *,
+        require_complete_features: bool = False,
     ) -> dict[str, Any]:
-        scored = self._scorer.score_prop(sport=sport, market=market, features=features, line=line)
+        scored = self._scorer.score_prop(
+            sport=sport,
+            market=market,
+            features=features,
+            line=line,
+            require_complete_features=require_complete_features,
+        )
         payload = asdict(scored)
         payload["producer_id"] = PRODUCER_ID
         payload["evidence_status"] = self.report.status_code

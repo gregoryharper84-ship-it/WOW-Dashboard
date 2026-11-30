@@ -225,6 +225,31 @@ def chronological_day_splits(values) -> list[tuple[np.ndarray, np.ndarray]]:
     return folds
 
 
+def evaluate_candidate_gate(
+    *,
+    model_rmse: float,
+    baseline_rmse: float,
+    within_1sd: float,
+    theo_1sd: float,
+    brier: float,
+    frozen_brier: float | None,
+    holdout_inputs_complete: bool,
+) -> bool:
+    """Strict candidate eligibility. Holdout-oracle Brier never participates.
+
+    ``baseline_brier`` / ``holdout_oracle_brier`` remain descriptive diagnostics only.
+    Gate control is RMSE improvement, coverage band, frozen training-rate Brier,
+    and complete holdout feature evidence (no silent median fill into eligibility).
+    """
+    return (
+        holdout_inputs_complete
+        and model_rmse < baseline_rmse
+        and abs(within_1sd - theo_1sd) <= 0.08
+        and frozen_brier is not None
+        and brier < frozen_brier
+    )
+
+
 def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
     sub = filter_eligible_rows(df_sport, sport, market)
     train_df = sub[sub["season"].isin(["24/25", "25/26"])].copy()
@@ -321,10 +346,10 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
 
     brier = float(np.mean((p_over - y_over) ** 2))
     base_rate = float(np.mean(y_over))
+    # Holdout-oracle Brier: descriptive diagnostic only. Never controls gate_passed.
     baseline_brier = float(np.mean((base_rate - y_over) ** 2))
 
-    # Legacy baseline_brier is a descriptive holdout oracle, not a deployable forecast.
-    # Freeze a second comparator on training outcomes using the same strict-over target.
+    # Freeze comparator on training outcomes using the same strict-over target.
     # Real-line and pseudo-line samples cannot substitute for one another.
     if has_real_lines:
         baseline_rows = train_df[train_df["closing_line"].notnull()]
@@ -339,8 +364,28 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
         frozen_rate = float(np.mean(baseline_rows["actual_value"].astype(float).to_numpy() > baseline_lines))
         frozen_brier = float(np.mean((frozen_rate - y_over) ** 2))
 
-    # Do not weaken the legacy candidate gate. Missing comparable history is a hold.
-    gate_passed = (model_rmse < base_rmse) and (brier < baseline_brier) and (abs(within_1sd - theo_1sd) <= 0.08) and (frozen_brier is not None and brier < frozen_brier)
+    # Holdout rows used for eligibility must have complete active features.
+    # Pipeline median fill must not silently qualify incomplete actual-line evidence.
+    # Inspect pre-imputation NaNs on the same rows that enter Brier eligibility.
+    if has_real_lines:
+        eval_feature_matrix = X_val[mask]
+    else:
+        eval_feature_matrix = X_val
+    if len(eval_feature_matrix):
+        holdout_incomplete_frac = float(np.mean(np.any(np.isnan(eval_feature_matrix), axis=1)))
+    else:
+        holdout_incomplete_frac = 1.0
+    holdout_inputs_complete = holdout_incomplete_frac == 0.0
+
+    gate_passed = evaluate_candidate_gate(
+        model_rmse=model_rmse,
+        baseline_rmse=base_rmse,
+        within_1sd=within_1sd,
+        theo_1sd=theo_1sd,
+        brier=brier,
+        frozen_brier=frozen_brier,
+        holdout_inputs_complete=holdout_inputs_complete,
+    )
 
     scaler: StandardScaler = pipe.named_steps["scaler"]
     ridge: Ridge = pipe.named_steps["ridge"]
@@ -376,6 +421,8 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
             "frozen_baseline_n": frozen_n,
             "frozen_baseline_rate": frozen_rate,
             "frozen_baseline_brier": round(frozen_brier, 5) if frozen_brier is not None else None,
+            "holdout_inputs_complete": holdout_inputs_complete,
+            "holdout_incomplete_frac": round(holdout_incomplete_frac, 5),
             "line_eval_mode": line_eval_mode,
         },
     }

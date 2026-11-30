@@ -639,7 +639,12 @@ def score_offline_prop_via_v17(
     line: float,
     repo_root: Any = None,
 ) -> dict[str, Any]:
-    """Resolve and invoke the existing enrolled producer registry."""
+    """Resolve and invoke the existing enrolled producer registry.
+
+    V17 publication path always requires complete active features
+    (``require_complete_features=True``). Missing/null inputs fail closed
+    as HTTP 422 ``OFFLINE_PROP_MISSING_INPUT`` without median invention.
+    """
     registry = _offline_prop_registry(repo_root=repo_root)
     from wow.scoring.offline_calibrator_scorer import OfflinePropInputError
 
@@ -649,6 +654,7 @@ def score_offline_prop_via_v17(
             market=str(market).strip(),
             features=dict(features),
             line=float(line),
+            require_complete_features=True,
         )
     except OfflinePropInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

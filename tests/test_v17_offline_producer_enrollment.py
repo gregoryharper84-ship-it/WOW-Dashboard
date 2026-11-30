@@ -179,6 +179,39 @@ def test_v17_engine_hook_resolves_offline_calibrator_v3() -> None:
     assert scored["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
+def test_v17_score_path_requires_complete_features_http_422() -> None:
+    """P0-2: V17 bridge hard-wires require_complete_features=True → 422 on null/missing."""
+    import sys
+
+    from fastapi import HTTPException
+
+    engine_root = REPO_ROOT / "artifacts" / "wow-engine"
+    if str(engine_root) not in sys.path:
+        sys.path.insert(0, str(engine_root))
+
+    from v17.team_event_bridge_runtime import score_offline_prop_via_v17
+
+    incomplete = {
+        "prior_5g_avg": 24.4,
+        "prior_10g_avg": 21.1,
+        "prior_5g_minutes": 33.9,
+        # prior_5g_fga intentionally absent
+        "is_home": 1,
+        "opp_overall_def_edge": 0.5,
+        "pm_zone_edge": 0.50,
+    }
+    with pytest.raises(HTTPException) as exc_info:
+        score_offline_prop_via_v17(
+            sport="nba",
+            market="player-points",
+            features=incomplete,
+            line=20.5,
+            repo_root=REPO_ROOT,
+        )
+    assert exc_info.value.status_code == 422
+    assert "OFFLINE_PROP_MISSING_INPUT" in str(exc_info.value.detail)
+
+
 def test_verify_source_parquets_with_tmp_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import hashlib
 
@@ -287,6 +320,26 @@ def test_fastapi_offline_prop_routes(monkeypatch: pytest.MonkeyPatch) -> None:
         json={"sport": "nba", "market": "player-fta", "line": 6.5, "features": {"prior_10g_avg": 4.8}},
     )
     assert r_held.status_code == 403
+
+    r_missing = client.post(
+        score_path,
+        json={
+            "sport": "nba",
+            "market": "player-points",
+            "line": 20.5,
+            "features": {
+                "prior_5g_avg": 24.4,
+                "prior_10g_avg": 21.1,
+                "prior_5g_minutes": None,
+                "prior_5g_fga": 13.3,
+                "is_home": 1,
+                "opp_overall_def_edge": 0.5,
+                "pm_zone_edge": 0.50,
+            },
+        },
+    )
+    assert r_missing.status_code == 422
+    assert "OFFLINE_PROP_MISSING_INPUT" in r_missing.json()["detail"]
 
     for raw in (
         '{"sport":"nba","market":"player-points","line":1e309,"features":{}}',
