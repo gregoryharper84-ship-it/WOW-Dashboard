@@ -747,6 +747,7 @@ def audit_research_slips(
         if not isinstance(legs, list):
             legs = []
         blockers = []
+        card_warnings: list[str] = []
         if _text(slip.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS:
             blockers.append("SLIP_JOINT_CONFIDENCE_UNVERIFIED")
         if slip_id in seen_card_ids:
@@ -760,10 +761,11 @@ def audit_research_slips(
         leg_reports = []
         for i, leg in enumerate(legs):
             if not isinstance(leg, Mapping):
-                leg_reports.append({"index": i, "blockers": ["RESEARCH_LEG_INVALID"]})
+                leg_reports.append({"index": i, "blockers": ["RESEARCH_LEG_INVALID"], "warnings": []})
                 blockers.append("RESEARCH_LEG_INVALID")
                 continue
             reasons: list[str] = _context_impact_blockers(leg)
+            leg_warnings: list[str] = []
             if _text(leg.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS:
                 reasons.append("RESEARCH_STRONG_CONFIDENCE_CLAIM_UNVERIFIED")
             identity = exact_key(leg)
@@ -809,7 +811,15 @@ def audit_research_slips(
                 if market in _PROPS:
                     reasons.extend(_player_blockers(leg, at, start))
                     reasons.extend(_prop_context_blockers(leg, at, start))
-                    reasons.extend(_nfl_opportunity_downside_blockers(leg, at, start))
+                    nfl_context_findings = _nfl_opportunity_downside_blockers(leg, at, start)
+                    high_confidence_claim = (
+                        _text(slip.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS
+                        or _text(leg.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS
+                    )
+                    if high_confidence_claim:
+                        reasons.extend(nfl_context_findings)
+                    else:
+                        leg_warnings.extend(nfl_context_findings)
             if identity:
                 previous = seen_exact.setdefault(identity, set())
                 if any(x != slip_id for x in previous) and len(previous) >= max_distinct_slips_per_leg:
@@ -823,8 +833,10 @@ def audit_research_slips(
                     prior_cards.add(slip_id)
                     event_counts[event_key] += 1
             reasons = list(dict.fromkeys(reasons))
+            leg_warnings = list(dict.fromkeys(leg_warnings))
+            card_warnings.extend(leg_warnings)
             leg_reports.append({"index": i, "row_id": leg.get("row_id"),
-                                "blockers": reasons, "research_only": True,
+                                "blockers": reasons, "warnings": leg_warnings, "research_only": True,
                                 "niche_prop_research": niche_research,
                                 "quote_independently_authenticated": False,
                                 "news_independently_authenticated": False,
@@ -862,6 +874,7 @@ def audit_research_slips(
             "card_id": slip_id,
             "status": "RESEARCH_HOLD" if blockers else "RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED",
             "blockers": blockers,
+            "warnings": sorted(set(card_warnings)),
             "legs": leg_reports,
             "niche_category_counts": dict(sorted(Counter(
                 item["niche_prop_research"]["category"]
@@ -879,6 +892,10 @@ def audit_research_slips(
         "status": "RESEARCH_HOLD" if any(r["blockers"] for r in reports) else "RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED",
         "as_of_utc": at.isoformat(),
         "cards": reports,
+        "warnings": [
+            {"card_id": report["card_id"], "warnings": report["warnings"]}
+            for report in reports if report.get("warnings")
+        ],
         "cross_slip_exact_exposure_counts": {
             "|".join(key): len(value) for key, value in sorted(seen_exact.items())
         },
