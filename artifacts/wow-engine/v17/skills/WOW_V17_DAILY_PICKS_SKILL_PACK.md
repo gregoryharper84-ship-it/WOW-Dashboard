@@ -75,6 +75,8 @@ spread, game-total, or player-prop research into multiple slips.
    any kickoff, including sport + official event, outcome/period/settlement,
    player/team ID for props, the exact offered quote (not hypothetical odds),
    timestamp, bookmaker and a strict quote-freshness policy.
+For an explicitly requested 2x, 3x or 5x gross return target, set `target_gross_payout_multiple` on the card. Never infer a whole-lineup payout by multiplying leg odds; unsupported, stale, mismatched or below-target quotes remain research HOLD.
+- For NFL receiving/rushing props, require current starting-QB identity and availability, QB-conditioned target/catch distributions, possession/turnover/protection/playing-time scenarios, and (for receiving yards) yards-per-catch plus explosive-tail evidence. Rushing requires a verified role; QB rushing separates designed runs, scrambles, pressure conversion, kneel settlement and weather. Missing or stale evidence is a research HOLD, not a narrative-based probability adjustment.
 2. Run the existing V17 \`slip_portfolio_optimizer.optimize_portfolio\` with
    \`research_preflight_enabled=True\` and an explicit
    \`research_as_of_utc\`; its \`v17.slip_research_preflight.audit_research_slips\`
