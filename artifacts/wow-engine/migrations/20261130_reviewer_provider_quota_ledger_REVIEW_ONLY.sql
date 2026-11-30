@@ -216,6 +216,18 @@ LANGUAGE sql IMMUTABLE AS $$
         'hex'
     );
 $$;
+-- Owned by wow_quota_owner so that fn_reserve -- itself running as
+-- wow_quota_owner under SECURITY DEFINER -- can call it: a function
+-- owner always has implicit EXECUTE on its own function, with no
+-- separate grant needed, exactly like fn_audit/fn_circuit_open below.
+-- Without this line the function remains owned by whichever role ran
+-- this migration (the CI superuser), and the internal call from
+-- fn_reserve fails InsufficientPrivilege even though wow_quota_controller
+-- and wow_quota_auditor are explicitly granted EXECUTE further down --
+-- caught live in CI, not guessed.
+ALTER FUNCTION wow_reviewer_quota.fn_canonical_request_key(
+    text, text, text, text, text, text, text, text, text, text, text
+) OWNER TO wow_quota_owner;
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_canonical_request_key(
     text, text, text, text, text, text, text, text, text, text, text
 ) FROM PUBLIC;
