@@ -273,19 +273,29 @@ def build_records(meta: list[dict[str, Any]], numstat: dict[str, list]) -> list[
 
 
 def rework_events(records: list[dict[str, Any]], window_s: int = 72 * 3600) -> dict[str, Any]:
-    """Same-file re-fix inside 72h, counting only fix-titled commits."""
-    last: dict[str, int] = {}
+    """Same-file re-fix inside 72h, counting one event per fix pair.
+
+    A fix commit pairs at most once with each earlier fix commit it re-touches,
+    however many files those two commits share: a six-file fix that re-touches
+    one file from an earlier fix is one retry, not six. Paths still order the
+    scan and carry the 72h clock, so only the fix immediately preceding a path
+    can pair with the current one.
+    """
+    last: dict[str, tuple[int, str]] = {}
     events = 0
     involved: set[str] = set()
     for r in sorted(records, key=lambda x: x["ts"]):
         if not r["fix_title"]:
             continue
+        prior: set[str] = set()
         for p in r["paths"]:
             prev = last.get(p)
-            if prev is not None and 0 < r["ts"] - prev <= window_s:
-                events += 1
-                involved.add(r["hash"])
-            last[p] = r["ts"]
+            if prev is not None and 0 < r["ts"] - prev[0] <= window_s:
+                prior.add(prev[1])
+            last[p] = (r["ts"], r["hash"])
+        if prior:
+            involved.add(r["hash"])
+        events += len(prior)
     return {"events": events, "commits": len(involved)}
 
 

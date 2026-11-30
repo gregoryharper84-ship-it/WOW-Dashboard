@@ -14,6 +14,7 @@ from baseline_grader import (
     is_revert,
     parse_metadata,
     parse_numstat,
+    rework_events,
     unsupported_claim,
     PROBABILITY_MODULES,
     FLD,
@@ -356,6 +357,47 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(
             sum(m["classes"][c]["commits"] for c in "RPC"), m["total"]
         )
+
+
+class TestReworkCounting(unittest.TestCase):
+    """2026-11-30 audit: one event per fix pair, not per touched path.
+
+    The counter incremented inside the per-path loop, so a multi-file fix that
+    re-touched one earlier file scored one event per shared path. `rework_per_fix`
+    was therefore inflated by however many files a fix happened to touch.
+    """
+
+    def test_many_shared_files_from_one_prior_fix_count_once(self):
+        meta = [
+            {"hash": "f1", "ts": 1000, "subject": "fix: pipeline", "body": ""},
+            {"hash": "f2", "ts": 2000, "subject": "fix: pipeline again", "body": ""},
+        ]
+        ns = {
+            "f1": [("a/pipeline.py", 1, 0), ("b/stage.py", 1, 0), ("c/board.py", 1, 0)],
+            "f2": [("a/pipeline.py", 1, 0), ("b/stage.py", 1, 0), ("c/board.py", 1, 0)],
+        }
+        rw = rework_events(build_records(meta, ns))
+        self.assertEqual(rw["events"], 1)  # was 3 while counting paths
+        self.assertEqual(rw["commits"], 1)
+
+    def test_distinct_prior_fixes_count_separately(self):
+        meta = [
+            {"hash": "f1", "ts": 1000, "subject": "fix: pipeline", "body": ""},
+            {"hash": "f2", "ts": 2000, "subject": "fix: pipeline again", "body": ""},
+            {"hash": "f3", "ts": 3000, "subject": "fix: gate", "body": ""},
+            {"hash": "f4", "ts": 4000, "subject": "fix: both", "body": ""},
+        ]
+        ns = {
+            "f1": [("a/pipeline.py", 1, 0), ("b/stage.py", 1, 0)],
+            "f2": [("a/pipeline.py", 1, 0), ("b/stage.py", 1, 0), ("c/board.py", 1, 0)],
+            "f3": [("d/gate.py", 1, 0)],
+            "f4": [("b/stage.py", 1, 0), ("d/gate.py", 1, 0)],
+        }
+        rw = rework_events(build_records(meta, ns))
+        # f2 pairs with f1 (two shared files, still one pair); f4 pairs with
+        # both f2 and f3. Path counting would have reported 4 here.
+        self.assertEqual(rw["events"], 3)
+        self.assertEqual(rw["commits"], 2)
 
 
 if __name__ == "__main__":
