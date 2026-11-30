@@ -45,9 +45,16 @@ PROVIDER_DECISIONS = ("NONE_RECEIVED", "PROVIDER_UNAVAILABLE", "REJECT_CONFIRMED
 DEFAULT_STALE_AFTER_SECONDS = 1800  # > 12-minute reviewer timeout + queue margin
 MIN_STALE_AFTER_SECONDS = 900
 MAX_STALE_AFTER_SECONDS = 86400
+# Abandoned recovery claims older than this may be completed as ABANDONED so a
+# later worker can reclaim ownership instead of deadlocking forever.
+DEFAULT_CLAIM_STALE_AFTER_SECONDS = 900
 MAX_PATCH_ATTEMPTS = 3
 TRANSIENT_PATCH_CODES = ("HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504",
                          "HTTP_429", "GITHUB_TRANSPORT")
+CLAIM_TITLE_ACTIVE = "RECOVERY_CLAIM — orphaned ledger reservation"
+CLAIM_TITLE_ABANDONED = "RECOVERY_CLAIM_ABANDONED — reclaimable"
+CLAIM_TITLE_SUPERSEDED = "RECOVERY_SUPERSEDED — claim lost"
+CLAIM_TITLE_RECEIPT = "RECOVERY_RECEIPT — orphaned ledger reservation"
 
 
 class Hold(Exception):
@@ -291,9 +298,62 @@ def _patch_with_bounded_retries(client, check_run_id, payload):
     raise last
 
 
+def _claim_title(claim):
+    return str(((claim.get("output") or {}).get("title") or ""))
+
+
+def classify_lower_claim(claim, *, now_epoch,
+                         claim_stale_after_seconds=DEFAULT_CLAIM_STALE_AFTER_SECONDS):
+    """Classify a lower-ID claim as active rival, reclaimable, or ignorable.
+
+    Returns one of: "active", "stale", "ignore". Never invents PASS.
+    """
+    if type(claim) is not dict or (claim.get("app") or {}).get("id") != QA_APP_ID:
+        return "ignore"
+    if type(claim.get("id")) is not int or claim["id"] <= 0:
+        raise Hold("RECOVERY_CLAIM_INVALID")
+    status = claim.get("status")
+    title = _claim_title(claim)
+    if status == "completed":
+        if title.startswith("RECOVERY_RECEIPT"):
+            # A completed receipt without a completed reservation is anomalous;
+            # treat as active so a second worker cannot race another recovery.
+            return "active"
+        # SUPERSEDED / ABANDONED / other completed claim titles do not own the
+        # reservation and must not permanently block later recovery attempts.
+        return "ignore"
+    if status != "in_progress":
+        raise Hold("RECOVERY_CLAIM_STATE_UNTRUSTED")
+    if not (MIN_STALE_AFTER_SECONDS <= claim_stale_after_seconds
+            <= MAX_STALE_AFTER_SECONDS):
+        raise Hold("RECOVERY_CLAIM_STALENESS_BOUND_INVALID")
+    started_at = claim.get("started_at")
+    if started_at is None:
+        # Missing started_at cannot prove freshness; reclaimable only after the
+        # same stale bound would have elapsed if started_at were unknown — fail
+        # closed as active so a concurrent fresh rival is never bypassed.
+        return "active"
+    age = now_epoch - _epoch_utc(started_at)
+    if age >= claim_stale_after_seconds:
+        return "stale"
+    return "active"
+
+
+def _reclaim_stale_claim(client, claim, *, reservation_id):
+    """Complete an abandoned in_progress claim so later workers can proceed."""
+    return _patch_with_bounded_retries(client, claim["id"], {
+        "status": "completed", "conclusion": "neutral",
+        "output": {"title": CLAIM_TITLE_ABANDONED,
+                   "summary": (f"reservation={reservation_id} "
+                               f"abandoned_claim={claim['id']}; "
+                               "reclaimed for subsequent recovery; never PASS.")}})
+
+
 def execute_recovery(client, *, digest, reservation_id, evidence, actor,
                      authorized_actors, now_epoch, stale_after_seconds=
-                     DEFAULT_STALE_AFTER_SECONDS, dry_run=True):
+                     DEFAULT_STALE_AFTER_SECONDS,
+                     claim_stale_after_seconds=DEFAULT_CLAIM_STALE_AFTER_SECONDS,
+                     dry_run=True):
     """Recover one stale reservation. Returns a traceable recovery receipt."""
     if type(digest) is not str or not _DIGEST64.fullmatch(digest):
         raise Hold("RECOVERY_DIGEST_INVALID")
@@ -344,27 +404,42 @@ def execute_recovery(client, *, digest, reservation_id, evidence, actor,
                     "idempotency_key": plan["idempotency_key"]})
     if dry_run:
         return receipt
-    # Single-winner claim: the lowest QA App claim ID owns this reservation.
+    # Single-winner claim: the lowest *active* QA App claim ID owns this
+    # reservation. Stale abandoned in_progress claims are reclaimed first so a
+    # crashed winner cannot recreate the orphan deadlock in the recovery lane.
     claim = client.create_check({
         "name": RECOVERY_CLAIM_PREFIX + str(reservation_id),
         "head_sha": LEDGER_SENTINEL_SHA,
         "external_id": plan["idempotency_key"], "status": "in_progress",
-        "output": {"title": "RECOVERY_CLAIM — orphaned ledger reservation",
+        "output": {"title": CLAIM_TITLE_ACTIVE,
                    "summary": f"reservation={reservation_id} digest={digest} "
                               f"actor={actor} outcome={plan['outcome']}"}})
     if type(claim) is not dict or type(claim.get("id")) is not int:
         raise Hold("RECOVERY_CLAIM_UNVERIFIED")
     receipt["claim_check_run_id"] = claim["id"]
-    rivals = [c for c in client.list_claims(reservation_id)
-              if type(c) is dict and (c.get("app") or {}).get("id") == QA_APP_ID
-              and type(c.get("id")) is int and c["id"] < claim["id"]
-              and c.get("status") in ("in_progress", "completed")]
-    if rivals:
+    active_rivals = []
+    reclaimed = []
+    for candidate in client.list_claims(reservation_id):
+        if type(candidate) is not dict or type(candidate.get("id")) is not int:
+            continue
+        if candidate["id"] >= claim["id"]:
+            continue
+        kind = classify_lower_claim(
+            candidate, now_epoch=now_epoch,
+            claim_stale_after_seconds=claim_stale_after_seconds)
+        if kind == "active":
+            active_rivals.append(candidate)
+        elif kind == "stale":
+            _reclaim_stale_claim(client, candidate, reservation_id=reservation_id)
+            reclaimed.append(candidate["id"])
+    if reclaimed:
+        receipt["reclaimed_claim_ids"] = reclaimed
+    if active_rivals:
         _patch_with_bounded_retries(client, claim["id"], {
             "status": "completed", "conclusion": "neutral",
-            "output": {"title": "RECOVERY_SUPERSEDED — claim lost",
+            "output": {"title": CLAIM_TITLE_SUPERSEDED,
                        "summary": f"reservation={reservation_id} "
-                                  f"winning_claim={rivals[0]['id']}"}})
+                                  f"winning_claim={active_rivals[0]['id']}"}})
         raise Hold("RECOVERY_CLAIM_LOST")
     conclusions = {"HOLD": "neutral", "REJECT": "failure"}
     response = _patch_with_bounded_retries(client, reservation_id, {
@@ -384,7 +459,7 @@ def execute_recovery(client, *, digest, reservation_id, evidence, actor,
         raise Hold("RECOVERY_COMMIT_UNVERIFIED")
     claim_done = _patch_with_bounded_retries(client, claim["id"], {
         "status": "completed", "conclusion": conclusions[plan["outcome"]],
-        "output": {"title": "RECOVERY_RECEIPT — orphaned ledger reservation",
+        "output": {"title": CLAIM_TITLE_RECEIPT,
                    "summary": json.dumps(receipt, sort_keys=True)[:60000]}})
     if type(claim_done) is not dict or claim_done.get("id") != claim["id"]:
         receipt["claim_receipt_pending"] = True

@@ -31,21 +31,36 @@ def evidence(**overrides):
     return base
 
 
+def claim_run(run_id=42, status="in_progress", title=m.CLAIM_TITLE_ACTIVE,
+              started_at=OLD, conclusion=None, summary=""):
+    return {"id": run_id, "status": status, "conclusion": conclusion,
+            "app": {"id": m.QA_APP_ID},
+            "name": m.RECOVERY_CLAIM_PREFIX + "999",
+            "started_at": started_at,
+            "output": {"title": title, "summary": summary}}
+
+
 class FakeClient:
     """In-memory GitHub Checks store; mutations recorded with their API."""
 
     def __init__(self, ledger=(), head_checks=(), claims=(), pr_head="b" * 40,
-                 patch_failures=()):
+                 patch_failures=(), claim_started_at=OLD,
+                 patch_failure_ids=None):
         self.read_token = "read-token"
         self.qa_token = "qa-app-token"
         self.ledger = [dict(r) for r in ledger]
         self.head_checks = list(head_checks)
         self.claims = [dict(c) for c in claims]
+        self.claim_started_at = claim_started_at
         self.pr = {"number": 2275, "state": "open",
                    "head": {"sha": pr_head, "repo": {"full_name": m.REPO}},
                    "base": {"sha": "c" * 40, "ref": "main",
                             "repo": {"full_name": m.REPO}}}
         self.patch_failures = list(patch_failures)
+        # When set, simulated failures apply only to these check-run IDs
+        # (e.g. reservation patches) so claim reclaim can still succeed.
+        self.patch_failure_ids = (None if patch_failure_ids is None
+                                  else set(patch_failure_ids))
         self.patch_calls = []
         self.create_calls = []
         self._next_id = 5000
@@ -66,13 +81,15 @@ class FakeClient:
         self.create_calls.append(payload)
         self._next_id += 1
         claim = {"id": self._next_id, "status": "in_progress",
-                 "app": {"id": m.QA_APP_ID}, **payload}
+                 "app": {"id": m.QA_APP_ID},
+                 "started_at": self.claim_started_at, **payload}
         self.claims.append(claim)
         return {"id": self._next_id}
 
     def patch_check(self, check_run_id, payload):
         self.patch_calls.append((check_run_id, payload))
-        if self.patch_failures:
+        if self.patch_failures and (self.patch_failure_ids is None
+                                    or check_run_id in self.patch_failure_ids):
             raise self.patch_failures.pop(0)
         for store in (self.ledger, self.claims):
             for run in store:
@@ -149,8 +166,10 @@ class OrphanRecoveryTests(unittest.TestCase):
         self.assertEqual(run_recovery(client)["outcome"], "REJECT")
 
     def test_two_recovery_workers_race_only_lowest_claim_wins(self):
-        rival = {"id": 42, "status": "in_progress", "app": {"id": m.QA_APP_ID},
-                 "name": m.RECOVERY_CLAIM_PREFIX + "999"}
+        import datetime
+        fresh = datetime.datetime.fromtimestamp(
+            NOW, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rival = claim_run(started_at=fresh)
         client = FakeClient(ledger=[ledger_run()], claims=[rival])
         with self.assertRaises(m.Hold) as cm:
             run_recovery(client)
@@ -159,6 +178,42 @@ class OrphanRecoveryTests(unittest.TestCase):
         # Loser completes only its own claim as superseded, never the ledger.
         patched_ids = [run_id for run_id, _ in client.patch_calls]
         self.assertNotIn(999, patched_ids)
+
+    def test_abandoned_claim_is_reclaimed_so_recovery_can_resume(self):
+        # Winner created claim then died after transient PATCH exhaustion.
+        abandoned = claim_run(run_id=42, started_at=OLD)
+        client = FakeClient(ledger=[ledger_run()], claims=[abandoned],
+                            patch_failures=[m.Hold("HTTP_503")] * 3,
+                            patch_failure_ids={999})
+        with self.assertRaises(m.Hold) as cm:
+            run_recovery(client)
+        self.assertEqual(str(cm.exception), "HTTP_503")
+        self.assertEqual(client.ledger[0]["status"], "in_progress")
+        first_claim = next(c for c in client.claims if c["id"] != 42)
+        self.assertEqual(first_claim["status"], "in_progress")
+        # Prior abandoned claim was reclaimed during the failed attempt.
+        abandoned_done = next(c for c in client.claims if c["id"] == 42)
+        self.assertEqual(abandoned_done["status"], "completed")
+        self.assertTrue(abandoned_done["output"]["title"].startswith(
+            "RECOVERY_CLAIM_ABANDONED"))
+        # Fresh retry: the crashed attempt's stale claim is also reclaimed.
+        client.patch_failures = []
+        receipt = run_recovery(client)
+        self.assertEqual(receipt["outcome"], "HOLD")
+        self.assertEqual(receipt["status"], "RECOVERED")
+        self.assertIn(first_claim["id"], receipt.get("reclaimed_claim_ids", []))
+        self.assertEqual(client.ledger[0]["status"], "completed")
+
+    def test_fresh_lower_claim_still_blocks_without_reclaim(self):
+        import datetime
+        fresh = datetime.datetime.fromtimestamp(
+            NOW - 60, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rival = claim_run(started_at=fresh)
+        client = FakeClient(ledger=[ledger_run()], claims=[rival])
+        with self.assertRaises(m.Hold) as cm:
+            run_recovery(client)
+        self.assertEqual(str(cm.exception), "RECOVERY_CLAIM_LOST")
+        self.assertEqual(client.ledger[0]["status"], "in_progress")
 
     def test_missing_or_malformed_qa_authentication_fails_closed(self):
         client = FakeClient(ledger=[ledger_run()])

@@ -30,6 +30,11 @@ on:
         description: Workflow run ID that created the reservation
         required: true
         type: string
+      original_run_attempt:
+        description: Exact attempt number of the original reviewer workflow run
+        required: true
+        type: string
+        default: "1"
       provider_decision:
         description: Operator-established provider decision evidence
         required: true
@@ -93,12 +98,14 @@ jobs:
         env:
           GH_READ_TOKEN: ${{ github.token }}
           QA_APP_TOKEN: ${{ steps.qa.outputs.token }}
+          WOW_QA_RECOVERY_ACTORS: ${{ vars.WOW_QA_RECOVERY_ACTORS }}
           RECOVERY_DIGEST: ${{ inputs.digest }}
           RECOVERY_RESERVATION_ID: ${{ inputs.reservation_id }}
           RECOVERY_PR_NUMBER: ${{ inputs.pr_number }}
           RECOVERY_HEAD_SHA: ${{ inputs.head_sha }}
           RECOVERY_BASE_SHA: ${{ inputs.base_sha }}
           RECOVERY_ORIGINAL_RUN_ID: ${{ inputs.original_run_id }}
+          RECOVERY_ORIGINAL_RUN_ATTEMPT: ${{ inputs.original_run_attempt }}
           RECOVERY_PROVIDER_DECISION: ${{ inputs.provider_decision }}
           RECOVERY_REVIEWER_IDENTITY: ${{ inputs.reviewer_identity == 'none' && '' || inputs.reviewer_identity }}
           RECOVERY_EVIDENCE_REF: ${{ inputs.evidence_ref }}
