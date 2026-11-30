@@ -80,3 +80,16 @@ def assess_matchup_factors(
         missing_required=(),
         present=tuple(present),
     )
+
+
+__all__ = [
+    "ALLOWED_SIDES",
+    "ALLOWED_WINDOWS",
+    "CAN_EXECUTE",
+    "MATCHUP_FACTORS_READY",
+    "MODEL_INPUTS_INSUFFICIENT",
+    "MatchupFactorAssessment",
+    "MatchupFactorRequirement",
+    "assess_matchup_factors",
+    "validate_requirement",
+]

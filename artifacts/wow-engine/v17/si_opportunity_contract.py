@@ -106,3 +106,15 @@ def assess_opportunity_inputs(payload: Mapping[str, Any] | None) -> OpportunityA
         missing_fields=(),
         fields=fields,
     )
+
+
+__all__ = [
+    "CAN_EXECUTE",
+    "MODEL_INPUTS_INSUFFICIENT",
+    "OPPORTUNITY_INPUTS_READY",
+    "REQUIRED_FIELDS",
+    "OpportunityAssessment",
+    "OpportunityField",
+    "RequiredField",
+    "assess_opportunity_inputs",
+]
