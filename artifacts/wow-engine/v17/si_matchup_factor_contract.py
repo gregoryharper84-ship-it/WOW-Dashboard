@@ -56,14 +56,19 @@ def assess_matchup_factors(
     requirements: Iterable[MatchupFactorRequirement],
     available: Mapping[str, Any] | None,
 ) -> MatchupFactorAssessment:
-    """Return READY only when every required factor is present and non-null."""
+    """Return READY only when every required factor is present and non-null.
+
+    Only the exact qualified key ``factor_id:window:side`` is accepted. An
+    unqualified ``factor_id`` must not satisfy SEASON/L3/L5/L10 or side
+    dimensions — that would bypass the missing-input gate.
+    """
     body = available if isinstance(available, Mapping) else {}
     missing: list[str] = []
     present: list[str] = []
     for req in requirements:
         validate_requirement(req)
         key = f"{req.factor_id}:{req.window}:{req.side}"
-        value = body.get(key, body.get(req.factor_id))
+        value = body.get(key)
         if value is None:
             if req.required:
                 missing.append(key)

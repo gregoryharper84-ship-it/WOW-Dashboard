@@ -81,9 +81,28 @@ def test_unsupported_window_raises():
         )
 
 
-def test_factor_id_lookup_fallback_still_requires_window_side_key_when_ambiguous():
-    """Bare factor_id may satisfy a single requirement key lookup."""
+def test_unqualified_factor_id_does_not_satisfy_window_side_requirement():
+    """Bare factor_id must not count as present for any window/side."""
     requirements = (MatchupFactorRequirement("rest_travel", "SEASON", "NET"),)
     result = assess_matchup_factors(requirements, {"rest_travel": 1.0})
-    assert result.status == MATCHUP_FACTORS_READY
-    assert result.as_dict()["can_execute"] is False
+    assert result.status == MODEL_INPUTS_INSUFFICIENT
+    assert result.missing_required == ("rest_travel:SEASON:NET",)
+    assert result.can_execute is False
+
+
+def test_one_unqualified_value_cannot_satisfy_multiple_windows():
+    requirements = (
+        MatchupFactorRequirement("opp_def_rating", "SEASON", "DEFENSE"),
+        MatchupFactorRequirement("opp_def_rating", "L3", "DEFENSE"),
+        MatchupFactorRequirement("opp_def_rating", "L5", "DEFENSE"),
+        MatchupFactorRequirement("opp_def_rating", "L10", "DEFENSE"),
+    )
+    result = assess_matchup_factors(requirements, {"opp_def_rating": 112.3})
+    assert result.status == MODEL_INPUTS_INSUFFICIENT
+    assert result.present == ()
+    assert result.missing_required == (
+        "opp_def_rating:SEASON:DEFENSE",
+        "opp_def_rating:L3:DEFENSE",
+        "opp_def_rating:L5:DEFENSE",
+        "opp_def_rating:L10:DEFENSE",
+    )
