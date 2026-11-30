@@ -304,17 +304,18 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'WOW04', MESSAGE = 'quota_window_scope_mismatch';
     END IF;
 
+    -- NOTE: do not test "v_existing IS NULL" / "IS NOT NULL" here. For a
+    -- composite/record value, IS NULL is true only if *every* field is
+    -- null and IS NOT NULL is true only if *every* field is non-null --
+    -- a RESERVED row legitimately has consumed_at/quarantined_at NULL
+    -- alongside non-null fields, so a mixed-nullness row makes BOTH of
+    -- those checks false simultaneously and silently skips this branch.
+    -- logical_request_key is NOT NULL in the schema, so testing it is a
+    -- reliable "was a row found" check.
     SELECT * INTO v_existing FROM wow_reviewer_quota.reservation WHERE logical_request_key = p_logical_request_key FOR UPDATE;
-    RAISE NOTICE 'DEBUG v_existing_is_null=% state=% cond1=% cond2=% combined=%',
-        (v_existing IS NULL), v_existing.state,
-        (v_existing IS NOT NULL),
-        (v_existing.state NOT IN ('RELEASED', 'EXPIRED')),
-        (v_existing IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED'));
-    IF v_existing IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED') THEN
-        RAISE NOTICE 'DEBUG entered raise branch';
+    IF v_existing.logical_request_key IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED') THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
     END IF;
-    RAISE NOTICE 'DEBUG past duplicate check, continuing';
 
     UPDATE wow_reviewer_quota.quota_window
        SET reserved_count = reserved_count + 1
@@ -325,7 +326,7 @@ BEGIN
 
     v_expires_at := v_now + make_interval(secs => p_ttl_seconds);
 
-    IF v_existing IS NULL THEN
+    IF v_existing.logical_request_key IS NULL THEN
         BEGIN
             INSERT INTO wow_reviewer_quota.reservation
                 (logical_request_key, provider, project_scope, window_key,

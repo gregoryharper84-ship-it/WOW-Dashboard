@@ -93,19 +93,6 @@ jobs:
           test "$PGHOST" = localhost
           psql -X -v ON_ERROR_STOP=1 \
             -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
-      - name: DEBUG temporary diagnostic (will be removed)
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo '--- ensure window ---'
-          psql "$WOW_REVIEWER_QUOTA_CONTROLLER_DSN" -X -c "SELECT wow_reviewer_quota.fn_ensure_quota_window('dbgw','gemini','wow', now() - interval '1 second', now() + interval '1 hour', 5);"
-          echo '--- first reserve ---'
-          psql "$WOW_REVIEWER_QUOTA_CONTROLLER_DSN" -X -c "SELECT * FROM wow_reviewer_quota.fn_reserve('dbg-key','gemini','wow','dbgw',60);"
-          echo '--- row after first reserve ---'
-          psql "$WOW_REVIEWER_QUOTA_TEST_DSN" -X -c "SELECT logical_request_key, state, attempt_count FROM wow_reviewer_quota.reservation;"
-          echo '--- second reserve (expect duplicate error) ---'
-          psql "$WOW_REVIEWER_QUOTA_CONTROLLER_DSN" -X -c "SELECT * FROM wow_reviewer_quota.fn_reserve('dbg-key','gemini','wow','dbgw',60);" || true
-
       - name: Run real two-connection PostgreSQL ledger regressions
         shell: bash
         run: |
