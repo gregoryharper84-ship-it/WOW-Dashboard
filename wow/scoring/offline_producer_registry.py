@@ -1,0 +1,70 @@
+import json
+import os
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from wow.governance.v17_evidence_verifier import (
+    EvidenceVerificationReport,
+    verify_v17_producer_enrollment,
+)
+from wow.scoring.offline_calibrator_scorer import OfflineCalibratedPropScorer, Sport
+
+DEFAULT_ENROLLMENT_MANIFEST = Path(
+    "artifacts/offline_calibration/v17_producer_enrollment_v3_wow_hist_20261129_nba_nfl.json"
+)
+PRODUCER_ID = "wow_offline_calibrator_v3"
+TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
+CAN_EXECUTE = False
+
+
+class V17OfflinePropProducerRegistry:
+    """Read-only V17 producer registry for wow_offline_calibrator_v3 (can_execute=False)."""
+
+    def __init__(
+        self,
+        repo_root: Path,
+        manifest_path: Path = DEFAULT_ENROLLMENT_MANIFEST,
+        verify_source_parquets: bool | None = None,
+    ):
+        self.repo_root = repo_root
+        self.manifest_path = manifest_path if manifest_path.is_absolute() else repo_root / manifest_path
+        if verify_source_parquets is None:
+            verify_source_parquets = os.getenv("WOW_VERIFY_SOURCE_PARQUETS", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+        self.report: EvidenceVerificationReport = verify_v17_producer_enrollment(
+            manifest_path=self.manifest_path,
+            repo_root=self.repo_root,
+            expected_producer_id=PRODUCER_ID,
+            verify_source_parquets=verify_source_parquets,
+        )
+        if not self.report.enrolled:
+            raise RuntimeError(
+                f"Producer '{PRODUCER_ID}' failed V17 enrollment ({self.report.status_code}): {self.report.errors}"
+            )
+
+        manifest = json.loads(self.manifest_path.read_text())
+        artifact_paths: dict[Sport, Path] = {}
+        for sport_key, entry in manifest["sports"].items():
+            p = Path(entry["artifact_path"])
+            artifact_paths[sport_key] = p if p.is_absolute() else self.repo_root / p  # type: ignore[index]
+
+        self._scorer = OfflineCalibratedPropScorer(artifact_paths)
+
+    def score_prop_for_v17(
+        self,
+        sport: Sport,
+        market: str,
+        features: dict[str, float | int | bool | None],
+        line: float,
+    ) -> dict[str, Any]:
+        scored = self._scorer.score_prop(sport=sport, market=market, features=features, line=line)
+        payload = asdict(scored)
+        payload["producer_id"] = PRODUCER_ID
+        payload["evidence_status"] = self.report.status_code
+        payload["can_execute"] = False
+        payload["terminal_authority"] = TERMINAL_AUTHORITY
+        return payload

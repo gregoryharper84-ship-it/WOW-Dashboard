@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from v17.team_event_bridge_runtime import (
+    offline_prop_producer_health,
+    score_offline_prop_via_v17,
+)
+
+
+class OfflinePropScoreRequest(BaseModel):
+    sport: Literal["nba", "nfl"]
+    market: str
+    line: float
+    features: dict[str, float | int | bool | None] = Field(default_factory=dict)
+
+
+def install_offline_prop_routes(
+    app: FastAPI,
+    *,
+    auth_dependency: Any = None,
+    repo_root: Path | None = None,
+) -> None:
+    """Register read-only V17 offline-calibrated prop routes (can_execute=False)."""
+    deps = [auth_dependency] if auth_dependency is not None else []
+
+    @app.get("/api/v17/offline-props/health")
+    def get_offline_props_health() -> dict[str, Any]:
+        return offline_prop_producer_health(repo_root=repo_root)
+
+    @app.post("/api/v17/offline-props/score", dependencies=deps)
+    def post_offline_props_score(req: OfflinePropScoreRequest) -> dict[str, Any]:
+        try:
+            return score_offline_prop_via_v17(
+                sport=req.sport,
+                market=req.market,
+                features=req.features,
+                line=req.line,
+                repo_root=repo_root,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
