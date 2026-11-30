@@ -1,0 +1,47 @@
+{
+  "schema_version": "wow_v17_producer_enrollment_v1",
+  "producer_id": "wow_offline_calibrator_v3",
+  "enrolled_at_utc": "2026-11-29T22:40:00.271609+00:00",
+  "can_execute": false,
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "sports": {
+    "nba": {
+      "artifact_path": "artifacts/offline_calibration/wow_nba_calibrated_v3_wow_hist_20261129_nba_nfl.json",
+      "artifact_sha256": "dd835003e120b94e677130d133108a34d942e5941e8dc02596e7e4d398460fde",
+      "source_run_id": "wow_hist_20261129_nba_nfl",
+      "source_parquet_sha256": "f9f1b588ae0288c6d01dfe4ac025a37b705c954202b70200e7afdba209112796",
+      "certified_markets": [
+        "player-assists",
+        "player-blocks",
+        "player-points",
+        "player-rebounds",
+        "player-steals",
+        "player-threes",
+        "player-turnovers",
+        "pts-ast",
+        "pts-reb",
+        "pts-reb-ast",
+        "reb-ast"
+      ],
+      "held_markets": [
+        "player-fta"
+      ]
+    },
+    "nfl": {
+      "artifact_path": "artifacts/offline_calibration/wow_nfl_calibrated_v3_wow_hist_20261129_nba_nfl.json",
+      "artifact_sha256": "d30d6a4b8189ecea9b169c08af6c8e2e69c6fa04eec5d59b23e0e91611011e0c",
+      "source_run_id": "wow_hist_20261129_nba_nfl",
+      "source_parquet_sha256": "6cede5b17935f79b32d8ebee173d8bea8330535047dad42a335566d5532d8ad9",
+      "certified_markets": [
+        "passing-tds",
+        "passing-yards",
+        "receiving-yards",
+        "receptions",
+        "rushing-attempts",
+        "rushing-yards",
+        "targets"
+      ],
+      "held_markets": []
+    }
+  }
+}
