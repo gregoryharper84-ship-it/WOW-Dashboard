@@ -198,19 +198,25 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_canonical_request_key(
     p_policy text, p_payload_digest text
 ) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
+    -- digest()'s first argument must be bytea. An untyped string *literal*
+    -- coerces to bytea automatically during overload resolution (its type
+    -- is "unknown" until resolved), but a concrete text-typed expression
+    -- like COALESCE(...) does not auto-cast -- it needs an explicit
+    -- ::bytea. Confirmed live in CI: this failed with "function digest
+    -- (text, unknown) does not exist" without the casts below.
     SELECT encode(
         digest(
-            encode(digest(COALESCE(p_repo, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_pr, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_head_sha, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_base_sha, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_diff_digest, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_reviewer, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_provider, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_project_scope, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_model, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_policy, ''), 'sha256'), 'hex') ||
-            encode(digest(COALESCE(p_payload_digest, ''), 'sha256'), 'hex'),
+            (encode(digest(COALESCE(p_repo, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_pr, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_head_sha, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_base_sha, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_diff_digest, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_reviewer, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_provider, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_project_scope, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_model, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_policy, '')::bytea, 'sha256'), 'hex') ||
+             encode(digest(COALESCE(p_payload_digest, '')::bytea, 'sha256'), 'hex'))::bytea,
             'sha256'
         ),
         'hex'
