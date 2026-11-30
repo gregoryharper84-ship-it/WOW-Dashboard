@@ -10,11 +10,14 @@ on:
       - 'artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py'
       - 'artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql'
       - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py'
+# This lane produces checksummed evidence (sha256sum over source files and
+# the test/evidence outputs), not a cryptographically signed attestation --
+# there is no actions/attest step and no OIDC usage, so id-token/
+# attestations/artifact-metadata permissions would be unused grants. If a
+# signed attestation is wanted later, add the actions/attest step first and
+# grant id-token: write / attestations: write together with it, not before.
 permissions:
   contents: read
-  id-token: write # OIDC only for signed *test-evidence* provenance
-  attestations: write # restricted to GitHub artifact attestations; no source/deploy write
-  artifact-metadata: write
 concurrency:
   group: wow-v17-reviewer-quota-ledger-pg-proof-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false

@@ -15,14 +15,20 @@ consumed or ambiguous-outcome request is never retried automatically --
 recovery of those requires a distinct, explicitly authenticated
 administrative reconciliation action logged to an append-only audit trail.
 
-Hardening pass (2026-11-30): every state transition below is a thin wrapper
-around a SECURITY DEFINER PostgreSQL function (see the migration). This
-module holds *no* enforcement authority itself -- the enforcement lives in
-the database, under roles this module's own connection may not even be
-granted to bypass. A connection authenticated as wow_quota_controller has no
-UPDATE grant on any of these tables; it can only EXECUTE the functions below,
-and those functions are the only place `session_user` (the real, server
--verified identity) is written to the audit log.
+Hardening pass 1: every state transition is a thin wrapper around a
+SECURITY DEFINER PostgreSQL function. This module holds no enforcement
+authority itself.
+
+Hardening pass 2:
+  - logical_request_key is computed server-side (fn_canonical_request_key /
+    fn_reserve), never accepted as a caller-chosen string. `reserve()` now
+    takes the raw identity fields plus a separate, renewable `entitlement`
+    that is tracked but never enters the identity or any admission decision.
+  - Quota-window provisioning requires the auditor identity -- the
+    application-facing controller connection cannot create its own windows.
+  - A circuit breaker (`circuit_open`) blocks new reservations for a
+    provider/project once unresolved UNKNOWN_QUARANTINE outcomes reach a
+    threshold, until an auditor reconciles them.
 
 Schema: artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
 """
@@ -42,10 +48,6 @@ except ImportError:  # pragma: no cover
 
 State = Literal["RESERVED", "CONSUMED", "RELEASED", "EXPIRED", "UNKNOWN_QUARANTINE"]
 
-# Maps the ERRCODE each SQL function raises to a typed Python exception.
-# Keeping this as data (rather than scattered try/except per call site)
-# means adding a new typed failure is a one-line change, not a new
-# exception-handling branch at every call site.
 _ERRCODE_TO_EXCEPTION: dict[str, type["QuotaLedgerError"]] = {}
 
 
@@ -60,17 +62,14 @@ class QuotaLedgerError(Exception):
             _ERRCODE_TO_EXCEPTION[cls.errcode] = cls
 
 
-class ScopeLockUnavailableError(QuotaLedgerError):
-    errcode = "WOW01"
-
-
 class QuotaWindowNotFoundError(QuotaLedgerError):
     errcode = "WOW02"
 
 
 class QuotaWindowNotActiveError(QuotaLedgerError):
     """Reservation/consumption attempted outside the window's own
-    [window_start, window_end) interval."""
+    [window_start, window_end) interval -- including the case where the
+    window ended while the caller was waiting on the admission lock."""
 
     errcode = "WOW03"
 
@@ -91,9 +90,6 @@ class QuotaExhaustedError(QuotaLedgerError):
 
 
 class StaleTokenError(QuotaLedgerError):
-    """The caller presented a reservation_token that is no longer current,
-    or the reservation is not in a state eligible for this transition."""
-
     errcode = "WOW07"
 
 
@@ -106,9 +102,26 @@ class NotRecoverableError(QuotaLedgerError):
 
 
 class AuditorIdentityRequiredError(QuotaLedgerError):
-    """Raised server-side if a non-auditor session calls reconcile."""
+    """Raised server-side when a non-auditor session calls an
+    auditor-only function (quarantine reconciliation, quota-window
+    provisioning)."""
 
     errcode = "WOW10"
+
+
+class ScopeInFlightError(QuotaLedgerError):
+    """A different logical_request_key already has a non-terminal
+    reservation for this (provider, project_scope) -- only one durable
+    in-flight operation per scope is allowed, across PRs/entrypoints."""
+
+    errcode = "WOW11"
+
+
+class CircuitOpenError(QuotaLedgerError):
+    """Too many unresolved UNKNOWN_QUARANTINE outcomes for this provider/
+    project; blocked until an auditor reconciles them."""
+
+    errcode = "WOW12"
 
 
 def _raise_for_errcode(exc: "psycopg.errors.Error") -> None:
@@ -132,39 +145,32 @@ class Reservation:
 
 
 def canonical_request_key(
-    *,
-    repo: str,
-    pr: str,
-    head_sha: str,
-    base_sha: str,
-    diff_digest: str,
-    reviewer: str,
-    provider: str,
-    project_scope: str,
-    model: str,
-    policy: str,
-    entitlement: str,
-    payload_digest: str,
+    *, repo: str, pr: str, head_sha: str, base_sha: str, diff_digest: str,
+    reviewer: str, provider: str, project_scope: str, model: str,
+    policy: str, payload_digest: str,
 ) -> str:
     """Pure-Python mirror of fn_canonical_request_key, for callers that want
-    to predict a key without a round trip. The database function is always
-    the authoritative source of truth actually written to a reservation
-    row; this must stay byte-for-byte identical to it (same concat_ws
-    separator, same SHA-256 digest) or the two will silently diverge.
+    to predict a key without a round trip. Deliberately excludes
+    entitlement: identity must survive an entitlement renewal, not change
+    with it. Each field is hashed individually to a fixed 64-hex-char width
+    before concatenation so no delimiter choice can create ambiguity. Must
+    stay byte-for-byte identical to the SQL function or the two will
+    silently diverge -- the SQL function is always the authoritative one
+    actually written to a reservation row.
     """
-    joined = "|".join(
-        [repo, pr, head_sha, base_sha, diff_digest, reviewer, provider,
-         project_scope, model, policy, entitlement, payload_digest]
+    def _h(value: str) -> str:
+        return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+
+    joined = "".join(
+        _h(v) for v in (repo, pr, head_sha, base_sha, diff_digest, reviewer,
+                         provider, project_scope, model, policy, payload_digest)
     )
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
 class ReviewerProviderQuotaLedger:
     """Thin RPC wrapper: every method is one call to a SECURITY DEFINER
-    PostgreSQL function. This class holds no enforcement logic of its own
-    -- that is the point. A direct SQL session authenticated as
-    wow_quota_controller has the same capability this class exposes, no
-    more: EXECUTE on these functions, SELECT on the tables, nothing else.
+    PostgreSQL function. This class holds no enforcement logic of its own.
     """
 
     def __init__(self, conn: "psycopg.Connection[Any]") -> None:
@@ -194,32 +200,57 @@ class ReviewerProviderQuotaLedger:
         self, window_key: str, provider: str, project_scope: str,
         window_start: datetime, window_end: datetime, limit_count: int,
     ) -> None:
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT wow_reviewer_quota.fn_ensure_quota_window(%s, %s, %s, %s, %s, %s)",
-                (window_key, provider, project_scope, window_start, window_end, limit_count),
-            )
-        self._conn.commit()
-
-    def reserve(
-        self, *, logical_request_key: str, provider: str, project_scope: str,
-        window_key: str, ttl_seconds: int,
-    ) -> Reservation:
+        """Requires an auditor-identity connection -- fn_ensure_quota_window
+        rejects any other session server-side (AuditorIdentityRequiredError),
+        and the controller role has no EXECUTE grant on it at all."""
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
-                    "SELECT reservation_token, attempt_count, expires_at "
-                    "FROM wow_reviewer_quota.fn_reserve(%s, %s, %s, %s, %s)",
-                    (logical_request_key, provider, project_scope, window_key, ttl_seconds),
+                    "SELECT wow_reviewer_quota.fn_ensure_quota_window(%s, %s, %s, %s, %s, %s)",
+                    (window_key, provider, project_scope, window_start, window_end, limit_count),
                 )
-                token, attempt_count, expires_at = cur.fetchone()
         except psycopg.errors.Error as exc:
             self._conn.rollback()
             _raise_for_errcode(exc)
-            raise  # pragma: no cover - _raise_for_errcode always raises
+            raise  # pragma: no cover
+        self._conn.commit()
+
+    def circuit_open(self, provider: str, project_scope: str, threshold: int = 3) -> bool:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT wow_reviewer_quota.fn_circuit_open(%s, %s, %s)",
+                (provider, project_scope, threshold),
+            )
+            (open_,) = cur.fetchone()
+        self._conn.commit()
+        return bool(open_)
+
+    def reserve(
+        self, *, repo: str, pr: str, head_sha: str, base_sha: str, diff_digest: str,
+        reviewer: str, provider: str, project_scope: str, model: str, policy: str,
+        payload_digest: str, entitlement: str, window_key: str, ttl_seconds: int,
+        circuit_threshold: int = 3,
+    ) -> Reservation:
+        """Computes logical_request_key server-side from the identity
+        fields -- callers cannot choose or override it. `entitlement` is
+        stored for audit/traceability only; it never affects identity or
+        admission, so renewing it does not create a new operation."""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT logical_request_key, reservation_token, attempt_count, expires_at "
+                    "FROM wow_reviewer_quota.fn_reserve(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (repo, pr, head_sha, base_sha, diff_digest, reviewer, provider, project_scope,
+                     model, policy, payload_digest, entitlement, window_key, ttl_seconds, circuit_threshold),
+                )
+                key, token, attempt_count, expires_at = cur.fetchone()
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
         return Reservation(
-            logical_request_key=logical_request_key, provider=provider, project_scope=project_scope,
+            logical_request_key=key, provider=provider, project_scope=project_scope,
             window_key=window_key, state="RESERVED", reservation_token=token,
             attempt_count=attempt_count, expires_at=expires_at,
         )
@@ -246,6 +277,20 @@ class ReviewerProviderQuotaLedger:
                     "SELECT wow_reviewer_quota.fn_mark_uncertain_outcome(%s, %s)",
                     (logical_request_key, json.dumps(detail)),
                 )
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
+        self._conn.commit()
+
+    def mark_completed(self, logical_request_key: str) -> None:
+        """Closes out a known-good outcome. This is what frees the
+        provider/project in-flight slot for a different operation --
+        a CONSUMED row with an unknown outcome must use
+        mark_uncertain_outcome instead."""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute("SELECT wow_reviewer_quota.fn_mark_completed(%s)", (logical_request_key,))
         except psycopg.errors.Error as exc:
             self._conn.rollback()
             _raise_for_errcode(exc)
@@ -279,10 +324,6 @@ class ReviewerProviderQuotaLedger:
         self, logical_request_key: str, *,
         resolution: Literal["CONFIRMED_UNUSED", "CONFIRMED_BILLED", "UNRESOLVED_CLOSED"], reason: str,
     ) -> None:
-        """Only succeeds if this connection's authenticated role is a
-        member of wow_quota_auditor -- enforced inside fn_reconcile_quarantine
-        via pg_has_role(session_user, ...), not by anything this class does.
-        """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(

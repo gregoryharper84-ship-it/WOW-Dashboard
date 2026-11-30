@@ -9,14 +9,32 @@
 -- contains no network/HTTP client, only ledger state. Never run against a
 -- production database; isolated ephemeral PostgreSQL only.
 --
--- Hardening pass (2026-11-30): all state transitions moved into
+-- Hardening pass 1 (2026-11-30): all state transitions moved into
 -- SECURITY DEFINER functions owned by wow_quota_owner. wow_quota_controller
 -- gets EXECUTE on those functions only, and no table-level UPDATE/DELETE on
--- anything -- a compromised controller credential cannot roll back a
--- consumed reservation, raise a quota limit, or edit the audit log by
--- issuing raw SQL, because it simply has no grant to do so. Audit `actor`
--- is always `session_user`, the actual authenticated login role, never a
--- caller-supplied string.
+-- anything. Audit `actor` is always `session_user`.
+--
+-- Hardening pass 2 (2026-11-30): controller may no longer create quota
+-- windows (that is an entitlement-authority action, modeled here by
+-- wow_quota_auditor); logical_request_key is computed inside fn_reserve
+-- from raw identity fields, not accepted as a caller-chosen string;
+-- entitlement identity is tracked separately from -- and deliberately
+-- excluded from -- the hash that derives operation identity, because
+-- property 2 requires identity to survive entitlement renewal, not change
+-- with it; canonical serialization hashes each field individually to a
+-- fixed 64-hex-char width before concatenating, so no delimiter choice can
+-- ever be ambiguous; window validity is re-checked at consumption, and the
+-- "now" used for window/quota decisions in fn_reserve is read *after* the
+-- advisory lock is acquired, not before, so a session that waited on the
+-- lock cannot act on a stale clock reading; only one non-terminal
+-- reservation per (provider, project_scope) is allowed at a time, enforced
+-- both by an explicit check (so the rejection is a clean typed error) and
+-- a partial unique index (so it holds even for a caller that bypassed the
+-- advisory lock); scope-lock renewal is bound to the authenticated holder,
+-- the current epoch, and an unexpired lease; and a circuit breaker blocks
+-- new reservations for a provider/project once unresolved
+-- UNKNOWN_QUARANTINE outcomes reach a threshold, until an auditor
+-- reconciles them.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -41,10 +59,8 @@ $$;
 GRANT USAGE ON SCHEMA wow_reviewer_quota TO wow_quota_owner, wow_quota_controller, wow_quota_auditor;
 
 -- Property 1 & 6 (lock fencing): shared provider/project scope locking.
--- lock_epoch is a fencing token: it increments on every fresh acquisition,
--- and a renewal must present the epoch it was granted so a holder that
--- lost the lock (e.g. after a crash + someone else reclaiming it) cannot
--- renew it out from under the new holder.
+-- This is a separate, standalone leadership/heartbeat lease -- not the
+-- per-call admission mutex used inside fn_reserve (see there for why).
 CREATE TABLE IF NOT EXISTS wow_reviewer_quota.provider_scope_lock (
     provider        text NOT NULL,
     project_scope   text NOT NULL,
@@ -56,7 +72,7 @@ CREATE TABLE IF NOT EXISTS wow_reviewer_quota.provider_scope_lock (
 );
 
 -- Property 3 & 8: atomic aggregate quota reservation/consumption window,
--- now scoped per project so two projects on the same provider cannot drain
+-- scoped per project so two projects on the same provider cannot drain
 -- each other's capacity (cross-project isolation).
 CREATE TABLE IF NOT EXISTS wow_reviewer_quota.quota_window (
     window_key      text PRIMARY KEY,
@@ -74,17 +90,27 @@ CREATE TABLE IF NOT EXISTS wow_reviewer_quota.quota_window (
 -- Properties 2, 5, 6, 7, 8: reservation state machine.
 CREATE TABLE IF NOT EXISTS wow_reviewer_quota.reservation (
     id                  bigserial PRIMARY KEY,
-    -- Property 2 & 7 (deterministic identity): logical_request_key is a
-    -- derived digest (see fn_canonical_request_key), not an arbitrary
-    -- caller string, so the same logical review request always maps to
-    -- the same key regardless of which credential/entitlement renewal
-    -- made the call.
+    -- logical_request_key is computed by fn_canonical_request_key from
+    -- immutable operation identity (repo/PR/head/base/diff/reviewer/
+    -- provider/project/model/policy/payload) -- never accepted directly
+    -- from a caller, and never includes entitlement.
     logical_request_key text NOT NULL UNIQUE,
+    -- current_entitlement is the renewable identity (an API
+    -- key/credential generation, session token, etc.) that most recently
+    -- backed this operation. It is informational/auditable, never part
+    -- of logical_request_key, and never used to decide admission.
+    current_entitlement text,
     provider            text NOT NULL,
     project_scope       text NOT NULL,
     window_key          text NOT NULL REFERENCES wow_reviewer_quota.quota_window(window_key),
+    -- COMPLETED is the known-good terminal state after a successful
+    -- transport outcome -- distinct from CONSUMED, which means "transport
+    -- is authorized/in flight, outcome not yet known." Without it, a
+    -- single successful call would permanently occupy this provider/
+    -- project's in-flight slot (property 6), since CONSUMED is otherwise
+    -- only ever followed by UNKNOWN_QUARANTINE.
     state               text NOT NULL CHECK (state IN
-                            ('RESERVED', 'CONSUMED', 'RELEASED', 'EXPIRED', 'UNKNOWN_QUARANTINE')),
+                            ('RESERVED', 'CONSUMED', 'COMPLETED', 'RELEASED', 'EXPIRED', 'UNKNOWN_QUARANTINE')),
     reservation_token   uuid NOT NULL DEFAULT gen_random_uuid(),
     attempt_count       integer NOT NULL DEFAULT 1 CHECK (attempt_count >= 1),
     reserved_at         timestamptz NOT NULL DEFAULT now(),
@@ -95,7 +121,7 @@ CREATE TABLE IF NOT EXISTS wow_reviewer_quota.reservation (
         NOT (state = 'EXPIRED' AND consumed_at IS NOT NULL)
     ),
     CONSTRAINT consumed_or_quarantined_requires_consumed_at CHECK (
-        state NOT IN ('CONSUMED', 'UNKNOWN_QUARANTINE') OR consumed_at IS NOT NULL
+        state NOT IN ('CONSUMED', 'COMPLETED', 'UNKNOWN_QUARANTINE') OR consumed_at IS NOT NULL
     ),
     CONSTRAINT quarantine_requires_quarantined_at CHECK (
         (state = 'UNKNOWN_QUARANTINE') = (quarantined_at IS NOT NULL)
@@ -105,9 +131,16 @@ CREATE TABLE IF NOT EXISTS wow_reviewer_quota.reservation (
 CREATE INDEX IF NOT EXISTS reservation_expiry_idx
     ON wow_reviewer_quota.reservation (state, expires_at);
 
--- Property 10: append-only audit log. No role, including the owner, is
--- granted UPDATE/DELETE below -- audit rows are only ever written through
--- fn_audit(), which every state-changing function calls internally.
+-- Defense in depth for "one durable in-flight operation per provider/
+-- project": holds even for a caller that bypassed fn_reserve's advisory
+-- lock. fn_reserve itself produces the clean typed rejection via an
+-- explicit check; this index is the backstop that makes the invariant
+-- true regardless of code path.
+CREATE UNIQUE INDEX IF NOT EXISTS reservation_single_inflight_per_scope
+    ON wow_reviewer_quota.reservation (provider, project_scope)
+    WHERE state IN ('RESERVED', 'CONSUMED');
+
+-- Property 10: append-only audit log.
 CREATE TABLE IF NOT EXISTS wow_reviewer_quota.audit_log (
     id                  bigserial PRIMARY KEY,
     at                  timestamptz NOT NULL DEFAULT now(),
@@ -131,18 +164,12 @@ ALTER TABLE wow_reviewer_quota.reservation OWNER TO wow_quota_owner;
 ALTER TABLE wow_reviewer_quota.audit_log OWNER TO wow_quota_owner;
 ALTER TABLE wow_reviewer_quota.quarantine_resolution OWNER TO wow_quota_owner;
 
--- No direct table grants to wow_quota_controller or wow_quota_auditor below
--- this line for reservation / quota_window / provider_scope_lock /
--- audit_log / quarantine_resolution. All mutation goes through the
--- SECURITY DEFINER functions declared further down, which is the only
--- enforcement surface that matters: a role with EXECUTE but no UPDATE
--- cannot bypass the function's own WHERE/CHECK logic by issuing raw SQL.
+-- No direct table grants to wow_quota_controller or wow_quota_auditor
+-- beyond SELECT. All mutation goes through SECURITY DEFINER functions.
 GRANT SELECT ON ALL TABLES IN SCHEMA wow_reviewer_quota TO wow_quota_controller, wow_quota_auditor;
 
 -- ---------------------------------------------------------------------
--- fn_audit: internal helper. Always stamps session_user as actor, never
--- a caller-supplied value, so the audit trail cannot be spoofed by the
--- argument list of a public function.
+-- fn_audit: internal helper. Always stamps session_user as actor.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_audit(
     p_key text, p_event text, p_detail jsonb
@@ -157,37 +184,51 @@ ALTER FUNCTION wow_reviewer_quota.fn_audit(text, text, jsonb) OWNER TO wow_quota
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_audit(text, text, jsonb) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------
--- Property 7: deterministic logical request identity. Pure function of
--- its inputs -- the same review request always derives the same key
--- regardless of which credential/entitlement renewal is calling, and two
--- different reviews (different head SHA, different payload, ...) can
--- never collide into the same key by construction.
+-- Property 7 (hardened): deterministic logical request identity.
+-- Deliberately excludes entitlement -- property 2 requires this identity
+-- to stay the same across an entitlement renewal, not change with it.
+-- Each field is hashed individually to a fixed 64-hex-char width before
+-- concatenation, so no delimiter choice can create ambiguity (unlike the
+-- original concat_ws('|', ...) design, where a field containing '|'
+-- could shift every subsequent field's apparent boundary).
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_canonical_request_key(
     p_repo text, p_pr text, p_head_sha text, p_base_sha text, p_diff_digest text,
     p_reviewer text, p_provider text, p_project_scope text, p_model text,
-    p_policy text, p_entitlement text, p_payload_digest text
+    p_policy text, p_payload_digest text
 ) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT encode(
         digest(
-            concat_ws('|', p_repo, p_pr, p_head_sha, p_base_sha, p_diff_digest,
-                      p_reviewer, p_provider, p_project_scope, p_model,
-                      p_policy, p_entitlement, p_payload_digest),
+            encode(digest(COALESCE(p_repo, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_pr, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_head_sha, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_base_sha, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_diff_digest, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_reviewer, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_provider, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_project_scope, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_model, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_policy, ''), 'sha256'), 'hex') ||
+            encode(digest(COALESCE(p_payload_digest, ''), 'sha256'), 'hex'),
             'sha256'
         ),
         'hex'
     );
 $$;
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_canonical_request_key(
-    text, text, text, text, text, text, text, text, text, text, text, text
+    text, text, text, text, text, text, text, text, text, text, text
 ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_canonical_request_key(
-    text, text, text, text, text, text, text, text, text, text, text, text
+    text, text, text, text, text, text, text, text, text, text, text
 ) TO wow_quota_controller, wow_quota_auditor;
 
 -- ---------------------------------------------------------------------
--- Property 1 & 6: scope lock acquisition / fenced renewal.
+-- Property 1 & 6: standalone fenced leadership lease (not used by
+-- fn_reserve -- see the header comment). Renewal is bound to the
+-- authenticated holder, the current epoch, and an unexpired lease: all
+-- three must match, so neither a different identity nor a stale epoch
+-- nor an already-expired lease can be "renewed" back to life.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_acquire_scope_lock(
     p_provider text, p_project_scope text, p_ttl_seconds integer
@@ -229,7 +270,10 @@ DECLARE
 BEGIN
     UPDATE wow_reviewer_quota.provider_scope_lock
        SET locked_until = v_now + make_interval(secs => p_ttl_seconds)
-     WHERE provider = p_provider AND project_scope = p_project_scope AND lock_epoch = p_epoch
+     WHERE provider = p_provider AND project_scope = p_project_scope
+       AND lock_epoch = p_epoch
+       AND locked_by = session_user
+       AND locked_until >= v_now
     RETURNING true INTO v_updated;
     RETURN COALESCE(v_updated, false);
 END;
@@ -238,65 +282,102 @@ ALTER FUNCTION wow_reviewer_quota.fn_renew_scope_lock(text, text, bigint, intege
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_renew_scope_lock(text, text, bigint, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_renew_scope_lock(text, text, bigint, integer) TO wow_quota_controller;
 
+-- Property 1 (hardened): quota-window provisioning is an entitlement-
+-- authority action, not something the application-facing controller
+-- credential can do for itself. wow_quota_auditor stands in for that
+-- authority in this isolated candidate -- the controller role has no
+-- grant on this function at all.
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_ensure_quota_window(
     p_window_key text, p_provider text, p_project_scope text,
     p_window_start timestamptz, p_window_end timestamptz, p_limit_count integer
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 BEGIN
+    IF NOT pg_has_role(session_user, 'wow_quota_auditor', 'MEMBER') THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW10', MESSAGE = 'auditor_identity_required';
+    END IF;
     INSERT INTO wow_reviewer_quota.quota_window
         (window_key, provider, project_scope, window_start, window_end, limit_count)
     VALUES (p_window_key, p_provider, p_project_scope, p_window_start, p_window_end, p_limit_count)
     ON CONFLICT (window_key) DO NOTHING;
+    PERFORM wow_reviewer_quota.fn_audit(p_window_key, 'QUOTA_WINDOW_PROVISIONED',
+        jsonb_build_object('provider', p_provider, 'project_scope', p_project_scope, 'limit_count', p_limit_count));
 END;
 $$;
 ALTER FUNCTION wow_reviewer_quota.fn_ensure_quota_window(text, text, text, timestamptz, timestamptz, integer) OWNER TO wow_quota_owner;
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_ensure_quota_window(text, text, text, timestamptz, timestamptz, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_ensure_quota_window(text, text, text, timestamptz, timestamptz, integer) TO wow_quota_controller;
+GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_ensure_quota_window(text, text, text, timestamptz, timestamptz, integer) TO wow_quota_auditor;
+
+-- Circuit breaker: counts UNKNOWN_QUARANTINE rows for a provider/project
+-- that have no corresponding quarantine_resolution row yet -- i.e. still
+-- genuinely unresolved, not merely once-quarantined. Reconciling a
+-- quarantine (fn_reconcile_quarantine) is therefore what closes the
+-- circuit again; there is no automatic reset.
+CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_circuit_open(
+    p_provider text, p_project_scope text, p_threshold integer
+) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
+    SELECT count(*) >= p_threshold
+      FROM wow_reviewer_quota.reservation r
+      LEFT JOIN wow_reviewer_quota.quarantine_resolution q
+        ON q.logical_request_key = r.logical_request_key
+     WHERE r.provider = p_provider AND r.project_scope = p_project_scope
+       AND r.state = 'UNKNOWN_QUARANTINE' AND q.logical_request_key IS NULL;
+$$;
+ALTER FUNCTION wow_reviewer_quota.fn_circuit_open(text, text, integer) OWNER TO wow_quota_owner;
+REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_circuit_open(text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_circuit_open(text, text, integer) TO wow_quota_controller, wow_quota_auditor;
 
 -- ---------------------------------------------------------------------
--- Property 1, 3, 7, 8, 9: reservation admission. Scope locking, window
--- validity, quota admission, and duplicate-key detection all happen
--- inside one function body, inside one transaction -- a concurrent
--- second caller sees either a fully-admitted row or none of the side
--- effects, never a partial state. The ON CONFLICT clause (rather than a
--- pre-check SELECT) is what makes two truly simultaneous INSERTs for the
--- same NEW logical_request_key resolve deterministically instead of both
--- passing a "doesn't exist yet" check and racing a raw unique-violation
--- exception.
+-- Property 1, 2, 3, 6, 7, 8, 9: reservation admission.
 --
--- Property 1 (shared provider/project scope locking) is enforced with
--- pg_advisory_xact_lock, not the fenced provider_scope_lock lease table:
--- this needs a short, per-call critical section that releases itself at
--- COMMIT/ROLLBACK, not a held lease -- a lease with any TTL would either
--- expire mid-admission under load or lock the *same* caller out of its
--- own very next sequential reservation. The lease table (fn_acquire_
--- scope_lock / fn_renew_scope_lock) is a separate, standalone primitive
--- for a different problem: a longer-lived leadership/heartbeat lock, e.g.
--- "only one dispatcher process is the active writer for this provider/
--- project at a time." fn_reserve does not call it.
+-- logical_request_key is computed here, server-side, from the caller's
+-- raw identity fields -- the caller cannot choose or override it
+-- (property 2 hardening). entitlement is accepted and stored but never
+-- enters the identity computation or any admission decision (property 3).
+--
+-- "now" for every window/quota/circuit decision is read *after* the
+-- advisory lock is acquired (property 5 hardening: lock-wait boundary) --
+-- a session that waited on the lock must not act on a clock reading from
+-- before the wait.
+--
+-- Scope locking (property 1) is pg_advisory_xact_lock, not the fenced
+-- lease table: a short, per-call critical section that releases at
+-- COMMIT/ROLLBACK, never a held lease that could lock a caller out of its
+-- own next sequential call.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_reserve(
-    p_logical_request_key text, p_provider text, p_project_scope text,
-    p_window_key text, p_ttl_seconds integer
-) RETURNS TABLE(reservation_token uuid, attempt_count integer, expires_at timestamptz)
+    p_repo text, p_pr text, p_head_sha text, p_base_sha text, p_diff_digest text,
+    p_reviewer text, p_provider text, p_project_scope text, p_model text, p_policy text,
+    p_payload_digest text, p_entitlement text, p_window_key text, p_ttl_seconds integer,
+    p_circuit_threshold integer DEFAULT 3
+) RETURNS TABLE(logical_request_key text, reservation_token uuid, attempt_count integer, expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 DECLARE
-    v_now timestamptz := now();
+    v_key text := wow_reviewer_quota.fn_canonical_request_key(
+        p_repo, p_pr, p_head_sha, p_base_sha, p_diff_digest,
+        p_reviewer, p_provider, p_project_scope, p_model, p_policy, p_payload_digest
+    );
+    v_now timestamptz;
     v_expires_at timestamptz;
     v_window record;
     v_existing record;
+    v_inflight_other integer;
     v_token uuid := gen_random_uuid();
     v_attempt integer;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended(p_provider || E'\x1f' || p_project_scope, 0));
+    -- Read "now" only after the wait above -- see header comment.
+    v_now := now();
+
+    IF wow_reviewer_quota.fn_circuit_open(p_provider, p_project_scope, p_circuit_threshold) THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW12', MESSAGE = 'circuit_open_unresolved_quarantine';
+    END IF;
 
     SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = p_window_key FOR UPDATE;
     IF v_window IS NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW02', MESSAGE = 'quota_window_not_found';
     END IF;
-    -- Property 8 (window validity): admission is only valid inside the
-    -- window's own declared [start, end) interval.
     IF v_now < v_window.window_start OR v_now >= v_window.window_end THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW03', MESSAGE = 'quota_window_not_active';
     END IF;
@@ -304,17 +385,25 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'WOW04', MESSAGE = 'quota_window_scope_mismatch';
     END IF;
 
-    -- NOTE: do not test "v_existing IS NULL" / "IS NOT NULL" here. For a
-    -- composite/record value, IS NULL is true only if *every* field is
-    -- null and IS NOT NULL is true only if *every* field is non-null --
-    -- a RESERVED row legitimately has consumed_at/quarantined_at NULL
-    -- alongside non-null fields, so a mixed-nullness row makes BOTH of
-    -- those checks false simultaneously and silently skips this branch.
-    -- logical_request_key is NOT NULL in the schema, so testing it is a
-    -- reliable "was a row found" check.
-    SELECT * INTO v_existing FROM wow_reviewer_quota.reservation WHERE logical_request_key = p_logical_request_key FOR UPDATE;
-    IF v_existing.logical_request_key IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED') THEN
+    -- NOTE: never test "record_var IS NULL" / "IS NOT NULL" for a
+    -- multi-column record with nullable columns -- see fn_begin_
+    -- consumption's sibling comment for why. logical_request_key is
+    -- NOT NULL, so testing it is the reliable "was a row found" check.
+    SELECT * INTO v_existing FROM wow_reviewer_quota.reservation WHERE logical_request_key = v_key FOR UPDATE;
+    IF v_existing.logical_request_key IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED', 'COMPLETED') THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
+    END IF;
+
+    -- Property 6 (hardened): at most one non-terminal reservation per
+    -- (provider, project_scope), across any logical_request_key -- not
+    -- just this one. The advisory lock held above makes this check and
+    -- the eventual insert/update atomic together.
+    SELECT count(*) INTO v_inflight_other
+      FROM wow_reviewer_quota.reservation
+     WHERE provider = p_provider AND project_scope = p_project_scope
+       AND state IN ('RESERVED', 'CONSUMED') AND logical_request_key <> v_key;
+    IF v_inflight_other > 0 THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW11', MESSAGE = 'scope_already_in_flight';
     END IF;
 
     UPDATE wow_reviewer_quota.quota_window
@@ -329,45 +418,51 @@ BEGIN
     IF v_existing.logical_request_key IS NULL THEN
         BEGIN
             INSERT INTO wow_reviewer_quota.reservation
-                (logical_request_key, provider, project_scope, window_key,
+                (logical_request_key, current_entitlement, provider, project_scope, window_key,
                  state, reservation_token, attempt_count, reserved_at, expires_at)
-            VALUES (p_logical_request_key, p_provider, p_project_scope, p_window_key,
+            VALUES (v_key, p_entitlement, p_provider, p_project_scope, p_window_key,
                     'RESERVED', v_token, 1, v_now, v_expires_at);
             v_attempt := 1;
         EXCEPTION WHEN unique_violation THEN
-            -- Two sessions raced an INSERT for the same brand-new key.
-            -- The quota increment above already happened for the loser
-            -- too, so it must be rolled back before reporting the
-            -- deterministic duplicate outcome.
             RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
         END;
     ELSE
-        -- "attempt_count" alone is ambiguous here: this function's own
-        -- RETURNS TABLE(..., attempt_count integer, ...) implicitly
-        -- declares a PL/pgSQL variable of that name, which collides with
-        -- the table column of the same name. Qualify every reference
-        -- with the table alias to disambiguate.
         UPDATE wow_reviewer_quota.reservation r
            SET state = 'RESERVED', reservation_token = v_token,
                attempt_count = r.attempt_count + 1, reserved_at = v_now,
                expires_at = v_expires_at, consumed_at = NULL, quarantined_at = NULL,
+               current_entitlement = p_entitlement,
                provider = p_provider, project_scope = p_project_scope, window_key = p_window_key
-         WHERE r.logical_request_key = p_logical_request_key
+         WHERE r.logical_request_key = v_key
         RETURNING r.attempt_count INTO v_attempt;
     END IF;
 
-    PERFORM wow_reviewer_quota.fn_audit(p_logical_request_key, 'RESERVE', jsonb_build_object('token', v_token));
-    RETURN QUERY SELECT v_token, v_attempt, v_expires_at;
+    -- Property 8: the attempt's full context goes into the append-only
+    -- audit log, so immutable attempt history survives even though the
+    -- reservation row itself is mutated in place on renewal.
+    PERFORM wow_reviewer_quota.fn_audit(v_key, 'RESERVE', jsonb_build_object(
+        'token', v_token, 'attempt_count', v_attempt, 'window_key', p_window_key,
+        'provider', p_provider, 'project_scope', p_project_scope, 'expires_at', v_expires_at
+    ));
+    RETURN QUERY SELECT v_key, v_token, v_attempt, v_expires_at;
 END;
 $$;
-ALTER FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer) OWNER TO wow_quota_owner;
-REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer) TO wow_quota_controller;
+ALTER FUNCTION wow_reviewer_quota.fn_reserve(
+    text, text, text, text, text, text, text, text, text, text, text, text, text, integer, integer
+) OWNER TO wow_quota_owner;
+REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_reserve(
+    text, text, text, text, text, text, text, text, text, text, text, text, text, integer, integer
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_reserve(
+    text, text, text, text, text, text, text, text, text, text, text, text, text, integer, integer
+) TO wow_quota_controller;
 
 -- ---------------------------------------------------------------------
--- Property 4: consume-before-transport. Commits CONSUMED (and the
--- quota_window consumed_count) atomically; the caller is authorized to
--- transport only once this function returns without raising.
+-- Property 4 & 5 (hardened): consume-before-transport, with window
+-- validity re-checked using a freshly read "now" -- a reservation can
+-- still show expires_at in the future while the *window* it belongs to
+-- has since ended (e.g. an operator shortened the window), and that must
+-- also block consumption.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_begin_consumption(
     p_logical_request_key text, p_reservation_token uuid
@@ -376,15 +471,26 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp 
 DECLARE
     v_now timestamptz := now();
     v_window_key text;
+    v_window record;
 BEGIN
-    UPDATE wow_reviewer_quota.reservation
-       SET state = 'CONSUMED', consumed_at = v_now
+    SELECT window_key INTO v_window_key
+      FROM wow_reviewer_quota.reservation
      WHERE logical_request_key = p_logical_request_key AND state = 'RESERVED'
        AND reservation_token = p_reservation_token AND expires_at > v_now
-    RETURNING window_key INTO v_window_key;
+     FOR UPDATE;
     IF v_window_key IS NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW07', MESSAGE = 'stale_or_inactive_reservation';
     END IF;
+
+    SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = v_window_key FOR UPDATE;
+    IF v_now < v_window.window_start OR v_now >= v_window.window_end THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW03', MESSAGE = 'quota_window_not_active';
+    END IF;
+
+    UPDATE wow_reviewer_quota.reservation
+       SET state = 'CONSUMED', consumed_at = v_now
+     WHERE logical_request_key = p_logical_request_key AND state = 'RESERVED'
+       AND reservation_token = p_reservation_token AND expires_at > v_now;
     UPDATE wow_reviewer_quota.quota_window SET consumed_count = consumed_count + 1 WHERE window_key = v_window_key;
     PERFORM wow_reviewer_quota.fn_audit(p_logical_request_key, 'CONSUME_BEGIN', '{}'::jsonb);
 END;
@@ -393,8 +499,9 @@ ALTER FUNCTION wow_reviewer_quota.fn_begin_consumption(text, uuid) OWNER TO wow_
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_begin_consumption(text, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_begin_consumption(text, uuid) TO wow_quota_controller;
 
--- Property 7: durable quarantine of uncertain outcomes (timeout, late
--- 402, crash). Terminal; the only way out is fn_reconcile_quarantine.
+-- Property 7 & 9: durable quarantine of uncertain outcomes (timeout, late
+-- 402, crash). Terminal; the only way out is fn_reconcile_quarantine,
+-- which is also what closes the circuit breaker back up for this scope.
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_mark_uncertain_outcome(
     p_logical_request_key text, p_detail jsonb
 ) RETURNS void
@@ -416,10 +523,34 @@ ALTER FUNCTION wow_reviewer_quota.fn_mark_uncertain_outcome(text, jsonb) OWNER T
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_mark_uncertain_outcome(text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_mark_uncertain_outcome(text, jsonb) TO wow_quota_controller;
 
--- Property 5: recovery of provably-unsent reservations. The
--- expired_implies_never_consumed CHECK is the proof obligation this
--- relies on -- only a row that is still RESERVED and past expiry can
--- match, and such a row's consumed_at is necessarily NULL.
+-- Property 6: closes out a known-good outcome. This -- not an automatic
+-- transition -- is what frees this provider/project's in-flight slot
+-- (the partial unique index only excludes RESERVED/CONSUMED) so a
+-- *different* logical operation can be admitted next. A CONSUMED row
+-- with an unknown outcome must go through fn_mark_uncertain_outcome
+-- instead; this function only accepts a definite success.
+CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_mark_completed(
+    p_logical_request_key text
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
+DECLARE
+    v_updated boolean;
+BEGIN
+    UPDATE wow_reviewer_quota.reservation
+       SET state = 'COMPLETED'
+     WHERE logical_request_key = p_logical_request_key AND state = 'CONSUMED'
+    RETURNING true INTO v_updated;
+    IF NOT COALESCE(v_updated, false) THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW08', MESSAGE = 'not_consumed';
+    END IF;
+    PERFORM wow_reviewer_quota.fn_audit(p_logical_request_key, 'MARK_COMPLETED', '{}'::jsonb);
+END;
+$$;
+ALTER FUNCTION wow_reviewer_quota.fn_mark_completed(text) OWNER TO wow_quota_owner;
+REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_mark_completed(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_mark_completed(text) TO wow_quota_controller;
+
+-- Property 5: recovery of provably-unsent reservations.
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_recover_unsent(
     p_logical_request_key text
 ) RETURNS void
@@ -465,9 +596,8 @@ REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_release(text, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_release(text, uuid) TO wow_quota_controller;
 
 -- Property 10: authenticated administrative reconciliation. Only
--- wow_quota_auditor gets EXECUTE -- wow_quota_controller has no grant on
--- this function at all, so the application-facing credential structurally
--- cannot close out its own quarantines. Never reopens a reservation.
+-- wow_quota_auditor gets EXECUTE. Never reopens a reservation; closing
+-- the resolution is also what allows fn_circuit_open to go false again.
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(
     p_logical_request_key text, p_resolution text, p_reason text
 ) RETURNS void
