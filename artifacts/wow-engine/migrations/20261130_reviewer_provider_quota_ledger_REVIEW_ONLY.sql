@@ -197,30 +197,40 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_canonical_request_key(
     p_reviewer text, p_provider text, p_project_scope text, p_model text,
     p_policy text, p_payload_digest text
 ) RETURNS text
-LANGUAGE sql IMMUTABLE AS $$
-    -- digest()'s first argument must be bytea. An untyped string *literal*
-    -- coerces to bytea automatically during overload resolution (its type
-    -- is "unknown" until resolved), but a concrete text-typed expression
-    -- like COALESCE(...) does not auto-cast -- it needs an explicit
-    -- ::bytea. Confirmed live in CI: this failed with "function digest
-    -- (text, unknown) does not exist" without the casts below.
-    SELECT encode(
+LANGUAGE plpgsql IMMUTABLE AS $$
+-- digest()'s first argument must be bytea; an untyped string *literal*
+-- coerces to bytea automatically during overload resolution, but a
+-- concrete text-typed expression like COALESCE(...) does not, so each
+-- call below casts explicitly. This was originally LANGUAGE sql, which
+-- the planner inlines into the caller -- and inlining this particular
+-- nested-digest()/concatenation expression somehow re-broke the second
+-- argument's literal-type resolution into "digest(bytea, unknown) does
+-- not exist", a different failure from the one the ::bytea casts fixed.
+-- Confirmed live in CI both times. Switching to plpgsql (never inlined
+-- the same way) sidesteps the inlining-specific quirk rather than
+-- chasing its exact cause.
+DECLARE
+    v_sha256 constant text := 'sha256';
+    v_hex constant text := 'hex';
+BEGIN
+    RETURN encode(
         digest(
-            (encode(digest(COALESCE(p_repo, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_pr, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_head_sha, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_base_sha, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_diff_digest, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_reviewer, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_provider, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_project_scope, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_model, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_policy, '')::bytea, 'sha256'), 'hex') ||
-             encode(digest(COALESCE(p_payload_digest, '')::bytea, 'sha256'), 'hex'))::bytea,
-            'sha256'
+            (encode(digest(COALESCE(p_repo, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_pr, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_head_sha, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_base_sha, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_diff_digest, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_reviewer, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_provider, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_project_scope, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_model, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_policy, '')::bytea, v_sha256), v_hex) ||
+             encode(digest(COALESCE(p_payload_digest, '')::bytea, v_sha256), v_hex))::bytea,
+            v_sha256
         ),
-        'hex'
+        v_hex
     );
+END;
 $$;
 -- Owned by wow_quota_owner so that fn_reserve -- itself running as
 -- wow_quota_owner under SECURITY DEFINER -- can call it: a function
