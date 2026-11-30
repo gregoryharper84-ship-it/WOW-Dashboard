@@ -23,10 +23,7 @@
 -- property 2 requires identity to survive entitlement renewal, not change
 -- with it; canonical serialization hashes each field individually to a
 -- fixed 64-hex-char width before concatenating, so no delimiter choice can
--- ever be ambiguous; window validity is re-checked at consumption, and the
--- "now" used for window/quota decisions in fn_reserve is read *after* the
--- advisory lock is acquired, not before, so a session that waited on the
--- lock cannot act on a stale clock reading; only one non-terminal
+-- ever be ambiguous; window validity is re-checked at consumption; only one non-terminal
 -- reservation per (provider, project_scope) is allowed at a time, enforced
 -- both by an explicit check (so the rejection is a clean typed error) and
 -- a partial unique index (so it holds even for a caller that bypassed the
@@ -35,6 +32,18 @@
 -- new reservations for a provider/project once unresolved
 -- UNKNOWN_QUARANTINE outcomes reach a threshold, until an auditor
 -- reconciles them.
+--
+-- Phase B0 correction (2026-11-30, #2136): every time-sensitive decision
+-- (window active, reservation unexpired, lease unexpired) now reads
+-- clock_timestamp() *after* every lock the call needs is held. Pass 2
+-- claimed this but used now(), which is the transaction start time: it
+-- does not advance while a statement waits on a lock, nor while a caller
+-- keeps a transaction open, so a call that began before a deadline could
+-- act after it. Real two-session lock-wait regressions cover each path.
+-- Lock order is reservation row -> quota_window row everywhere (fn_reserve
+-- previously took them in the opposite order to fn_begin_consumption). The
+-- RESERVE audit event records the full attempt identity context so each
+-- attempt is reconstructable from the append-only log alone.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -263,9 +272,17 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_acquire_scope_lock(
 ) RETURNS TABLE(locked boolean, epoch bigint)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 DECLARE
-    v_now timestamptz := now();
+    v_now timestamptz;
     v_epoch bigint;
 BEGIN
+    -- Serialize acquirers for this scope (own advisory namespace, distinct
+    -- from fn_reserve's), wait out any renewal holding the row, and only
+    -- then read the clock -- no lock wait can occur after v_now is read.
+    PERFORM pg_advisory_xact_lock(hashtextextended('scope_lock' || E'\x1f' || p_provider || E'\x1f' || p_project_scope, 0));
+    PERFORM 1 FROM wow_reviewer_quota.provider_scope_lock
+      WHERE provider = p_provider AND project_scope = p_project_scope
+      FOR UPDATE;
+    v_now := clock_timestamp();
     INSERT INTO wow_reviewer_quota.provider_scope_lock (provider, project_scope, locked_by, lock_epoch, locked_at, locked_until)
     VALUES (p_provider, p_project_scope, session_user, 1, v_now, v_now + make_interval(secs => p_ttl_seconds))
     ON CONFLICT (provider, project_scope) DO UPDATE SET
@@ -293,9 +310,15 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_renew_scope_lock(
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 DECLARE
-    v_now timestamptz := now();
+    v_now timestamptz;
     v_updated boolean := false;
 BEGIN
+    -- Wait for the row first, then read the real clock: a renewal that
+    -- started before expiry but waited past it must not revive the lease.
+    PERFORM 1 FROM wow_reviewer_quota.provider_scope_lock
+      WHERE provider = p_provider AND project_scope = p_project_scope
+      FOR UPDATE;
+    v_now := clock_timestamp();
     UPDATE wow_reviewer_quota.provider_scope_lock
        SET locked_until = v_now + make_interval(secs => p_ttl_seconds)
      WHERE provider = p_provider AND project_scope = p_project_scope
@@ -364,10 +387,10 @@ GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_circuit_open(text, text, integer
 -- (property 2 hardening). entitlement is accepted and stored but never
 -- enters the identity computation or any admission decision (property 3).
 --
--- "now" for every window/quota/circuit decision is read *after* the
--- advisory lock is acquired (property 5 hardening: lock-wait boundary) --
--- a session that waited on the lock must not act on a clock reading from
--- before the wait.
+-- The clock for every window/expiry decision is clock_timestamp(), read
+-- only after the advisory lock, the existing reservation row lock and the
+-- quota_window row lock are all held (property 5: lock-wait boundary).
+-- now() is never used for a decision: it is the transaction start time.
 --
 -- Scope locking (property 1) is pg_advisory_xact_lock, not the fenced
 -- lease table: a short, per-call critical section that releases at
@@ -395,26 +418,13 @@ DECLARE
     v_attempt integer;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended(p_provider || E'\x1f' || p_project_scope, 0));
-    -- Read "now" only after the wait above -- see header comment.
-    v_now := now();
 
     IF wow_reviewer_quota.fn_circuit_open(p_provider, p_project_scope, p_circuit_threshold) THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW12', MESSAGE = 'circuit_open_unresolved_quarantine';
     END IF;
 
-    SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = p_window_key FOR UPDATE;
-    -- Never test "record_var IS NULL" for multi-column records; window_key
-    -- is NOT NULL and is the reliable found/not-found probe.
-    IF v_window.window_key IS NULL THEN
-        RAISE EXCEPTION USING ERRCODE = 'WOW02', MESSAGE = 'quota_window_not_found';
-    END IF;
-    IF v_now < v_window.window_start OR v_now >= v_window.window_end THEN
-        RAISE EXCEPTION USING ERRCODE = 'WOW03', MESSAGE = 'quota_window_not_active';
-    END IF;
-    IF v_window.project_scope <> p_project_scope OR v_window.provider <> p_provider THEN
-        RAISE EXCEPTION USING ERRCODE = 'WOW04', MESSAGE = 'quota_window_scope_mismatch';
-    END IF;
-
+    -- Take every row lock before reading the clock, in the same order as
+    -- every other function (reservation row, then quota_window row).
     -- NOTE: never test "record_var IS NULL" / "IS NOT NULL" for a
     -- multi-column record with nullable columns -- see fn_begin_
     -- consumption's sibling comment for why. logical_request_key is
@@ -426,6 +436,22 @@ BEGIN
       FROM wow_reviewer_quota.reservation r
      WHERE r.logical_request_key = v_key
      FOR UPDATE;
+    SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = p_window_key FOR UPDATE;
+
+    -- All locks held; nothing below can wait. Read the real clock now.
+    v_now := clock_timestamp();
+
+    -- window_key is NOT NULL and is the reliable found/not-found probe.
+    IF v_window.window_key IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW02', MESSAGE = 'quota_window_not_found';
+    END IF;
+    IF v_now < v_window.window_start OR v_now >= v_window.window_end THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW03', MESSAGE = 'quota_window_not_active';
+    END IF;
+    IF v_window.project_scope <> p_project_scope OR v_window.provider <> p_provider THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW04', MESSAGE = 'quota_window_scope_mismatch';
+    END IF;
+
     IF v_existing.logical_request_key IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED', 'COMPLETED') THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
     END IF;
@@ -475,10 +501,19 @@ BEGIN
 
     -- Property 8: the attempt's full context goes into the append-only
     -- audit log, so immutable attempt history survives even though the
-    -- reservation row itself is mutated in place on renewal.
+    -- reservation row itself is mutated in place on renewal. Every field
+    -- that feeds logical_request_key is recorded (the key is a one-way
+    -- hash and cannot be reversed), plus the entitlement that backed this
+    -- attempt. entitlement must be a non-secret identifier/generation
+    -- label, never a credential value.
     PERFORM wow_reviewer_quota.fn_audit(v_key, 'RESERVE', jsonb_build_object(
         'token', v_token, 'attempt_count', v_attempt, 'window_key', p_window_key,
-        'provider', p_provider, 'project_scope', p_project_scope, 'expires_at', v_expires_at
+        'reserved_at', v_now, 'expires_at', v_expires_at,
+        'repo', p_repo, 'pr', p_pr, 'head_sha', p_head_sha, 'base_sha', p_base_sha,
+        'diff_digest', p_diff_digest, 'reviewer', p_reviewer,
+        'provider', p_provider, 'project_scope', p_project_scope,
+        'model', p_model, 'policy', p_policy, 'payload_digest', p_payload_digest,
+        'entitlement', p_entitlement
     ));
     RETURN QUERY SELECT v_key, v_token, v_attempt, v_expires_at;
 END;
@@ -505,20 +540,29 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_begin_consumption(
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 DECLARE
-    v_now timestamptz := now();
+    v_now timestamptz;
     v_window_key text;
+    v_expires_at timestamptz;
     v_window record;
 BEGIN
-    SELECT window_key INTO v_window_key
-      FROM wow_reviewer_quota.reservation
-     WHERE logical_request_key = p_logical_request_key AND state = 'RESERVED'
-       AND reservation_token = p_reservation_token AND expires_at > v_now
+    -- Lock the reservation row, then its window row; read the real clock
+    -- only once both are held (see fn_reserve). A call that started before
+    -- expiry but waited past it must be rejected.
+    SELECT r.window_key, r.expires_at INTO v_window_key, v_expires_at
+      FROM wow_reviewer_quota.reservation r
+     WHERE r.logical_request_key = p_logical_request_key AND r.state = 'RESERVED'
+       AND r.reservation_token = p_reservation_token
      FOR UPDATE;
-    IF v_window_key IS NULL THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW07', MESSAGE = 'stale_or_inactive_reservation';
     END IF;
 
     SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = v_window_key FOR UPDATE;
+    v_now := clock_timestamp();
+
+    IF v_expires_at <= v_now THEN
+        RAISE EXCEPTION USING ERRCODE = 'WOW07', MESSAGE = 'stale_or_inactive_reservation';
+    END IF;
     IF v_now < v_window.window_start OR v_now >= v_window.window_end THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW03', MESSAGE = 'quota_window_not_active';
     END IF;
@@ -593,14 +637,21 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_recover_unsent(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 DECLARE
     v_window_key text;
+    v_expires_at timestamptz;
 BEGIN
-    UPDATE wow_reviewer_quota.reservation
-       SET state = 'EXPIRED'
-     WHERE logical_request_key = p_logical_request_key AND state = 'RESERVED' AND expires_at <= now()
-    RETURNING window_key INTO v_window_key;
-    IF v_window_key IS NULL THEN
+    -- Same boundary as fn_begin_consumption, decided under the same row
+    -- lock with the real clock: consumable iff expires_at > clock,
+    -- recoverable iff expires_at <= clock -- never both, never neither.
+    SELECT r.window_key, r.expires_at INTO v_window_key, v_expires_at
+      FROM wow_reviewer_quota.reservation r
+     WHERE r.logical_request_key = p_logical_request_key AND r.state = 'RESERVED'
+     FOR UPDATE;
+    IF NOT FOUND OR v_expires_at > clock_timestamp() THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW09', MESSAGE = 'not_recoverable_as_unsent';
     END IF;
+    UPDATE wow_reviewer_quota.reservation
+       SET state = 'EXPIRED'
+     WHERE logical_request_key = p_logical_request_key AND state = 'RESERVED';
     UPDATE wow_reviewer_quota.quota_window SET reserved_count = reserved_count - 1 WHERE window_key = v_window_key;
     PERFORM wow_reviewer_quota.fn_audit(p_logical_request_key, 'RECOVER_UNSENT', '{}'::jsonb);
 END;

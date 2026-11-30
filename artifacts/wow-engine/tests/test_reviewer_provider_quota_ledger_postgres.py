@@ -541,3 +541,283 @@ def test_unauthorized_role_has_no_access(admin_conn):
 def test_unreachable_database_fails_closed_not_open():
     with pytest.raises(psycopg.OperationalError):
         _connect("postgresql://wow_quota_controller:wrong@127.0.0.1:1/does_not_exist")
+
+
+# =========================================================================
+# Phase A acceptance corrections (#2136 Phase B0).
+#
+# PostgreSQL now() is the *transaction start* time and never advances while
+# a statement waits on a lock. Every test below starts the controller's
+# transaction before a deadline (window end / reservation expiry / lease
+# expiry) and only lets the call proceed after the deadline has passed --
+# either because the caller already holds an open transaction, or because a
+# real second session holds a real lock the call must wait on. The sleep-
+# then-call tests above never cover that, so they passed against now().
+# =========================================================================
+import typing  # noqa: E402
+
+from reviewer_provider_quota_ledger import State  # noqa: E402
+
+IDENTITY_FIELDS = (
+    "repo", "pr", "head_sha", "base_sha", "diff_digest", "reviewer",
+    "provider", "project_scope", "model", "policy", "payload_digest",
+)
+
+
+def _seconds_until(deadline: datetime) -> float:
+    return max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds())
+
+
+def _open_caller_transaction(led: ReviewerProviderQuotaLedger) -> None:
+    """Simulate a long-lived caller that already has a transaction open on
+    the connection (e.g. a prior read that was never committed)."""
+    with led._conn.cursor() as cur:
+        cur.execute("SELECT 1")
+    assert led._conn.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS
+
+
+def _call_while_lock_held(admin_conn, blocker_sql: str, blocker_params: tuple, op, release_after: datetime):
+    """Hold a real lock in a second (admin) session, start `op` in the
+    controller session *before* `release_after`, prove via pg_stat_activity
+    that it is genuinely blocked on that lock, and release the lock only once
+    wall-clock time is past `release_after`. Returns ("ok", value) or
+    ("error", exc)."""
+    with admin_conn.cursor() as cur:
+        cur.execute(blocker_sql, blocker_params)
+    outcome: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            outcome["ok"] = op()
+        except Exception as exc:  # noqa: BLE001 - asserted by caller
+            outcome["error"] = exc
+
+    observer = psycopg.connect(ADMIN_DSN, autocommit=True)
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        deadline = time.monotonic() + 5
+        waiting = 0
+        while time.monotonic() < deadline:
+            with observer.cursor() as cur:
+                cur.execute(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE usename = 'wow_quota_controller' AND wait_event_type = 'Lock'"
+                )
+                (waiting,) = cur.fetchone()
+            if waiting:
+                break
+            time.sleep(0.02)
+        assert waiting, "controller call never blocked on the held lock; test would not prove anything"
+        time.sleep(_seconds_until(release_after) + 0.3)
+        assert t.is_alive(), "controller call finished before the lock was released"
+    finally:
+        admin_conn.commit()
+        observer.close()
+    t.join(timeout=10)
+    assert not t.is_alive()
+    return ("ok", outcome["ok"]) if "ok" in outcome else ("error", outcome["error"])
+
+
+def _short_window(auditor: ReviewerProviderQuotaLedger, key: str, seconds: float) -> datetime:
+    now = datetime.now(timezone.utc)
+    end = now + timedelta(seconds=seconds)
+    auditor.ensure_quota_window(key, "gemini", "wow", now - timedelta(seconds=1), end, 5)
+    return end
+
+
+def _window_counts(admin_conn, key: str) -> tuple[int, int]:
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT reserved_count, consumed_count FROM wow_reviewer_quota.quota_window WHERE window_key = %s", (key,)
+        )
+        row = cur.fetchone()
+    admin_conn.commit()
+    return row
+
+
+# -- Clock: caller-held transaction ----------------------------------------
+def test_reserve_in_stale_caller_transaction_rejects_ended_window(ledger, auditor_ledger, admin_conn):
+    end = _short_window(auditor_ledger, "w-stale", 1.0)
+    _open_caller_transaction(ledger)
+    time.sleep(_seconds_until(end) + 0.2)
+    with pytest.raises(QuotaWindowNotActiveError):
+        ledger.reserve(**_ident(window_key="w-stale"))
+    assert _window_counts(admin_conn, "w-stale") == (0, 0)
+
+
+def test_begin_consumption_in_stale_caller_transaction_rejects_expired_reservation(ledger, auditor_ledger, admin_conn):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident(ttl_seconds=1))
+    _open_caller_transaction(ledger)
+    time.sleep(_seconds_until(r.expires_at) + 0.2)
+    with pytest.raises(StaleTokenError):
+        ledger.begin_consumption(r.logical_request_key, r.reservation_token)
+    assert ledger.get(r.logical_request_key).state == "RESERVED"
+    assert _window_counts(admin_conn, "w1") == (1, 0)
+
+
+def test_renew_in_stale_caller_transaction_rejects_expired_lease(ledger):
+    locked, epoch = ledger.acquire_scope_lock("gemini", "wow-stale-lease", ttl_seconds=1)
+    assert locked
+    _open_caller_transaction(ledger)
+    time.sleep(1.3)
+    assert ledger.renew_scope_lock("gemini", "wow-stale-lease", epoch, ttl_seconds=60) is False
+
+
+def test_acquire_in_stale_caller_transaction_never_returns_an_already_expired_lease(ledger, admin_conn):
+    _open_caller_transaction(ledger)
+    time.sleep(1.3)
+    locked, _ = ledger.acquire_scope_lock("gemini", "wow-born-expired", ttl_seconds=1)
+    assert locked
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT locked_until > clock_timestamp() FROM wow_reviewer_quota.provider_scope_lock "
+            "WHERE provider = 'gemini' AND project_scope = 'wow-born-expired'"
+        )
+        (live,) = cur.fetchone()
+    admin_conn.commit()
+    assert live, "acquire granted a lease whose locked_until was already in the past"
+
+
+def test_recover_unsent_in_stale_caller_transaction_sees_real_expiry(ledger, auditor_ledger, admin_conn):
+    # Positive counterexample: the expiry boundary is symmetric. A
+    # reservation that is too old to consume must be recoverable as unsent.
+    _window(auditor_ledger, "w1", limit=1)
+    r = ledger.reserve(**_ident(ttl_seconds=1))
+    _open_caller_transaction(ledger)
+    time.sleep(_seconds_until(r.expires_at) + 0.2)
+    ledger.recover_unsent(r.logical_request_key)
+    assert ledger.get(r.logical_request_key).state == "EXPIRED"
+    assert _window_counts(admin_conn, "w1") == (0, 0)
+
+
+# -- Clock/fencing: real two-session lock waits ----------------------------
+def test_reserve_rejects_window_that_ended_while_waiting_on_scope_lock(ledger, auditor_ledger, admin_conn):
+    end = _short_window(auditor_ledger, "w-lockwait", 1.5)
+    kind, result = _call_while_lock_held(
+        admin_conn,
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s || chr(31) || %s, 0))", ("gemini", "wow"),
+        lambda: ledger.reserve(**_ident(window_key="w-lockwait")),
+        release_after=end,
+    )
+    assert kind == "error" and isinstance(result, QuotaWindowNotActiveError), (kind, result)
+    assert _window_counts(admin_conn, "w-lockwait") == (0, 0)
+
+
+def test_begin_consumption_rejects_reservation_that_expired_while_waiting_on_row_lock(ledger, auditor_ledger, admin_conn):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident(ttl_seconds=2))
+    kind, result = _call_while_lock_held(
+        admin_conn,
+        "SELECT 1 FROM wow_reviewer_quota.reservation WHERE logical_request_key = %s FOR UPDATE",
+        (r.logical_request_key,),
+        lambda: ledger.begin_consumption(r.logical_request_key, r.reservation_token),
+        release_after=r.expires_at,
+    )
+    assert kind == "error" and isinstance(result, StaleTokenError), (kind, result)
+    assert ledger.get(r.logical_request_key).state == "RESERVED"
+    assert _window_counts(admin_conn, "w1") == (1, 0)
+
+
+def test_begin_consumption_rejects_window_that_ended_while_waiting_on_window_lock(ledger, auditor_ledger, admin_conn):
+    end = _short_window(auditor_ledger, "w-lockwait-2", 2.0)
+    r = ledger.reserve(**_ident(window_key="w-lockwait-2", ttl_seconds=60))
+    kind, result = _call_while_lock_held(
+        admin_conn,
+        "SELECT 1 FROM wow_reviewer_quota.quota_window WHERE window_key = %s FOR UPDATE", ("w-lockwait-2",),
+        lambda: ledger.begin_consumption(r.logical_request_key, r.reservation_token),
+        release_after=end,
+    )
+    assert kind == "error" and isinstance(result, QuotaWindowNotActiveError), (kind, result)
+    assert ledger.get(r.logical_request_key).state == "RESERVED"
+
+
+def test_renew_rejects_lease_that_expired_while_waiting_on_row_lock(ledger, admin_conn):
+    locked, epoch = ledger.acquire_scope_lock("gemini", "wow-lockwait-lease", ttl_seconds=2)
+    assert locked
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT locked_until FROM wow_reviewer_quota.provider_scope_lock "
+            "WHERE provider = 'gemini' AND project_scope = 'wow-lockwait-lease'"
+        )
+        (locked_until,) = cur.fetchone()
+    admin_conn.commit()
+    kind, result = _call_while_lock_held(
+        admin_conn,
+        "SELECT 1 FROM wow_reviewer_quota.provider_scope_lock WHERE provider = %s AND project_scope = %s FOR UPDATE",
+        ("gemini", "wow-lockwait-lease"),
+        lambda: ledger.renew_scope_lock("gemini", "wow-lockwait-lease", epoch, ttl_seconds=60),
+        release_after=locked_until,
+    )
+    assert (kind, result) == ("ok", False), (kind, result)
+
+
+def test_renew_still_succeeds_after_short_lock_wait_on_live_lease(ledger, admin_conn):
+    # Positive counterexample: a wait that ends while the lease is still
+    # live must not be turned into a false rejection.
+    locked, epoch = ledger.acquire_scope_lock("gemini", "wow-live-lease", ttl_seconds=30)
+    assert locked
+    kind, result = _call_while_lock_held(
+        admin_conn,
+        "SELECT 1 FROM wow_reviewer_quota.provider_scope_lock WHERE provider = %s AND project_scope = %s FOR UPDATE",
+        ("gemini", "wow-live-lease"),
+        lambda: ledger.renew_scope_lock("gemini", "wow-live-lease", epoch, ttl_seconds=60),
+        release_after=datetime.now(timezone.utc) + timedelta(seconds=0.5),
+    )
+    assert (kind, result) == ("ok", True), (kind, result)
+
+
+# -- Audit: every RESERVE attempt carries its full identity context ---------
+def test_reserve_audit_records_full_attempt_identity_context(ledger, auditor_ledger):
+    _window(auditor_ledger, "w1")
+    ident = _ident(entitlement="e1")
+    first = ledger.reserve(**ident)
+    ledger.release(first.logical_request_key, first.reservation_token)
+    ledger.reserve(**_ident(entitlement="e2-renewed"))
+    with ledger._conn.cursor() as cur:
+        cur.execute(
+            "SELECT detail FROM wow_reviewer_quota.audit_log "
+            "WHERE logical_request_key = %s AND event = 'RESERVE' ORDER BY id",
+            (first.logical_request_key,),
+        )
+        rows = [row[0] for row in cur.fetchall()]
+    ledger._conn.commit()
+    assert [row["entitlement"] for row in rows] == ["e1", "e2-renewed"]
+    for row in rows:
+        for field in IDENTITY_FIELDS:
+            assert row[field] == ident[field], field
+        # The key is a one-way hash; the audit row alone must let an auditor
+        # recompute it, i.e. the attempt is fully reconstructable.
+        assert canonical_request_key(**{f: row[f] for f in IDENTITY_FIELDS}) == first.logical_request_key
+
+
+# -- Python client contract -------------------------------------------------
+def test_state_literal_matches_sql_state_constraint(admin_conn):
+    import re
+
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE conrelid = 'wow_reviewer_quota.reservation'::regclass AND conname = 'reservation_state_check'"
+        )
+        (definition,) = cur.fetchone()
+    admin_conn.commit()
+    sql_states = set(re.findall(r"'([A-Z_]+)'::text", definition))
+    assert sql_states and set(typing.get_args(State)) == sql_states
+
+
+def test_get_does_not_leave_a_transaction_open(ledger, auditor_ledger):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident())
+    assert ledger.get(r.logical_request_key).state == "RESERVED"
+    assert ledger._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    assert ledger.get("no-such-key") is None
+    assert ledger._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+
+
+def test_failed_scope_lock_call_does_not_poison_the_connection(ledger):
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        ledger.acquire_scope_lock("gemini", "wow-poison", None)  # type: ignore[arg-type]
+    assert ledger._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    assert ledger.circuit_open("gemini", "wow-poison") is False

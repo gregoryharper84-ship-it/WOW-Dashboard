@@ -46,7 +46,8 @@ except ImportError:  # pragma: no cover
     psycopg = None  # type: ignore[assignment]
 
 
-State = Literal["RESERVED", "CONSUMED", "RELEASED", "EXPIRED", "UNKNOWN_QUARANTINE"]
+# Must match the reservation_state_check constraint in the SQL schema exactly.
+State = Literal["RESERVED", "CONSUMED", "COMPLETED", "RELEASED", "EXPIRED", "UNKNOWN_QUARANTINE"]
 
 _ERRCODE_TO_EXCEPTION: dict[str, type["QuotaLedgerError"]] = {}
 
@@ -177,22 +178,32 @@ class ReviewerProviderQuotaLedger:
         self._conn = conn
 
     def acquire_scope_lock(self, provider: str, project_scope: str, ttl_seconds: int) -> tuple[bool, int | None]:
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT locked, epoch FROM wow_reviewer_quota.fn_acquire_scope_lock(%s, %s, %s)",
-                (provider, project_scope, ttl_seconds),
-            )
-            locked, epoch = cur.fetchone()
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT locked, epoch FROM wow_reviewer_quota.fn_acquire_scope_lock(%s, %s, %s)",
+                    (provider, project_scope, ttl_seconds),
+                )
+                locked, epoch = cur.fetchone()
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
         return locked, epoch
 
     def renew_scope_lock(self, provider: str, project_scope: str, epoch: int, ttl_seconds: int) -> bool:
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT wow_reviewer_quota.fn_renew_scope_lock(%s, %s, %s, %s)",
-                (provider, project_scope, epoch, ttl_seconds),
-            )
-            (renewed,) = cur.fetchone()
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_renew_scope_lock(%s, %s, %s, %s)",
+                    (provider, project_scope, epoch, ttl_seconds),
+                )
+                (renewed,) = cur.fetchone()
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
         return bool(renewed)
 
@@ -216,12 +227,17 @@ class ReviewerProviderQuotaLedger:
         self._conn.commit()
 
     def circuit_open(self, provider: str, project_scope: str, threshold: int = 3) -> bool:
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT wow_reviewer_quota.fn_circuit_open(%s, %s, %s)",
-                (provider, project_scope, threshold),
-            )
-            (open_,) = cur.fetchone()
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_circuit_open(%s, %s, %s)",
+                    (provider, project_scope, threshold),
+                )
+                (open_,) = cur.fetchone()
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
         self._conn.commit()
         return bool(open_)
 
@@ -234,7 +250,9 @@ class ReviewerProviderQuotaLedger:
         """Computes logical_request_key server-side from the identity
         fields -- callers cannot choose or override it. `entitlement` is
         stored for audit/traceability only; it never affects identity or
-        admission, so renewing it does not create a new operation."""
+        admission, so renewing it does not create a new operation. It is
+        written to the append-only audit log, so it must be a non-secret
+        identifier (e.g. a credential generation label), never a key."""
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -337,17 +355,26 @@ class ReviewerProviderQuotaLedger:
         self._conn.commit()
 
     def get(self, logical_request_key: str) -> Reservation | None:
-        with self._conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT logical_request_key, provider, project_scope, window_key,
-                       state, reservation_token, attempt_count, expires_at
-                  FROM wow_reviewer_quota.reservation
-                 WHERE logical_request_key = %s
-                """,
-                (logical_request_key,),
-            )
-            row = cur.fetchone()
+        """Read-only lookup. Always ends its transaction so a long-lived
+        process never keeps a snapshot (or a stale transaction start time)
+        open between ledger calls."""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT logical_request_key, provider, project_scope, window_key,
+                           state, reservation_token, attempt_count, expires_at
+                      FROM wow_reviewer_quota.reservation
+                     WHERE logical_request_key = %s
+                    """,
+                    (logical_request_key,),
+                )
+                row = cur.fetchone()
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
+        self._conn.commit()
         if row is None:
             return None
         return Reservation(*row)
