@@ -261,6 +261,52 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
     ("WNBA", FANTASY_SCORE): _fantasy_candidate("WNBA", FANTASY_SCORE, WNBA_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
     ("MLB", MLB_HITTER_FANTASY_SCORE): _fantasy_candidate("MLB", MLB_HITTER_FANTASY_SCORE, MLB_HITTER_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
     ("MLB", MLB_PITCHER_FANTASY_SCORE): _fantasy_candidate("MLB", MLB_PITCHER_FANTASY_SCORE, MLB_PITCHER_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
+
+    # WOW-SI-20261130 niche challenger declarations (BUILD_REQUIRED / held).
+    # Not certified, not publishable, not four bettor-specific models.
+    ("NBA", "THREE_POINT_ATTEMPTS"): _build_required(
+        "NBA",
+        "THREE_POINT_ATTEMPTS",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes="Exact 3PA route; never substitute THREE_POINTERS_MADE (3PM).",
+    ),
+    ("NBA", "TURNOVERS"): _build_required(
+        "NBA",
+        "TURNOVERS",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes="Both directions required; reuse existing turnover research candidates.",
+    ),
+    ("NBA", "PERSONAL_FOULS"): _build_required(
+        "NBA",
+        "PERSONAL_FOULS",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes="Exact personal-fouls route; both directions.",
+    ),
+    ("NBA", "FREE_THROW_ATTEMPTS"): PropCapability(
+        sport="NBA",
+        stat_type="FREE_THROW_ATTEMPTS",
+        lane_status=SUPPORTED_HOLD_ONLY,
+        controlling_specialist=None,
+        route_active=False,
+        declared_skill_status="MODEL_BUILD_REQUIRED",
+        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT,
+        certified_line_support_source="wow_prop_fitted_model_artifacts",
+        publication_allowed=False,
+        blocker="B05_FTA_HOLD_FAILED_GATE",
+        notes="FTA remains held until chronological gate is earned; do not promote from pseudo-line Brier.",
+    ),
+    ("SOCCER", "PASSES_ATTEMPTED"): _build_required(
+        "SOCCER",
+        "PASSES_ATTEMPTED",
+        blocker="B06_SOCCER_PASSES_RIGHTS_AND_FIT_OUTSTANDING",
+        notes="Requires rights-cleared XI/minutes/possession; Open Matchday not production-authorized.",
+    ),
+    ("NFL", "Q1_COMBINED_FIELD_GOALS_MADE"): _build_required(
+        "NFL",
+        "Q1_COMBINED_FIELD_GOALS_MADE",
+        blocker="B07_NFL_Q1_COMBINED_KICKER_UNBUILT",
+        notes="Exact two-kicker first-quarter FGM > 0.5; never substitute full-game/single-player model.",
+    ),
 }
 
 
@@ -270,7 +316,7 @@ _CROSS_SPORT_BUILD_TARGETS: dict[str, tuple[str, ...]] = {
     "NCAAF": ("PASSING_YARDS", "PASSING_TOUCHDOWNS", "PASS_ATTEMPTS", "COMPLETIONS", "RUSHING_YARDS", "RUSH_ATTEMPTS", "RECEIVING_YARDS", "RECEPTIONS"),
     "NCAAB": ("POINTS", "REBOUNDS", "ASSISTS", "THREE_POINTERS_MADE", BASKETBALL_PRA),
     "NHL": ("GOALS", "ASSISTS", "POINTS", "SHOTS_ON_GOAL", "SAVES"),
-    "SOCCER": ("SHOTS", "SHOTS_ON_TARGET", "GOALS", "ASSISTS", "SAVES"),
+    "SOCCER": ("SHOTS", "SHOTS_ON_TARGET", "GOALS", "ASSISTS", "SAVES", "PASSES_ATTEMPTED"),
     "TENNIS": ("ACES", "DOUBLE_FAULTS", "GAMES_WON", "SETS_WON"),
     "PGA": ("BIRDIES", "ROUND_SCORE", "GREENS_IN_REGULATION"),
     "MMA": ("SIGNIFICANT_STRIKES", "TAKEDOWNS", "FIGHT_TIME"),
