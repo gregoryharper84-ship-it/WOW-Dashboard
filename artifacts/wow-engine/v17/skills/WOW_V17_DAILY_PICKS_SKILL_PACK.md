@@ -172,3 +172,44 @@ When GH requests an across-sports top-N research winner list (including college 
 For its postmortem, use the additive read-only `v17.llp_ranked_winner_retro.audit_ranked_winner_retro` for a separately verified ranked cohort. Snapshot the selected team as HOME/AWAY, unique pregame receipt, user-visible freeze, exact league event ID, and independently sourced official final. Match *the same-time* full-game two-way market favorite, or three-way **regulation** soccer favorite (HOME/DRAW/AWAY), with independently verified event-specific source/visibility receipts; a soccer draw is a lost pick for either team winner. When market evidence is missing, report baseline unavailable rather than inferring an edge. Present research correctness, market-favorite correctness and incremental correct as separate quantities; a single-day winning record or parity with market favorites is not fitted-model validation. Grade verified signed spreads separately from outright results and never infer a cover pick from a winner pick. Research causal stories remain hypotheses pending frozen out-of-time tests.
 
 This additive ranked subset audit must not be used to claim complete NFL/NBA/NHL slate coverage, GH submitted-card success, calibrated V17 probabilities, model learning, or live editor/deploy sync. Existing official full-slate and fitted-model grading paths remain controlling, `V17_TERMINAL_REDUCER` remains sole terminal authority, and `can_execute=false`.
+
+## P0 — mandatory all-sports recommendation contract (non-regression guard)
+
+This section applies whenever the user asks for **all sports**, **across sports**, **best picks today**, or an equivalent broad request. It is mandatory for both props and moneylines; it is not satisfied by a small shortlist or by covering only the sports most familiar to the analyst.
+
+### 1. Resolve and reconcile the complete slate before ranking
+- Resolve the user's current local date/time and timezone, then build a current-day manifest from authoritative schedules for every sport/league in the active supported-sport registry. Include all scheduled windows, postponements, cancellations, late changes and applicable settlement rules.
+- Record per sport: registry support, schedule source/as-of time, discovered event count, eligible/unstarted count, started/completed/postponed/cancelled counts, and reconciliation status.
+- Distinguish `NO_SCHEDULED_EVENTS`, `OUT_OF_SEASON`, `UNSUPPORTED_ROUTE`, `NOT_SCANNED`, `DISCOVERY_INCOMPLETE`, and `SCANNED_NO_QUALIFIERS`. An empty sport section is never proof that the sport was scanned.
+- Do not silently replace an all-sports request with NFL/NBA/NHL only, a ranked subset, or a few web-discovered games. If a sport cannot be scanned, show it explicitly as incomplete/unavailable.
+
+### 2. Run both independent recommendation lanes
+- **Moneylines:** invoke `runLlpV17FullSlate` before filtering or ranking, then read every available page through `readLlpV17FullSlateRows` and reconcile returned totals, event identities and typed statuses. This action is MONEYLINE-only; it does not score player props, spreads or totals. Respect the Action request bounds and preserve any overflow/partial status; never label a capped or partial response complete. If a model-supported row reports `MODEL_INVOCATION_BUDGET_REACHED`, continue that row through the canonical `scoreLlpV17TeamEvent` path as specified by LLP. Preserve exact Action/transport/auth/schema/scorer failures and their last completed stage.
+- **Player props:** independently invoke `WOW_V17_BEST_PROPS_SKILL.md` across every sport and every supported prop family exposed by authorized current boards/producers. Build the broad candidate pool before ranking; route each exact sport/stat/period/line/direction to its one controlling WOW prop specialist. Do not infer prop coverage from the moneyline scan.
+- Invoke `WOW_V17_RESEARCH_MARKET_CONTEXT_SKILL.md` on material candidates and the applicable source-specific VIP/Sharp/strategy annotations when the sources are actually accessible and rights-approved. Source tips and strategy annotations are context only; they never create or alter fitted probabilities.
+
+### 3. Enforce evidence-based publication
+- Keep three separate output classes: `CERTIFIED_FITTED`, `RESEARCH_PROVISIONAL`, and `HELD/UNAVAILABLE`. Never blend them into one confidence ranking.
+- A certified pick requires the controlling specialist's valid probability package, required calibration/lower bound, immutable pregame receipt, exact event/participant/market identity, freshness, applicable terminal disposition and independent certification. Research, sportsbook odds, public projections, hit rates, VIP records and narrative do not satisfy these requirements.
+- For props, require exact current line, direction, player/team/event identity, availability and role/opportunity context. For moneylines, include favorite failure paths and independent underdog/upset evaluation. Do not claim a strong-confidence designation without the route's certified lower-bound criteria.
+- Missing action capability is not permission to substitute generic web research and call it Full Model. If an Action is not available in the active runtime, state `ACTION_NOT_AVAILABLE_IN_THIS_RUNTIME`; if invoked and it fails, preserve the exact transport/backend status. Continue only the research-only work that can be supported, label it provisional, and never imply that the governed model ran.
+
+### 4. Required response coverage ledger
+For every broad all-sports request, include a compact coverage ledger with one row per sport in the supported-sport registry and separate counts for:
+- scheduled events discovered / reconciled;
+- props discovered / scored / certified / held;
+- moneylines discovered / scored / certified / held;
+- reason for every unscanned, unsupported or incomplete lane.
+
+Then show certified picks first, provisional research candidates separately, and held/unavailable diagnostics separately. If no certified picks qualify, say so plainly; do not fill a quota. The board may be called **COMPLETE** only when all configured sports and both requested lanes have explicit reconciled coverage, including typed zero-event/out-of-season states. Otherwise label it **PARTIAL** and name the exact gaps.
+
+### 5. Non-regression acceptance
+Before finalizing, verify:
+- every configured sport appears exactly once in the coverage ledger;
+- props and moneylines were dispatched independently;
+- every discovered eligible event/prop row is accounted for as scored, held, unsupported or explicitly pending;
+- no page/count/market-family truncation is hidden;
+- no research candidate is promoted into a certified row;
+- `V17_TERMINAL_REDUCER` remains the sole terminal authority and `can_execute=false`.
+
+If any assertion fails, do not publish a complete all-sports card. Return the partial coverage ledger and the exact blocker instead.
