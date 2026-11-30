@@ -417,7 +417,11 @@ BEGIN
     -- multi-column record with nullable columns -- see fn_begin_
     -- consumption's sibling comment for why. logical_request_key is
     -- NOT NULL, so testing it is the reliable "was a row found" check.
-    SELECT * INTO v_existing FROM wow_reviewer_quota.reservation WHERE logical_request_key = v_key FOR UPDATE;
+    -- Table-qualified: this function's own RETURNS TABLE(logical_request_key
+    -- ...) implicitly declares a same-named OUT variable, which would
+    -- otherwise collide with the column reference here exactly like the
+    -- attempt_count collision fixed earlier in this file.
+    SELECT * INTO v_existing FROM wow_reviewer_quota.reservation rv WHERE rv.logical_request_key = v_key FOR UPDATE;
     IF v_existing.logical_request_key IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED', 'COMPLETED') THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
     END IF;
@@ -427,9 +431,9 @@ BEGIN
     -- just this one. The advisory lock held above makes this check and
     -- the eventual insert/update atomic together.
     SELECT count(*) INTO v_inflight_other
-      FROM wow_reviewer_quota.reservation
-     WHERE provider = p_provider AND project_scope = p_project_scope
-       AND state IN ('RESERVED', 'CONSUMED') AND logical_request_key <> v_key;
+      FROM wow_reviewer_quota.reservation rv2
+     WHERE rv2.provider = p_provider AND rv2.project_scope = p_project_scope
+       AND rv2.state IN ('RESERVED', 'CONSUMED') AND rv2.logical_request_key <> v_key;
     IF v_inflight_other > 0 THEN
         RAISE EXCEPTION USING ERRCODE = 'WOW11', MESSAGE = 'scope_already_in_flight';
     END IF;
