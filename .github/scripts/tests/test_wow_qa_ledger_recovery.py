@@ -134,6 +134,15 @@ class OrphanRecoveryTests(unittest.TestCase):
         self.assertEqual(client.patch_calls, [])
         self.assertEqual(client.ledger[0]["status"], "in_progress")
 
+    def test_epoch_utc_accepts_fractional_and_offset_timestamps(self):
+        self.assertEqual(m._epoch_utc("2026-10-29T10:00:00Z"),
+                         m._epoch_utc("2026-10-29T10:00:00.000Z"))
+        self.assertEqual(m._epoch_utc("2026-10-29T10:00:00+00:00"),
+                         m._epoch_utc("2026-10-29T10:00:00Z"))
+        with self.assertRaises(m.Hold) as cm:
+            m._epoch_utc("not-a-timestamp")
+        self.assertEqual(str(cm.exception), "RESERVATION_TIMESTAMP_INVALID")
+
     def test_cancelled_during_provider_review_recovers_as_hold(self):
         client = FakeClient(ledger=[ledger_run()])
         receipt = run_recovery(client, evidence=evidence(

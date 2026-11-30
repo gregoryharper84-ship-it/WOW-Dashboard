@@ -107,7 +107,7 @@ jobs:
           RECOVERY_ORIGINAL_RUN_ID: ${{ inputs.original_run_id }}
           RECOVERY_ORIGINAL_RUN_ATTEMPT: ${{ inputs.original_run_attempt }}
           RECOVERY_PROVIDER_DECISION: ${{ inputs.provider_decision }}
-          RECOVERY_REVIEWER_IDENTITY: ${{ inputs.reviewer_identity == 'none' && '' || inputs.reviewer_identity }}
+          RECOVERY_REVIEWER_IDENTITY: ${{ inputs.reviewer_identity != 'none' && inputs.reviewer_identity || '' }}
           RECOVERY_EVIDENCE_REF: ${{ inputs.evidence_ref }}
           RECOVERY_DRY_RUN: ${{ inputs.dry_run }}
         run: python .github/scripts/wow_qa_ledger_recovery.py

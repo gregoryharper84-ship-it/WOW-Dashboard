@@ -151,16 +151,21 @@ class GitHubRecoveryClient:
 
 
 def _epoch_utc(value):
-    """Parse an ISO-8601 Z timestamp to epoch seconds (UTC, tz-independent)."""
-    import calendar
+    """Parse an ISO-8601 timestamp to epoch seconds (UTC, tz-independent).
+
+    Accepts GitHub check-run timestamps with or without fractional seconds /
+    explicit offsets (e.g. `...Z`, `....000Z`, `...+00:00`).
+    """
     import datetime
-    if type(value) is not str:
+    if type(value) is not str or not value:
         raise Hold("RESERVATION_TIMESTAMP_INVALID")
     try:
-        parsed = datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         raise Hold("RESERVATION_TIMESTAMP_INVALID") from None
-    return calendar.timegm(parsed.timetuple())
+    if parsed.tzinfo is None:
+        raise Hold("RESERVATION_TIMESTAMP_INVALID")
+    return int(parsed.timestamp())
 
 
 def validate_evidence(evidence):
