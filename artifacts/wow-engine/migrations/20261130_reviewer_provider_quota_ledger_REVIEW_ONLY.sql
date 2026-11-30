@@ -305,10 +305,16 @@ BEGIN
     END IF;
 
     SELECT * INTO v_existing FROM wow_reviewer_quota.reservation WHERE logical_request_key = p_logical_request_key FOR UPDATE;
-    RAISE NOTICE 'DEBUG v_existing_is_null=% state=%', (v_existing IS NULL), v_existing.state;
+    RAISE NOTICE 'DEBUG v_existing_is_null=% state=% cond1=% cond2=% combined=%',
+        (v_existing IS NULL), v_existing.state,
+        (v_existing IS NOT NULL),
+        (v_existing.state NOT IN ('RELEASED', 'EXPIRED')),
+        (v_existing IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED'));
     IF v_existing IS NOT NULL AND v_existing.state NOT IN ('RELEASED', 'EXPIRED') THEN
+        RAISE NOTICE 'DEBUG entered raise branch';
         RAISE EXCEPTION USING ERRCODE = 'WOW05', MESSAGE = 'duplicate_live_reservation';
     END IF;
+    RAISE NOTICE 'DEBUG past duplicate check, continuing';
 
     UPDATE wow_reviewer_quota.quota_window
        SET reserved_count = reserved_count + 1
