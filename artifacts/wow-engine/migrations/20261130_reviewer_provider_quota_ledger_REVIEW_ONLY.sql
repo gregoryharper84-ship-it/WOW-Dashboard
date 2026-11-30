@@ -214,18 +214,18 @@ DECLARE
     v_hex constant text := 'hex';
 BEGIN
     RETURN encode(
-        digest(
-            (encode(digest(COALESCE(p_repo, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_pr, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_head_sha, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_base_sha, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_diff_digest, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_reviewer, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_provider, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_project_scope, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_model, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_policy, '')::bytea, v_sha256), v_hex) ||
-             encode(digest(COALESCE(p_payload_digest, '')::bytea, v_sha256), v_hex))::bytea,
+        public.digest(
+            (encode(public.digest(COALESCE(p_repo, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_pr, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_head_sha, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_base_sha, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_diff_digest, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_reviewer, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_provider, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_project_scope, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_model, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_policy, '')::bytea, v_sha256), v_hex) ||
+             encode(public.digest(COALESCE(p_payload_digest, '')::bytea, v_sha256), v_hex))::bytea,
             v_sha256
         ),
         v_hex
