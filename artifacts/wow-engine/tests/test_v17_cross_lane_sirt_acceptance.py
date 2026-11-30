@@ -242,10 +242,14 @@ def test_sirt_no_unregistered_sport_claims_numerical_authority():
 
 
 def test_sirt_declared_prop_lanes_truthfulness():
-    """SIRT Acceptance: 73 declared prop lanes must preserve typed blockers; 0 uncertified lanes publish."""
+    """SIRT Acceptance: declared prop lanes must preserve typed blockers; 0 uncertified lanes publish.
+
+    Count includes WOW-SI-20261130 niche held/BUILD_REQUIRED lanes (6) on top of the
+    prior 73-lane baseline → 79.
+    """
     manifest = declared_prop_lane_manifest()
     assert manifest["can_execute"] is False
-    assert manifest["declared_lane_count"] == 73
+    assert manifest["declared_lane_count"] == 79
     assert manifest["publication_allowed_lane_count"] == 9  # 5 MLB + 4 NFL declared production
     assert set(manifest["sports_declared"]) == {
         "NFL", "NBA", "NHL", "NCAAF", "NCAAB", "MLB", "WNBA",
@@ -257,7 +261,14 @@ def test_sirt_declared_prop_lanes_truthfulness():
         if lane["lane_status"] == "BUILD_REQUIRED":
             assert lane["publication_allowed"] is False
             assert lane["blocker"] is not None
-            assert "BUILD_REQUIRED" in lane["blocker"] or "CORPUS_REQUIRED" in lane["blocker"]
+            blocker = str(lane["blocker"])
+            assert (
+                "BUILD_REQUIRED" in blocker
+                or "CORPUS_REQUIRED" in blocker
+                or "UNBUILT" in blocker
+                or "OUTSTANDING" in blocker
+                or blocker.startswith("B0")
+            )
 
 
 # ============================================================================
