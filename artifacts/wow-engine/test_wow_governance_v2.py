@@ -25,12 +25,26 @@ def test_source_review_negative_suite_runs_on_pr_head():
     )
     assert result.returncode == 0, result.stdout + "\n" + result.stderr
     match = re.search(r"Ran ([0-9]+) tests", result.stderr)
-    assert match and int(match.group(1)) >= 34, result.stderr
+    assert match and int(match.group(1)) >= 51, result.stderr
     for required_case in (
         "test_github_404_names_the_failing_github_stage",
         "test_provider_404_stays_a_plain_hold_and_is_attributable",
         "test_diagnostic_line_is_printed_for_every_http_failure",
         "test_untrusted_endpoint_is_refused_before_any_request",
+        "test_global_reject_prevents_second_pr_review_without_provider_call",
+        "test_provider_reject_persists_even_if_pr_moves_before_reread",
+        "test_unclassified_http_holds_identify_safe_endpoint_without_provider_switch",
+        "test_protected_qa_gemini_first_never_provider_shops_after_reject",
+        "test_gemini_38_approved_model_preserves_strict_semantic_contract",
+        "test_malformed_provider_envelopes_hold_without_unhandled_exception",
+        "test_review_reservation_internal_error_is_typed_hold",
+        "test_gemini_native_invalid_key_400_fails_over_but_generic_400_holds",
+        "test_failed_ledger_patch_keeps_semantic_reject_and_blocks_pass",
+        "test_in_progress_reservation_fail_closed_when_reviewer_crashes",
+        "test_reject_ledger_committed_before_head_check_and_failed_commit_holds",
+        "test_reject_content_ledger_is_not_duplicated_by_same_sha_page_limit",
+        "test_content_hash_is_stable_across_pr_sha_and_base_not_file_bytes",
+        "test_review_client_denies_patch_to_anything_except_qa_check_run",
     ):
         assert required_case in result.stderr, result.stderr
 
