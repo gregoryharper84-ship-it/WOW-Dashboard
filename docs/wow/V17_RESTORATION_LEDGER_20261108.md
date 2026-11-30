@@ -219,6 +219,53 @@ new exact-head CI/CodeRabbit run is required; this entry does not certify the
 findings resolved until that run and independent review complete.
 `can_execute=false` is unchanged.
 
+## 2026-11-29 — Production readback attempt: BLOCKED
+
+`PRODUCTION_READBACK_BLOCKED`
+
+`EXACT_FAILURE`: The readback cannot be executed against production because no
+production runtime credential or production WOW Supabase project is available
+to this workspace.
+
+`EVIDENCE` (presence-only audit; no secret values read or printed):
+
+- All of `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_SERVICE_KEY`,
+  `SUPABASE_ANON_KEY`, `WOW_ACTION_API_KEY`, `WOW_HOST`, `WOW_API_BASE_URL`,
+  `RENDER_EXTERNAL_URL`, `RENDER_API_KEY`, `PRODUCTION_SUPABASE_URL`,
+  `PRODUCTION_SUPABASE_SERVICE_ROLE_KEY`, `PRODUCTION_WOW_HOST` and
+  `PRODUCTION_WOW_ACTION_API_KEY` are unset in the runtime environment.
+- No `.env` exists at the repository root or under `artifacts/wow-engine`.
+- Both connected Supabase accounts expose only `wow-engine-validation` with
+  the WOW sports schema. The other projects are non-WOW: two have zero public
+  tables and one is the Kalshi weather project. No production WOW project is
+  connected.
+- GitHub environments `Production` and
+  `main - wow-governed-probability-engine` contain **0 secrets and 0
+  variables**, so no Render/Supabase credential can be resolved from them.
+- No production request id or exact `/score-prop` identity was supplied. The
+  historical 05:37 receipts do not persist request identity, so their snapshot
+  row cannot be resolved retroactively from receipts alone.
+
+`SNAPSHOT_ROW_OUTCOME`: `NOT_READ` — no row was fabricated, inferred, or
+substituted from the validation project.
+
+`MINIMUM_ACTION_NEEDED`: Add the following under
+Settings → Project settings → Secrets for this project, then re-run:
+
+```text
+SUPABASE_URL=<production governed Supabase project URL>
+SUPABASE_SERVICE_ROLE_KEY=<production service-role key>
+WOW_HOST=<production Render base URL>
+WOW_ACTION_API_KEY=<production Action key>
+```
+
+Also supply a production `request_id` (or the exact `/score-prop` identity:
+snapshot id, event id, sport, player, stat type, line). The readback route is
+hidden and authentication-gated, and the readback commit must be deployed to
+the production service before the HTTP path can answer.
+
+`CAN_EXECUTE`: false. No production read or write was attempted.
+
 ## Escalation blockers
 
 `BLOCKER-001`
