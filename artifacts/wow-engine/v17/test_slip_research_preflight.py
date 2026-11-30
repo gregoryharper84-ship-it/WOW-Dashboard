@@ -1253,3 +1253,38 @@ def test_nov29_missing_numeric_line_on_both_sides_never_matches():
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
 
+
+def test_nov29_missing_nfl_context_is_warning_for_provisional_research():
+    row = _nov29_nfl_context()
+    row.pop("nfl_opportunity_downside_evidence")
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    card = out["cards"][0]
+    leg_report = card["legs"][0]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["warnings"]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" not in leg_report["blockers"]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in card["warnings"]
+    assert card["status"] == "RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED"
+    assert out["can_execute"] is False
+
+
+def test_nov29_strong_leg_claim_turns_missing_nfl_context_into_hold():
+    row = _nov29_nfl_context()
+    row.pop("nfl_opportunity_downside_evidence")
+    row["confidence_label"] = "STRONG"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    leg_report = out["cards"][0]["legs"][0]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["blockers"]
+    assert "RESEARCH_STRONG_CONFIDENCE_CLAIM_UNVERIFIED" in leg_report["blockers"]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" not in leg_report["warnings"]
+
+
+def test_nov29_strong_card_claim_applies_nfl_context_hold_to_legs():
+    row = _nov29_nfl_context()
+    row.pop("nfl_opportunity_downside_evidence")
+    card = cards([row, leg("other", "other")])[0]
+    card["confidence_label"] = "STRONG"
+    out = audit_research_slips([card], as_of_utc=AS_OF)
+    leg_report = out["cards"][0]["legs"][0]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["blockers"]
+    assert "SLIP_JOINT_CONFIDENCE_UNVERIFIED" in out["cards"][0]["blockers"]
+
