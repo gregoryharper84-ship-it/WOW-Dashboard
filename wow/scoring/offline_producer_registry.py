@@ -1,8 +1,16 @@
 import json
 import os
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+
+# Render starts the service from ``artifacts/wow-engine`` while this canonical
+# registry is stored at the repository root. Keep the root importable in that
+# deployment layout as well as in local test runs.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from wow.governance.v17_evidence_verifier import (
     EvidenceVerificationReport,

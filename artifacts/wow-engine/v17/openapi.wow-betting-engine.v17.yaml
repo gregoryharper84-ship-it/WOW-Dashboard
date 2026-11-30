@@ -21,6 +21,41 @@ paths:
       x-openai-isConsequential: false
       responses:
         '200': {description: Governed capability state}
+  /api/v17/offline-props/health:
+    get:
+      operationId: getWowV17OfflinePropsHealth
+      x-openai-isConsequential: false
+      description: Read-only enrollment and market-gate health for the offline V3 prop producer.
+      security: [{actionBearer: []}]
+      responses:
+        '200':
+          description: Offline prop producer health
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OfflinePropHealthResponse'}
+        '401': {description: Authentication failed}
+  /api/v17/offline-props/score:
+    post:
+      operationId: scoreWowV17OfflineProp
+      x-openai-isConsequential: false
+      description: Dry-run NBA/NFL offline-calibrated prop score; no execution or publication authority.
+      security: [{actionBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OfflinePropScoreRequest'}
+      responses:
+        '200':
+          description: Offline calibrated prop score
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OfflinePropScoreResponse'}
+        '401': {description: Authentication failed}
+        '403': {description: Market is held by the enrollment gate}
+        '404': {description: Market is not present in the artifact}
+        '422': {description: Invalid request}
+        '503': {description: Producer enrollment unavailable}
   /v17/host-contract:
     get:
       operationId: getWowV17HostContract
@@ -516,6 +551,48 @@ components:
       type: http
       scheme: bearer
   schemas:
+    OfflinePropScoreRequest:
+      type: object
+      additionalProperties: false
+      required: [sport, market, line]
+      properties:
+        sport: {type: string, enum: [nba, nfl]}
+        market: {type: string, minLength: 1}
+        line: {type: number}
+        features: {type: object, additionalProperties: true}
+    OfflinePropHealthResponse:
+      type: object
+      required: [producer_id, enrolled, status_code, can_execute, terminal_authority, verified_markets, held_markets, errors]
+      properties:
+        producer_id: {type: string}
+        enrolled: {type: boolean}
+        status_code: {type: string}
+        can_execute: {type: boolean, enum: [false]}
+        terminal_authority: {type: string, enum: [V17_TERMINAL_REDUCER]}
+        verified_markets: {type: object, additionalProperties: {type: array, items: {type: string}}}
+        held_markets: {type: object, additionalProperties: {type: array, items: {type: string}}}
+        errors: {type: array, items: {type: string}}
+    OfflinePropScoreResponse:
+      type: object
+      required: [sport, market, line, projected_mean, eff_sigma, distribution, p_over, p_under, p_push, fair_over_odds, fair_under_odds, gate_status, artifact_run_id, producer_id, evidence_status, can_execute, terminal_authority]
+      properties:
+        sport: {type: string, enum: [nba, nfl]}
+        market: {type: string}
+        line: {type: number}
+        projected_mean: {type: number}
+        eff_sigma: {type: number}
+        distribution: {type: string}
+        p_over: {type: number}
+        p_under: {type: number}
+        p_push: {type: number}
+        fair_over_odds: {type: integer}
+        fair_under_odds: {type: integer}
+        gate_status: {type: string}
+        artifact_run_id: {type: string}
+        producer_id: {type: string}
+        evidence_status: {type: string}
+        can_execute: {type: boolean, enum: [false]}
+        terminal_authority: {type: string, enum: [V17_TERMINAL_REDUCER]}
     WebIntelligenceEvidence:
       type: object
       additionalProperties: false

@@ -26,13 +26,16 @@ def install_offline_prop_routes(
     repo_root: Path | None = None,
 ) -> None:
     """Register read-only V17 offline-calibrated prop routes (can_execute=False)."""
-    deps = [auth_dependency] if auth_dependency is not None else []
+    deps = []
+    if auth_dependency is not None:
+        deps = [Depends(auth_dependency) if callable(auth_dependency) else auth_dependency]
+    route_kwargs = {"dependencies": deps} if deps else {}
 
-    @app.get("/api/v17/offline-props/health")
+    @app.get("/api/v17/offline-props/health", **route_kwargs)
     def get_offline_props_health() -> dict[str, Any]:
         return offline_prop_producer_health(repo_root=repo_root)
 
-    @app.post("/api/v17/offline-props/score", dependencies=deps)
+    @app.post("/api/v17/offline-props/score", **route_kwargs)
     def post_offline_props_score(req: OfflinePropScoreRequest) -> dict[str, Any]:
         try:
             return score_offline_prop_via_v17(

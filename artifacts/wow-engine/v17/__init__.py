@@ -309,6 +309,7 @@ def compose_active_runtime() -> bool:
                 from v17.daily_async_runtime import install_daily_async_routes
                 from v17.nfl_pickem_async_runtime import install_nfl_pickem_async_routes
                 from v17.nfl_pickem_runtime import install_nfl_pickem_routes
+                from v17.offline_prop_routes import install_offline_prop_routes
 
                 daily_async_ok = install_daily_async_routes(
                     app,
@@ -329,6 +330,7 @@ def compose_active_runtime() -> bool:
                     db_client_fn=db_client_fn,
                     event_api=event_api,
                 )
+                install_offline_prop_routes(app, auth_dependency=auth_dependency)
             full_board_runtime_ok = install_full_board_runtime_routes(
                 app,
                 auth_dependency=auth_dependency,

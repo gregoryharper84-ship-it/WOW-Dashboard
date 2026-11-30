@@ -598,6 +598,48 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
     return health
 
 
+def _offline_prop_registry(*, repo_root: Any = None):
+    from wow.scoring.offline_producer_registry import V17OfflinePropProducerRegistry
+
+    if repo_root is None:
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[3]
+    return V17OfflinePropProducerRegistry(repo_root=repo_root)
+
+
+def offline_prop_producer_health(*, repo_root: Any = None) -> dict[str, Any]:
+    """Return the enrolled offline prop producer's read-only health contract."""
+    report = _offline_prop_registry(repo_root=repo_root).report
+    return {
+        "producer_id": report.producer_id,
+        "enrolled": report.enrolled,
+        "status_code": report.status_code,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+        "verified_markets": report.verified_markets,
+        "held_markets": report.held_markets,
+        "errors": report.errors,
+    }
+
+
+def score_offline_prop_via_v17(
+    *,
+    sport: str,
+    market: str,
+    features: Mapping[str, Any],
+    line: float,
+    repo_root: Any = None,
+) -> dict[str, Any]:
+    """Resolve and invoke the existing enrolled producer registry."""
+    return _offline_prop_registry(repo_root=repo_root).score_prop_for_v17(
+        sport=str(sport).strip().lower(),
+        market=str(market).strip(),
+        features=dict(features),
+        line=float(line),
+    )
+
+
 def discovery_only_candidate(sport: str, *, candidate_id: str | None = None) -> dict[str, Any]:
     normalized = normalize_team_event_sport(sport)
     return {
@@ -1061,6 +1103,8 @@ __all__ = [
     "score_ncaaf_team_event_request",
     "score_registered_team_event_request",
     "team_event_bridge_health",
+    "offline_prop_producer_health",
+    "score_offline_prop_via_v17",
     "unregister_team_event_bridge",
     "verified_three_team_parlay_status",
 ]
