@@ -12,7 +12,8 @@ name: wow-v17-engineering-pr-keep-current
 #   returning 409/422) is never retried: the PR is preserved and a typed
 #   PR_UPDATE_CONFLICT comment is posted instead.
 # - Never merges, never enables bypass, never touches a PR from any other author,
-#   except one opted-in ordinary PR named by `pr_number` (#2753 lane). The
+#   except one opted-in ordinary PR named by `pr_number` (#2753 lane). The targeted
+#   App path needs no ordinary opt-in and proves changed head/current-main ancestry. The
 #   ordinary sweep delegates here because a GITHUB_TOKEN update starts no
 #   QA/Release; an App-token update runs normal PR CI.
 
@@ -20,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Optional opted-in ordinary PR to bring current (WOW-Ordinary-Auto-Merge)
+        description: Optional single App PR or opted-in ordinary PR to synchronize
         required: false
 
 permissions:
@@ -85,6 +86,12 @@ jobs:
               [ "$(jq -r '.mergeable_state // "unknown"' <<<"$detail")" != "unknown" ] && break
               sleep 3
             done
+            # App targets use isolated CAS + ancestry proof, never ordinary opt-in.
+            if [ "$(jq -r '.user.login // empty' <<<"$detail")" = "wow-engineering[bot]" ]; then
+              python artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
+                --pr-number "$ORDINARY_PR" --repository "$GITHUB_REPOSITORY" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             plan=$(python artifacts/wow-engine/v17/engineering_pr_keep_current.py plan-ordinary \
               --pr-json <(printf '%s' "$detail") --repository "$GITHUB_REPOSITORY")
             target=$(jq -r '.[0].number // empty' <<<"$plan")
