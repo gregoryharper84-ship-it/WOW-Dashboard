@@ -203,14 +203,14 @@ class ReviewerProviderQuotaLedger:
 
     def reserve(
         self, *, logical_request_key: str, provider: str, project_scope: str,
-        window_key: str, ttl_seconds: int, lock_ttl_seconds: int = 30,
+        window_key: str, ttl_seconds: int,
     ) -> Reservation:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
                     "SELECT reservation_token, attempt_count, expires_at "
-                    "FROM wow_reviewer_quota.fn_reserve(%s, %s, %s, %s, %s, %s)",
-                    (logical_request_key, provider, project_scope, window_key, ttl_seconds, lock_ttl_seconds),
+                    "FROM wow_reviewer_quota.fn_reserve(%s, %s, %s, %s, %s)",
+                    (logical_request_key, provider, project_scope, window_key, ttl_seconds),
                 )
                 token, attempt_count, expires_at = cur.fetchone()
         except psycopg.errors.Error as exc:

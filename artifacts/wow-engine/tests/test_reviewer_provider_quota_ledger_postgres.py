@@ -302,7 +302,7 @@ def test_auditor_reconcile_is_logged_and_terminal(ledger, auditor_ledger):
         )
         rows = cur.fetchall()
     events = [r[0] for r in rows]
-    assert events == ["LOCK_ACQUIRE", "RESERVE", "CONSUME_BEGIN", "QUARANTINE_UNCERTAIN", "RECONCILE_QUARANTINE"]
+    assert events == ["RESERVE", "CONSUME_BEGIN", "QUARANTINE_UNCERTAIN", "RECONCILE_QUARANTINE"]
     # The RECONCILE_QUARANTINE row's actor is the real authenticated
     # identity (wow_quota_auditor), not a caller-supplied string.
     assert rows[-1][1] == "wow_quota_auditor"
@@ -361,7 +361,7 @@ def test_unauthorized_role_has_no_access(admin_conn):
         conn.rollback()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             with conn.cursor() as cur:
-                cur.execute("SELECT wow_reviewer_quota.fn_reserve('x', 'gemini', 'wow', 'w1', 60, 30)")
+                cur.execute("SELECT wow_reviewer_quota.fn_reserve('x', 'gemini', 'wow', 'w1', 60)")
         conn.rollback()
     finally:
         conn.close()

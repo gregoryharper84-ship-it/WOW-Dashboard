@@ -46,19 +46,31 @@ one hashed at the exact reviewed head.
 
 ## Properties implemented (mapped to the issue-thread spec)
 
-1. Shared provider/project scope locking — `provider_scope_lock` table, `acquire_scope_lock`.
-2. Stable logical request identity across entitlement renewals — `logical_request_key` UNIQUE, reused across `reserve()` renewals.
-3. Atomic aggregate quota reservation/consumption — `UPDATE ... WHERE reserved_count < limit_count` single-statement admission.
-4. Consume-before-transport enforcement — `begin_consumption()` commits `CONSUMED` before any transport is permitted to occur.
-5. Recovery of expired, provably-unsent reservations — `recover_unsent()`, gated by the `expired_implies_never_consumed` CHECK constraint.
-6. Stale reservation-token rejection — `reservation_token` reissued on every renewal; `begin_consumption`/`release` require the current token.
-7. Durable quarantine of consumed requests with uncertain outcomes — `mark_uncertain_outcome()` → `UNKNOWN_QUARANTINE`, terminal until reconciled.
-8. Conservative quota accounting / duplicate prevention — a live (non-terminal) `logical_request_key` always rejects a second `reserve()`.
-9. Restricted database roles, default-deny access — `wow_quota_owner` / `wow_quota_controller` / `wow_quota_auditor`, `REVOKE ALL ... FROM PUBLIC` baseline.
-10. Append-only auditing + authenticated administrative reconciliation — `audit_log` (no UPDATE/DELETE grant to anyone), `reconcile_quarantine()` restricted to the auditor role, itself audited.
+1. Shared provider/project scope locking — `pg_advisory_xact_lock` inside `fn_reserve()`, keyed on `(provider, project_scope)`. A transaction-scoped critical section, not a held lease: it serializes concurrent admission for the same scope and releases itself at COMMIT/ROLLBACK, so it cannot lock a caller out of its own next sequential call the way a TTL'd lease would. (An earlier revision of this candidate used a TTL'd lease here and it was wrong — see "Design correction" below.)
+2. Stable logical request identity across entitlement renewals — `logical_request_key` UNIQUE; `fn_canonical_request_key()` derives it as a SHA-256 digest of repo/PR/head/base/diff/reviewer/provider/project/model/policy/entitlement/payload, so the identity is computed, not trusted from caller input.
+3. Atomic aggregate quota reservation/consumption — `UPDATE ... WHERE reserved_count < limit_count` inside `fn_reserve()`, in the same transaction as duplicate-key detection, with `ON CONFLICT`/`unique_violation` handling so two truly simultaneous inserts for a brand-new key resolve deterministically.
+4. Consume-before-transport enforcement — `fn_begin_consumption()` commits `CONSUMED` before any transport is permitted to occur.
+5. Recovery of expired, provably-unsent reservations — `fn_recover_unsent()`, gated by the `expired_implies_never_consumed` CHECK constraint.
+6. Stale reservation-token rejection — `reservation_token` reissued on every renewal; `fn_begin_consumption`/`fn_release` require the current token. Separately, `fn_acquire_scope_lock`/`fn_renew_scope_lock` + `provider_scope_lock.lock_epoch` provide a fenced, heartbeat-renewable leadership lease as a standalone primitive (e.g. "one active dispatcher per provider/project") — `fn_reserve` does not use it; it is a different problem from per-call admission locking.
+7. Durable quarantine of consumed requests with uncertain outcomes — `fn_mark_uncertain_outcome()` → `UNKNOWN_QUARANTINE`, terminal until reconciled; covers both timeout and late-402 cases.
+8. Conservative quota accounting / duplicate prevention — a live (non-terminal) `logical_request_key` always rejects a second `reserve()`; quota windows validate `[window_start, window_end)` and are scoped per `project_scope`, not just `provider`, for cross-project isolation.
+9. Restricted database roles, default-deny access — `wow_quota_owner` (schema/function owner) / `wow_quota_controller` / `wow_quota_auditor`. Controller and auditor hold **no UPDATE/DELETE grant on any table** — all mutation goes through `SECURITY DEFINER` functions, so a raw-SQL bypass attempt fails server-side (`InsufficientPrivilege`) regardless of what the calling code does.
+10. Append-only auditing + authenticated administrative reconciliation — `fn_audit()` always stamps `session_user` (the real authenticated login), never a caller-supplied string; `fn_reconcile_quarantine()` checks `pg_has_role(session_user, 'wow_quota_auditor', 'MEMBER')` itself and is granted EXECUTE only to the auditor role.
 
 No code path in this module automatically retries a `CONSUMED` or
 `UNKNOWN_QUARANTINE` request.
+
+## Design correction (2026-11-30, hardening pass)
+
+The first revision of this candidate modeled property 1 as a TTL'd lease
+row acquired fresh on every `reserve()` call. That was wrong: the same
+caller's very next sequential reservation would find its own still-live
+lease and be rejected as if a different holder held it. Property 1's actual
+requirement is a short critical section around admission, not a holder
+lease — fixed by using `pg_advisory_xact_lock`, which exists only for the
+duration of the transaction. The lease/fencing table is retained as a
+separate, independently useful primitive (property 6's fencing/heartbeat
+requirement) but is no longer called from `fn_reserve`.
 
 ## Test instructions
 

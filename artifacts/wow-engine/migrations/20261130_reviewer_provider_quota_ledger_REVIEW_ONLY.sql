@@ -255,36 +255,41 @@ REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_ensure_quota_window(text, text, tex
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_ensure_quota_window(text, text, text, timestamptz, timestamptz, integer) TO wow_quota_controller;
 
 -- ---------------------------------------------------------------------
--- Property 1, 3, 7, 8, 9: reservation admission. Scope lock acquisition,
--- window validity, quota admission, and duplicate-key detection all
--- happen inside one function body, inside one transaction -- a
--- concurrent second caller sees either a fully-admitted row or none of
--- the side effects, never a partial state. The ON CONFLICT clause
--- (rather than a pre-check SELECT) is what makes two truly simultaneous
--- INSERTs for the same NEW logical_request_key resolve deterministically
--- instead of both passing a "doesn't exist yet" check and racing a raw
--- unique-violation exception.
+-- Property 1, 3, 7, 8, 9: reservation admission. Scope locking, window
+-- validity, quota admission, and duplicate-key detection all happen
+-- inside one function body, inside one transaction -- a concurrent
+-- second caller sees either a fully-admitted row or none of the side
+-- effects, never a partial state. The ON CONFLICT clause (rather than a
+-- pre-check SELECT) is what makes two truly simultaneous INSERTs for the
+-- same NEW logical_request_key resolve deterministically instead of both
+-- passing a "doesn't exist yet" check and racing a raw unique-violation
+-- exception.
+--
+-- Property 1 (shared provider/project scope locking) is enforced with
+-- pg_advisory_xact_lock, not the fenced provider_scope_lock lease table:
+-- this needs a short, per-call critical section that releases itself at
+-- COMMIT/ROLLBACK, not a held lease -- a lease with any TTL would either
+-- expire mid-admission under load or lock the *same* caller out of its
+-- own very next sequential reservation. The lease table (fn_acquire_
+-- scope_lock / fn_renew_scope_lock) is a separate, standalone primitive
+-- for a different problem: a longer-lived leadership/heartbeat lock, e.g.
+-- "only one dispatcher process is the active writer for this provider/
+-- project at a time." fn_reserve does not call it.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_reserve(
     p_logical_request_key text, p_provider text, p_project_scope text,
-    p_window_key text, p_ttl_seconds integer, p_lock_ttl_seconds integer
+    p_window_key text, p_ttl_seconds integer
 ) RETURNS TABLE(reservation_token uuid, attempt_count integer, expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = wow_reviewer_quota, pg_temp AS $$
 DECLARE
     v_now timestamptz := now();
     v_expires_at timestamptz;
     v_window record;
-    v_lock record;
     v_existing record;
     v_token uuid := gen_random_uuid();
     v_attempt integer;
 BEGIN
-    -- Property 1: provider/project scope must be held by this caller for
-    -- the duration of admission, acquired/renewed in the same transaction.
-    SELECT * INTO v_lock FROM wow_reviewer_quota.fn_acquire_scope_lock(p_provider, p_project_scope, p_lock_ttl_seconds);
-    IF NOT v_lock.locked THEN
-        RAISE EXCEPTION USING ERRCODE = 'WOW01', MESSAGE = 'scope_lock_unavailable';
-    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_provider || E'\x1f' || p_project_scope, 0));
 
     SELECT * INTO v_window FROM wow_reviewer_quota.quota_window WHERE window_key = p_window_key FOR UPDATE;
     IF v_window IS NULL THEN
@@ -342,9 +347,9 @@ BEGIN
     RETURN QUERY SELECT v_token, v_attempt, v_expires_at;
 END;
 $$;
-ALTER FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer, integer) OWNER TO wow_quota_owner;
-REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer, integer) TO wow_quota_controller;
+ALTER FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer) OWNER TO wow_quota_owner;
+REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_reserve(text, text, text, text, integer) TO wow_quota_controller;
 
 -- ---------------------------------------------------------------------
 -- Property 4: consume-before-transport. Commits CONSUMED (and the
