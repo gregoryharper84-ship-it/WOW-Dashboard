@@ -480,3 +480,28 @@ def test_missing_model_status_is_not_attributed_to_a_caller():
         assert row["model_status_declared"] == "UNKNOWN"
         assert row["model_status_provenance"] == "NOT_PROVIDED"
         assert row["governed_probability"] is None
+
+
+def test_nfl_fragility_missing_keeps_full_slate_winner_but_requires_shortlist_review():
+    r = audit([event()], [pick(research_confidence="HIGH")])
+    row = r["rows"][0]
+    assert r["board_complete"] is True
+    assert row["selected_side"] == "Away"
+    assert row["nfl_fragility_review"]["shortlist_review_required"]
+    assert "HIGH_CONFIDENCE_UNSUPPORTED" in row["evidence_warnings"]
+    assert row["governed_probability"] is None
+    assert row["nfl_fragility_review"]["qualified_upset_prediction"] is False
+
+
+def test_nfl_review_does_not_expose_future_or_invalid_selection_evidence():
+    p = pick(selected_at_utc=START, nfl_fragility_evidence={"favorite_failure": {"state": "SUPPORTED"}})
+    row = audit([event()], [p])["rows"][0]
+    assert row["selected_side"] is None
+    assert row["nfl_fragility_review"]["upset_research_class"] == "UPSET_NOT_ESTABLISHED"
+    assert all(v == "UNVERIFIED" for v in row["nfl_fragility_review"]["states"].values())
+
+
+def test_nfl_fragility_overlay_does_not_apply_to_other_sports():
+    for sport in ("NBA", "NHL"):
+        row = audit([event(sport)], [pick(sport)])["rows"][0]
+        assert row["nfl_fragility_review"] is None

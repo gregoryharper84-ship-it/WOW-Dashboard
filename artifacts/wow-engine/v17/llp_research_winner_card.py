@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 from v17.llp_matchup_media_script_audit import audit_script_robustness_and_media
+from v17.nfl_winner_fragility_review import audit_nfl_fragility
 
 SPORTS = frozenset({"NFL", "NBA", "NHL"})
 CHECKS = {
@@ -203,6 +204,13 @@ def audit_research_winner_card(
         if issues:
             media_script_audit["media_evidence_status"] = "NOT_ADMISSIBLE_INVALID_SELECTION"
         warnings.extend(media_script_audit["research_warnings"])
+        nfl_fragility = None
+        if sport == "NFL":
+            nfl_fragility = audit_nfl_fragility(
+                admissible, event_id=event_id, home=home, away=away,
+                selected_at=_text(admissible.get("selected_at_utc")),
+            )
+            warnings.extend(nfl_fragility["warnings"])
         if _text(admissible.get("research_confidence")).upper() == "HIGH" and warnings:
             warnings.append("HIGH_CONFIDENCE_UNSUPPORTED")
         rows.append({
@@ -220,6 +228,7 @@ def audit_research_winner_card(
                                         if _text(admissible.get("model_status"))
                                         else "NOT_PROVIDED"),
             "research_confidence": _text(admissible.get("research_confidence")) or "UNSPECIFIED",
+            "nfl_fragility_review": nfl_fragility,
             "selection_blockers": list(dict.fromkeys(issues)),
             "evidence_warnings": list(dict.fromkeys(warnings)),
             "source_publishers_verified": 0,
