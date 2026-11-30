@@ -54,7 +54,7 @@ paths:
         '401': {description: Authentication failed}
         '403': {description: Market is held by the enrollment gate}
         '404': {description: Market is not present in the artifact}
-        '422': {description: Invalid request}
+        '422': {description: Invalid or non-finite input or unsupported settlement line}
         '503': {description: Producer enrollment unavailable}
   /v17/host-contract:
     get:

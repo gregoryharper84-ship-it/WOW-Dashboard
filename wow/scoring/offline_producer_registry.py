@@ -37,18 +37,7 @@ class V17OfflinePropProducerRegistry:
     ):
         self.repo_root = repo_root
         self.manifest_path = manifest_path if manifest_path.is_absolute() else repo_root / manifest_path
-        if verify_source_parquets is None:
-            verify_source_parquets = os.getenv("WOW_VERIFY_SOURCE_PARQUETS", "").strip().lower() in {
-                "1",
-                "true",
-                "yes",
-            }
-        self.report: EvidenceVerificationReport = verify_v17_producer_enrollment(
-            manifest_path=self.manifest_path,
-            repo_root=self.repo_root,
-            expected_producer_id=PRODUCER_ID,
-            verify_source_parquets=verify_source_parquets,
-        )
+        self.report = self.verify_enrollment(repo_root, manifest_path, verify_source_parquets)
         if not self.report.enrolled:
             raise RuntimeError(
                 f"Producer '{PRODUCER_ID}' failed V17 enrollment ({self.report.status_code}): {self.report.errors}"
@@ -59,8 +48,27 @@ class V17OfflinePropProducerRegistry:
         for sport_key, entry in manifest["sports"].items():
             p = Path(entry["artifact_path"])
             artifact_paths[sport_key] = p if p.is_absolute() else self.repo_root / p  # type: ignore[index]
-
         self._scorer = OfflineCalibratedPropScorer(artifact_paths)
+
+    @staticmethod
+    def verify_enrollment(
+        repo_root: Path,
+        manifest_path: Path = DEFAULT_ENROLLMENT_MANIFEST,
+        verify_source_parquets: bool | None = None,
+    ) -> EvidenceVerificationReport:
+        manifest_path = manifest_path if manifest_path.is_absolute() else repo_root / manifest_path
+        if verify_source_parquets is None:
+            verify_source_parquets = os.getenv("WOW_VERIFY_SOURCE_PARQUETS", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+        return verify_v17_producer_enrollment(
+            manifest_path=manifest_path,
+            repo_root=repo_root,
+            expected_producer_id=PRODUCER_ID,
+            verify_source_parquets=verify_source_parquets,
+        )
 
     def score_prop_for_v17(
         self,

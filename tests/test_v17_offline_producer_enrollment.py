@@ -288,6 +288,57 @@ def test_fastapi_offline_prop_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert r_held.status_code == 403
 
+    for raw in (
+        '{"sport":"nba","market":"player-points","line":1e309,"features":{}}',
+        '{"sport":"nba","market":"player-points","line":20.5,"features":{"prior_5g_avg":1e309}}',
+        '{"sport":"nba","market":"player-points","line":20.5,"features":{"prior_5g_avg":-1e309}}',
+    ):
+        result = client.post(score_path, content=raw, headers={"Content-Type": "application/json"})
+        assert result.status_code == 422, result.text
+    for sport, market, line in (("nba", "player-points", 20), ("nfl", "passing-yards", 245)):
+        result = client.post(score_path, json={"sport": sport, "market": market, "line": line})
+        assert result.status_code == 422
+        assert result.json()["detail"] == "OFFLINE_PROP_SETTLEMENT_LINE_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("failure", ["missing", "checksum", "source"])
+def test_offline_health_preserves_failed_enrollment(tmp_path, monkeypatch, failure):
+    import sys
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "artifacts" / "wow-engine"))
+    from api_prod import _require_action_api_key
+    from v17.offline_prop_routes import install_offline_prop_routes
+
+    monkeypatch.setenv("WOW_ACTION_API_KEY", "offline-prop-test-key")
+    monkeypatch.setenv("WOW_MCP_ACCEPTANCE_AUTH_ENABLED", "0")
+    monkeypatch.setenv("WOW_VERIFY_SOURCE_PARQUETS", "1" if failure == "source" else "0")
+    if failure != "missing":
+        manifest = json.loads((REPO_ROOT / DEFAULT_ENROLLMENT_MANIFEST).read_text())
+        for entry in manifest["sports"].values():
+            source = REPO_ROOT / entry["artifact_path"]
+            target = tmp_path / entry["artifact_path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            if failure == "checksum":
+                target.write_bytes(target.read_bytes() + b" ")
+        target = tmp_path / DEFAULT_ENROLLMENT_MANIFEST
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(manifest))
+    app = FastAPI()
+    install_offline_prop_routes(app, auth_dependency=_require_action_api_key, repo_root=tmp_path)
+    client = TestClient(app, headers={"Authorization": "Bearer offline-prop-test-key"})
+    health = client.get("/api/v17/offline-props/health")
+    assert health.status_code == 200
+    report = health.json()
+    assert report["enrolled"] is False
+    assert report["status_code"] == ("PRODUCER_NOT_ENROLLED" if failure == "missing" else "EVIDENCE_CHECKSUM_MISMATCH")
+    assert report["errors"]
+    assert report["can_execute"] is False
+    assert report["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    score = client.post("/api/v17/offline-props/score", json={"sport": "nba", "market": "player-points", "line": 20.5})
+    assert score.status_code == 503
+
 
 def test_openapi_schema_exposes_offline_prop_operations() -> None:
     import yaml

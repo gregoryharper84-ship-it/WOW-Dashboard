@@ -33,6 +33,19 @@ def prob_to_american(p: float) -> int:
     return int(round(-100.0 * p / (1.0 - p))) if p >= 0.5 else int(round(100.0 * (1.0 - p) / p))
 
 
+class OfflinePropInputError(ValueError):
+    """Unsupported or non-finite inputs; never a numerical score."""
+
+
+def _finite_input(value: float | int | bool, label: str) -> None:
+    try:
+        valid = math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise OfflinePropInputError(f"OFFLINE_PROP_NONFINITE_INPUT:{label}")
+
+
 class OfflineCalibratedPropScorer:
     """Read-only scorer consuming WOW offline calibration artifacts (dry-run / non-executing)."""
 
@@ -63,6 +76,17 @@ class OfflineCalibratedPropScorer:
                 f"Market '{sport}:{market}' is {m_cfg.get('status')} and blocked from scoring."
             )
 
+        _finite_input(line, "line")
+        for feature, value in features.items():
+            if value is not None:
+                _finite_input(value, feature)
+        dist = m_cfg.get("distribution", "ridge_hetero_normal")
+        # Continuous fitted artifacts have not been validated for discrete pushes.
+        # Preserve the existing half-point CDF exactly, and hold all other lines
+        # until a separately validated settlement adapter is available.
+        if dist != "ridge_nb2" and line % 1 != 0.5:
+            raise OfflinePropInputError("OFFLINE_PROP_SETTLEMENT_LINE_UNSUPPORTED")
+
         linear_eta = float(m_cfg["intercept"])
         for feat in m_cfg["active_features"]:
             raw_val = features.get(feat)
@@ -70,8 +94,8 @@ class OfflineCalibratedPropScorer:
             z = (val - float(m_cfg["scaler_mean"][feat])) / max(float(m_cfg["scaler_scale"][feat]), 1e-8)
             linear_eta += z * float(m_cfg["std_coefs"][feat])
 
+        _finite_input(linear_eta, "linear_predictor")
         mu = max(0.05, linear_eta)
-        dist = m_cfg.get("distribution", "ridge_hetero_normal")
 
         if dist == "ridge_nb2":
             alpha = float(m_cfg.get("nb2_alpha", 0.0))
