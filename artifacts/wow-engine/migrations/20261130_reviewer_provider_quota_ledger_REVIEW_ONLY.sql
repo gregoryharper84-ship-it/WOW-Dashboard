@@ -1,13 +1,15 @@
--- Incident #2136 (reviewer continuity) — isolated candidate, review-required.
--- This schema is a NEW, isolated capability. It does not patch any existing
--- production ledger and is not wired into the live reviewer dispatcher.
+-- Incident #2136 (reviewer continuity) — isolated wow_reviewer_quota schema.
+-- It does not patch any existing production ledger. Since Phase B1 (#2939)
+-- both reviewer entrypoints meter every provider request through it via
+-- .github/scripts/wow_reviewer_provider_meter.py. Hosting (owner decision,
+-- 2026-11-30): the wow-engine-validation Supabase project, not the
+-- production WOW datastore.
 --
 -- Purpose: let a future reviewer provider call be *safely metered* so a
 -- crash, retry, or entitlement renewal can never cause a duplicate paid
 -- call, a silent quota overrun, or an automatic retry of a request whose
--- outcome is unknown. This module enforces zero-spend by construction: it
--- contains no network/HTTP client, only ledger state. Never run against a
--- production database; isolated ephemeral PostgreSQL only.
+-- outcome is unknown. The schema contains no network/HTTP client, only
+-- ledger state.
 --
 -- Hardening pass 1 (2026-11-30): all state transitions moved into
 -- SECURITY DEFINER functions owned by wow_quota_owner. wow_quota_controller
