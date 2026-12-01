@@ -17,7 +17,8 @@ MIAMI_INDEX_MEMBER_IDS = (
     "KPMP1M",
 )
 NWS_TAF_SITES_URL = "https://www.weather.gov/media/aviation/NWS%20TAF%20Sites.pdf"
-FAA_KPMP_CHART_URL = "https://aeronav.faa.gov/d-tpp/2612/05972L15.PDF"
+FAA_KPMP_SUPPLEMENT_URL = "https://aeronav.faa.gov/Upload_313-d/supplements/CS_SE_20251002.pdf"
+FAA_KPMP_APPROACH_CHART_URL = "https://aeronav.faa.gov/d-tpp/2612/05972L15.PDF"
 
 
 @dataclass(frozen=True)
@@ -115,9 +116,9 @@ MIAMI_INDEX_STATIONS = (
         longitude=-80.1111666667,
         elevation_ft=19.0,
         timezone="America/New_York",
-        metadata_source="FAA_KPMP_CHART_2026-11-26",
-        metadata_source_url=FAA_KPMP_CHART_URL,
-        metadata_effective_from="2026-11-26T00:00:00Z",
+        metadata_source="FAA_CHART_SUPPLEMENT_2025-10-02+FAA_DTPP_2026-11-26",
+        metadata_source_url=FAA_KPMP_SUPPLEMENT_URL,
+        metadata_effective_from="2025-10-02T00:00:00Z",
     ),
 )
 
@@ -177,6 +178,8 @@ def load_miami_station_registry(client) -> Mapping[str, Mapping[str, Any]]:
         row = by_member[member_id]
         if (
             row.get("station_id") != station.icao_station_id
+            or row.get("station_name") != station.station_name
+            or row.get("timezone_name") != station.timezone
             or row.get("source_family") != STATION_SOURCE_FAMILY
             or row.get("can_execute") is not False
             or not _metadata_matches_station(row, station)
@@ -199,14 +202,18 @@ def validate_miami_index_point(
     reconstructs the index, applies offsets, substitutes another station, or
     treats member observations as independent settlement values.
     """
-    registry = station_registry or {
-        station.member_station_id: {
-            "station_id": station.icao_station_id,
-            "source_family": STATION_SOURCE_FAMILY,
-            "can_execute": False,
+    registry = (
+        {
+            station.member_station_id: {
+                "station_id": station.icao_station_id,
+                "source_family": STATION_SOURCE_FAMILY,
+                "can_execute": False,
+            }
+            for station in MIAMI_INDEX_STATIONS
         }
-        for station in MIAMI_INDEX_STATIONS
-    }
+        if station_registry is None
+        else station_registry
+    )
     if set(registry) != set(MIAMI_INDEX_MEMBER_IDS):
         raise MiamiIndexIdentityError("MIAMI_STATION_REGISTRY_INCOMPLETE")
 
@@ -231,7 +238,7 @@ def validate_miami_index_point(
     valid_readings = []
     for reading in readings:
         if str(reading.code or "").strip().lower() == "ok":
-            if reading.temp_f is None:
+            if reading.temp_f is None or str(reading.source or "").strip().lower() not in {"hf_asos", "metar"}:
                 raise MiamiIndexIdentityError(
                     "MIAMI_INDEX_MEMBER_READING_INVALID",
                     (str(reading.station_id),),
@@ -254,7 +261,7 @@ def validate_miami_index_point(
         settlement_source_family="KALSHI_WEATHER_INDEX",
         product_id="MIAWINDEX",
         city="miami",
-        member_station_ids=tuple(sorted(observed_ids)),
+        member_station_ids=tuple(sorted(str(reading.station_id) for reading in valid_readings)),
         member_count=len(valid_readings),
         weight_coverage=len(valid_readings) / 5.0,
         status=point.status,
