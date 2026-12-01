@@ -467,6 +467,9 @@ def _row_gates_pass(req: Any, feature_row: dict[str, Any], model: Any, model_res
         if isinstance(sport_evidence, dict)
         else None
     )
+    research_run_id = str(getattr(req, "research_run_id", "") or "").strip()
+    if not str(canonical_event_id or "").strip() or not research_run_id:
+        return False
     receipt_identity = {
         "model_artifact_id": getattr(model, "artifact_id", None),
         "artifact_checksum": getattr(model, "artifact_checksum", None),
@@ -474,7 +477,7 @@ def _row_gates_pass(req: Any, feature_row: dict[str, Any], model: Any, model_res
         "calibration_version": model_result.get("calibration_version"),
         "model_timestamp": model_result.get("model_timestamp"),
         "feature_row_hash": feature_row.get("row_inputs_hash"),
-        "research_run_id": str(getattr(req, "research_run_id", "")),
+        "research_run_id": research_run_id,
         "official_event_id": str(canonical_event_id or ""),
         "event_start_time_utc": str(getattr(req, "event_start_time_utc", "")),
         "source_snapshot_id": str(getattr(req, "source_snapshot_id", "")),
