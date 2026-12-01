@@ -40,7 +40,7 @@ jobs:
           case "$ACTIONS_ID_TOKEN_REQUEST_URL" in *\?*) separator='&' ;; esac
           issue_oidc_token() {
             local token_json
-            token_json="$(curl --silent --show-error --fail --connect-timeout 15 --max-time 30 \
+            token_json="$(curl --silent --show-error --fail --connect-timeout 15 --max-time 10 \
               --header "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
               "${ACTIONS_ID_TOKEN_REQUEST_URL}${separator}audience=${WOW_OIDC_AUDIENCE}")"
             python -c 'import json,sys; value=json.load(sys.stdin).get("value"); assert isinstance(value,str) and value.strip(); print(value.strip())' <<<"${token_json}"
@@ -61,7 +61,7 @@ jobs:
             slate_date="$(TZ=America/Chicago date -d "+${day_offset} days" +%F)"
             body="$(printf '{"requested_date":"%s","candidate_offset":0,"candidate_rotation":%s,"max_candidates":32}' "${slate_date}" "${rotation}")"
             oidc_token="$(issue_oidc_token)"
-            http_code="$(curl --silent --show-error --connect-timeout 20 --max-time 180 \
+            http_code="$(curl --silent --show-error --connect-timeout 20 --max-time 75 \
               --output "/tmp/nfl-forward-${slate_date}.json" --write-out '%{http_code}' \
               --request POST --header "Authorization: Bearer ${oidc_token}" \
               --header 'Content-Type: application/json' --data "${body}" \
