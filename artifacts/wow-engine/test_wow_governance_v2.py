@@ -35,7 +35,7 @@ def test_source_review_negative_suite_runs_on_pr_head():
         "test_provider_reject_persists_even_if_pr_moves_before_reread",
         "test_unclassified_http_holds_identify_safe_endpoint_without_provider_switch",
         "test_protected_qa_gemini_first_never_provider_shops_after_reject",
-        "test_gemini_38_approved_model_preserves_strict_semantic_contract",
+        "test_gemini_free_tier_model_preserves_strict_semantic_contract",
         "test_malformed_provider_envelopes_hold_without_unhandled_exception",
         "test_review_reservation_internal_error_is_typed_hold",
         "test_gemini_native_invalid_key_400_fails_over_but_generic_400_holds",
