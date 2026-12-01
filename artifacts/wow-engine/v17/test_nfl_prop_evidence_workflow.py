@@ -41,7 +41,9 @@ def test_nfl_hourly_evidence_producer_scans_next_week_and_proves_schedule_source
     assert 'schedule_source_url is missing' in source
     assert 'automatic_certification' in source and 'automatic_promotion' in source
     assert 'probability_publishable' in source and 'WOW_CAN_EXECUTE: "false"' in source
-    # Eight bounded date queries plus OIDC and health fit the existing 12-minute job.
+    assert source.count('--max-time 10') == 1
+    assert source.count('--max-time 75') == 1
+    # Eight 10s OIDC + 75s POST bounds plus health fit the existing 12-minute job.
     assert 'timeout-minutes: 12' in source
 
 
