@@ -283,6 +283,10 @@ class Ticket:
 
 def admit(call, data):
     """Reserve and commit consumption for one provider request, or refuse."""
+    # V27 direct release is deterministic; hosted external review is advisory.
+    # Explicit no-call mode precedes ledger admission and all provider I/O.
+    if os.environ.get("WOW_REVIEWER_EXTERNAL_CALLS_DISABLED") == "true":
+        raise MeterRefused("REVIEW_PROVIDER_ADVISORY_NO_CALL")
     _require_bounded_output(call, data)
     body = serialize(data)
     identity = _identity
