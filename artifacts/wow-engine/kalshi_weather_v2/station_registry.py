@@ -134,6 +134,7 @@ def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation
         latitude = float(metadata.get("latitude"))
         longitude = float(metadata.get("longitude"))
         elevation_ft = float(metadata.get("elevation_ft"))
+        weight = float(metadata.get("weight"))
     except (TypeError, ValueError):
         return False
     return (
@@ -153,7 +154,7 @@ def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation
         and metadata.get("sensor_installation_effective_dates") is None
         and metadata.get("metadata_source") == station.metadata_source
         and metadata.get("metadata_source_url") == station.metadata_source_url
-        and isclose(float(metadata.get("weight")), 0.2, abs_tol=1e-9)
+        and isclose(weight, 0.2, abs_tol=1e-9)
     )
 
 
