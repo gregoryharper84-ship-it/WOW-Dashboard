@@ -66,6 +66,11 @@ CLAUDE_REVIEW_FAMILY = re.compile(r"claude-sonnet-([3-5])(?:-([0-9]+))?\Z")
 GEMINI_STATIC_MODELS = FREE_TIER_GEMINI_MODELS
 CLAUDE_STATIC_MODELS = ("claude-sonnet-4-6",)
 MAX_REVIEW_MODELS = 3
+# A free-tier gemini-3.5-flash review was accepted but returned nothing within
+# 180s (run 46578778062; ledger quarantined it as PROVIDER_TRANSPORT): the
+# non-streaming API answers only after the model finishes thinking. One bounded
+# request, still no retry; must stay below the meter's STALE_CONSUMED_SECONDS.
+GEMINI_GENERATE_TIMEOUT_SECONDS = 600
 # Explicit Gemini output bound (#2136 B2). Headroom for thinking tokens, which
 # Gemini counts as output; a truncated review still fails closed (finishReason
 # must be STOP). Must not exceed PROVIDER_METER.OUTPUT_TOKEN_CEILING.
@@ -248,7 +253,7 @@ def _request_json_unmetered(url, *, token=None, data=None, headers=None, method=
     # A full untrusted source-diff review can exceed the former 60s Gemini
     # generation timeout (observed on PR #2374). Keep one bounded inference
     # request, no retry, and retain the existing fail-closed transport code.
-    timeout_seconds = 180 if endpoint == "GEMINI_API:POST:GENERATE_CONTENT" else 60
+    timeout_seconds = GEMINI_GENERATE_TIMEOUT_SECONDS if endpoint == "GEMINI_API:POST:GENERATE_CONTENT" else 60
     try:
         with HTTP_CLIENT.open(Request(url, data=body, headers=h, method=method), timeout=timeout_seconds) as response:
             raw = response.read(250000)
