@@ -24,19 +24,24 @@ def test_nfl_hourly_producer_rotates_over_actual_candidate_page_count():
     assert '"max_candidates":32' in source
 
 
-def test_nfl_hourly_evidence_producer_includes_thursday_on_tuesday_without_extra_route():
-    """The bounded local third day must be queried, not merely calculated."""
+def test_nfl_hourly_evidence_producer_scans_next_week_and_proves_schedule_source():
+    """Off-days must advance to the next active slate; empty source results are not silent-green."""
     repo_root = Path(__file__).resolve().parents[3]
     source = (repo_root / ".github" / "workflows" / "wow-v17-nfl-prop-forward-evidence.yml").read_text()
-    assert 'third_day="$(TZ=America/Chicago date -d \'+2 days\' +%F)"' in source
-    assert 'for slate_date in "${today}" "${tomorrow}" "${third_day}"; do' in source
+    assert 'for day_offset in $(seq 0 7); do' in source
+    assert 'slate_date="$(TZ=America/Chicago date -d "+${day_offset} days" +%F)"' in source
+    assert 'third_day=' not in source
     assert source.count('/internal/v17/nfl-prop-forward-evidence/acquire') == 1
     assert 'candidate_rotation' in source
     assert 'max_candidates' in source
     assert 'issue_oidc_token' in source
+    assert 'schedule_source_provider' in source
+    assert 'ESPN_NFL_SCOREBOARD_V1' in source
+    assert 'schedule_source_provider is missing' in source
+    assert 'schedule_source_url is missing' in source
     assert 'automatic_certification' in source and 'automatic_promotion' in source
     assert 'probability_publishable' in source and 'WOW_CAN_EXECUTE: "false"' in source
-    # Three bounded 180-second POSTs plus OIDC and health may exceed 10 minutes.
+    # Eight bounded date queries plus OIDC and health fit the existing 12-minute job.
     assert 'timeout-minutes: 12' in source
 
 
