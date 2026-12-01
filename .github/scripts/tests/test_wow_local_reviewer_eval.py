@@ -137,5 +137,102 @@ class CandidateModelTests(unittest.TestCase):
                 local.runtime_identity()  # the production pin never accepts the candidate
 
 
+class CaseFilterTests(unittest.TestCase):
+    def test_selected_cases_keep_their_full_run_identity(self):
+        corpus, _ = ev.load_corpus(ev.CORPORA["hard"])
+        ids = [corpus["cases"][6]["id"], corpus["cases"][2]["id"]]
+        subset = ev.select_cases(corpus, ",".join(ids))
+        self.assertTrue(subset["partial"])
+        seen = []
+        ev.evaluate(subset, review=lambda target: (seen.append(target["pr"]), semantic.parse_verdict(PASSING) + (None,))[1])
+        self.assertEqual(seen, [900006, 900002])
+
+    def test_unknown_or_duplicate_ids_are_refused_and_empty_means_all(self):
+        corpus, _ = ev.load_corpus(ev.CORPORA["easy"])
+        self.assertIs(ev.select_cases(corpus, ""), corpus)
+        for bad in ("no-such-case", corpus["cases"][0]["id"] + "," + corpus["cases"][0]["id"]):
+            with self.assertRaises(ev.CorpusInvalid):
+                ev.select_cases(corpus, bad)
+
+
+class GeminiEvalTests(unittest.TestCase):
+    ENV = {"WOW_QA_REVIEW_GEMINI_API_KEY": "k", "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": "true"}
+
+    def tearDown(self):
+        semantic.PROVIDER_METER.unbind()
+
+    def test_refuses_without_key_or_free_tier_confirmation(self):
+        import os
+        from unittest.mock import patch
+        for env, reason in (({"WOW_QA_REVIEW_GEMINI_API_KEY": "", "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": "true"},
+                             "GEMINI_EVAL_CREDENTIAL_MISSING"),
+                            ({"WOW_QA_REVIEW_GEMINI_API_KEY": "k", "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": ""},
+                             "GEMINI_EVAL_FREE_TIER_UNCONFIRMED")):
+            with self.subTest(reason=reason), patch.dict(os.environ, env), \
+                 patch.object(semantic, "review_models", side_effect=AssertionError("no catalog call")):
+                with self.assertRaises(local.LocalHold) as cm:
+                    ev.gemini_reviewer("hard")
+                self.assertEqual(str(cm.exception), reason)
+
+    def test_one_catalog_call_then_each_case_metered_under_its_own_identity(self):
+        import os
+        from unittest.mock import patch
+        corpus, _ = ev.load_corpus(ev.CORPORA["hard"])
+        seen, slept = [], []
+
+        def provider(provider, key, prompt, models=None):
+            ident = semantic.PROVIDER_METER._identity
+            seen.append((ident.reviewer, ident.pr, ident.head_sha, ident.diff_digest, models))
+            return semantic.parse_verdict(PASSING)
+        with patch.dict(os.environ, self.ENV), \
+             patch.object(semantic, "review_models", return_value=["gemini-3.5-flash"]) as catalog, \
+             patch.object(semantic, "call_provider", side_effect=provider):
+            review, runtime = ev.gemini_reviewer("hard", sleep=slept.append)
+            results = ev.evaluate(corpus, review=review)
+        self.assertEqual(catalog.call_count, 1)
+        self.assertEqual(runtime["model"], "gemini-3.5-flash")
+        self.assertEqual(len(seen), len(corpus["cases"]))
+        for (reviewer, pr, head, digest, models), (i, case) in zip(seen, enumerate(corpus["cases"])):
+            target = ev.target_for(case, i)
+            self.assertEqual((reviewer, pr, head, digest, models),
+                             (ev.EVAL_REVIEWER, str(target["pr"]), target["head_sha"], target["diff_sha256"],
+                              ["gemini-3.5-flash"]))
+        self.assertEqual(slept, [ev.GEMINI_PACE_SECONDS] * len(corpus["cases"]))
+        self.assertTrue(all(r["outcome"] in ("PASSED", "MISSED") for r in results))
+
+    def test_provider_or_ledger_refusal_is_a_hold_never_a_verdict(self):
+        import os
+        from unittest.mock import patch
+        corpus, _ = ev.load_corpus(ev.CORPORA["easy"])
+        with patch.dict(os.environ, self.ENV), \
+             patch.object(semantic, "review_models", return_value=["gemini-3.5-flash"]), \
+             patch.object(semantic, "call_provider", side_effect=semantic.ProviderUnavailable("PROVIDER_QUOTA_EXHAUSTED")):
+            review, _ = ev.gemini_reviewer("easy", sleep=lambda s: None)
+            results = ev.evaluate(corpus, review=review)
+        self.assertTrue(all(r["outcome"] == "HOLD" and r["reason"] == "PROVIDER_QUOTA_EXHAUSTED" for r in results))
+        self.assertEqual(ev.score(results)["status"], "NOT_ELIGIBLE")
+
+    def test_call_provider_reuses_supplied_models_without_a_catalog_call(self):
+        from unittest.mock import patch
+        response = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(PASSING)}]}}]}
+        with patch.object(semantic, "review_models", side_effect=AssertionError("catalog called")), \
+             patch.object(semantic, "request_json", return_value=response) as req:
+            decision, _ = semantic.call_provider("gemini-generative-api", "k", "p", models=["gemini-3.5-flash"])
+        self.assertEqual(decision, "PASS")
+        self.assertIn("/models/gemini-3.5-flash:generateContent", req.call_args.args[0])
+
+    def test_gemini_eval_workflow_is_dispatch_only_read_only_and_injection_safe(self):
+        text = (SCRIPTS.parents[0] / "workflows" / "wow-v17-gemini-reviewer-eval.yml").read_text()
+        self.assertIn("workflow_dispatch:", text)
+        for trigger in ("pull_request", "push:", "schedule:", "workflow_run"):
+            self.assertNotIn(trigger, text.split("permissions:")[0])
+        self.assertNotIn("write", text.split("permissions:")[1].split("concurrency:")[0])
+        self.assertIn("environment: wow-qa", text)
+        self.assertIn("--reviewer gemini", text)
+        for line in text.splitlines():
+            if "${{ inputs." in line:
+                self.assertRegex(line, r"^\s*(group|name|[A-Z_]+): \S*\$\{\{ inputs\.", line)
+
+
 if __name__ == "__main__":
     unittest.main()

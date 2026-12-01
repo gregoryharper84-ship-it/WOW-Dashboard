@@ -211,6 +211,40 @@ def github_refusal_class(exc):
     return "GITHUB_" + str(exc.code) + ":" + label + ":remaining=" + str(remaining if str(remaining).isdigit() else "unknown") + ":reset=" + reset
 
 
+def gemini_quota_class(exc):
+    """Fixed label for a Gemini 429 (diagnostics only; behaviour unchanged).
+
+    Reads Google's structured QuotaFailure/RetryInfo details so a per-day
+    exhaustion is distinguishable from per-minute throttling. Only fixed
+    words and digits are emitted; the body text is never logged.
+    """
+    try:
+        obj = json.loads(exc.read(8192).decode("utf-8", "replace"))
+        details = (obj.get("error") or {}).get("details") or []
+    except (OSError, AttributeError, ValueError, TypeError):
+        details = []
+    limits, retry = {}, "unknown"
+    for detail in details if type(details) is list else []:
+        if type(detail) is not dict:
+            continue
+        kind = str(detail.get("@type", ""))
+        if kind.endswith("google.rpc.QuotaFailure") and type(detail.get("violations")) is list:
+            for violation in detail["violations"]:
+                if type(violation) is not dict:
+                    continue
+                quota_id = str(violation.get("quotaId", ""))
+                window = "PER_DAY" if "PerDay" in quota_id else "PER_MINUTE" if "PerMinute" in quota_id else None
+                value = str(violation.get("quotaValue", ""))
+                if window and window not in limits:
+                    limits[window] = value if value.isdigit() and len(value) <= 12 else "unknown"
+        elif kind.endswith("google.rpc.RetryInfo"):
+            match = re.fullmatch(r"([0-9]{1,6})(?:\.[0-9]+)?s", str(detail.get("retryDelay", "")))
+            if match:
+                retry = match.group(1) + "s"
+    window = "PER_DAY" if "PER_DAY" in limits else "PER_MINUTE" if "PER_MINUTE" in limits else "UNKNOWN"
+    return "GEMINI_429:" + window + ":limit=" + limits.get(window, "unknown") + ":retry=" + retry
+
+
 def request_json(url, *, token=None, data=None, headers=None, method=None):
     """Every request both reviewers make. Provider requests are metered
     consume-before-transport by the shared quota ledger (#2136 B1); a
@@ -263,6 +297,8 @@ def _request_json_unmetered(url, *, token=None, data=None, headers=None, method=
               file=sys.stderr)
         if url.startswith("https://api.github.com/") and exc.code in (403, 429):
             print("REVIEW_HTTP_DIAGNOSTIC_DETAIL:" + github_refusal_class(exc), file=sys.stderr)
+        if url.startswith("https://generativelanguage.googleapis.com/") and exc.code == 429:
+            print("REVIEW_HTTP_DIAGNOSTIC_DETAIL:" + gemini_quota_class(exc), file=sys.stderr)
         is_provider = data is not None and not url.startswith("https://api.github.com/")
         if is_provider and exc.code in RETRYABLE_HTTP:
             raise ProviderUnavailable("PROVIDER_HTTP_" + str(exc.code)) from None
@@ -590,10 +626,12 @@ def review_models(provider, key, *, strict=False):
     return ordered[:MAX_REVIEW_MODELS]
 
 
-def call_provider(provider, key, prompt):
+def call_provider(provider, key, prompt, models=None):
+    """models: an already-discovered list (evaluation reuses one catalog call
+    across many cases); None discovers per call, as real reviews always do."""
     if provider == "anthropic-claude-api":
         url = "https://api.anthropic.com/v1/messages"
-        models = review_models(provider, key)
+        models = review_models(provider, key) if models is None else list(models)
         if not models:
             raise ProviderUnavailable("PROVIDER_MODEL_UNAVAILABLE")
         result = None
@@ -647,7 +685,7 @@ def call_provider(provider, key, prompt):
         # Explicit non-truncation stopping and unknown reason fail closed.
         raise Hold("CLAUDE_REVIEW_INCOMPLETE")
     elif provider == "gemini-generative-api":
-        models = review_models(provider, key)
+        models = review_models(provider, key) if models is None else list(models)
         if not models:
             raise ProviderUnavailable("PROVIDER_MODEL_UNAVAILABLE")
         result = None
@@ -815,6 +853,17 @@ def make_receipt(target, *, decision, reviewer, verdict, attempts, run_id, attem
             "run_id": int(run_id), "run_attempt": int(attempt), "reviewer_identity": reviewer,
             "credential_scope": "wow-qa", "decision": decision, "verdict": verdict,
             "attempts": attempts, "can_execute": False, "no_live_trading": True}
+
+
+def log_semantic_findings(receipt):
+    """Make validated findings readable in the job log (the artifact is not
+    always retrievable). One JSON line, ASCII-escaped, so untrusted model
+    text cannot start a new log line or a workflow command."""
+    verdict = receipt.get("verdict")
+    findings = verdict.get("findings") if type(verdict) is dict else None
+    if type(findings) is list and findings:
+        print("REVIEW_SEMANTIC_FINDINGS:" + json.dumps(findings, ensure_ascii=True, sort_keys=True,
+                                                       separators=(",", ":")), file=sys.stderr)
 
 
 def prior_semantic_reject(sha, read_token):
@@ -1137,6 +1186,7 @@ def main():
             receipt["decision"] = "HOLD"
             receipt["reason"] = str(exc)
     Path("wow-independent-security-decision.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
+    log_semantic_findings(receipt)
     if receipt.get("owner_review_instruction"):
         print("OWNER_SECURITY_REVIEW_REQUIRED: " + receipt["owner_review_instruction"], file=sys.stderr)
         print("After genuine signed-in GitHub review, dispatch this exact PR/SHA from protected main.", file=sys.stderr)

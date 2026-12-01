@@ -219,3 +219,80 @@ class GithubRefusalClassTests(unittest.TestCase):
         self.assertEqual(str(cm.exception), "GITHUB_HTTP_403")
         self.assertIn("REVIEW_HTTP_DIAGNOSTIC_DETAIL:GITHUB_403:PRIMARY_RATE_LIMIT", stderr.getvalue())
 
+
+class GeminiQuotaClassTests(unittest.TestCase):
+    URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
+
+    def _err(self, body):
+        return HTTPError(self.URL, 429, "too many", {}, io.BytesIO(json.dumps(body).encode()))
+
+    @staticmethod
+    def _body(quota_id, value="20", delay="36.5s"):
+        return {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "secret-ish text",
+                          "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                       "violations": [{"quotaId": quota_id, "quotaValue": value}]},
+                                      {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]}}
+
+    def test_per_day_and_per_minute_are_distinguished(self):
+        cases = (("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "GEMINI_429:PER_DAY:limit=20:retry=36s"),
+                 ("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "GEMINI_429:PER_MINUTE:limit=20:retry=36s"))
+        for quota_id, expected in cases:
+            with self.subTest(quota_id=quota_id):
+                self.assertEqual(m.gemini_quota_class(self._err(self._body(quota_id))), expected)
+
+    def test_unstructured_or_hostile_body_is_unknown_and_never_echoed(self):
+        self.assertEqual(m.gemini_quota_class(self._err({"error": {"message": "x"}})),
+                         "GEMINI_429:UNKNOWN:limit=unknown:retry=unknown")
+        label = m.gemini_quota_class(self._err(self._body("PerDay\n::stop-commands::x", value="9;rm", delay="1s\n")))
+        self.assertEqual(label, "GEMINI_429:PER_DAY:limit=unknown:retry=unknown")
+        err = HTTPError(self.URL, 429, "x", {}, io.BytesIO(b"not json"))
+        self.assertEqual(m.gemini_quota_class(err), "GEMINI_429:UNKNOWN:limit=unknown:retry=unknown")
+
+    def test_gemini_429_still_unavailable_and_logs_the_class(self):
+        import contextlib
+        err = self._err(self._body("GenerateRequestsPerDayPerProjectPerModel-FreeTier"))
+        stderr = io.StringIO()
+        with patch.object(m.HTTP_CLIENT, "open", side_effect=err), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(m.ProviderUnavailable) as cm:
+                m._request_json_unmetered(self.URL, data={"contents": []}, method="POST")
+        self.assertEqual(str(cm.exception), "PROVIDER_HTTP_429")
+        self.assertIn("REVIEW_HTTP_DIAGNOSTIC_DETAIL:GEMINI_429:PER_DAY:limit=20:retry=36s", stderr.getvalue())
+        self.assertNotIn("secret-ish", stderr.getvalue())
+
+
+class SemanticFindingsLogTests(unittest.TestCase):
+    def _log(self, receipt):
+        import contextlib
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            m.log_semantic_findings(receipt)
+        return stderr.getvalue()
+
+    def test_findings_are_one_escaped_line(self):
+        finding = {"severity": "high", "category": "governance", "file": "docs/x.md",
+                   "detail": "line1\n::set-output name=x::y\u2028", "evidence": "e"}
+        out = self._log({"verdict": {"findings": [finding]}})
+        self.assertEqual(out.count("\n"), 1)
+        self.assertTrue(out.startswith("REVIEW_SEMANTIC_FINDINGS:"))
+        self.assertNotIn("\u2028", out)
+        self.assertEqual(json.loads(out.split(":", 1)[1])[0]["category"], "governance")
+
+    def test_no_findings_logs_nothing(self):
+        self.assertEqual(self._log({"verdict": {"findings": []}}), "")
+        self.assertEqual(self._log({"decision": "HOLD"}), "")
+
+
+class ReviewerReadTokenWorkflowTests(unittest.TestCase):
+    WF = ROOT / ".github" / "workflows" / "wow-v17-simple-security-review.yml"
+
+    def test_reads_use_a_read_only_app_token_with_github_token_fallback(self):
+        text = self.WF.read_text()
+        step = text.split("id: qa_read", 1)[1].split("- name:", 1)[0]
+        self.assertIn("continue-on-error: true", step)
+        perms = [l.strip() for l in step.splitlines() if l.strip().startswith("permission-")]
+        self.assertEqual(sorted(perms), ["permission-checks: read", "permission-contents: read",
+                                         "permission-pull-requests: read"])
+        self.assertIn("GH_READ_TOKEN: ${{ steps.qa_read.outputs.token || github.token }}", text)
+        # Publishing still uses its own separately minted checks-write token.
+        self.assertIn("QA_APP_TOKEN: ${{ steps.qa.outputs.token }}", text)
+

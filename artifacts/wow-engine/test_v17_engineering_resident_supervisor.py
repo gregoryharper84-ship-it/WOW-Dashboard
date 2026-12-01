@@ -100,8 +100,9 @@ class FakeClient:
         rows = self.open_pr_pages[page - 1] if page <= len(self.open_pr_pages) else []
         return rows, page < len(self.open_pr_pages), len(self.open_pr_pages) > 1
 
-    def dispatch(self, issue, *, dispatch_id=""):
+    def dispatch(self, issue, *, dispatch_id="", reason="RESIDENT_SUPERVISOR_NEXT_TASK"):
         self.sent.append(issue)
+        self.dispatch_reasons = getattr(self, "dispatch_reasons", []) + [reason]
 
     def provider_admission(self):
         return self.provider_state
@@ -240,6 +241,24 @@ def test_unreadable_provider_status_fails_closed():
     client.provider_admission = unavailable
     assert dispatch_once(client, store, MANIFEST) == "PROVIDER_STATUS_UNVERIFIED"
     assert not client.sent and store.attempts == 0
+
+
+def test_stale_key_missing_receipt_allows_one_bounded_credential_recheck_probe():
+    """#1021/B02: a restored secret must not deadlock behind an old receipt."""
+    client, store = FakeClient(), FakeRedis()
+    client.provider_state = "PROVIDER_CREDENTIAL_RECHECK_DUE"
+    assert dispatch_once(client, store, MANIFEST) == "DISPATCHED_TO_PROTECTED_ENGINEERING_WORKFLOW"
+    assert len(client.sent) == 1 and store.attempts == 1
+    assert client.dispatch_reasons == ["CREDENTIAL_RECHECK_PROBE"]
+    claim = json.loads(store.get(PENDING_DISPATCH_KEY))
+    assert claim["credential_recheck_probe"] is True
+    assert claim["provider_admission"] == "PROVIDER_CREDENTIAL_RECHECK_DUE"
+    assert claim["can_execute"] is False
+    # The pending handoff fences a second cycle: no duplicate probe dispatch.
+    store.stored.pop(LOCK_KEY)  # the 180s resident lease expired between cycles
+    assert dispatch_once(client, store, MANIFEST) == "DISPATCH_RECONCILIATION_REQUIRED"
+    assert len(client.sent) == 1
+    assert store.attempts == 1
 
 
 def test_provider_recovery_dispatches_once_and_preserves_existing_cap():
