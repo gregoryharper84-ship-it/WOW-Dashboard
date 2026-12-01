@@ -132,3 +132,5 @@
 - [NFLverse close proxy encoded game identity](nflverse-close-proxy-team-identity-2026-11-12.md) — a canonical nflverse `game_id` encodes AWAY_HOME; validate source participant fields before historical spread metrics, fail row-scoped on disagreement, retain red/green tests; upstream nfldata license scope remains unverified.
 - [Market-history first-seen and immutable legacy references](market-history-first-seen-2026-11-12.md) — validate fetched_at before kickoff and as-of read; invalid stored OPEN/CLOSE may suppress new references and contaminate downstream spread research unless both derivation and readers reject them; preserve original append-only ledger.
 - [NBA maintenance response contract](nba-maintenance-response-contract.md) — `BASKETBALL_MODEL_MAINTENANCE_FAILED` has two distinct nonpublishable shapes: wrapper-level fixed HTTP 500 and a per-sport `BLOCKED` row under `rows`; clients must inspect both.
+
+- [Offline prop source provenance — 2026-11-30](offline-prop-source-provenance-2026-11-30.md) — artifact-authored status strings are not evidence; require trusted server-side capture and rights verification; default to HOLD when absent.
