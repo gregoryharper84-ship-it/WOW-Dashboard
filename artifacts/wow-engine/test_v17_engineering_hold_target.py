@@ -261,3 +261,88 @@ def test_latest_independent_hold_revalidated_just_before_dispatch():
     assert 'source_check_name="WOW Release Authority exact-head"' in section
     assert section.index('latest_authored=') < section.index('gh workflow run wow-v17-chatgpt-engineering-worker.yml')
     assert 'SOURCE_CHECK_ID: ${{ steps.resolve.outputs.source_check_id }}' in section
+
+
+def test_transport_failure_recovers_via_complete_search_inventory():
+    row = pr()
+    def fetch(path):
+        if '/pulls?' in path:
+            raise h.Blocked('GITHUB_READ_FAILED:HTTPError')
+        if path.startswith('/search/issues?'):
+            return {'total_count': 1, 'incomplete_results': False,
+                    'items': [{'number': 101, 'user': row['user'], 'pull_request': {}}]}
+        if path == BASE + '/pulls/101':
+            return row
+        if '/commits/' + S1 + '/check-runs' in path:
+            return {'total_count': 1, 'check_runs': [check()]}
+        raise AssertionError(path)
+    assert select(fetch=fetch)['targets'][0]['head_sha'] == S1
+
+
+def test_search_fallback_refuses_incomplete_inventory():
+    def fetch(path):
+        if '/pulls?' in path:
+            raise h.Blocked('GITHUB_READ_FAILED:HTTPError')
+        return {'total_count': 1, 'incomplete_results': True, 'items': []}
+    with pytest.raises(h.Blocked, match='FALLBACK_SEARCH_INCOMPLETE'):
+        select(fetch=fetch)
+
+
+def test_search_fallback_cannot_route_spoofed_app():
+    row = pr(author='owner')
+    def fetch(path):
+        if '/pulls?' in path:
+            raise h.Blocked('GITHUB_READ_FAILED:HTTPError')
+        if path.startswith('/search/issues?'):
+            return {'total_count': 1, 'incomplete_results': False,
+                    'items': [{'number': 101, 'user': {'login': h.APP_AUTHOR}, 'pull_request': {}}]}
+        if path == BASE + '/pulls/101':
+            return row
+        raise AssertionError(path)
+    assert select(fetch=fetch)['targets'] == []
+
+
+def test_qa_app_token_is_minted_before_any_pull_request_read():
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/wow-v17-independent-qa-check.yml").read_text()
+    token_at = workflow.index("name: Mint checks-only App token")
+    target_at = workflow.index("name: Resolve one exact-head QA target")
+    assert token_at < target_at
+    token = workflow[token_at:target_at]
+    assert "permission-pull-requests: read" in token
+    assert "permission-contents: read" in token
+    assert "permission-actions: read" in token
+    assert "permission-checks: write" in token
+    target = workflow[target_at:workflow.index("name: Preserve automatic QA target resolution HOLD", target_at)]
+    assert "GH_TOKEN: \${{ steps.app_token.outputs.token }}" in target
+    decide_at = workflow.index("name: Decide at exact head")
+    decide = workflow[decide_at:workflow.index("name: Preserve terminal QA decision", decide_at)]
+    assert "GH_TOKEN: \${{ steps.app_token.outputs.token }}" in decide
+    assert "GH_TOKEN: \${{ github.token }}" not in target + decide
+
+
+def test_qa_external_reviewer_no_call_is_a_policy_not_a_qa_failure():
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/wow-v17-independent-qa-check.yml").read_text()
+    assert 'WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"' in workflow
+    policy_at = workflow.index("name: Select exact-head review policy")
+    receipt_at = workflow.index("name: Build immutable QA review-policy receipt", policy_at)
+    policy = workflow[policy_at:receipt_at]
+    assert "EXTERNAL_CALLS_DISABLED:" in policy
+    assert "mode=legacy" in policy
+    assert "global_active=false" in policy
+    assert "REVIEW_PROVIDER_ADVISORY_NO_CALL" in policy
+    decide_at = workflow.index("name: Decide at exact head")
+    terminal_at = workflow.index("name: Preserve terminal QA decision", decide_at)
+    decide = workflow[decide_at:terminal_at]
+    assert 'if [ "\${GLOBAL_REVIEW_ACTIVE:-false}" = "true" ] && [ "$REVIEW_ACTIVE" = "true" ]; then args+=(--current-review-active); fi' in decide
+
+
+def test_simple_security_review_records_no_call_without_running_provider():
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/wow-v17-simple-security-review.yml").read_text()
+    assert 'WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"' in workflow
+    assert "REVIEW_PROVIDER_ADVISORY_NO_CALL" in workflow
+    assert "inputs.preflight_only == true && env.WOW_REVIEWER_EXTERNAL_CALLS_DISABLED != 'true'" in workflow
+    assert "inputs.preflight_only != true && env.WOW_REVIEWER_EXTERNAL_CALLS_DISABLED != 'true'" in workflow
+

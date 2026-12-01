@@ -178,6 +178,22 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_ENDPOINT_UNCLASSIFIED")
         self.assertEqual(self.events, [])
 
+
+    def test_v27_advisory_policy_refuses_every_external_provider_before_network(self):
+        with patch.dict(os.environ, {"WOW_REVIEWER_EXTERNAL_CALLS_DISABLED": "true"}):
+            for url, body in (
+                (ANTHROPIC_CAT, None), (GEMINI_CAT, None),
+                (GEMINI_GEN, GEN_BODY),
+                (ANTHROPIC_MSG, {"model": "claude-sonnet-4-6", "max_tokens": 1024}),
+            ):
+                with self.subTest(url=url):
+                    with self.assertRaises(m.ProviderUnavailable) as cm:
+                        self._send(url, data=body)
+                    self.assertEqual(str(cm.exception), "REVIEW_PROVIDER_ADVISORY_NO_CALL")
+                    self.assertEqual(self.events, [])
+            self._send(GITHUB)
+            self.assertEqual(self.names(), ["network"])
+
     # -- admission ---------------------------------------------------------
     def test_consumption_is_committed_before_any_byte_is_sent(self):
         body = {"model": "claude-sonnet-4-6", "max_tokens": 6144, "messages": []}

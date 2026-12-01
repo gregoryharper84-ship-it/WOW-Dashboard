@@ -283,6 +283,9 @@ class Ticket:
 
 def admit(call, data):
     """Reserve and commit consumption for one provider request, or refuse."""
+    # Owner V27 no-call: semantic review is advisory; never send provider bytes.
+    if os.environ.get("WOW_REVIEWER_EXTERNAL_CALLS_DISABLED") == "true":
+        raise MeterRefused("REVIEW_PROVIDER_ADVISORY_NO_CALL")
     _require_bounded_output(call, data)
     body = serialize(data)
     identity = _identity

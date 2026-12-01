@@ -37,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: wow-qa
+    env:
+      WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"
     steps:
       - name: Checkout trusted protected main only
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -56,6 +58,11 @@ jobs:
           python -m unittest discover -s .github/scripts/tests -p test_wow_simple_security_review.py -q
           python -m unittest discover -s .github/scripts/tests -p test_wow_v28_reviewer_app_preflight.py -q
           python -m unittest discover -s .github/scripts/tests -p test_wow_v28_gemini_qa_bridge.py -q
+      - name: Record advisory no-call
+        if: env.WOW_REVIEWER_EXTERNAL_CALLS_DISABLED == 'true'
+        run: |
+          echo "::notice::REVIEW_PROVIDER_ADVISORY_NO_CALL: external semantic review is disabled; no verdict produced."
+          echo "REVIEW_PROVIDER_ADVISORY_NO_CALL can_execute=false" >> "$GITHUB_STEP_SUMMARY"
       - name: Mint separate QA App checks-only token
         if: inputs.preflight_only != true
         id: qa
@@ -73,14 +80,14 @@ jobs:
         run: python .github/scripts/wow_v28_reviewer_app_preflight.py
 
       - name: Authenticate Gemini model without generating content
-        if: inputs.preflight_only == true
+        if: inputs.preflight_only == true && env.WOW_REVIEWER_EXTERNAL_CALLS_DISABLED != 'true'
         env:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
           WOW_QA_GEMINI_MODEL: ${{ vars.WOW_QA_GEMINI_MODEL }}
           WOW_REVIEWER_QUOTA_CONTROLLER_DSN: ${{ secrets.WOW_REVIEWER_QUOTA_CONTROLLER_DSN }}
         run: python .github/scripts/wow_simple_security_review.py --preflight
       - name: Review exact PR diff and publish QA App check
-        if: inputs.preflight_only != true
+        if: inputs.preflight_only != true && env.WOW_REVIEWER_EXTERNAL_CALLS_DISABLED != 'true'
         env:
           GH_READ_TOKEN: ${{ github.token }}
           QA_APP_TOKEN: ${{ steps.qa.outputs.token }}

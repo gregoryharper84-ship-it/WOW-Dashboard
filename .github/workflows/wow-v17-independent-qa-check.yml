@@ -57,6 +57,8 @@ jobs:
     # not red. Once bound, a missing key fails closed in the identity step below.
     if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main' && vars.WOW_QA_APP_ID != '' && (github.event_name != 'workflow_run' || github.event.workflow_run.pull_requests[0]) && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'wow-v17-trusted-governance-gate' || (vars.WOW_QA_INDEPENDENT_REVIEW_ACTIVE != 'true' && vars.WOW_QA_ZERO_CREDIT_MODE != 'true'))
     environment: wow-qa
+    env:
+      WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -93,6 +95,18 @@ jobs:
             exit 1
           fi
 
+      - name: Mint checks-only App token
+        id: app_token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-checks: write
+          permission-pull-requests: read
+          permission-contents: read
+          permission-actions: read
+
       - name: Resolve one exact-head QA target
         id: target
         # Automatic callbacks are checks on protected main, not the PR head.
@@ -101,7 +115,7 @@ jobs:
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr_number }}
           INPUT_HEAD_SHA: ${{ inputs.head_sha }}
@@ -148,16 +162,6 @@ jobs:
           echo "::warning::QA_AUTOMATIC_TARGET_HOLD: PR source unreadable or invalid; no independent QA App check published."
           echo "QA_AUTOMATIC_TARGET_HOLD production_verified=false can_execute=false (no exact-head QA PASS)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Mint checks-only App token
-        id: app_token
-        if: steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
-        with:
-          app-id: ${{ vars.WOW_QA_APP_ID }}
-          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
-          repositories: WOW-Dashboard
-          permission-checks: write
-
       - name: Select exact-head review policy
         id: policy
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
@@ -166,6 +170,7 @@ jobs:
         env:
           REVIEW_ACTIVATION: ${{ vars.WOW_QA_INDEPENDENT_REVIEW_ACTIVE }}
           ZERO_CREDIT_ACTIVATION: ${{ vars.WOW_QA_ZERO_CREDIT_MODE }}
+          EXTERNAL_CALLS_DISABLED: ${{ env.WOW_REVIEWER_EXTERNAL_CALLS_DISABLED }}
           CANARY_REQUESTED: ${{ inputs.independent_review_canary }}
           CANARY_PR: ${{ vars.WOW_QA_INDEPENDENT_REVIEW_CANARY_PR }}
           CANARY_SHA: ${{ vars.WOW_QA_INDEPENDENT_REVIEW_CANARY_SHA }}
@@ -187,9 +192,19 @@ jobs:
           if [ "$zero_credit_active" = "true" ] && [ "$global_active" = "true" ]; then
             echo "::error::QA_REVIEW_MODES_CONFLICT"; exit 1
           fi
+          case "${EXTERNAL_CALLS_DISABLED:-}" in
+            true) external_calls_disabled=true ;;
+            ""|false) external_calls_disabled=false ;;
+            *) echo "::error::QA_REVIEW_EXTERNAL_CALL_POLICY_INVALID"; exit 1 ;;
+          esac
           if [ "$zero_credit_active" = "true" ]; then
             [ "${CANARY_REQUESTED:-false}" != "true" ] || { echo "::error::QA_ZERO_CREDIT_CANARY_CONFLICT"; exit 1; }
             mode=zero_credit
+          elif [ "$EXTERNAL_CALLS_DISABLED" = "true" ]; then
+            mode=legacy
+            global_active=false
+            echo "::notice::REVIEW_PROVIDER_ADVISORY_NO_CALL: external semantic review disabled; deterministic exact-head checks remain mandatory."
+            echo "REVIEW_PROVIDER_ADVISORY_NO_CALL can_execute=false" >> "$GITHUB_STEP_SUMMARY"
           elif [ "$global_active" = "true" ]; then
             mode=independent
           elif [ "${CANARY_REQUESTED:-false}" = "true" ]; then
@@ -293,7 +308,7 @@ jobs:
         if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
@@ -339,7 +354,7 @@ jobs:
         if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           EXPECTED_HEAD_REF: ${{ steps.capture.outputs.head_ref }}
@@ -412,7 +427,7 @@ jobs:
         if: steps.source_review_artifact.outputs.artifact-id != '' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token }}
           REVIEWER_APP_TOKEN: ${{ steps.reviewer_app.outputs.token }}
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
         run: |
@@ -427,7 +442,7 @@ jobs:
         if: steps.source_review_artifact.outputs.artifact-id != '' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token }}
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
         run: |
           set -euo pipefail
@@ -441,7 +456,7 @@ jobs:
         if: steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           REVIEW_ACTIVE: ${{ steps.policy.outputs.review_active }}
@@ -456,7 +471,9 @@ jobs:
           evidence="$out/evidence-$PR_NUMBER.json"
           args=(gather --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --expected-head "$HEAD_SHA"
             --qa-policy-json "$RUNNER_TEMP/wow-v17-qa-review-policy.json")
-          [ "${GLOBAL_REVIEW_ACTIVE:-false}" != "true" ] || args+=(--current-review-active)
+          if [ "${GLOBAL_REVIEW_ACTIVE:-false}" = "true" ] && [ "$REVIEW_ACTIVE" = "true" ]; then
+            args+=(--current-review-active)
+          fi
           [ "${ZERO_CREDIT_ACTIVE:-false}" != "true" ] || args+=(--zero-credit-policy-enabled)
           if [ "$REVIEW_ACTIVE" = "true" ]; then
             [[ "$SOURCE_REVIEW_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || {
