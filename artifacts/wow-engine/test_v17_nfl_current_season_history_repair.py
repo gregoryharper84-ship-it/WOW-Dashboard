@@ -510,6 +510,10 @@ def test_publishable_nfl_champion_keeps_certified_model_reason(monkeypatch):
         "feature_schema_mismatch",
         "artifact_identity_mismatch",
         "execution_enabled",
+        "calibration_receipt_missing",
+        "calibration_receipt_probability_mismatch",
+        "calibrated_bounds_invalid",
+        "calibrated_pair_not_normalized",
     ),
 )
 def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, failure):
@@ -529,6 +533,16 @@ def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, 
         feature["feature_schema_version"] = "UNEXPECTED_SCHEMA"
     elif failure == "artifact_identity_mismatch":
         model_result["model_artifact_id"] = "different-artifact"
+    elif failure == "calibration_receipt_missing":
+        model_result["calibration_operation_receipt"] = None
+    elif failure == "calibration_receipt_probability_mismatch":
+        model_result["calibrated_home_probability"] = 0.58
+    elif failure == "calibrated_bounds_invalid":
+        model_result["calibrated_home_lower_bound"] = 0.70
+        model_result["calibration_operation_receipt"]["calibrated_home_lower_bound"] = 0.70
+    elif failure == "calibrated_pair_not_normalized":
+        model_result["calibrated_away_probability"] = 0.30
+        model_result["calibration_operation_receipt"]["calibrated_away_probability"] = 0.30
     else:
         model_result["can_execute"] = True
 
