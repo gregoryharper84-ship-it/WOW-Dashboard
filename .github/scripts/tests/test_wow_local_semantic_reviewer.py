@@ -169,6 +169,12 @@ class LocalReviewerTests(unittest.TestCase):
         receipt = json.loads(out.read_text())
         self.assertEqual((receipt["decision"], receipt["head_sha"], receipt["runtime"]["model_digest"]),
                          ("PASS", "a" * 40, DIGEST))
+        stdout = io.StringIO()
+        with patch.dict(os.environ, env), patch.object(semantic, "capture", return_value=TARGET), \
+             patch.object(local._OPENER, "open", side_effect=FakeRuntime()), patch("sys.stdout", stdout):
+            local.main(["--pr", "7", "--head-sha", "a" * 40, "--output", str(out)])
+        logged = [line for line in stdout.getvalue().splitlines() if line.startswith("LOCAL_SEMANTIC_RECEIPT:")]
+        self.assertEqual(json.loads(logged[0].split(":", 1)[1]), json.loads(out.read_text()))
 
 
 if __name__ == "__main__":

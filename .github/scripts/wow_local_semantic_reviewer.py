@@ -198,6 +198,9 @@ def main(argv=None):
         code = 1
     args.output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print("LOCAL_SEMANTIC_REVIEW:" + receipt["decision"] + ":" + str((receipt.get("usage") or {}).get("wall_seconds")))
+    # The receipt holds no secret (public PR text, runtime identity, counts);
+    # mirror it to the job log so it is readable without artifact access.
+    print("LOCAL_SEMANTIC_RECEIPT:" + json.dumps(receipt, sort_keys=True, separators=(",", ":")))
     return code
 
 
