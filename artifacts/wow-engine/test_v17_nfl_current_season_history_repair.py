@@ -526,3 +526,52 @@ def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, 
     assert result["probability_publishable"] is False
     assert result["row_gates_pass"] is False
     assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize("concurrent_row_gates_pass", (True, False))
+def test_concurrent_duplicate_insert_reuses_winning_immutable_row_without_upgrading_gates(
+    monkeypatch, concurrent_row_gates_pass,
+):
+    """A uniqueness race re-reads the winner; absent/false row gates stay held."""
+    monkeypatch.setattr(specialist, "_prediction_feature_row", lambda **_kwargs: _feature(2, 2))
+    _patch_model(monkeypatch, publishable=True)
+    db = _DB()
+    insert = db.predictions
+    select_calls = {"n": 0}
+
+    def concurrent_execute():
+        if insert.mode == "select":
+            select_calls["n"] += 1
+            if select_calls["n"] == 1:
+                insert.mode = None
+                return SimpleNamespace(data=[])
+            matches = [
+                row for row in insert.rows
+                if row.get("prediction_identity_key") == insert.identity_key
+            ]
+            insert.mode = None
+            return SimpleNamespace(data=matches[:1])
+
+        assert insert.mode == "insert"
+        winner = {
+            **insert.payload,
+            "score_snapshot_id": "score-concurrent-winner",
+            "event_prediction_id": "prediction-concurrent-winner",
+        }
+        if not concurrent_row_gates_pass:
+            winner["model_output_snapshot"]["row_gates_pass"] = False
+        insert.rows.append(winner)
+        insert.mode = None
+        raise RuntimeError("concurrent writer won immutable identity insert")
+
+    monkeypatch.setattr(insert, "execute", concurrent_execute)
+    result = specialist.score_nfl_team_event(_req(), db=db)
+
+    assert select_calls["n"] == 2
+    assert len(insert.rows) == 1
+    assert result["prediction_reused"] is True
+    assert result["event_prediction_id"] == "prediction-concurrent-winner"
+    assert result["row_gates_pass"] is concurrent_row_gates_pass
+    assert result["model_probability_publishable"] is concurrent_row_gates_pass
+    assert result["probability_publishable"] is concurrent_row_gates_pass
+    assert result["can_execute"] is False
