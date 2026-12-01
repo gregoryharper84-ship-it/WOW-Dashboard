@@ -183,6 +183,8 @@ def _database_station_rows():
                 "weight": 0.2,
                 "role": "INDEX_MEMBER_ONLY",
                 "settlement_authority": False,
+                "settlement_source_family": "KALSHI_WEATHER_INDEX",
+                "product_id": "MIAWINDEX",
             },
             "can_execute": False,
         }
