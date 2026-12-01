@@ -3,11 +3,20 @@
 # Synthetic corpus only: reads no PR, writes nothing to GitHub, grants nothing.
 name: wow-v17-local-reviewer-eval
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Corpus tier to evaluate
+        required: true
+        default: easy
+        type: choice
+        options:
+          - easy
+          - hard
 permissions:
   contents: read
 concurrency:
-  group: wow-v17-local-reviewer-eval
+  group: wow-v17-local-reviewer-eval-${{ inputs.tier }}
   cancel-in-progress: false
 jobs:
   local-reviewer-eval:
@@ -65,12 +74,14 @@ jobs:
           nproc; free -g | head -2; df -h "$RUNNER_TEMP" | tail -1
       - name: Evaluate the corpus with the pinned local reviewer
         shell: bash
-        run: python .github/scripts/wow_local_reviewer_eval.py --output "$RUNNER_TEMP/local-reviewer-eval.json"
+        env:
+          TIER: ${{ inputs.tier }}
+        run: python .github/scripts/wow_local_reviewer_eval.py --tier "$TIER" --output "$RUNNER_TEMP/local-reviewer-eval.json"
       - name: Upload evaluation receipt (evidence only)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: wow-local-reviewer-eval-${{ github.run_id }}
+          name: wow-local-reviewer-eval-${{ inputs.tier }}-${{ github.run_id }}
           path: ${{ runner.temp }}/local-reviewer-eval.json
           if-no-files-found: warn
           retention-days: 90
