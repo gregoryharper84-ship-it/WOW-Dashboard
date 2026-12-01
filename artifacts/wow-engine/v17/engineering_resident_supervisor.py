@@ -24,7 +24,10 @@ from urllib.parse import parse_qs, urlparse
 
 from v17.engineering_dispatch_queue import _validate_manifest
 from v17.amrt_operational_lanes import dispatch_preflight
-from v17.engineering_provider_failover import resident_provider_admission
+from v17.engineering_provider_failover import (
+    PROVIDER_CREDENTIAL_RECHECK_DUE,
+    resident_provider_admission,
+)
 from v17.engineering_remote_fallback import assert_no_remote_writer
 
 LOG = logging.getLogger("wow.v17.engineering_resident_supervisor")
@@ -300,7 +303,13 @@ class GitHubTransport:
         )
         return result, has_next, has_pagination_link
 
-    def dispatch(self, issue: dict[str, Any], *, dispatch_id: str = "") -> None:
+    def dispatch(
+        self,
+        issue: dict[str, Any],
+        *,
+        dispatch_id: str = "",
+        reason: str = "RESIDENT_SUPERVISOR_NEXT_TASK",
+    ) -> None:
         group = str(issue.get("lease_group") or "GLOBAL")
         incident = str(issue["issue_number"])
         if issue.get("severity") == "P0":
@@ -315,7 +324,7 @@ class GitHubTransport:
             f"/repos/{self.repo}/actions/workflows/{PROVIDER_WORKFLOW}/dispatches",
             {"ref": "main", "inputs": {
                 "force_provider": "auto",
-                "reason": "RESIDENT_SUPERVISOR_NEXT_TASK",
+                "reason": reason,
                 "target_incident": incident,
                 "lease_group": group,
                 **({"resident_dispatch_id": dispatch_id} if dispatch_id else {}),
@@ -506,11 +515,15 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
     except Exception:
         return "PROVIDER_STATUS_UNVERIFIED"
     if not isinstance(provider_state, str) or provider_state not in {
-        "PROVIDER_ADMITTED", "PROVIDER_QUOTA_BLOCKED", "PROVIDER_THROTTLED",
+        "PROVIDER_ADMITTED", PROVIDER_CREDENTIAL_RECHECK_DUE,
+        "PROVIDER_QUOTA_BLOCKED", "PROVIDER_THROTTLED",
         "PROVIDER_RECOVERY_UNVERIFIED",
     }:
         return "PROVIDER_STATUS_UNVERIFIED"
-    if provider_state != "PROVIDER_ADMITTED":
+    # A bounded KEY_MISSING re-probe is the only non-admitted state allowed to
+    # dispatch. It sends exactly one probe; the dispatcher's fresh receipt then
+    # governs the next cycle, and billing/quota/auth breakers never reach here.
+    if provider_state not in {"PROVIDER_ADMITTED", PROVIDER_CREDENTIAL_RECHECK_DUE}:
         return provider_state
     # An incident already at PR/review or retry cap must not starve every
     # other approved incident. Keep one shared writer and do not duplicate PRs.
@@ -561,12 +574,15 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
             has_attempt_cap = True
             skipped.add(issue_number)
             continue
+        recheck_probe = provider_state == PROVIDER_CREDENTIAL_RECHECK_DUE
         claim = {
             "issue_number": issue_number,
             "lease_group": str(issue.get("lease_group") or "GLOBAL"),
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "attempts_before": attempts, "counted": False,
             "dispatch_id": owner,
+            "provider_admission": provider_state,
+            "credential_recheck_probe": recheck_probe,
             "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
         }
         encoded = json.dumps(claim, sort_keys=True)
@@ -581,7 +597,15 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
         if not reserved:
             return "DISPATCH_RECONCILIATION_REQUIRED"
         try:
-            client.dispatch(issue, dispatch_id=owner)
+            client.dispatch(
+                issue,
+                dispatch_id=owner,
+                reason=(
+                    "CREDENTIAL_RECHECK_PROBE"
+                    if recheck_probe
+                    else "RESIDENT_SUPERVISOR_NEXT_TASK"
+                ),
+            )
         except Exception:
             return "DISPATCH_RECONCILIATION_REQUIRED"
         if not count_accepted_dispatch(redis_client, encoded, claim):
