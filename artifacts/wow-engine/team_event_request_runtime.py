@@ -593,7 +593,8 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
     install_nhl_fitted_registry_provider(db_client_fn)
     if os.getenv("WOW_V17_ACTIVE", "0") == "1":
         install_nfl_team_event_publication(v17_team_event_base)
-        install_basketball_model_maintenance_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn)
+        install_basketball_model_maintenance_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn,
+                                                   event_api=event_api)
         install_ncaaf_model_maintenance_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn)
         if not any(getattr(r, "path", None) == "/internal/v17/nfl-forward-shadow" for r in app.router.routes):
             @app.post("/internal/v17/nfl-forward-shadow", dependencies=[scout_route_auth_dependency(auth_dependency)], operation_id="runWowV17NflForwardShadow")
