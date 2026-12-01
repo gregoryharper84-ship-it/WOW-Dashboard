@@ -28,7 +28,7 @@ GOOD = {"decision": "PASS", "summary": "reviewed all changed code and safeguards
 
 class TestGeminiQaBridge(unittest.TestCase):
     def test_verified_model_pin_and_no_silent_substitution(self):
-        self.assertEqual(bridge.MODEL, "gemini-3.8-flash")
+        self.assertEqual(bridge.MODEL, "gemini-3.5-flash")
         env = {"WOW_QA_REVIEW_GEMINI_API_KEY": "fake",
                "WOW_QA_GEMINI_MODEL": "gemini-3.7-flash",
                "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": "true"}
