@@ -120,7 +120,7 @@ MIAMI_INDEX_STATIONS = (
         longitude=-80.1111666667,
         elevation_ft=19.0,
         timezone="America/New_York",
-        metadata_source="FAA_CHART_SUPPLEMENT_2025-10-02+FAA_DTPP_2026-11-26",
+        metadata_source="FAA_CHART_SUPPLEMENT_2025-10-02",
         metadata_source_url=FAA_KPMP_SUPPLEMENT_URL,
         metadata_effective_from="2025-10-02T00:00:00Z",
     ),

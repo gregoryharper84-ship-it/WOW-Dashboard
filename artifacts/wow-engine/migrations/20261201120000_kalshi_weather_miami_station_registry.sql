@@ -174,10 +174,11 @@ values
     'product_id', 'MIAWINDEX',
     'weight', 0.2,
     'metadata_effective_from_basis', 'SOURCE_DOCUMENT_EFFECTIVE_DATE_NOT_SENSOR_INSTALL_DATE',
-    'metadata_source', 'FAA_CHART_SUPPLEMENT_2025-10-02+FAA_DTPP_2026-11-26',
+    'metadata_source', 'FAA_CHART_SUPPLEMENT_2025-10-02',
     'metadata_source_url', 'https://aeronav.faa.gov/Upload_313-d/supplements/CS_SE_20251002.pdf',
     'coordinate_source_url', 'https://aeronav.faa.gov/Upload_313-d/supplements/CS_SE_20251002.pdf',
-    'elevation_source_url', 'https://aeronav.faa.gov/d-tpp/2612/05972L15.PDF',
+    'elevation_source_url', 'https://aeronav.faa.gov/Upload_313-d/supplements/CS_SE_20251002.pdf',
+    'corroborating_elevation_source_url', 'https://aeronav.faa.gov/d-tpp/2612/05972L15.PDF',
     'weather_data_source', 'ASOS',
     'rights_note', 'Do not use embedded upstream observations as a direct predictive feed without separate rights verification'
   ),

@@ -353,3 +353,20 @@ def test_miami_occurrence_must_be_exactly_five_minutes_after_observation_minute_
     with pytest.raises(ContractRuleAcquisitionError) as exc:
         parse_hourly_temperature_rule(package, index_city="miami", expected_location="Miami")
     assert "MIAMI_INDEX_SETTLEMENT_PUBLICATION_LAG_MISMATCH" in exc.value.blockers
+
+
+
+def test_live_station_registry_blocks_unreviewed_effective_metadata_revision():
+    rows = _database_station_rows()
+    revised = dict(rows[0])
+    revised["station_profile_id"] = "miami-index-member-kmia-20261127"
+    revised["metadata_effective_from"] = "2026-11-27T00:00:00Z"
+    revised["observed_at"] = "2026-11-27T00:00:00Z"
+    revised["station_metadata"] = dict(rows[0]["station_metadata"])
+    revised["station_metadata"]["latitude"] = 26.0
+    with pytest.raises(MiamiIndexIdentityError) as exc:
+        load_miami_station_registry(
+            _RegistryClient([*rows, revised]),
+            as_of="2026-12-01T00:00:00Z",
+        )
+    assert exc.value.code == "MIAMI_STATION_REGISTRY_METADATA_INVALID"

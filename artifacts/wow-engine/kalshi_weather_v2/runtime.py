@@ -371,6 +371,7 @@ def settle_hourly_prediction(
             contract.get("settlement_authority") != "KALSHI"
             or contract.get("settlement_source_family") != "KALSHI_WEATHER_INDEX"
             or contract.get("settlement_product_id") != "MIAWINDEX"
+            or "MIAWINDEX.PDF" not in str(contract.get("contract_terms_url") or "").upper()
             or contract.get("upstream_data_provider") != "SYNOPTIC_DATA"
             or contract.get("settlement_source") != "Synoptic Data"
             or contract.get("settlement_location_code") != "KALSHI_WEATHER_INDEX:MIAMI"
