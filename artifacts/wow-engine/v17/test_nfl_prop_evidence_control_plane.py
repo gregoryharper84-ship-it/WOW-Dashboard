@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -552,3 +553,11 @@ def test_embedded_injury_report_age_rechecked_even_if_snapshot_just_captured(mon
     assert result["already_captured"] == 0
     assert result["persisted"] == 1
     assert result["can_execute"] is False
+
+
+
+def test_nfl_prop_acquisition_failure_codes_are_registered():
+    registry = Path(__file__).resolve().parents[1] / "docs" / "failure_codes.md"
+    text = registry.read_text(encoding="utf-8")
+    assert "`NFL_PROP_SCHEDULE_SOURCE_UNAVAILABLE`" in text
+    assert "`NFL_PROP_DISCOVERY_FAILED`" in text
