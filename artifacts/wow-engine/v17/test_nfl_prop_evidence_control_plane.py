@@ -308,9 +308,22 @@ def test_discovery_failure_is_typed_and_never_claims_a_schedule_provider(monkeyp
 
     assert result["status"] == "DATA_UNOBTAINABLE"
     assert result["discovery_state"] == "SOURCE_UNAVAILABLE"
+    assert result["blockers"] == ["NFL_PROP_DISCOVERY_FAILED:RuntimeError"]
+    assert result["source_diagnostics"][0]["code"] == "NFL_PROP_DISCOVERY_FAILED"
     assert result["schedule_source_provider"] is None
     assert result["schedule_source_url"] is None
     assert result["can_execute"] is False
+
+
+def test_malformed_scoreboard_response_has_typed_schedule_source_failure(monkeypatch):
+    monkeypatch.setattr(subject, "_json", lambda *_a, **_k: {"events": None})
+
+    with pytest.raises(subject.NFLPropScheduleSourceUnavailable) as error:
+        subject._pregame_events(
+            "2026-09-28", now=NOW, http_get=lambda *_a, **_k: object(),
+        )
+
+    assert error.value.code == "NFL_PROP_SCHEDULE_SOURCE_UNAVAILABLE"
 
 
 def test_pregame_discovery_rejects_events_within_thirty_minutes(monkeypatch):
