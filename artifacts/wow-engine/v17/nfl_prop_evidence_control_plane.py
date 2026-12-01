@@ -35,6 +35,12 @@ PLATFORM = "ESPN_NFL_IDENTITY_NFLVERSE_STATS_FORWARD_V1"
 SCOREBOARD_URL = nfl.ESPN_SCOREBOARD_URL
 SCHEDULE_SOURCE_PROVIDER = "ESPN_NFL_SCOREBOARD_V1"
 ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/{team_id}/roster"
+
+
+class NFLPropScheduleSourceUnavailable(RuntimeError):
+    """Canonical ESPN schedule source unavailable or malformed."""
+
+    code = "NFL_PROP_SCHEDULE_SOURCE_UNAVAILABLE"
 STAT_TYPES = ("PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD")
 POSITION_STATS: dict[str, tuple[str, ...]] = {
     "QB": ("PASSING_YARDS", "RUSHING_YARDS", "ANYTIME_TD"),
@@ -107,7 +113,12 @@ def _json(url: str, *, http_get: Callable[..., Any], params: dict[str, Any] | No
 
 def _pregame_events(requested_date: str, *, now: datetime, http_get: Callable[..., Any]) -> list[dict[str, Any]]:
     date_key = requested_date.replace("-", "")
-    payload = _json(SCOREBOARD_URL, http_get=http_get, params={"dates": date_key, "limit": 100})
+    try:
+        payload = _json(SCOREBOARD_URL, http_get=http_get, params={"dates": date_key, "limit": 100})
+    except Exception as exc:
+        raise NFLPropScheduleSourceUnavailable("ESPN NFL scoreboard request failed") from exc
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("events"), list):
+        raise NFLPropScheduleSourceUnavailable("ESPN NFL scoreboard response lacks an events list")
     events: list[dict[str, Any]] = []
     for raw in payload.get("events") or []:
         if not isinstance(raw, Mapping):
@@ -337,9 +348,10 @@ def acquire_nfl_forward_evidence_batch(
     except Exception as exc:
         result["status"] = "DATA_UNOBTAINABLE"
         result["discovery_state"] = "SOURCE_UNAVAILABLE"
-        result["blockers"] = [getattr(exc, "code", f"NFL_PROP_DISCOVERY_FAILED:{type(exc).__name__}")]
+        failure_code = str(getattr(exc, "code", f"NFL_PROP_DISCOVERY_FAILED:{type(exc).__name__}"))
+        result["blockers"] = [failure_code]
         result["source_diagnostics"] = [{
-            "code": "NFL_SCHEDULE_SOURCE_UNAVAILABLE",
+            "code": failure_code.split(":", 1)[0],
             "provider": SCHEDULE_SOURCE_PROVIDER,
             "detail": type(exc).__name__,
         }]
