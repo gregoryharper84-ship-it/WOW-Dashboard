@@ -279,3 +279,34 @@ def test_miami_series_mismatch_fails_closed():
     with pytest.raises(ContractRuleAcquisitionError) as exc:
         parse_hourly_temperature_rule(mismatched, index_city="miami", expected_location="Miami")
     assert "MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH" in exc.value.blockers
+
+
+
+def test_miami_index_accepts_four_contributors_when_published_status_is_normal():
+    identity = validate_miami_index_point(
+        _point(MIAMI_INDEX_MEMBER_IDS[:4], status="normal", contributors=4)
+    )
+    assert identity.member_count == 4
+    assert identity.weight_coverage == 0.8
+    assert identity.status == "normal"
+
+
+def test_miami_index_rejects_unapproved_member_feed():
+    readings = list(_point(MIAMI_INDEX_MEMBER_IDS).station_readings)
+    readings[0] = WeatherIndexStationReading(
+        station_id=readings[0].station_id,
+        code="ok",
+        source="unlicensed-provider",
+        temp_f=Decimal("82.0"),
+        raw={"station_id": readings[0].station_id, "code": "ok", "source": "unlicensed-provider"},
+    )
+    point = WeatherIndexPoint(
+        timestamp_ms=1796144400000,
+        value_f=Decimal("82.00"),
+        status="normal",
+        contributors=5,
+        station_readings=tuple(readings),
+    )
+    with pytest.raises(MiamiIndexIdentityError) as exc:
+        validate_miami_index_point(point)
+    assert exc.value.code == "MIAMI_INDEX_MEMBER_READING_INVALID"

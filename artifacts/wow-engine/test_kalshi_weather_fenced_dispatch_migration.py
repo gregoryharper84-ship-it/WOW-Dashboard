@@ -25,6 +25,8 @@ def test_claim_and_finish_are_atomic_rpc_functions():
     assert "claim_wow_kalshi_weather_collection_dispatch" in sql
     assert "finish_wow_kalshi_weather_collection_dispatch" in sql
     assert "for update skip locked" in sql
+    assert "lease_expires_at <= v_now" in sql
+    assert "lease_owner = null" in sql
     assert "lease_owner" in sql
     assert "fencing_token" in sql
     assert "lease_expires_at" in sql

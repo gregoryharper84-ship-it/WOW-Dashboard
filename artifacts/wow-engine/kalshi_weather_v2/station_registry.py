@@ -253,9 +253,6 @@ def validate_miami_index_point(
         raise MiamiIndexIdentityError("MIAMI_INDEX_CONTRIBUTORS_BELOW_80_PERCENT")
     if len(valid_readings) > 5:
         raise MiamiIndexIdentityError("MIAMI_INDEX_CONTRIBUTOR_COUNT_INVALID")
-    if point.status == "normal" and len(valid_readings) != 5:
-        raise MiamiIndexIdentityError("MIAMI_INDEX_NORMAL_STATUS_REQUIRES_FIVE_MEMBERS")
-
     return MiamiIndexIdentity(
         settlement_authority="KALSHI",
         settlement_source_family="KALSHI_WEATHER_INDEX",
