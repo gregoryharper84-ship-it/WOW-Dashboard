@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from .contract_rule_acquisition import ContractRuleAcquisitionError, FrozenContractRulePackage
 from .contract_resolver import resolve_weather_contract
 from .models import ContractSnapshot
+from .station_registry import MIAMI_INDEX_MEMBER_IDS
 
 
 # Hourly Weather Index contracts are point-in-time index contracts, not daily
@@ -73,6 +74,11 @@ class ParsedHourlyTemperatureRule:
     rule_snapshot_id: str
     ticker: str
     can_execute: bool = False
+    settlement_authority: str = "KALSHI"
+    settlement_source_family: str = "KALSHI_WEATHER_INDEX"
+    upstream_data_provider: str = ""
+    settlement_product_id: str | None = None
+    settlement_member_station_ids: tuple[str, ...] = ()
 
     def to_contract_snapshot(self, package: FrozenContractRulePackage) -> ContractSnapshot:
         market = package.market_rules
@@ -89,6 +95,11 @@ class ParsedHourlyTemperatureRule:
             "observation_window": f"POINT_IN_TIME:{self.observation_time_utc}",
             "timezone": self.timezone,
             "settlement_source": self.settlement_source,
+            "settlement_authority": self.settlement_authority,
+            "settlement_source_family": self.settlement_source_family,
+            "upstream_data_provider": self.upstream_data_provider,
+            "settlement_product_id": self.settlement_product_id,
+            "settlement_member_station_ids": self.settlement_member_station_ids,
             "settlement_location_type": "SOURCE_LOCATION_CODE",
             "settlement_location_code": self.settlement_location_code,
             "settlement_station_id": None,
@@ -123,6 +134,8 @@ def parse_hourly_temperature_rule(
     """
     index_city = _clean_city(index_city)
     market = package.market_rules
+    if index_city == "miami" and str(package.series_ticker or "").upper() != "KXTEMPMIAH":
+        raise _ambiguous("MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH")
     raw_market = market.raw_market
     raw_event = package.raw_event
     combined = market.combined_rule_text
@@ -185,6 +198,11 @@ def parse_hourly_temperature_rule(
         rule_snapshot_id=market.rule_snapshot_id,
         ticker=market.ticker,
         can_execute=False,
+        settlement_authority="KALSHI",
+        settlement_source_family="KALSHI_WEATHER_INDEX",
+        upstream_data_provider="_".join(source.upper().split()),
+        settlement_product_id="MIAWINDEX" if index_city == "miami" else None,
+        settlement_member_station_ids=MIAMI_INDEX_MEMBER_IDS if index_city == "miami" else (),
     )
 
 

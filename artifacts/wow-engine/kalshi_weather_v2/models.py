@@ -42,6 +42,11 @@ class ContractSnapshot:
     settlement_location_code: str | None = None
     settlement_latitude: float | None = None
     settlement_longitude: float | None = None
+    settlement_authority: str | None = None
+    settlement_source_family: str | None = None
+    upstream_data_provider: str | None = None
+    settlement_product_id: str | None = None
+    settlement_member_station_ids: Sequence[str] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
