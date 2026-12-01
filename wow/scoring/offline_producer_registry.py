@@ -1,5 +1,4 @@
 import json
-import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -57,12 +56,10 @@ class V17OfflinePropProducerRegistry:
         verify_source_parquets: bool | None = None,
     ) -> EvidenceVerificationReport:
         manifest_path = manifest_path if manifest_path.is_absolute() else repo_root / manifest_path
+        # Fail closed: Parquet + feeder-receipt verification is ON by default.
+        # Env cannot silently skip; only an explicit False from isolated unit tests opts out.
         if verify_source_parquets is None:
-            verify_source_parquets = os.getenv("WOW_VERIFY_SOURCE_PARQUETS", "").strip().lower() in {
-                "1",
-                "true",
-                "yes",
-            }
+            verify_source_parquets = True
         return verify_v17_producer_enrollment(
             manifest_path=manifest_path,
             repo_root=repo_root,
