@@ -219,3 +219,18 @@ class GithubRefusalClassTests(unittest.TestCase):
         self.assertEqual(str(cm.exception), "GITHUB_HTTP_403")
         self.assertIn("REVIEW_HTTP_DIAGNOSTIC_DETAIL:GITHUB_403:PRIMARY_RATE_LIMIT", stderr.getvalue())
 
+
+class ReviewerReadTokenWorkflowTests(unittest.TestCase):
+    WF = ROOT / ".github" / "workflows" / "wow-v17-simple-security-review.yml"
+
+    def test_reads_use_a_read_only_app_token_with_github_token_fallback(self):
+        text = self.WF.read_text()
+        step = text.split("id: qa_read", 1)[1].split("- name:", 1)[0]
+        self.assertIn("continue-on-error: true", step)
+        perms = [l.strip() for l in step.splitlines() if l.strip().startswith("permission-")]
+        self.assertEqual(sorted(perms), ["permission-checks: read", "permission-contents: read",
+                                         "permission-pull-requests: read"])
+        self.assertIn("GH_READ_TOKEN: ${{ steps.qa_read.outputs.token || github.token }}", text)
+        # Publishing still uses its own separately minted checks-write token.
+        self.assertIn("QA_APP_TOKEN: ${{ steps.qa.outputs.token }}", text)
+
