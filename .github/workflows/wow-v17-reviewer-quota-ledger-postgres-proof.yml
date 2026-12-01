@@ -10,6 +10,8 @@ on:
       - 'artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py'
       - 'artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql'
       - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py'
+      - '.github/scripts/wow_reviewer_provider_meter.py'
+      - 'artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py'
 # This lane produces checksummed evidence (sha256sum over source files and
 # the test/evidence outputs), not a cryptographically signed attestation --
 # there is no actions/attest step and no OIDC usage, so id-token/
@@ -74,34 +76,39 @@ jobs:
           python-version: '3.11'
       - name: Install pinned test dependencies
         run: python -m pip install 'psycopg[binary]==3.2.10' 'pytest==8.4.2'
-      - name: Prepare ephemeral local PostgreSQL roles
+      - name: Prepare ephemeral local PostgreSQL deployer (Supabase-faithful)
         shell: bash
         run: |
           set -euo pipefail
-          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_quota_owner NOLOGIN;"
-          # Isolated CI only: both application-facing roles get a *real
-          # authenticated PostgreSQL login* so tests exercise genuine
-          # server-side privilege enforcement under their own sessions,
-          # never a superuser standing in for them. Never reuse these
-          # passwords or grants in production.
-          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_quota_auditor NOLOGIN;"
-          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_auditor LOGIN PASSWORD 'CI_LEDGER_AUDITOR_EPHEMERAL_ONLY';"
-          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_quota_controller NOLOGIN;"
-          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_controller LOGIN PASSWORD 'CI_LEDGER_CONTROLLER_EPHEMERAL_ONLY';"
+          # Mirror Supabase (#2136 B1): pgcrypto lives in an `extensions`
+          # schema, and the migration is applied by a NON-superuser role with
+          # CREATEROLE that creates the ledger roles itself. A superuser
+          # deployer hid three privilege failures that broke the real target.
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE SCHEMA extensions; CREATE EXTENSION pgcrypto SCHEMA extensions;"
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_ci_deployer LOGIN CREATEROLE PASSWORD 'CI_DEPLOYER_EPHEMERAL_ONLY';"
+          psql -X -v ON_ERROR_STOP=1 -c "GRANT CREATE ON DATABASE wow_reviewer_quota_test TO wow_ci_deployer;"
       - name: Apply review schema ONLY to isolated local PostgreSQL
         shell: bash
         run: |
           set -euo pipefail
           test "$PGDATABASE" = wow_reviewer_quota_test
           test "$PGHOST" = localhost
-          psql -X -v ON_ERROR_STOP=1 \
+          PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
             -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+          # Isolated CI only: both application-facing roles get a *real
+          # authenticated PostgreSQL login* so tests exercise genuine
+          # server-side privilege enforcement under their own sessions,
+          # never a superuser standing in for them. Never reuse these
+          # passwords or grants in production.
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_auditor LOGIN PASSWORD 'CI_LEDGER_AUDITOR_EPHEMERAL_ONLY';"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_controller LOGIN PASSWORD 'CI_LEDGER_CONTROLLER_EPHEMERAL_ONLY';"
       - name: Run real two-connection PostgreSQL ledger regressions
         shell: bash
         run: |
           set -euo pipefail
           python -m pytest -q --confcutdir=artifacts/wow-engine/tests \
             artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
             --junitxml=release-evidence/junit.xml \
             2>&1 | tee release-evidence/pytest.log
       - name: Fail if any mandatory test was skipped
@@ -122,6 +129,8 @@ jobs:
             artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py \
             artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql \
             artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
+            .github/scripts/wow_reviewer_provider_meter.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
             > release-evidence/source-hashes.txt
           (cd release-evidence && sha256sum source-identity.txt source-hashes.txt junit.xml pytest.log 2>/dev/null || true) \
             > release-evidence/evidence-hashes.txt

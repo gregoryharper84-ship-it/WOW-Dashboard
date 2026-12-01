@@ -821,3 +821,30 @@ def test_failed_scope_lock_call_does_not_poison_the_connection(ledger):
         ledger.acquire_scope_lock("gemini", "wow-poison", None)  # type: ignore[arg-type]
     assert ledger._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
     assert ledger.circuit_open("gemini", "wow-poison") is False
+
+
+# -- Portability (#2136 B1): identity hashing must not depend on pgcrypto's
+# schema (Supabase installs it in `extensions`, not `public`) and must hash
+# the exact UTF-8 bytes Python hashes, including backslashes and non-ASCII.
+def test_canonical_key_parity_for_backslash_and_non_ascii_fields(ledger, auditor_ledger):
+    _window(auditor_ledger, "w1")
+    ident = _ident(policy="policy\\x41\\\\v2", model="modèle-ü-\\001", payload_digest="ends-with-\\")
+    r = ledger.reserve(**ident)
+    assert r.logical_request_key == canonical_request_key(**{f: ident[f] for f in IDENTITY_FIELDS})
+
+
+def test_every_ledger_table_has_rls_and_no_anon_style_access(admin_conn):
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.relname, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'wow_reviewer_quota' AND c.relkind = 'r' ORDER BY 1"
+        )
+        rows = cur.fetchall()
+        cur.execute(
+            "SELECT count(*) FROM information_schema.role_table_grants "
+            "WHERE table_schema = 'wow_reviewer_quota' AND grantee = 'PUBLIC'"
+        )
+        (public_grants,) = cur.fetchone()
+    admin_conn.commit()
+    assert len(rows) == 5 and all(enabled for _, enabled in rows), rows
+    assert public_grants == 0

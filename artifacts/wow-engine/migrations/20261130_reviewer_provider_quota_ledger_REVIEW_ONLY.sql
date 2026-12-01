@@ -1,13 +1,15 @@
--- Incident #2136 (reviewer continuity) — isolated candidate, review-required.
--- This schema is a NEW, isolated capability. It does not patch any existing
--- production ledger and is not wired into the live reviewer dispatcher.
+-- Incident #2136 (reviewer continuity) — isolated wow_reviewer_quota schema.
+-- It does not patch any existing production ledger. Since Phase B1 (#2939)
+-- both reviewer entrypoints meter every provider request through it via
+-- .github/scripts/wow_reviewer_provider_meter.py. Hosting (owner decision,
+-- 2026-11-30): the wow-engine-validation Supabase project, not the
+-- production WOW datastore.
 --
 -- Purpose: let a future reviewer provider call be *safely metered* so a
 -- crash, retry, or entitlement renewal can never cause a duplicate paid
 -- call, a silent quota overrun, or an automatic retry of a request whose
--- outcome is unknown. This module enforces zero-spend by construction: it
--- contains no network/HTTP client, only ledger state. Never run against a
--- production database; isolated ephemeral PostgreSQL only.
+-- outcome is unknown. The schema contains no network/HTTP client, only
+-- ledger state.
 --
 -- Hardening pass 1 (2026-11-30): all state transitions moved into
 -- SECURITY DEFINER functions owned by wow_quota_owner. wow_quota_controller
@@ -45,7 +47,7 @@
 -- RESERVE audit event records the full attempt identity context so each
 -- attempt is reconstructable from the append-only log alone.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- No extension dependency: sha256() and gen_random_uuid() are core (PG 13+).
 
 CREATE SCHEMA IF NOT EXISTS wow_reviewer_quota;
 REVOKE ALL ON SCHEMA wow_reviewer_quota FROM PUBLIC;
@@ -62,10 +64,27 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'wow_quota_auditor') THEN
         CREATE ROLE wow_quota_auditor NOLOGIN;
     END IF;
+    -- #2136 B1 (Supabase): the deploying role there is a non-superuser with
+    -- CREATEROLE, which gets ADMIN on roles it creates but not SET, so the
+    -- OWNER TO wow_quota_owner statements below failed with "must be able to
+    -- SET ROLE". Grant SET only -- INHERIT FALSE, so the deployer never
+    -- silently holds the owner's privileges. A no-op for a superuser.
+    IF NOT pg_has_role(current_user, 'wow_quota_owner', 'SET') THEN
+        EXECUTE format('GRANT wow_quota_owner TO %I WITH SET TRUE, INHERIT FALSE', current_user);
+    END IF;
 END
 $$;
 
 GRANT USAGE ON SCHEMA wow_reviewer_quota TO wow_quota_owner, wow_quota_controller, wow_quota_auditor;
+-- The owning role must hold CREATE on the schema to own objects in it
+-- (a superuser deployer bypasses this check; Supabase's does not).
+GRANT CREATE ON SCHEMA wow_reviewer_quota TO wow_quota_owner;
+
+-- Create every object below AS the owning role, so it owns its tables and
+-- functions from birth and issues their grants itself. A non-superuser
+-- deployer (Supabase) can neither own-transfer into nor grant on objects it
+-- does not own; a superuser deployer (CI) ends up with the same ownership.
+SET ROLE wow_quota_owner;
 
 -- Property 1 & 6 (lock fencing): shared provider/project scope locking.
 -- This is a separate, standalone leadership/heartbeat lease -- not the
@@ -177,6 +196,26 @@ ALTER TABLE wow_reviewer_quota.quarantine_resolution OWNER TO wow_quota_owner;
 -- beyond SELECT. All mutation goes through SECURITY DEFINER functions.
 GRANT SELECT ON ALL TABLES IN SCHEMA wow_reviewer_quota TO wow_quota_controller, wow_quota_auditor;
 
+-- RLS on every ledger table (engineering contract section 8), with read-only
+-- policies for the two ledger roles. The owner, under which every
+-- SECURITY DEFINER mutation runs, is unaffected (RLS is not FORCEd); no
+-- other role, including anon/authenticated, has any grant or policy.
+ALTER TABLE wow_reviewer_quota.provider_scope_lock ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.provider_scope_lock;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.provider_scope_lock FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.quota_window ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.quota_window;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.quota_window FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.reservation ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.reservation;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.reservation FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.audit_log ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.audit_log;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.audit_log FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.quarantine_resolution ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.quarantine_resolution;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.quarantine_resolution FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+
 -- ---------------------------------------------------------------------
 -- fn_audit: internal helper. Always stamps session_user as actor.
 -- ---------------------------------------------------------------------
@@ -207,38 +246,22 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_canonical_request_key(
     p_policy text, p_payload_digest text
 ) RETURNS text
 LANGUAGE plpgsql IMMUTABLE AS $$
--- digest()'s first argument must be bytea; an untyped string *literal*
--- coerces to bytea automatically during overload resolution, but a
--- concrete text-typed expression like COALESCE(...) does not, so each
--- call below casts explicitly. This was originally LANGUAGE sql, which
--- the planner inlines into the caller -- and inlining this particular
--- nested-digest()/concatenation expression somehow re-broke the second
--- argument's literal-type resolution into "digest(bytea, unknown) does
--- not exist", a different failure from the one the ::bytea casts fixed.
--- Confirmed live in CI both times. Switching to plpgsql (never inlined
--- the same way) sidesteps the inlining-specific quirk rather than
--- chasing its exact cause.
+-- #2136 B1 portability: core sha256() (PostgreSQL 11+), not pgcrypto. Supabase
+-- installs pgcrypto in the `extensions` schema, so the previous
+-- schema-qualified pgcrypto calls failed there on every reservation. Each
+-- field is converted with convert_to(..., 'UTF8') -- the exact bytes the
+-- Python mirror hashes -- never a text::bytea cast, which parses backslash
+-- escapes and rejected or re-encoded any field containing a backslash.
 DECLARE
-    v_sha256 constant text := 'sha256';
-    v_hex constant text := 'hex';
+    v_parts text[] := ARRAY[p_repo, p_pr, p_head_sha, p_base_sha, p_diff_digest, p_reviewer,
+                            p_provider, p_project_scope, p_model, p_policy, p_payload_digest];
+    v_joined text := '';
+    v_part text;
 BEGIN
-    RETURN encode(
-        public.digest(
-            (encode(public.digest(COALESCE(p_repo, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_pr, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_head_sha, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_base_sha, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_diff_digest, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_reviewer, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_provider, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_project_scope, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_model, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_policy, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_payload_digest, '')::bytea, v_sha256), v_hex))::bytea,
-            v_sha256
-        ),
-        v_hex
-    );
+    FOREACH v_part IN ARRAY v_parts LOOP
+        v_joined := v_joined || encode(sha256(convert_to(COALESCE(v_part, ''), 'UTF8')), 'hex');
+    END LOOP;
+    RETURN encode(sha256(convert_to(v_joined, 'UTF8')), 'hex');
 END;
 $$;
 -- Owned by wow_quota_owner so that fn_reserve -- itself running as
@@ -710,3 +733,5 @@ $$;
 ALTER FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(text, text, text) OWNER TO wow_quota_owner;
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(text, text, text) TO wow_quota_auditor;
+
+RESET ROLE;
