@@ -53,14 +53,8 @@ SLATE_TZ = "UTC"
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _isolated_registry():
-    original = dict(TEAM_EVENT_BRIDGES)
-    TEAM_EVENT_BRIDGES.clear()
-    try:
-        yield
-    finally:
-        TEAM_EVENT_BRIDGES.clear()
-        TEAM_EVENT_BRIDGES.update(original)
+def _isolated_registry(clean_team_event_registry):
+    yield
 
 
 @pytest.fixture(autouse=True)
