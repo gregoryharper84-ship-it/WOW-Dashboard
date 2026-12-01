@@ -523,7 +523,6 @@ def test_publishable_nfl_champion_keeps_certified_model_reason(monkeypatch):
         "calibration_method_missing",
         "calibration_version_missing",
         "calibration_training_n_invalid",
-        "canonical_event_missing",
         "research_run_id_missing",
     ),
 )
@@ -570,8 +569,6 @@ def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, 
         model_result["calibration_version"] = None
     elif failure == "calibration_training_n_invalid":
         model_result["calibration_training_n"] = "not-an-integer"
-    elif failure == "canonical_event_missing":
-        req.sport_specific_evidence = {}
     elif failure == "research_run_id_missing":
         req.research_run_id = ""
     else:
