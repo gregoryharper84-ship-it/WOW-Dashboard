@@ -68,3 +68,27 @@ def _discovery_source_env_isolation():
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def isolated_team_event_registry():
+    """Keep the process-global team-event bridge registry out of test coupling.
+
+    install_team_event_bridge_runtime() mutates TEAM_EVENT_BRIDGES, _INSTALLED and
+    the base runtime's score entrypoint for the whole process. Snapshot and
+    restore those three around every test so one installer-driven test cannot
+    change what a later test sees. The /health route overlay is not touched:
+    this fixture never installs it.
+    """
+    from v17 import team_event_bridge_runtime as bridges
+
+    bridges_before = dict(bridges.TEAM_EVENT_BRIDGES)
+    installed_before = bridges._INSTALLED
+    score_before = bridges._base_runtime.score_team_event_request
+    try:
+        yield bridges
+    finally:
+        bridges.TEAM_EVENT_BRIDGES.clear()
+        bridges.TEAM_EVENT_BRIDGES.update(bridges_before)
+        bridges._INSTALLED = installed_before
+        bridges._base_runtime.score_team_event_request = score_before

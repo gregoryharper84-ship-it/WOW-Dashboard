@@ -190,29 +190,6 @@ def test_llp_requester_team_event_is_controlled_by_llp():
     assert result["controlling_engine_identity"] == LLP_TEAM_BETTING_ENGINE
 
 
-@pytest.fixture
-def isolated_team_event_registry():
-    """Restore the process-global bridge registry around one test.
-
-    install_team_event_bridge_runtime() mutates TEAM_EVENT_BRIDGES and _INSTALLED
-    for the whole process. Without restoration, an earlier test can make a sport
-    appear registered here and turn a genuine unavailable-capability assertion
-    into a missing-inputs assertion.
-    """
-    from v17 import team_event_bridge_runtime as bridges
-
-    snapshot_bridges = dict(bridges.TEAM_EVENT_BRIDGES)
-    snapshot_installed = bridges._INSTALLED
-    snapshot_score = bridges._base_runtime.score_team_event_request
-    try:
-        yield bridges
-    finally:
-        bridges.TEAM_EVENT_BRIDGES.clear()
-        bridges.TEAM_EVENT_BRIDGES.update(snapshot_bridges)
-        bridges._INSTALLED = snapshot_installed
-        bridges._base_runtime.score_team_event_request = snapshot_score
-
-
 def test_unsupported_sport_fails_closed_without_probability(isolated_team_event_registry):
     # NBA now has a registered production bridge. Temporarily unregister it so
     # this test proves the genuinely unavailable-capability path; the fixture
