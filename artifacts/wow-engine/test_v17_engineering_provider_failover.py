@@ -30,6 +30,73 @@ def test_resident_admission_retains_persistent_breaker_but_does_not_infer_transi
     assert module.resident_provider_admission(route, updated_at="invalid", now=now) == "PROVIDER_STATUS_UNVERIFIED"
 
 
+def test_credential_restored_probe_only_for_key_missing():
+    module = _load_module()
+    assert module.credential_restored_primary_probe(
+        "OPENAI_API_KEY_MISSING", openai_key_present=True, age_minutes=60,
+    )
+    assert module.credential_restored_primary_probe(
+        "OPENAI_API_KEY_MISSING", openai_key_present=True, age_minutes=999999,
+    )
+    # A fresh receipt is not stale; the same interval bounds both callers.
+    assert not module.credential_restored_primary_probe(
+        "OPENAI_API_KEY_MISSING", openai_key_present=True, age_minutes=59.9,
+    )
+    # AUTH_FAILED still has a nonempty rejected key; presence != rotation.
+    assert not module.credential_restored_primary_probe(
+        "OPENAI_API_AUTH_FAILED", openai_key_present=True, age_minutes=999999,
+    )
+    assert not module.credential_restored_primary_probe(
+        "OPENAI_API_KEY_MISSING", openai_key_present=False, age_minutes=999999,
+    )
+    assert not module.credential_restored_primary_probe(
+        "OPENAI_API_QUOTA_EXCEEDED", openai_key_present=True, age_minutes=999999,
+    )
+    assert not module.credential_restored_primary_probe(
+        "OPENAI_API_BILLING_REQUIRED", openai_key_present=True, age_minutes=999999,
+    )
+
+
+def test_shared_recheck_predicate_is_age_bound_and_code_scoped():
+    module = _load_module()
+    assert module.credential_recheck_due({"OPENAI_API_KEY_MISSING"}, age_minutes=60)
+    assert module.credential_recheck_due("OPENAI_API_KEY_MISSING".split(":"), age_minutes=61)
+    assert not module.credential_recheck_due({"OPENAI_API_KEY_MISSING"}, age_minutes=59.9)
+    assert not module.credential_recheck_due({"OPENAI_API_QUOTA_EXCEEDED"}, age_minutes=999999)
+    assert not module.credential_recheck_due(None, age_minutes=999999)
+
+
+def test_stale_key_missing_breaker_gets_one_bounded_recheck_not_permanent_deadlock():
+    module = _load_module()
+    now = datetime.now(timezone.utc)
+    route = {
+        "action": "SURVIVAL", "provider": "deterministic",
+        "reason": "CIRCUIT_BREAKER:OPENAI_API_KEY_MISSING:SECONDARY_UNAVAILABLE_OR_FAILED",
+        "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+    fresh = (now - timedelta(minutes=5)).isoformat()
+    stale = (now - timedelta(minutes=61)).isoformat()
+    # A fresh hold remains a hold: no retry storm.
+    assert module.resident_provider_admission(route, updated_at=fresh, now=now) == "PROVIDER_QUOTA_BLOCKED"
+    # After the bounded interval, exactly one recheck probe is permitted.
+    assert module.resident_provider_admission(route, updated_at=stale, now=now) == "PROVIDER_CREDENTIAL_RECHECK_DUE"
+    assert module.resident_provider_admission(
+        route, updated_at=stale, now=now, credential_recheck_interval_minutes=600,
+    ) == "PROVIDER_QUOTA_BLOCKED"
+    # Billing, quota and auth breakers never auto-recover on elapsed time.
+    for code in ("OPENAI_API_QUOTA_EXCEEDED", "OPENAI_API_BILLING_REQUIRED", "OPENAI_API_AUTH_FAILED"):
+        changed = {**route, "reason": f"CIRCUIT_BREAKER:{code}:SECONDARY_UNAVAILABLE_OR_FAILED"}
+        assert module.resident_provider_admission(changed, updated_at=stale, now=now) == "PROVIDER_QUOTA_BLOCKED"
+    # A mixed receipt must let the stricter breaker win, never the key probe.
+    for code in ("OPENAI_API_QUOTA_EXCEEDED", "OPENAI_API_BILLING_REQUIRED", "OPENAI_API_AUTH_FAILED"):
+        mixed = {**route, "reason": f"CIRCUIT_BREAKER:OPENAI_API_KEY_MISSING:{code}"}
+        assert module.resident_provider_admission(mixed, updated_at=stale, now=now) == "PROVIDER_QUOTA_BLOCKED"
+    # A genuine dispatch receipt is still the only full admission.
+    routed = {**route, "action": "DISPATCH", "provider": "openai", "reason": "CREDENTIAL_RESTORED_PRIMARY_PROBE:OPENAI_API_KEY_MISSING"}
+    assert module.resident_provider_admission(routed, updated_at=fresh, now=now) == "PROVIDER_ADMITTED"
+    assert module.PROVIDER_CREDENTIAL_RECHECK_DUE == "PROVIDER_CREDENTIAL_RECHECK_DUE"
+
+
 def _load_module():
     sys.path.insert(0, str(MODULE_PATH.parent))
     spec = importlib.util.spec_from_file_location("engineering_provider_failover", MODULE_PATH)

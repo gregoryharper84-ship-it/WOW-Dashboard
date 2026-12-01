@@ -84,3 +84,35 @@ def test_no_probability_or_terminal_ceiling_fields_are_ever_produced():
         assert "terminal_status" not in row
         assert "rank_eligible" not in row
         assert row["can_execute"] is False
+
+
+def test_si_dependence_metadata_attached_without_changing_qualification():
+    legs = [
+        {
+            "row_id": "a",
+            "event_id": "evt-1",
+            "player_id": "p1",
+            "team_id": "t1",
+            "direction": "MORE",
+            "calibrated_lower_bound": 0.41,
+        },
+        {
+            "row_id": "b",
+            "event_id": "evt-1",
+            "player_id": "p2",
+            "team_id": "t1",
+            "direction": "LESS",
+            "calibrated_lower_bound": 0.55,
+        },
+    ]
+    result = evaluate_portfolio_qualification(legs)
+    assert result["a"]["same_event_dependent"] is True
+    assert "DEPENDENCE_UNQUANTIFIED_SAME_EVENT" in result["a"]["blockers"]
+    meta = result["a"]["si_dependence"]
+    assert meta["same_game"] is True
+    assert meta["same_player"] is False
+    assert meta["same_team"] is True
+    assert meta["weakest_leg_market_id"] == "a"
+    assert meta["sporting_probability_mutated"] is False
+    assert meta["can_execute"] is False
+    assert result["b"]["si_dependence"] == meta
