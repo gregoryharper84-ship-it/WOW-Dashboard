@@ -69,6 +69,11 @@ Each was first reproduced as a failing regression against real PostgreSQL, then 
 - **Incomplete audit context**: `RESERVE` did not record the identity fields behind the one-way key hash. It now does, and a regression recomputes the key from the audit row alone.
 - **Client contract**: `State` omitted `COMPLETED`; `get()` left its read transaction open (which also froze `now()` for the next call on that connection); `acquire_scope_lock`/`renew_scope_lock`/`circuit_open` left the connection in an aborted transaction on any server error. All fixed with regressions.
 
+## Phase B1 (2026-11-30, #2136): shared provider meter
+
+- `.github/scripts/wow_reviewer_provider_meter.py` meters every provider request from both reviewer entrypoints (`wow_simple_security_review.py`, `wow_v28_gemini_qa_bridge.py`) inside their single shared HTTP function, consume-before-transport. Scopes are `<reviewer>:catalog` and `<reviewer>:inference`, each with its own auditor-provisioned window. No ledger DSN, no active window, or any ledger refusal is a typed `PROVIDER_QUOTA_*` availability failure before any byte is sent (both providers refused → existing owner-review path).
+- Portability fix: identity hashing now uses core `sha256(convert_to(..., 'UTF8'))` instead of pgcrypto `public.digest(text::bytea)`. On Supabase (pgcrypto in `extensions`) every reservation failed, and any backslash in an identity field raised `invalid input syntax for type bytea`. The CI lane now installs pgcrypto in `extensions` like Supabase.
+
 Timestamps that only *record* an event (`audit_log.at`, column defaults, `quarantined_at`) still use `now()`; none of them drives a decision.
 
 ## Design corrections (2026-11-30, hardening pass 2)

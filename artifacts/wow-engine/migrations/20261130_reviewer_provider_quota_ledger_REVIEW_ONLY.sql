@@ -45,7 +45,7 @@
 -- RESERVE audit event records the full attempt identity context so each
 -- attempt is reconstructable from the append-only log alone.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- No extension dependency: sha256() and gen_random_uuid() are core (PG 13+).
 
 CREATE SCHEMA IF NOT EXISTS wow_reviewer_quota;
 REVOKE ALL ON SCHEMA wow_reviewer_quota FROM PUBLIC;
@@ -207,38 +207,22 @@ CREATE OR REPLACE FUNCTION wow_reviewer_quota.fn_canonical_request_key(
     p_policy text, p_payload_digest text
 ) RETURNS text
 LANGUAGE plpgsql IMMUTABLE AS $$
--- digest()'s first argument must be bytea; an untyped string *literal*
--- coerces to bytea automatically during overload resolution, but a
--- concrete text-typed expression like COALESCE(...) does not, so each
--- call below casts explicitly. This was originally LANGUAGE sql, which
--- the planner inlines into the caller -- and inlining this particular
--- nested-digest()/concatenation expression somehow re-broke the second
--- argument's literal-type resolution into "digest(bytea, unknown) does
--- not exist", a different failure from the one the ::bytea casts fixed.
--- Confirmed live in CI both times. Switching to plpgsql (never inlined
--- the same way) sidesteps the inlining-specific quirk rather than
--- chasing its exact cause.
+-- #2136 B1 portability: core sha256() (PostgreSQL 11+), not pgcrypto. Supabase
+-- installs pgcrypto in the `extensions` schema, so the previous
+-- schema-qualified pgcrypto calls failed there on every reservation. Each
+-- field is converted with convert_to(..., 'UTF8') -- the exact bytes the
+-- Python mirror hashes -- never a text::bytea cast, which parses backslash
+-- escapes and rejected or re-encoded any field containing a backslash.
 DECLARE
-    v_sha256 constant text := 'sha256';
-    v_hex constant text := 'hex';
+    v_parts text[] := ARRAY[p_repo, p_pr, p_head_sha, p_base_sha, p_diff_digest, p_reviewer,
+                            p_provider, p_project_scope, p_model, p_policy, p_payload_digest];
+    v_joined text := '';
+    v_part text;
 BEGIN
-    RETURN encode(
-        public.digest(
-            (encode(public.digest(COALESCE(p_repo, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_pr, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_head_sha, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_base_sha, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_diff_digest, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_reviewer, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_provider, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_project_scope, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_model, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_policy, '')::bytea, v_sha256), v_hex) ||
-             encode(public.digest(COALESCE(p_payload_digest, '')::bytea, v_sha256), v_hex))::bytea,
-            v_sha256
-        ),
-        v_hex
-    );
+    FOREACH v_part IN ARRAY v_parts LOOP
+        v_joined := v_joined || encode(sha256(convert_to(COALESCE(v_part, ''), 'UTF8')), 'hex');
+    END LOOP;
+    RETURN encode(sha256(convert_to(v_joined, 'UTF8')), 'hex');
 END;
 $$;
 -- Owned by wow_quota_owner so that fn_reserve -- itself running as

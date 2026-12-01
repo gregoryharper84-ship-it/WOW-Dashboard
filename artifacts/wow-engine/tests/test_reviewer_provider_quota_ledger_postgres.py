@@ -821,3 +821,13 @@ def test_failed_scope_lock_call_does_not_poison_the_connection(ledger):
         ledger.acquire_scope_lock("gemini", "wow-poison", None)  # type: ignore[arg-type]
     assert ledger._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
     assert ledger.circuit_open("gemini", "wow-poison") is False
+
+
+# -- Portability (#2136 B1): identity hashing must not depend on pgcrypto's
+# schema (Supabase installs it in `extensions`, not `public`) and must hash
+# the exact UTF-8 bytes Python hashes, including backslashes and non-ASCII.
+def test_canonical_key_parity_for_backslash_and_non_ascii_fields(ledger, auditor_ledger):
+    _window(auditor_ledger, "w1")
+    ident = _ident(policy="policy\\x41\\\\v2", model="modèle-ü-\\001", payload_digest="ends-with-\\")
+    r = ledger.reserve(**ident)
+    assert r.logical_request_key == canonical_request_key(**{f: ident[f] for f in IDENTITY_FIELDS})

@@ -55,6 +55,11 @@ def model_review(captured):
         raise GeminiHold("GEMINI_CONFIG_INVALID")
     if os.environ.get("WOW_QA_GEMINI_FREE_TIER_CONFIRMED") != "true":
         raise GeminiHold("GEMINI_FREE_TIER_UNVERIFIED")
+    # Same shared quota meter as the security reviewer (#2136 B1): every
+    # catalog and inference request below is admitted under this identity.
+    semantic.PROVIDER_METER.bind(
+        reviewer="wow-v28-gemini-qa-bridge", policy=PREFIX, pr=number, head_sha=head,
+        base_sha=((captured.get("pr") or {}).get("base") or {}).get("sha", ""), diff_digest=digest)
     allowed = semantic.review_models("gemini-generative-api", key, strict=True)
     if model not in allowed:
         raise GeminiHold("GEMINI_MODEL_NOT_AVAILABLE_FOR_CREDENTIAL")

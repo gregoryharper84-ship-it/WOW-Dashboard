@@ -71,8 +71,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install pinned reviewer quota ledger driver
+        # Every provider request is metered by the shared quota ledger
+        # (#2136 B1). Without a reachable ledger the reviewer fails closed.
+        run: python -m pip install --disable-pip-version-check 'psycopg[binary]==3.2.10'
+
       - name: Check Gemini review bridge contract
-        run: python -m unittest discover -s .github/scripts/tests -p test_wow_v28_gemini_qa_bridge.py -q
+        run: |
+          python -m unittest discover -s .github/scripts/tests -p test_wow_v28_gemini_qa_bridge.py -q
+          python -m unittest discover -s .github/scripts/tests -p test_wow_reviewer_provider_meter.py -q
 
       - name: Require this role's App identity
         shell: bash
@@ -318,6 +325,7 @@ jobs:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
           WOW_QA_GEMINI_MODEL: ${{ vars.WOW_QA_GEMINI_MODEL }}
           WOW_QA_GEMINI_FREE_TIER_CONFIRMED: ${{ vars.WOW_QA_GEMINI_FREE_TIER_CONFIRMED }}
+          WOW_REVIEWER_QUOTA_CONTROLLER_DSN: ${{ secrets.WOW_REVIEWER_QUOTA_CONTROLLER_DSN }}
         run: |
           set -euo pipefail
           python .github/scripts/wow_v28_gemini_qa_bridge.py review \
