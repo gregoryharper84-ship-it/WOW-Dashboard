@@ -314,11 +314,11 @@ def test_qa_app_token_is_minted_before_any_pull_request_read():
     assert "permission-actions: read" in token
     assert "permission-checks: write" in token
     target = workflow[target_at:workflow.index("name: Preserve automatic QA target resolution HOLD", target_at)]
-    assert "GH_TOKEN: \${{ steps.app_token.outputs.token }}" in target
+    assert "GH_TOKEN: ${{ steps.app_token.outputs.token }}" in target
     decide_at = workflow.index("name: Decide at exact head")
     decide = workflow[decide_at:workflow.index("name: Preserve terminal QA decision", decide_at)]
-    assert "GH_TOKEN: \${{ steps.app_token.outputs.token }}" in decide
-    assert "GH_TOKEN: \${{ github.token }}" not in target + decide
+    assert "GH_TOKEN: ${{ steps.app_token.outputs.token }}" in decide
+    assert "GH_TOKEN: ${{ github.token }}" not in target + decide
 
 
 def test_qa_external_reviewer_no_call_is_a_policy_not_a_qa_failure():
@@ -335,7 +335,9 @@ def test_qa_external_reviewer_no_call_is_a_policy_not_a_qa_failure():
     decide_at = workflow.index("name: Decide at exact head")
     terminal_at = workflow.index("name: Preserve terminal QA decision", decide_at)
     decide = workflow[decide_at:terminal_at]
-    assert 'if [ "\${GLOBAL_REVIEW_ACTIVE:-false}" = "true" ] && [ "$REVIEW_ACTIVE" = "true" ]; then args+=(--current-review-active); fi' in decide
+    assert 'if [ "${GLOBAL_REVIEW_ACTIVE:-false}" = "true" ] && [ "$REVIEW_ACTIVE" = "true" ]; then' in decide
+    assert "args+=(--current-review-active)" in decide
+    assert "\n          fi" in decide
 
 
 def test_simple_security_review_records_no_call_without_running_provider():
