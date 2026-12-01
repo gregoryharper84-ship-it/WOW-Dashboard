@@ -95,8 +95,11 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --qa-app-id "$QA_APP_ID" --release-app-id "$RELEASE_APP_ID" \
             > "$RUNNER_TEMP/hold-targets.json"; then
-            echo "::error::HOLD_TARGET_DISCOVERY_UNAVAILABLE: exact-head HOLD target discovery could not complete; typed HOLD, non-blocking main observer."
-            echo "HOLD_TARGET_DISCOVERY_UNAVAILABLE can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            # Only bounded machine codes from the trusted resolver, never raw API bodies.
+            reason=$(jq -r '.error // "HOLD_DISCOVERY_REASON_UNREADABLE"' "$RUNNER_TEMP/hold-targets.json" 2>/dev/null || printf "%s" "HOLD_DISCOVERY_REASON_UNREADABLE")
+            [[ "$reason" =~ ^[A-Za-z0-9_:/?=\&.-]{1,240}$ ]] || reason=HOLD_DISCOVERY_REASON_UNREADABLE
+            echo "::error::HOLD_TARGET_DISCOVERY_UNAVAILABLE:$reason"
+            echo "HOLD_TARGET_DISCOVERY_UNAVAILABLE:$reason can_execute=false" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           if ! jq -e '.can_execute == false and (.targets | type == "array")' \
