@@ -411,17 +411,63 @@ def test_nba_lineup_hook_emits_separate_injury_and_starter_blockers_while_produc
         assert b.context["producer"] == "event_api.hydrate_nba_features" and b.leads == ()
 
 
-def test_nba_lineup_hook_stops_once_a_producer_is_bound(monkeypatch):
+def test_nba_lineup_hook_stops_only_when_the_producer_declares_an_authorized_source(monkeypatch):
     from v17.native_research.runner import nba_lineup_research_after_maintenance
 
     def must_not_run(*a, **kw):
-        raise AssertionError("research must not run once the producer exists")
+        raise AssertionError("research must not run once an authorized lineup source is bound")
 
     monkeypatch.setattr("v17.native_research.runner.run_native_research", must_not_run)
-    out = nba_lineup_research_after_maintenance(object(), event_api=SimpleNamespace(hydrate_nba_features=lambda r: {}),
-                                                now=NOW)
+    api = SimpleNamespace(hydrate_nba_features=lambda r: {}, nba_lineup_source_authorized=True)
+    out = nba_lineup_research_after_maintenance(object(), event_api=api, now=NOW)
     assert out["status"] == "NO_RESEARCHABLE_BLOCKERS" and out["producer_present"] is True
-    assert out["tasks"] == [] and out["can_execute"] is False
+    assert out["lineup_source_authorized"] is True and out["tasks"] == [] and out["can_execute"] is False
+
+
+@pytest.mark.parametrize("declared", [None, False, "true", 1])
+def test_nba_lineup_hook_keeps_researching_when_a_producer_has_no_authorized_source(monkeypatch, declared):
+    """A features-only producer, or one returning typed unavailability, leaves the scorer
+    failing closed; binding it must not switch research off. Only literal True counts."""
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+
+    seen = {}
+
+    def fake_run(store, blockers, **kw):
+        seen["blockers"] = list(blockers)
+        return {"status": "COMPLETED", "tasks": [], "spend_usd": 0, "can_execute": False}
+
+    monkeypatch.setattr("v17.native_research.runner.run_native_research", fake_run)
+    api = SimpleNamespace(hydrate_nba_features=lambda r: {"status": "NBA_LINEUP_SOURCE_UNAVAILABLE"})
+    if declared is not None:
+        api.nba_lineup_source_authorized = declared
+    out = nba_lineup_research_after_maintenance(object(), event_api=api, now=NOW)
+    assert out["producer_present"] is True and out["lineup_source_authorized"] is False
+    assert [b.blocker_code for b in seen["blockers"]] == ["NBA_INJURY_REPORT_UNAVAILABLE",
+                                                           "NBA_LINEUP_EVIDENCE_SOURCE_MISSING"]
+    bound_tasks = [build_task(b) for b in seen["blockers"]]
+    # Binding a producer is new evidence: the fingerprint changes, the task identity does not.
+    unbound = nba_lineup_research_after_maintenance(object(), event_api=None, now=NOW)
+    assert unbound["producer_present"] is False
+    unbound_tasks = [build_task(b) for b in seen["blockers"]]
+    assert [t.task_id for t in bound_tasks] == [t.task_id for t in unbound_tasks]
+    assert all(a.blocker_fingerprint != b.blocker_fingerprint for a, b in zip(bound_tasks, unbound_tasks))
+
+
+def test_nba_lineup_hook_fingerprints_match_production_tasks(monkeypatch):
+    """Today's unbound context must keep the task IDs and fingerprints already stored in
+    production (12-01 18:59 UTC), so this change causes no re-research churn."""
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+
+    seen = {}
+    monkeypatch.setattr("v17.native_research.runner.run_native_research",
+                        lambda store, blockers, **kw: seen.update(blockers=list(blockers)) or {"tasks": []})
+    nba_lineup_research_after_maintenance(object(), event_api=None, now=NOW)
+    got = {b.blocker_code: build_task(b) for b in seen["blockers"]}
+    assert {code: (t.task_id[:4], t.blocker_fingerprint) for code, t in got.items()} == {
+        "NBA_INJURY_REPORT_UNAVAILABLE": ("26a3", "7b6833a446e3bd9c1f504705b56bff7d62b69d6519afde0f3b54d7d7a50b07b7"),
+        "NBA_LINEUP_EVIDENCE_SOURCE_MISSING":
+            ("3bc1", "e2c69349414c872d61a30645d667a4dcb4fb77019646c52f62bd9ef9c1ffb125"),
+    }
 
 
 def test_nba_lineup_hook_deduplicates_daily_calls(monkeypatch):
