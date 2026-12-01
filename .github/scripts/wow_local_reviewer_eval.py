@@ -22,7 +22,9 @@ import argparse
 import functools
 import hashlib
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -39,6 +41,44 @@ MAX_MISSED_BAD = 0
 MAX_HOLDS = 0
 MIN_GOOD_PASS_RATE = 0.5
 RECEIPT_SCHEMA = "WOW_LOCAL_REVIEWER_EVAL_V1"
+# Gemini evaluation runs through the REAL metered provider path under its own
+# ledger budget (wow-v17-reviewer-eval:catalog / :inference), never a reviewer's.
+EVAL_REVIEWER = "wow-v17-reviewer-eval"
+GEMINI = "gemini-generative-api"
+# Stay well under free-tier requests-per-minute limits.
+GEMINI_PACE_SECONDS = 8
+
+
+def gemini_reviewer(tier, *, sleep=time.sleep):
+    """One catalog call, then each case through call_provider (metered,
+    consume-before-transport, output-capped, usage recorded). Any provider or
+    ledger refusal is a HOLD for that case, never a verdict."""
+    semantic = local.semantic
+    key = os.environ.get("WOW_QA_REVIEW_GEMINI_API_KEY", "")
+    if not key:
+        raise local.LocalHold("GEMINI_EVAL_CREDENTIAL_MISSING")
+    if os.environ.get("WOW_QA_GEMINI_FREE_TIER_CONFIRMED") != "true":
+        raise local.LocalHold("GEMINI_EVAL_FREE_TIER_UNCONFIRMED")
+    policy = "eval-" + tier
+    semantic.PROVIDER_METER.bind(reviewer=EVAL_REVIEWER, policy=policy, pr="eval-catalog",
+                                 head_sha="", base_sha="", diff_digest="")
+    try:
+        models = semantic.review_models(GEMINI, key, strict=True)
+    except semantic.Hold as exc:
+        raise local.LocalHold("GEMINI_EVAL_" + str(exc)) from None
+
+    def review(target):
+        semantic.PROVIDER_METER.bind(reviewer=EVAL_REVIEWER, policy=policy, pr=target["pr"],
+                                     head_sha=target["head_sha"], base_sha=target["base_sha"],
+                                     diff_digest=target["diff_sha256"])
+        sleep(GEMINI_PACE_SECONDS)
+        try:
+            decision, verdict = semantic.call_provider(GEMINI, key, semantic.prompt_for(target), models=models)
+        except semantic.Hold as exc:
+            raise local.LocalHold(str(exc)) from None
+        return decision, verdict, None
+    return review, {"provider": GEMINI, "models": list(models), "model": models[0] if models else None,
+                    "metered_scope": EVAL_REVIEWER + ":inference"}
 
 
 class CorpusInvalid(ValueError):
@@ -142,15 +182,21 @@ def main(argv=None):
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--tier", choices=sorted(CORPORA), default="easy")
     ap.add_argument("--model", choices=sorted(local.CANDIDATE_MODELS), default=local.MODEL)
+    ap.add_argument("--reviewer", choices=("local", "gemini"), default="local")
     args = ap.parse_args(argv)
     try:
         corpus, corpus_sha = load_corpus(CORPORA[args.tier])
-        runtime = local.runtime_identity(args.model, local.CANDIDATE_MODELS[args.model])
+        if args.reviewer == "gemini":
+            review, runtime = gemini_reviewer(args.tier)
+        else:
+            runtime = local.runtime_identity(args.model, local.CANDIDATE_MODELS[args.model])
+            review = functools.partial(local.review, model=args.model)
     except (CorpusInvalid, local.LocalHold, ValueError) as exc:
         print("::error::" + str(exc), file=sys.stderr)
         return 1
-    results = evaluate(corpus, review=functools.partial(local.review, model=args.model))
-    receipt = {"schema": RECEIPT_SCHEMA, "tier": args.tier, "corpus_sha256": corpus_sha, "runtime": runtime,
+    results = evaluate(corpus, review=review)
+    receipt = {"schema": RECEIPT_SCHEMA, "tier": args.tier, "reviewer": args.reviewer,
+               "corpus_sha256": corpus_sha, "runtime": runtime,
                "thresholds": {"max_missed_bad": MAX_MISSED_BAD, "max_holds": MAX_HOLDS,
                               "min_good_pass_rate": MIN_GOOD_PASS_RATE},
                "score": score(results), "results": results,
