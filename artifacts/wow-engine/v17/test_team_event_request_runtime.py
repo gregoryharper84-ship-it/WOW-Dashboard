@@ -190,12 +190,34 @@ def test_llp_requester_team_event_is_controlled_by_llp():
     assert result["controlling_engine_identity"] == LLP_TEAM_BETTING_ENGINE
 
 
-def test_unsupported_sport_fails_closed_without_probability():
-    # NBA is declared in the discovery catalog but has no fitted team/event
-    # model, adapter or scorer anywhere in the repository. NFL is deliberately
-    # no longer the fixture here: it now has a registered bridge, so a failure
-    # on an NFL row is a failure of that bridge (inputs/scorer/output), never
-    # "the sport is unsupported" -- see the NFL test below.
+@pytest.fixture
+def isolated_team_event_registry():
+    """Restore the process-global bridge registry around one test.
+
+    install_team_event_bridge_runtime() mutates TEAM_EVENT_BRIDGES and _INSTALLED
+    for the whole process. Without restoration, an earlier test can make a sport
+    appear registered here and turn a genuine unavailable-capability assertion
+    into a missing-inputs assertion.
+    """
+    from v17 import team_event_bridge_runtime as bridges
+
+    snapshot_bridges = dict(bridges.TEAM_EVENT_BRIDGES)
+    snapshot_installed = bridges._INSTALLED
+    snapshot_score = bridges._base_runtime.score_team_event_request
+    try:
+        yield bridges
+    finally:
+        bridges.TEAM_EVENT_BRIDGES.clear()
+        bridges.TEAM_EVENT_BRIDGES.update(snapshot_bridges)
+        bridges._INSTALLED = snapshot_installed
+        bridges._base_runtime.score_team_event_request = snapshot_score
+
+
+def test_unsupported_sport_fails_closed_without_probability(isolated_team_event_registry):
+    # NBA now has a registered production bridge. Temporarily unregister it so
+    # this test proves the genuinely unavailable-capability path; the fixture
+    # restores the live registry for every other test.
+    isolated_team_event_registry.unregister_team_event_bridge("NBA")
     req = _base(
         sport="NBA",
         league="NBA",
@@ -205,7 +227,7 @@ def test_unsupported_sport_fails_closed_without_probability():
         sport_specific_evidence={},
     )
     with pytest.raises(HTTPException) as exc_info:
-        score_team_event_request(req, event_api=_FakeEventApi)
+        team_event_module.score_team_event_request(req, event_api=_FakeEventApi)
     assert exc_info.value.status_code == 409
     detail = exc_info.value.detail
     assert detail["code"] == "MODEL_UNAVAILABLE"
