@@ -358,7 +358,14 @@ def settle_hourly_prediction(
     contract = model_payload.get("contract") if isinstance(model_payload, Mapping) else None
     if not isinstance(contract, Mapping):
         raise KalshiWeatherRuntimeError("PREDICTION_CONTRACT_PAYLOAD_INVALID", ("CONTRACT_MISSING",), status_code=409)
-    if str(index_city or "").strip().lower() == "miami":
+    contract_location_code = str(contract.get("settlement_location_code") or "").strip().upper()
+    if contract_location_code == "KALSHI_WEATHER_INDEX:MIAMI":
+        if str(index_city or "").strip().lower() != "miami":
+            raise KalshiWeatherRuntimeError(
+                "KALSHI_WEATHER_SETTLEMENT_CITY_MISMATCH",
+                ("MIAMI_CONTRACT_REQUIRES_MIAMI_INDEX",),
+                status_code=409,
+            )
         expected_members = MIAMI_INDEX_MEMBER_IDS
         if (
             contract.get("settlement_authority") != "KALSHI"
@@ -374,6 +381,12 @@ def settle_hourly_prediction(
                 ("MIAMI_CONTRACT_AUTHORITY_SOURCE_OR_MEMBER_SET_MISMATCH",),
                 status_code=409,
             )
+    elif str(index_city or "").strip().lower() == "miami":
+        raise KalshiWeatherRuntimeError(
+            "KALSHI_WEATHER_SETTLEMENT_IDENTITY_UNVERIFIED",
+            ("MIAMI_INDEX_CONTRACT_IDENTITY_MISSING",),
+            status_code=409,
+        )
 
     observation_window = str(contract.get("observation_window") or "")
     prefix = "POINT_IN_TIME:"
@@ -395,6 +408,13 @@ def settle_hourly_prediction(
     finally:
         if owned_http:
             http_client.close()
+
+    if str(snapshot.city or "").strip().lower() != str(index_city or "").strip().lower():
+        raise KalshiWeatherRuntimeError(
+            "KALSHI_WEATHER_SETTLEMENT_CITY_MISMATCH",
+            ("INDEX_SNAPSHOT_CITY_DOES_NOT_MATCH_CONTRACT",),
+            status_code=409,
+        )
 
     points = [point for point in snapshot.points if point.timestamp_ms == target_ms]
     if len(points) != 1:

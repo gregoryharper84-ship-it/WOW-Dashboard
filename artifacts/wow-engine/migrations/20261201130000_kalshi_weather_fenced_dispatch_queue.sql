@@ -66,7 +66,7 @@ begin
   if nullif(btrim(p_worker_id), '') is null then
     raise exception 'DISPATCH_WORKER_ID_REQUIRED';
   end if;
-  if p_lease_seconds < 60 or p_lease_seconds > 3600 then
+  if p_lease_seconds is null or p_lease_seconds < 60 or p_lease_seconds > 3600 then
     raise exception 'DISPATCH_LEASE_SECONDS_OUT_OF_RANGE';
   end if;
 
@@ -138,7 +138,7 @@ as $function$
 declare
   v_rows integer;
 begin
-  if p_status not in ('COMPLETED', 'PENDING', 'FAILED') then
+  if p_status is null or p_status not in ('COMPLETED', 'PENDING', 'FAILED') then
     raise exception 'DISPATCH_STATUS_INVALID';
   end if;
   if nullif(btrim(p_worker_id), '') is null or p_fencing_token <= 0 then

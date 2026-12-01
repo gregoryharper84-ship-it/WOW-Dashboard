@@ -18,6 +18,7 @@ from kalshi_weather_v2.station_registry import (
     validate_miami_index_point,
 )
 from kalshi_weather_v2.contract_rule_acquisition import (
+    ContractRuleAcquisitionError,
     FrozenContractRulePackage,
     SettlementSourceEvidence,
 )
@@ -195,10 +196,10 @@ def _miami_package():
     market = {
         "ticker": "KXTEMPMIAH-26DEC0112-T80.99",
         "event_ticker": "KXTEMPMIAH-26DEC0112",
-        "title": "Will the temp in Miami be above 80.99° on Dec 1, 2026 at 12pm EST?",
+        "title": "Will the temp in Miami be above 80.99° on Dec 1, 2026 at 12:00pm EST?",
         "subtitle": "81° or above",
         "rules_primary": (
-            "If the temperature recorded at Miami, FL for Dec 1, 2026 at 12 PM EST "
+            "If the temperature recorded at Miami, FL for Dec 1, 2026 12:00pm EST "
             "as reported by Synoptic Data, is above 80.99°, then the market resolves to Yes."
         ),
         "rules_secondary": (
@@ -275,6 +276,6 @@ def test_miami_series_mismatch_fails_closed():
         raw_series={"ticker": "KXTEMPMIAD"},
         can_execute=False,
     )
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(ContractRuleAcquisitionError) as exc:
         parse_hourly_temperature_rule(mismatched, index_city="miami", expected_location="Miami")
-    assert "MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH" in str(exc.value)
+    assert "MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH" in exc.value.blockers

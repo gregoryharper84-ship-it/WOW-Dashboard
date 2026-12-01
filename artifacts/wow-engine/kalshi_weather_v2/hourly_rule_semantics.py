@@ -134,10 +134,23 @@ def parse_hourly_temperature_rule(
     """
     index_city = _clean_city(index_city)
     market = package.market_rules
-    if index_city == "miami" and str(package.series_ticker or "").upper() != "KXTEMPMIAH":
-        raise _ambiguous("MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH")
     raw_market = market.raw_market
     raw_event = package.raw_event
+    raw_series = package.raw_series
+    if index_city == "miami":
+        series_identities = {
+            str(package.series_ticker or "").strip().upper(),
+            str(raw_series.get("ticker") or "").strip().upper(),
+            str(raw_event.get("series_ticker") or "").strip().upper(),
+        }
+        market_ticker = str(market.ticker or "").strip().upper()
+        event_ticker = str(package.event_ticker or "").strip().upper()
+        if (
+            series_identities != {"KXTEMPMIAH"}
+            or not market_ticker.startswith("KXTEMPMIAH-")
+            or not event_ticker.startswith("KXTEMPMIAH-")
+        ):
+            raise _ambiguous("MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH")
     combined = market.combined_rule_text
 
     if not combined:
