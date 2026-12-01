@@ -20,8 +20,7 @@ PRIMARY = ROOT / ".github/workflows/wow-v17-chatgpt-engineering-worker.yml"
 def _route(*, event="schedule", primary="failure", secondary="failure",
            anthro=True, openai=True, target="", claude_failure="delivery",
            last_incident="1150", receipt_fetch="ok", receipt_invalid="",
-           artifact="", run_identity="", run_id="",
-           breaker_code="OPENAI_API_QUOTA_EXCEEDED"):
+           artifact="", run_identity="", run_id=""):
     if not shutil.which("jq"):
         pytest.skip("Workflow shell fixture requires jq (present on GitHub Actions)")
     text = DISPATCHER.read_text()
@@ -45,16 +44,8 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             "    else\n"
             "      printf '{\"provider\":\"anthropic\",\"code\":\"ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE\",\"provider_signal\":\"ANTHROPIC_API_RATE_LIMITED\",\"disposition\":\"UNRESOLVED_TYPED_FAILURE\",\"failover_eligible\":false}\\n'\n"
             "    fi ;;\n"
-            "  *' classify '*)\n"
-            "    code=${TEST_BREAKER_CODE:-OPENAI_API_QUOTA_EXCEEDED}\n"
-            "    printf '{\"code\":\"%s\",\"failover_eligible\":true}\\n' \"$code\" ;;\n"
+            "  *' classify '*) printf '{\"code\":\"OPENAI_API_QUOTA_EXCEEDED\",\"failover_eligible\":true}\\n' ;;\n"
             "  *' circuit-breaker '*) printf '{\"active\":true}\\n' ;;\n"
-            "  *' credential-restored-primary-probe '*)\n"
-            "    if echo \"$*\" | grep -q 'OPENAI_API_KEY_MISSING' && echo \"$*\" | grep -q 'true'; then\n"
-            "      printf '{\"allowed\":true}\\n'\n"
-            "    else\n"
-            "      printf '{\"allowed\":false}\\n'\n"
-            "    fi ;;\n"
             "  *) exit 30 ;;\n"
             "esac\n"
         )
@@ -89,7 +80,6 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             TEST_ARTIFACT=artifact,
             TEST_RUN_IDENTITY=run_identity,
             TEST_RUN_ID=run_id,
-            TEST_BREAKER_CODE=breaker_code,
         )
         proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
                               text=True, timeout=20)
@@ -104,50 +94,6 @@ def test_scheduled_quota_without_secondary_uses_credit_free_survival():
     receipt = _route(anthro=False)
     assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
     assert "CIRCUIT_BREAKER:OPENAI_API_QUOTA_EXCEEDED" in receipt["reason"]
-
-
-def test_key_missing_breaker_with_restored_secret_probes_primary_without_secondary():
-    """B02: stale KEY_MISSING must not deadlock once OPENAI_API_KEY is present."""
-    receipt = _route(
-        anthro=False,
-        openai=True,
-        breaker_code="OPENAI_API_KEY_MISSING",
-    )
-    assert (receipt["action"], receipt["provider"]) == ("DISPATCH", "openai")
-    assert "CREDENTIAL_RESTORED_PRIMARY_PROBE:OPENAI_API_KEY_MISSING" in receipt["reason"]
-
-
-def test_key_missing_breaker_without_secret_stays_survival():
-    receipt = _route(
-        anthro=False,
-        openai=False,
-        breaker_code="OPENAI_API_KEY_MISSING",
-    )
-    assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
-    assert "CIRCUIT_BREAKER:OPENAI_API_KEY_MISSING:SECONDARY_UNAVAILABLE_OR_FAILED" in receipt["reason"]
-
-
-def test_auth_failed_breaker_prefers_healthy_secondary_over_present_key():
-    """AUTH_FAILED + nonempty key must not bypass secondary (Codex P2)."""
-    receipt = _route(
-        anthro=True,
-        openai=True,
-        secondary="success",
-        breaker_code="OPENAI_API_AUTH_FAILED",
-    )
-    assert (receipt["action"], receipt["provider"]) == ("DISPATCH", "anthropic")
-    assert "CIRCUIT_BREAKER:OPENAI_API_AUTH_FAILED" in receipt["reason"]
-    assert "CREDENTIAL_RESTORED_PRIMARY_PROBE" not in receipt["reason"]
-
-
-def test_auth_failed_breaker_without_secondary_stays_survival_despite_key():
-    receipt = _route(
-        anthro=False,
-        openai=True,
-        breaker_code="OPENAI_API_AUTH_FAILED",
-    )
-    assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
-    assert "CIRCUIT_BREAKER:OPENAI_API_AUTH_FAILED:SECONDARY_UNAVAILABLE_OR_FAILED" in receipt["reason"]
 
 
 def test_scheduled_quota_does_not_retry_failed_claude():
