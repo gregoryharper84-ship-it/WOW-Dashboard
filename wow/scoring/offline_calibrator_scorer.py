@@ -66,7 +66,17 @@ class OfflineCalibratedPropScorer:
         features: dict[str, float | int | bool | None],
         line: float,
         allow_shadow_unverified: bool = False,
+        *,
+        require_complete_features: bool = False,
     ) -> PropScoreResult:
+        """Score one prop from a frozen offline artifact.
+
+        When ``require_complete_features`` is True (research/canonical publication
+        boundary), a missing or null active feature fails closed as
+        ``OFFLINE_PROP_MISSING_INPUT`` instead of silently filling the training
+        median. Genuine numeric zero remains admissible. Default False preserves
+        the incumbent median-fill path for existing offline consumers.
+        """
         art = self._artifacts[sport]
         m_cfg = art["markets"].get(market)
         if not m_cfg:
@@ -90,7 +100,12 @@ class OfflineCalibratedPropScorer:
         linear_eta = float(m_cfg["intercept"])
         for feat in m_cfg["active_features"]:
             raw_val = features.get(feat)
-            val = float(m_cfg["impute_medians"][feat]) if raw_val is None else float(raw_val)
+            if raw_val is None:
+                if require_complete_features:
+                    raise OfflinePropInputError(f"OFFLINE_PROP_MISSING_INPUT:{feat}")
+                val = float(m_cfg["impute_medians"][feat])
+            else:
+                val = float(raw_val)
             z = (val - float(m_cfg["scaler_mean"][feat])) / max(float(m_cfg["scaler_scale"][feat]), 1e-8)
             linear_eta += z * float(m_cfg["std_coefs"][feat])
 
