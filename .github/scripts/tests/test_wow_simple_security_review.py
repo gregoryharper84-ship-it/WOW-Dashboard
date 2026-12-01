@@ -20,6 +20,13 @@ class SimpleSecurityReviewTests(unittest.TestCase):
             else ["claude-sonnet-4-6"])
         self._models_patch.start()
         self.addCleanup(self._models_patch.stop)
+        # These tests drive the real HTTP layer with provider URLs to pin its
+        # transport classification. The shared quota meter (#2136 B1) that
+        # wraps it has its own fail-closed tests in
+        # test_wow_reviewer_provider_meter.py; here it only records.
+        self._meter_patch = patch.object(m.PROVIDER_METER, "admit")
+        self._meter_patch.start()
+        self.addCleanup(self._meter_patch.stop)
 
     def test_exact_event_target(self):
         self.assertEqual(m.event_target({"pull_request": {"number": 2247, "head": {"sha": "a" * 40}}},
@@ -514,7 +521,9 @@ class SimpleSecurityReviewTests(unittest.TestCase):
                          "https://generativelanguage.googleapis.com/v1beta/models/"
                          "gemini-3.8-flash:generateContent")
         self.assertEqual(req.call_args.kwargs["data"]["generationConfig"],
-                         {"responseMimeType": "application/json"})
+                         {"responseMimeType": "application/json",
+                          "maxOutputTokens": m.GEMINI_MAX_OUTPUT_TOKENS})
+        self.assertLessEqual(m.GEMINI_MAX_OUTPUT_TOKENS, m.PROVIDER_METER.OUTPUT_TOKEN_CEILING)
 
     def test_gemini_fallback_invalid_responses_hold_without_retry(self):
         import json
@@ -1481,6 +1490,14 @@ def load_tests(loader, tests, pattern):
     extra = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(extra)
     tests.addTests(loader.loadTestsFromModule(extra))
+    # Shared provider quota meter (#2136 B1), selected by the same entry point.
+    meter_path = Path(__file__).with_name("test_wow_reviewer_provider_meter.py")
+    meter_spec = importlib.util.spec_from_file_location("wow_reviewer_provider_meter_tests", meter_path)
+    if meter_spec is None or meter_spec.loader is None:
+        raise RuntimeError("PROVIDER_METER_TEST_IMPORT_FAILED")
+    meter_tests = importlib.util.module_from_spec(meter_spec)
+    meter_spec.loader.exec_module(meter_tests)
+    tests.addTests(loader.loadTestsFromModule(meter_tests))
     return tests
 
 
