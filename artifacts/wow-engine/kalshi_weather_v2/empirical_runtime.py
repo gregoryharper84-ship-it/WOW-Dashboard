@@ -8,10 +8,12 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
 
 from .bounded_cohort import run_bounded_capture_only_cohort_once
+from .dispatch_queue import DispatchLeaseLost, claim_next_dispatch, finish_dispatch
 from .http_client import ReadOnlyJsonClient
 from .operational_cycle import VERIFIED_HOURLY_TARGETS
 from .shadow_cohort import HourlyCohortTarget, _settle_ready_predictions
@@ -136,6 +138,55 @@ def _run_bounded_shadow_cycle(*, db_client_fn: Callable[[], object]):
     )
 
 
+def _run_fenced_dispatch_once(*, db_client_fn: Callable[[], object]) -> dict[str, object]:
+    """Run one bounded collection pass under an atomic, expiring writer lease."""
+    worker_id = str(uuid4())
+    lease = claim_next_dispatch(
+        db_client_fn,
+        worker_id=worker_id,
+        lease_seconds=900,
+    )
+    if lease is None:
+        return {
+            "status": "NO_DISPATCH_READY",
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+
+    try:
+        result = _run_bounded_shadow_cycle(db_client_fn=db_client_fn)
+        finish_dispatch(
+            db_client_fn,
+            dispatch_id=lease.dispatch_id,
+            worker_id=lease.worker_id,
+            fencing_token=lease.fencing_token,
+            status="COMPLETED",
+            result=asdict(result),
+        )
+        return {
+            **asdict(result),
+            "dispatch_id": lease.dispatch_id,
+            "fencing_token": lease.fencing_token,
+            "status": "DISPATCH_COMPLETED",
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+    except DispatchLeaseLost:
+        # A reclaimed/expired worker must never try an un-fenced fallback write.
+        raise
+    except Exception as exc:
+        finish_dispatch(
+            db_client_fn,
+            dispatch_id=lease.dispatch_id,
+            worker_id=lease.worker_id,
+            fencing_token=lease.fencing_token,
+            status="PENDING" if lease.attempts < 3 else "FAILED",
+            error_code=type(exc).__name__,
+            result={"error_type": type(exc).__name__, "can_execute": False},
+        )
+        raise
+
+
 def install_empirical_cohort_scheduler(
     app: FastAPI,
     *,
@@ -187,6 +238,15 @@ def install_empirical_cohort_scheduler(
                     "can_execute": False,
                 },
             )
+        if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_DISPATCH_QUEUE_ENABLED", "0") != "1":
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "KALSHI_WEATHER_DISPATCH_QUEUE_DISABLED",
+                    "probability_publishable": False,
+                    "can_execute": False,
+                },
+            )
         under_pressure, memory_ratio = _weather_memory_pressure()
         if under_pressure:
             _logger.warning(
@@ -202,10 +262,21 @@ def install_empirical_cohort_scheduler(
                 "can_execute": False,
             }
 
-        result = _run_bounded_shadow_cycle(db_client_fn=db_client_fn)
+        try:
+            result = _run_fenced_dispatch_once(db_client_fn=db_client_fn)
+        except DispatchLeaseLost as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "LEASE_LOST",
+                    "dispatch_id": exc.dispatch_id,
+                    "probability_publishable": False,
+                    "can_execute": False,
+                },
+            ) from exc
         return {
-            **asdict(result),
-            "trigger": "EXTERNAL_LEAST_PRIVILEGE_SCHEDULER",
+            **result,
+            "trigger": "AUTHENTICATED_FENCED_QUEUE_DISPATCH",
             "collection_mode": "BOUNDED_ROTATING_CAPTURE_ONLY_SHADOW",
             "probability_publishable": False,
             "can_execute": False,
@@ -213,6 +284,16 @@ def install_empirical_cohort_scheduler(
 
     @app.on_event("startup")
     async def _schedule_empirical_cohort() -> None:
+        if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_DISPATCH_QUEUE_ENABLED", "0") == "1":
+            if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_ENABLED", "0") == "1":
+                _logger.error(
+                    "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT status=MULTIPLE_SCHEDULERS_BLOCKED probability_publishable=false can_execute=false"
+                )
+            else:
+                _logger.warning(
+                    "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT status=QUEUE_DRIVEN_NO_IN_PROCESS_WRITER probability_publishable=false can_execute=false"
+                )
+            return
         if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_ENABLED", "0") != "1":
             _logger.warning(
                 "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT status=DISABLED probability_publishable=false can_execute=false"

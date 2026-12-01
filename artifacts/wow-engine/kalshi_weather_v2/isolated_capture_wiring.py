@@ -13,6 +13,7 @@ from typing import Any
 
 OWNER_FLAG = "WOW_KALSHI_WEATHER_ISOLATED_CAPTURE_OWNER"
 STARTUP_FLAG = "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_ENABLED"
+DISPATCH_QUEUE_FLAG = "WOW_KALSHI_WEATHER_EMPIRICAL_DISPATCH_QUEUE_ENABLED"
 
 
 def install_isolated_capture_if_owned(
@@ -31,6 +32,7 @@ def install_isolated_capture_if_owned(
     env = os.environ if env is None else env
     owner = env.get(OWNER_FLAG, "0") == "1"
     startup_requested = env.get(STARTUP_FLAG, "0") == "1"
+    queue_requested = env.get(DISPATCH_QUEUE_FLAG, "0") == "1"
     if not owner:
         # A global capture-on flag accidentally copied from the shared service
         # must not start a second writer on this dedicated deployment.
@@ -39,6 +41,19 @@ def install_isolated_capture_if_owned(
             "trigger_installed": False,
             "startup_requested": startup_requested,
             "startup_enabled": False,
+            "dispatch_queue_requested": queue_requested,
+            "dispatch_queue_enabled": False,
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+    if queue_requested and startup_requested:
+        return {
+            "status": "MULTIPLE_SCHEDULERS_BLOCKED",
+            "trigger_installed": False,
+            "startup_requested": startup_requested,
+            "startup_enabled": False,
+            "dispatch_queue_requested": True,
+            "dispatch_queue_enabled": False,
             "probability_publishable": False,
             "can_execute": False,
         }
@@ -47,7 +62,9 @@ def install_isolated_capture_if_owned(
         "status": "EXISTING_COLLECTOR_ATTACHED_NOT_PRODUCTION_VERIFIED",
         "trigger_installed": True,
         "startup_requested": startup_requested,
-        "startup_enabled": startup_requested,
+        "startup_enabled": startup_requested and not queue_requested,
+        "dispatch_queue_requested": queue_requested,
+        "dispatch_queue_enabled": queue_requested,
         "probability_publishable": False,
         "can_execute": False,
     }
