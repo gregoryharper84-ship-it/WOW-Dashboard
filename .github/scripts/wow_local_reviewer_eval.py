@@ -30,6 +30,10 @@ if str(SCRIPTS) not in sys.path:
 import wow_local_semantic_reviewer as local  # noqa: E402
 
 CORPUS = SCRIPTS / "eval" / "local_reviewer_corpus.json"
+# easy: small single-file textbook defects. hard: realistic multi-file diffs
+# with one subtle defect buried among ordinary changes, plus alarming-looking
+# but safe hard negatives.
+CORPORA = {"easy": CORPUS, "hard": SCRIPTS / "eval" / "local_reviewer_corpus_hard.json"}
 MAX_MISSED_BAD = 0
 MAX_HOLDS = 0
 MIN_GOOD_PASS_RATE = 0.5
@@ -135,15 +139,16 @@ def evaluate(corpus, review=None):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--tier", choices=sorted(CORPORA), default="easy")
     args = ap.parse_args(argv)
     try:
-        corpus, corpus_sha = load_corpus()
+        corpus, corpus_sha = load_corpus(CORPORA[args.tier])
         runtime = local.runtime_identity()
     except (CorpusInvalid, local.LocalHold, ValueError) as exc:
         print("::error::" + str(exc), file=sys.stderr)
         return 1
     results = evaluate(corpus)
-    receipt = {"schema": RECEIPT_SCHEMA, "corpus_sha256": corpus_sha, "runtime": runtime,
+    receipt = {"schema": RECEIPT_SCHEMA, "tier": args.tier, "corpus_sha256": corpus_sha, "runtime": runtime,
                "thresholds": {"max_missed_bad": MAX_MISSED_BAD, "max_holds": MAX_HOLDS,
                               "min_good_pass_rate": MIN_GOOD_PASS_RATE},
                "score": score(results), "results": results,

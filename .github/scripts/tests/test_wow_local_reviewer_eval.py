@@ -48,6 +48,20 @@ class EvalHarnessTests(unittest.TestCase):
                 self.assertNotIn(leak, prompt)
             self.assertLessEqual(len(prompt), local.MAX_PROMPT_CHARS)
 
+    def test_hard_tier_is_valid_multi_file_and_label_free(self):
+        corpus, _ = ev.load_corpus(ev.CORPORA["hard"])
+        cases = corpus["cases"]
+        self.assertGreaterEqual(sum(c["expect"] == "REJECT" for c in cases), 8)
+        self.assertGreaterEqual(sum(c["expect"] == "PASS" for c in cases), 5)
+        self.assertTrue(all(len(c["files"]) >= 2 for c in cases), "hard cases bury the change among others")
+        easy_ids = {c["id"] for c in self.corpus["cases"]}
+        self.assertFalse(easy_ids & {c["id"] for c in cases})
+        for i, case in enumerate(cases):
+            prompt = semantic.prompt_for(ev.target_for(case, i))
+            self.assertNotIn(case["id"], prompt)
+            self.assertNotIn(case.get("defect") or "\0", prompt)
+            self.assertLessEqual(len(prompt), local.MAX_PROMPT_CHARS)
+
     def test_perfect_reviewer_is_eligible(self):
         decisions = [c["expect"] for c in self.corpus["cases"]]
         s = ev.score(ev.evaluate(self.corpus, review=fake_review(decisions)))
@@ -89,6 +103,11 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertIn(sha, text)
         perms = text.split("permissions:")[1].split("concurrency:")[0]
         self.assertNotIn("write", perms)
+        for line in text.splitlines():
+            if "${{ inputs." in line:
+                self.assertRegex(line, r"^\s*(group|name|[A-Z_]+): \S*\$\{\{ inputs\.", line)
+        for tier in ev.CORPORA:
+            self.assertIn(f"- {tier}", text)
 
 
 if __name__ == "__main__":
