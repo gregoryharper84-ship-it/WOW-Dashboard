@@ -663,3 +663,44 @@ def soccer_results_research_after_forward(db: Any, forward: Mapping[str, Any], *
     receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now, fetcher=fetcher)
     receipt["intake"] = intake
     return receipt
+
+
+# The NBA team-event scorer reads injury and rotation evidence only from this
+# server producer (nba_current_pregame_scorer.score_nba_team_event_request).
+NBA_LINEUP_PRODUCER = "event_api.hydrate_nba_features"
+NBA_LINEUP_BLOCKERS = ("NBA_INJURY_REPORT_UNAVAILABLE", "NBA_LINEUP_EVIDENCE_SOURCE_MISSING")
+
+
+def nba_lineup_producer_present(event_api: Any) -> bool:
+    """True only when a server-owned NBA feature/lineup producer is bound."""
+    return callable(getattr(event_api, "hydrate_nba_features", None))
+
+
+def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now: datetime | None = None,
+                                          fetcher: NativeFetcher | None = None) -> dict[str, Any]:
+    """Maintenance hook: while no NBA lineup producer is bound, research free,
+    rights-usable sources for the two pieces of evidence it must supply (a
+    current injury report and a confirmed starting rotation).
+
+    Evidence only. Task identity and fingerprints are stable, so a daily call
+    re-researches a blocker only on new evidence or its freshness trigger.
+    """
+    if nba_lineup_producer_present(event_api):
+        return {"status": "NO_RESEARCHABLE_BLOCKERS", "producer": NBA_LINEUP_PRODUCER,
+                "producer_present": True, "tasks": [], "spend_usd": 0, **INERT}
+    from .store import SupabaseResearchStore
+
+    now = _now(now)
+    year = now.year if now.month >= 7 else now.year - 1
+    season = f"{year}-{(year + 1) % 100:02d}"
+    blockers = [BlockerInput(
+        sport="NBA", season=season, market_route="NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+        specialist_id="NBA_GAME_WIN_PROBABILITY_EXPERT_V1", blocker_code=code,
+        context={"producer": NBA_LINEUP_PRODUCER, "producer_present": False,
+                 "hydration_blocker": "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"})
+        for code in NBA_LINEUP_BLOCKERS]
+    receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now,
+                                  fetcher=fetcher or NativeFetcher(deadline_s=60))
+    receipt["producer"] = NBA_LINEUP_PRODUCER
+    receipt["producer_present"] = False
+    return receipt

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -385,6 +386,59 @@ def test_maintenance_hook_researches_only_stale_leagues_and_never_raises(monkeyp
     assert seen["leagues"] == ["EPL"]
     assert soccer_results_research_after_forward(object(), {"leagues": {}}, now=NOW, intake_issues=())["status"] \
         == "NO_RESEARCHABLE_BLOCKERS"
+
+
+def test_nba_lineup_hook_emits_separate_injury_and_starter_blockers_while_producer_absent(monkeypatch):
+    from v17.native_research.runner import NBA_LINEUP_BLOCKERS, nba_lineup_research_after_maintenance
+
+    seen = {}
+
+    def fake_run(store, blockers, **kw):
+        seen["blockers"] = list(blockers)
+        return {"status": "COMPLETED", "tasks": [], "spend_usd": 0, "can_execute": False}
+
+    monkeypatch.setattr("v17.native_research.runner.run_native_research", fake_run)
+    out = nba_lineup_research_after_maintenance(object(), event_api=SimpleNamespace(), now=NOW)
+    assert out["producer_present"] is False and out["can_execute"] is False and out["spend_usd"] == 0
+    codes = [b.blocker_code for b in seen["blockers"]]
+    assert codes == list(NBA_LINEUP_BLOCKERS) == ["NBA_INJURY_REPORT_UNAVAILABLE", "NBA_LINEUP_EVIDENCE_SOURCE_MISSING"]
+    tasks = [build_task(b) for b in seen["blockers"]]
+    # An injury report never stands in for confirmed starters: two tasks, two source types.
+    assert [t.required_source_type for t in tasks] == ["INJURY_REPORT_FEED", "LINEUP_FEED"]
+    assert len({t.task_id for t in tasks}) == 2 and all(t.researchable for t in tasks)
+    for b in seen["blockers"]:
+        assert (b.sport, b.season, b.market_route) == ("NBA", "2026-27", "NBA:TEAM_EVENT:OUTRIGHT_WINNER")
+        assert b.context["producer"] == "event_api.hydrate_nba_features" and b.leads == ()
+
+
+def test_nba_lineup_hook_stops_once_a_producer_is_bound(monkeypatch):
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+
+    def must_not_run(*a, **kw):
+        raise AssertionError("research must not run once the producer exists")
+
+    monkeypatch.setattr("v17.native_research.runner.run_native_research", must_not_run)
+    out = nba_lineup_research_after_maintenance(object(), event_api=SimpleNamespace(hydrate_nba_features=lambda r: {}),
+                                                now=NOW)
+    assert out["status"] == "NO_RESEARCHABLE_BLOCKERS" and out["producer_present"] is True
+    assert out["tasks"] == [] and out["can_execute"] is False
+
+
+def test_nba_lineup_hook_deduplicates_daily_calls(monkeypatch):
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+
+    monkeypatch.setattr("v17.native_research.store.SupabaseResearchStore", lambda db: db)
+    store = MemoryResearchStore()
+    empty = {"https://raw.githubusercontent.com/robots.txt": (404,), "search:": (200, b'{"items": []}')}
+    first = nba_lineup_research_after_maintenance(store, now=NOW, fetcher=fetcher(FakeSession(empty)))
+    assert [t["decision"] for t in first["tasks"]] == ["NEW_TASK", "NEW_TASK"]
+    assert {t["outcome"] for t in first["tasks"]} == {"NO_SOURCE_FOUND"}
+    attempts = len(store.tables["wow_nre_research_attempts"])
+    session = FakeSession(empty)
+    again = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(days=1), fetcher=fetcher(session))
+    assert "NEW_TASK" not in [t["decision"] for t in again["tasks"]]
+    assert len(store.tables["wow_nre_research_attempts"]) == attempts and session.calls == []
+    assert again["spend_usd"] == 0 and again["paid_providers_used"] == []
 
 
 def test_run_never_raises_on_store_failure():
