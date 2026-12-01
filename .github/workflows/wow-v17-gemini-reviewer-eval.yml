@@ -14,6 +14,11 @@ on:
         options:
           - easy
           - hard
+      case_ids:
+        description: Optional comma-separated case ids to re-run (empty = whole tier)
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -43,11 +48,12 @@ jobs:
         shell: bash
         env:
           TIER: ${{ inputs.tier }}
+          CASE_IDS: ${{ inputs.case_ids }}
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
           WOW_QA_GEMINI_MODEL: ${{ vars.WOW_QA_GEMINI_MODEL }}
           WOW_QA_GEMINI_FREE_TIER_CONFIRMED: ${{ vars.WOW_QA_GEMINI_FREE_TIER_CONFIRMED }}
           WOW_REVIEWER_QUOTA_CONTROLLER_DSN: ${{ secrets.WOW_REVIEWER_QUOTA_CONTROLLER_DSN }}
-        run: python .github/scripts/wow_local_reviewer_eval.py --reviewer gemini --tier "$TIER" --output "$RUNNER_TEMP/gemini-reviewer-eval.json"
+        run: python .github/scripts/wow_local_reviewer_eval.py --reviewer gemini --tier "$TIER" --case-ids "$CASE_IDS" --output "$RUNNER_TEMP/gemini-reviewer-eval.json"
       - name: Upload evaluation receipt (evidence only)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

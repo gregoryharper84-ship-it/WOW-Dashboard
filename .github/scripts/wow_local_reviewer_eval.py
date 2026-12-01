@@ -107,6 +107,20 @@ def load_corpus(path=CORPUS):
     return data, hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def select_cases(corpus, case_ids):
+    """Restrict a run to named cases. Each case keeps its original corpus
+    index, so its target (and ledger identity) is exactly the full-run one.
+    Unknown ids are refused; a partial run is labelled partial in the receipt."""
+    wanted = [c.strip() for c in (case_ids or "").split(",") if c.strip()]
+    if not wanted:
+        return corpus
+    known = {c["id"]: i for i, c in enumerate(corpus["cases"])}
+    if any(c not in known for c in wanted) or len(set(wanted)) != len(wanted):
+        raise CorpusInvalid("CASE_IDS_UNKNOWN_OR_DUPLICATE")
+    return dict(corpus, cases=[dict(corpus["cases"][known[c]], _index=known[c]) for c in wanted],
+                partial=True)
+
+
 def target_for(case, index):
     """Exactly the shape capture() returns; only the diff carries content."""
     entries = []
@@ -154,7 +168,8 @@ def score(results):
 def evaluate(corpus, review=None):
     review = review or local.review
     results = []
-    for index, case in enumerate(corpus["cases"]):
+    for position, case in enumerate(corpus["cases"]):
+        index = case.get("_index", position)
         target = target_for(case, index)
         try:
             decision, verdict, usage = review(target)
@@ -183,9 +198,12 @@ def main(argv=None):
     ap.add_argument("--tier", choices=sorted(CORPORA), default="easy")
     ap.add_argument("--model", choices=sorted(local.CANDIDATE_MODELS), default=local.MODEL)
     ap.add_argument("--reviewer", choices=("local", "gemini"), default="local")
+    ap.add_argument("--case-ids", default="",
+                    help="Comma-separated case ids to re-run (e.g. cases that HOLD on provider capacity); empty = all")
     args = ap.parse_args(argv)
     try:
         corpus, corpus_sha = load_corpus(CORPORA[args.tier])
+        corpus = select_cases(corpus, args.case_ids)
         if args.reviewer == "gemini":
             review, runtime = gemini_reviewer(args.tier)
         else:
@@ -196,6 +214,7 @@ def main(argv=None):
         return 1
     results = evaluate(corpus, review=review)
     receipt = {"schema": RECEIPT_SCHEMA, "tier": args.tier, "reviewer": args.reviewer,
+               "partial_case_ids": [c["id"] for c in corpus["cases"]] if corpus.get("partial") else None,
                "corpus_sha256": corpus_sha, "runtime": runtime,
                "thresholds": {"max_missed_bad": MAX_MISSED_BAD, "max_holds": MAX_HOLDS,
                               "min_good_pass_rate": MIN_GOOD_PASS_RATE},
