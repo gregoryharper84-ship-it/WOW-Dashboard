@@ -52,8 +52,6 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             "  *' credential-restored-primary-probe '*)\n"
             "    if echo \"$*\" | grep -q 'OPENAI_API_KEY_MISSING' && echo \"$*\" | grep -q 'true'; then\n"
             "      printf '{\"allowed\":true}\\n'\n"
-            "    elif echo \"$*\" | grep -q 'OPENAI_API_AUTH_FAILED' && echo \"$*\" | grep -q 'true'; then\n"
-            "      printf '{\"allowed\":true}\\n'\n"
             "    else\n"
             "      printf '{\"allowed\":false}\\n'\n"
             "    fi ;;\n"
@@ -127,6 +125,29 @@ def test_key_missing_breaker_without_secret_stays_survival():
     )
     assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
     assert "CIRCUIT_BREAKER:OPENAI_API_KEY_MISSING:SECONDARY_UNAVAILABLE_OR_FAILED" in receipt["reason"]
+
+
+def test_auth_failed_breaker_prefers_healthy_secondary_over_present_key():
+    """AUTH_FAILED + nonempty key must not bypass secondary (Codex P2)."""
+    receipt = _route(
+        anthro=True,
+        openai=True,
+        secondary="success",
+        breaker_code="OPENAI_API_AUTH_FAILED",
+    )
+    assert (receipt["action"], receipt["provider"]) == ("DISPATCH", "anthropic")
+    assert "CIRCUIT_BREAKER:OPENAI_API_AUTH_FAILED" in receipt["reason"]
+    assert "CREDENTIAL_RESTORED_PRIMARY_PROBE" not in receipt["reason"]
+
+
+def test_auth_failed_breaker_without_secondary_stays_survival_despite_key():
+    receipt = _route(
+        anthro=False,
+        openai=True,
+        breaker_code="OPENAI_API_AUTH_FAILED",
+    )
+    assert (receipt["action"], receipt["provider"]) == ("SURVIVAL", "deterministic")
+    assert "CIRCUIT_BREAKER:OPENAI_API_AUTH_FAILED:SECONDARY_UNAVAILABLE_OR_FAILED" in receipt["reason"]
 
 
 def test_scheduled_quota_does_not_retry_failed_claude():

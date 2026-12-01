@@ -104,12 +104,12 @@ def test_aggregate_keeps_enrollment_hold_with_current_evidence():
     assert "B08_SOURCE_RIGHTS_SETTLEMENT" in report["external_hold_ids"]
 
 
-def test_credential_restored_probe_helper_excludes_quota():
+def test_credential_restored_probe_helper_excludes_auth_failed_and_quota():
     module = _load("engineering_provider_failover", FAILOVER)
     assert module.credential_restored_primary_probe(
         "OPENAI_API_KEY_MISSING", openai_key_present=True
     )
-    assert module.credential_restored_primary_probe(
+    assert not module.credential_restored_primary_probe(
         "OPENAI_API_AUTH_FAILED", openai_key_present=True
     )
     assert not module.credential_restored_primary_probe(

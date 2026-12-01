@@ -98,12 +98,13 @@ def test_unknown_failure_is_fail_closed() -> None:
     assert result.failover_eligible is False
 
 
-def test_credential_restored_primary_probe_only_for_credential_breakers() -> None:
+def test_credential_restored_primary_probe_only_for_key_missing() -> None:
     module = _load_module()
     assert module.credential_restored_primary_probe(
         "OPENAI_API_KEY_MISSING", openai_key_present=True,
     )
-    assert module.credential_restored_primary_probe(
+    # AUTH_FAILED still has a nonempty rejected key; presence ≠ rotation.
+    assert not module.credential_restored_primary_probe(
         "OPENAI_API_AUTH_FAILED", openai_key_present=True,
     )
     assert not module.credential_restored_primary_probe(
