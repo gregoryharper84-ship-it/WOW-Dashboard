@@ -762,3 +762,13 @@ Read-only research diagnostics only: the codes below have **no probability rank 
 | `NHL_SOURCE_RIGHTS_HOLD` | NHL append-only source re-ingest (`v17/nhl_source_reingest.py`) | Live persistence of NHL schedule/result rows is held until an explicit source-rights approval (`WOW_NHL_SOURCE_RIGHTS_APPROVED` or authorized `rights_approved=True`). API reachability is not commercial training permission. Dry-run remains available. Recovery: `SOURCE_RIGHTS` decision by an independent rights owner; never scrape or invent rights. Not a fitted-model capability error. | No |
 | `NHL_SOURCE_REINGEST_IN_PROGRESS` | NHL append-only source re-ingest lease (`wow_nhl_source_reingest_leases`) | Another season-scoped writer holds the re-ingest lease. Fail closed rather than racing append-only identities. Recovery: retry after the active lease expires or is released. Not a fitted-model capability error. | No |
 | `NHL_SOURCE_TIMELINE_INCOMPLETE` / `SOURCE_TIMELINE_SCHEDULE_COVERAGE_INCOMPLETE` | NHL fitted timeline receipt (`v17/nhl_fitted_specialist.py`) | Settled V2 rows do not exactly match the independently sourced schedule settled-ID set, or schedule digest/scheduled-events coverage is missing. A partial settled subset cannot self-attest `FULL_SEASON`. Recovery: re-acquire official schedule coverage including scheduled/unsettled games, then re-ingest. Not permission to fabricate history. | No |
+
+
+## Offline prop source provenance (2026-11-30)
+
+This is a model-training and V17 enrollment hold, not a scorer fallback. Artifact-authored VERIFIED / AUTHORIZED strings and fixture IDs are not source evidence. Only a trusted server-side verifier may bind the original feeder receipt, source-capture attestation, approved training/production rights, exact offer/settlement manifest, Parquet and feature hashes, and pregame timestamps. Missing verifier or any mismatch keeps the producer non-enrolled and non-rank-eligible.
+
+| Code | Owning lane/stage | Condition and recovery class | Rank eligible? |
+|---|---|---|---:|
+| OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED | V17 offline prop trainer / enrollment | Feeder receipt lacks source provenance, or a trusted server-side verifier cannot independently authenticate source capture, model-training and production-use rights, no unresolved upstream rights, exact offer/settlement manifest and event/player/market/line binding, Parquet/feature hashes, and strictly pre-event capture timestamps. Recovery class: SOURCE_PROVENANCE_REVIEW; recover original source bytes and rights approval, then verify a new receipt before training or enrollment. | No |
+

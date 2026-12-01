@@ -610,15 +610,17 @@ def _offline_prop_registry_type_and_root(*, repo_root: Any = None):
     return V17OfflinePropProducerRegistry, source_root if repo_root is None else Path(repo_root)
 
 
-def _offline_prop_registry(*, repo_root: Any = None):
+def _offline_prop_registry(*, repo_root: Any = None, source_provenance_verifier: Any = None):
     registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
-    return registry_type(repo_root=root)
+    return registry_type(repo_root=root, source_provenance_verifier=source_provenance_verifier)
 
 
-def offline_prop_producer_health(*, repo_root: Any = None) -> dict[str, Any]:
+def offline_prop_producer_health(*, repo_root: Any = None, source_provenance_verifier: Any = None) -> dict[str, Any]:
     """Return the enrolled offline prop producer's read-only health contract."""
     registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
-    report = registry_type.verify_enrollment(repo_root=root)
+    report = registry_type.verify_enrollment(
+        repo_root=root, source_provenance_verifier=source_provenance_verifier
+    )
     return {
         "producer_id": report.producer_id,
         "enrolled": report.enrolled,
@@ -638,9 +640,17 @@ def score_offline_prop_via_v17(
     features: Mapping[str, Any],
     line: float,
     repo_root: Any = None,
+    source_provenance_verifier: Any = None,
 ) -> dict[str, Any]:
-    """Resolve and invoke the existing enrolled producer registry."""
-    registry = _offline_prop_registry(repo_root=repo_root)
+    """Resolve and invoke the existing enrolled producer registry.
+
+    V17 publication path always requires complete active features
+    (``require_complete_features=True``). Missing/null inputs fail closed
+    as HTTP 422 ``OFFLINE_PROP_MISSING_INPUT`` without median invention.
+    """
+    registry = _offline_prop_registry(
+        repo_root=repo_root, source_provenance_verifier=source_provenance_verifier
+    )
     from wow.scoring.offline_calibrator_scorer import OfflinePropInputError
 
     try:
@@ -649,6 +659,7 @@ def score_offline_prop_via_v17(
             market=str(market).strip(),
             features=dict(features),
             line=float(line),
+            require_complete_features=True,
         )
     except OfflinePropInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
