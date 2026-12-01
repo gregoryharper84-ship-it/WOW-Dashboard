@@ -590,10 +590,12 @@ def review_models(provider, key, *, strict=False):
     return ordered[:MAX_REVIEW_MODELS]
 
 
-def call_provider(provider, key, prompt):
+def call_provider(provider, key, prompt, models=None):
+    """models: an already-discovered list (evaluation reuses one catalog call
+    across many cases); None discovers per call, as real reviews always do."""
     if provider == "anthropic-claude-api":
         url = "https://api.anthropic.com/v1/messages"
-        models = review_models(provider, key)
+        models = review_models(provider, key) if models is None else list(models)
         if not models:
             raise ProviderUnavailable("PROVIDER_MODEL_UNAVAILABLE")
         result = None
@@ -647,7 +649,7 @@ def call_provider(provider, key, prompt):
         # Explicit non-truncation stopping and unknown reason fail closed.
         raise Hold("CLAUDE_REVIEW_INCOMPLETE")
     elif provider == "gemini-generative-api":
-        models = review_models(provider, key)
+        models = review_models(provider, key) if models is None else list(models)
         if not models:
             raise ProviderUnavailable("PROVIDER_MODEL_UNAVAILABLE")
         result = None
