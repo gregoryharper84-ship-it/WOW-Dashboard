@@ -669,25 +669,39 @@ def soccer_results_research_after_forward(db: Any, forward: Mapping[str, Any], *
 # server producer (nba_current_pregame_scorer.score_nba_team_event_request).
 NBA_LINEUP_PRODUCER = "event_api.hydrate_nba_features"
 NBA_LINEUP_BLOCKERS = ("NBA_INJURY_REPORT_UNAVAILABLE", "NBA_LINEUP_EVIDENCE_SOURCE_MISSING")
+# A producer may be bound before any lineup source is authorized (for example a
+# features-only producer, or one that returns a typed unavailability). The
+# scorer still fails closed then, so research must continue. Only an explicit
+# declaration by the bound producer stops it.
+NBA_LINEUP_SOURCE_AUTHORIZED_ATTR = "nba_lineup_source_authorized"
 
 
 def nba_lineup_producer_present(event_api: Any) -> bool:
-    """True only when a server-owned NBA feature/lineup producer is bound."""
+    """True when a server-owned NBA feature/lineup producer is bound."""
     return callable(getattr(event_api, "hydrate_nba_features", None))
+
+
+def nba_lineup_source_bound(event_api: Any) -> bool:
+    """True only when the bound producer declares an authorized lineup source."""
+    return nba_lineup_producer_present(event_api) and \
+        getattr(event_api, NBA_LINEUP_SOURCE_AUTHORIZED_ATTR, False) is True
 
 
 def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now: datetime | None = None,
                                           fetcher: NativeFetcher | None = None) -> dict[str, Any]:
-    """Maintenance hook: while no NBA lineup producer is bound, research free,
-    rights-usable sources for the two pieces of evidence it must supply (a
-    current injury report and a confirmed starting rotation).
+    """Maintenance hook: until the NBA producer declares an authorized lineup
+    source, research free, rights-usable sources for the two pieces of evidence
+    it must supply (a current injury report and a confirmed starting rotation).
 
     Evidence only. Task identity and fingerprints are stable, so a daily call
-    re-researches a blocker only on new evidence or its freshness trigger.
+    re-researches a blocker only on new evidence (including a producer being
+    bound) or its freshness trigger.
     """
-    if nba_lineup_producer_present(event_api):
+    producer_present = nba_lineup_producer_present(event_api)
+    if nba_lineup_source_bound(event_api):
         return {"status": "NO_RESEARCHABLE_BLOCKERS", "producer": NBA_LINEUP_PRODUCER,
-                "producer_present": True, "tasks": [], "spend_usd": 0, **INERT}
+                "producer_present": True, "lineup_source_authorized": True, "tasks": [],
+                "spend_usd": 0, **INERT}
     from .store import SupabaseResearchStore
 
     now = _now(now)
@@ -696,11 +710,12 @@ def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now
     blockers = [BlockerInput(
         sport="NBA", season=season, market_route="NBA:TEAM_EVENT:OUTRIGHT_WINNER",
         specialist_id="NBA_GAME_WIN_PROBABILITY_EXPERT_V1", blocker_code=code,
-        context={"producer": NBA_LINEUP_PRODUCER, "producer_present": False,
+        context={"producer": NBA_LINEUP_PRODUCER, "producer_present": producer_present,
                  "hydration_blocker": "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"})
         for code in NBA_LINEUP_BLOCKERS]
     receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now,
                                   fetcher=fetcher or NativeFetcher(deadline_s=60))
     receipt["producer"] = NBA_LINEUP_PRODUCER
-    receipt["producer_present"] = False
+    receipt["producer_present"] = producer_present
+    receipt["lineup_source_authorized"] = False
     return receipt
