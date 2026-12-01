@@ -18,7 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 import wow_local_semantic_reviewer as local  # noqa: E402
 
 semantic = local.semantic
-DIGEST = "d" * 64
+DIGEST = local.MODEL_DIGEST
 DIFF_ENTRIES = [{"filename": "a.py", "status": "modified", "patch": "+x = eval(user_input)"}]
 TARGET = {"pr": 7, "head_sha": "a" * 40, "base_sha": "b" * 40, "diff_sha256": "c" * 64,
           "author": "someone", "title": "t", "diff": json.dumps(DIFF_ENTRIES), "file_blobs": {"a.py": "e" * 40}}
@@ -80,6 +80,14 @@ class LocalReviewerTests(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaises(local.LocalHold) as cm:
                 self.run_with(runtime, local.runtime_identity)
             self.assertEqual(str(cm.exception), reason)
+
+    def test_model_digest_is_pinned(self):
+        self.assertRegex(local.MODEL_DIGEST, r"^[a-f0-9]{64}$")
+        ident = self.run_with(FakeRuntime(), local.runtime_identity)
+        self.assertTrue(ident["pinned"])
+        with self.assertRaises(local.LocalHold) as cm:
+            self.run_with(FakeRuntime(digest="0" * 64), local.runtime_identity)
+        self.assertEqual(str(cm.exception), "LOCAL_MODEL_DIGEST_MISMATCH")
 
     def test_pinned_digest_must_match_exactly(self):
         with patch.object(local, "MODEL_DIGEST", "f" * 64):
