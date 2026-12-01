@@ -514,6 +514,17 @@ def test_publishable_nfl_champion_keeps_certified_model_reason(monkeypatch):
         "calibration_receipt_probability_mismatch",
         "calibrated_bounds_invalid",
         "calibrated_pair_not_normalized",
+        "invalid_event_start_time",
+        "naive_source_timestamp",
+        "missing_feature_row_hash",
+        "empty_source_hash_value",
+        "artifact_checksum_missing",
+        "model_version_mismatch",
+        "calibration_method_missing",
+        "calibration_version_missing",
+        "calibration_training_n_invalid",
+        "canonical_event_missing",
+        "research_run_id_missing",
     ),
 )
 def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, failure):
@@ -543,11 +554,37 @@ def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, 
     elif failure == "calibrated_pair_not_normalized":
         model_result["calibrated_away_probability"] = 0.30
         model_result["calibration_operation_receipt"]["calibrated_away_probability"] = 0.30
+    elif failure == "invalid_event_start_time":
+        req.event_start_time_utc = "not-a-timestamp"
+    elif failure == "naive_source_timestamp":
+        req.latest_material_update_timestamp = "2026-09-23T15:00:00"
+    elif failure == "missing_feature_row_hash":
+        feature["row_inputs_hash"] = ""
+    elif failure == "empty_source_hash_value":
+        feature["source_content_sha256s"] = ["schedule-sha", ""]
+    elif failure == "artifact_checksum_missing":
+        model_result["artifact_checksum_missing"] = True
+    elif failure == "model_version_mismatch":
+        model_result["model_version"] = "DIFFERENT_MODEL_VERSION"
+    elif failure == "calibration_method_missing":
+        model_result["calibration_method"] = None
+    elif failure == "calibration_version_missing":
+        model_result["calibration_version"] = None
+    elif failure == "calibration_training_n_invalid":
+        model_result["calibration_training_n"] = "not-an-integer"
+    elif failure == "canonical_event_missing":
+        req.sport_specific_evidence = {}
+    elif failure == "research_run_id_missing":
+        req.research_run_id = ""
     else:
         model_result["can_execute"] = True
 
     monkeypatch.setattr(specialist, "_prediction_feature_row", lambda **_kwargs: feature)
     _patch_model(monkeypatch, publishable=True)
+    if failure == "artifact_checksum_missing":
+        model = specialist.load_champion_model(None)
+        model.artifact_checksum = ""
+        monkeypatch.setattr(specialist, "load_champion_model", lambda _db: model)
     monkeypatch.setattr(
         specialist, "score_feature_row", lambda _model, _feature: model_result,
     )
