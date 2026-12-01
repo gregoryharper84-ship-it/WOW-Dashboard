@@ -299,6 +299,9 @@ class MeterTests(unittest.TestCase):
                     else:
                         self._send(GEMINI_GEN, data=body)
 
+    def test_stale_consumed_sweep_outlasts_the_longest_transport_timeout(self):
+        self.assertGreater(meter.STALE_CONSUMED_SECONDS, m.GEMINI_GENERATE_TIMEOUT_SECONDS)
+
     def test_catalog_requests_need_no_output_cap(self):
         self._send(GEMINI_CAT)
         self.assertIn("network", self.names())

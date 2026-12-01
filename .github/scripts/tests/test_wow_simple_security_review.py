@@ -728,7 +728,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         # or turn a timeout into a positive security verdict.
         cases = (
             ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent",
-             {"data": {"contents": []}}, 180, m.ProviderUnavailable, "PROVIDER_TRANSPORT"),
+             {"data": {"contents": []}}, m.GEMINI_GENERATE_TIMEOUT_SECONDS, m.ProviderUnavailable, "PROVIDER_TRANSPORT"),
             ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
              {}, 60, m.ProviderUnavailable, "PROVIDER_TRANSPORT"),
             ("https://api.anthropic.com/v1/messages",
