@@ -90,7 +90,7 @@ jobs:
         id: target
         # Automatic callbacks are checks on protected main, not the PR head.
         # An unreadable/invalid source publishes no QA check and must not
-        # fail main (Render checksPass). Manual dispatch still fails hard.
+        # fail main (the production deploy gate). Manual dispatch still fails hard.
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:

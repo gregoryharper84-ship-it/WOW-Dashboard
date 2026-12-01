@@ -1,7 +1,7 @@
 name: wow-v17-lean-production-readback
 
 # Zero semantic-review credits. This GET-only scheduled observation is
-# deliberately not a check on the commit used by Render checksPass deploys.
+# deliberately not a check on the commit the required-checks deployer gates.
 on:
   schedule:
     - cron: "11 * * * *"
@@ -61,7 +61,7 @@ jobs:
 
       - name: Observe main CI, current SHA, web/worker Render LIVE and health
         id: readback
-        # Observe after checksPass build opportunities, never poll in a
+        # Observe after deploy opportunities, never poll in a
         # required check or hold up an active Render deployment.
         continue-on-error: true
         run: python artifacts/wow-engine/v17/lean_production_readback.py

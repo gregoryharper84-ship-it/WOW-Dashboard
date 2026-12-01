@@ -508,7 +508,7 @@ jobs:
           WOW_CAN_EXECUTE: "false"
           WOW_DRY_RUN_ONLY: "true"
         run: |
-          # Render's native checksPass trigger deploys this very commit. A
+          # The required-checks deployer deploys this very commit. A
           # lagging production SHA is therefore expected and reported, never a
           # failure: the check asserts containment in main, not equality.
           if [ -z "${RENDER_API_KEY:-}" ]; then

@@ -56,7 +56,7 @@
 /.github/actions/wow-chatgpt-agent/* @gregoryharper84-ship-it
 /.github/actions/wow-claude-agent/* @gregoryharper84-ship-it
 /.github/CODEOWNERS @gregoryharper84-ship-it
-# Render production config (autoDeploy/checksPass): changing it can re-open the deploy path (#1663).
+# Render production config (autoDeploy/required-checks deployer): changing it can re-open the deploy path (#1663).
 /render.yaml @gregoryharper84-ship-it
 
 # Auto-computed governance trust-root dependencies: owner approval is required.

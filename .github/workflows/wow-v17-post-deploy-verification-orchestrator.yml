@@ -66,7 +66,7 @@ jobs:
         # fresh GET-only service/deploy/current-main evidence gates these lanes.
         # A live-SHA mismatch on a recent main commit is a typed bounded PENDING
         # (deploy_pending=true): the job must not fail on the commit Render is
-        # still evaluating for native checksPass deployment. Outside the grace
+        # still evaluating for the required-checks deployment. Outside the grace
         # window, or for any other reason, the readback still fails closed.
         run: python artifacts/wow-engine/v17/lean_production_readback.py
 

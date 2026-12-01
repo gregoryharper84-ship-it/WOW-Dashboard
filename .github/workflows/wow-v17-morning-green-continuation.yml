@@ -370,7 +370,7 @@ jobs:
           INCIDENT_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           set -euo pipefail
-          echo "Morning-Green incident remains nonterminal (${CLOSURE_STATE}) on ${INCIDENT_HEAD_SHA}. Merge remains blocked; durable closure evidence has been persisted. The workflow_run continuation check is attached by GitHub to protected main, so this deferred state must not fail and poison an unrelated production checksPass deployment." >> "$GITHUB_STEP_SUMMARY"
+          echo "Morning-Green incident remains nonterminal (${CLOSURE_STATE}) on ${INCIDENT_HEAD_SHA}. Merge remains blocked; durable closure evidence has been persisted. The workflow_run continuation check is attached by GitHub to protected main, so this deferred state must not fail and poison an unrelated production deployment." >> "$GITHUB_STEP_SUMMARY"
           echo "deferred=true" >> "$GITHUB_OUTPUT"
           exit 0
 

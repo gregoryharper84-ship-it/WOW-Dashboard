@@ -1,14 +1,14 @@
 """GET-only live deployed-SHA ancestry assertion for CI-gated Render deploys.
 
-This check runs on protected ``main`` — the same commit Render's native
-``checksPass`` trigger is evaluating. It therefore must never assert that
+This check runs on protected ``main`` — the same commit the required-checks
+deployer gates a deployment of. It therefore must never assert that
 production already equals HEAD: that would deny the very deployment it is
 waiting for, which is the release-gate circularity the repository already
 repaired once (#2510) in ``lean_production_readback``.
 
 It asserts only invariants a *pending* deployment cannot violate:
 
-* both services are still the canonical repository/branch/``checksPass`` pair;
+* both services are still the canonical repository/branch pair with a CI-gated trigger;
 * each service has exactly one live deploy with a well-formed commit SHA;
 * that live SHA is contained in protected ``main``'s history.
 
@@ -159,8 +159,8 @@ def main() -> int:
     except Exception as exc:
         # A typed hold is real evidence (divergence, foreign service, malformed
         # deploy) and fails closed. A transport/credential gap is only an
-        # unverified observation: this check runs on the same commit Render's
-        # checksPass trigger is evaluating, so an infrastructure blip must never
+        # unverified observation: this check runs on the same commit the
+        # required-checks deployer gates, so an infrastructure blip must never
         # deny the deployment it is meant to observe.
         hold = isinstance(exc, AncestryHold)
         reason = str(exc) if hold else "ANCESTRY_SOURCE_UNAVAILABLE_OR_INVALID"

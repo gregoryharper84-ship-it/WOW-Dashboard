@@ -28,10 +28,10 @@ SERVICES = {
     "worker": "srv-dapkbc0473hc73c1978g",
 }
 SHA = re.compile(r"^[0-9a-f]{40}$")
-# A freshly merged main SHA cannot be live until Render's native checksPass
-# deploy completes. Inside this bounded window ONLY, a Render live-SHA mismatch
+# A freshly merged main SHA cannot be live until the required-checks deploy
+# completes. Inside this bounded window ONLY, a Render live-SHA mismatch
 # is a typed PENDING observation instead of a failing check on the very commit
-# Render is evaluating (which would deny the deploy it is waiting for).
+# being deployed (which would deny the deploy it is waiting for).
 # After the window the mismatch is a genuine HOLD and fails the job again.
 PENDING_DEPLOY_GRACE_SECONDS = 90 * 60
 PENDING_DEPLOY_REASON_PREFIX = "RENDER_LIVE_SHA_MISMATCH:"
