@@ -182,6 +182,30 @@ def _require_trusted_endpoint(url, data, method):
         raise Hold("REVIEW_HTTP_METHOD_UNTRUSTED")
 
 
+def github_refusal_class(exc):
+    """Fixed label for a GitHub 403/429 (diagnostics only; behaviour unchanged).
+
+    Uses response headers and fixed keywords only; never logs the body text.
+    """
+    headers = exc.headers or {}
+    remaining = headers.get("x-ratelimit-remaining")
+    reset = headers.get("x-ratelimit-reset")
+    reset = reset if isinstance(reset, str) and reset.isdigit() else "unknown"
+    try:
+        words = exc.read(2048).decode("utf-8", "replace").lower()
+    except (OSError, AttributeError, ValueError):
+        words = ""
+    if "secondary rate limit" in words or headers.get("retry-after"):
+        label = "SECONDARY_RATE_LIMIT"
+    elif remaining == "0" or "rate limit" in words:
+        label = "PRIMARY_RATE_LIMIT"
+    elif "not accessible by integration" in words:
+        label = "TOKEN_SCOPE_DENIED"
+    else:
+        label = "FORBIDDEN_OTHER"
+    return "GITHUB_" + str(exc.code) + ":" + label + ":remaining=" + str(remaining if str(remaining).isdigit() else "unknown") + ":reset=" + reset
+
+
 def request_json(url, *, token=None, data=None, headers=None, method=None):
     """Every request both reviewers make. Provider requests are metered
     consume-before-transport by the shared quota ledger (#2136 B1); a
@@ -232,6 +256,8 @@ def _request_json_unmetered(url, *, token=None, data=None, headers=None, method=
     except HTTPError as exc:
         print("REVIEW_HTTP_DIAGNOSTIC:HTTP_" + str(exc.code) + ":" + endpoint,
               file=sys.stderr)
+        if url.startswith("https://api.github.com/") and exc.code in (403, 429):
+            print("REVIEW_HTTP_DIAGNOSTIC_DETAIL:" + github_refusal_class(exc), file=sys.stderr)
         is_provider = data is not None and not url.startswith("https://api.github.com/")
         if is_provider and exc.code in RETRYABLE_HTTP:
             raise ProviderUnavailable("PROVIDER_HTTP_" + str(exc.code)) from None

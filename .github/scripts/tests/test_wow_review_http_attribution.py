@@ -186,3 +186,36 @@ class HttpAttributionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GithubRefusalClassTests(unittest.TestCase):
+    def _err(self, code, body, headers):
+        return HTTPError(GITHUB + "/pulls/1", code, "forbidden", headers, io.BytesIO(json.dumps(body).encode()))
+
+    def test_rate_limits_and_scope_denials_are_distinguished_without_body_text(self):
+        cases = (
+            ({"message": "API rate limit exceeded for installation ID 42"},
+             {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1764560000"},
+             "GITHUB_403:PRIMARY_RATE_LIMIT:remaining=0:reset=1764560000"),
+            ({"message": "You have exceeded a secondary rate limit."}, {"retry-after": "60"},
+             "GITHUB_403:SECONDARY_RATE_LIMIT:remaining=unknown:reset=unknown"),
+            ({"message": "Resource not accessible by integration"}, {"x-ratelimit-remaining": "812"},
+             "GITHUB_403:TOKEN_SCOPE_DENIED:remaining=812:reset=unknown"),
+            ({"message": "Forbidden"}, {}, "GITHUB_403:FORBIDDEN_OTHER:remaining=unknown:reset=unknown"),
+        )
+        for body, headers, expected in cases:
+            with self.subTest(expected=expected):
+                label = m.github_refusal_class(self._err(403, body, headers))
+                self.assertEqual(label, expected)
+                self.assertNotIn("installation ID 42", label)
+
+    def test_github_403_still_holds_and_logs_the_class(self):
+        import contextlib
+        err = self._err(403, {"message": "API rate limit exceeded"}, {"x-ratelimit-remaining": "0"})
+        stderr = io.StringIO()
+        with patch.object(m.HTTP_CLIENT, "open", side_effect=err), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(m.Hold) as cm:
+                m.request_json(GITHUB + "/pulls/1", token="t")
+        self.assertEqual(str(cm.exception), "GITHUB_HTTP_403")
+        self.assertIn("REVIEW_HTTP_DIAGNOSTIC_DETAIL:GITHUB_403:PRIMARY_RATE_LIMIT", stderr.getvalue())
+
