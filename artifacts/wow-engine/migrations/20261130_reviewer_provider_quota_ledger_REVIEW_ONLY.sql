@@ -194,6 +194,26 @@ ALTER TABLE wow_reviewer_quota.quarantine_resolution OWNER TO wow_quota_owner;
 -- beyond SELECT. All mutation goes through SECURITY DEFINER functions.
 GRANT SELECT ON ALL TABLES IN SCHEMA wow_reviewer_quota TO wow_quota_controller, wow_quota_auditor;
 
+-- RLS on every ledger table (engineering contract section 8), with read-only
+-- policies for the two ledger roles. The owner, under which every
+-- SECURITY DEFINER mutation runs, is unaffected (RLS is not FORCEd); no
+-- other role, including anon/authenticated, has any grant or policy.
+ALTER TABLE wow_reviewer_quota.provider_scope_lock ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.provider_scope_lock;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.provider_scope_lock FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.quota_window ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.quota_window;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.quota_window FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.reservation ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.reservation;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.reservation FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.audit_log ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.audit_log;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.audit_log FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+ALTER TABLE wow_reviewer_quota.quarantine_resolution ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ledger_roles_read ON wow_reviewer_quota.quarantine_resolution;
+CREATE POLICY ledger_roles_read ON wow_reviewer_quota.quarantine_resolution FOR SELECT TO wow_quota_controller, wow_quota_auditor USING (true);
+
 -- ---------------------------------------------------------------------
 -- fn_audit: internal helper. Always stamps session_user as actor.
 -- ---------------------------------------------------------------------
