@@ -140,7 +140,7 @@ class HttpAttributionTests(unittest.TestCase):
 
     def test_safe_preflight_get_metadata_endpoint_label(self):
         metadata_url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-                        "gemini-3.8-flash")
+                        "gemini-3.5-flash")
         self.assertEqual(m.safe_label(metadata_url, False), "GEMINI_API:GET:MODEL_METADATA")
         self.assertNotIn("secret", m.safe_label(metadata_url + "?secret=hidden", False))
         with self.assertRaises(m.Hold):

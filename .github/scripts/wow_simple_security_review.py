@@ -28,7 +28,12 @@ REVIEWER_IDENTITIES = (*PROVIDERS, OWNER_REVIEWER)
 RETRYABLE_HTTP = {401, 408, 429, 500, 502, 503, 504, 529}
 QA_APP_ID = 5245832
 # Explicit Gemini model allowlist retained for QA env selection / ledger docs.
-APPROVED_GEMINI_MODELS = frozenset(("gemini-2.5-flash", "gemini-3.8-flash"))
+# Owner decision 2026-11-30 ($0, #2136): Gemini review runs ONLY on models
+# Google lists as free tier (pricing page, Dec 2026). gemini-3.8-flash is not
+# free tier and returned HTTP 402 (run 44969087452). Discovery is filtered to
+# this allowlist, so a paid model can never be selected by a provider listing.
+FREE_TIER_GEMINI_MODELS = ("gemini-3.5-flash", "gemini-2.5-flash")
+APPROVED_GEMINI_MODELS = frozenset(FREE_TIER_GEMINI_MODELS)
 # Immutable, reachable main commit used only as a namespaced QA App check-run store.
 LEDGER_SENTINEL_SHA = "79fa0c275a58cd9d397c5a1bc81d641b6dad7f75"
 LEDGER_NAME_PREFIX = "WOW Semantic Content Ledger "
@@ -58,7 +63,7 @@ FINDING_TEXT_SCHEMA = {"type": "string", "minLength": 1, "maxLength": MAX_FINDIN
 # or unbounded token-spending candidate is admitted by a provider listing.
 GEMINI_REVIEW_FAMILY = re.compile(r"gemini-([2-4])\.([0-9]+)-(flash|pro)\Z")
 CLAUDE_REVIEW_FAMILY = re.compile(r"claude-sonnet-([3-5])(?:-([0-9]+))?\Z")
-GEMINI_STATIC_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
+GEMINI_STATIC_MODELS = FREE_TIER_GEMINI_MODELS
 CLAUDE_STATIC_MODELS = ("claude-sonnet-4-6",)
 MAX_REVIEW_MODELS = 3
 # Explicit Gemini output bound (#2136 B2). Headroom for thinking tokens, which
@@ -160,7 +165,7 @@ def safe_label(url, has_body, method=None):
             and path.startswith("/v1beta/models/") and path.endswith(":generateContent")):
         return "GEMINI_API:" + verb + ":GENERATE_CONTENT"
     if (parsed.scheme == "https" and host == "generativelanguage.googleapis.com"
-            and path == "/v1beta/models/gemini-3.8-flash" and not has_body):
+            and path == "/v1beta/models/gemini-3.5-flash" and not has_body):
         return "GEMINI_API:GET:MODEL_METADATA"
     return "UNKNOWN_API:" + verb + ":UNCLASSIFIED"
 
@@ -512,6 +517,8 @@ def review_models(provider, key, *, strict=False):
             if (label == "GEMINI"
                     and (not isinstance(item.get("supportedGenerationMethods"), list)
                          or "generateContent" not in item["supportedGenerationMethods"])):
+                continue
+            if label == "GEMINI" and model not in FREE_TIER_GEMINI_MODELS:
                 continue
             if label == "CLAUDE" and item.get("lifecycle") == "retired":
                 continue
