@@ -352,7 +352,7 @@ def acquire_nfl_forward_evidence_batch(
         result["blockers"] = [failure_code]
         result["source_diagnostics"] = [{
             "code": failure_code.split(":", 1)[0],
-            "provider": SCHEDULE_SOURCE_PROVIDER,
+            "expected_provider": SCHEDULE_SOURCE_PROVIDER,
             "detail": type(exc).__name__,
         }]
         return result
