@@ -79,7 +79,7 @@ def evaluate_b02_admission(
             reason_code="OPENAI_API_KEY_MISSING",
             enrollment_permitted=False,
         )
-    if "SECONDARY_UNAVAILABLE_OR_FAILED" in reason and not openai_key_present:
+    if "SECONDARY_UNAVAILABLE_OR_FAILED" in reason:
         return ExternalBlockerStatus(
             blocker_id=B02,
             disposition="EXTERNAL_HOLD",

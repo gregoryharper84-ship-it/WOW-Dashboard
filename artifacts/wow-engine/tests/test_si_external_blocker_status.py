@@ -52,6 +52,20 @@ def test_b02_credential_restored_probe_is_code_probe_ready():
     assert status.reason_code == "CREDENTIAL_RESTORED_PRIMARY_PROBE"
 
 
+def test_b02_quota_survival_with_key_present_is_no_healthy_provider():
+    m = _load("si_external_blocker_status", SRC)
+    status = m.evaluate_b02_admission(
+        provider_route={
+            "action": "SURVIVAL",
+            "provider": "deterministic",
+            "reason": "CIRCUIT_BREAKER:OPENAI_API_QUOTA_EXCEEDED:SECONDARY_UNAVAILABLE_OR_FAILED",
+        },
+        openai_key_present=True,
+    )
+    assert status.disposition == "EXTERNAL_HOLD"
+    assert status.reason_code == "NO_HEALTHY_ENGINEERING_PROVIDER"
+
+
 def test_b03_missing_parquet_holds_even_if_team_games_exist_elsewhere():
     m = _load("si_external_blocker_status", SRC)
     status = m.evaluate_b03_nba_evidence(nba_prop_rows=0, source_parquet_present=False)
