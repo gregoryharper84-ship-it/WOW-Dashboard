@@ -62,10 +62,27 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'wow_quota_auditor') THEN
         CREATE ROLE wow_quota_auditor NOLOGIN;
     END IF;
+    -- #2136 B1 (Supabase): the deploying role there is a non-superuser with
+    -- CREATEROLE, which gets ADMIN on roles it creates but not SET, so the
+    -- OWNER TO wow_quota_owner statements below failed with "must be able to
+    -- SET ROLE". Grant SET only -- INHERIT FALSE, so the deployer never
+    -- silently holds the owner's privileges. A no-op for a superuser.
+    IF NOT pg_has_role(current_user, 'wow_quota_owner', 'SET') THEN
+        EXECUTE format('GRANT wow_quota_owner TO %I WITH SET TRUE, INHERIT FALSE', current_user);
+    END IF;
 END
 $$;
 
 GRANT USAGE ON SCHEMA wow_reviewer_quota TO wow_quota_owner, wow_quota_controller, wow_quota_auditor;
+-- The owning role must hold CREATE on the schema to own objects in it
+-- (a superuser deployer bypasses this check; Supabase's does not).
+GRANT CREATE ON SCHEMA wow_reviewer_quota TO wow_quota_owner;
+
+-- Create every object below AS the owning role, so it owns its tables and
+-- functions from birth and issues their grants itself. A non-superuser
+-- deployer (Supabase) can neither own-transfer into nor grant on objects it
+-- does not own; a superuser deployer (CI) ends up with the same ownership.
+SET ROLE wow_quota_owner;
 
 -- Property 1 & 6 (lock fencing): shared provider/project scope locking.
 -- This is a separate, standalone leadership/heartbeat lease -- not the
@@ -694,3 +711,5 @@ $$;
 ALTER FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(text, text, text) OWNER TO wow_quota_owner;
 REVOKE ALL ON FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wow_reviewer_quota.fn_reconcile_quarantine(text, text, text) TO wow_quota_auditor;
+
+RESET ROLE;
