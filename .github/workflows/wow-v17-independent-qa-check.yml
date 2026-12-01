@@ -325,6 +325,8 @@ jobs:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
           WOW_QA_GEMINI_MODEL: ${{ vars.WOW_QA_GEMINI_MODEL }}
           WOW_QA_GEMINI_FREE_TIER_CONFIRMED: ${{ vars.WOW_QA_GEMINI_FREE_TIER_CONFIRMED }}
+          # V27: no paid-provider calls; any unavailable review is advisory.
+          WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"
           WOW_REVIEWER_QUOTA_CONTROLLER_DSN: ${{ secrets.WOW_REVIEWER_QUOTA_CONTROLLER_DSN }}
         run: |
           set -euo pipefail
@@ -538,6 +540,13 @@ jobs:
               elif [ "$SOURCE_REVIEW_ARTIFACT_OUTCOME" = "failure" ]; then failed_step=source_review_artifact
               fi
             fi
+            # The three native required checks alone control direct V27 merge.
+            case "$failed_step" in
+              review_credential|preflight|review)
+                echo "::notice::REVIEW_PROVIDER_ADVISORY_NO_CALL: external review unavailable or disabled; no semantic verdict, no merge authority."
+                echo "REVIEW_PROVIDER_ADVISORY_NO_CALL can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+                ;;
+            esac
             echo "::error::QA_REVIEW_EXECUTION_FAILED:$failed_step"
             mkdir -p "$RUNNER_TEMP/decisions"
             PYTHONPATH=artifacts/wow-engine/v17 python - "$HEAD_SHA" "$failed_step" > "$decision" <<'PY'
