@@ -401,7 +401,7 @@ def settle_hourly_prediction(
         raise KalshiWeatherRuntimeError("SETTLEMENT_POINT_UNAVAILABLE", (f"TARGET_MS:{target_ms}",), status_code=409)
     point = points[0]
     miami_identity = None
-    if snapshot.city == "miami":
+    if str(snapshot.city or "").strip().lower() == "miami":
         try:
             station_registry = load_miami_station_registry(client)
             miami_identity = validate_miami_index_point(

@@ -93,9 +93,10 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
             blockers.append("KALSHI_WEATHER_INDEX_LANE_MISMATCH")
         if settlement_authority != "KALSHI":
             blockers.append("KALSHI_WEATHER_INDEX_AUTHORITY_MISMATCH")
-        if location_type := str(explicit_type or "").upper():
-            if location_type != "SOURCE_LOCATION_CODE":
-                blockers.append("KALSHI_WEATHER_INDEX_LOCATION_TYPE_MISMATCH")
+        if explicit_type and explicit_type.upper() != "SOURCE_LOCATION_CODE":
+            blockers.append("KALSHI_WEATHER_INDEX_LOCATION_TYPE_MISMATCH")
+        if not upstream_data_provider:
+            blockers.append("KALSHI_WEATHER_INDEX_UPSTREAM_PROVIDER_MISSING")
     elif settlement_member_station_ids:
         blockers.append("SETTLEMENT_MEMBER_STATIONS_NOT_ALLOWED_FOR_SOURCE_FAMILY")
 
@@ -143,6 +144,8 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
             blockers.append("MIAMI_INDEX_SETTLEMENT_AUTHORITY_MISSING")
         if settlement_product_id != "MIAWINDEX":
             blockers.append("MIAMI_INDEX_PRODUCT_ID_MISSING")
+        if upstream_data_provider != "SYNOPTIC_DATA":
+            blockers.append("MIAMI_INDEX_UPSTREAM_PROVIDER_MISMATCH")
         if settlement_member_station_ids != (
             "KMIA1M", "KOPF1M", "KFLL1M", "KFXE1M", "KPMP1M"
         ):
