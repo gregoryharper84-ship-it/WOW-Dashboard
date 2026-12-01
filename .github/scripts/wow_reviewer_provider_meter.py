@@ -50,7 +50,7 @@ INFERENCE = "inference"
 RESERVATION_TTL_SECONDS = 60
 LEDGER_CONNECT_TIMEOUT_SECONDS = 10
 # A CONSUMED row older than this outlived any bounded transport (the longest
-# socket timeout is 180s), so the process that sent it died mid-call and the
+# socket timeout is 600s), so the process that sent it died mid-call and the
 # outcome is unknown: it is quarantined, never assumed unsent.
 STALE_CONSUMED_SECONDS = 900
 _LEDGER_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "wow-engine" / "v17"
