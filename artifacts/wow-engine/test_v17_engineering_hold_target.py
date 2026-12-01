@@ -261,3 +261,42 @@ def test_latest_independent_hold_revalidated_just_before_dispatch():
     assert 'source_check_name="WOW Release Authority exact-head"' in section
     assert section.index('latest_authored=') < section.index('gh workflow run wow-v17-chatgpt-engineering-worker.yml')
     assert 'SOURCE_CHECK_ID: ${{ steps.resolve.outputs.source_check_id }}' in section
+
+
+def test_transport_failure_recovers_via_complete_search_inventory():
+    row = pr()
+    def fetch(path):
+        if '/pulls?' in path:
+            raise h.Blocked('GITHUB_READ_FAILED:HTTPError')
+        if path.startswith('/search/issues?'):
+            return {'total_count': 1, 'incomplete_results': False,
+                    'items': [{'number': 101, 'user': row['user'], 'pull_request': {}}]}
+        if path == BASE + '/pulls/101':
+            return row
+        if '/commits/' + S1 + '/check-runs' in path:
+            return {'total_count': 1, 'check_runs': [check()]}
+        raise AssertionError(path)
+    assert select(fetch=fetch)['targets'][0]['head_sha'] == S1
+
+
+def test_search_fallback_refuses_incomplete_inventory():
+    def fetch(path):
+        if '/pulls?' in path:
+            raise h.Blocked('GITHUB_READ_FAILED:HTTPError')
+        return {'total_count': 1, 'incomplete_results': True, 'items': []}
+    with pytest.raises(h.Blocked, match='FALLBACK_SEARCH_INCOMPLETE'):
+        select(fetch=fetch)
+
+
+def test_search_fallback_cannot_route_spoofed_app():
+    row = pr(author='owner')
+    def fetch(path):
+        if '/pulls?' in path:
+            raise h.Blocked('GITHUB_READ_FAILED:HTTPError')
+        if path.startswith('/search/issues?'):
+            return {'total_count': 1, 'incomplete_results': False,
+                    'items': [{'number': 101, 'user': {'login': h.APP_AUTHOR}, 'pull_request': {}}]}
+        if path == BASE + '/pulls/101':
+            return row
+        raise AssertionError(path)
+    assert select(fetch=fetch)['targets'] == []
