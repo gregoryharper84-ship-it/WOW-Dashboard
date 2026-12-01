@@ -13,6 +13,7 @@ from typing import Any
 try:
     from v17.si_niche_market_manifest import (
         NBA_FREE_THROW_ATTEMPTS,
+        NBA_MINUTES,
         NBA_PERSONAL_FOULS,
         NBA_THREE_POINT_ATTEMPTS,
         NBA_TURNOVERS,
@@ -23,6 +24,7 @@ try:
 except ImportError:  # pragma: no cover
     from si_niche_market_manifest import (
         NBA_FREE_THROW_ATTEMPTS,
+        NBA_MINUTES,
         NBA_PERSONAL_FOULS,
         NBA_THREE_POINT_ATTEMPTS,
         NBA_TURNOVERS,
@@ -44,6 +46,7 @@ FORBIDDEN_ADJACENT_STATS: dict[tuple[str, str], frozenset[str]] = {
     ("NBA", NBA_TURNOVERS): frozenset({"STEALS", "POTENTIAL_ASSISTS"}),
     ("NBA", NBA_PERSONAL_FOULS): frozenset({"TECHNICAL_FOULS", "FOULS_DRAWN"}),
     ("NBA", NBA_FREE_THROW_ATTEMPTS): frozenset({"FREE_THROWS_MADE", "FTM", "POINTS"}),
+    ("NBA", NBA_MINUTES): frozenset({"POINTS", "REBOUNDS", "ASSISTS", "PLAYED"}),
     ("SOCCER", SOCCER_PASSES_ATTEMPTED): frozenset(
         {"PASSES_COMPLETED", "KEY_PASSES", "TOUCHES"}
     ),

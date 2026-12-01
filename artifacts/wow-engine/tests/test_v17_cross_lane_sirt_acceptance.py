@@ -244,12 +244,12 @@ def test_sirt_no_unregistered_sport_claims_numerical_authority():
 def test_sirt_declared_prop_lanes_truthfulness():
     """SIRT Acceptance: declared prop lanes must preserve typed blockers; 0 uncertified lanes publish.
 
-    Count includes WOW-SI-20261130 niche held/BUILD_REQUIRED lanes (6) on top of the
-    prior 73-lane baseline → 79.
+    Count includes WOW-SI-20261130 niche held/BUILD_REQUIRED lanes (7) on top of the
+    prior 73-lane baseline → 80 (added NBA MINUTES for DAFT).
     """
     manifest = declared_prop_lane_manifest()
     assert manifest["can_execute"] is False
-    assert manifest["declared_lane_count"] == 79
+    assert manifest["declared_lane_count"] == 80
     assert manifest["publication_allowed_lane_count"] == 9  # 5 MLB + 4 NFL declared production
     assert set(manifest["sports_declared"]) == {
         "NFL", "NBA", "NHL", "NCAAF", "NCAAB", "MLB", "WNBA",

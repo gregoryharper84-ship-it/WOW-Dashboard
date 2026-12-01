@@ -295,6 +295,15 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
         blocker="B05_FTA_HOLD_FAILED_GATE",
         notes="FTA remains held until chronological gate is earned; do not promote from pseudo-line Brier.",
     ),
+    ("NBA", "MINUTES"): _build_required(
+        "NBA",
+        "MINUTES",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes=(
+            "DAFT minutes research lane. Reuse incumbent NBA REBOUNDS/ASSISTS scalar candidates for "
+            "those markets; minutes remains BUILD_REQUIRED until player-minutes corpus + fit exist."
+        ),
+    ),
     ("SOCCER", "PASSES_ATTEMPTED"): _build_required(
         "SOCCER",
         "PASSES_ATTEMPTED",
@@ -397,6 +406,9 @@ STAT_ALIASES.update({
     ("NBA", "FOULS"): "PERSONAL_FOULS",
     ("NBA", "FTA"): "FREE_THROW_ATTEMPTS",
     ("NBA", "FREE_THROW_ATTEMPT"): "FREE_THROW_ATTEMPTS",
+    ("NBA", "MIN"): "MINUTES",
+    ("NBA", "MINS"): "MINUTES",
+    ("NBA", "MP"): "MINUTES",
     ("SOCCER", "PASSES"): "PASSES_ATTEMPTED",
     ("SOCCER", "PASS_ATTEMPTS"): "PASSES_ATTEMPTED",
     ("NFL", "Q1_COMBINED_FG"): "Q1_COMBINED_KICKER_FGM",

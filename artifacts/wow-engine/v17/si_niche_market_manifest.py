@@ -25,6 +25,7 @@ NBA_THREE_POINT_ATTEMPTS = "THREE_POINT_ATTEMPTS"
 NBA_TURNOVERS = "TURNOVERS"
 NBA_PERSONAL_FOULS = "PERSONAL_FOULS"
 NBA_FREE_THROW_ATTEMPTS = "FREE_THROW_ATTEMPTS"
+NBA_MINUTES = "MINUTES"
 SOCCER_PASSES_ATTEMPTED = "PASSES_ATTEMPTED"
 NFL_Q1_COMBINED_KICKER_FGM = "Q1_COMBINED_KICKER_FGM"
 
@@ -112,6 +113,17 @@ DECLARED_SI_NICHE_LANES: dict[tuple[str, str], SiNicheMarketLane] = {
             "actual-line certification; do not promote from pseudo-line diagnostics."
         ),
     ),
+    ("NBA", NBA_MINUTES): _build_required(
+        "NBA",
+        NBA_MINUTES,
+        period="FULL_GAME",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes=(
+            "DAFT minutes / opportunity-redistribution research lane. Distinct from POINTS/REBOUNDS/"
+            "ASSISTS incumbents — reuse those scalar candidates; do not invent a second REB/AST model. "
+            "Not publishable until rights-cleared player minutes corpus and fitted route exist."
+        ),
+    ),
     ("SOCCER", SOCCER_PASSES_ATTEMPTED): _build_required(
         "SOCCER",
         SOCCER_PASSES_ATTEMPTED,
@@ -164,6 +176,7 @@ __all__ = [
     "MANIFEST_ID",
     "MANIFEST_VERSION",
     "NBA_FREE_THROW_ATTEMPTS",
+    "NBA_MINUTES",
     "NBA_PERSONAL_FOULS",
     "NBA_THREE_POINT_ATTEMPTS",
     "NBA_TURNOVERS",

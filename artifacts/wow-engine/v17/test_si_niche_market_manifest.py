@@ -3,6 +3,7 @@ from v17.prop_capability_manifest import BUILD_REQUIRED, SUPPORTED_HOLD_ONLY
 from v17.si_niche_market_manifest import (
     CAN_EXECUTE,
     NBA_FREE_THROW_ATTEMPTS,
+    NBA_MINUTES,
     NBA_PERSONAL_FOULS,
     NBA_THREE_POINT_ATTEMPTS,
     NBA_TURNOVERS,
@@ -19,6 +20,7 @@ def test_declared_research_lanes_are_non_publishable():
         ("NBA", NBA_TURNOVERS): BUILD_REQUIRED,
         ("NBA", NBA_PERSONAL_FOULS): BUILD_REQUIRED,
         ("NBA", NBA_FREE_THROW_ATTEMPTS): SUPPORTED_HOLD_ONLY,
+        ("NBA", NBA_MINUTES): BUILD_REQUIRED,
         ("SOCCER", SOCCER_PASSES_ATTEMPTED): BUILD_REQUIRED,
         ("NFL", NFL_Q1_COMBINED_KICKER_FGM): BUILD_REQUIRED,
     }
@@ -47,6 +49,7 @@ def test_si_niche_and_prop_capability_share_blocker_identity():
         (("NBA", NBA_TURNOVERS), si_niche_market_capability("NBA", NBA_TURNOVERS)),
         (("NBA", NBA_PERSONAL_FOULS), si_niche_market_capability("NBA", NBA_PERSONAL_FOULS)),
         (("NBA", NBA_FREE_THROW_ATTEMPTS), si_niche_market_capability("NBA", NBA_FREE_THROW_ATTEMPTS)),
+        (("NBA", NBA_MINUTES), si_niche_market_capability("NBA", NBA_MINUTES)),
         (("SOCCER", SOCCER_PASSES_ATTEMPTED), si_niche_market_capability("SOCCER", SOCCER_PASSES_ATTEMPTED)),
         (("NFL", NFL_Q1_COMBINED_KICKER_FGM), si_niche_market_capability("NFL", NFL_Q1_COMBINED_KICKER_FGM)),
     ):
@@ -76,4 +79,4 @@ def test_manifest_summary_never_grants_publication_or_execution():
     assert CAN_EXECUTE is False
     assert manifest["four_competing_bettor_models_prohibited"] is True
     assert all(lane["publication_allowed"] is False for lane in manifest["lanes"])
-    assert manifest["declared_lane_count"] == 6
+    assert manifest["declared_lane_count"] == 7

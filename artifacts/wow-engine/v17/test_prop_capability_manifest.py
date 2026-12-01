@@ -236,6 +236,11 @@ def test_si_niche_aliases_normalize_to_declared_lanes():
     assert fta.lane_status == SUPPORTED_HOLD_ONLY
     assert fta.publication_allowed is False
 
+    minutes = prop_capability("NBA", "MIN")
+    assert minutes.stat_type == "MINUTES"
+    assert minutes.lane_status == BUILD_REQUIRED
+    assert minutes.publication_allowed is False
+
     soccer = prop_capability("SOCCER", "PASSES")
     assert soccer.stat_type == "PASSES_ATTEMPTED"
     assert soccer.publication_allowed is False
