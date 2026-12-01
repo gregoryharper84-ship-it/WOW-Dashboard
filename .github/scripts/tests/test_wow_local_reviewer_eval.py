@@ -137,6 +137,24 @@ class CandidateModelTests(unittest.TestCase):
                 local.runtime_identity()  # the production pin never accepts the candidate
 
 
+class CaseFilterTests(unittest.TestCase):
+    def test_selected_cases_keep_their_full_run_identity(self):
+        corpus, _ = ev.load_corpus(ev.CORPORA["hard"])
+        ids = [corpus["cases"][6]["id"], corpus["cases"][2]["id"]]
+        subset = ev.select_cases(corpus, ",".join(ids))
+        self.assertTrue(subset["partial"])
+        seen = []
+        ev.evaluate(subset, review=lambda target: (seen.append(target["pr"]), semantic.parse_verdict(PASSING) + (None,))[1])
+        self.assertEqual(seen, [900006, 900002])
+
+    def test_unknown_or_duplicate_ids_are_refused_and_empty_means_all(self):
+        corpus, _ = ev.load_corpus(ev.CORPORA["easy"])
+        self.assertIs(ev.select_cases(corpus, ""), corpus)
+        for bad in ("no-such-case", corpus["cases"][0]["id"] + "," + corpus["cases"][0]["id"]):
+            with self.assertRaises(ev.CorpusInvalid):
+                ev.select_cases(corpus, bad)
+
+
 class GeminiEvalTests(unittest.TestCase):
     ENV = {"WOW_QA_REVIEW_GEMINI_API_KEY": "k", "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": "true"}
 
