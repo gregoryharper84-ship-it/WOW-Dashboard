@@ -105,6 +105,35 @@ def test_missing_holdout_features_fail_gate_without_median_qualification():
     assert result['status'] == 'HOLD_FAILED_GATE'
 
 
+def test_pseudo_line_never_enters_candidate_gate():
+    """Pseudo prior-10g diagnostics must never certify a candidate market."""
+    result = model.calibrate_market(fixture(), 'nba', 'player-turnovers')
+    assert result['holdout_metrics']['line_eval_mode'] == 'pseudo_line_prior10g'
+    assert result['gate_passed'] is False
+    assert result['status'] != 'CERTIFIED_CANDIDATE'
+    assert result['status'] == 'HOLD_FAILED_GATE'
+
+
+def test_missing_features_outside_real_line_subset_hold_entire_cohort():
+    """Missing features on unpriced holdout rows still hold the whole cohort.
+
+    Completeness is judged on all X_val, not only rows with closing_line.
+    """
+    source = fixture(real_holdout=True)
+    holdout_idx = source.index[source['season'] == '26/27']
+    # Keep >=30 priced lines; clear price + inject NaNs on a small unpriced subset.
+    clear = holdout_idx[-5:]
+    source.loc[clear, 'closing_line'] = np.nan
+    source.loc[clear, 'prior_5g_fga'] = np.nan
+    result = model.calibrate_market(source, 'nba', 'player-turnovers')
+    assert result['holdout_metrics']['line_eval_mode'] == 'real_closing_lines'
+    assert 'prior_5g_fga' in result['active_features']
+    assert result['holdout_metrics']['holdout_inputs_complete'] is False
+    assert result['holdout_metrics']['holdout_incomplete_frac'] > 0.0
+    assert result['gate_passed'] is False
+    assert result['status'] == 'HOLD_FAILED_GATE'
+
+
 def test_overlapping_outer_holdout_is_blocked():
     result=model.calibrate_market(fixture(overlap=True),'nba','player-turnovers')
     assert result['status']=='HOLD_INVALID_CHRONOLOGY'

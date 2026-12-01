@@ -366,18 +366,16 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
 
     # Holdout rows used for eligibility must have complete active features.
     # Pipeline median fill must not silently qualify incomplete actual-line evidence.
-    # Inspect pre-imputation NaNs on the same rows that enter Brier eligibility.
-    if has_real_lines:
-        eval_feature_matrix = X_val[mask]
-    else:
-        eval_feature_matrix = X_val
-    if len(eval_feature_matrix):
-        holdout_incomplete_frac = float(np.mean(np.any(np.isnan(eval_feature_matrix), axis=1)))
+    # Inspect pre-imputation NaNs on the ENTIRE holdout matrix (all X_val), not only
+    # the real-line subset: missing features outside the priced subset still hold
+    # the cohort. Pseudo-line diagnostics never enter candidate certification.
+    if len(X_val):
+        holdout_incomplete_frac = float(np.mean(np.any(np.isnan(X_val), axis=1)))
     else:
         holdout_incomplete_frac = 1.0
     holdout_inputs_complete = holdout_incomplete_frac == 0.0
 
-    gate_passed = evaluate_candidate_gate(
+    gate_passed = bool(has_real_lines) and evaluate_candidate_gate(
         model_rmse=model_rmse,
         baseline_rmse=base_rmse,
         within_1sd=within_1sd,
