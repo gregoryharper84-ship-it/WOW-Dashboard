@@ -77,6 +77,8 @@ jobs:
         env:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
           WOW_QA_GEMINI_MODEL: ${{ vars.WOW_QA_GEMINI_MODEL }}
+          # V27: no paid-provider calls; any unavailable review is advisory.
+          WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"
           WOW_REVIEWER_QUOTA_CONTROLLER_DSN: ${{ secrets.WOW_REVIEWER_QUOTA_CONTROLLER_DSN }}
         run: python .github/scripts/wow_simple_security_review.py --preflight
       - name: Review exact PR diff and publish QA App check
@@ -91,6 +93,8 @@ jobs:
           WOW_QA_GEMINI_MODEL: ${{ vars.WOW_QA_GEMINI_MODEL }}
           # Optional, protected wow-qa environment variable. Default remains Claude-first.
           WOW_QA_PRIMARY_PROVIDER: ${{ vars.WOW_QA_PRIMARY_PROVIDER }}
+          # V27: no paid-provider calls; any unavailable review is advisory.
+          WOW_REVIEWER_EXTERNAL_CALLS_DISABLED: "true"
           WOW_REVIEWER_QUOTA_CONTROLLER_DSN: ${{ secrets.WOW_REVIEWER_QUOTA_CONTROLLER_DSN }}
         run: python .github/scripts/wow_simple_security_review.py
       - name: Retain attributable reviewer decision
