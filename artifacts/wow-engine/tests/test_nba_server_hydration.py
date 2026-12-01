@@ -105,7 +105,7 @@ def test_attester_cannot_modify_payload_in_place():
         return {**p,'source_snapshot_id':'sha256:'+cap['sha256'],'feature_audit':{'source_replay_status':'RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS'}}
     def attest(db,p):
         p['features']['x']=999
-        p['feature_audit'].update(timestamp_attestation='VERIFIED', timestamp_attestation_id='test-id', as_of=(NOW+timedelta(seconds=3)).isoformat())
+        p['feature_audit'].update(timestamp_attestation='VERIFIED', timestamp_attestation_id='test-id',as_of=(NOW+timedelta(seconds=3)).isoformat())
         return p
-    req=SimpleNamespace(official_event_id=PACKAGE['official_event_id'], event_start_time_utc=TIP.isoformat())
+    req=SimpleNamespace(official_event_id=PACKAGE['official_event_id'],event_start_time_utc=TIP.isoformat())
     assert assemble_hydration(None,req,source_authorized=True,load_capture=lambda p:cap,build_features=lambda db,req:package,bind_features=bind,attest_features=attest,clock=lambda:NOW+timedelta(seconds=2)) is None
