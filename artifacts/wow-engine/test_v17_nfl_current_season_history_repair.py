@@ -67,6 +67,15 @@ def _model_result():
         "calibration_method": "PLATT",
         "calibration_version": "test",
         "calibration_training_n": 100,
+        "calibration_operation_receipt": {
+            "status": "COMPLETED",
+            "model_artifact_id": "model-1",
+            "artifact_checksum": "artifact-sha256",
+            "model_version": "NFL_EVENT_V17_TEST",
+            "calibration_version": "test",
+            "model_timestamp": "2026-09-23T00:00:00Z",
+            "feature_row_hash": "row-2-2",
+        },
         "uncertainty_method": "test",
         "can_execute": False,
     }
