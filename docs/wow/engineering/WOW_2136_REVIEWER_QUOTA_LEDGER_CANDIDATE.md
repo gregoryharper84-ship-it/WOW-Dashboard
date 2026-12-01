@@ -81,6 +81,10 @@ Each was first reproduced as a failing regression against real PostgreSQL, then 
 - **Actual usage:** `migrations/20261201_reviewer_provider_quota_usage.sql` adds per-row `input_tokens`/`output_tokens`/`usage_attempt` and per-window `input_tokens_used`/`output_tokens_used`. `fn_complete_with_usage` records the provider-reported counts atomically with `CONSUMED → COMPLETED` (write-once per attempt, non-negative, `WOW13 usage_invalid` otherwise). Gemini thinking tokens count as output; Anthropic cache tokens count as input. Missing or malformed usage is never invented: the call completes with usage NULL and logs `PROVIDER_USAGE_UNREPORTED`.
 - Catalog calls carry no usage; their budget is the separate `<reviewer>:catalog` call-count window (B1).
 
+## GitHub read allowance (2026-12-01, #2136)
+
+- Reviewer GitHub reads (PR, files, diff) use a read-only QA App installation token (contents, pull requests and checks: read) minted per run (#2956), so they no longer share the repository `GITHUB_TOKEN` hourly allowance. Check publication is unchanged and still uses the separate checks-only QA App token.
+
 Timestamps that only *record* an event (`audit_log.at`, column defaults, `quarantined_at`) still use `now()`; none of them drives a decision.
 
 ## Design corrections (2026-11-30, hardening pass 2)
