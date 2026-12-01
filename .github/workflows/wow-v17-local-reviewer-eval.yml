@@ -13,10 +13,18 @@ on:
         options:
           - easy
           - hard
+      model:
+        description: Candidate local model (only the pinned 7B can back a shadow review)
+        required: true
+        default: qwen2.5-coder:7b
+        type: choice
+        options:
+          - qwen2.5-coder:7b
+          - qwen2.5-coder:14b
 permissions:
   contents: read
 concurrency:
-  group: wow-v17-local-reviewer-eval-${{ inputs.tier }}
+  group: wow-v17-local-reviewer-eval-${{ inputs.tier }}-${{ inputs.model }}
   cancel-in-progress: false
 jobs:
   local-reviewer-eval:
@@ -28,7 +36,7 @@ jobs:
       # (pinned by test_wow_local_semantic_reviewer.py).
       OLLAMA_VERSION: '0.40.9'
       OLLAMA_SHA256: '01f0d0ae50cad3295a79a165033a65cf324f8ae5f7be64679464d29ecf28d67c'
-      OLLAMA_MODEL: 'qwen2.5-coder:7b'
+      OLLAMA_MODEL: ${{ inputs.model }}
       OLLAMA_HOST: '127.0.0.1:11434'
     steps:
       - name: Checkout protected main
@@ -67,6 +75,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$OLLAMA_MODEL" = "qwen2.5-coder:14b" ]; then
+            # 14B + 32k context must fit a 16 GB runner: flash attention and an
+            # 8-bit KV cache roughly halve KV memory. Not applied to the 7B baseline.
+            export OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0
+          fi
           nohup ollama serve > "$RUNNER_TEMP/ollama-serve.log" 2>&1 &
           for _ in $(seq 1 60); do curl -fsS "http://$OLLAMA_HOST/api/version" && break; sleep 1; done
           ollama pull "$OLLAMA_MODEL"
@@ -76,12 +89,12 @@ jobs:
         shell: bash
         env:
           TIER: ${{ inputs.tier }}
-        run: python .github/scripts/wow_local_reviewer_eval.py --tier "$TIER" --output "$RUNNER_TEMP/local-reviewer-eval.json"
+        run: python .github/scripts/wow_local_reviewer_eval.py --tier "$TIER" --model "$OLLAMA_MODEL" --output "$RUNNER_TEMP/local-reviewer-eval.json"
       - name: Upload evaluation receipt (evidence only)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: wow-local-reviewer-eval-${{ inputs.tier }}-${{ github.run_id }}
+          name: wow-local-reviewer-eval-${{ inputs.tier }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/local-reviewer-eval.json
           if-no-files-found: warn
           retention-days: 90
