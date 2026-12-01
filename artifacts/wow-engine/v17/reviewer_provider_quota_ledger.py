@@ -31,6 +31,7 @@ Hardening pass 2:
     threshold, until an auditor reconciles them.
 
 Schema: artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+        + artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql (B2 usage)
 """
 from __future__ import annotations
 
@@ -116,6 +117,12 @@ class ScopeInFlightError(QuotaLedgerError):
     in-flight operation per scope is allowed, across PRs/entrypoints."""
 
     errcode = "WOW11"
+
+
+class UsageInvalidError(QuotaLedgerError):
+    """Provider usage must be two non-negative integers (#2136 B2)."""
+
+    errcode = "WOW13"
 
 
 class CircuitOpenError(QuotaLedgerError):
@@ -309,6 +316,22 @@ class ReviewerProviderQuotaLedger:
         try:
             with self._conn.cursor() as cur:
                 cur.execute("SELECT wow_reviewer_quota.fn_mark_completed(%s)", (logical_request_key,))
+        except psycopg.errors.Error as exc:
+            self._conn.rollback()
+            _raise_for_errcode(exc)
+            raise  # pragma: no cover
+        self._conn.commit()
+
+    def complete_with_usage(self, logical_request_key: str, input_tokens: int, output_tokens: int) -> None:
+        """Closes a known-good outcome AND records the provider-reported token
+        usage in the same transaction (#2136 B2). Write-once per attempt: only
+        a CONSUMED reservation can complete."""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT wow_reviewer_quota.fn_complete_with_usage(%s, %s, %s)",
+                    (logical_request_key, input_tokens, output_tokens),
+                )
         except psycopg.errors.Error as exc:
             self._conn.rollback()
             _raise_for_errcode(exc)

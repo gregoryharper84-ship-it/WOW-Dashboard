@@ -19,6 +19,9 @@ MODEL = "gemini-3.8-flash"
 APP_ID = "5765620"
 BOT = "wow-independent-reviewer[bot]"
 PREFIX = "WOW_V28_GEMINI_QA_V1"
+# Explicit output bound (#2136 B2); thinking counts as output. Truncation is
+# still a HOLD (finishReason must be STOP). <= meter OUTPUT_TOKEN_CEILING.
+MAX_OUTPUT_TOKENS = 16384
 
 
 class GeminiHold(ValueError):
@@ -89,7 +92,8 @@ def model_review(captured):
         headers={"x-goog-api-key": key},
         data={"systemInstruction": {"parts": [{"text": semantic.SYSTEM_ROLE}]},
               "contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"responseMimeType": "application/json"}},
+              "generationConfig": {"responseMimeType": "application/json",
+                                   "maxOutputTokens": MAX_OUTPUT_TOKENS}},
     )
     if not isinstance(response, dict) or not isinstance(response.get("candidates"), list) or len(response["candidates"]) != 1:
         raise GeminiHold("GEMINI_RESPONSE_INVALID")

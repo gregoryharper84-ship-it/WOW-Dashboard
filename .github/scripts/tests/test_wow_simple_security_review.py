@@ -521,7 +521,9 @@ class SimpleSecurityReviewTests(unittest.TestCase):
                          "https://generativelanguage.googleapis.com/v1beta/models/"
                          "gemini-3.8-flash:generateContent")
         self.assertEqual(req.call_args.kwargs["data"]["generationConfig"],
-                         {"responseMimeType": "application/json"})
+                         {"responseMimeType": "application/json",
+                          "maxOutputTokens": m.GEMINI_MAX_OUTPUT_TOKENS})
+        self.assertLessEqual(m.GEMINI_MAX_OUTPUT_TOKENS, m.PROVIDER_METER.OUTPUT_TOKEN_CEILING)
 
     def test_gemini_fallback_invalid_responses_hold_without_retry(self):
         import json

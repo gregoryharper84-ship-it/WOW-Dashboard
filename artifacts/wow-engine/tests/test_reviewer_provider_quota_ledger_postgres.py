@@ -848,3 +848,82 @@ def test_every_ledger_table_has_rls_and_no_anon_style_access(admin_conn):
     admin_conn.commit()
     assert len(rows) == 5 and all(enabled for _, enabled in rows), rows
     assert public_grants == 0
+
+
+# -- #2136 B2: actual provider token usage, recorded atomically at completion --
+from reviewer_provider_quota_ledger import UsageInvalidError  # noqa: E402
+
+
+def _usage_row(admin_conn, key):
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT r.state, r.input_tokens, r.output_tokens, r.usage_attempt, "
+            "w.input_tokens_used, w.output_tokens_used FROM wow_reviewer_quota.reservation r "
+            "JOIN wow_reviewer_quota.quota_window w ON w.window_key = r.window_key "
+            "WHERE r.logical_request_key = %s", (key,))
+        row = cur.fetchone()
+    admin_conn.commit()
+    return row
+
+
+def test_complete_with_usage_records_row_and_window_totals(ledger, auditor_ledger, admin_conn):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident())
+    ledger.begin_consumption(r.logical_request_key, r.reservation_token)
+    ledger.complete_with_usage(r.logical_request_key, 1200, 345)
+    assert _usage_row(admin_conn, r.logical_request_key) == ("COMPLETED", 1200, 345, 1, 1200, 345)
+    with ledger._conn.cursor() as cur:
+        cur.execute("SELECT detail FROM wow_reviewer_quota.audit_log WHERE logical_request_key = %s "
+                    "AND event = 'MARK_COMPLETED'", (r.logical_request_key,))
+        (detail,) = cur.fetchone()
+    ledger._conn.commit()
+    assert (detail["input_tokens"], detail["output_tokens"], detail["attempt_count"]) == (1200, 345, 1)
+
+
+def test_usage_is_write_once_and_only_after_consumption(ledger, auditor_ledger, admin_conn):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident())
+    with pytest.raises(NotConsumableError):
+        ledger.complete_with_usage(r.logical_request_key, 1, 1)
+    ledger.begin_consumption(r.logical_request_key, r.reservation_token)
+    ledger.complete_with_usage(r.logical_request_key, 10, 20)
+    with pytest.raises(NotConsumableError):
+        ledger.complete_with_usage(r.logical_request_key, 999, 999)
+    assert _usage_row(admin_conn, r.logical_request_key)[1:3] == (10, 20)
+
+
+@pytest.mark.parametrize("inp,out", [(-1, 5), (5, -1), (None, 5), (5, None)])
+def test_invalid_usage_is_rejected_and_leaves_the_call_unresolved(ledger, auditor_ledger, admin_conn, inp, out):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident())
+    ledger.begin_consumption(r.logical_request_key, r.reservation_token)
+    with pytest.raises(UsageInvalidError):
+        ledger.complete_with_usage(r.logical_request_key, inp, out)
+    assert _usage_row(admin_conn, r.logical_request_key)[0] == "CONSUMED"
+    assert ledger._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+
+
+def test_usage_accumulates_per_window_and_is_labelled_by_attempt(ledger, auditor_ledger, admin_conn):
+    _window(auditor_ledger, "w1")
+    first = ledger.reserve(**_ident())
+    ledger.begin_consumption(first.logical_request_key, first.reservation_token)
+    ledger.complete_with_usage(first.logical_request_key, 100, 10)
+    again = ledger.reserve(**_ident())
+    assert again.attempt_count == 2
+    ledger.begin_consumption(again.logical_request_key, again.reservation_token)
+    ledger.complete_with_usage(again.logical_request_key, 200, 20)
+    assert _usage_row(admin_conn, first.logical_request_key) == ("COMPLETED", 200, 20, 2, 300, 30)
+
+
+def test_controller_cannot_write_usage_columns_directly(ledger, auditor_ledger):
+    _window(auditor_ledger, "w1")
+    r = ledger.reserve(**_ident())
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with ledger._conn.cursor() as cur:
+            cur.execute("UPDATE wow_reviewer_quota.quota_window SET output_tokens_used = 0")
+    ledger._conn.rollback()
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with ledger._conn.cursor() as cur:
+            cur.execute("UPDATE wow_reviewer_quota.reservation SET input_tokens = 0 WHERE logical_request_key = %s",
+                        (r.logical_request_key,))
+    ledger._conn.rollback()

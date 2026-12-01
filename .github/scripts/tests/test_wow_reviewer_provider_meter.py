@@ -40,6 +40,7 @@ GEMINI_GEN = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8
 GEMINI_META = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash"
 GITHUB = "https://api.github.com/repos/" + m.REPO + "/pulls/1"
 SECRET_KEY = "AIza-not-a-real-key-but-treated-as-secret"
+GEN_BODY = {"generationConfig": {"maxOutputTokens": 1024}}
 
 
 class _Response(io.BytesIO):
@@ -110,6 +111,9 @@ class FakeLedger:
     def mark_completed(self, key):
         self.events.append(("mark_completed", key))
 
+    def complete_with_usage(self, key, input_tokens, output_tokens):
+        self.events.append(("complete_with_usage", key, input_tokens, output_tokens))
+
     def mark_uncertain_outcome(self, key, detail):
         self.events.append(("mark_uncertain_outcome", key, detail))
 
@@ -135,12 +139,12 @@ class MeterTests(unittest.TestCase):
                    pr=2935, head_sha="h" * 40, base_sha="b" * 40, diff_digest="d" * 64)
         self.addCleanup(meter.unbind)
 
-    def _send(self, url, *, data=None, headers=None, outcome=None):
+    def _send(self, url, *, data=None, headers=None, outcome=None, reply=b'{"ok": true}'):
         def opener(*args, **kwargs):
             self.events.append(("network",))
             if outcome is not None:
                 raise outcome
-            return _Response(b'{"ok": true}')
+            return _Response(reply)
         with patch.object(m.HTTP_CLIENT, "open", side_effect=opener) as net:
             try:
                 return m.request_json(url, data=data, headers=headers), net
@@ -176,7 +180,7 @@ class MeterTests(unittest.TestCase):
 
     # -- admission ---------------------------------------------------------
     def test_consumption_is_committed_before_any_byte_is_sent(self):
-        body = {"model": "claude-sonnet-4-6", "messages": []}
+        body = {"model": "claude-sonnet-4-6", "max_tokens": 6144, "messages": []}
         self._send(ANTHROPIC_MSG, data=body, headers={"x-api-key": SECRET_KEY})
         self.assertEqual(self.names(), ["reserve", "begin_consumption", "network", "mark_completed"])
         kw = self.events[0][1]
@@ -198,13 +202,13 @@ class MeterTests(unittest.TestCase):
             return real(data, *args, **kwargs)
         with patch.dict(os.environ, {meter.ENTITLEMENT_LABEL_ENV: "gemini-key-gen-2"}), \
              patch.object(meter.hashlib, "sha256", side_effect=spy):
-            self._send(GEMINI_GEN, data={}, headers={"x-goog-api-key": SECRET_KEY})
+            self._send(GEMINI_GEN, data=GEN_BODY, headers={"x-goog-api-key": SECRET_KEY})
         self.assertEqual(self.events[0][1]["entitlement"], "gemini-generative-api:gemini-key-gen-2")
         self.assertTrue(hashed and all(SECRET_KEY.encode() not in b for b in hashed), "key material was hashed")
 
     def test_catalog_and_inference_are_separate_scopes(self):
         self._send(GEMINI_CAT, headers={"x-goog-api-key": SECRET_KEY})
-        self._send(GEMINI_GEN, data={}, headers={"x-goog-api-key": SECRET_KEY})
+        self._send(GEMINI_GEN, data=GEN_BODY, headers={"x-goog-api-key": SECRET_KEY})
         scopes = [e[1]["project_scope"] for e in self.events if e[0] == "reserve"]
         self.assertEqual(scopes, ["wow-v17-simple-security-review:catalog",
                                   "wow-v17-simple-security-review:inference"])
@@ -236,21 +240,21 @@ class MeterTests(unittest.TestCase):
                 self.events.clear()
                 FakeLedger.reserve_error = exc
                 with self.assertRaises(m.ProviderUnavailable) as cm:
-                    self._send(GEMINI_GEN, data={})
+                    self._send(GEMINI_GEN, data=GEN_BODY)
                 self.assertEqual(str(cm.exception), code)
                 self.assertNotIn("network", self.names())
 
     def test_failed_begin_consumption_releases_and_sends_nothing(self):
         FakeLedger.begin_error = ledger_lib.StaleTokenError("x")
         with self.assertRaises(m.ProviderUnavailable) as cm:
-            self._send(GEMINI_GEN, data={})
+            self._send(GEMINI_GEN, data=GEN_BODY)
         self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_RESERVATION_STALE")
         self.assertEqual(self.names(), ["reserve", "begin_consumption", "release"])
 
     def test_unexpected_ledger_error_fails_closed(self):
         FakeLedger.reserve_error = RuntimeError("db went away")
         with self.assertRaises(m.ProviderUnavailable) as cm:
-            self._send(GEMINI_GEN, data={})
+            self._send(GEMINI_GEN, data=GEN_BODY)
         self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_LEDGER_UNAVAILABLE")
         self.assertNotIn("network", self.names())
 
@@ -261,24 +265,87 @@ class MeterTests(unittest.TestCase):
             ("recover_unsent", "old-reserved"),
             ("mark_uncertain_outcome", "old-consumed", {"reason": "STALE_CONSUMED_SWEEP"})])
 
+    # -- bounded output (#2136 B2) -------------------------------------------
+    def test_inference_without_an_output_cap_is_refused_before_network(self):
+        for url, body in ((GEMINI_GEN, {}), (GEMINI_GEN, {"generationConfig": {}}),
+                          (ANTHROPIC_MSG, {"model": "claude-sonnet-4-6"}),
+                          (GEMINI_GEN, {"generationConfig": {"maxOutputTokens": True}}),
+                          (GEMINI_GEN, {"generationConfig": {"maxOutputTokens": 0}})):
+            with self.subTest(url=url, body=body):
+                self.events.clear()
+                with self.assertRaises(m.ProviderUnavailable) as cm:
+                    self._send(url, data=body)
+                self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_OUTPUT_UNBOUNDED")
+                self.assertEqual(self.events, [])
+
+    def test_output_cap_above_ceiling_is_refused(self):
+        too_big = {"generationConfig": {"maxOutputTokens": meter.OUTPUT_TOKEN_CEILING + 1}}
+        with self.assertRaises(m.ProviderUnavailable) as cm:
+            self._send(GEMINI_GEN, data=too_big)
+        self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_OUTPUT_UNBOUNDED")
+
+    def test_owner_env_can_only_lower_the_ceiling_and_malformed_fails_closed(self):
+        for value, cap, refused in (("512", 1024, True), ("4096", 1024, False),
+                                    (str(meter.OUTPUT_TOKEN_CEILING * 4), meter.OUTPUT_TOKEN_CEILING + 1, True),
+                                    ("not-a-number", 1, True)):
+            with self.subTest(value=value, cap=cap):
+                self.events.clear()
+                body = {"generationConfig": {"maxOutputTokens": cap}}
+                with patch.dict(os.environ, {meter.MAX_OUTPUT_TOKENS_ENV: value}):
+                    if refused:
+                        with self.assertRaises(m.ProviderUnavailable):
+                            self._send(GEMINI_GEN, data=body)
+                        self.assertNotIn("network", self.names())
+                    else:
+                        self._send(GEMINI_GEN, data=body)
+
+    def test_catalog_requests_need_no_output_cap(self):
+        self._send(GEMINI_CAT)
+        self.assertIn("network", self.names())
+
+    # -- actual usage accounting (#2136 B2) ------------------------------------
+    def test_gemini_usage_counts_thinking_as_output(self):
+        reply = json.dumps({"usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 300,
+                                              "thoughtsTokenCount": 700, "totalTokenCount": 2200}}).encode()
+        self._send(GEMINI_GEN, data=GEN_BODY, reply=reply)
+        self.assertEqual(self.events[-1], ("complete_with_usage", "key-1", 1200, 1000))
+
+    def test_anthropic_usage_includes_cache_tokens_as_input(self):
+        reply = json.dumps({"usage": {"input_tokens": 900, "output_tokens": 400,
+                                      "cache_creation_input_tokens": 50, "cache_read_input_tokens": 25}}).encode()
+        self._send(ANTHROPIC_MSG, data={"model": "claude-sonnet-4-6", "max_tokens": 6144}, reply=reply)
+        self.assertEqual(self.events[-1], ("complete_with_usage", "key-1", 975, 400))
+
+    def test_missing_or_malformed_usage_completes_without_inventing_numbers(self):
+        for reply in (b'{"ok": true}', b'{"usageMetadata": {"promptTokenCount": -1}}',
+                      b'{"usageMetadata": {"promptTokenCount": true, "candidatesTokenCount": 3}}'):
+            with self.subTest(reply=reply):
+                self.events.clear()
+                self._send(GEMINI_GEN, data=GEN_BODY, reply=reply)
+                self.assertEqual(self.events[-1], ("mark_completed", "key-1"))
+
+    def test_catalog_responses_record_no_usage(self):
+        self._send(GEMINI_CAT, reply=b'{"models": [], "usageMetadata": {"promptTokenCount": 5}}')
+        self.assertEqual(self.events[-1], ("mark_completed", "key-1"))
+
     # -- outcome accounting --------------------------------------------------
     def test_definite_http_error_is_completed_and_keeps_its_typed_reason(self):
         err = HTTPError(GEMINI_GEN, 529, "busy", {}, io.BytesIO(b"{}"))
         with self.assertRaises(m.ProviderUnavailable) as cm:
-            self._send(GEMINI_GEN, data={}, outcome=err)
+            self._send(GEMINI_GEN, data=GEN_BODY, outcome=err)
         self.assertEqual(str(cm.exception), "PROVIDER_HTTP_529")
         self.assertEqual(self.names()[-1], "mark_completed")
 
     def test_lost_transport_is_quarantined_never_completed(self):
         with self.assertRaises(m.ProviderUnavailable) as cm:
-            self._send(GEMINI_GEN, data={}, outcome=TimeoutError())
+            self._send(GEMINI_GEN, data=GEN_BODY, outcome=TimeoutError())
         self.assertEqual(str(cm.exception), "PROVIDER_TRANSPORT")
         self.assertEqual(self.events[-1], ("mark_uncertain_outcome", "key-1", {"reason": "PROVIDER_TRANSPORT"}))
         self.assertEqual(cm.exception.network.call_count, 1, "no hidden retry")
 
     def test_unexpected_transport_crash_is_quarantined_and_reraised(self):
         with self.assertRaises(ConnectionResetError):
-            self._send(GEMINI_GEN, data={}, outcome=ConnectionResetError())
+            self._send(GEMINI_GEN, data=GEN_BODY, outcome=ConnectionResetError())
         self.assertEqual(self.events[-1][0], "mark_uncertain_outcome")
         self.assertEqual(self.events[-1][2], {"reason": "TRANSPORT_CONNECTIONRESETERROR"})
 
@@ -295,7 +362,7 @@ class FailClosedWithoutLedgerTests(unittest.TestCase):
         with patch.dict(os.environ, {meter.LEDGER_DSN_ENV: ""}), \
              patch.object(m.HTTP_CLIENT, "open") as net:
             with self.assertRaises(m.ProviderUnavailable) as cm:
-                m.request_json(GEMINI_GEN, data={}, headers={"x-goog-api-key": SECRET_KEY})
+                m.request_json(GEMINI_GEN, data=GEN_BODY, headers={"x-goog-api-key": SECRET_KEY})
         self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_LEDGER_UNAVAILABLE")
         net.assert_not_called()
 
@@ -304,7 +371,7 @@ class FailClosedWithoutLedgerTests(unittest.TestCase):
         with patch.dict(os.environ, {meter.LEDGER_DSN_ENV: dsn}), \
              patch.object(m.HTTP_CLIENT, "open") as net:
             with self.assertRaises(m.ProviderUnavailable) as cm:
-                m.request_json(GEMINI_GEN, data={})
+                m.request_json(GEMINI_GEN, data=GEN_BODY)
         self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_LEDGER_UNAVAILABLE")
         self.assertIsNone(cm.exception.__cause__)
         self.assertNotIn("dsn-secret", repr(cm.exception.__context__))
@@ -340,6 +407,19 @@ class EntrypointBindingTests(unittest.TestCase):
         self.assertEqual(meter._identity, meter.ReviewIdentity(
             reviewer="wow-v28-gemini-qa-bridge", policy=bridge.PREFIX, pr="7",
             head_sha="a" * 40, base_sha="b" * 40, diff_digest="f" * 64))
+
+    def test_gemini_qa_bridge_inference_request_carries_its_output_cap(self):
+        env = {"WOW_QA_REVIEW_GEMINI_API_KEY": "k", "WOW_QA_GEMINI_MODEL": bridge.MODEL,
+               "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": "true"}
+        with patch.dict(os.environ, env), \
+             patch.object(bridge, "target", return_value=(7, "a" * 40, "author", [], "f" * 64)), \
+             patch.object(bridge.semantic, "review_models", return_value=[bridge.MODEL]), \
+             patch.object(bridge.semantic, "request_json", side_effect=bridge.GeminiHold("STOP")) as req:
+            with self.assertRaises(bridge.GeminiHold):
+                bridge.model_review({"pr": {"base": {"sha": "b" * 40}}})
+        config = req.call_args.kwargs["data"]["generationConfig"]
+        self.assertEqual(config["maxOutputTokens"], bridge.MAX_OUTPUT_TOKENS)
+        self.assertLessEqual(bridge.MAX_OUTPUT_TOKENS, meter.OUTPUT_TOKEN_CEILING)
 
     def test_security_preflight_binds_a_catalog_only_identity(self):
         env = {"GITHUB_REPOSITORY": m.REPO, "GITHUB_REF": "refs/heads/main",

@@ -19,10 +19,17 @@ ledger refusal raises MeterRefused and nothing is sent. Outcomes: a definite
 provider response (2xx or a typed HTTP/body error) marks the reservation
 COMPLETED; anything else (timeout, reset, crash) quarantines it as an
 uncertain outcome. Nothing here retries.
+
+Phase B2: every inference request must carry an explicit output-token cap
+(Anthropic max_tokens / Gemini generationConfig.maxOutputTokens) no higher
+than OUTPUT_TOKEN_CEILING, or it is refused before admission. The provider's
+reported input/output tokens from a successful inference response are
+recorded with its completion; missing or malformed usage is never invented.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sys
 from dataclasses import dataclass
@@ -32,6 +39,11 @@ LEDGER_DSN_ENV = "WOW_REVIEWER_QUOTA_CONTROLLER_DSN"
 # Optional non-secret label for the credential generation backing a call (set
 # it when rotating a key). The meter never reads, hashes or stores a key.
 ENTITLEMENT_LABEL_ENV = "WOW_REVIEWER_ENTITLEMENT_LABEL"
+# Hard ceiling for any single request's output-token cap. The owner may LOWER
+# the effective ceiling with this variable (never raise it); a malformed value
+# fails closed to zero, refusing every inference request.
+OUTPUT_TOKEN_CEILING = 16384
+MAX_OUTPUT_TOKENS_ENV = "WOW_REVIEWER_MAX_OUTPUT_TOKENS"
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 CATALOG = "catalog"
 INFERENCE = "inference"
@@ -114,6 +126,65 @@ def classify(url, data):
     raise MeterRefused("PROVIDER_QUOTA_ENDPOINT_UNCLASSIFIED")
 
 
+def _output_ceiling():
+    raw = os.environ.get(MAX_OUTPUT_TOKENS_ENV, "").strip()
+    if not raw:
+        return OUTPUT_TOKEN_CEILING
+    try:
+        return max(0, min(int(raw), OUTPUT_TOKEN_CEILING))
+    except ValueError:
+        return 0
+
+
+def _require_bounded_output(call, data):
+    if call.kind != INFERENCE:
+        return
+    cap = None
+    if isinstance(data, dict):
+        if call.provider == "anthropic-claude-api":
+            cap = data.get("max_tokens")
+        else:
+            config = data.get("generationConfig")
+            cap = config.get("maxOutputTokens") if isinstance(config, dict) else None
+    if type(cap) is not int or cap < 1 or cap > _output_ceiling():
+        raise MeterRefused("PROVIDER_QUOTA_OUTPUT_UNBOUNDED")
+
+
+def _count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def usage_from(call, response):
+    """Provider-reported (input_tokens, output_tokens) for a successful
+    inference response, or None when absent or malformed."""
+    if call.kind != INFERENCE or not isinstance(response, dict):
+        return None
+    if call.provider == "anthropic-claude-api":
+        usage = response.get("usage")
+        if not isinstance(usage, dict):
+            return None
+        parts = [_count(usage.get("input_tokens")), _count(usage.get("output_tokens")),
+                 _count(usage.get("cache_creation_input_tokens", 0)),
+                 _count(usage.get("cache_read_input_tokens", 0))]
+        if None in parts:
+            return None
+        return parts[0] + parts[2] + parts[3], parts[1]
+    usage = response.get("usageMetadata")
+    if not isinstance(usage, dict):
+        return None
+    # Gemini bills thinking tokens as output.
+    parts = [_count(usage.get("promptTokenCount")), _count(usage.get("candidatesTokenCount", 0)),
+             _count(usage.get("thoughtsTokenCount", 0))]
+    if None in parts:
+        return None
+    return parts[0], parts[1] + parts[2]
+
+
+def serialize(data):
+    """The exact request bytes sent (and digested): one rule for both."""
+    return b"" if data is None else json.dumps(data, separators=(",", ":")).encode()
+
+
 def _entitlement(provider):
     label = os.environ.get(ENTITLEMENT_LABEL_ENV, "").strip()
     return provider + ":" + (label[:80] if label else "unlabeled")
@@ -182,16 +253,22 @@ def _active_window(conn, provider, scope):
 class Ticket:
     """A committed CONSUMED reservation for exactly one provider request."""
 
-    def __init__(self, ledger, conn, logical_request_key):
+    def __init__(self, ledger, conn, logical_request_key, call):
         self._ledger, self._conn, self.logical_request_key = ledger, conn, logical_request_key
+        self._call = call
         self._done = False
 
-    def finish(self, *, definite, reason=""):
+    def finish(self, *, definite, reason="", response=None):
         if self._done:
             return
         self._done = True
         try:
-            if definite:
+            usage = usage_from(self._call, response) if definite else None
+            if usage is not None:
+                self._ledger.complete_with_usage(self.logical_request_key, *usage)
+            elif definite:
+                if self._call.kind == INFERENCE and response is not None:
+                    print("PROVIDER_USAGE_UNREPORTED", file=sys.stderr)
                 self._ledger.mark_completed(self.logical_request_key)
             else:
                 self._ledger.mark_uncertain_outcome(
@@ -204,8 +281,10 @@ class Ticket:
             _quiet(self._conn.close)
 
 
-def admit(call, body):
+def admit(call, data):
     """Reserve and commit consumption for one provider request, or refuse."""
+    _require_bounded_output(call, data)
+    body = serialize(data)
     identity = _identity
     if identity is None:
         raise MeterRefused("PROVIDER_QUOTA_CONTEXT_UNBOUND")
@@ -239,4 +318,4 @@ def admit(call, body):
     except Exception:
         _quiet(conn.close)
         raise MeterRefused("PROVIDER_QUOTA_LEDGER_UNAVAILABLE") from None
-    return Ticket(ledger, conn, reservation.logical_request_key)
+    return Ticket(ledger, conn, reservation.logical_request_key, call)

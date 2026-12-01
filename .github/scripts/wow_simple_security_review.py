@@ -61,6 +61,10 @@ CLAUDE_REVIEW_FAMILY = re.compile(r"claude-sonnet-([3-5])(?:-([0-9]+))?\Z")
 GEMINI_STATIC_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
 CLAUDE_STATIC_MODELS = ("claude-sonnet-4-6",)
 MAX_REVIEW_MODELS = 3
+# Explicit Gemini output bound (#2136 B2). Headroom for thinking tokens, which
+# Gemini counts as output; a truncated review still fails closed (finishReason
+# must be STOP). Must not exceed PROVIDER_METER.OUTPUT_TOKEN_CEILING.
+GEMINI_MAX_OUTPUT_TOKENS = 16384
 
 REVIEW_CONTRACT_VERSION = 2
 REVIEW_SCHEMA = {
@@ -182,8 +186,7 @@ def request_json(url, *, token=None, data=None, headers=None, method=None):
         call = PROVIDER_METER.classify(url, data)
         if call is None:
             return _request_json_unmetered(url, token=token, data=data, headers=headers, method=method)
-        body = b"" if data is None else json.dumps(data, separators=(",", ":")).encode()
-        ticket = PROVIDER_METER.admit(call, body)
+        ticket = PROVIDER_METER.admit(call, data)
     except PROVIDER_METER.MeterRefused as exc:
         print("REVIEW_PROVIDER_QUOTA_HOLD:" + str(exc) + ":" + safe_label(url, data is not None, method),
               file=sys.stderr)
@@ -198,7 +201,7 @@ def request_json(url, *, token=None, data=None, headers=None, method=None):
     except BaseException as exc:
         ticket.finish(definite=False, reason="TRANSPORT_" + type(exc).__name__.upper()[:40])
         raise
-    ticket.finish(definite=True)
+    ticket.finish(definite=True, response=result)
     return result
 
 
@@ -618,7 +621,8 @@ def call_provider(provider, key, prompt):
                     url, headers={"x-goog-api-key": key},
                     data={"contents": [{"parts": [{"text": prompt}]}],
                           "systemInstruction": {"parts": [{"text": SYSTEM_ROLE}]},
-                          "generationConfig": {"responseMimeType": "application/json"}})
+                          "generationConfig": {"responseMimeType": "application/json",
+                                               "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS}})
                 # Keep malformed successful responses distinct from exhausted
                 # models: only a typed provider availability error can fail over.
                 if type(result) is not dict:

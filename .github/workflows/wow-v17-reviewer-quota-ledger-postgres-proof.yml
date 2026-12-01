@@ -9,6 +9,7 @@ on:
       - '.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml'
       - 'artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py'
       - 'artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql'
+      - 'artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql'
       - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py'
       - '.github/scripts/wow_reviewer_provider_meter.py'
       - 'artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py'
@@ -95,6 +96,9 @@ jobs:
           test "$PGHOST" = localhost
           PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
             -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+          # B2 token-usage delta, by the same deployer, in order.
+          PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
+            -f artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql
           # Isolated CI only: both application-facing roles get a *real
           # authenticated PostgreSQL login* so tests exercise genuine
           # server-side privilege enforcement under their own sessions,
@@ -128,6 +132,7 @@ jobs:
             .github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml \
             artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py \
             artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql \
+            artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql \
             artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
             .github/scripts/wow_reviewer_provider_meter.py \
             artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
