@@ -210,6 +210,7 @@ def test_tampered_artifact_sha256_fails_verification(tmp_path: Path) -> None:
         manifest_path=manifest,
         repo_root=root,
         verify_source_parquets=False,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
     )
     assert report.enrolled is False
     assert report.status_code == "EVIDENCE_CHECKSUM_MISMATCH"
@@ -235,7 +236,11 @@ def test_can_execute_true_triggers_governance_violation(tmp_path: Path) -> None:
 
 def test_end_to_end_dry_run_scoring_handshake(tmp_path: Path) -> None:
     root, manifest = _build_attested_enrollment_tree(tmp_path)
-    registry = V17OfflinePropProducerRegistry(repo_root=root, manifest_path=manifest)
+    registry = V17OfflinePropProducerRegistry(
+        repo_root=root,
+        manifest_path=manifest,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
+    )
 
     nba_payload = registry.score_prop_for_v17(
         sport="nba",
@@ -448,10 +453,10 @@ def test_offline_health_preserves_failed_enrollment(tmp_path, monkeypatch, failu
     assert health.status_code == 200
     report = health.json()
     assert report["enrolled"] is False
+    # Production routes never inject the test-only provenance verifier, so
+    # non-missing trees fail closed as GOVERNANCE_VIOLATION (trusted verifier absent).
     assert report["status_code"] == (
-        "PRODUCER_NOT_ENROLLED" if failure == "missing" else (
-            "EVIDENCE_CHECKSUM_MISMATCH" if failure == "checksum" else "GOVERNANCE_VIOLATION"
-        )
+        "PRODUCER_NOT_ENROLLED" if failure == "missing" else "GOVERNANCE_VIOLATION"
     )
     assert report["errors"]
     assert report["can_execute"] is False
