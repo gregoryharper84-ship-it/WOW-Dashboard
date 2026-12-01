@@ -458,6 +458,33 @@ def _row_gates_pass(req: Any, feature_row: dict[str, Any], model: Any, model_res
     except (TypeError, ValueError, OverflowError):
         return False
 
+    receipt = model_result.get("calibration_operation_receipt")
+    if not isinstance(receipt, dict) or receipt.get("status") != "COMPLETED":
+        return False
+    sport_evidence = getattr(req, "sport_specific_evidence", None)
+    canonical_event_id = (
+        sport_evidence.get("canonical_game_id")
+        if isinstance(sport_evidence, dict)
+        else None
+    )
+    receipt_identity = {
+        "model_artifact_id": getattr(model, "artifact_id", None),
+        "artifact_checksum": getattr(model, "artifact_checksum", None),
+        "model_version": getattr(model, "model_artifact_version", None),
+        "calibration_version": model_result.get("calibration_version"),
+        "model_timestamp": model_result.get("model_timestamp"),
+        "feature_row_hash": feature_row.get("row_inputs_hash"),
+        "research_run_id": str(getattr(req, "research_run_id", "")),
+        "official_event_id": str(canonical_event_id or ""),
+        "event_start_time_utc": str(getattr(req, "event_start_time_utc", "")),
+        "source_snapshot_id": str(getattr(req, "source_snapshot_id", "")),
+        "source_snapshot_timestamp": str(getattr(req, "latest_material_update_timestamp", "")),
+    }
+    if any(receipt.get(key) != value for key, value in receipt_identity.items()):
+        return False
+    if not str(receipt.get("evidence_sha256") or "").strip():
+        return False
+
     names = (
         "raw_home_probability", "raw_away_probability",
         "calibrated_home_probability", "calibrated_away_probability",
