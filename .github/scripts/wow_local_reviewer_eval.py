@@ -45,8 +45,9 @@ RECEIPT_SCHEMA = "WOW_LOCAL_REVIEWER_EVAL_V1"
 # ledger budget (wow-v17-reviewer-eval:catalog / :inference), never a reviewer's.
 EVAL_REVIEWER = "wow-v17-reviewer-eval"
 GEMINI = "gemini-generative-api"
-# Stay well under free-tier requests-per-minute limits.
-GEMINI_PACE_SECONDS = 8
+# Stay well under free-tier requests-per-minute limits: at 8s, runs
+# 46582510193 / 46583377924 hit Google 429 on 13 of 34 cases.
+GEMINI_PACE_SECONDS = 20
 
 
 def gemini_reviewer(tier, *, sleep=time.sleep):
