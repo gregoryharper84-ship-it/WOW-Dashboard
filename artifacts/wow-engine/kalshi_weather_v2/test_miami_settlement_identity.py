@@ -208,7 +208,11 @@ def test_live_station_registry_requires_all_five_database_profiles():
     assert exc.value.code == "MIAMI_STATION_REGISTRY_INCOMPLETE"
 
 
-def _miami_package(*, occurrence_datetime="2026-12-01T17:05:00Z"):
+def _miami_package(
+    *,
+    occurrence_datetime="2026-12-01T17:05:00Z",
+    contract_terms_url="https://assets.kalshi.com/contract_terms/MIAWINDEX.pdf",
+):
     market = {
         "ticker": "KXTEMPMIAH-26DEC0112-T80.99",
         "event_ticker": "KXTEMPMIAH-26DEC0112",
@@ -241,7 +245,7 @@ def _miami_package(*, occurrence_datetime="2026-12-01T17:05:00Z"):
             "SERIES_SETTLEMENT_SOURCES",
         ),
         contract_url=None,
-        contract_terms_url="https://assets.kalshi.com/contract_terms/MIAWINDEX.pdf",
+        contract_terms_url=contract_terms_url,
         series_last_updated_at=None,
         raw_event={
             "event_ticker": "KXTEMPMIAH-26DEC0112",
@@ -277,6 +281,8 @@ def test_hourly_miami_contract_separates_index_authority_from_upstream_vendor():
     assert contract.observation_window == "POINT_IN_TIME:2026-12-01T17:00:00Z"
     assert contract.settlement_observation_timestamp_convention == "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR"
     assert contract.settlement_publication_delay_minutes == 5
+    assert contract.contract_terms_url.endswith("/MIAWINDEX.pdf")
+    assert contract.settlement_source_url == "https://synopticdata.com/"
 
 
 def test_miami_series_mismatch_fails_closed():
@@ -370,3 +376,11 @@ def test_live_station_registry_blocks_unreviewed_effective_metadata_revision():
             as_of="2026-12-01T00:00:00Z",
         )
     assert exc.value.code == "MIAMI_STATION_REGISTRY_METADATA_INVALID"
+
+
+
+def test_miami_contract_requires_the_exact_methodology_document():
+    package = _miami_package(contract_terms_url="https://assets.kalshi.com/contract_terms/OTHER.pdf")
+    with pytest.raises(ContractRuleAcquisitionError) as exc:
+        parse_hourly_temperature_rule(package, index_city="miami", expected_location="Miami")
+    assert "MIAMI_INDEX_METHODOLOGY_DOCUMENT_MISSING" in exc.value.blockers

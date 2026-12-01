@@ -372,6 +372,7 @@ def settle_hourly_prediction(
             or contract.get("settlement_source_family") != "KALSHI_WEATHER_INDEX"
             or contract.get("settlement_product_id") != "MIAWINDEX"
             or "MIAWINDEX.PDF" not in str(contract.get("contract_terms_url") or "").upper()
+            or "SYNOPTICDATA.COM" not in str(contract.get("settlement_source_url") or "").upper()
             or contract.get("upstream_data_provider") != "SYNOPTIC_DATA"
             or contract.get("settlement_source") != "Synoptic Data"
             or contract.get("settlement_location_code") != "KALSHI_WEATHER_INDEX:MIAMI"
@@ -503,6 +504,8 @@ def settle_hourly_prediction(
                 else None
             ),
             "contract_named_upstream_provider": contract.get("upstream_data_provider"),
+            "contract_terms_url": contract.get("contract_terms_url"),
+            "settlement_source_url": contract.get("settlement_source_url"),
             "can_execute": False,
         },
         p_yes=prediction.get("p_yes"),

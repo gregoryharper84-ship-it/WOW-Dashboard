@@ -74,6 +74,8 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
     settlement_source_family = _clean_optional(raw.get("settlement_source_family"))
     upstream_data_provider = _clean_optional(raw.get("upstream_data_provider"))
     settlement_product_id = _clean_optional(raw.get("settlement_product_id"))
+    contract_terms_url = _clean_optional(raw.get("contract_terms_url"))
+    settlement_source_url = _clean_optional(raw.get("settlement_source_url"))
     settlement_observation_timestamp_convention = _clean_optional(
         raw.get("settlement_observation_timestamp_convention")
     )
@@ -166,6 +168,10 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
             blockers.append("MIAMI_INDEX_TIMESTAMP_CONVENTION_MISSING_OR_INVALID")
         if settlement_publication_delay_minutes != 5:
             blockers.append("MIAMI_INDEX_PUBLICATION_DELAY_MISMATCH")
+        if not contract_terms_url or "MIAWINDEX.PDF" not in contract_terms_url.upper():
+            blockers.append("MIAMI_INDEX_METHODOLOGY_DOCUMENT_MISSING")
+        if not settlement_source_url or "SYNOPTICDATA.COM" not in settlement_source_url.upper():
+            blockers.append("MIAMI_INDEX_UPSTREAM_SOURCE_URL_MISSING")
 
     if blockers:
         settlement_block = any(
@@ -209,6 +215,8 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
         settlement_member_station_ids=settlement_member_station_ids,
         settlement_observation_timestamp_convention=settlement_observation_timestamp_convention,
         settlement_publication_delay_minutes=settlement_publication_delay_minutes,
+        contract_terms_url=contract_terms_url,
+        settlement_source_url=settlement_source_url,
     )
 
 

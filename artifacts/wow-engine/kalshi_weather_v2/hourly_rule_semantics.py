@@ -104,6 +104,8 @@ class ParsedHourlyTemperatureRule:
             "settlement_member_station_ids": self.settlement_member_station_ids,
             "settlement_observation_timestamp_convention": self.settlement_observation_timestamp_convention,
             "settlement_publication_delay_minutes": self.settlement_publication_delay_minutes,
+            "contract_terms_url": package.contract_terms_url,
+            "settlement_source_url": package.settlement_source.url,
             "settlement_location_type": "SOURCE_LOCATION_CODE",
             "settlement_location_code": self.settlement_location_code,
             "settlement_station_id": None,
@@ -142,6 +144,10 @@ def parse_hourly_temperature_rule(
     raw_event = package.raw_event
     raw_series = package.raw_series
     if index_city == "miami":
+        if "MIAWINDEX.PDF" not in str(package.contract_terms_url or "").upper():
+            raise _ambiguous("MIAMI_INDEX_METHODOLOGY_DOCUMENT_MISSING")
+        if "SYNOPTICDATA.COM" not in str(package.settlement_source.url or "").upper():
+            raise _ambiguous("MIAMI_INDEX_UPSTREAM_SOURCE_URL_MISSING")
         series_identities = {
             str(package.series_ticker or "").strip().upper(),
             str(raw_series.get("ticker") or "").strip().upper(),
