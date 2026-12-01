@@ -482,6 +482,23 @@ def _row_gates_pass(req: Any, feature_row: dict[str, Any], model: Any, model_res
     }
     if any(receipt.get(key) != value for key, value in receipt_identity.items()):
         return False
+    receipt_output = {
+        "schema_version": "NFL_CALIBRATION_OPERATION_V1",
+        "producer": "nfl_event_model_v17.score_feature_row",
+        "calibration_method": model_result.get("calibration_method"),
+        "calibration_training_n": model_result.get("calibration_training_n"),
+        "uncertainty_method": model_result.get("uncertainty_method"),
+        "raw_home_probability": model_result.get("raw_home_probability"),
+        "calibrated_home_probability": model_result.get("calibrated_home_probability"),
+        "calibrated_away_probability": model_result.get("calibrated_away_probability"),
+        "calibrated_home_lower_bound": model_result.get("calibrated_home_lower_bound"),
+        "calibrated_home_upper_bound": model_result.get("calibrated_home_upper_bound"),
+        "calibrated_away_lower_bound": model_result.get("calibrated_away_lower_bound"),
+        "calibrated_away_upper_bound": model_result.get("calibrated_away_upper_bound"),
+        "can_execute": False,
+    }
+    if any(receipt.get(key) != value for key, value in receipt_output.items()):
+        return False
     if not str(receipt.get("evidence_sha256") or "").strip():
         return False
 
