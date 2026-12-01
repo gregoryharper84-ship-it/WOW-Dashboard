@@ -79,28 +79,18 @@ def _automated_shadow_targets() -> tuple[HourlyCohortTarget, ...]:
 
 
 def _scheduled_shadow_targets() -> tuple[HourlyCohortTarget, ...]:
-    """Rotate a small target slice through the shared low-resource web process.
+    """Keep the empirical collector pinned to the Miami hourly pilot only.
 
-    The empirical collector is calibration-first, not the full live market
-    monitor. Defaulting to one city per 15-minute pass prevents NWS/Open-Meteo
-    acquisition plus historical settlement backlog from destabilizing V17. The
-    exact on-demand Weather routes remain available for any individual contract.
+    No automatic rotation or fallback to another city is allowed. An explicit
+    non-Miami override is a configuration blocker, not permission to expand.
     """
     enabled = tuple(target for target in _automated_shadow_targets() if target.enabled)
     if not enabled:
         return ()
-    pinned_city = os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_TARGET_CITY", "").strip().lower()
-    if pinned_city:
-        # An unknown explicit target fails closed rather than rotating stations.
-        return tuple(t for t in enabled if t.index_city == pinned_city)[:1]
-    try:
-        max_targets = int(os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_MAX_TARGETS", "1"))
-    except ValueError:
-        max_targets = 1
-    max_targets = max(1, min(max_targets, len(enabled)))
-    slot = int(datetime.now(timezone.utc).timestamp() // 900)
-    start = slot % len(enabled)
-    return tuple(enabled[(start + offset) % len(enabled)] for offset in range(max_targets))
+    pinned_city = os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_TARGET_CITY", "miami").strip().lower()
+    if pinned_city != "miami":
+        return ()
+    return tuple(target for target in enabled if target.index_city == "miami")[:1]
 
 
 def _run_bounded_shadow_cycle(*, db_client_fn: Callable[[], object]):

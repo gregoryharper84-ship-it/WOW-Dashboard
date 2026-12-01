@@ -57,6 +57,18 @@ def install_isolated_capture_if_owned(
             "probability_publishable": False,
             "can_execute": False,
         }
+    app_state = getattr(app, "state", None)
+    if getattr(app_state, "kalshi_weather_empirical_scheduler_installed", False):
+        return {
+            "status": "EXISTING_COLLECTOR_ALREADY_ATTACHED",
+            "trigger_installed": True,
+            "startup_requested": startup_requested,
+            "startup_enabled": startup_requested and not queue_requested,
+            "dispatch_queue_requested": queue_requested,
+            "dispatch_queue_enabled": queue_requested,
+            "probability_publishable": False,
+            "can_execute": False,
+        }
     installer(app, db_client_fn=db_client_fn)
     return {
         "status": "EXISTING_COLLECTOR_ATTACHED_NOT_PRODUCTION_VERIFIED",

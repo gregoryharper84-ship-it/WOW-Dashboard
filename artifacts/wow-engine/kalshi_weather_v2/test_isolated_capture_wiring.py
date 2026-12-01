@@ -62,3 +62,35 @@ def test_non_owner_cannot_install_queue_or_legacy_collector():
     assert calls == []
     assert result["status"] == "ISOLATED_COLLECTOR_NOT_OWNER"
     assert result["dispatch_queue_enabled"] is False
+
+
+
+def test_explicit_owner_attaches_existing_controller_only_once():
+    calls = []
+    app = SimpleNamespace(state=SimpleNamespace())
+
+    def installer(app, **kwargs):
+        calls.append((app, kwargs))
+        app.state.kalshi_weather_empirical_scheduler_installed = True
+
+    env = {
+        OWNER_FLAG: "1",
+        STARTUP_FLAG: "0",
+        DISPATCH_QUEUE_FLAG: "1",
+    }
+    first = install_isolated_capture_if_owned(
+        app,
+        db_client_fn=lambda: object(),
+        installer=installer,
+        env=env,
+    )
+    second = install_isolated_capture_if_owned(
+        app,
+        db_client_fn=lambda: object(),
+        installer=installer,
+        env=env,
+    )
+    assert len(calls) == 1
+    assert first["trigger_installed"] is True
+    assert second["status"] == "EXISTING_COLLECTOR_ALREADY_ATTACHED"
+    assert second["dispatch_queue_enabled"] is True

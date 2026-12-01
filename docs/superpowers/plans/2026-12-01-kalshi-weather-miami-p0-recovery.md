@@ -6,21 +6,21 @@
 
 ## Task 1 — Settlement identity tests and registry
 
-- [ ] Add tests for the five exact Kalshi index member IDs.
+- [x] Add tests for the five exact Kalshi index member IDs.
 - [ ] Add tests for four-of-five acceptance, duplicate/unknown member rejection, incomplete status, and contributor-count mismatch.
-- [ ] Add contract tests that preserve `Synoptic Data` as the contract-named upstream provider while recording Kalshi as the index methodology authority.
-- [ ] Add migration contract tests for immutable, least-privilege station profile seeding.
-- [ ] Implement the station registry and structured contract identity fields.
-- [ ] Add a versioned migration with coordinates/elevations and explicit sensor metadata unknowns.
+- [x] Add contract tests that preserve `Synoptic Data` as the contract-named upstream provider while recording Kalshi as the index methodology authority.
+- [x] Add migration contract tests for immutable, least-privilege station profile seeding.
+- [x] Implement the station registry and structured contract identity fields.
+- [x] Add a versioned migration with coordinates/elevations and explicit sensor metadata unknowns.
 - [ ] Verify targeted weather tests and full repository CI.
 
 ## Task 2 — Fenced dispatch queue tests and implementation
 
-- [ ] Add tests for RPC-only claim/completion, fencing tokens, and stale-worker rejection.
-- [ ] Add SQL migration contract tests.
-- [ ] Implement queue table, global fencing-token sequence, unique active lease, atomic claim/finish RPCs, and authenticated Vault-backed cron dispatcher.
-- [ ] Integrate the queue path with the existing isolated cohort route without starting a second in-process writer.
-- [ ] Reproduce the Worker A expiry / Worker B reclaim / Worker A completion race.
+- [x] Add tests for RPC-only claim/completion, fencing tokens, and stale-worker rejection.
+- [x] Add SQL migration contract tests.
+- [x] Implement queue table, global fencing-token sequence, unique active lease, atomic claim/finish RPCs, and authenticated Vault-backed cron dispatcher.
+- [x] Integrate the queue path with the existing isolated cohort route without starting a second in-process writer.
+- [ ] Reproduce the Worker A expiry / Worker B reclaim / Worker A completion race (database integration verification remains pending).
 - [ ] Verify targeted tests and full repository CI.
 
 ## Task 3 — Acceptance and controlled rollout
