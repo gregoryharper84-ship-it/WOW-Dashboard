@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -290,6 +290,61 @@ def test_rotating_forward_acquisition_empty_slate_is_no_events_not_error(monkeyp
     assert result["rotation_page_n"] == 0
     assert result["next_offset"] is None
     assert result["status"] == "COMPLETED"
+    assert result["discovery_state"] == "NO_ELIGIBLE_CANDIDATES"
+    assert result["schedule_source_provider"] == subject.SCHEDULE_SOURCE_PROVIDER
+    assert result["schedule_source_url"] == subject.SCOREBOARD_URL
+    assert result["can_execute"] is False
+
+
+def test_discovery_failure_is_typed_and_never_claims_a_schedule_provider(monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("scoreboard unavailable")
+
+    monkeypatch.setattr(subject, "_discover_candidates", fail)
+    result = subject.acquire_nfl_forward_evidence_batch(
+        subject.NFLForwardEvidenceRequest(requested_date="2026-09-28", max_candidates=2),
+        db=_DB(), now=NOW, http_get=lambda *_a, **_k: object(),
+    )
+
+    assert result["status"] == "DATA_UNOBTAINABLE"
+    assert result["discovery_state"] == "SOURCE_UNAVAILABLE"
+    assert result["schedule_source_provider"] is None
+    assert result["schedule_source_url"] is None
+    assert result["can_execute"] is False
+
+
+def test_pregame_discovery_rejects_events_within_thirty_minutes(monkeypatch):
+    def event(minutes):
+        return {
+            "id": f"401-{minutes}",
+            "date": (NOW + timedelta(minutes=minutes)).isoformat(),
+            "status": {"type": {"completed": False, "state": "pre"}},
+            "competitions": [{
+                "competitors": [
+                    {"team": {"id": "1", "abbreviation": "PHI"}},
+                    {"team": {"id": "2", "abbreviation": "CHI"}},
+                ],
+            }],
+        }
+
+    monkeypatch.setattr(
+        subject, "_json",
+        lambda *_a, **_k: {"events": [event(29), event(30), event(31)]},
+    )
+    monkeypatch.setattr(
+        subject.nfl, "_canonical_event_metadata",
+        lambda raw: {"verified_canonical_event_id": f"2026_04_{raw['id']}"},
+    )
+
+    events = subject._pregame_events(
+        "2026-09-28", now=NOW, http_get=lambda *_a, **_k: object(),
+    )
+
+    assert [row["provider_event_id"] for row in events] == ["401-31"]
+    assert all(
+        datetime.fromisoformat(row["event_start_time"]) > NOW + timedelta(minutes=30)
+        for row in events
+    )
 
 
 def test_legacy_explicit_offset_still_means_exact_offset_not_rotation(monkeypatch: pytest.MonkeyPatch):
