@@ -177,6 +177,91 @@ def test_self_asserted_source_provenance_is_rejected_without_trusted_verifier(tm
     assert any("OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED" in error for error in report.errors)
 
 
+@pytest.mark.parametrize(
+    "mutate,needle",
+    [
+        (
+            lambda v: v.__class__(**{**v.__dict__, "production_use_authorized": False}),
+            "do not authorize production use",
+        ),
+        (
+            lambda v: v.__class__(**{**v.__dict__, "training_use_authorized": False}),
+            "do not authorize model training",
+        ),
+        (
+            lambda v: v.__class__(**{**v.__dict__, "unresolved_upstream_rights": True}),
+            "unresolved upstream rights",
+        ),
+        (
+            lambda v: v.__class__(**{**v.__dict__, "source_parquet_sha256": "0" * 64}),
+            "source_parquet_sha256 does not match artifact",
+        ),
+        (
+            lambda v: v.__class__(
+                **{
+                    **v.__dict__,
+                    "captured_at_utc": "2026-11-29T21:00:00+00:00",
+                    "event_start_time_utc": "2026-11-29T20:30:00+00:00",
+                }
+            ),
+            "strictly pre-event",
+        ),
+        (
+            lambda v: v.__class__(**{**v.__dict__, "verified": False}),
+            "did not authenticate source provenance",
+        ),
+    ],
+)
+def test_trusted_verifier_rejects_non_authorizing_or_mismatched_receipts(
+    tmp_path: Path, mutate, needle: str
+) -> None:
+    """Negative contract: pending/unapproved rights, forged hashes, post-start capture HOLD."""
+    root, manifest = _build_attested_enrollment_tree(tmp_path)
+
+    def bad_verifier(sport, raw_provenance, source_run_id, source_parquet_sha256):
+        good = _test_only_source_provenance_verifier(
+            sport, raw_provenance, source_run_id, source_parquet_sha256
+        )
+        return mutate(good)
+
+    report = verify_v17_producer_enrollment(
+        manifest_path=manifest,
+        repo_root=root,
+        verify_source_parquets=True,
+        source_provenance_verifier=bad_verifier,
+    )
+    assert report.enrolled is False
+    assert report.status_code == "GOVERNANCE_VIOLATION"
+    assert report.can_execute is False
+    assert any(needle in error for error in report.errors)
+
+
+def test_artifact_hand_edited_provenance_does_not_enroll(tmp_path: Path) -> None:
+    """Hand-edited artifact provenance must not enroll even with a trusted verifier."""
+    root, manifest = _build_attested_enrollment_tree(tmp_path)
+    manifest_data = json.loads(manifest.read_text())
+    art_path = root / manifest_data["sports"]["nba"]["artifact_path"]
+    art = json.loads(art_path.read_text())
+    art["source_provenance"]["receipt_id"] = "hand-edited-forged-receipt"
+    art_path.write_text(json.dumps(art))
+    manifest_data["sports"]["nba"]["artifact_sha256"] = hashlib.sha256(
+        art_path.read_bytes()
+    ).hexdigest()
+    manifest.write_text(json.dumps(manifest_data))
+
+    report = verify_v17_producer_enrollment(
+        manifest_path=manifest,
+        repo_root=root,
+        verify_source_parquets=True,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
+    )
+    assert report.enrolled is False
+    assert report.status_code == "GOVERNANCE_VIOLATION"
+    assert any(
+        "artifact provenance receipt does not match trusted verifier readback" in e
+        for e in report.errors
+    )
+
 
 def test_held_market_player_fta_is_blocked(tmp_path: Path) -> None:
     root, manifest = _build_attested_enrollment_tree(tmp_path)
