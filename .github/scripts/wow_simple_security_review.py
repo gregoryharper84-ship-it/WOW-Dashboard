@@ -14,6 +14,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wow_reviewer_provider_meter as PROVIDER_METER  # noqa: E402
+
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 CHECK_NAME = "WOW Independent Security Review"
 ALLOWED = {"PASS", "FAIL"}
@@ -57,6 +61,10 @@ CLAUDE_REVIEW_FAMILY = re.compile(r"claude-sonnet-([3-5])(?:-([0-9]+))?\Z")
 GEMINI_STATIC_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
 CLAUDE_STATIC_MODELS = ("claude-sonnet-4-6",)
 MAX_REVIEW_MODELS = 3
+# Explicit Gemini output bound (#2136 B2). Headroom for thinking tokens, which
+# Gemini counts as output; a truncated review still fails closed (finishReason
+# must be STOP). Must not exceed PROVIDER_METER.OUTPUT_TOKEN_CEILING.
+GEMINI_MAX_OUTPUT_TOKENS = 16384
 
 REVIEW_CONTRACT_VERSION = 2
 REVIEW_SCHEMA = {
@@ -157,7 +165,7 @@ def safe_label(url, has_body, method=None):
     return "UNKNOWN_API:" + verb + ":UNCLASSIFIED"
 
 
-def request_json(url, *, token=None, data=None, headers=None, method=None):
+def _require_trusted_endpoint(url, data, method):
     if not (url.startswith("https://api.github.com/repos/" + REPO + "/")
             or url == "https://api.anthropic.com/v1/messages"
             or url == "https://api.anthropic.com/v1/models?limit=1000"
@@ -167,6 +175,37 @@ def request_json(url, *, token=None, data=None, headers=None, method=None):
     if method is not None and (method != "PATCH" or data is None
             or not re.fullmatch(r"https://api.github.com/repos/" + re.escape(REPO) + r"/check-runs/[0-9]+", url)):
         raise Hold("REVIEW_HTTP_METHOD_UNTRUSTED")
+
+
+def request_json(url, *, token=None, data=None, headers=None, method=None):
+    """Every request both reviewers make. Provider requests are metered
+    consume-before-transport by the shared quota ledger (#2136 B1); a
+    refusal is a typed ProviderUnavailable and nothing is sent."""
+    _require_trusted_endpoint(url, data, method)
+    try:
+        call = PROVIDER_METER.classify(url, data)
+        if call is None:
+            return _request_json_unmetered(url, token=token, data=data, headers=headers, method=method)
+        ticket = PROVIDER_METER.admit(call, data)
+    except PROVIDER_METER.MeterRefused as exc:
+        print("REVIEW_PROVIDER_QUOTA_HOLD:" + str(exc) + ":" + safe_label(url, data is not None, method),
+              file=sys.stderr)
+        raise ProviderUnavailable(str(exc)) from None
+    try:
+        result = _request_json_unmetered(url, token=token, data=data, headers=headers, method=method)
+    except Hold as exc:
+        # Every typed Hold except PROVIDER_TRANSPORT means the provider sent a
+        # definite HTTP status or body; transport loss is an unknown outcome.
+        ticket.finish(definite=str(exc) != "PROVIDER_TRANSPORT", reason=str(exc))
+        raise
+    except BaseException as exc:
+        ticket.finish(definite=False, reason="TRANSPORT_" + type(exc).__name__.upper()[:40])
+        raise
+    ticket.finish(definite=True, response=result)
+    return result
+
+
+def _request_json_unmetered(url, *, token=None, data=None, headers=None, method=None):
     h = {"Accept": "application/vnd.github+json", "User-Agent": "wow-independent-review-v2"}
     if headers:
         h.update(headers)
@@ -582,7 +621,8 @@ def call_provider(provider, key, prompt):
                     url, headers={"x-goog-api-key": key},
                     data={"contents": [{"parts": [{"text": prompt}]}],
                           "systemInstruction": {"parts": [{"text": SYSTEM_ROLE}]},
-                          "generationConfig": {"responseMimeType": "application/json"}})
+                          "generationConfig": {"responseMimeType": "application/json",
+                                               "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS}})
                 # Keep malformed successful responses distinct from exhausted
                 # models: only a typed provider availability error can fail over.
                 if type(result) is not dict:
@@ -907,6 +947,10 @@ def reviewer_preflight():
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("GITHUB_ACTOR") != OWNER_LOGIN):
         raise Hold("REVIEWER_PREFLIGHT_OWNER_MAIN_REQUIRED")
+    PROVIDER_METER.bind(reviewer="wow-v17-simple-security-review",
+                        policy="review-contract-v" + str(REVIEW_CONTRACT_VERSION) + ":preflight",
+                        pr="preflight", head_sha=os.environ.get("GITHUB_SHA", ""),
+                        base_sha="", diff_digest="")
     credentials = {
         "gemini-generative-api": os.environ.get("WOW_QA_REVIEW_GEMINI_API_KEY") or "",
         "anthropic-claude-api": os.environ.get("WOW_QA_REVIEW_ANTHROPIC_API_KEY") or "",
@@ -942,6 +986,10 @@ def main():
     if not read_token:
         raise Hold("READ_TOKEN_MISSING")
     target = capture(pr_number, expected_sha, read_token)
+    PROVIDER_METER.bind(reviewer="wow-v17-simple-security-review",
+                        policy="review-contract-v" + str(REVIEW_CONTRACT_VERSION),
+                        pr=pr_number, head_sha=target["head_sha"],
+                        base_sha=target["base_sha"], diff_digest=target["diff_sha256"])
     receipt = {"schema_version": REVIEW_CONTRACT_VERSION, "repository": REPO, "pr_number": pr_number,
                "head_sha": target["head_sha"], "base_sha": target["base_sha"], "diff_sha256": target["diff_sha256"],
                "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),

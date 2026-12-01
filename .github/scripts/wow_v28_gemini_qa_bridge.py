@@ -19,6 +19,9 @@ MODEL = "gemini-3.8-flash"
 APP_ID = "5765620"
 BOT = "wow-independent-reviewer[bot]"
 PREFIX = "WOW_V28_GEMINI_QA_V1"
+# Explicit output bound (#2136 B2); thinking counts as output. Truncation is
+# still a HOLD (finishReason must be STOP). <= meter OUTPUT_TOKEN_CEILING.
+MAX_OUTPUT_TOKENS = 16384
 
 
 class GeminiHold(ValueError):
@@ -55,6 +58,11 @@ def model_review(captured):
         raise GeminiHold("GEMINI_CONFIG_INVALID")
     if os.environ.get("WOW_QA_GEMINI_FREE_TIER_CONFIRMED") != "true":
         raise GeminiHold("GEMINI_FREE_TIER_UNVERIFIED")
+    # Same shared quota meter as the security reviewer (#2136 B1): every
+    # catalog and inference request below is admitted under this identity.
+    semantic.PROVIDER_METER.bind(
+        reviewer="wow-v28-gemini-qa-bridge", policy=PREFIX, pr=number, head_sha=head,
+        base_sha=((captured.get("pr") or {}).get("base") or {}).get("sha", ""), diff_digest=digest)
     allowed = semantic.review_models("gemini-generative-api", key, strict=True)
     if model not in allowed:
         raise GeminiHold("GEMINI_MODEL_NOT_AVAILABLE_FOR_CREDENTIAL")
@@ -84,7 +92,8 @@ def model_review(captured):
         headers={"x-goog-api-key": key},
         data={"systemInstruction": {"parts": [{"text": semantic.SYSTEM_ROLE}]},
               "contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"responseMimeType": "application/json"}},
+              "generationConfig": {"responseMimeType": "application/json",
+                                   "maxOutputTokens": MAX_OUTPUT_TOKENS}},
     )
     if not isinstance(response, dict) or not isinstance(response.get("candidates"), list) or len(response["candidates"]) != 1:
         raise GeminiHold("GEMINI_RESPONSE_INVALID")

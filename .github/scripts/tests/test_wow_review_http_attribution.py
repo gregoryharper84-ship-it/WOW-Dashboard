@@ -40,6 +40,13 @@ def fail(url, status, body, *, data=None, headers=None):
 
 
 class HttpAttributionTests(unittest.TestCase):
+    def setUp(self):
+        # Attribution of provider HTTP failures is pinned here; the shared
+        # quota meter (#2136 B1) has its own tests and only records here.
+        meter = patch.object(m.PROVIDER_METER, "admit")
+        meter.start()
+        self.addCleanup(meter.stop)
+
     def test_every_review_route_has_a_fixed_allowlisted_label(self):
         cases = (
             (GITHUB + "/pulls/2291", False, "GITHUB_API:GET:PR_METADATA"),
