@@ -79,13 +79,13 @@ def _row(admin_conn, sql, params=()):
 
 def _refusal(call, body=b"x"):
     with pytest.raises(meter.MeterRefused) as info:
-        meter.admit(call, body, "credential")
+        meter.admit(call, body)
     return str(info.value)
 
 
 def test_definite_outcome_completes_and_accounts(admin_conn, auditor):
     _window(auditor, "inference", 5)
-    ticket = meter.admit(INFER, b"payload", "credential")
+    ticket = meter.admit(INFER, b"payload")
     state = _row(admin_conn, "SELECT state FROM wow_reviewer_quota.reservation WHERE logical_request_key = %s",
                  (ticket.logical_request_key,))
     assert state == ("CONSUMED",), "consumption must be committed before transport"
@@ -98,13 +98,13 @@ def test_definite_outcome_completes_and_accounts(admin_conn, auditor):
                                  "WHERE logical_request_key = %s AND event = 'RESERVE'", (ticket.logical_request_key,))
     assert (detail["reviewer"], detail["pr"], detail["head_sha"], detail["model"]) == (
         REVIEWER, "2935", "a" * 40, "gemini-3.8-flash")
-    assert "credential" not in detail["entitlement"]
+    assert detail["entitlement"] == GEMINI + ":unlabeled"
 
 
 def test_uncertain_outcome_quarantines_and_circuit_opens_at_threshold(admin_conn, auditor):
     _window(auditor, "inference", 10)
     for i in range(3):
-        meter.admit(INFER, f"p{i}".encode(), "credential").finish(definite=False, reason="PROVIDER_TRANSPORT")
+        meter.admit(INFER, f"p{i}".encode()).finish(definite=False, reason="PROVIDER_TRANSPORT")
     assert _row(admin_conn, "SELECT count(*) FROM wow_reviewer_quota.reservation "
                             "WHERE state = 'UNKNOWN_QUARANTINE'") == (3,)
     assert _refusal(INFER, b"p-next") == "PROVIDER_QUOTA_CIRCUIT_OPEN"
@@ -113,9 +113,9 @@ def test_uncertain_outcome_quarantines_and_circuit_opens_at_threshold(admin_conn
 def test_catalog_and_inference_budgets_are_independent(admin_conn, auditor):
     _window(auditor, "inference", 1)
     _window(auditor, "catalog", 5)
-    meter.admit(INFER, b"one", "credential").finish(definite=True)
+    meter.admit(INFER, b"one").finish(definite=True)
     assert _refusal(INFER, b"two") == "PROVIDER_QUOTA_EXHAUSTED"
-    meter.admit(CATALOG, b"", "credential").finish(definite=True)
+    meter.admit(CATALOG, b"").finish(definite=True)
 
 
 def test_no_window_for_scope_fails_closed(admin_conn, auditor):
@@ -130,10 +130,10 @@ def test_zero_limit_window_admits_nothing(admin_conn, auditor):
 
 def test_second_call_while_first_in_flight_is_refused(admin_conn, auditor):
     _window(auditor, "inference", 5)
-    first = meter.admit(INFER, b"first", "credential")
+    first = meter.admit(INFER, b"first")
     assert _refusal(INFER, b"second") == "PROVIDER_QUOTA_SCOPE_IN_FLIGHT"
     first.finish(definite=True)
-    meter.admit(INFER, b"second", "credential").finish(definite=True)
+    meter.admit(INFER, b"second").finish(definite=True)
 
 
 def test_sweep_recovers_an_expired_unsent_reservation_instead_of_wedging(admin_conn, auditor):
@@ -144,7 +144,7 @@ def test_sweep_recovers_an_expired_unsent_reservation_instead_of_wedging(admin_c
         provider=GEMINI, project_scope=f"{REVIEWER}:inference", model="m", policy="p",
         payload_digest="q", entitlement="e", window_key="inference-w", ttl_seconds=0)
     controller._conn.close()
-    meter.admit(INFER, b"after-crash", "credential").finish(definite=True)
+    meter.admit(INFER, b"after-crash").finish(definite=True)
     assert _row(admin_conn, "SELECT state FROM wow_reviewer_quota.reservation WHERE logical_request_key = %s",
                 (orphan.logical_request_key,)) == ("EXPIRED",)
 

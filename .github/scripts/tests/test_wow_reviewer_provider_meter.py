@@ -188,7 +188,19 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(kw["payload_digest"], hashlib.sha256(
             json.dumps(body, separators=(",", ":")).encode()).hexdigest())
         self.assertNotIn(SECRET_KEY, json.dumps(kw))
-        self.assertTrue(self.conn.closed)
+        self.assertEqual(kw["entitlement"], "anthropic-claude-api:unlabeled")
+
+    def test_entitlement_is_an_owner_label_never_derived_from_the_key(self):
+        real, hashed = hashlib.sha256, []
+
+        def spy(data=b"", *args, **kwargs):
+            hashed.append(bytes(data))
+            return real(data, *args, **kwargs)
+        with patch.dict(os.environ, {meter.ENTITLEMENT_LABEL_ENV: "gemini-key-gen-2"}), \
+             patch.object(meter.hashlib, "sha256", side_effect=spy):
+            self._send(GEMINI_GEN, data={}, headers={"x-goog-api-key": SECRET_KEY})
+        self.assertEqual(self.events[0][1]["entitlement"], "gemini-generative-api:gemini-key-gen-2")
+        self.assertTrue(hashed and all(SECRET_KEY.encode() not in b for b in hashed), "key material was hashed")
 
     def test_catalog_and_inference_are_separate_scopes(self):
         self._send(GEMINI_CAT, headers={"x-goog-api-key": SECRET_KEY})

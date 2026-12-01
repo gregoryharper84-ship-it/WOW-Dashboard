@@ -183,9 +183,7 @@ def request_json(url, *, token=None, data=None, headers=None, method=None):
         if call is None:
             return _request_json_unmetered(url, token=token, data=data, headers=headers, method=method)
         body = b"" if data is None else json.dumps(data, separators=(",", ":")).encode()
-        supplied = headers or {}
-        credential = supplied.get("x-api-key") or supplied.get("x-goog-api-key") or ""
-        ticket = PROVIDER_METER.admit(call, body, credential)
+        ticket = PROVIDER_METER.admit(call, body)
     except PROVIDER_METER.MeterRefused as exc:
         print("REVIEW_PROVIDER_QUOTA_HOLD:" + str(exc) + ":" + safe_label(url, data is not None, method),
               file=sys.stderr)

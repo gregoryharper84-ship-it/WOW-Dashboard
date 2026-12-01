@@ -29,6 +29,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 LEDGER_DSN_ENV = "WOW_REVIEWER_QUOTA_CONTROLLER_DSN"
+# Optional non-secret label for the credential generation backing a call (set
+# it when rotating a key). The meter never reads, hashes or stores a key.
+ENTITLEMENT_LABEL_ENV = "WOW_REVIEWER_ENTITLEMENT_LABEL"
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 CATALOG = "catalog"
 INFERENCE = "inference"
@@ -111,11 +114,9 @@ def classify(url, data):
     raise MeterRefused("PROVIDER_QUOTA_ENDPOINT_UNCLASSIFIED")
 
 
-def _entitlement(provider, credential):
-    # Non-secret, non-reversible label that changes when the key rotates.
-    if not credential:
-        return provider + ":no-credential"
-    return provider + ":sha256-prefix:" + hashlib.sha256(credential.encode("utf-8")).hexdigest()[:12]
+def _entitlement(provider):
+    label = os.environ.get(ENTITLEMENT_LABEL_ENV, "").strip()
+    return provider + ":" + (label[:80] if label else "unlabeled")
 
 
 def _open_ledger():
@@ -203,7 +204,7 @@ class Ticket:
             _quiet(self._conn.close)
 
 
-def admit(call, body, credential):
+def admit(call, body):
     """Reserve and commit consumption for one provider request, or refuse."""
     identity = _identity
     if identity is None:
@@ -221,7 +222,7 @@ def admit(call, body, credential):
             diff_digest=identity.diff_digest, reviewer=identity.reviewer, provider=call.provider,
             project_scope=scope, model=call.model, policy=identity.policy,
             payload_digest=hashlib.sha256(body or b"").hexdigest(),
-            entitlement=_entitlement(call.provider, credential),
+            entitlement=_entitlement(call.provider),
             window_key=window_key, ttl_seconds=RESERVATION_TTL_SECONDS,
         )
         try:
