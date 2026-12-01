@@ -26,7 +26,7 @@ from .fetcher import FetchBlocked, FetchResult, NativeFetcher
 from .learning import order_strategies, source_reliability
 from .rights import assess_source_rights, storage_status, training_permitted
 from .store import StoreError
-from .verify import cross_check, results_freshness
+from .verify import cross_check, results_freshness, season_evidence
 
 RUN_SCHEMA = "WOW_NRE_RUN_RECEIPT_V1"
 SWARM_SCHEMA = "WOW_NRE_SWARM_RECEIPT_V1"
@@ -340,9 +340,12 @@ def _credit_strategies(work: Work) -> None:
 
 
 FEED_QUERIES = {
-    "INJURY_REPORT_FEED": ("{sport} injury report data", "{sport} injuries dataset csv"),
-    "GOALIE_CONFIRMATION_FEED": ("nhl starting goalies data", "nhl goalie confirmations"),
-    "LINEUP_FEED": ("{sport} starting lineups data", "{sport} lineups dataset"),
+    "INJURY_REPORT_FEED": ("{sport} injury report data", "{sport} injury report {season}",
+                           "{sport} injuries dataset csv"),
+    "GOALIE_CONFIRMATION_FEED": ("nhl starting goalies data", "nhl starting goalies {season}",
+                                 "nhl goalie confirmations"),
+    "LINEUP_FEED": ("{sport} starting lineups data", "{sport} confirmed starting lineups {season}",
+                    "{sport} lineups dataset"),
 }
 
 
@@ -372,7 +375,10 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
             work.strategies.append({"strategy": strategy, "candidates": len(known), "verified": 0})
         elif strategy == "GITHUB_DATASET_DISCOVERY":
             since = (now - _td(days=30)).date().isoformat()
-            queries = [q.format(sport=task.sport.lower()) + f" pushed:>{since}"
+            # Keep one broad query and add a current-season one: a source that does
+            # not cover the season being hydrated cannot clear the blocker.
+            queries = [" ".join(f"{q.format(sport=task.sport.lower(), season=task.season or '')} "
+                                f"pushed:>{since}".split())
                        for q in FEED_QUERIES.get(task.required_source_type, ())]
             found, error = safe_search(github_dataset_search, fetcher, queries)
             entry = {"strategy": strategy, "candidates": len(found), "verified": 0, "queries": queries}
@@ -382,7 +388,7 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
             for cand in found:
                 candidates.setdefault(cand.source_id, cand)
             work.strategies.append(entry)
-    outcomes = ["CANDIDATE_FOUND_UNVERIFIED" for f in work.findings]
+    outcomes = ["CANDIDATE_FOUND_UNVERIFIED" for f in work.findings if f["finding_type"] == "CANDIDATE_SOURCE"]
     for cand in rank_candidates(list(candidates.values()), source_reliability(prior))[:MAX_CANDIDATES]:
         try:
             branch = cand.default_branch
@@ -401,6 +407,17 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
         except FetchBlocked as exc:
             work.errors.append(exc.code)
             continue
+        season = season_evidence(readme.text(), task.season)
+        if season["status"] == "PRIOR_SEASON_ONLY":
+            # A previous-season source is not current-season evidence. Reject it
+            # before rights assessment or hydration, and never record it as a
+            # candidate that could be handed to the model factory.
+            work.findings.append(_finding(
+                task, attempt_id, source_id=cand.source_id, finding_type="NEGATIVE_RESULT",
+                outcome="NO_SOURCE_FOUND", freshness="STALE", conflict_status=None,
+                verification={"rejected": "PRIOR_SEASON_ONLY", "season_evidence": season,
+                              "url": f"https://github.com/{cand.locator}"}))
+            continue
         rights = assess_source_rights(cand.source_id, software_spdx=None if spdx in (None, "NOASSERTION") else spdx,
                                       terms_text=readme.text(), terms_url=f"https://github.com/{cand.locator}",
                                       robots_permitted=True, assessed_at=now)
@@ -415,6 +432,7 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
                                       conflict_status="NOT_CHECKED",
                                       verification={"discovered_via": cand.discovered_via, "pushed_at": pushed,
                                                     "branch": branch, "verifier": "NOT_IMPLEMENTED_FOR_SOURCE_TYPE",
+                                                    "season_evidence": season["status"],
                                                     "claim_status": "REPORTED_UNVERIFIED"
                                                     if cand.discovered_via == "EXTERNAL_EVIDENCE_INTAKE"
                                                     else "DISCOVERED"},
@@ -427,9 +445,11 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
         work.outcome = "ACQUISITION_FAILED"
     else:
         work.outcome = "NO_SOURCE_FOUND"
-        work.findings.append(_finding(task, attempt_id, source_id="search:github", finding_type="NEGATIVE_RESULT",
-                                      outcome="NO_SOURCE_FOUND", freshness=None, conflict_status=None,
-                                      verification={"candidates": 0}))
+        if not any(f["finding_type"] == "NEGATIVE_RESULT" for f in work.findings):
+            work.findings.append(_finding(task, attempt_id, source_id="search:github",
+                                          finding_type="NEGATIVE_RESULT", outcome="NO_SOURCE_FOUND",
+                                          freshness=None, conflict_status=None,
+                                          verification={"candidates": 0}))
     return work
 
 

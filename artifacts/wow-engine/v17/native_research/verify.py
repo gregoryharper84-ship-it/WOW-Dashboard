@@ -1,6 +1,7 @@
 """Freshness and cross-source verification. Unverified or conflicting evidence fails closed."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Sequence
 
@@ -30,6 +31,44 @@ def results_freshness(rows: Sequence[ResultRow], now: datetime) -> dict[str, Any
             "unscored_past_dated": len(unscored_past),
             "latest_result_date": latest.isoformat() if latest else None,
             "as_of_date": today.isoformat()}
+
+
+_SEASON_RANGE = re.compile(r"(?<!\d)(\d{4})\s*[-\u2013\u2014_/]\s*(\d{2,4})(?!\d)")
+_SINGLE_YEAR = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+
+
+def season_evidence(text: str, season: str | None) -> dict[str, Any]:
+    """Whether a feed document is about the season we must hydrate.
+
+    A source whose documentation names only a previous *span* season (2025-26) is
+    not current-season evidence and is rejected before any rights assessment or
+    hydration. A document that states no season stays unverified (the existing
+    ceiling); it is never assumed current. Single-year seasons (NFL ``2026``) are
+    only ever recognised as current: a bare four-digit year cannot prove a season
+    and a copyright year must never cause a false rejection.
+    """
+    raw = str(season or "").strip()
+    head = raw[:4]
+    if not head.isdigit():
+        return {"status": "SEASON_UNSTATED", "required": None, "observed": []}
+    body = text or ""
+    if re.fullmatch(r"\d{4}", raw):
+        required = head
+        observed = sorted({m.group(1) for m in _SINGLE_YEAR.finditer(body)})
+        status = "CURRENT_SEASON_NAMED" if required in observed else "SEASON_UNSTATED"
+        return {"status": status, "required": required, "observed": observed}
+    required = f"{head}-{str(int(head) + 1)[-2:]}"
+    observed = sorted({f"{start}-{end[-2:]}" for start, end in _SEASON_RANGE.findall(body)})
+    prior = {token for token in observed if token.split("-")[0] < head}
+    if required in observed:
+        status = "CURRENT_SEASON_NAMED"
+    elif observed and prior == set(observed):
+        status = "PRIOR_SEASON_ONLY"
+    elif observed:
+        status = "OTHER_SEASON_ONLY"
+    else:
+        status = "SEASON_UNSTATED"
+    return {"status": status, "required": required, "observed": observed}
 
 
 def _similar(a: str, b: str) -> float:
