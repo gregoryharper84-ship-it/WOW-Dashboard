@@ -195,12 +195,12 @@ jobs:
           case "${EXTERNAL_CALLS_DISABLED:-}" in
             true) external_calls_disabled=true ;;
             ""|false) external_calls_disabled=false ;;
-            *) echo "::error::QA_REVIEW_EXTERNAL_CALL_POLICY_INVALID"; exit 1 ;;
+            *) echo "::error::QA_REVIEW_POLICY_INVALID"; exit 1 ;;
           esac
           if [ "$zero_credit_active" = "true" ]; then
             [ "${CANARY_REQUESTED:-false}" != "true" ] || { echo "::error::QA_ZERO_CREDIT_CANARY_CONFLICT"; exit 1; }
             mode=zero_credit
-          elif [ "$EXTERNAL_CALLS_DISABLED" = "true" ]; then
+          elif [ "$external_calls_disabled" = "true" ]; then
             mode=legacy
             global_active=false
             echo "::notice::REVIEW_PROVIDER_ADVISORY_NO_CALL: external semantic review disabled; deterministic exact-head checks remain mandatory."
