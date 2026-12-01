@@ -1153,6 +1153,7 @@ def test_score_one_preserves_fitted_http_goalie_stale_hold(monkeypatch):
     assert caught.value.detail["can_execute"] is False
 
 
+@pytest.mark.usefixtures("clean_team_event_registry")
 def test_registered_nhl_scorer_translates_native_typed_failure(monkeypatch):
     from fastapi import HTTPException
 
@@ -1175,26 +1176,20 @@ def test_registered_nhl_scorer_translates_native_typed_failure(monkeypatch):
         )
 
     monkeypatch.setattr(nhl, "score_current_nhl_event", _blocked)
-    previous = bridge_runtime.TEAM_EVENT_BRIDGES.pop("NHL", None)
-    try:
-        bridge_runtime.register_team_event_bridge(
-            "NHL",
-            adapter_name="TEST_NHL_ADAPTER",
-            controlling_specialist="TEST_NHL_SPECIALIST",
-            scorer=nhl.score_nhl_fitted_team_event,
-            required_inputs=("official_event_id",),
+    bridge_runtime.register_team_event_bridge(
+        "NHL",
+        adapter_name="TEST_NHL_ADAPTER",
+        controlling_specialist="TEST_NHL_SPECIALIST",
+        scorer=nhl.score_nhl_fitted_team_event,
+        required_inputs=("official_event_id",),
+    )
+    request = _request()
+    request.requester_host_identity = "test-requester-host"
+    request.candidate_family = "NHL"
+    with pytest.raises(HTTPException) as caught:
+        bridge_runtime.score_registered_team_event_request(
+            request, event_api=object()
         )
-        request = _request()
-        request.requester_host_identity = "test-requester-host"
-        request.candidate_family = "NHL"
-        with pytest.raises(HTTPException) as caught:
-            bridge_runtime.score_registered_team_event_request(
-                request, event_api=object()
-            )
-    finally:
-        bridge_runtime.TEAM_EVENT_BRIDGES.pop("NHL", None)
-        if previous is not None:
-            bridge_runtime.TEAM_EVENT_BRIDGES["NHL"] = previous
     assert caught.value.status_code == 422
     assert caught.value.detail["code"] == "MODEL_INPUTS_INSUFFICIENT"
     assert "NHL_GOALIE_STATUS_STALE" in caught.value.detail["blockers"]

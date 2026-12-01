@@ -72,27 +72,46 @@ def _discovery_source_env_isolation():
 
 @pytest.fixture(autouse=True)
 def isolated_team_event_registry():
-    """Keep the process-global team-event bridge registry out of test coupling.
+    """Keep process-global team-event bridge and route state out of test coupling.
 
-    install_team_event_bridge_runtime() mutates TEAM_EVENT_BRIDGES, _INSTALLED and
-    the base runtime's score entrypoint for the whole process. Snapshot and
-    restore those three around every test so one installer-driven test cannot
-    change what a later test sees. This restores the pre-test baseline; tests
-    that need an empty registry should request clean_team_event_registry. The
-    /health route overlay is not touched: this fixture never installs it.
+    install_team_event_bridge_runtime() and install_multisport_team_event_bridges()
+    mutate TEAM_EVENT_BRIDGES, each installer's _INSTALLED flag, the base runtime's
+    score entrypoint, and the production app's /health route. Snapshot and restore
+    all of that around every test so one installer-driven test cannot change what a
+    later test sees. This restores the pre-test baseline; tests that need an empty
+    registry should request clean_team_event_registry.
     """
+    import api_prod_market_acceptance as production_base
+    from v17 import multisport_team_event_bridges as multisport
     from v17 import team_event_bridge_runtime as bridges
 
+    production_app = production_base.app
     bridges_before = dict(bridges.TEAM_EVENT_BRIDGES)
     installed_before = bridges._INSTALLED
+    multisport_installed_before = multisport._INSTALLED
     score_before = bridges._base_runtime.score_team_event_request
+    openapi_schema_before = production_app.openapi_schema
+    health_routes_before = [
+        (index, route)
+        for index, route in enumerate(production_app.router.routes)
+        if getattr(route, "path", None) == "/health"
+    ]
     try:
         yield bridges
     finally:
         bridges.TEAM_EVENT_BRIDGES.clear()
         bridges.TEAM_EVENT_BRIDGES.update(bridges_before)
         bridges._INSTALLED = installed_before
+        multisport._INSTALLED = multisport_installed_before
         bridges._base_runtime.score_team_event_request = score_before
+        production_app.openapi_schema = openapi_schema_before
+        routes = production_app.router.routes
+        routes[:] = [
+            route for route in routes
+            if getattr(route, "path", None) != "/health"
+        ]
+        for index, route in health_routes_before:
+            routes.insert(min(index, len(routes)), route)
 
 
 @pytest.fixture
@@ -104,3 +123,16 @@ def clean_team_event_registry(isolated_team_event_registry):
     """
     isolated_team_event_registry.TEAM_EVENT_BRIDGES.clear()
     yield isolated_team_event_registry
+
+
+@pytest.fixture
+def clean_multisport_team_event_install(clean_team_event_registry):
+    """Start a test from an empty registry and an uninstalled multisport bridge.
+
+    The autouse fixture still restores the pre-test install flag afterward, so a
+    test that installs the multisport bridges cannot leak its install state.
+    """
+    from v17 import multisport_team_event_bridges as multisport
+
+    multisport._INSTALLED = False
+    yield clean_team_event_registry
