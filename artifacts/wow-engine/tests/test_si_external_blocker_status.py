@@ -8,8 +8,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 V17 = ROOT / "v17"
 SRC = V17 / "si_external_blocker_status.py"
-FAILOVER = V17 / "engineering_provider_failover.py"
-WORKFLOW = ROOT.parents[1] / ".github/workflows/wow-v17-engineering-provider-dispatcher.yml"
 
 
 def _load(name: str, path: Path):
@@ -118,27 +116,9 @@ def test_aggregate_keeps_enrollment_hold_with_current_evidence():
     assert "B08_SOURCE_RIGHTS_SETTLEMENT" in report["external_hold_ids"]
 
 
-def test_credential_restored_probe_helper_excludes_auth_failed_and_quota():
-    module = _load("engineering_provider_failover", FAILOVER)
-    assert module.credential_restored_primary_probe(
-        "OPENAI_API_KEY_MISSING", openai_key_present=True
-    )
-    assert not module.credential_restored_primary_probe(
-        "OPENAI_API_AUTH_FAILED", openai_key_present=True
-    )
-    assert not module.credential_restored_primary_probe(
-        "OPENAI_API_QUOTA_EXCEEDED", openai_key_present=True
-    )
-    assert not module.credential_restored_primary_probe(
-        "OPENAI_API_KEY_MISSING", openai_key_present=False
-    )
-
-
-def test_dispatcher_wires_credential_restored_primary_probe():
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "credential-restored-primary-probe" in text
-    assert "CREDENTIAL_RESTORED_PRIMARY_PROBE" in text
-    routing = text.split("          route_existing_provider() {", 1)[1]
-    assert routing.index("credential-restored-primary-probe") < routing.index(
-        "secondary_usable"
-    )
+def test_si_evaluator_loads_without_dispatcher_probe():
+    """B02 dispatcher probe lives on #2965; this PR only owns SI hold status."""
+    m = _load("si_external_blocker_status", SRC)
+    assert m.CAN_EXECUTE is False
+    assert m.TERMINAL_AUTHORITY == "V17_TERMINAL_REDUCER"
+    assert callable(m.evaluate_si_external_blockers)
