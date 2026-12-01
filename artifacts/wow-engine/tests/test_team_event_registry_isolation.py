@@ -1,5 +1,7 @@
 """Regression coverage for the shared team-event bridge registry isolation."""
 
+import pytest
+
 _EXPECTED: dict[str, object] = {}
 
 
@@ -29,6 +31,9 @@ def test_1_registry_mutation_is_visible_during_the_test():
 
 
 def test_2_next_test_sees_the_pre_install_registry():
+    if not _EXPECTED:
+        pytest.skip("ordered pair: run with test_1_registry_mutation_is_visible_during_the_test")
+
     from v17 import team_event_bridge_runtime as bridges
 
     assert bridges.TEAM_EVENT_BRIDGES == _EXPECTED["bridges"]
