@@ -96,7 +96,10 @@ class EvalHarnessTests(unittest.TestCase):
     def test_eval_workflow_uses_the_same_pins(self):
         text = (SCRIPTS.parents[0] / "workflows" / "wow-v17-local-reviewer-eval.yml").read_text()
         self.assertIn(f"OLLAMA_VERSION: '{local.OLLAMA_VERSION}'", text)
-        self.assertIn(f"OLLAMA_MODEL: '{local.MODEL}'", text)
+        self.assertIn("OLLAMA_MODEL: ${{ inputs.model }}", text)
+        for candidate in local.CANDIDATE_MODELS:
+            self.assertIn(f"- {candidate}", text)
+        self.assertEqual(local.CANDIDATE_MODELS[local.MODEL], local.MODEL_DIGEST)
         self.assertIn("OLLAMA_ARCHIVE_SHA256_MISMATCH", text)
         review_wf = (SCRIPTS.parents[0] / "workflows" / "wow-v17-local-semantic-review.yml").read_text()
         sha = [l for l in review_wf.splitlines() if "OLLAMA_SHA256:" in l][0].strip()
@@ -108,6 +111,30 @@ class EvalHarnessTests(unittest.TestCase):
                 self.assertRegex(line, r"^\s*(group|name|[A-Z_]+): \S*\$\{\{ inputs\.", line)
         for tier in ev.CORPORA:
             self.assertIn(f"- {tier}", text)
+
+
+class CandidateModelTests(unittest.TestCase):
+    def test_unpinned_candidate_is_measured_and_reported_unpinned(self):
+        import io
+        from unittest.mock import patch
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def runtime(request, timeout):
+            path = request.full_url[len(local.OLLAMA_URL):]
+            body = ({"version": local.OLLAMA_VERSION} if path == "/api/version"
+                    else {"models": [{"name": "qwen2.5-coder:14b", "digest": "9" * 64}]})
+            return Resp(json.dumps(body).encode())
+        with patch.object(local._OPENER, "open", side_effect=runtime):
+            ident = local.runtime_identity("qwen2.5-coder:14b", local.CANDIDATE_MODELS["qwen2.5-coder:14b"])
+            self.assertEqual((ident["model"], ident["pinned"]), ("qwen2.5-coder:14b", False))
+            with self.assertRaises(local.LocalHold):
+                local.runtime_identity()  # the production pin never accepts the candidate
 
 
 if __name__ == "__main__":

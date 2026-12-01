@@ -38,6 +38,9 @@ MODEL = "qwen2.5-coder:7b"
 # on the first shadow run (main 551a0583, run 46560243121, 2026-12-01). Any
 # other digest is a HOLD; changing the model means changing this pin.
 MODEL_DIGEST = "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364"
+# Evaluation-only candidates (#2136 B5). Only MODEL/MODEL_DIGEST backs a
+# shadow review; a candidate with an empty digest is measured, never trusted.
+CANDIDATE_MODELS = {MODEL: MODEL_DIGEST, "qwen2.5-coder:14b": ""}
 NUM_CTX = 32768
 NUM_PREDICT = 4096
 # Conservative bound so the prompt can never be silently truncated by the
@@ -80,7 +83,8 @@ def _call(path, payload=None, *, timeout=30):
         raise LocalHold("LOCAL_RUNTIME_RESPONSE_INVALID") from None
 
 
-def runtime_identity():
+def runtime_identity(model=MODEL, expected_digest=None):
+    expected = MODEL_DIGEST if expected_digest is None else expected_digest
     version = _call("/api/version")
     if not isinstance(version, dict) or version.get("version") != OLLAMA_VERSION:
         raise LocalHold("LOCAL_RUNTIME_VERSION_MISMATCH")
@@ -88,14 +92,14 @@ def runtime_identity():
     models = tags.get("models") if isinstance(tags, dict) else None
     if not isinstance(models, list):
         raise LocalHold("LOCAL_RUNTIME_RESPONSE_INVALID")
-    entry = next((m for m in models if isinstance(m, dict) and m.get("name") == MODEL), None)
+    entry = next((m for m in models if isinstance(m, dict) and m.get("name") == model), None)
     digest = entry.get("digest") if entry else None
     if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise LocalHold("LOCAL_MODEL_NOT_INSTALLED")
-    if MODEL_DIGEST and digest != MODEL_DIGEST:
+    if expected and digest != expected:
         raise LocalHold("LOCAL_MODEL_DIGEST_MISMATCH")
-    return {"ollama_version": version["version"], "model": MODEL, "model_digest": digest,
-            "pinned": bool(MODEL_DIGEST)}
+    return {"ollama_version": version["version"], "model": model, "model_digest": digest,
+            "pinned": bool(expected)}
 
 
 def _attribution(target, verdict):
@@ -112,13 +116,13 @@ def _attribution(target, verdict):
             for f in verdict["findings"]]
 
 
-def review(target):
+def review(target, model=MODEL):
     prompt = semantic.prompt_for(target)
     if len(prompt) > MAX_PROMPT_CHARS:
         raise LocalHold("LOCAL_PROMPT_EXCEEDS_CONTEXT")
     started = time.monotonic()
     result = _call("/api/chat", {
-        "model": MODEL, "stream": False, "format": semantic.REVIEW_SCHEMA,
+        "model": model, "stream": False, "format": semantic.REVIEW_SCHEMA,
         "messages": [{"role": "system", "content": semantic.SYSTEM_ROLE},
                      {"role": "user", "content": prompt}],
         "options": {"temperature": 0, "seed": 0, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT},
