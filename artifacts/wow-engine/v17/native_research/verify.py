@@ -37,6 +37,22 @@ _SEASON_RANGE = re.compile(r"(?<!\d)(\d{4})\s*[-\u2013\u2014_/]\s*(\d{2,4})(?!\d
 _SINGLE_YEAR = re.compile(r"(?<!\d)(\d{4})(?!\d)")
 
 
+def _season_labels(text: str) -> list[str]:
+    """Span labels whose second year is the year after the first.
+
+    A date (``2024-11``) or a score (``2024-11``) matches the year range pattern
+    but is not a season, so it is not evidence either way.
+    """
+    labels = set()
+    for start, end in _SEASON_RANGE.findall(text or ""):
+        following = int(start) + 1
+        if len(end) == 2 and int(end) == following % 100:
+            labels.add(f"{start}-{end}")
+        elif len(end) == 4 and int(end) == following:
+            labels.add(f"{start}-{end[-2:]}")
+    return sorted(labels)
+
+
 def season_evidence(text: str, season: str | None) -> dict[str, Any]:
     """Whether a feed document is about the season we must hydrate.
 
@@ -57,7 +73,7 @@ def season_evidence(text: str, season: str | None) -> dict[str, Any]:
         return {"status": "CURRENT_SEASON_NAMED" if head in observed else "SEASON_UNSTATED",
                 "observed": observed}
     required = f"{head}-{str(int(head) + 1)[-2:]}"
-    observed = sorted({f"{start}-{end[-2:]}" for start, end in _SEASON_RANGE.findall(body)})
+    observed = _season_labels(body)
     if required in observed:
         status = "CURRENT_SEASON_NAMED"
     elif observed and all(token.split("-")[0] < head for token in observed):

@@ -669,6 +669,13 @@ def test_season_evidence_rejects_previous_season_and_never_assumes_current():
     assert future["status"] == "OTHER_SEASON_ONLY" and future["observed"] == ["2027-28"]
     assert season_evidence("Bare 2026 reference", "2026-27")["status"] == "SEASON_UNSTATED"
     assert season_evidence("final score 26-27", "2026-27")["status"] == "SEASON_UNSTATED"
+    # A date is not a span season, so it must never make a source previous-season.
+    assert season_evidence("Updated 2024-11-05 and stable", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("Updated 2024-11", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("Copyright 2024-05", "2026-27")["status"] == "SEASON_UNSTATED"
+    # A four-digit second year is a real span; a non-consecutive one is not.
+    assert season_evidence("2025-2026 season", "2026-27")["status"] == "PRIOR_SEASON_ONLY"
+    assert season_evidence("2024-2026 comparison", "2026-27")["status"] == "SEASON_UNSTATED"
     # Single-year seasons: current is provable, and a span label can never make an NFL
     # task previous-season evidence (2025-26 is that league's 2025 season).
     assert season_evidence("2026 injury report", "2026")["status"] == "CURRENT_SEASON_NAMED"
@@ -688,6 +695,17 @@ def test_previous_season_feed_candidate_is_rejected_before_any_hydration():
     rejection = [f for f in findings if f["verification"].get("rejected") == "PRIOR_SEASON_ONLY"]
     assert rejection and rejection[0]["freshness"] == "STALE"
     assert store.tables["wow_nre_source_rights"] == {}  # rejected before rights assessment
+
+
+def test_a_dated_readme_is_not_rejected_as_previous_season():
+    store = MemoryResearchStore()
+    r = routes(readme=b"# lineups\n\nSource API documented 2024-11-05. CC0 1.0 public domain dedication.\n")
+    out = run_native_research(store, [nba_lineup_blocker()], fetcher=fetcher(FakeSession(r)), now=NOW,
+                              owner="t")["tasks"][0]
+    assert out["outcome"] == "CANDIDATE_FOUND_UNVERIFIED"
+    findings = list(store.tables["wow_nre_findings"].values())
+    assert [f for f in findings if f["finding_type"] == "CANDIDATE_SOURCE"]
+    assert not [f for f in findings if f["verification"].get("rejected")]
 
 
 def test_only_a_previous_span_season_source_is_rejected():
