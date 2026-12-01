@@ -415,8 +415,7 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
             work.findings.append(_finding(
                 task, attempt_id, source_id=cand.source_id, finding_type="NEGATIVE_RESULT",
                 outcome="NO_SOURCE_FOUND", freshness="STALE", conflict_status=None,
-                verification={"rejected": "PRIOR_SEASON_ONLY", "season_evidence": season,
-                              "url": f"https://github.com/{cand.locator}"}))
+                verification={"rejected": "PRIOR_SEASON_ONLY", "season_evidence": season}))
             continue
         rights = assess_source_rights(cand.source_id, software_spdx=None if spdx in (None, "NOASSERTION") else spdx,
                                       terms_text=readme.text(), terms_url=f"https://github.com/{cand.locator}",

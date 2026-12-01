@@ -214,7 +214,7 @@ def _aware(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def task_identity(blocker: BlockerInput, missing_field: str, blocker_code: str | None = None) -> str:
+def task_identity(blocker: BlockerInput, missing_field: str, blocker_code: str) -> str:
     return sha256_json({
         "schema": "WOW_NRE_TASK_IDENTITY_V1",
         "sport": blocker.sport.upper(),
@@ -223,7 +223,7 @@ def task_identity(blocker: BlockerInput, missing_field: str, blocker_code: str |
         "market_route": blocker.market_route,
         "specialist_id": blocker.specialist_id,
         "candidate_id": blocker.candidate_id or "",
-        "blocker_code": blocker_code or blocker.blocker_code,
+        "blocker_code": blocker_code,
         "missing_evidence_field": missing_field,
     })
 

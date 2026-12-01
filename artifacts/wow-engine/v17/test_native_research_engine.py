@@ -608,6 +608,26 @@ def test_nba_specialist_blocker_codes_share_one_deduplicated_task():
     assert injury.required_source_type == "INJURY_REPORT_FEED"
 
 
+def test_canonicalization_never_changes_a_mapped_task_identity():
+    """Every spec key is already its own canonical form, and the identity formula is
+    the pre-canonicalization one byte for byte, so stored production tasks keep their
+    task_id and blocker_fingerprint."""
+    for code in contract.RESEARCH_SPECS:
+        blocker = BlockerInput(sport="NBA", league="NBA", season="2026-27",
+                               market_route="NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+                               specialist_id="NBA_GAME_WIN_PROBABILITY_EXPERT_V1", candidate_id="cand",
+                               blocker_code=code, context={"source": "PRODUCTION"})
+        task = build_task(blocker)
+        assert contract.canonical_blocker_code(code) == code
+        assert task.task_id == contract.sha256_json({
+            "schema": "WOW_NRE_TASK_IDENTITY_V1", "sport": "NBA", "league": "NBA", "season": "2026-27",
+            "market_route": "NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+            "specialist_id": "NBA_GAME_WIN_PROBABILITY_EXPERT_V1", "candidate_id": "cand",
+            "blocker_code": code, "missing_evidence_field": task.missing_evidence_field})
+        assert task.blocker_fingerprint == contract.sha256_json(
+            {"blocker_code": code, "context": {"source": "PRODUCTION"}})
+
+
 def test_every_lineup_evidence_gap_the_nba_scorer_reports_is_researchable():
     """Guards the mapping: a new specialist hold that nothing researches is a defect."""
     from v17.nba_current_pregame_scorer import LINEUP_EVIDENCE_GAP_CODES
@@ -643,9 +663,17 @@ def test_season_evidence_rejects_previous_season_and_never_assumes_current():
     assert prior["status"] == "PRIOR_SEASON_ONLY" and prior["observed"] == ["2025-26"]
     assert season_evidence("no season stated", "2026-27")["status"] == "SEASON_UNSTATED"
     assert season_evidence("2025-26 then 2026-27", "2026-27")["status"] == "CURRENT_SEASON_NAMED"
-    # Single-year seasons: current is provable, a bare/copyright year is never prior-evidence.
+    # Only a previous span is previous-season evidence: a later span, a bare year and a
+    # short numeric pair all stay unverified rather than being rejected.
+    future = season_evidence("Planning for 2027-28", "2026-27")
+    assert future["status"] == "OTHER_SEASON_ONLY" and future["observed"] == ["2027-28"]
+    assert season_evidence("Bare 2026 reference", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("final score 26-27", "2026-27")["status"] == "SEASON_UNSTATED"
+    # Single-year seasons: current is provable, and a span label can never make an NFL
+    # task previous-season evidence (2025-26 is that league's 2025 season).
     assert season_evidence("2026 injury report", "2026")["status"] == "CURRENT_SEASON_NAMED"
     assert season_evidence("Copyright 2024", "2026")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("2025-26 archive", "2026")["status"] == "SEASON_UNSTATED"
 
 
 def test_previous_season_feed_candidate_is_rejected_before_any_hydration():
@@ -660,6 +688,18 @@ def test_previous_season_feed_candidate_is_rejected_before_any_hydration():
     rejection = [f for f in findings if f["verification"].get("rejected") == "PRIOR_SEASON_ONLY"]
     assert rejection and rejection[0]["freshness"] == "STALE"
     assert store.tables["wow_nre_source_rights"] == {}  # rejected before rights assessment
+
+
+def test_only_a_previous_span_season_source_is_rejected():
+    store = MemoryResearchStore()
+    r = routes(readme=b"# lineups\n\nPlanning for the 2027-28 season. CC0 1.0 public domain dedication.\n")
+    out = run_native_research(store, [nba_lineup_blocker()], fetcher=fetcher(FakeSession(r)), now=NOW,
+                              owner="t")["tasks"][0]
+    assert out["outcome"] == "CANDIDATE_FOUND_UNVERIFIED"
+    findings = list(store.tables["wow_nre_findings"].values())
+    candidate = [f for f in findings if f["finding_type"] == "CANDIDATE_SOURCE"][0]
+    assert candidate["verification"]["season_evidence"] == "OTHER_SEASON_ONLY"
+    assert not [f for f in findings if f["verification"].get("rejected")]
 
 
 def test_feed_discovery_queries_include_the_current_season():
