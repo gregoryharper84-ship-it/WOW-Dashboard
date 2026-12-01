@@ -74,6 +74,18 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
     settlement_source_family = _clean_optional(raw.get("settlement_source_family"))
     upstream_data_provider = _clean_optional(raw.get("upstream_data_provider"))
     settlement_product_id = _clean_optional(raw.get("settlement_product_id"))
+    settlement_observation_timestamp_convention = _clean_optional(
+        raw.get("settlement_observation_timestamp_convention")
+    )
+    raw_publication_delay = raw.get("settlement_publication_delay_minutes")
+    if raw_publication_delay in (None, ""):
+        settlement_publication_delay_minutes = None
+    else:
+        try:
+            settlement_publication_delay_minutes = int(raw_publication_delay)
+        except (TypeError, ValueError):
+            settlement_publication_delay_minutes = None
+            blockers.append("SETTLEMENT_PUBLICATION_DELAY_INVALID")
     raw_member_ids = raw.get("settlement_member_station_ids", ())
     if raw_member_ids in (None, ""):
         settlement_member_station_ids: tuple[str, ...] = ()
@@ -150,6 +162,10 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
             "KMIA1M", "KOPF1M", "KFLL1M", "KFXE1M", "KPMP1M"
         ):
             blockers.append("MIAMI_INDEX_MEMBER_STATION_SET_MISMATCH")
+        if settlement_observation_timestamp_convention != "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR":
+            blockers.append("MIAMI_INDEX_TIMESTAMP_CONVENTION_MISSING_OR_INVALID")
+        if settlement_publication_delay_minutes != 5:
+            blockers.append("MIAMI_INDEX_PUBLICATION_DELAY_MISMATCH")
 
     if blockers:
         settlement_block = any(
@@ -191,6 +207,8 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
         upstream_data_provider=upstream_data_provider,
         settlement_product_id=settlement_product_id,
         settlement_member_station_ids=settlement_member_station_ids,
+        settlement_observation_timestamp_convention=settlement_observation_timestamp_convention,
+        settlement_publication_delay_minutes=settlement_publication_delay_minutes,
     )
 
 

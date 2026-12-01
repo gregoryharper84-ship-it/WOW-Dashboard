@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from math import isfinite
+from math import isclose, isfinite
 from typing import Any, Mapping
 
 from .hourly_index import WeatherIndexPoint
@@ -145,7 +145,12 @@ def _parse_utc(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation) -> bool:
+def _metadata_matches_station(
+    row: Mapping[str, Any],
+    station: MiamiIndexStation,
+    *,
+    effective_from: datetime,
+) -> bool:
     metadata = row.get("station_metadata")
     if not isinstance(metadata, Mapping):
         return False
@@ -160,9 +165,12 @@ def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation
         isfinite(latitude)
         and isfinite(longitude)
         and isfinite(elevation_ft)
-        and -90.0 <= latitude <= 90.0
-        and -180.0 <= longitude <= 180.0
-        and 0.0 <= elevation_ft <= 30000.0
+        and isclose(latitude, station.latitude, abs_tol=0.0002)
+        and isclose(longitude, station.longitude, abs_tol=0.0002)
+        and isclose(elevation_ft, station.elevation_ft, abs_tol=0.2)
+        and effective_from == _parse_utc(station.metadata_effective_from)
+        and metadata.get("metadata_source") == station.metadata_source
+        and metadata.get("metadata_source_url") == station.metadata_source_url
         and metadata.get("index_member_station_id") == station.member_station_id
         and metadata.get("role") == "INDEX_MEMBER_ONLY"
         and metadata.get("settlement_authority") is False
@@ -257,7 +265,11 @@ def load_miami_station_registry(
             or row.get("timezone_name") != station.timezone
             or row.get("source_family") != STATION_SOURCE_FAMILY
             or row.get("can_execute") is not False
-            or not _metadata_matches_station(row, station)
+            or not _metadata_matches_station(
+                row,
+                station,
+                effective_from=selected[member_id][0],
+            )
         ):
             raise MiamiIndexIdentityError(
                 "MIAMI_STATION_REGISTRY_METADATA_INVALID",

@@ -375,6 +375,9 @@ def settle_hourly_prediction(
             or contract.get("settlement_source") != "Synoptic Data"
             or contract.get("settlement_location_code") != "KALSHI_WEATHER_INDEX:MIAMI"
             or tuple(contract.get("settlement_member_station_ids") or ()) != expected_members
+            or contract.get("settlement_observation_timestamp_convention")
+                != "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR"
+            or int(contract.get("settlement_publication_delay_minutes") or 0) != 5
         ):
             raise KalshiWeatherRuntimeError(
                 "KALSHI_WEATHER_SETTLEMENT_IDENTITY_UNVERIFIED",
@@ -487,6 +490,13 @@ def settle_hourly_prediction(
                     "member_count": miami_identity.member_count,
                     "weight_coverage": miami_identity.weight_coverage,
                     "index_status": miami_identity.status,
+                    "index_configuration_version": snapshot.config_version,
+                    "observation_timestamp_convention": contract.get(
+                        "settlement_observation_timestamp_convention"
+                    ),
+                    "publication_delay_minutes": contract.get(
+                        "settlement_publication_delay_minutes"
+                    ),
                 }
                 if miami_identity
                 else None

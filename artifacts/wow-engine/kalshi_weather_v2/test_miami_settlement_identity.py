@@ -208,7 +208,7 @@ def test_live_station_registry_requires_all_five_database_profiles():
     assert exc.value.code == "MIAMI_STATION_REGISTRY_INCOMPLETE"
 
 
-def _miami_package():
+def _miami_package(*, occurrence_datetime="2026-12-01T17:05:00Z"):
     market = {
         "ticker": "KXTEMPMIAH-26DEC0112-T80.99",
         "event_ticker": "KXTEMPMIAH-26DEC0112",
@@ -226,7 +226,7 @@ def _miami_package():
         "floor_strike": 80.99,
         "cap_strike": None,
         "close_time": "2026-12-01T18:00:00Z",
-        "occurrence_datetime": "2026-12-01T17:05:00Z",
+        "occurrence_datetime": occurrence_datetime,
     }
     frozen = freeze_market_rules(market, acquired_at="2026-12-01T16:00:00Z")
     return FrozenContractRulePackage(
@@ -274,6 +274,9 @@ def test_hourly_miami_contract_separates_index_authority_from_upstream_vendor():
     assert contract.settlement_product_id == "MIAWINDEX"
     assert contract.settlement_member_station_ids == MIAMI_INDEX_MEMBER_IDS
     assert contract.settlement_location_code == "KALSHI_WEATHER_INDEX:MIAMI"
+    assert contract.observation_window == "POINT_IN_TIME:2026-12-01T17:00:00Z"
+    assert contract.settlement_observation_timestamp_convention == "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR"
+    assert contract.settlement_publication_delay_minutes == 5
 
 
 def test_miami_series_mismatch_fails_closed():
@@ -342,3 +345,11 @@ def test_live_station_registry_uses_latest_profile_effective_at_target_time():
         as_of="2026-12-01T00:00:00Z",
     )
     assert registry["KMIA1M"]["station_metadata"]["latitude"] == MIAMI_INDEX_STATIONS[0].latitude
+
+
+
+def test_miami_occurrence_must_be_exactly_five_minutes_after_observation_minute_end():
+    package = _miami_package(occurrence_datetime="2026-12-01T17:06:00Z")
+    with pytest.raises(ContractRuleAcquisitionError) as exc:
+        parse_hourly_temperature_rule(package, index_city="miami", expected_location="Miami")
+    assert "MIAMI_INDEX_SETTLEMENT_PUBLICATION_LAG_MISMATCH" in exc.value.blockers

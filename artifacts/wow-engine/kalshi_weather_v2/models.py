@@ -47,6 +47,8 @@ class ContractSnapshot:
     upstream_data_provider: str | None = None
     settlement_product_id: str | None = None
     settlement_member_station_ids: Sequence[str] = field(default_factory=tuple)
+    settlement_observation_timestamp_convention: str | None = None
+    settlement_publication_delay_minutes: int | None = None
 
 
 @dataclass(frozen=True)

@@ -79,6 +79,8 @@ class ParsedHourlyTemperatureRule:
     upstream_data_provider: str = ""
     settlement_product_id: str | None = None
     settlement_member_station_ids: tuple[str, ...] = ()
+    settlement_observation_timestamp_convention: str | None = None
+    settlement_publication_delay_minutes: int | None = None
 
     def to_contract_snapshot(self, package: FrozenContractRulePackage) -> ContractSnapshot:
         market = package.market_rules
@@ -100,6 +102,8 @@ class ParsedHourlyTemperatureRule:
             "upstream_data_provider": self.upstream_data_provider,
             "settlement_product_id": self.settlement_product_id,
             "settlement_member_station_ids": self.settlement_member_station_ids,
+            "settlement_observation_timestamp_convention": self.settlement_observation_timestamp_convention,
+            "settlement_publication_delay_minutes": self.settlement_publication_delay_minutes,
             "settlement_location_type": "SOURCE_LOCATION_CODE",
             "settlement_location_code": self.settlement_location_code,
             "settlement_station_id": None,
@@ -169,6 +173,12 @@ def parse_hourly_temperature_rule(
     )
     occurrence = _resolve_occurrence_time_optional(raw_market, raw_event)
     _cross_check_occurrence(observation_utc, occurrence)
+    if (
+        index_city == "miami"
+        and occurrence is not None
+        and occurrence - observation_utc != timedelta(minutes=5)
+    ):
+        raise _ambiguous("MIAMI_INDEX_SETTLEMENT_PUBLICATION_LAG_MISMATCH")
 
     location = _resolve_location(raw_market, raw_event, expected_location=expected_location)
     strike = _resolve_strike(raw_market, combined)
@@ -216,6 +226,10 @@ def parse_hourly_temperature_rule(
         upstream_data_provider="_".join(source.upper().split()),
         settlement_product_id="MIAWINDEX" if index_city == "miami" else None,
         settlement_member_station_ids=MIAMI_INDEX_MEMBER_IDS if index_city == "miami" else (),
+        settlement_observation_timestamp_convention=(
+            "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR" if index_city == "miami" else None
+        ),
+        settlement_publication_delay_minutes=5 if index_city == "miami" else None,
     )
 
 
