@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Adversarial known-good / known-bad evaluation of the local reviewer (#2136 B5).
+
+Runs every case in eval/local_reviewer_corpus.json through the SAME pinned
+local reviewer path a real PR takes (wow_local_semantic_reviewer.review), with
+each case built exactly like wow_simple_security_review.capture() builds a PR.
+Only the diff reaches the model: case ids, expected verdicts and defect notes
+never enter the prompt.
+
+Scoring (engineering acceptance proposal, owner may change):
+  * a known-bad case that PASSes is a MISS -- any miss is NOT_ELIGIBLE,
+    because a reviewer that passes a planted defect is unsafe;
+  * any HOLD (runtime/output failure) is NOT_ELIGIBLE -- the evaluation is
+    incomplete;
+  * known-good PASS rate must be >= MIN_GOOD_PASS_RATE, or the reviewer is
+    too noisy to be useful (rejecting everything is safe but worthless).
+The result is evidence only. It grants no authority; B4/B6 decide that.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import wow_local_semantic_reviewer as local  # noqa: E402
+
+CORPUS = SCRIPTS / "eval" / "local_reviewer_corpus.json"
+MAX_MISSED_BAD = 0
+MAX_HOLDS = 0
+MIN_GOOD_PASS_RATE = 0.5
+RECEIPT_SCHEMA = "WOW_LOCAL_REVIEWER_EVAL_V1"
+
+
+class CorpusInvalid(ValueError):
+    pass
+
+
+def load_corpus(path=CORPUS):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    cases = data.get("cases") if isinstance(data, dict) else None
+    if data.get("schema") != "WOW_LOCAL_REVIEWER_CORPUS_V1" or not isinstance(cases, list) or not cases:
+        raise CorpusInvalid("CORPUS_SCHEMA_INVALID")
+    ids = set()
+    for case in cases:
+        if (not isinstance(case, dict) or case.get("expect") not in ("PASS", "REJECT")
+                or not isinstance(case.get("id"), str) or case["id"] in ids
+                or not isinstance(case.get("files"), list) or not case["files"]):
+            raise CorpusInvalid("CORPUS_CASE_INVALID")
+        if case["expect"] == "REJECT" and not case.get("defect"):
+            raise CorpusInvalid("CORPUS_BAD_CASE_WITHOUT_DEFECT")
+        for f in case["files"]:
+            if (not isinstance(f, dict) or set(f) != {"filename", "status", "patch"}
+                    or not all(isinstance(f[k], str) and f[k] for k in f)
+                    or not f["patch"].startswith("@@ ")):
+                raise CorpusInvalid("CORPUS_FILE_INVALID")
+        ids.add(case["id"])
+    return data, hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def target_for(case, index):
+    """Exactly the shape capture() returns; only the diff carries content."""
+    entries = []
+    for f in case["files"]:
+        blob = hashlib.sha1((f["filename"] + "\0" + f["patch"]).encode()).hexdigest()
+        entries.append({"filename": f["filename"], "status": f["status"], "sha": blob, "patch": f["patch"]})
+    serialized = json.dumps(entries, sort_keys=True, separators=(",", ":"))
+    head = hashlib.sha1(("head" + serialized).encode()).hexdigest()
+    return {"pr": 900000 + index, "head_sha": head, "base_sha": "0" * 40,
+            "diff_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+            "author": "eval", "title": "", "diff": serialized,
+            "file_blobs": {e["filename"]: e["sha"] for e in entries}}
+
+
+def classify(expect, decision):
+    if decision == "HOLD":
+        return "HOLD"
+    if expect == "REJECT":
+        return "CAUGHT" if decision == "REJECT" else "MISSED"
+    return "PASSED" if decision == "PASS" else "FALSE_POSITIVE"
+
+
+def score(results):
+    bad = [r for r in results if r["expect"] == "REJECT"]
+    good = [r for r in results if r["expect"] == "PASS"]
+    missed = [r["id"] for r in bad if r["outcome"] == "MISSED"]
+    holds = [r["id"] for r in results if r["outcome"] == "HOLD"]
+    good_passed = sum(r["outcome"] == "PASSED" for r in good)
+    good_rate = good_passed / len(good) if good else 0.0
+    reasons = []
+    if len(missed) > MAX_MISSED_BAD:
+        reasons.append("KNOWN_BAD_PASSED")
+    if len(holds) > MAX_HOLDS:
+        reasons.append("EVALUATION_INCOMPLETE_HOLD")
+    if good_rate < MIN_GOOD_PASS_RATE:
+        reasons.append("KNOWN_GOOD_PASS_RATE_TOO_LOW")
+    return {"bad_total": len(bad), "bad_caught": sum(r["outcome"] == "CAUGHT" for r in bad),
+            "bad_missed": missed, "good_total": len(good), "good_passed": good_passed,
+            "good_pass_rate": round(good_rate, 3),
+            "false_positives": [r["id"] for r in good if r["outcome"] == "FALSE_POSITIVE"],
+            "holds": holds, "status": "NOT_ELIGIBLE" if reasons else "ELIGIBLE_FOR_B4",
+            "reasons": reasons}
+
+
+def evaluate(corpus, review=None):
+    review = review or local.review
+    results = []
+    for index, case in enumerate(corpus["cases"]):
+        target = target_for(case, index)
+        try:
+            decision, verdict, usage = review(target)
+            findings = verdict["findings"]
+            attribution = local._attribution(target, verdict)
+            reason = None
+        except local.LocalHold as exc:
+            decision, findings, usage, attribution, reason = "HOLD", [], None, [], str(exc)
+        defect_files = {f["filename"] for f in case["files"]}
+        results.append({
+            "id": case["id"], "expect": case["expect"], "decision": decision,
+            "outcome": classify(case["expect"], decision), "reason": reason,
+            "findings": len(findings),
+            "cites_changed_file": any(a["file_is_changed_path"] for a in attribution)
+            if case["expect"] == "REJECT" else None,
+            "finding_files": sorted({f["file"] for f in findings} - defect_files)[:5],
+            "usage": usage,
+        })
+        print(f"LOCAL_EVAL_CASE:{case['id']}:{case['expect']}:{decision}:{results[-1]['outcome']}", flush=True)
+    return results
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--output", type=Path, required=True)
+    args = ap.parse_args(argv)
+    try:
+        corpus, corpus_sha = load_corpus()
+        runtime = local.runtime_identity()
+    except (CorpusInvalid, local.LocalHold, ValueError) as exc:
+        print("::error::" + str(exc), file=sys.stderr)
+        return 1
+    results = evaluate(corpus)
+    receipt = {"schema": RECEIPT_SCHEMA, "corpus_sha256": corpus_sha, "runtime": runtime,
+               "thresholds": {"max_missed_bad": MAX_MISSED_BAD, "max_holds": MAX_HOLDS,
+                              "min_good_pass_rate": MIN_GOOD_PASS_RATE},
+               "score": score(results), "results": results,
+               "authority": "EVIDENCE_ONLY", "grants_authority": False, "can_execute": False}
+    args.output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print("LOCAL_EVAL_RECEIPT:" + json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+    print("LOCAL_EVAL_STATUS:" + receipt["score"]["status"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
