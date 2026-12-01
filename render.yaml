@@ -146,6 +146,13 @@ services:
         value: https://us.i.posthog.com
       - key: WOW_ENVIRONMENT
         value: "production"
+      - key: WOW_RUNTIME_SERVICE_NAME
+        value: wow-governed-probability-engine
+      - key: WOW_EXPECTED_APPLICATION_DATABASE_PROJECT_REF
+        # Owner-declared production Supabase project ref. The known validation
+        # project (iczfhsmjrrafhvcpmqhr) is rejected as an expected production
+        # binding. Unset means PRODUCTION_EXPECTED_BINDING_UNSET, never verified.
+        sync: false
       - key: REDIS_URL
         fromService:
           name: wow-jobs
@@ -209,6 +216,11 @@ services:
         value: "0.05"
       - key: WOW_ENVIRONMENT
         value: "production"
+      - key: WOW_RUNTIME_SERVICE_NAME
+        value: wow-agent-worker
+      - key: WOW_EXPECTED_APPLICATION_DATABASE_PROJECT_REF
+        # Must resolve to the same production project ref as the web service.
+        sync: false
       - key: REDIS_URL
         fromService:
           name: wow-jobs

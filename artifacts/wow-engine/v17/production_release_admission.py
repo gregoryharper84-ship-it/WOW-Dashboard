@@ -16,11 +16,16 @@ import re
 import urllib.parse
 from typing import Any
 
+from v17.database_project_identity import (
+    VALIDATION_DATABASE_PROJECT_NAME,
+    VALIDATION_DATABASE_PROJECT_REF,
+)
+
 
 QA_CHECK = "WOW Independent QA exact-head"
 RELEASE_CHECK = "WOW Release Authority exact-head"
-COMMITTED_APPLICATION_DATABASE_PROJECT_REF = "iczfhsmjrrafhvcpmqhr"
-APPLICATION_DATABASE_PROJECT_NAME = "wow-engine-validation"
+COMMITTED_APPLICATION_DATABASE_PROJECT_REF = VALIDATION_DATABASE_PROJECT_REF
+APPLICATION_DATABASE_PROJECT_NAME = VALIDATION_DATABASE_PROJECT_NAME
 EXPECTED_RENDER_SERVICE_ID = "srv-da7sa9gu01pc73brt80g"
 _PROJECT_REF_RE = re.compile(r"^[a-z0-9]{20}$")
 _TERMINAL_DEPLOY_STATUSES = frozenset(
