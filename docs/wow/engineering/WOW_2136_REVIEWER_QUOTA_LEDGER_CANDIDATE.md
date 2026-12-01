@@ -75,6 +75,12 @@ Each was first reproduced as a failing regression against real PostgreSQL, then 
 - Portability fix: identity hashing now uses core `sha256(convert_to(..., 'UTF8'))` instead of pgcrypto `public.digest(text::bytea)`. On Supabase (pgcrypto in `extensions`) every reservation failed, and any backslash in an identity field raised `invalid input syntax for type bytea`. The CI lane now installs pgcrypto in `extensions` like Supabase.
 - Deployability fix: as merged, the migration only applied as a superuser. Supabase's deployer is a non-superuser `CREATEROLE` role, so it failed at the first `OWNER TO wow_quota_owner` ("must be able to SET ROLE"), then on schema `CREATE` and on grants for objects it no longer owned. The migration now grants the deployer `SET` (never `INHERIT`) on the owner role, gives the owner `CREATE` on its schema, and creates every object as the owner. The CI lane now applies it as a non-superuser `CREATEROLE` deployer, exactly as on Supabase.
 
+## Phase B2 (2026-12-01, #2136): bounded output and actual token usage
+
+- **Bounded output:** the shared meter refuses any inference request without an explicit output cap (Anthropic `max_tokens`, Gemini `generationConfig.maxOutputTokens`) of 1..`OUTPUT_TOKEN_CEILING` (16384), before admission. `WOW_REVIEWER_MAX_OUTPUT_TOKENS` can only lower the ceiling; a malformed value refuses everything. Both Gemini paths now send `maxOutputTokens=16384` (Claude already sent 6144); truncation still fails closed because `finishReason` must be `STOP`.
+- **Actual usage:** `migrations/20261201_reviewer_provider_quota_usage.sql` adds per-row `input_tokens`/`output_tokens`/`usage_attempt` and per-window `input_tokens_used`/`output_tokens_used`. `fn_complete_with_usage` records the provider-reported counts atomically with `CONSUMED → COMPLETED` (write-once per attempt, non-negative, `WOW13 usage_invalid` otherwise). Gemini thinking tokens count as output; Anthropic cache tokens count as input. Missing or malformed usage is never invented: the call completes with usage NULL and logs `PROVIDER_USAGE_UNREPORTED`.
+- Catalog calls carry no usage; their budget is the separate `<reviewer>:catalog` call-count window (B1).
+
 Timestamps that only *record* an event (`audit_log.at`, column defaults, `quarantined_at`) still use `now()`; none of them drives a decision.
 
 ## Design corrections (2026-11-30, hardening pass 2)
