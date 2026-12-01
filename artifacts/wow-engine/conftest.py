@@ -77,8 +77,9 @@ def isolated_team_event_registry():
     install_team_event_bridge_runtime() mutates TEAM_EVENT_BRIDGES, _INSTALLED and
     the base runtime's score entrypoint for the whole process. Snapshot and
     restore those three around every test so one installer-driven test cannot
-    change what a later test sees. The /health route overlay is not touched:
-    this fixture never installs it.
+    change what a later test sees. This restores the pre-test baseline; tests
+    that need an empty registry should request clean_team_event_registry. The
+    /health route overlay is not touched: this fixture never installs it.
     """
     from v17 import team_event_bridge_runtime as bridges
 
@@ -92,3 +93,14 @@ def isolated_team_event_registry():
         bridges.TEAM_EVENT_BRIDGES.update(bridges_before)
         bridges._INSTALLED = installed_before
         bridges._base_runtime.score_team_event_request = score_before
+
+
+@pytest.fixture
+def clean_team_event_registry(isolated_team_event_registry):
+    """Start a test from an empty bridge registry.
+
+    The autouse fixture still restores the pre-test baseline afterward, so a
+    test can inspect empty-state behavior without leaking that emptiness.
+    """
+    isolated_team_event_registry.TEAM_EVENT_BRIDGES.clear()
+    yield isolated_team_event_registry
