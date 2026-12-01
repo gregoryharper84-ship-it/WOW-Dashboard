@@ -133,6 +133,8 @@ def _patch_model(monkeypatch, *, publishable=True):
             artifact_id="model-1",
             model_artifact_version="NFL_EVENT_V17_TEST",
             model_family="NFL_EVENT_V17_TEST",
+            feature_schema_version="NFL_P2_FEATURES_V1",
+            artifact_checksum="artifact-sha256",
             probability_publishable=publishable,
         ),
     )
@@ -471,5 +473,56 @@ def test_publishable_nfl_champion_keeps_certified_model_reason(monkeypatch):
 
     for record in (first, reused):
         assert record["probability_publishable"] is True
+        assert record["row_gates_pass"] is True
         assert record["model_reason"] == "CERTIFIED_NFL_P2_FITTED_MODEL"
         assert record["can_execute"] is False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        "missing_source_snapshot",
+        "missing_source_hashes",
+        "source_after_kickoff",
+        "model_after_kickoff",
+        "feature_schema_mismatch",
+        "artifact_identity_mismatch",
+        "execution_enabled",
+    ),
+)
+def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, failure):
+    req = _req()
+    feature = _feature(2, 2)
+    model_result = _model_result()
+
+    if failure == "missing_source_snapshot":
+        req.source_snapshot_id = ""
+    elif failure == "missing_source_hashes":
+        feature["source_content_sha256s"] = []
+    elif failure == "source_after_kickoff":
+        req.latest_material_update_timestamp = "2026-09-26T00:00:00Z"
+    elif failure == "model_after_kickoff":
+        model_result["model_timestamp"] = "2026-09-26T00:00:00Z"
+    elif failure == "feature_schema_mismatch":
+        feature["feature_schema_version"] = "UNEXPECTED_SCHEMA"
+    elif failure == "artifact_identity_mismatch":
+        model_result["model_artifact_id"] = "different-artifact"
+    else:
+        model_result["can_execute"] = True
+
+    monkeypatch.setattr(specialist, "_prediction_feature_row", lambda **_kwargs: feature)
+    _patch_model(monkeypatch, publishable=True)
+    monkeypatch.setattr(
+        specialist, "score_feature_row", lambda _model, _feature: model_result,
+    )
+    db = _DB()
+
+    result = specialist.score_nfl_team_event(req, db=db)
+    stored = db.predictions.rows[0]
+
+    assert stored["model_probability_publishable"] is False
+    assert stored["model_output_snapshot"]["row_gates_pass"] is False
+    assert result["model_probability_publishable"] is False
+    assert result["probability_publishable"] is False
+    assert result["row_gates_pass"] is False
+    assert result["can_execute"] is False
