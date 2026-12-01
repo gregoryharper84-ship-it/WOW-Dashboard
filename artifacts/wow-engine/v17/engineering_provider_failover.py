@@ -510,6 +510,29 @@ OPENAI_PERSISTENT_BREAKER_CODES = frozenset({
     "OPENAI_API_AUTH_FAILED",
 })
 
+# Credential-absence breakers may probe primary again once a key is actually present.
+# Billing/quota breakers must not auto-heal from key presence alone.
+OPENAI_CREDENTIAL_RESTORED_PROBE_CODES = frozenset({
+    "OPENAI_API_KEY_MISSING",
+    "OPENAI_API_AUTH_FAILED",
+})
+
+
+def credential_restored_primary_probe(
+    breaker_code: str,
+    *,
+    openai_key_present: bool,
+) -> bool:
+    """True when a prior credential breaker should yield to a present OpenAI key.
+
+    Historical worker failures classified as KEY_MISSING/AUTH_FAILED stay in the
+    persistent breaker set. Without this probe, a restored secret cannot re-enter
+    primary dispatch when Anthropic secondary is also unavailable — B02 admission
+    then deadlocks on a stale KEY_MISSING receipt even after the key returns.
+    Billing and quota breakers remain excluded.
+    """
+    return bool(openai_key_present) and breaker_code in OPENAI_CREDENTIAL_RESTORED_PROBE_CODES
+
 GEMINI_WORKER_WORKFLOW_PATH = ".github/workflows/wow-v17-gemini-engineering-worker.yml"
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -724,6 +747,14 @@ def main() -> None:
     breaker.add_argument("--age-minutes", type=float, required=True)
     breaker.add_argument("--cooldown-minutes", type=int, default=120)
 
+    credential_probe = sub.add_parser("credential-restored-primary-probe")
+    credential_probe.add_argument("--failure-code", required=True)
+    credential_probe.add_argument(
+        "--openai-key-present",
+        choices=("true", "false"),
+        required=True,
+    )
+
     survival = sub.add_parser("survival-receipt")
     survival.add_argument("--reason", required=True)
     survival.add_argument("--parent-run-id", default="")
@@ -774,6 +805,14 @@ def main() -> None:
             cooldown_minutes=args.cooldown_minutes,
         )
         print(json.dumps({"active": active}, sort_keys=True))
+        return
+
+    if args.command == "credential-restored-primary-probe":
+        allowed = credential_restored_primary_probe(
+            args.failure_code,
+            openai_key_present=args.openai_key_present == "true",
+        )
+        print(json.dumps({"allowed": allowed}, sort_keys=True))
         return
 
     if args.command == "verify-gemini-provenance":
