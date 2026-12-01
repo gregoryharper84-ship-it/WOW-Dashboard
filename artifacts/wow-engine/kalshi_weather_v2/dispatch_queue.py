@@ -121,10 +121,12 @@ def finish_dispatch(
         },
     ).execute()
     accepted = getattr(response, "data", None)
-    if accepted is True:
+    if accepted is True or accepted == [True]:
         return True
     if isinstance(accepted, list) and len(accepted) == 1 and isinstance(accepted[0], Mapping):
         accepted = accepted[0].get(FINISH_RPC)
+    elif isinstance(accepted, Mapping):
+        accepted = accepted.get(FINISH_RPC, accepted.get("accepted"))
     if accepted is True:
         return True
     raise DispatchLeaseLost(int(dispatch_id), worker, int(fencing_token))

@@ -35,6 +35,9 @@ class MiamiIndexStation:
     metadata_effective_from: str
     sensor_model: str | None = None
     sensor_metadata_status: str = "PARTIAL_NOT_FULLY_VERIFIED"
+    observation_feed: str = "hf_asos"
+    fallback_feed: str = "metar"
+    sensor_installation_effective_dates: str | None = None
     role: str = "INDEX_MEMBER_ONLY"
     settlement_authority: bool = False
 
@@ -141,9 +144,16 @@ def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation
         and metadata.get("role") == "INDEX_MEMBER_ONLY"
         and metadata.get("settlement_authority") is False
         and metadata.get("station_system") == "ASOS"
+        and metadata.get("observation_feed") == station.observation_feed
+        and metadata.get("fallback_feed") == station.fallback_feed
         and metadata.get("sensor_metadata_status") == "PARTIAL_NOT_FULLY_VERIFIED"
         and "sensor_model" in metadata
         and metadata.get("sensor_model") is None
+        and "sensor_installation_effective_dates" in metadata
+        and metadata.get("sensor_installation_effective_dates") is None
+        and metadata.get("metadata_source") == station.metadata_source
+        and metadata.get("metadata_source_url") == station.metadata_source_url
+        and isclose(float(metadata.get("weight")), 0.2, abs_tol=1e-9)
     )
 
 

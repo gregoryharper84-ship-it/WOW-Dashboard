@@ -96,9 +96,12 @@ def _scheduled_shadow_targets() -> tuple[HourlyCohortTarget, ...]:
 def _run_bounded_shadow_cycle(*, db_client_fn: Callable[[], object]):
     # Capture and grading remain separate operations. Settlement can run only
     # on the explicitly owned singleton and is capped to avoid replay storms.
+    targets = _scheduled_shadow_targets()
+    if len(targets) != 1 or targets[0].index_city != "miami":
+        raise RuntimeError("MIAMI_ONLY_TARGET_CONFIGURATION_INVALID")
     result = run_bounded_capture_only_cohort_once(
         db_client_fn=db_client_fn,
-        targets=_scheduled_shadow_targets(),
+        targets=targets,
     )
     if (
         os.getenv("WOW_KALSHI_WEATHER_ISOLATED_CAPTURE_OWNER", "0") != "1"
