@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import csv
 import hashlib
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import gzip
 import io
 import json
+import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -407,6 +408,87 @@ def _model_reason(publishable: bool) -> str:
     return "NFL_P2_FITTED_MODEL_PUBLICATION_HELD"
 
 
+def _aware_utc(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _row_gates_pass(req: Any, feature_row: dict[str, Any], model: Any, model_result: dict[str, Any]) -> bool:
+    """Prove request-specific chronology, provenance, identity, and output gates."""
+    event_start = _aware_utc(getattr(req, "event_start_time_utc", None))
+    source_at = _aware_utc(getattr(req, "latest_material_update_timestamp", None))
+    model_at = _aware_utc(model_result.get("model_timestamp"))
+    if event_start is None or source_at is None or model_at is None:
+        return False
+    if source_at >= event_start or model_at >= event_start:
+        return False
+
+    if not str(getattr(req, "source_snapshot_id", "") or "").strip():
+        return False
+    if not str(feature_row.get("row_inputs_hash") or "").strip():
+        return False
+    source_hashes = feature_row.get("source_content_sha256s")
+    if not isinstance(source_hashes, list) or not source_hashes:
+        return False
+    if any(not str(value or "").strip() for value in source_hashes):
+        return False
+
+    if feature_row.get("feature_schema_version") != getattr(model, "feature_schema_version", None):
+        return False
+    if not str(getattr(model, "artifact_checksum", "") or "").strip():
+        return False
+    if model_result.get("model_artifact_id") != getattr(model, "artifact_id", None):
+        return False
+    if model_result.get("model_version") != getattr(model, "model_artifact_version", None):
+        return False
+    if model_result.get("can_execute") is not False:
+        return False
+    if not str(model_result.get("calibration_method") or "").strip():
+        return False
+    if not str(model_result.get("calibration_version") or "").strip():
+        return False
+    try:
+        if int(model_result.get("calibration_training_n") or 0) <= 0:
+            return False
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+    names = (
+        "raw_home_probability", "raw_away_probability",
+        "calibrated_home_probability", "calibrated_away_probability",
+        "calibrated_home_lower_bound", "calibrated_home_upper_bound",
+        "calibrated_away_lower_bound", "calibrated_away_upper_bound",
+    )
+    try:
+        values = {name: float(model_result[name]) for name in names}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    if any(not math.isfinite(value) or not 0.0 < value < 1.0 for value in values.values()):
+        return False
+    if abs(values["raw_home_probability"] + values["raw_away_probability"] - 1.0) > 1e-9:
+        return False
+    if abs(values["calibrated_home_probability"] + values["calibrated_away_probability"] - 1.0) > 1e-9:
+        return False
+    if not (
+        values["calibrated_home_lower_bound"]
+        <= values["calibrated_home_probability"]
+        <= values["calibrated_home_upper_bound"]
+    ):
+        return False
+    if not (
+        values["calibrated_away_lower_bound"]
+        <= values["calibrated_away_probability"]
+        <= values["calibrated_away_upper_bound"]
+    ):
+        return False
+    return True
+
+
 def _reused_prediction_result(
     row: dict[str, Any],
     *,
@@ -424,6 +506,7 @@ def _reused_prediction_result(
         row.get("model_probability_publishable") is True
         and snapshot.get("model_probability_publishable") is True
         and snapshot.get("probability_publishable") is True
+        and snapshot.get("row_gates_pass") is True
         and model_probability_publishable is True
     )
     return {
@@ -450,6 +533,7 @@ def _reused_prediction_result(
         "blend_publishable": False,
         "model_probability_publishable": stored_publishable,
         "probability_publishable": stored_publishable,
+        "row_gates_pass": snapshot.get("row_gates_pass") is True,
         "prediction_reused": True,
         "can_execute": False,
     }
@@ -534,7 +618,7 @@ def score_nfl_team_event(req: Any, *, db: Any) -> dict[str, Any]:
     except Exception as exc:
         raise NFLModelScorerFailed("NFL_FITTED_SCORER_FAILED") from exc
 
-    model_publishable = getattr(model, "probability_publishable", False) is True
+    artifact_publishable = getattr(model, "probability_publishable", False) is True
 
     prediction_identity_key = _prediction_identity_key(
         research_run_id=str(req.research_run_id),
@@ -554,7 +638,7 @@ def score_nfl_team_event(req: Any, *, db: Any) -> dict[str, Any]:
             existing_prediction,
             feature_row=feature_row,
             evidence=evidence,
-            model_probability_publishable=model_publishable,
+            model_probability_publishable=artifact_publishable,
         )
 
     try:
@@ -597,9 +681,13 @@ def score_nfl_team_event(req: Any, *, db: Any) -> dict[str, Any]:
         selection_lower = float(model_result["calibrated_away_lower_bound"])
         selection_upper = float(model_result["calibrated_away_upper_bound"])
 
+    row_gates_pass = _row_gates_pass(req, feature_row, model, model_result)
+    model_publishable = artifact_publishable and row_gates_pass
+
     model_output_snapshot = {
         **model_result,
         "feature_row_hash": feature_row["row_inputs_hash"],
+        "row_gates_pass": row_gates_pass,
         "model_probability_publishable": model_publishable,
         "probability_publishable": model_publishable,
         "feature_max_prior_gameday": feature_row.get("max_prior_gameday"),
@@ -703,6 +791,7 @@ def score_nfl_team_event(req: Any, *, db: Any) -> dict[str, Any]:
         "blend_publishable": False,
         "model_probability_publishable": model_publishable,
         "probability_publishable": model_publishable,
+        "row_gates_pass": row_gates_pass,
         "prediction_reused": False,
         "can_execute": False,
     }
