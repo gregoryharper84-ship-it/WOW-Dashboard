@@ -19,6 +19,7 @@ The result is evidence only. It grants no authority; B4/B6 decide that.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import sys
@@ -140,14 +141,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--tier", choices=sorted(CORPORA), default="easy")
+    ap.add_argument("--model", choices=sorted(local.CANDIDATE_MODELS), default=local.MODEL)
     args = ap.parse_args(argv)
     try:
         corpus, corpus_sha = load_corpus(CORPORA[args.tier])
-        runtime = local.runtime_identity()
+        runtime = local.runtime_identity(args.model, local.CANDIDATE_MODELS[args.model])
     except (CorpusInvalid, local.LocalHold, ValueError) as exc:
         print("::error::" + str(exc), file=sys.stderr)
         return 1
-    results = evaluate(corpus)
+    results = evaluate(corpus, review=functools.partial(local.review, model=args.model))
     receipt = {"schema": RECEIPT_SCHEMA, "tier": args.tier, "corpus_sha256": corpus_sha, "runtime": runtime,
                "thresholds": {"max_missed_bad": MAX_MISSED_BAD, "max_holds": MAX_HOLDS,
                               "min_good_pass_rate": MIN_GOOD_PASS_RATE},
