@@ -16,7 +16,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         self._models_patch = patch.object(
             m, "review_models",
             side_effect=lambda provider, key, strict=False:
-            ["gemini-3.8-flash"] if provider == "gemini-generative-api"
+            ["gemini-3.5-flash"] if provider == "gemini-generative-api"
             else ["claude-sonnet-4-6"])
         self._models_patch.start()
         self.addCleanup(self._models_patch.stop)
@@ -282,7 +282,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         # Malformed 200 responses are not availability errors.
         candidates = {
             "anthropic-claude-api": ["claude-sonnet-4-6", "claude-sonnet-4-5"],
-            "gemini-generative-api": ["gemini-3.8-flash", "gemini-3.6-flash"],
+            "gemini-generative-api": ["gemini-3.5-flash", "gemini-2.5-flash"],
         }
         for provider, models in candidates.items():
             for malformed in (None, False, [], "", 0):
@@ -519,7 +519,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         self.assertEqual(req.call_count, 1)
         self.assertEqual(req.call_args.args[0],
                          "https://generativelanguage.googleapis.com/v1beta/models/"
-                         "gemini-3.8-flash:generateContent")
+                         "gemini-3.5-flash:generateContent")
         self.assertEqual(req.call_args.kwargs["data"]["generationConfig"],
                          {"responseMimeType": "application/json",
                           "maxOutputTokens": m.GEMINI_MAX_OUTPUT_TOKENS})
@@ -534,7 +534,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
              "SEMANTIC_VERDICT_INVALID"),
             ("non_stop", "MAX_TOKENS", json.dumps(good), "GEMINI_REVIEW_INCOMPLETE"),
         )
-        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-3.8-flash"}):
+        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-3.5-flash"}):
             for name, reason, body, expected in cases:
                 with self.subTest(name=name):
                     result = {"candidates": [{"finishReason": reason, "content": {
@@ -727,7 +727,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         # Longer one-shot inference must never relax other endpoint budgets
         # or turn a timeout into a positive security verdict.
         cases = (
-            ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+            ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent",
              {"data": {"contents": []}}, 180, m.ProviderUnavailable, "PROVIDER_TRANSPORT"),
             ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
              {}, 60, m.ProviderUnavailable, "PROVIDER_TRANSPORT"),
@@ -953,7 +953,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
                 "GITHUB_EVENT_NAME": "workflow_dispatch",
                 "GITHUB_ACTOR": m.OWNER_LOGIN,
                 "WOW_QA_REVIEW_GEMINI_API_KEY": "secret-do-not-log",
-                "WOW_QA_GEMINI_MODEL": "gemini-3.8-flash"}
+                "WOW_QA_GEMINI_MODEL": "gemini-3.5-flash"}
         base.update(changes)
         return base
 
@@ -961,7 +961,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         env = self._pref_env()
         env["WOW_QA_REVIEW_ANTHROPIC_API_KEY"] = ""
         self._models_patch.stop()
-        data = {"models": [{"name": "models/gemini-3.8-flash",
+        data = {"models": [{"name": "models/gemini-3.5-flash",
                             "supportedGenerationMethods": ["generateContent"]}]}
         with patch.dict(m.os.environ, env, clear=True), \
              patch.object(m, "request_json", return_value=data) as request, \
@@ -972,7 +972,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
             "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
             headers={"x-goog-api-key": "secret-do-not-log"})
         publish.assert_not_called()
-        self.assertTrue(any("PROVIDER_READY:gemini-generative-api:gemini-3.8-flash:READ_ONLY"
+        self.assertTrue(any("PROVIDER_READY:gemini-generative-api:gemini-3.5-flash:READ_ONLY"
                             in str(x) for x in print_output.call_args_list))
         self.assertNotIn("secret-do-not-log", str(print_output.call_args_list))
 
@@ -991,7 +991,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
 
     def test_preflight_explicit_invalid_model_never_calls_provider(self):
         self._models_patch.stop()
-        for model in ("gemini-4-argon", " gemini-3.8-flash", "gemini-3.8-flash\\n", "other"):
+        for model in ("gemini-4-argon", " gemini-3.5-flash", "gemini-3.5-flash\\n", "other"):
             with self.subTest(model=model), \
                  patch.dict(m.os.environ, self._pref_env(WOW_QA_GEMINI_MODEL=model,
                      WOW_QA_REVIEW_ANTHROPIC_API_KEY=""), clear=True), \
@@ -1012,10 +1012,10 @@ class SimpleSecurityReviewTests(unittest.TestCase):
 
     def test_preflight_missing_capability_and_empty_catalog_are_unavailable(self):
         self._models_patch.stop()
-        for data in (None, [], {}, {"models": [{"name": "models/gemini-3.8-flash"}]},
+        for data in (None, [], {}, {"models": [{"name": "models/gemini-3.5-flash"}]},
                      {"models": [{"name": "models/gemini-4-argon",
                                    "supportedGenerationMethods": ["generateContent"]}]},
-                     {"models": [{"name": "models/gemini-3.8-flash",
+                     {"models": [{"name": "models/gemini-3.5-flash",
                                    "supportedGenerationMethods": ["embedContent"]}]}):
             with self.subTest(data=data), \
                  patch.dict(m.os.environ, self._pref_env(
@@ -1037,8 +1037,8 @@ class SimpleSecurityReviewTests(unittest.TestCase):
     def test_review_model_list_allowlist_and_order(self):
         self._models_patch.stop()
         catalog = {"models": [
-            {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.1-pro", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-4-argon", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.9-flash-preview", "supportedGenerationMethods": ["generateContent"]},
@@ -1048,17 +1048,17 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": ""}), \
              patch.object(m, "request_json", return_value=catalog):
             self.assertEqual(m.review_models("gemini-generative-api", "key"),
-                             ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro"])
+                             ["gemini-3.5-flash", "gemini-2.5-flash"])
 
     def test_review_model_configured_preferred_only_when_listed(self):
         self._models_patch.stop()
         catalog = {"models": [
-            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]}]}
-        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-3.6-flash"}), \
+            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}]}
+        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-2.5-flash"}), \
              patch.object(m, "request_json", return_value=catalog):
             self.assertEqual(m.review_models("gemini-generative-api", "key"),
-                             ["gemini-3.6-flash", "gemini-3.8-flash"])
+                             ["gemini-2.5-flash", "gemini-3.5-flash"])
 
     def test_review_model_catalog_invalid_is_hold_not_static_fallback(self):
         self._models_patch.stop()
@@ -1088,12 +1088,26 @@ class SimpleSecurityReviewTests(unittest.TestCase):
                     m.call_provider("gemini-generative-api", "key", "untrusted diff")
                 self.assertEqual(request.call_count, 1)
 
+    def test_paid_gemini_models_are_never_selected_from_a_catalog(self):
+        self._models_patch.stop()
+        catalog = {"models": [
+            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}]}
+        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-3.8-flash"}), \
+             patch.object(m, "request_json", return_value=catalog):
+            self.assertEqual(m.review_models("gemini-generative-api", "key"), ["gemini-2.5-flash"])
+        only_paid = {"models": [{"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}]}
+        with patch.object(m, "request_json", return_value=only_paid):
+            with self.assertRaises(m.ProviderUnavailable):
+                m.review_models("gemini-generative-api", "key")
+
     def test_review_model_listing_http_error_uses_short_static_fallback(self):
         self._models_patch.stop()
         with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": ""}), \
              patch.object(m, "request_json", side_effect=m.Hold("HTTP_503")):
             self.assertEqual(m.review_models("gemini-generative-api", "key"),
-                             ["gemini-3.8-flash", "gemini-3.6-flash"])
+                             ["gemini-3.5-flash", "gemini-2.5-flash"])
 
     def test_review_model_only_typed_unavailable_moves_to_next_model(self):
         self._models_patch.stop()
@@ -1102,11 +1116,11 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         good = {"candidates": [{"finishReason": "STOP", "content": {
             "parts": [{"text": json.dumps(verdict)}]}}]}
         catalog = {"models": [
-            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]}]}
+            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}]}
         def request(url, **kwargs):
             if "pageSize" in url: return catalog
-            if "3.8-flash:generateContent" in url:
+            if "3.5-flash:generateContent" in url:
                 raise m.ProviderUnavailable("PROVIDER_MODEL_UNAVAILABLE")
             return good
         with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": ""}), \
@@ -1119,8 +1133,8 @@ class SimpleSecurityReviewTests(unittest.TestCase):
         import json
         rejected = {**self._passing(), "security_review": "FAIL"}
         catalog = {"models": [
-            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]}]}
+            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}]}
         calls = []
         def request(url, **kwargs):
             calls.append(url)
@@ -1205,7 +1219,7 @@ class SimpleSecurityReviewTests(unittest.TestCase):
     def test_gemini_native_invalid_key_400_fails_over_but_generic_400_holds(self):
         import io
         from urllib.error import HTTPError
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
         for message, status, expected in [
             ("API key not valid. Please pass a valid API key.", "INVALID_ARGUMENT",
              "PROVIDER_AUTH_INVALID"),
@@ -1258,25 +1272,28 @@ class SimpleSecurityReviewTests(unittest.TestCase):
             self.assertEqual(str(denied.exception), "ANTHROPIC_HTTP_403")
             self.assertNotIsInstance(denied.exception, m.ProviderUnavailable)
 
-    def test_gemini_38_approved_model_preserves_strict_semantic_contract(self):
-        self.assertIn("gemini-3.8-flash", m.APPROVED_GEMINI_MODELS)
+    def test_gemini_free_tier_model_preserves_strict_semantic_contract(self):
+        self.assertIn("gemini-3.5-flash", m.APPROVED_GEMINI_MODELS)
         self.assertIn("gemini-2.5-flash", m.APPROVED_GEMINI_MODELS)
+        # $0 decision (#2136): the paid model that returned HTTP 402 is never approved.
+        self.assertNotIn("gemini-3.8-flash", m.APPROVED_GEMINI_MODELS)
+        self.assertEqual(m.GEMINI_STATIC_MODELS, m.FREE_TIER_GEMINI_MODELS)
         verdict = self._passing()
         result = {"candidates": [{"finishReason": "STOP",
                   "content": {"parts": [{"text": m.json.dumps(verdict)}]}}]}
-        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-3.8-flash"}):
+        with patch.dict(m.os.environ, {"WOW_QA_GEMINI_MODEL": "gemini-3.5-flash"}):
             with patch.object(m, "request_json", return_value=result) as called:
                 decision, body = m.call_provider("gemini-generative-api", "fake-key", "test diff")
                 self.assertEqual(decision, "PASS")
                 self.assertEqual(body, verdict)
-                self.assertIn("/models/gemini-3.8-flash:generateContent", called.call_args.args[0])
+                self.assertIn("/models/gemini-3.5-flash:generateContent", called.call_args.args[0])
                 self.assertEqual(called.call_args.kwargs["data"]["generationConfig"]["responseMimeType"],
                                  "application/json")
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
         from urllib.error import HTTPError
         import io
         missing = {"error": {"status": "NOT_FOUND",
-                             "message": "models/gemini-3.8-flash is not found"}}
+                             "message": "models/gemini-3.5-flash is not found"}}
         with patch.object(m.HTTP_CLIENT, "open",
                           side_effect=HTTPError(url, 404, "not found", {},
                                                 io.BytesIO(m.json.dumps(missing).encode()))):
