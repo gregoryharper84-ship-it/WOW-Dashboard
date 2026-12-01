@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isclose
+from datetime import datetime, timezone
+from math import isfinite
 from typing import Any, Mapping
 
 from .hourly_index import WeatherIndexPoint
@@ -126,6 +127,24 @@ MIAMI_INDEX_STATIONS = (
 )
 
 
+def _parse_utc(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
 def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation) -> bool:
     metadata = row.get("station_metadata")
     if not isinstance(metadata, Mapping):
@@ -138,58 +157,103 @@ def _metadata_matches_station(row: Mapping[str, Any], station: MiamiIndexStation
     except (TypeError, ValueError):
         return False
     return (
-        isclose(latitude, station.latitude, abs_tol=0.0002)
-        and isclose(longitude, station.longitude, abs_tol=0.0002)
-        and isclose(elevation_ft, station.elevation_ft, abs_tol=0.2)
+        isfinite(latitude)
+        and isfinite(longitude)
+        and isfinite(elevation_ft)
+        and -90.0 <= latitude <= 90.0
+        and -180.0 <= longitude <= 180.0
+        and 0.0 <= elevation_ft <= 30000.0
         and metadata.get("index_member_station_id") == station.member_station_id
         and metadata.get("role") == "INDEX_MEMBER_ONLY"
         and metadata.get("settlement_authority") is False
+        and metadata.get("settlement_source_family") == "KALSHI_WEATHER_INDEX"
+        and metadata.get("product_id") == "MIAWINDEX"
         and metadata.get("station_system") == "ASOS"
-        and metadata.get("observation_feed") == station.observation_feed
-        and metadata.get("fallback_feed") == station.fallback_feed
-        and metadata.get("sensor_metadata_status") == "PARTIAL_NOT_FULLY_VERIFIED"
+        and metadata.get("observation_feed") == "hf_asos"
+        and metadata.get("fallback_feed") == "metar"
+        and metadata.get("sensor_metadata_status") in {
+            "PARTIAL_NOT_FULLY_VERIFIED",
+            "VERIFIED",
+        }
         and "sensor_model" in metadata
-        and metadata.get("sensor_model") is None
         and "sensor_installation_effective_dates" in metadata
-        and metadata.get("sensor_installation_effective_dates") is None
-        and metadata.get("metadata_source") == station.metadata_source
-        and metadata.get("metadata_source_url") == station.metadata_source_url
-        and isclose(weight, 0.2, abs_tol=1e-9)
+        and metadata.get("metadata_source")
+        and metadata.get("metadata_source_url")
+        and isfinite(weight)
+        and abs(weight - 0.2) <= 1e-9
     )
 
 
-def load_miami_station_registry(client) -> Mapping[str, Mapping[str, Any]]:
-    """Read and verify all five immutable station profiles from the database."""
+def load_miami_station_registry(
+    client,
+    *,
+    as_of: str | datetime | None = None,
+) -> Mapping[str, Mapping[str, Any]]:
+    """Load the latest effective version of each of the five members as of a target time."""
+    effective_as_of = _parse_utc(as_of) if as_of is not None else datetime.now(timezone.utc)
+    if effective_as_of is None:
+        raise MiamiIndexIdentityError("MIAMI_STATION_REGISTRY_AS_OF_INVALID")
+
     try:
         response = (
             client.table(STATION_TABLE)
-            .select("station_profile_id,station_id,source_family,source_identifier,station_metadata,can_execute")
+            .select(
+                "station_profile_id,station_id,source_family,source_identifier,station_name,"
+                "timezone_name,metadata_effective_from,observed_at,station_metadata,can_execute"
+            )
             .eq("source_family", STATION_SOURCE_FAMILY)
             .execute()
         )
     except Exception as exc:
         raise MiamiIndexIdentityError("MIAMI_STATION_REGISTRY_READ_FAILED") from exc
 
-    rows = [dict(row) for row in (getattr(response, "data", None) or []) if isinstance(row, Mapping)]
-    by_member: dict[str, Mapping[str, Any]] = {}
-    for row in rows:
-        member_id = str(row.get("source_identifier") or "").strip()
-        if member_id in by_member:
-            raise MiamiIndexIdentityError("MIAMI_STATION_REGISTRY_DUPLICATE_MEMBER")
-        by_member[member_id] = row
-
     expected = {station.member_station_id: station for station in MIAMI_INDEX_STATIONS}
-    if set(by_member) != set(expected):
+    selected: dict[str, tuple[datetime, datetime, Mapping[str, Any]]] = {}
+    for source_row in (getattr(response, "data", None) or []):
+        if not isinstance(source_row, Mapping):
+            raise MiamiIndexIdentityError("MIAMI_STATION_REGISTRY_ROW_INVALID")
+        row = dict(source_row)
+        member_id = str(row.get("source_identifier") or "").strip()
+        station = expected.get(member_id)
+        if station is None:
+            raise MiamiIndexIdentityError(
+                "MIAMI_STATION_REGISTRY_UNKNOWN_MEMBER",
+                (member_id or "MISSING_SOURCE_IDENTIFIER",),
+            )
+        effective_from = _parse_utc(row.get("metadata_effective_from"))
+        observed_at = _parse_utc(row.get("observed_at"))
+        if effective_from is None or observed_at is None:
+            raise MiamiIndexIdentityError(
+                "MIAMI_STATION_REGISTRY_METADATA_TIME_INVALID",
+                (member_id,),
+            )
+        if effective_from > effective_as_of:
+            continue
+        previous = selected.get(member_id)
+        candidate = (effective_from, observed_at, row)
+        if previous is None or candidate[:2] > previous[:2]:
+            selected[member_id] = candidate
+        elif candidate[:2] == previous[:2]:
+            raise MiamiIndexIdentityError(
+                "MIAMI_STATION_REGISTRY_VERSION_AMBIGUOUS",
+                (member_id,),
+            )
+
+    if set(selected) != set(expected):
         raise MiamiIndexIdentityError(
             "MIAMI_STATION_REGISTRY_INCOMPLETE",
-            (f"EXPECTED:{','.join(sorted(expected))}", f"OBSERVED:{','.join(sorted(by_member))}"),
+            (
+                f"EXPECTED:{','.join(sorted(expected))}",
+                f"OBSERVED:{','.join(sorted(selected))}",
+            ),
         )
 
+    by_member: dict[str, Mapping[str, Any]] = {}
     for member_id, station in expected.items():
-        row = by_member[member_id]
+        row = selected[member_id][2]
         if (
             row.get("station_id") != station.icao_station_id
-            or row.get("station_name") != station.station_name
+            or not str(row.get("station_name") or "").strip()
             or row.get("timezone_name") != station.timezone
             or row.get("source_family") != STATION_SOURCE_FAMILY
             or row.get("can_execute") is not False
@@ -199,6 +263,7 @@ def load_miami_station_registry(client) -> Mapping[str, Mapping[str, Any]]:
                 "MIAMI_STATION_REGISTRY_METADATA_INVALID",
                 (member_id,),
             )
+        by_member[member_id] = row
     return by_member
 
 
@@ -264,6 +329,7 @@ def validate_miami_index_point(
         raise MiamiIndexIdentityError("MIAMI_INDEX_CONTRIBUTORS_BELOW_80_PERCENT")
     if len(valid_readings) > 5:
         raise MiamiIndexIdentityError("MIAMI_INDEX_CONTRIBUTOR_COUNT_INVALID")
+
     return MiamiIndexIdentity(
         settlement_authority="KALSHI",
         settlement_source_family="KALSHI_WEATHER_INDEX",

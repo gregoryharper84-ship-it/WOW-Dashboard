@@ -25,9 +25,9 @@ def install_isolated_capture_if_owned(
 ) -> dict[str, object]:
     """Attach the *existing* controller, only with explicit isolated ownership.
 
-    This guard does not claim distributed fencing. Owner configuration is a
-    deployment prerequisite; production activation needs a separate readback
-    establishing that no other live service has an active collector.
+    Distributed claim/finish fencing is implemented by the queue RPCs. This
+    guard only attaches the existing controller once and requires explicit
+    owner configuration before a route or startup task can be installed.
     """
     env = os.environ if env is None else env
     owner = env.get(OWNER_FLAG, "0") == "1"

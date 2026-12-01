@@ -148,19 +148,37 @@ def _run_fenced_dispatch_once(*, db_client_fn: Callable[[], object]) -> dict[str
 
     try:
         result = _run_bounded_shadow_cycle(db_client_fn=db_client_fn)
+        clean_pass = (
+            result.status == "EMPIRICAL_SHADOW_COHORT_PASS"
+            and not result.capture_failures
+            and not result.supplemental_failures
+            and not result.settlement_failures
+            and not result.market_microstructure_failures
+        )
+        dispatch_status = (
+            "COMPLETED"
+            if clean_pass
+            else ("PENDING" if lease.attempts < 3 else "FAILED")
+        )
         finish_dispatch(
             db_client_fn,
             dispatch_id=lease.dispatch_id,
             worker_id=lease.worker_id,
             fencing_token=lease.fencing_token,
-            status="COMPLETED",
+            status=dispatch_status,
+            error_code=None if clean_pass else "SHADOW_COHORT_PARTIAL",
             result=asdict(result),
         )
         return {
             **asdict(result),
             "dispatch_id": lease.dispatch_id,
             "fencing_token": lease.fencing_token,
-            "status": "DISPATCH_COMPLETED",
+            "queue_status": dispatch_status,
+            "status": (
+                "DISPATCH_COMPLETED"
+                if clean_pass
+                else ("DISPATCH_PARTIAL_REQUEUED" if dispatch_status == "PENDING" else "DISPATCH_FAILED")
+            ),
             "probability_publishable": False,
             "can_execute": False,
         }
@@ -187,14 +205,15 @@ def install_empirical_cohort_scheduler(
 ) -> None:
     """Install bounded automated Weather calibration collection plus trigger.
 
-    The shared web process captures one representative threshold sibling and a
-    small rotating target slice per pass. Historical settlement backlog is kept
+    The shared web process captures one representative threshold sibling for
+    the Miami hourly pilot only. Historical settlement backlog is kept
     out of this process boundary so old rows cannot recycle the production API.
     Exact sibling contracts remain available through authenticated on-demand
     Weather routes.
 
     Nothing here can promote model capability, publish an uncertified
-    probability, or execute a trade.
+    probability, or execute a trade. Queue-driven mode is the only supported
+    external scheduler for this isolated pilot.
     """
     if getattr(app.state, "kalshi_weather_empirical_scheduler_installed", False):
         return

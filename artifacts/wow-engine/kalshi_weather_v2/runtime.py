@@ -423,7 +423,10 @@ def settle_hourly_prediction(
     miami_identity = None
     if str(snapshot.city or "").strip().lower() == "miami":
         try:
-            station_registry = load_miami_station_registry(client)
+            station_registry = load_miami_station_registry(
+                client,
+                as_of=target,
+            )
             miami_identity = validate_miami_index_point(
                 point,
                 station_registry=station_registry,

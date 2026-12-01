@@ -165,6 +165,8 @@ def _database_station_rows():
             "source_identifier": station.member_station_id,
             "station_name": station.station_name,
             "timezone_name": station.timezone,
+            "metadata_effective_from": station.metadata_effective_from,
+            "observed_at": "2026-12-01T00:00:00Z",
             "station_metadata": {
                 "index_member_station_id": station.member_station_id,
                 "latitude": station.latitude,
@@ -190,11 +192,17 @@ def _database_station_rows():
 
 def test_live_station_registry_requires_all_five_database_profiles():
     rows = _database_station_rows()
-    registry = load_miami_station_registry(_RegistryClient(rows))
+    registry = load_miami_station_registry(
+        _RegistryClient(rows),
+        as_of="2026-12-01T00:00:00Z",
+    )
     assert set(registry) == set(MIAMI_INDEX_MEMBER_IDS)
 
     with pytest.raises(MiamiIndexIdentityError) as exc:
-        load_miami_station_registry(_RegistryClient(rows[:-1]))
+        load_miami_station_registry(
+            _RegistryClient(rows[:-1]),
+            as_of="2026-12-01T00:00:00Z",
+        )
     assert exc.value.code == "MIAMI_STATION_REGISTRY_INCOMPLETE"
 
 
@@ -316,3 +324,19 @@ def test_miami_index_rejects_unapproved_member_feed():
     with pytest.raises(MiamiIndexIdentityError) as exc:
         validate_miami_index_point(point)
     assert exc.value.code == "MIAMI_INDEX_MEMBER_READING_INVALID"
+
+
+
+def test_live_station_registry_uses_latest_profile_effective_at_target_time():
+    rows = _database_station_rows()
+    future = dict(rows[0])
+    future["station_profile_id"] = "miami-index-member-kmia-20270101"
+    future["metadata_effective_from"] = "2027-01-01T00:00:00Z"
+    future["observed_at"] = "2027-01-01T00:00:00Z"
+    future["station_metadata"] = dict(rows[0]["station_metadata"])
+    future["station_metadata"]["latitude"] = 26.0
+    registry = load_miami_station_registry(
+        _RegistryClient([*rows, future]),
+        as_of="2026-12-01T00:00:00Z",
+    )
+    assert registry["KMIA1M"]["station_metadata"]["latitude"] == MIAMI_INDEX_STATIONS[0].latitude
