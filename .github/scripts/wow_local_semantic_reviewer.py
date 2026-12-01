@@ -34,10 +34,10 @@ import wow_simple_security_review as semantic  # noqa: E402
 OLLAMA_URL = "http://127.0.0.1:11434"
 OLLAMA_VERSION = "0.40.9"
 MODEL = "qwen2.5-coder:7b"
-# Full sha256 manifest digest of MODEL as served by OLLAMA_VERSION. Empty means
-# not yet pinned: the run is measurement-only and the receipt says pinned=false.
-# Once set, any other digest is a HOLD.
-MODEL_DIGEST = ""
+# Full sha256 manifest digest of MODEL as served by OLLAMA_VERSION, observed
+# on the first shadow run (main 551a0583, run 46560243121, 2026-12-01). Any
+# other digest is a HOLD; changing the model means changing this pin.
+MODEL_DIGEST = "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364"
 NUM_CTX = 32768
 NUM_PREDICT = 4096
 # Conservative bound so the prompt can never be silently truncated by the
