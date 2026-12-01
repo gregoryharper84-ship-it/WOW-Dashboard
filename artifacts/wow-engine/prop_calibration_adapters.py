@@ -173,3 +173,14 @@ def register() -> None:
         NFL_CALIBRATOR_VERSION,
         nfl_prop_precalibration_bootstrap_adapter,
     )
+
+    # Class C challenger, not promoted: selected only by a certified bundle
+    # whose immutable calibrator_version names it. No live NFL artifact does.
+    from nfl_prop_platt_calibration_adapter import (
+        CALIBRATOR_VERSION as NFL_PLATT_REPLAY_CALIBRATOR_VERSION,
+        nfl_prop_platt_replay_adapter,
+    )
+    register_prop_calibration_adapter(
+        NFL_PLATT_REPLAY_CALIBRATOR_VERSION,
+        nfl_prop_platt_replay_adapter,
+    )
