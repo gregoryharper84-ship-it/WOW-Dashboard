@@ -202,3 +202,19 @@ def test_actual_pipeline_preprocessors_fit_only_on_fold_training_rows(monkeypatc
                    for size, m, avg in expected)
     assert sum(n==len(X) for n,_ in seen_imputers)==1
     assert sum(n==len(X) for n,_ in seen_scalers)==1
+
+
+
+def test_run_calibration_refuses_to_fit_without_trusted_source_provenance_verifier(tmp_path, monkeypatch):
+    import wow.training.calibrate_offline as trainer
+
+    monkeypatch.setattr(
+        trainer,
+        "read_parquet_safe",
+        lambda *_args, **_kwargs: pytest.fail("trainer attempted to read/fit without provenance verifier"),
+    )
+    output_dir = tmp_path / "candidate-artifacts"
+    with pytest.raises(RuntimeError, match="OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED"):
+        trainer.run_calibration(tmp_path, "missing-source-run", output_dir, ["nba"])
+    assert not output_dir.exists()
+

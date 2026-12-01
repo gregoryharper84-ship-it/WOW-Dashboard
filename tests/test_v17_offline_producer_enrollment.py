@@ -1,10 +1,14 @@
 import hashlib
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
-from wow.governance.v17_evidence_verifier import verify_v17_producer_enrollment
+from wow.governance.v17_evidence_verifier import (
+    SourceProvenanceVerification,
+    verify_v17_producer_enrollment,
+)
 from wow.scoring.offline_producer_registry import (
     DEFAULT_ENROLLMENT_MANIFEST,
     V17OfflinePropProducerRegistry,
@@ -37,14 +41,47 @@ def _attested_provenance() -> dict:
     }
 
 
+def _test_only_source_provenance_verifier(
+    sport: str,
+    raw_provenance: dict,
+    source_run_id: str,
+    source_parquet_sha256: str,
+) -> SourceProvenanceVerification:
+    """Synthetic test double only; never wired into production runtime."""
+    payload_sha = hashlib.sha256(
+        json.dumps(dict(raw_provenance), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return SourceProvenanceVerification(
+        verified=True,
+        verifier_id="TEST_ONLY_NOT_PRODUCTION",
+        receipt_id=f"test-only-receipt-{sport}",
+        source_capture_attestation_id=f"test-only-capture-{sport}",
+        rights_approval_id=f"test-only-rights-{sport}",
+        training_use_authorized=True,
+        production_use_authorized=True,
+        unresolved_upstream_rights=False,
+        offer_settlement_manifest_sha256="c" * 64,
+        offer_count=1,
+        settlement_count=1,
+        source_run_id=source_run_id,
+        source_parquet_sha256=source_parquet_sha256,
+        source_provenance_payload_sha256=payload_sha,
+        source_snapshot_sha256="a" * 64,
+        feature_payload_sha256="b" * 64,
+        captured_at_utc="2026-11-29T19:59:00+00:00",
+        event_start_time_utc="2026-11-29T20:30:00+00:00",
+        verified_at_utc="2026-11-29T21:00:00+00:00",
+    )
+
+
 def _build_attested_enrollment_tree(tmp_path: Path) -> tuple[Path, Path]:
-    """Test-only attested enrollment tree (not a production promotion)."""
+    """Synthetic test-only provenance fixture; not production evidence or authorization."""
     manifest_src = REPO_ROOT / DEFAULT_ENROLLMENT_MANIFEST
     manifest_data = json.loads(manifest_src.read_text())
     run_id = "wow_hist_20261129_nba_nfl"
     ds_dir = tmp_path / "datasets" / "wow_training_ready"
     ds_dir.mkdir(parents=True)
-    receipt_outputs: dict[str, dict[str, str]] = {}
+    receipt_outputs: dict[str, dict] = {}
 
     for sport in ("nba", "nfl"):
         art_src = REPO_ROOT / manifest_data["sports"][sport]["artifact_path"]
@@ -53,14 +90,21 @@ def _build_attested_enrollment_tree(tmp_path: Path) -> tuple[Path, Path]:
             metrics = cfg.setdefault("holdout_metrics", {})
             if cfg.get("gate_passed"):
                 metrics["line_eval_mode"] = "real_closing_lines"
-        art_data["source_provenance"] = _attested_provenance()
 
+        raw_provenance = _attested_provenance()
         pq_path = ds_dir / f"wow_{sport}_train_{run_id}.parquet"
-        pq_path.write_bytes(f"attested-fixture-{sport}-parquet".encode("utf-8"))
+        pq_path.write_bytes(f"test-only-fixture-{sport}-parquet".encode("utf-8"))
         pq_sha = hashlib.sha256(pq_path.read_bytes()).hexdigest()
+        verification = _test_only_source_provenance_verifier(
+            sport, raw_provenance, run_id, pq_sha
+        )
+        art_data["source_provenance"] = asdict(verification)
         art_data["source_parquet_sha256"] = pq_sha
         art_data["source_run_id"] = run_id
-        receipt_outputs[sport] = {"sha256": pq_sha}
+        receipt_outputs[sport] = {
+            "sha256": pq_sha,
+            "source_provenance": raw_provenance,
+        }
 
         art_rel = Path("artifacts") / "offline_calibration" / f"{sport}_attested_v3.json"
         art_copy = tmp_path / art_rel
@@ -82,6 +126,7 @@ def _build_attested_enrollment_tree(tmp_path: Path) -> tuple[Path, Path]:
     return tmp_path, manifest_copy
 
 
+
 def test_committed_pseudo_line_manifest_is_rejected() -> None:
     """Owner P0: existing committed pseudo-line enrollment must fail closed."""
     report = verify_v17_producer_enrollment(
@@ -98,12 +143,13 @@ def test_committed_pseudo_line_manifest_is_rejected() -> None:
     assert "source_provenance" in joined or "offer_attestation" in joined
 
 
-def test_attested_real_closing_line_fixture_enrolls(tmp_path: Path) -> None:
+def test_test_only_verifier_exercises_real_line_enrollment_contract(tmp_path: Path) -> None:
     root, manifest = _build_attested_enrollment_tree(tmp_path)
     report = verify_v17_producer_enrollment(
         manifest_path=manifest,
         repo_root=root,
         verify_source_parquets=True,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
     )
     assert report.enrolled is True
     assert report.status_code == "ENROLLED_VERIFIED"
@@ -117,9 +163,27 @@ def test_attested_real_closing_line_fixture_enrolls(tmp_path: Path) -> None:
     assert report.errors == []
 
 
+
+def test_self_asserted_source_provenance_is_rejected_without_trusted_verifier(tmp_path: Path) -> None:
+    root, manifest = _build_attested_enrollment_tree(tmp_path)
+    report = verify_v17_producer_enrollment(
+        manifest_path=manifest,
+        repo_root=root,
+        verify_source_parquets=True,
+    )
+    assert report.enrolled is False
+    assert report.status_code == "GOVERNANCE_VIOLATION"
+    assert report.can_execute is False
+    assert any("OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED" in error for error in report.errors)
+
+
+
 def test_held_market_player_fta_is_blocked(tmp_path: Path) -> None:
     root, manifest = _build_attested_enrollment_tree(tmp_path)
-    registry = V17OfflinePropProducerRegistry(repo_root=root, manifest_path=manifest)
+    registry = V17OfflinePropProducerRegistry(
+        repo_root=root, manifest_path=manifest,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
+    )
     with pytest.raises(PermissionError, match="HOLD_FAILED_GATE"):
         registry.score_prop_for_v17(
             sport="nba",
@@ -226,7 +290,9 @@ def test_v17_engine_hook_resolves_offline_calibrator_v3(tmp_path: Path) -> None:
     )
 
     # Attested tree writes DEFAULT_ENROLLMENT_MANIFEST under tmp root.
-    health = offline_prop_producer_health(repo_root=root)
+    health = offline_prop_producer_health(
+        repo_root=root, source_provenance_verifier=_test_only_source_provenance_verifier
+    )
     assert health["producer_id"] == "wow_offline_calibrator_v3"
     assert health["enrolled"] is True
     assert health["status_code"] == "ENROLLED_VERIFIED"
@@ -249,6 +315,7 @@ def test_v17_engine_hook_resolves_offline_calibrator_v3(tmp_path: Path) -> None:
         },
         line=20.5,
         repo_root=root,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
     )
     assert scored["producer_id"] == "wow_offline_calibrator_v3"
     assert scored["evidence_status"] == "ENROLLED_VERIFIED"
@@ -285,6 +352,7 @@ def test_v17_score_path_requires_complete_features_http_422(tmp_path: Path) -> N
             features=incomplete,
             line=20.5,
             repo_root=root,
+            source_provenance_verifier=_test_only_source_provenance_verifier,
         )
     assert exc_info.value.status_code == 422
     assert "OFFLINE_PROP_MISSING_INPUT" in str(exc_info.value.detail)
@@ -299,13 +367,16 @@ def test_verify_source_parquets_and_feeder_receipt_required(tmp_path: Path) -> N
         manifest_path=manifest,
         repo_root=root,
         verify_source_parquets=True,
+        source_provenance_verifier=_test_only_source_provenance_verifier,
     )
     assert report.enrolled is False
-    assert report.status_code == "EVIDENCE_CHECKSUM_MISMATCH"
+    assert report.status_code == "GOVERNANCE_VIOLATION"
     assert any("Feeder receipt missing" in e for e in report.errors)
 
 
-def test_fastapi_offline_prop_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fastapi_offline_prop_routes_fail_closed_without_trusted_source_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import sys
 
     from fastapi import FastAPI
@@ -316,106 +387,35 @@ def test_fastapi_offline_prop_routes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     if str(engine_root) not in sys.path:
         sys.path.insert(0, str(engine_root))
 
-    from v17.offline_prop_routes import install_offline_prop_routes
-
     from api_prod import _require_action_api_key
+    from v17.offline_prop_routes import install_offline_prop_routes
 
     monkeypatch.setenv("WOW_ACTION_API_KEY", "offline-prop-test-key")
     monkeypatch.setenv("WOW_MCP_ACCEPTANCE_AUTH_ENABLED", "0")
     app = FastAPI()
     install_offline_prop_routes(app, auth_dependency=_require_action_api_key, repo_root=root)
     client = TestClient(app)
-    health_path = "/api/v17/offline-props/health"
-    score_path = "/api/v17/offline-props/score"
-    fixture = {"sport": "nba", "market": "player-points", "line": 20.5, "features": {}}
-    for headers in ({}, {"Authorization": "Bearer invalid-test-key"}):
-        assert client.get(health_path, headers=headers).status_code == 401
-        assert client.post(score_path, json=fixture, headers=headers).status_code == 401
-    client.headers.update({"Authorization": "Bearer offline-prop-test-key"})
 
-    h = client.get(health_path)
-    assert h.status_code == 200
-    h_json = h.json()
-    assert h_json["enrolled"] is True
-    assert h_json["status_code"] == "ENROLLED_VERIFIED"
-    assert h_json["can_execute"] is False
-    assert h_json["terminal_authority"] == "V17_TERMINAL_REDUCER"
-    assert len(h_json["verified_markets"]["nba"]) == 11
-    assert len(h_json["verified_markets"]["nfl"]) == 7
-    assert "player-fta" in h_json["held_markets"]["nba"]
+    unauthenticated = client.get("/api/v17/offline-props/health")
+    assert unauthenticated.status_code == 401
 
-    r_ok = client.post(
+    headers = {"Authorization": "Bearer offline-prop-test-key"}
+    health = client.get("/api/v17/offline-props/health", headers=headers)
+    assert health.status_code == 200
+    report = health.json()
+    assert report["enrolled"] is False
+    assert report["status_code"] == "GOVERNANCE_VIOLATION"
+    assert any("OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED" in e for e in report["errors"])
+    assert report["can_execute"] is False
+    assert report["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
+    score = client.post(
         "/api/v17/offline-props/score",
-        json={
-            "sport": "nba",
-            "market": "player-points",
-            "line": 20.5,
-            "features": {
-                "prior_5g_avg": 24.4,
-                "prior_10g_avg": 21.1,
-                "prior_5g_minutes": 33.9,
-                "prior_5g_fga": 13.3,
-                "is_home": 1,
-                "opp_overall_def_edge": 0.5,
-                "pm_zone_edge": 0.50,
-            },
-        },
+        json={"sport": "nba", "market": "player-points", "line": 20.5},
+        headers=headers,
     )
-    assert r_ok.status_code == 200
-    body = r_ok.json()
-    assert body["producer_id"] == "wow_offline_calibrator_v3"
-    assert body["distribution"] == "ridge_gamma"
-    assert body["can_execute"] is False
-    assert body["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    assert score.status_code == 503
 
-    r_nfl = client.post(score_path, json={
-        "sport": "nfl", "market": "passing-yards", "line": 245.5,
-        "features": {"prior_5g_avg": 265.0, "prior_10g_avg": 252.0,
-                     "prior_4g_opp_share": 1.85, "prior_4g_target_carry_share": 0.0,
-                     "opp_overall_def_edge": 0.25},
-    })
-    assert r_nfl.status_code == 200
-    assert r_nfl.json()["distribution"] == "ridge_hetero_normal"
-    assert r_nfl.json()["can_execute"] is False
-    assert r_nfl.json()["terminal_authority"] == "V17_TERMINAL_REDUCER"
-
-    r_held = client.post(
-        "/api/v17/offline-props/score",
-        json={"sport": "nba", "market": "player-fta", "line": 6.5, "features": {"prior_10g_avg": 4.8}},
-    )
-    assert r_held.status_code == 403
-
-    r_missing = client.post(
-        score_path,
-        json={
-            "sport": "nba",
-            "market": "player-points",
-            "line": 20.5,
-            "features": {
-                "prior_5g_avg": 24.4,
-                "prior_10g_avg": 21.1,
-                "prior_5g_minutes": None,
-                "prior_5g_fga": 13.3,
-                "is_home": 1,
-                "opp_overall_def_edge": 0.5,
-                "pm_zone_edge": 0.50,
-            },
-        },
-    )
-    assert r_missing.status_code == 422
-    assert "OFFLINE_PROP_MISSING_INPUT" in r_missing.json()["detail"]
-
-    for raw in (
-        '{"sport":"nba","market":"player-points","line":1e309,"features":{}}',
-        '{"sport":"nba","market":"player-points","line":20.5,"features":{"prior_5g_avg":1e309}}',
-        '{"sport":"nba","market":"player-points","line":20.5,"features":{"prior_5g_avg":-1e309}}',
-    ):
-        result = client.post(score_path, content=raw, headers={"Content-Type": "application/json"})
-        assert result.status_code == 422, result.text
-    for sport, market, line in (("nba", "player-points", 20), ("nfl", "passing-yards", 245)):
-        result = client.post(score_path, json={"sport": sport, "market": market, "line": line})
-        assert result.status_code == 422
-        assert result.json()["detail"] == "OFFLINE_PROP_SETTLEMENT_LINE_UNSUPPORTED"
 
 
 @pytest.mark.parametrize("failure", ["missing", "checksum", "source"])
@@ -449,7 +449,9 @@ def test_offline_health_preserves_failed_enrollment(tmp_path, monkeypatch, failu
     report = health.json()
     assert report["enrolled"] is False
     assert report["status_code"] == (
-        "PRODUCER_NOT_ENROLLED" if failure == "missing" else "EVIDENCE_CHECKSUM_MISMATCH"
+        "PRODUCER_NOT_ENROLLED" if failure == "missing" else (
+            "EVIDENCE_CHECKSUM_MISMATCH" if failure == "checksum" else "GOVERNANCE_VIOLATION"
+        )
     )
     assert report["errors"]
     assert report["can_execute"] is False

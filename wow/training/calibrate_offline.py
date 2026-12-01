@@ -1,6 +1,8 @@
 import argparse
 import hashlib
 import json
+import sys
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -9,6 +11,15 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import nnls
 from scipy.stats import gamma, nbinom, norm, poisson
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from wow.governance.v17_evidence_verifier import (
+    SourceProvenanceVerification,
+    SourceProvenanceVerifier,
+    source_provenance_verification_errors,
+)
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
@@ -426,16 +437,40 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
     }
 
 
-def run_calibration(train_dir: Path, run_id: str, out_dir: Path, sports: list[Sport]) -> None:
+def run_calibration(
+    train_dir: Path,
+    run_id: str,
+    out_dir: Path,
+    sports: list[Sport],
+    source_provenance_verifier: SourceProvenanceVerifier | None = None,
+) -> None:
+    if source_provenance_verifier is None:
+        raise RuntimeError(
+            "OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED: trusted source-capture/rights verifier is unavailable; refusing to fit."
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     receipt = json.loads((train_dir / f"feeder_receipt_{run_id}.json").read_text())
 
     for sport in sports:
         pq_path = train_dir / f"wow_{sport}_train_{run_id}.parquet"
         actual_sha = sha256_file(pq_path)
-        expected_sha = receipt["outputs"][sport]["sha256"]
+        sport_output = receipt.get("outputs", {}).get(sport, {})
+        expected_sha = sport_output.get("sha256")
         if actual_sha != expected_sha:
             raise RuntimeError(f"SHA-256 mismatch for {pq_path.name}! Refusing to train.")
+        raw_provenance = sport_output.get("source_provenance")
+        if not isinstance(raw_provenance, dict):
+            raise RuntimeError(
+                "OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED: feeder receipt lacks source_provenance."
+            )
+        verification = source_provenance_verifier(sport, raw_provenance, run_id, actual_sha)
+        provenance_errors = source_provenance_verification_errors(
+            sport, verification, raw_provenance, run_id, actual_sha
+        )
+        if provenance_errors:
+            raise RuntimeError(
+                "OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED: " + "; ".join(provenance_errors)
+            )
 
         df = read_parquet_safe(pq_path)
         markets = sorted(df["stat_category"].dropna().unique().tolist())
@@ -453,6 +488,7 @@ def run_calibration(train_dir: Path, run_id: str, out_dir: Path, sports: list[Sp
             "sport": sport,
             "source_run_id": run_id,
             "source_parquet_sha256": actual_sha,
+            "source_provenance": asdict(verification),
             "trained_seasons": ["24/25", "25/26"],
             "holdout_season": "26/27",
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),

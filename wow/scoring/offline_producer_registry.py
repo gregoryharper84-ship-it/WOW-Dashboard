@@ -13,6 +13,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from wow.governance.v17_evidence_verifier import (
     EvidenceVerificationReport,
+    SourceProvenanceVerifier,
     verify_v17_producer_enrollment,
 )
 from wow.scoring.offline_calibrator_scorer import OfflineCalibratedPropScorer, Sport
@@ -33,10 +34,13 @@ class V17OfflinePropProducerRegistry:
         repo_root: Path,
         manifest_path: Path = DEFAULT_ENROLLMENT_MANIFEST,
         verify_source_parquets: bool | None = None,
+        source_provenance_verifier: SourceProvenanceVerifier | None = None,
     ):
         self.repo_root = repo_root
         self.manifest_path = manifest_path if manifest_path.is_absolute() else repo_root / manifest_path
-        self.report = self.verify_enrollment(repo_root, manifest_path, verify_source_parquets)
+        self.report = self.verify_enrollment(
+            repo_root, manifest_path, verify_source_parquets, source_provenance_verifier
+        )
         if not self.report.enrolled:
             raise RuntimeError(
                 f"Producer '{PRODUCER_ID}' failed V17 enrollment ({self.report.status_code}): {self.report.errors}"
@@ -54,6 +58,7 @@ class V17OfflinePropProducerRegistry:
         repo_root: Path,
         manifest_path: Path = DEFAULT_ENROLLMENT_MANIFEST,
         verify_source_parquets: bool | None = None,
+        source_provenance_verifier: SourceProvenanceVerifier | None = None,
     ) -> EvidenceVerificationReport:
         manifest_path = manifest_path if manifest_path.is_absolute() else repo_root / manifest_path
         # Fail closed: Parquet + feeder-receipt verification is ON by default.
@@ -65,6 +70,7 @@ class V17OfflinePropProducerRegistry:
             repo_root=repo_root,
             expected_producer_id=PRODUCER_ID,
             verify_source_parquets=verify_source_parquets,
+            source_provenance_verifier=source_provenance_verifier,
         )
 
     def score_prop_for_v17(
