@@ -36,8 +36,8 @@ _bspec.loader.exec_module(bridge)
 ANTHROPIC_MSG = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_CAT = "https://api.anthropic.com/v1/models?limit=1000"
 GEMINI_CAT = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
-GEMINI_GEN = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
-GEMINI_META = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash"
+GEMINI_GEN = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
+GEMINI_META = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash"
 GITHUB = "https://api.github.com/repos/" + m.REPO + "/pulls/1"
 SECRET_KEY = "AIza-not-a-real-key-but-treated-as-secret"
 GEN_BODY = {"generationConfig": {"maxOutputTokens": 1024}}
@@ -163,16 +163,16 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(meter.classify(ANTHROPIC_CAT, None).kind, meter.CATALOG)
         self.assertEqual(meter.classify(GEMINI_CAT, None).kind, meter.CATALOG)
         self.assertEqual(meter.classify(GEMINI_META, None),
-                         meter.ProviderCall("gemini-generative-api", meter.CATALOG, "gemini-3.8-flash"))
+                         meter.ProviderCall("gemini-generative-api", meter.CATALOG, "gemini-3.5-flash"))
         self.assertEqual(meter.classify(GEMINI_GEN, {}),
-                         meter.ProviderCall("gemini-generative-api", meter.INFERENCE, "gemini-3.8-flash"))
+                         meter.ProviderCall("gemini-generative-api", meter.INFERENCE, "gemini-3.5-flash"))
 
     def test_github_requests_never_touch_the_ledger(self):
         self._send(GITHUB)
         self.assertEqual(self.names(), ["network"])
 
     def test_unclassified_provider_endpoint_refused_before_network(self):
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:countTokens"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:countTokens"
         with self.assertRaises(m.ProviderUnavailable) as cm:
             self._send(url, data={})
         self.assertEqual(str(cm.exception), "PROVIDER_QUOTA_ENDPOINT_UNCLASSIFIED")

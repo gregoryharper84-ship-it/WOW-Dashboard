@@ -35,7 +35,7 @@ pytestmark = pytest.mark.skipif(
 
 REVIEWER = "wow-v17-simple-security-review"
 GEMINI = "gemini-generative-api"
-INFER = meter.ProviderCall(GEMINI, meter.INFERENCE, "gemini-3.8-flash")
+INFER = meter.ProviderCall(GEMINI, meter.INFERENCE, "gemini-3.5-flash")
 CATALOG = meter.ProviderCall(GEMINI, meter.CATALOG, "")
 
 
@@ -97,7 +97,7 @@ def test_definite_outcome_completes_and_accounts(admin_conn, auditor):
     (detail,) = _row(admin_conn, "SELECT detail FROM wow_reviewer_quota.audit_log "
                                  "WHERE logical_request_key = %s AND event = 'RESERVE'", (ticket.logical_request_key,))
     assert (detail["reviewer"], detail["pr"], detail["head_sha"], detail["model"]) == (
-        REVIEWER, "2935", "a" * 40, "gemini-3.8-flash")
+        REVIEWER, "2935", "a" * 40, "gemini-3.5-flash")
     assert detail["entitlement"] == GEMINI + ":unlabeled"
 
 
