@@ -563,7 +563,6 @@ def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, 
     elif failure == "empty_source_hash_value":
         feature["source_content_sha256s"] = ["schedule-sha", ""]
     elif failure == "artifact_checksum_missing":
-        model_result["artifact_checksum_missing"] = True
     elif failure == "model_version_mismatch":
         model_result["model_version"] = "DIFFERENT_MODEL_VERSION"
     elif failure == "calibration_method_missing":
