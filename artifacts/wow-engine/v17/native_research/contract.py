@@ -86,9 +86,18 @@ RESEARCH_SPECS: dict[str, ResearchSpec] = {
         "independent_goalie_confirmation_sources",
         "Find two independent official NHL starting-goalie confirmation sources.",
         "GOALIE_CONFIRMATION_FEED", _FEED_METHODS, 1, timedelta(hours=72)),
+    # NBA team-event scoring needs both a current injury report and a confirmed
+    # starting rotation (nba_current_pregame_scorer._rotation_blocker). They are
+    # separate evidence: an injury report never confirms who starts.
+    "NBA_INJURY_REPORT_UNAVAILABLE": ResearchSpec(
+        "official_injury_report_current",
+        "Find a current, free, automatable NBA injury-report source with publication timestamps and usable "
+        "rights.",
+        "INJURY_REPORT_FEED", _FEED_METHODS, 1, timedelta(hours=72)),
     "NBA_LINEUP_EVIDENCE_SOURCE_MISSING": ResearchSpec(
         "starting_lineup_evidence",
-        "Find a free, automatable NBA starting-lineup and availability source with timestamps and usable rights.",
+        "Find a free, automatable NBA confirmed starting-lineup source with timestamps and usable rights. "
+        "An injury report alone does not confirm starters.",
         "LINEUP_FEED", _FEED_METHODS, 1, timedelta(hours=72)),
     "CURRENT_DATA_NOT_CERTIFIED": ResearchSpec(
         "current_season_data",

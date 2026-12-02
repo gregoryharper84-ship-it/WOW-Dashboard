@@ -190,12 +190,11 @@ def test_llp_requester_team_event_is_controlled_by_llp():
     assert result["controlling_engine_identity"] == LLP_TEAM_BETTING_ENGINE
 
 
-def test_unsupported_sport_fails_closed_without_probability():
-    # NBA is declared in the discovery catalog but has no fitted team/event
-    # model, adapter or scorer anywhere in the repository. NFL is deliberately
-    # no longer the fixture here: it now has a registered bridge, so a failure
-    # on an NFL row is a failure of that bridge (inputs/scorer/output), never
-    # "the sport is unsupported" -- see the NFL test below.
+def test_unsupported_sport_fails_closed_without_probability(isolated_team_event_registry):
+    # NBA now has a registered production bridge. Temporarily unregister it so
+    # this test proves the genuinely unavailable-capability path; the fixture
+    # restores the live registry for every other test.
+    isolated_team_event_registry.unregister_team_event_bridge("NBA")
     req = _base(
         sport="NBA",
         league="NBA",
@@ -205,7 +204,7 @@ def test_unsupported_sport_fails_closed_without_probability():
         sport_specific_evidence={},
     )
     with pytest.raises(HTTPException) as exc_info:
-        score_team_event_request(req, event_api=_FakeEventApi)
+        team_event_module.score_team_event_request(req, event_api=_FakeEventApi)
     assert exc_info.value.status_code == 409
     detail = exc_info.value.detail
     assert detail["code"] == "MODEL_UNAVAILABLE"
