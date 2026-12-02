@@ -2,7 +2,7 @@
 
 Celery's task_always_eager makes apply_async() execute the task body
 synchronously in-process instead of publishing to a broker — set globally
-here so no test anywhere in this suite can hang or error trying to reach a
+here for the default unit suite so tests cannot hang trying to reach a
 real Redis broker that doesn't exist in this sandbox/CI environment. Tests
 that specifically want to exercise durable queue/broker mechanics (late ACK,
 worker restart, real retry timing) belong in
@@ -11,6 +11,8 @@ WOW_AGENT_RUNTIME_INTEGRATION=1 against a real ephemeral Postgres+Redis+
 Celery worker (see that file and .github/workflows/wow-engine-verify.yml),
 not this default in-process test run.
 """
+import os
+
 import pytest
 
 
@@ -18,9 +20,14 @@ import pytest
 def _agent_runtime_celery_eager():
     from agent_runtime.queue import celery_app
 
-    celery_app.conf.task_always_eager = True
-    celery_app.conf.task_eager_propagates = True
-    yield
+    before = (celery_app.conf.task_always_eager, celery_app.conf.task_eager_propagates)
+    eager = os.getenv("WOW_AGENT_RUNTIME_INTEGRATION") != "1"
+    celery_app.conf.task_always_eager = eager
+    celery_app.conf.task_eager_propagates = eager
+    try:
+        yield
+    finally:
+        celery_app.conf.task_always_eager, celery_app.conf.task_eager_propagates = before
 
 
 @pytest.fixture(autouse=True)
@@ -61,3 +68,71 @@ def _discovery_source_env_isolation():
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def isolated_team_event_registry():
+    """Keep process-global team-event bridge and route state out of test coupling.
+
+    install_team_event_bridge_runtime() and install_multisport_team_event_bridges()
+    mutate TEAM_EVENT_BRIDGES, each installer's _INSTALLED flag, the base runtime's
+    score entrypoint, and the production app's /health route. Snapshot and restore
+    all of that around every test so one installer-driven test cannot change what a
+    later test sees. This restores the pre-test baseline; tests that need an empty
+    registry should request clean_team_event_registry.
+    """
+    import api_prod_market_acceptance as production_base
+    from v17 import multisport_team_event_bridges as multisport
+    from v17 import team_event_bridge_runtime as bridges
+
+    production_app = production_base.app
+    bridges_before = dict(bridges.TEAM_EVENT_BRIDGES)
+    installed_before = bridges._INSTALLED
+    multisport_installed_before = multisport._INSTALLED
+    score_before = bridges._base_runtime.score_team_event_request
+    openapi_schema_before = production_app.openapi_schema
+    health_routes_before = [
+        (index, route)
+        for index, route in enumerate(production_app.router.routes)
+        if getattr(route, "path", None) == "/health"
+    ]
+    try:
+        yield bridges
+    finally:
+        bridges.TEAM_EVENT_BRIDGES.clear()
+        bridges.TEAM_EVENT_BRIDGES.update(bridges_before)
+        bridges._INSTALLED = installed_before
+        multisport._INSTALLED = multisport_installed_before
+        bridges._base_runtime.score_team_event_request = score_before
+        production_app.openapi_schema = openapi_schema_before
+        routes = production_app.router.routes
+        routes[:] = [
+            route for route in routes
+            if getattr(route, "path", None) != "/health"
+        ]
+        for index, route in health_routes_before:
+            routes.insert(min(index, len(routes)), route)
+
+
+@pytest.fixture
+def clean_team_event_registry(isolated_team_event_registry):
+    """Start a test from an empty bridge registry.
+
+    The autouse fixture still restores the pre-test baseline afterward, so a
+    test can inspect empty-state behavior without leaking that emptiness.
+    """
+    isolated_team_event_registry.TEAM_EVENT_BRIDGES.clear()
+    yield isolated_team_event_registry
+
+
+@pytest.fixture
+def clean_multisport_team_event_install(clean_team_event_registry):
+    """Start a test from an empty registry and an uninstalled multisport bridge.
+
+    The autouse fixture still restores the pre-test install flag afterward, so a
+    test that installs the multisport bridges cannot leak its install state.
+    """
+    from v17 import multisport_team_event_bridges as multisport
+
+    multisport._INSTALLED = False
+    yield clean_team_event_registry
