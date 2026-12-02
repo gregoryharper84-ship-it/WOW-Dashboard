@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from v17.forward_outcome_quality_monitor import (
     OutcomeQualityRecord,
     STATUS_INSUFFICIENT_SAMPLE,
     STATUS_OBSERVED_DIAGNOSTIC_ONLY,
+    _compute_drift,
     build_outcome_quality_report,
     load_all_readonly_sources,
     main,
@@ -264,7 +266,16 @@ class _FakeQuery:
     def select(self, *_args: Any, **_kwargs: Any) -> "_FakeQuery":
         return self
 
-    def gte(self, *_args: Any, **_kwargs: Any) -> "_FakeQuery":
+    def gte(self, column: str, value: Any) -> "_FakeQuery":
+        self._rows = [
+            r for r in self._rows if r.get(column) is not None and str(r.get(column)) >= str(value)
+        ]
+        return self
+
+    def lte(self, column: str, value: Any) -> "_FakeQuery":
+        self._rows = [
+            r for r in self._rows if r.get(column) is not None and str(r.get(column)) <= str(value)
+        ]
         return self
 
     def in_(self, column: str, values: list[str]) -> "_FakeQuery":
@@ -431,3 +442,169 @@ def test_loaders_page_past_the_postgrest_row_cap() -> None:
     assert len({r.prediction_id for r in props}) == n
     assert all(r.outcome is not None for r in props)
     assert len([r for r in records if r.source_table == "wow_nfl_forward_verified_grades_v2"]) == 1_500
+
+
+def test_lower_bound_reliability_uses_bounded_subset_only() -> None:
+    records = [
+        _rec(0.65, 0, lb=0.60, pid="bounded-loss"),
+        _rec(0.65, 1, lb=None, pid="unbounded-win-1"),
+        _rec(0.65, 1, lb=None, pid="unbounded-win-2"),
+    ]
+    report = build_outcome_quality_report(records, min_sample_size=3, n_bins=10)
+    group = report["groups"][0]
+    lb = group["lower_bound_reliability"]
+    bin_info = lb["bins"][0]
+
+    assert group["ece"] == pytest.approx(abs((2.0 / 3.0) - 0.65), abs=1e-6)
+    assert bin_info["observed_frequency"] == pytest.approx(2.0 / 3.0, abs=1e-6)
+    assert bin_info["lower_bound_n"] == 1
+    assert bin_info["lower_bound_observed_frequency"] == pytest.approx(0.0, abs=1e-6)
+    assert bin_info["mean_calibrated_lower_bound"] == pytest.approx(0.60, abs=1e-6)
+    assert bin_info["observed_below_lower_bound"] is True
+    assert lb["bins_evaluated"] == 1
+    assert lb["bins_below_lower_bound"] == 1
+
+
+def test_as_of_utc_upper_bounds_loaders_and_report() -> None:
+    as_of = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    in_range = (as_of - timedelta(days=2)).isoformat()
+    future = (as_of + timedelta(hours=1)).isoformat()
+
+    fake_db = _FakeDB(
+        {
+            "wow_nfl_forward_verified_grades_v2": [
+                {
+                    "event_prediction_id": "nfl-in",
+                    "model_version": "nfl-v2",
+                    "calibrated_probability": 0.65,
+                    "outcome": 1,
+                    "event_start_time_utc": in_range,
+                },
+                {
+                    "event_prediction_id": "nfl-future",
+                    "model_version": "nfl-v2",
+                    "calibrated_probability": 0.65,
+                    "outcome": 0,
+                    "event_start_time_utc": future,
+                },
+            ],
+            "wow_nba_candidate_forward_verified_grades": [
+                {
+                    "capture_id": "nba-in",
+                    "model_artifact_version": "nba-v1",
+                    "home_win_probability": 0.58,
+                    "outcome": 1,
+                    "event_start_time_utc": in_range,
+                },
+                {
+                    "capture_id": "nba-future",
+                    "model_artifact_version": "nba-v1",
+                    "home_win_probability": 0.58,
+                    "outcome": 0,
+                    "event_start_time_utc": future,
+                },
+            ],
+            "wow_v17_forward_evidence_graded": [
+                {
+                    "capture_id": "nhl-in",
+                    "sport": "NHL",
+                    "market_family": "MONEYLINE",
+                    "outcome_space": "BINARY_HOME_AWAY",
+                    "model_artifact_version": "nhl-v1",
+                    "probabilities": {"HOME": 0.62, "AWAY": 0.38},
+                    "outcome": "HOME",
+                    "event_start_time_utc": in_range,
+                },
+                {
+                    "capture_id": "nhl-future",
+                    "sport": "NHL",
+                    "market_family": "MONEYLINE",
+                    "outcome_space": "BINARY_HOME_AWAY",
+                    "model_artifact_version": "nhl-v1",
+                    "probabilities": {"HOME": 0.62, "AWAY": 0.38},
+                    "outcome": "AWAY",
+                    "event_start_time_utc": future,
+                },
+            ],
+            "wow_predictions": [
+                {
+                    "prediction_id": "pred-in",
+                    "sport": "MLB",
+                    "stat_type": "PITCHER_STRIKEOUTS",
+                    "model_artifact_version": "mlb-k-v1",
+                    "calibrated_probability": 0.61,
+                    "event_start_time": in_range,
+                },
+                {
+                    "prediction_id": "pred-future",
+                    "sport": "MLB",
+                    "stat_type": "PITCHER_STRIKEOUTS",
+                    "model_artifact_version": "mlb-k-v1",
+                    "calibrated_probability": 0.61,
+                    "event_start_time": future,
+                },
+            ],
+            "wow_outcomes": [
+                {"prediction_id": "pred-in", "hit": True, "push": False, "void": False},
+                {"prediction_id": "pred-future", "hit": False, "push": False, "void": False},
+            ],
+        }
+    )
+
+    loaded = load_all_readonly_sources(fake_db, days=30, as_of_utc=as_of)
+    assert sorted(r.prediction_id for r in loaded) == ["nba-in", "nfl-in", "nhl-in", "pred-in"]
+
+    injected = [
+        _rec(0.65, 1, ts=in_range, pid="in-1"),
+        _rec(0.65, 0, ts=future, pid="future-1"),
+    ]
+    report = build_outcome_quality_report(injected, min_sample_size=1, as_of_utc=as_of)
+    assert report["reconciliation"]["total_rows_in"] == 1
+    assert report["reconciliation"]["conserved"] is True
+    assert report["groups"][0]["n"] == 1
+    assert report["groups"][0]["hit_rate"] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_compute_drift_excludes_records_after_as_of_utc() -> None:
+    as_of = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    prior_ts = as_of - timedelta(days=20)
+    recent_ts = as_of - timedelta(days=3)
+    future_ts = as_of + timedelta(days=1)
+
+    rows = [
+        *[(prior_ts, 0.8, 1.0, None) for _ in range(10)],
+        *[(recent_ts, 0.8, 1.0, None) for _ in range(10)],
+        *[(future_ts, 0.8, 0.0, None) for _ in range(10)],
+    ]
+    drift = _compute_drift(
+        rows,
+        as_of_utc=as_of,
+        drift_window_days=14,
+        min_drift_window_n=10,
+        n_bins=10,
+    )
+    assert drift["status"] == STATUS_OBSERVED_DIAGNOSTIC_ONLY
+    assert drift["recent_n"] == 10
+    assert drift["prior_n"] == 10
+    assert drift["hit_rate_delta"] == pytest.approx(0.0, abs=1e-6)
+    assert drift["brier_delta"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_naive_as_of_utc_treated_as_utc_not_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "America/New_York")
+    if hasattr(time, "tzset"):
+        time.tzset()
+    try:
+        naive_as_of = datetime(2026, 12, 2, 12, 0, 0)
+        records = [
+            _rec(0.65, 1, ts="2026-12-02T11:30:00+00:00", pid="before"),
+            _rec(0.65, 0, ts="2026-12-02T13:00:00+00:00", pid="after"),
+        ]
+        report = build_outcome_quality_report(records, min_sample_size=1, as_of_utc=naive_as_of)
+        assert report["as_of_utc"] == "2026-12-02T12:00:00+00:00"
+        assert report["groups"][0]["n"] == 1
+    finally:
+        monkeypatch.delenv("TZ", raising=False)
+        if hasattr(time, "tzset"):
+            time.tzset()
+

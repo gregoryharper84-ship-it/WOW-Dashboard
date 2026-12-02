@@ -87,6 +87,14 @@ def _parse_utc(value: Any) -> datetime | None:
     return None
 
 
+def _normalize_as_of_utc(as_of_utc: datetime | None) -> datetime:
+    if as_of_utc is None:
+        return datetime.now(timezone.utc)
+    if as_of_utc.utcoffset() is None:
+        return as_of_utc.replace(tzinfo=timezone.utc)
+    return as_of_utc.astimezone(timezone.utc)
+
+
 def _strict_probability(value: Any) -> float | None:
     """Return float p if strictly inside (0, 1), else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -175,12 +183,14 @@ def _compute_ece_and_bins(
         obs_freq = mean(item[1] for item in members)
         ece += (count / total) * abs(obs_freq - mean_p)
 
-        lbs = [item[2] for item in members if item[2] is not None]
+        lb_members = [(item[1], item[2]) for item in members if item[2] is not None]
         mean_lb: float | None = None
+        lb_obs_freq: float | None = None
         below_lb: bool | None = None
-        if lbs:
-            mean_lb = mean(lbs)
-            below_lb = obs_freq < mean_lb
+        if lb_members:
+            mean_lb = mean(lb for _, lb in lb_members)
+            lb_obs_freq = mean(y for y, _ in lb_members)
+            below_lb = lb_obs_freq < mean_lb
             lb_bins_evaluated += 1
             if below_lb:
                 lb_bins_below += 1
@@ -194,7 +204,10 @@ def _compute_ece_and_bins(
                 "mean_predicted_p": round(mean_p, 6),
                 "observed_frequency": round(obs_freq, 6),
                 "abs_calibration_error": round(abs(obs_freq - mean_p), 6),
-                "lower_bound_n": len(lbs),
+                "lower_bound_n": len(lb_members),
+                "lower_bound_observed_frequency": (
+                    round(lb_obs_freq, 6) if lb_obs_freq is not None else None
+                ),
                 "mean_calibrated_lower_bound": round(mean_lb, 6) if mean_lb is not None else None,
                 "observed_below_lower_bound": below_lb,
             }
@@ -279,7 +292,7 @@ def _compute_drift(
     n_bins: int,
 ) -> dict[str, Any]:
     cutoff = as_of_utc - timedelta(days=drift_window_days)
-    recent = [(p, y, lb) for ts, p, y, lb in timestamped_rows if ts >= cutoff]
+    recent = [(p, y, lb) for ts, p, y, lb in timestamped_rows if cutoff <= ts <= as_of_utc]
     prior = [(p, y, lb) for ts, p, y, lb in timestamped_rows if ts < cutoff]
 
     base: dict[str, Any] = {
@@ -343,11 +356,14 @@ def build_outcome_quality_report(
     if isinstance(min_drift_window_n, bool) or min_drift_window_n < 1:
         raise ValueError("INVALID_MIN_DRIFT_WINDOW_N")
 
-    now_utc = as_of_utc.astimezone(timezone.utc) if as_of_utc is not None else datetime.now(timezone.utc)
+    now_utc = _normalize_as_of_utc(as_of_utc)
 
     grouped: dict[tuple[str, str, str], list[OutcomeQualityRecord]] = defaultdict(list)
     total_rows_in = 0
     for rec in records:
+        ts = _parse_utc(rec.event_timestamp)
+        if ts is not None and ts > now_utc:
+            continue
         total_rows_in += 1
         key = (
             (rec.sport or "UNKNOWN").strip().upper(),
@@ -570,16 +586,22 @@ def load_nfl_forward_verified_grades_v2(
     db: Any,
     *,
     since_utc: datetime,
+    until_utc: datetime | None = None,
 ) -> list[OutcomeQualityRecord]:
-    rows = _paginate(
-        lambda: db.table("wow_nfl_forward_verified_grades_v2")
-        .select(
-            "event_prediction_id,model_version,model_artifact_id,"
-            "calibrated_probability,calibrated_lower_bound,outcome,event_start_time_utc"
+    def _build() -> Any:
+        q = (
+            db.table("wow_nfl_forward_verified_grades_v2")
+            .select(
+                "event_prediction_id,model_version,model_artifact_id,"
+                "calibrated_probability,calibrated_lower_bound,outcome,event_start_time_utc"
+            )
+            .gte("event_start_time_utc", since_utc.isoformat())
         )
-        .gte("event_start_time_utc", since_utc.isoformat()),
-        order_by="event_prediction_id",
-    )
+        if until_utc is not None:
+            q = q.lte("event_start_time_utc", until_utc.isoformat())
+        return q
+
+    rows = _paginate(_build, order_by="event_prediction_id")
     records: list[OutcomeQualityRecord] = []
     for row in rows:
         model_id = str(row.get("model_version") or row.get("model_artifact_id") or "NFL_UNKNOWN")
@@ -603,16 +625,22 @@ def load_nba_candidate_forward_verified_grades(
     db: Any,
     *,
     since_utc: datetime,
+    until_utc: datetime | None = None,
 ) -> list[OutcomeQualityRecord]:
-    rows = _paginate(
-        lambda: db.table("wow_nba_candidate_forward_verified_grades")
-        .select(
-            "capture_id,model_artifact_version,home_win_probability,"
-            "outcome,event_start_time_utc"
+    def _build() -> Any:
+        q = (
+            db.table("wow_nba_candidate_forward_verified_grades")
+            .select(
+                "capture_id,model_artifact_version,home_win_probability,"
+                "outcome,event_start_time_utc"
+            )
+            .gte("event_start_time_utc", since_utc.isoformat())
         )
-        .gte("event_start_time_utc", since_utc.isoformat()),
-        order_by="capture_id",
-    )
+        if until_utc is not None:
+            q = q.lte("event_start_time_utc", until_utc.isoformat())
+        return q
+
+    rows = _paginate(_build, order_by="capture_id")
     records: list[OutcomeQualityRecord] = []
     for row in rows:
         records.append(
@@ -634,16 +662,22 @@ def load_v17_forward_evidence_graded(
     db: Any,
     *,
     since_utc: datetime,
+    until_utc: datetime | None = None,
 ) -> list[OutcomeQualityRecord]:
-    rows = _paginate(
-        lambda: db.table("wow_v17_forward_evidence_graded")
-        .select(
-            "capture_id,sport,market_family,outcome_space,model_artifact_version,"
-            "probabilities,outcome,event_start_time_utc"
+    def _build() -> Any:
+        q = (
+            db.table("wow_v17_forward_evidence_graded")
+            .select(
+                "capture_id,sport,market_family,outcome_space,model_artifact_version,"
+                "probabilities,outcome,event_start_time_utc"
+            )
+            .gte("event_start_time_utc", since_utc.isoformat())
         )
-        .gte("event_start_time_utc", since_utc.isoformat()),
-        order_by="capture_id",
-    )
+        if until_utc is not None:
+            q = q.lte("event_start_time_utc", until_utc.isoformat())
+        return q
+
+    rows = _paginate(_build, order_by="capture_id")
     records: list[OutcomeQualityRecord] = []
     for row in rows:
         if str(row.get("outcome_space") or "").upper() != "BINARY_HOME_AWAY":
@@ -676,17 +710,23 @@ def load_wow_predictions_with_outcomes(
     db: Any,
     *,
     since_utc: datetime,
+    until_utc: datetime | None = None,
 ) -> list[OutcomeQualityRecord]:
-    preds = _paginate(
-        lambda: db.table("wow_predictions")
-        .select(
-            "prediction_id,sport,market_type,stat_type,model_artifact_version,"
-            "controlling_specialist,calibrated_probability,"
-            "calibrated_probability_lower_bound,event_start_time"
+    def _build_preds() -> Any:
+        q = (
+            db.table("wow_predictions")
+            .select(
+                "prediction_id,sport,market_type,stat_type,model_artifact_version,"
+                "controlling_specialist,calibrated_probability,"
+                "calibrated_probability_lower_bound,event_start_time"
+            )
+            .gte("event_start_time", since_utc.isoformat())
         )
-        .gte("event_start_time", since_utc.isoformat()),
-        order_by="prediction_id",
-    )
+        if until_utc is not None:
+            q = q.lte("event_start_time", until_utc.isoformat())
+        return q
+
+    preds = _paginate(_build_preds, order_by="prediction_id")
     if not preds:
         return []
 
@@ -739,7 +779,7 @@ def load_all_readonly_sources(
     as_of_utc: datetime | None = None,
     sources: Sequence[str] | None = None,
 ) -> list[OutcomeQualityRecord]:
-    now_utc = as_of_utc.astimezone(timezone.utc) if as_of_utc is not None else datetime.now(timezone.utc)
+    now_utc = _normalize_as_of_utc(as_of_utc)
     since_utc = now_utc - timedelta(days=days)
     loaders = {
         "nfl_v2": load_nfl_forward_verified_grades_v2,
@@ -753,7 +793,7 @@ def load_all_readonly_sources(
         loader = loaders.get(name)
         if loader is None:
             raise ValueError(f"UNKNOWN_SOURCE:{name}")
-        records.extend(loader(db, since_utc=since_utc))
+        records.extend(loader(db, since_utc=since_utc, until_utc=now_utc))
     return records
 
 
