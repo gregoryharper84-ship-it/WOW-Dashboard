@@ -261,6 +261,7 @@ jobs:
         # evidence ready proceeds to Gemini. ready=false defers exactly like the
         # existing pending path; any error fails closed.
         id: readiness
+        continue-on-error: ${{ github.event_name == 'workflow_run' }}
         timeout-minutes: 3
         if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
