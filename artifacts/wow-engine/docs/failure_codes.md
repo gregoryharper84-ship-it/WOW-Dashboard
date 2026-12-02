@@ -19,6 +19,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 
 | Code | Owning lane/stage | Meaning | Rank eligible? |
 |---|---|---|---:|
+| `SOURCE_CAPTURE_PAYLOAD_INVALID` | NBA/NCAAB server-clock source capture attestation | Malformed feature serialization or audit mapping; recovery class: SOURCE_SNAPSHOT_RECONCILIATION. Reject before database access; clear stale attestation identifiers and keep all authority flags false. | No |
 | `TARGETED_PR_SYNC_INELIGIBLE` | Engineering keep-current targeted path | Requested PR fails identity, same-repository/main, open/non-draft, eligibility or App auto-merge guard; stops without further mutation. | No |
 | `BRANCH_SYNC_TIMEOUT` | Engineering keep-current targeted path | Accepted asynchronous update did not produce a changed head with verified current-main ancestry within the bounded polling window. No success or automatic retry claimed. | No |
 | `BRANCH_SYNC_HTTP_ERROR` | Engineering keep-current targeted path | API or transport failure with stage and actual HTTP status when available; 409/422 alone do not prove a merge conflict. | No |
