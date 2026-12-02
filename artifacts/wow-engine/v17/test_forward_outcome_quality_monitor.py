@@ -254,8 +254,12 @@ def test_conservation_across_multiple_groups_and_invalid_outcomes():
 
 
 class _FakeQuery:
-    def __init__(self, rows: list[dict[str, Any]]):
-        self._rows = rows
+    """Mimics PostgREST: unranged selects are capped at ``server_cap`` rows."""
+
+    def __init__(self, rows: list[dict[str, Any]], server_cap: int = 1000):
+        self._rows = list(rows)
+        self._server_cap = server_cap
+        self._range: tuple[int, int] | None = None
 
     def select(self, *_args: Any, **_kwargs: Any) -> "_FakeQuery":
         return self
@@ -263,12 +267,28 @@ class _FakeQuery:
     def gte(self, *_args: Any, **_kwargs: Any) -> "_FakeQuery":
         return self
 
+    def in_(self, column: str, values: list[str]) -> "_FakeQuery":
+        wanted = set(values)
+        self._rows = [r for r in self._rows if str(r.get(column)) in wanted]
+        return self
+
+    def order(self, column: str) -> "_FakeQuery":
+        self._rows.sort(key=lambda r: str(r.get(column)))
+        return self
+
+    def range(self, start: int, end: int) -> "_FakeQuery":
+        self._range = (start, end)
+        return self
+
     def execute(self) -> Any:
         class _Resp:
             def __init__(self, data: list[dict[str, Any]]):
                 self.data = data
 
-        return _Resp(self._rows)
+        if self._range is None:
+            return _Resp(self._rows[: self._server_cap])
+        start, end = self._range
+        return _Resp(self._rows[start : min(end + 1, start + self._server_cap)])
 
 
 class _FakeDB:
@@ -366,3 +386,48 @@ def test_readonly_loaders_and_cli_offline(tmp_path: Path, capsys: pytest.Capture
     assert captured["can_execute"] is False
     assert captured["authority"] == "OBSERVABILITY_ONLY"
     assert captured["groups"][0]["n"] == 1
+
+
+def test_loaders_page_past_the_postgrest_row_cap() -> None:
+    now = datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc)
+    n = 2_345
+    preds = [
+        {
+            "prediction_id": f"p-{i:05d}",
+            "sport": "NFL",
+            "stat_type": "RECEIVING_YARDS",
+            "model_artifact_version": "nfl-prop-v1",
+            "calibrated_probability": 0.6,
+            "event_start_time": now.isoformat(),
+        }
+        for i in range(n)
+    ]
+    outcomes = [
+        {"prediction_id": f"p-{i:05d}", "hit": i % 2 == 0, "push": False, "void": False}
+        for i in range(n)
+    ]
+    grades = [
+        {
+            "event_prediction_id": f"g-{i:05d}",
+            "model_version": "nfl-ml",
+            "calibrated_probability": 0.6,
+            "outcome": 1,
+            "event_start_time_utc": now.isoformat(),
+        }
+        for i in range(1_500)
+    ]
+    db = _FakeDB(
+        {
+            "wow_predictions": preds,
+            "wow_outcomes": outcomes,
+            "wow_nfl_forward_verified_grades_v2": grades,
+        }
+    )
+
+    records = load_all_readonly_sources(db, days=30, as_of_utc=now, sources=["wow_predictions", "nfl_v2"])
+
+    props = [r for r in records if r.source_table == "wow_predictions+wow_outcomes"]
+    assert len(props) == n
+    assert len({r.prediction_id for r in props}) == n
+    assert all(r.outcome is not None for r in props)
+    assert len([r for r in records if r.source_table == "wow_nfl_forward_verified_grades_v2"]) == 1_500

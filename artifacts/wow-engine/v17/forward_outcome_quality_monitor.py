@@ -21,7 +21,7 @@ import json
 import math
 from statistics import mean
 import sys
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from v17.llp_postmortem_recalibration import brier_score, log_loss
 
@@ -549,22 +549,39 @@ def _extract_rows(response: Any) -> list[Mapping[str, Any]]:
     return [row for row in data if isinstance(row, Mapping)]
 
 
+# PostgREST caps unranged selects (1,000 rows by default), which would silently
+# truncate the cohort; every loader pages with a stable order instead.
+PAGE_SIZE = 1000
+OUTCOME_CHUNK_SIZE = 200
+
+
+def _paginate(build: Callable[[], Any], *, order_by: str) -> list[Mapping[str, Any]]:
+    rows: list[Mapping[str, Any]] = []
+    start = 0
+    while True:
+        batch = _extract_rows(build().order(order_by).range(start, start + PAGE_SIZE - 1).execute())
+        rows.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return rows
+        start += PAGE_SIZE
+
+
 def load_nfl_forward_verified_grades_v2(
     db: Any,
     *,
     since_utc: datetime,
 ) -> list[OutcomeQualityRecord]:
-    resp = (
-        db.table("wow_nfl_forward_verified_grades_v2")
+    rows = _paginate(
+        lambda: db.table("wow_nfl_forward_verified_grades_v2")
         .select(
             "event_prediction_id,model_version,model_artifact_id,"
             "calibrated_probability,calibrated_lower_bound,outcome,event_start_time_utc"
         )
-        .gte("event_start_time_utc", since_utc.isoformat())
-        .execute()
+        .gte("event_start_time_utc", since_utc.isoformat()),
+        order_by="event_prediction_id",
     )
     records: list[OutcomeQualityRecord] = []
-    for row in _extract_rows(resp):
+    for row in rows:
         model_id = str(row.get("model_version") or row.get("model_artifact_id") or "NFL_UNKNOWN")
         records.append(
             OutcomeQualityRecord(
@@ -587,17 +604,17 @@ def load_nba_candidate_forward_verified_grades(
     *,
     since_utc: datetime,
 ) -> list[OutcomeQualityRecord]:
-    resp = (
-        db.table("wow_nba_candidate_forward_verified_grades")
+    rows = _paginate(
+        lambda: db.table("wow_nba_candidate_forward_verified_grades")
         .select(
             "capture_id,model_artifact_version,home_win_probability,"
             "outcome,event_start_time_utc"
         )
-        .gte("event_start_time_utc", since_utc.isoformat())
-        .execute()
+        .gte("event_start_time_utc", since_utc.isoformat()),
+        order_by="capture_id",
     )
     records: list[OutcomeQualityRecord] = []
-    for row in _extract_rows(resp):
+    for row in rows:
         records.append(
             OutcomeQualityRecord(
                 sport="NBA",
@@ -618,17 +635,17 @@ def load_v17_forward_evidence_graded(
     *,
     since_utc: datetime,
 ) -> list[OutcomeQualityRecord]:
-    resp = (
-        db.table("wow_v17_forward_evidence_graded")
+    rows = _paginate(
+        lambda: db.table("wow_v17_forward_evidence_graded")
         .select(
             "capture_id,sport,market_family,outcome_space,model_artifact_version,"
             "probabilities,outcome,event_start_time_utc"
         )
-        .gte("event_start_time_utc", since_utc.isoformat())
-        .execute()
+        .gte("event_start_time_utc", since_utc.isoformat()),
+        order_by="capture_id",
     )
     records: list[OutcomeQualityRecord] = []
-    for row in _extract_rows(resp):
+    for row in rows:
         if str(row.get("outcome_space") or "").upper() != "BINARY_HOME_AWAY":
             continue
         probs = row.get("probabilities") or {}
@@ -660,30 +677,32 @@ def load_wow_predictions_with_outcomes(
     *,
     since_utc: datetime,
 ) -> list[OutcomeQualityRecord]:
-    pred_resp = (
-        db.table("wow_predictions")
+    preds = _paginate(
+        lambda: db.table("wow_predictions")
         .select(
             "prediction_id,sport,market_type,stat_type,model_artifact_version,"
             "controlling_specialist,calibrated_probability,"
             "calibrated_probability_lower_bound,event_start_time"
         )
-        .gte("event_start_time", since_utc.isoformat())
-        .execute()
+        .gte("event_start_time", since_utc.isoformat()),
+        order_by="prediction_id",
     )
-    preds = _extract_rows(pred_resp)
     if not preds:
         return []
 
-    out_resp = (
-        db.table("wow_outcomes")
-        .select("prediction_id,hit,push,void,official_result")
-        .execute()
-    )
+    prediction_ids = sorted({str(p.get("prediction_id")) for p in preds if p.get("prediction_id")})
     outcomes_by_id: dict[str, Mapping[str, Any]] = {}
-    for row in _extract_rows(out_resp):
-        pid = str(row.get("prediction_id") or "")
-        if pid:
-            outcomes_by_id[pid] = row
+    for offset in range(0, len(prediction_ids), OUTCOME_CHUNK_SIZE):
+        chunk = prediction_ids[offset:offset + OUTCOME_CHUNK_SIZE]
+        for row in _paginate(
+            lambda chunk=chunk: db.table("wow_outcomes")
+            .select("prediction_id,hit,push,void,official_result")
+            .in_("prediction_id", chunk),
+            order_by="prediction_id",
+        ):
+            pid = str(row.get("prediction_id") or "")
+            if pid:
+                outcomes_by_id[pid] = row
 
     records: list[OutcomeQualityRecord] = []
     for pred in preds:
