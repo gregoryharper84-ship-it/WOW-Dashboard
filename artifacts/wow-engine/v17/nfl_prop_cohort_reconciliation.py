@@ -20,10 +20,10 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from v17.prop_priority_lifecycle_runtime import (
     FORWARD_EVIDENCE_KIND,
+    OUTCOME_CHUNK_SIZE,
     PROVIDER,
     _aware,
     _paginate,
-    _settled_prediction_ids,
     _thesis_key,
 )
 
@@ -39,6 +39,7 @@ NFL_CORE_PROP_STATS: tuple[str, ...] = (
 
 # Typed mutually exclusive dispositions.
 IN_CERTIFICATION_COHORT_SETTLED = "IN_CERTIFICATION_COHORT_SETTLED"
+IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE = "IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE"
 IN_CERTIFICATION_COHORT_UNSETTLED = "IN_CERTIFICATION_COHORT_UNSETTLED"
 EXCLUDED_PMF_RECORD = "EXCLUDED_PMF_RECORD"
 EXCLUDED_WRONG_PROVIDER = "EXCLUDED_WRONG_PROVIDER"
@@ -53,6 +54,7 @@ UNRECONCILED = "UNRECONCILED"
 
 ALL_DISPOSITIONS: tuple[str, ...] = (
     IN_CERTIFICATION_COHORT_SETTLED,
+    IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE,
     IN_CERTIFICATION_COHORT_UNSETTLED,
     EXCLUDED_PMF_RECORD,
     EXCLUDED_WRONG_PROVIDER,
@@ -73,6 +75,8 @@ PREDICTION_SELECT_FIELDS = (
     "model_artifact_version,model_artifact_checksum,calibration_version"
 )
 
+OUTCOME_SELECT_FIELDS = "prediction_id,actual_stat,settlement_timestamp,void,push,hit"
+
 
 def _is_pmf_record(row: Mapping[str, Any]) -> bool:
     if row.get("is_pmf") is True:
@@ -91,6 +95,14 @@ def _is_outcome_settled(outcome: Mapping[str, Any] | None) -> bool:
         and outcome.get("settlement_timestamp") is not None
         and outcome.get("void") is not True
     )
+
+
+def _is_outcome_certification_eligible(outcome: Mapping[str, Any] | None) -> bool:
+    """Mirror build_independent_observations: exclude push=True, hit=None, void=True."""
+    if not _is_outcome_settled(outcome):
+        return False
+    assert outcome is not None
+    return outcome.get("push") is not True and outcome.get("hit") is not None
 
 
 def _select_canonical_row(members: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
@@ -142,13 +154,16 @@ def _summarize_counts(rows_in: int, counts: Mapping[str, int]) -> dict[str, Any]
     ordered = {name: int(counts.get(name, 0)) for name in ALL_DISPOSITIONS if counts.get(name, 0) > 0}
     total = sum(ordered.values())
     settled = int(counts.get(IN_CERTIFICATION_COHORT_SETTLED, 0))
+    settled_non_certifiable = int(counts.get(IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE, 0))
     unsettled = int(counts.get(IN_CERTIFICATION_COHORT_UNSETTLED, 0))
     return {
         "rows_in": rows_in,
         "rows_reconciled": total,
         "balanced": rows_in == total,
-        "cohort_total_n": settled + unsettled,
+        "cohort_total_n": settled + settled_non_certifiable + unsettled,
         "cohort_settled_n": settled,
+        "cohort_settled_non_certifiable_n": settled_non_certifiable,
+        "cohort_forward_settled_n": settled + settled_non_certifiable,
         "cohort_unsettled_n": unsettled,
         "dispositions": ordered,
     }
@@ -167,11 +182,15 @@ def reconcile_nfl_prop_cohort(
     per prop (``by_stat_type``) and overall (``overall``).
     """
     rows = [dict(row) for row in predictions]
-    settled_ids: set[str] = {str(pid) for pid in (settled_prediction_ids or ())}
+    cert_settled_ids: set[str] = {str(pid) for pid in (settled_prediction_ids or ())}
+    forward_settled_ids: set[str] = set(cert_settled_ids)
     if outcomes_by_prediction_id:
         for pid, outcome in outcomes_by_prediction_id.items():
-            if _is_outcome_settled(outcome):
-                settled_ids.add(str(pid))
+            if _is_outcome_certification_eligible(outcome):
+                cert_settled_ids.add(str(pid))
+                forward_settled_ids.add(str(pid))
+            elif _is_outcome_settled(outcome):
+                forward_settled_ids.add(str(pid))
 
     row_dispositions: list[dict[str, Any]] = [{} for _ in rows]
     eligible_by_thesis: dict[tuple[str, str, str, str], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
@@ -205,18 +224,22 @@ def reconcile_nfl_prop_cohort(
             if row is canonical
         )
         canonical_dir = str(canonical.get("direction") or "").strip().upper()
-        thesis_settled = any(
-            str(row.get("prediction_id") or "") in settled_ids for row in members
+        thesis_cert_settled = any(
+            str(row.get("prediction_id") or "") in cert_settled_ids for row in members
+        )
+        thesis_forward_settled = any(
+            str(row.get("prediction_id") or "") in forward_settled_ids for row in members
         )
 
         for idx, row in indexed_members:
             stat_type = str(row.get("stat_type") or "UNKNOWN").strip().upper() or "UNKNOWN"
             if idx == canonical_idx:
-                disposition = (
-                    IN_CERTIFICATION_COHORT_SETTLED
-                    if thesis_settled
-                    else IN_CERTIFICATION_COHORT_UNSETTLED
-                )
+                if thesis_cert_settled:
+                    disposition = IN_CERTIFICATION_COHORT_SETTLED
+                elif thesis_forward_settled:
+                    disposition = IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE
+                else:
+                    disposition = IN_CERTIFICATION_COHORT_UNSETTLED
             else:
                 row_dir = str(row.get("direction") or "").strip().upper()
                 if canonical_dir and row_dir and row_dir != canonical_dir:
@@ -279,8 +302,8 @@ def load_nfl_prop_reconciliation_inputs(
     *,
     stat_types: Sequence[str] = NFL_CORE_PROP_STATS,
     since_utc: datetime | None = None,
-) -> tuple[list[dict[str, Any]], set[str]]:
-    """Read-only loader for NFL prop predictions and settled prediction IDs."""
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Read-only loader for NFL prop predictions and certification-relevant outcome rows."""
     predictions: list[dict[str, Any]] = []
     since_iso = since_utc.astimezone(timezone.utc).isoformat() if since_utc is not None else None
     for stat_type in stat_types:
@@ -301,8 +324,19 @@ def load_nfl_prop_reconciliation_inputs(
         predictions.extend(_paginate(_build))
 
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
-    settled_ids = _settled_prediction_ids(db, ids) if ids else set()
-    return predictions, settled_ids
+    outcomes_by_prediction_id: dict[str, dict[str, Any]] = {}
+    for offset in range(0, len(ids), OUTCOME_CHUNK_SIZE):
+        chunk = ids[offset:offset + OUTCOME_CHUNK_SIZE]
+        rows = _paginate(
+            lambda chunk=chunk: db.table("wow_outcomes")
+            .select(OUTCOME_SELECT_FIELDS)
+            .in_("prediction_id", chunk)
+        )
+        for row in rows:
+            pid = row.get("prediction_id")
+            if pid:
+                outcomes_by_prediction_id[str(pid)] = dict(row)
+    return predictions, outcomes_by_prediction_id
 
 
 def run_nfl_prop_cohort_reconciliation(
@@ -313,14 +347,14 @@ def run_nfl_prop_cohort_reconciliation(
     include_row_dispositions: bool = False,
 ) -> dict[str, Any]:
     """Load persisted NFL prop rows read-only and return the reconciliation report."""
-    predictions, settled_ids = load_nfl_prop_reconciliation_inputs(
+    predictions, outcomes_by_prediction_id = load_nfl_prop_reconciliation_inputs(
         db,
         stat_types=stat_types,
         since_utc=since_utc,
     )
     report = reconcile_nfl_prop_cohort(
         predictions,
-        settled_prediction_ids=settled_ids,
+        outcomes_by_prediction_id=outcomes_by_prediction_id,
         include_row_dispositions=include_row_dispositions,
     )
     report["window_since_utc"] = (
@@ -384,6 +418,7 @@ __all__ = [
     "EXCLUDED_UNKNOWN_SOURCE_KIND",
     "EXCLUDED_WRONG_PROVIDER",
     "IN_CERTIFICATION_COHORT_SETTLED",
+    "IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE",
     "IN_CERTIFICATION_COHORT_UNSETTLED",
     "NFL_CORE_PROP_STATS",
     "PROBABILITY_PUBLISHABLE",

@@ -18,6 +18,7 @@ from v17.nfl_prop_cohort_reconciliation import (
     EXCLUDED_UNKNOWN_SOURCE_KIND,
     EXCLUDED_WRONG_PROVIDER,
     IN_CERTIFICATION_COHORT_SETTLED,
+    IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE,
     IN_CERTIFICATION_COHORT_UNSETTLED,
     PROBABILITY_PUBLISHABLE,
     reconcile_nfl_prop_cohort,
@@ -63,12 +64,20 @@ def _row(
     return row
 
 
-def _settled_outcome(prediction_id: str, *, void: bool = False) -> dict[str, Any]:
+def _settled_outcome(
+    prediction_id: str,
+    *,
+    void: bool = False,
+    push: bool = False,
+    hit: bool | None = True,
+) -> dict[str, Any]:
     return {
         "prediction_id": prediction_id,
         "actual_stat": 95.0,
         "settlement_timestamp": (START + timedelta(hours=4)).isoformat(),
         "void": void,
+        "push": push,
+        "hit": hit,
     }
 
 
@@ -270,4 +279,72 @@ def test_readonly_db_loader_filters_window_and_never_writes():
         IN_CERTIFICATION_COHORT_SETTLED: 1,
         EXCLUDED_DIRECTION_TWIN: 1,
         EXCLUDED_NOT_IMMUTABLE_PREGAME: 1,
+    }
+
+
+def test_pushed_and_null_hit_outcomes_excluded_from_settled_certification_count():
+    rows = [
+        _row("p-cert", stat_type="PASSING_YARDS", player="Joe Burrow", line=265.5),
+        _row("p-push", stat_type="PASSING_YARDS", player="Josh Allen", line=250.0),
+        _row("p-null-hit", stat_type="RECEIVING_YARDS", player="CeeDee Lamb", line=80.0),
+    ]
+    outcomes = {
+        "p-cert": _settled_outcome("p-cert", push=False, hit=True),
+        "p-push": _settled_outcome("p-push", push=True, hit=None),
+        "p-null-hit": _settled_outcome("p-null-hit", push=False, hit=None),
+    }
+    report = reconcile_nfl_prop_cohort(
+        rows,
+        outcomes_by_prediction_id=outcomes,
+        include_row_dispositions=True,
+    )
+
+    assert report["conservation_balanced"] is True
+    assert report["overall"]["rows_in"] == 3
+    assert report["overall"]["rows_reconciled"] == 3
+    assert report["overall"]["cohort_total_n"] == 3
+    assert report["overall"]["cohort_settled_n"] == 1
+    assert report["overall"]["cohort_settled_non_certifiable_n"] == 2
+    assert report["overall"]["cohort_forward_settled_n"] == 3
+    assert report["overall"]["cohort_unsettled_n"] == 0
+    assert report["overall"]["dispositions"] == {
+        IN_CERTIFICATION_COHORT_SETTLED: 1,
+        IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE: 2,
+    }
+    by_id = {r["prediction_id"]: r["disposition"] for r in report["row_dispositions"]}
+    assert by_id == {
+        "p-cert": IN_CERTIFICATION_COHORT_SETTLED,
+        "p-push": IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE,
+        "p-null-hit": IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE,
+    }
+
+
+def test_readonly_db_loader_excludes_pushed_outcomes_from_certification_count():
+    recent_ts = (START - timedelta(hours=2)).isoformat()
+    db = _ReadOnlyDb({
+        "wow_predictions": [
+            _row("p-cert", stat_type="RUSHING_YARDS", player="Saquon Barkley", line=85.5, model_timestamp=recent_ts, locked_at=recent_ts),
+            _row("p-push", stat_type="RUSHING_YARDS", player="Derrick Henry", line=90.0, model_timestamp=recent_ts, locked_at=recent_ts),
+        ],
+        "wow_outcomes": [
+            _settled_outcome("p-cert", push=False, hit=False),
+            _settled_outcome("p-push", push=True, hit=None),
+        ],
+    })
+
+    report = run_nfl_prop_cohort_reconciliation(
+        db,
+        stat_types=("RUSHING_YARDS",),
+        since_utc=START - timedelta(days=7),
+        include_row_dispositions=True,
+    )
+
+    assert report["conservation_balanced"] is True
+    assert report["overall"]["rows_in"] == 2
+    assert report["overall"]["cohort_settled_n"] == 1
+    assert report["overall"]["cohort_settled_non_certifiable_n"] == 1
+    assert report["overall"]["cohort_forward_settled_n"] == 2
+    assert report["overall"]["dispositions"] == {
+        IN_CERTIFICATION_COHORT_SETTLED: 1,
+        IN_CERTIFICATION_COHORT_SETTLED_NON_CERTIFIABLE: 1,
     }
