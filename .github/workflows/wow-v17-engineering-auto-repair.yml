@@ -118,8 +118,10 @@ jobs:
       - name: Delegate one stale App integration to keep-current
         # Reuse the existing hourly controller and existing serialized App sync.
         # No merge, approval, new writer or new scheduled workflow.
+        # GitHub sheds this cron (3 runs in ~48 h on 12-01/02), so also ride the
+        # QA/Release completions that already wake discover.
         if: >-
-          github.event_name == 'schedule' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_run') &&
           github.ref == 'refs/heads/main' &&
           github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
           steps.targets.outputs.has_targets == 'false'
@@ -129,6 +131,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Gates hold only at dispatch time: never stack a second queued sync.
+          active=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/wow-v17-engineering-pr-keep-current.yml/runs?per_page=20" |
+            jq -e '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$active" -ne 0 ]; then
+            echo "KEEP_CURRENT_ALREADY_ACTIVE:${active}; no dispatch. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           candidates=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces --arg repo "$GITHUB_REPOSITORY" '
             if length == 0 or any(.[]; type != "array") then error("invalid PR inventory") else
               add | map(select(.user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
