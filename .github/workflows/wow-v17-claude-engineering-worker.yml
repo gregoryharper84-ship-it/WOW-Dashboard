@@ -110,13 +110,31 @@ jobs:
           python artifacts/wow-engine/v17/engineering_dispatch_queue.py validate \
             --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json
 
+      - name: Resolve AMRT repair target from the single eligible source PR
+        id: amrt_target
+        if: inputs.target_incident != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_INCIDENT: ${{ inputs.target_incident }}
+        run: |
+          set -euo pipefail
+          # Read-only. Selects a PR only when it would pass the next step's own
+          # bind gate and the repair-diff policy; otherwise the step holds, so no
+          # second PR is opened for an incident that already has one.
+          python artifacts/wow-engine/v17/amrt_repair_binding.py resolve \
+            --repo "$GITHUB_REPOSITORY" \
+            --incident "$TARGET_INCIDENT" \
+            --root "$GITHUB_WORKSPACE" \
+            --output "$GITHUB_OUTPUT"
+
       - name: Validate bound existing Engineering App PR repair target
         id: repair_target
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REPAIR_PR: ${{ inputs.repair_pr }}
-          REPAIR_SHA: ${{ inputs.repair_head_sha }}
+          REPAIR_PR: ${{ inputs.repair_pr || steps.amrt_target.outputs.repair_pr }}
+          REPAIR_SHA: ${{ inputs.repair_head_sha || steps.amrt_target.outputs.repair_head_sha }}
           TARGET_INCIDENT: ${{ inputs.target_incident }}
         run: |
           set -euo pipefail
@@ -698,6 +716,11 @@ jobs:
             .agents/skills/wow-replit-patch-governor/SKILL.md,
             artifacts/wow-engine/v17/.agent-handoff/triage.json, and
             artifacts/wow-engine/v17/.agent-handoff/specialist.json.
+            If artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json exists (read it from the
+            trusted parent handoff path during a repair), it states the governed AMRT stage,
+            action and missing evidence for this incident. Proceed only when its action is
+            DISPATCH_IMPLEMENTATION; otherwise report its stated blocking reason and required
+            evidence instead of writing code.
             Implement only the proven root cause and acceptance criteria. Do not diagnose another
             incident, edit .github/workflows/**, or touch .agent-handoff/**.
             If repair target is bound (${{ steps.repair_target.outputs.bound }}), edit the

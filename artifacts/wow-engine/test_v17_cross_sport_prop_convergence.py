@@ -105,3 +105,5 @@ def test_artifact_absence_refines_but_scorer_failure_is_not_rewritten():
         "NHL", "SHOTS_ON_GOAL", {"code": "MODEL_SCORER_FAILED", "ok": False},
     )
     assert scorer_failure is None
+
+

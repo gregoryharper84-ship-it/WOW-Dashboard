@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 from types import SimpleNamespace
 
 import v17.spread_margin_replay as replay
@@ -12,11 +14,13 @@ class _FakeQuery:
         self._rows = list(rows)
         self._order_log = order_log
         self._request_log = request_log
-        self._order_column = None
+        self._order_columns: list[str] = []
         self._start = 0
         self._end = None
         self._gte: tuple[str, object] | None = None
         self._limit: int | None = None
+        self._api_cap = 1000
+        self._cursor: tuple[str, str] | None = None
 
     def select(self, _fields: str):
         return self
@@ -25,12 +29,23 @@ class _FakeQuery:
         return self
 
     def order(self, column: str):
-        self._order_column = column
+        self._order_columns.append(column)
         self._order_log.append((self._table, column))
         return self
 
     def gte(self, column: str, value):
         self._gte = (column, value)
+        return self
+
+    def or_(self, filters: str):
+        match = re.fullmatch(
+            r'official_event_id\.gt\.("(?:[^"\\]|\\.)*"),and\(official_event_id\.eq\.("(?:[^"\\]|\\.)*"),training_row_id\.gt\.("(?:[^"\\]|\\.)*")\)',
+            filters,
+        )
+        assert match is not None
+        event_after, event_equal, identity_after = map(json.loads, match.groups())
+        assert event_after == event_equal
+        self._cursor = (event_equal, identity_after)
         return self
 
     def limit(self, count: int):
@@ -43,20 +58,26 @@ class _FakeQuery:
         return self
 
     def execute(self):
-        assert self._order_column is not None
-        ordered = sorted(self._rows, key=lambda row: str(row.get(self._order_column) or ""))
+        assert self._order_columns
+        ordered = sorted(self._rows, key=lambda row: tuple(str(row.get(c) or "") for c in self._order_columns))
         if self._request_log is not None:
             self._request_log.append({
                 "table": self._table,
                 "gte": self._gte,
+                "cursor": self._cursor,
                 "limit": self._limit,
                 "range": None if self._end is None else (self._start, self._end),
             })
         if self._gte is not None:
             column, value = self._gte
             ordered = [row for row in ordered if str(row.get(column) or "") >= str(value)]
+        if self._cursor is not None:
+            ordered = [
+                row for row in ordered
+                if (str(row.get("official_event_id") or ""), str(row.get("training_row_id") or "")) > self._cursor
+            ]
         if self._limit is not None:
-            return SimpleNamespace(data=ordered[self._start : self._start + self._limit])
+            return SimpleNamespace(data=ordered[self._start : self._start + min(self._api_cap, self._limit)])
         end = len(ordered) - 1 if self._end is None else self._end
         return SimpleNamespace(data=ordered[self._start : end + 1])
 
@@ -97,6 +118,7 @@ def test_persisted_ncaaf_loaders_page_by_unique_official_event_id(monkeypatch):
     assert set(client.order_log) == {
         ("wow_ncaaf_training_games", "official_event_id"),
         ("wow_d1_training_rows", "official_event_id"),
+        ("wow_d1_training_rows", "training_row_id"),
     }
 
 
@@ -154,7 +176,7 @@ def test_persisted_ncaaf_loaders_retry_one_transient_read_timeout(monkeypatch):
     assert replay._load_ncaaf_persisted_feature_rows(client) == features
     assert client.attempts == {
         "wow_ncaaf_training_games": 2,
-        "wow_d1_training_rows": 2,
+        "wow_d1_training_rows": 3,
     }
 
 
@@ -199,11 +221,11 @@ def test_persisted_ncaaf_feature_loader_pages_with_forward_keyset_not_offset(mon
     assert all(request["range"] is None for request in requests)
     assert all(request["limit"] == 2 for request in requests)
     assert requests[0]["gte"] is None
-    assert [request["gte"][1] for request in requests[1:]] == [
-        "NCAAF:1001",
-        "NCAAF:1002",
-        "NCAAF:1003",
-        "NCAAF:1004",
+    assert [request["cursor"] for request in requests] == [
+        None,
+        ("NCAAF:1001", "row-1"),
+        ("NCAAF:1003", "row-3"),
+        ("NCAAF:1004", "row-4"),
     ]
 
 
@@ -220,15 +242,13 @@ def test_persisted_ncaaf_feature_loader_reads_a_duplicate_event_run_exactly_once
 
     rows = replay._load_ncaaf_persisted_feature_rows(client)
 
-    # A page of 2 cannot clear the three-row NCAAF:1 run; that cursor widens
-    # instead of dropping rows or looping.
     assert [row["training_row_id"] for row in rows] == ["row-1", "row-2", "row-3", "row-4", "row-5"]
-    assert any(request["limit"] == 4 for request in client.request_log)
+    assert all(request["limit"] == 2 for request in client.request_log)
+    assert client.request_log[1]["cursor"] == ("NCAAF:1", "row-2")
 
 
-def test_persisted_ncaaf_feature_loader_fails_closed_when_a_cursor_run_exceeds_the_cap(monkeypatch):
-    monkeypatch.setattr(replay, "NCAAF_PERSISTED_PAGE_SIZE", 2)
-    monkeypatch.setattr(replay, "KEYSET_PAGE_ESCALATION_MAX", 2)
+def test_persisted_ncaaf_feature_loader_fails_closed_if_cursor_repeats(monkeypatch):
+    monkeypatch.setattr(_FakeQuery, "or_", lambda self, _filters: self)
     features = [_feature("NCAAF:1", f"row-{index}") for index in range(5)]
     client = _FakeClient({"wow_d1_training_rows": features})
 
@@ -237,7 +257,7 @@ def test_persisted_ncaaf_feature_loader_fails_closed_when_a_cursor_run_exceeds_t
     except SpreadChallengerUnavailable as exc:
         assert exc.code == "SPREAD_REPLAY_PAGE_CURSOR_STALLED"
     else:
-        raise AssertionError("a cursor run wider than the cap must fail closed")
+        raise AssertionError("a repeated cursor row must fail closed")
 
 
 def test_persisted_ncaaf_game_rows_keep_offset_pagination(monkeypatch):
@@ -253,3 +273,31 @@ def test_persisted_ncaaf_game_rows_keep_offset_pagination(monkeypatch):
     assert [row["official_event_id"] for row in rows] == ["1000", "1001", "1002"]
     assert [request["range"] for request in client.request_log] == [(0, 1), (2, 3)]
     assert all(request["gte"] is None for request in client.request_log)
+
+def test_persisted_ncaaf_cursor_crosses_duplicate_run_beyond_api_cap():
+    features = [_feature("NCAAF:1", f"row-{idx:05d}") for idx in range(1601)]
+    features.append(_feature("NCAAF:2", "row-final"))
+    client = _FakeClient({"wow_d1_training_rows": features})
+
+    assert replay._load_ncaaf_persisted_feature_rows(client) == features
+    assert all(request["range"] is None for request in client.request_log)
+    assert all(request["limit"] == replay.NCAAF_PERSISTED_PAGE_SIZE for request in client.request_log)
+
+
+def test_persisted_ncaaf_cursor_continues_after_short_nonempty_pages(monkeypatch):
+    monkeypatch.setattr(replay, "NCAAF_PERSISTED_PAGE_SIZE", 4)
+
+    class ClampedClient(_FakeClient):
+        def table(self, name):
+            query = super().table(name)
+            query._api_cap = 2
+            return query
+
+    features = [_feature("NCAAF:1", f"row-{idx}") for idx in range(5)]
+    features.append(_feature("NCAAF:2", "row-final"))
+    client = ClampedClient({"wow_d1_training_rows": list(reversed(features))})
+
+    assert replay._load_ncaaf_persisted_feature_rows(client) == features
+    assert [request["cursor"] for request in client.request_log] == [
+        None, ("NCAAF:1", "row-1"), ("NCAAF:1", "row-3"), ("NCAAF:2", "row-final"),
+    ]

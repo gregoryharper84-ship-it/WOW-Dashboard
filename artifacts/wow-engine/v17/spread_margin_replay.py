@@ -28,11 +28,6 @@ PAGE_SIZE = 1000
 NCAAF_PERSISTED_PAGE_SIZE = 200
 NCAAF_PERSISTED_READ_TIMEOUT_RETRIES = 2
 NCAAF_PERSISTED_READ_TIMEOUT_BACKOFF_SECONDS = 0.25
-# A keyset page normally advances one cursor value. A run of rows sharing one
-# cursor value can fill a page, so that cursor retries with a wider page until
-# it clears. The cap bounds that escalation; beyond it the read fails closed
-# instead of looping or silently skipping rows.
-KEYSET_PAGE_ESCALATION_MAX = 5000
 SUPPORTED_REPLAY_SPORTS = ("NFL", "NBA", "WNBA", "NCAAF")
 NCAAF_PERSISTED_FEATURE_MODEL_FAMILY = "NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2"
 NCAAF_PERSISTED_FEATURE_SCHEMA_VERSION = "NCAAF_DYNAMIC_TEAM_STATE_FEATURES_V2"
@@ -393,25 +388,19 @@ def _paged_select(
     keyset_column: str | None = None,
     identity_column: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Read a table in bounded pages, by OFFSET or by forward-only keyset.
+    """Read bounded OFFSET pages or stable composite-keyset pages.
 
-    ``keyset_column`` replaces OFFSET paging with a ``>=`` cursor on the ordered
-    column. An OFFSET page must walk and fetch every row it skips, so its cost
-    grows with depth: once a ledger is large enough, deep pages are cancelled by
-    Postgres' statement_timeout (SQLSTATE 57014). A keyset page is bounded by the
-    page itself at any depth and still follows the same ordered index.
-
-    The cursor column need not be unique. When a page ends inside a run of rows
-    sharing one cursor value, the next page restarts that run, so a selected
-    unique ``identity_column`` drops the repeats: every matching row is returned
-    exactly once, in ``order`` order. A run wider than the page retries that one
-    cursor with a doubled page, bounded by KEYSET_PAGE_ESCALATION_MAX.
+    For keyset reads, the event key is ordered first and the immutable row ID
+    breaks ties. Only an empty response ends the scan: a server row cap can
+    produce a short, nonempty page even when more rows are available.
     """
+    if keyset_column is not None and (order != keyset_column or identity_column is None):
+        raise ValueError("keyset paging requires the ordered cursor and a unique identity")
+
     rows: list[dict[str, Any]] = []
     page_size = max(1, int(PAGE_SIZE if page_size is None else page_size))
-    effective_page_size = page_size
     offset = 0
-    cursor: Any = None
+    cursor: tuple[str, str] | None = None
     seen_identities: set[str] = set()
     while True:
         def build_query() -> Any:
@@ -421,48 +410,51 @@ def _paged_select(
             query = query.order(order)
             if keyset_column is None:
                 return query.range(offset, offset + page_size - 1)
+            query = query.order(identity_column)
             if cursor is not None:
-                query = query.gte(keyset_column, cursor)
-            return query.limit(effective_page_size)
+                event, identity = cursor
+                # Quote and escape raw PostgREST logic values. The leading
+                # lower bound also lets the planner seek into the event index.
+                event_term = json.dumps(event, ensure_ascii=False)
+                identity_term = json.dumps(identity, ensure_ascii=False)
+                query = query.gte(keyset_column, event).or_(
+                    f"{keyset_column}.gt.{event_term},"
+                    f"and({keyset_column}.eq.{event_term},{identity_column}.gt.{identity_term})"
+                )
+            return query.limit(page_size)
 
         response = _execute_read_with_retry(build_query, retries=read_timeout_retries)
         batch = list(response.data or [])
-        for row in batch:
-            if identity_column is not None:
-                identity = row.get(identity_column)
-                if identity is None:
-                    raise SpreadChallengerUnavailable(
-                        "SPREAD_REPLAY_PAGE_IDENTITY_MISSING",
-                        f"{table} page row is missing its {identity_column} identity",
-                    )
-                key = str(identity)
-                if key in seen_identities:
-                    continue
-                seen_identities.add(key)
-            rows.append(dict(row))
-        if len(batch) < effective_page_size:
-            return rows
         if keyset_column is None:
+            rows.extend(dict(row) for row in batch)
+            if len(batch) < page_size:
+                return rows
             offset += page_size
             continue
-        next_cursor = batch[-1].get(keyset_column)
-        if next_cursor is None:
-            raise SpreadChallengerUnavailable(
-                "SPREAD_REPLAY_PAGE_CURSOR_MISSING",
-                f"{table} page is missing its {keyset_column} cursor value",
-            )
-        if next_cursor == cursor:
-            # One cursor value filled the whole page (a duplicate-event run).
-            effective_page_size *= 2
-            if effective_page_size > KEYSET_PAGE_ESCALATION_MAX:
+        if not batch:
+            return rows
+        for row in batch:
+            event = row.get(keyset_column)
+            if event is None:
+                raise SpreadChallengerUnavailable(
+                    "SPREAD_REPLAY_PAGE_CURSOR_MISSING",
+                    f"{table} page is missing its {keyset_column} cursor value",
+                )
+            identity = row.get(identity_column)
+            if identity is None:
+                raise SpreadChallengerUnavailable(
+                    "SPREAD_REPLAY_PAGE_IDENTITY_MISSING",
+                    f"{table} page row is missing its {identity_column} identity",
+                )
+            key = str(identity)
+            if key in seen_identities:
                 raise SpreadChallengerUnavailable(
                     "SPREAD_REPLAY_PAGE_CURSOR_STALLED",
-                    f"{table} cannot page past {keyset_column}={next_cursor!r} within "
-                    f"{KEYSET_PAGE_ESCALATION_MAX} rows",
+                    f"{table} keyset returned a previously read row",
                 )
-            continue
-        cursor = next_cursor
-        effective_page_size = page_size
+            seen_identities.add(key)
+            cursor = (str(event), key)
+            rows.append(dict(row))
 
 
 def _load_ncaaf_game_rows(client: Any) -> list[dict[str, Any]]:
@@ -487,13 +479,13 @@ def _load_ncaaf_persisted_game_rows(client: Any) -> list[dict[str, Any]]:
 
 
 def _load_ncaaf_persisted_feature_rows(client: Any) -> list[dict[str, Any]]:
-    """Load immutable dynamic-team-state rows using their unique event identity.
+    """Load immutable dynamic-team-state rows using a stable composite cursor.
 
     This ledger grows by re-ingest, not by settled games, so an OFFSET page deep
     into it exceeds Postgres' statement_timeout and the warm retry only re-reads
     the same cancelled page (SQLSTATE 57014). The read now advances by
-    ``official_event_id`` keyset instead, and ``training_row_id`` keeps each row
-    unique across the duplicate-event runs a page boundary can split.
+    ``(official_event_id, training_row_id)`` so duplicate-event runs can span
+    any number of fixed-size pages without losing or repeating rows.
     """
     return _paged_select(
         client,
