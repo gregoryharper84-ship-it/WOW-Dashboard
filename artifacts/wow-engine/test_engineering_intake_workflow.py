@@ -37,6 +37,15 @@ class WorkflowIntakeTests(unittest.TestCase):
         self.assertIn('--issues "$RUNNER_TEMP/issues.json"', wf)
         self.assertIn('--prs "$RUNNER_TEMP/prs.json"', wf)
 
+    def test_pr_test_job_read_scopes_match_live_shadow_intake(self):
+        wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
+        job = wf.split('\n  test:\n', 1)[1].split('\n  select:\n', 1)[0]
+        perms = job.split('    permissions:\n', 1)[1].split('\n    steps:', 1)[0]
+        for scope in ('contents: read', 'actions: read', 'issues: read',
+                      'pull-requests: read', 'checks: read'):
+            self.assertIn(scope, perms)
+        self.assertNotIn(': write', perms)
+
     def test_provider_inventory_history_is_still_strictly_bounded(self):
         helper = (ROOT / 'artifacts/wow-engine/v17/engineering_intake_api.py').read_text()
         self.assertIn("LIMITS = {'issues': 5000, 'prs': 2000, 'runs': 999}", helper)

@@ -427,6 +427,42 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(seen.get('encoding'), 'utf-8')
         self.assertEqual(seen.get('errors'), 'replace')
 
+    def test_transient_page_recovers_on_fifth_attempt(self):
+        m = load()
+        delays = []
+        run = FakeRun([(0, '<html>502 Bad Gateway</html>')] * 4 + [[row(1)], [row(1)]])
+        result = m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                               '/issues?state=open', runner=run, sleep=delays.append)
+        self.assertEqual(result, [row(1)])
+        self.assertEqual(delays, [1.0, 2.0, 4.0, 8.0])
+        self.assertEqual(len(run.calls), 6)
+
+    def test_rejected_page_logs_underlying_shape_cause_not_page_content(self):
+        m = load()
+        err = io.StringIO()
+        bad = {**row(1), 'state': 'closed', 'body': 'SECRET PAGE TEXT'}
+        with redirect_stderr(err):
+            with self.assertRaisesRegex(m.IntakeFailure, 'incomplete row ownership fields'):
+                m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                              '/issues?state=open', runner=FakeRun([[bad]] * 5),
+                              sleep=lambda _: None)
+        logged = err.getvalue()
+        self.assertIn('reason=row=1 incomplete row ownership fields', logged)
+        self.assertIn('head=array', logged)
+        self.assertNotIn('SECRET PAGE TEXT', logged)
+
+    def test_retry_budget_bounds_total_backoff_across_pages(self):
+        m = load()
+        delays = []
+        first = [row(i) for i in range(1, 51)]
+        second = [row(i) for i in range(51, 101)]
+        run = FakeRun([(0, '')] * 4 + [first] + [(0, '')] * 4 + [second] + [(0, '')])
+        with self.assertRaisesRegex(m.IntakeFailure, 'attempts=1.*retry_budget=exhausted'):
+            m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                          '/issues?state=open', runner=run, sleep=delays.append)
+        self.assertEqual(len(run.calls), 11)
+        self.assertEqual(delays, [1.0, 2.0, 4.0, 8.0] * 2)
+
 
 if __name__ == '__main__':
     unittest.main()
