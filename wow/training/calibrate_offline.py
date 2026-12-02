@@ -1,6 +1,8 @@
 import argparse
 import hashlib
 import json
+import sys
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -9,9 +11,19 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import nnls
 from scipy.stats import gamma, nbinom, norm, poisson
-from sklearn.linear_model import RidgeCV
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from wow.governance.v17_evidence_verifier import (
+    SourceProvenanceVerification,
+    SourceProvenanceVerifier,
+    source_provenance_verification_errors,
+)
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
-from sklearn.model_selection import TimeSeriesSplit
+from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -198,6 +210,57 @@ def theoretical_1sd_coverage(dist: str, mu: np.ndarray, sigma: np.ndarray, alpha
     return 0.6827
 
 
+def _utc_days(values) -> pd.DatetimeIndex:
+    days = pd.DatetimeIndex(pd.to_datetime(values, utc=True, errors="coerce")).normalize()
+    if days.hasnans or not days.is_monotonic_increasing:
+        raise ValueError("invalid chronological UTC game dates")
+    return days
+
+
+def chronological_day_splits(values) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Whole UTC-day folds with one full calendar day excluded before validation."""
+    days = _utc_days(values)
+    unique_days = days.unique()
+    if len(unique_days) < 6:
+        raise ValueError("insufficient chronological days for five folds")
+    folds = []
+    for train_day_ix, val_day_ix in TimeSeriesSplit(n_splits=5).split(unique_days):
+        validation_days = unique_days[val_day_ix]
+        train_days = unique_days[train_day_ix]
+        train_days = train_days[train_days < validation_days[0] - pd.Timedelta(days=1)]
+        a = np.flatnonzero(days.isin(train_days))
+        b = np.flatnonzero(days.isin(validation_days))
+        if len(a) < 2 or len(b) < 2:
+            raise ValueError("insufficient chronological rows after embargo")
+        folds.append((a, b))
+    return folds
+
+
+def evaluate_candidate_gate(
+    *,
+    model_rmse: float,
+    baseline_rmse: float,
+    within_1sd: float,
+    theo_1sd: float,
+    brier: float,
+    frozen_brier: float | None,
+    holdout_inputs_complete: bool,
+) -> bool:
+    """Strict candidate eligibility. Holdout-oracle Brier never participates.
+
+    ``baseline_brier`` / ``holdout_oracle_brier`` remain descriptive diagnostics only.
+    Gate control is RMSE improvement, coverage band, frozen training-rate Brier,
+    and complete holdout feature evidence (no silent median fill into eligibility).
+    """
+    return (
+        holdout_inputs_complete
+        and model_rmse < baseline_rmse
+        and abs(within_1sd - theo_1sd) <= 0.08
+        and frozen_brier is not None
+        and brier < frozen_brier
+    )
+
+
 def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
     sub = filter_eligible_rows(df_sport, sport, market)
     train_df = sub[sub["season"].isin(["24/25", "25/26"])].copy()
@@ -211,29 +274,37 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
             "val_rows": int(len(val_df)),
         }
 
-    features = select_live_features(train_df, CANDIDATE_FEATURES[sport])
+    try:
+        train_days = _utc_days(train_df["game_date"])
+        val_days = _utc_days(val_df["game_date"])
+        if train_days.max() >= val_days.min() - pd.Timedelta(days=1):
+            raise ValueError("outer holdout lacks chronological full-day embargo")
+        folds = chronological_day_splits(train_days)
+    except ValueError as exc:
+        return {"market": market, "status": "HOLD_INVALID_CHRONOLOGY", "gate_passed": False,
+                "train_rows": int(len(train_df)), "val_rows": int(len(val_df)), "reason": str(exc)}
+
+    # Select the feature schema using only the earliest training fold, never future folds.
+    features = select_live_features(train_df.iloc[folds[0][0]], CANDIDATE_FEATURES[sport])
     if not features:
         return {"market": market, "status": "SKIPPED_NO_VALID_FEATURES"}
 
-    medians = {c: float(pd.to_numeric(train_df[c], errors="coerce").median()) for c in features}
-    X_train = np.column_stack(
-        [pd.to_numeric(train_df[c], errors="coerce").fillna(medians[c]).to_numpy() for c in features]
-    )
+    X_train = np.column_stack([pd.to_numeric(train_df[c], errors="coerce").to_numpy() for c in features])
     y_train = train_df["actual_value"].astype(float).to_numpy()
     w_train = train_df["season"].map(TRAIN_SEASON_WEIGHTS).fillna(1.0).to_numpy()
-
-    X_val = np.column_stack(
-        [pd.to_numeric(val_df[c], errors="coerce").fillna(medians[c]).to_numpy() for c in features]
-    )
+    X_val = np.column_stack([pd.to_numeric(val_df[c], errors="coerce").to_numpy() for c in features])
     y_val = val_df["actual_value"].astype(float).to_numpy()
     baseline_val = val_df["prior_10g_avg"].astype(float).to_numpy()
 
-    tscv = TimeSeriesSplit(n_splits=5)
-    pipe = Pipeline([
+    # Search around the entire pipeline: imputation and scaling fit inside each fold.
+    search = GridSearchCV(Pipeline([
+        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
         ("scaler", StandardScaler()),
-        ("ridge", RidgeCV(alphas=np.logspace(-2, 4, 30), cv=tscv)),
-    ])
-    pipe.fit(X_train, y_train, ridge__sample_weight=w_train)
+        ("ridge", Ridge()),
+    ]), {"ridge__alpha": np.logspace(-2, 4, 30)}, cv=folds, scoring="r2", error_score="raise")
+    search.fit(X_train, y_train, ridge__sample_weight=w_train)
+    pipe = search.best_estimator_
+    medians = dict(zip(features, pipe.named_steps["imputer"].statistics_))
 
     pred_train = np.maximum(pipe.predict(X_train), 0.05)
     pred_val = np.maximum(pipe.predict(X_val), 0.05)
@@ -286,12 +357,47 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
 
     brier = float(np.mean((p_over - y_over) ** 2))
     base_rate = float(np.mean(y_over))
+    # Holdout-oracle Brier: descriptive diagnostic only. Never controls gate_passed.
     baseline_brier = float(np.mean((base_rate - y_over) ** 2))
 
-    gate_passed = (model_rmse < base_rmse) and (brier < baseline_brier) and (abs(within_1sd - theo_1sd) <= 0.08)
+    # Freeze comparator on training outcomes using the same strict-over target.
+    # Real-line and pseudo-line samples cannot substitute for one another.
+    if has_real_lines:
+        baseline_rows = train_df[train_df["closing_line"].notnull()]
+        baseline_lines = baseline_rows["closing_line"].astype(float).to_numpy()
+    else:
+        baseline_rows = train_df
+        baseline_lines = baseline_rows["prior_10g_avg"].astype(float).to_numpy()
+    frozen_n = int(len(baseline_rows))
+    frozen_rate = None
+    frozen_brier = None
+    if frozen_n >= 30:
+        frozen_rate = float(np.mean(baseline_rows["actual_value"].astype(float).to_numpy() > baseline_lines))
+        frozen_brier = float(np.mean((frozen_rate - y_over) ** 2))
+
+    # Holdout rows used for eligibility must have complete active features.
+    # Pipeline median fill must not silently qualify incomplete actual-line evidence.
+    # Inspect pre-imputation NaNs on the ENTIRE holdout matrix (all X_val), not only
+    # the real-line subset: missing features outside the priced subset still hold
+    # the cohort. Pseudo-line diagnostics never enter candidate certification.
+    if len(X_val):
+        holdout_incomplete_frac = float(np.mean(np.any(np.isnan(X_val), axis=1)))
+    else:
+        holdout_incomplete_frac = 1.0
+    holdout_inputs_complete = holdout_incomplete_frac == 0.0
+
+    gate_passed = bool(has_real_lines) and evaluate_candidate_gate(
+        model_rmse=model_rmse,
+        baseline_rmse=base_rmse,
+        within_1sd=within_1sd,
+        theo_1sd=theo_1sd,
+        brier=brier,
+        frozen_brier=frozen_brier,
+        holdout_inputs_complete=holdout_inputs_complete,
+    )
 
     scaler: StandardScaler = pipe.named_steps["scaler"]
-    ridge: RidgeCV = pipe.named_steps["ridge"]
+    ridge: Ridge = pipe.named_steps["ridge"]
 
     return {
         "market": market,
@@ -301,7 +407,8 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
         "train_rows": int(len(train_df)),
         "val_rows": int(len(val_df)),
         "active_features": features,
-        "ridge_alpha": round(float(ridge.alpha_), 5),
+        "validation_protocol": "GROUPED_UTC_DAY_FOLD_PREPROCESSING_V1",
+        "ridge_alpha": round(float(ridge.alpha), 5),
         "intercept": round(float(ridge.intercept_), 5),
         "std_coefs": {f: round(float(c), 5) for f, c in zip(features, ridge.coef_)},
         "scaler_mean": {f: round(float(m), 5) for f, m in zip(features, scaler.mean_)},
@@ -319,21 +426,51 @@ def calibrate_market(df_sport: pd.DataFrame, sport: Sport, market: str) -> dict:
             "theo_1sd_coverage": round(theo_1sd, 4),
             "brier_score": round(brier, 5),
             "baseline_brier": round(baseline_brier, 5),
+            "holdout_oracle_brier": round(baseline_brier, 5),
+            "frozen_baseline_n": frozen_n,
+            "frozen_baseline_rate": frozen_rate,
+            "frozen_baseline_brier": round(frozen_brier, 5) if frozen_brier is not None else None,
+            "holdout_inputs_complete": holdout_inputs_complete,
+            "holdout_incomplete_frac": round(holdout_incomplete_frac, 5),
             "line_eval_mode": line_eval_mode,
         },
     }
 
 
-def run_calibration(train_dir: Path, run_id: str, out_dir: Path, sports: list[Sport]) -> None:
+def run_calibration(
+    train_dir: Path,
+    run_id: str,
+    out_dir: Path,
+    sports: list[Sport],
+    source_provenance_verifier: SourceProvenanceVerifier | None = None,
+) -> None:
+    if source_provenance_verifier is None:
+        raise RuntimeError(
+            "OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED: trusted source-capture/rights verifier is unavailable; refusing to fit."
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     receipt = json.loads((train_dir / f"feeder_receipt_{run_id}.json").read_text())
 
     for sport in sports:
         pq_path = train_dir / f"wow_{sport}_train_{run_id}.parquet"
         actual_sha = sha256_file(pq_path)
-        expected_sha = receipt["outputs"][sport]["sha256"]
+        sport_output = receipt.get("outputs", {}).get(sport, {})
+        expected_sha = sport_output.get("sha256")
         if actual_sha != expected_sha:
             raise RuntimeError(f"SHA-256 mismatch for {pq_path.name}! Refusing to train.")
+        raw_provenance = sport_output.get("source_provenance")
+        if not isinstance(raw_provenance, dict):
+            raise RuntimeError(
+                "OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED: feeder receipt lacks source_provenance."
+            )
+        verification = source_provenance_verifier(sport, raw_provenance, run_id, actual_sha)
+        provenance_errors = source_provenance_verification_errors(
+            sport, verification, raw_provenance, run_id, actual_sha
+        )
+        if provenance_errors:
+            raise RuntimeError(
+                "OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED: " + "; ".join(provenance_errors)
+            )
 
         df = read_parquet_safe(pq_path)
         markets = sorted(df["stat_category"].dropna().unique().tolist())
@@ -351,6 +488,7 @@ def run_calibration(train_dir: Path, run_id: str, out_dir: Path, sports: list[Sp
             "sport": sport,
             "source_run_id": run_id,
             "source_parquet_sha256": actual_sha,
+            "source_provenance": asdict(verification),
             "trained_seasons": ["24/25", "25/26"],
             "holdout_season": "26/27",
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
