@@ -200,6 +200,9 @@ class SportBindingSnapshot:
     calibrators: tuple[CalibratorRecord, ...] = ()
     certification: CertificationBindingRecord | None = None
     predictions: tuple[PredictionPublishabilityRecord, ...] = ()
+    # MLB rows carry the frozen spec id as model_artifact_id; a spec whose latest
+    # wow_mlb_publication_ratification decision is RATIFIED is publication authority.
+    ratified_publication_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -440,6 +443,8 @@ def audit_sport_binding_consistency(
     for pred in snapshot.predictions:
         if not pred.row_probability_publishable:
             continue
+        if (pred.model_artifact_id or "") in snapshot.ratified_publication_ids:
+            continue
         joined = artifact_by_id.get(pred.model_artifact_id or "")
         if joined is None or not joined.probability_publishable:
             contradiction_ids.append(pred.prediction_id)
@@ -635,6 +640,32 @@ _PUBLISHABLE_ARTIFACT_FIELDS: dict[str, str] = {
     ),
 }
 
+MLB_RATIFICATION_STATUS = "MLB_PUBLICATION_RATIFIED"
+
+
+def _latest_mlb_ratified_spec_ids(db: Any) -> dict[str, str]:
+    """Spec ids whose latest MLB publication decision is RATIFIED -> ratification_id."""
+    rows = _paginated_select(
+        db,
+        "wow_mlb_publication_ratification",
+        "ratification_id,spec_id,decision,probability_publishable,created_at",
+        order_by="ratification_id",
+    )
+    latest: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        spec_id = _norm_text(row.get("spec_id"))
+        if not spec_id:
+            continue
+        key = (str(row.get("created_at") or ""), str(row.get("ratification_id") or ""))
+        current = latest.get(spec_id)
+        if current is None or key > (str(current.get("created_at") or ""), str(current.get("ratification_id") or "")):
+            latest[spec_id] = row
+    return {
+        spec_id: str(row.get("ratification_id"))
+        for spec_id, row in latest.items()
+        if str(row.get("decision") or "").upper() == "RATIFIED" and row.get("probability_publishable") is True
+    }
+
 
 def _artifact_record(row: Mapping[str, Any], sport: str) -> FittedArtifactRecord:
     return FittedArtifactRecord(
@@ -665,6 +696,7 @@ def load_sport_binding_snapshot(
     calibrators: list[CalibratorRecord] = []
     certification: CertificationBindingRecord | None = None
     predictions: list[PredictionPublishabilityRecord] = []
+    mlb_baseline_spec_by_artifact: dict[str, str | None] = {}
 
     artifact_table = spec.get("artifact_table")
     if artifact_table == "wow_basketball_team_event_model_artifacts":
@@ -717,10 +749,14 @@ def load_sport_binding_snapshot(
             db,
             artifact_table,
             "artifact_id,sport,model_artifact_version,lifecycle_state,active,promoted,"
-            "probability_publishable,calibrator_id,certification_id,created_at",
+            "probability_publishable,calibrator_id,certification_id,created_at,"
+            "baseline_spec_id:artifact_payload->>baseline_spec_id",
             order_by="created_at",
             limit=artifact_limit,
         )
+        mlb_baseline_spec_by_artifact = {
+            str(row["artifact_id"]): _norm_text(row.get("baseline_spec_id")) for row in rows
+        }
         for row in rows:
             artifacts.append(
                 FittedArtifactRecord(
@@ -870,13 +906,36 @@ def load_sport_binding_snapshot(
                 )
             )
 
+    ratified_publication_ids: frozenset[str] = frozenset()
+    if norm_sport == "MLB":
+        ratified = _latest_mlb_ratified_spec_ids(db)
+        ratified_publication_ids = frozenset(ratified)
+        if certification is None:
+            ratified_runtime = [
+                a for a in artifacts
+                if _is_runtime_champion(a)
+                and mlb_baseline_spec_by_artifact.get(a.artifact_id) in ratified
+            ]
+            if len(ratified_runtime) == 1:
+                artifact = ratified_runtime[0]
+                certification = CertificationBindingRecord(
+                    sport=norm_sport,
+                    certification_id=ratified[mlb_baseline_spec_by_artifact[artifact.artifact_id]],
+                    artifact_id=artifact.artifact_id,
+                    model_artifact_version=artifact.model_artifact_version,
+                    certification_status=MLB_RATIFICATION_STATUS,
+                    probability_publishable=True,
+                )
+
     # Rows can reference artifacts older than the newest ``artifact_limit``;
     # load those by id so a valid older join is not reported as unjoined.
     backfill_fields = _PUBLISHABLE_ARTIFACT_FIELDS.get(artifact_table or "")
     if backfill_fields and predictions:
         loaded_ids = {a.artifact_id for a in artifacts}
         missing_ids = sorted(
-            {p.model_artifact_id for p in predictions if p.model_artifact_id} - loaded_ids
+            {p.model_artifact_id for p in predictions if p.model_artifact_id}
+            - loaded_ids
+            - ratified_publication_ids
         )
         for offset in range(0, len(missing_ids), ID_CHUNK_SIZE):
             chunk = missing_ids[offset:offset + ID_CHUNK_SIZE]
@@ -895,6 +954,7 @@ def load_sport_binding_snapshot(
         calibrators=tuple(calibrators),
         certification=certification,
         predictions=tuple(predictions),
+        ratified_publication_ids=ratified_publication_ids,
     )
 
 

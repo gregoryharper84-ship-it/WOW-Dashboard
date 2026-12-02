@@ -529,3 +529,102 @@ def test_db_adapter_counts_every_contradiction_and_joins_older_artifacts():
     assert report["summary"]["total_publication_contradiction_rows"] == 1_741
     assert report["read_only"] is True
     assert report["can_execute"] is False
+
+
+MLB_SPEC_ID = "d233092f-3d73-4986-8d76-33f51a9a4fee"
+MLB_ARTIFACT_ID = "c547a3c5-eee6-4115-ac0a-b772b09423fd"
+
+
+def _mlb_fake_db(ratifications: list[dict[str, Any]]) -> _FakeDB:
+    return _FakeDB(
+        {
+            "wow_mlb_event_fitted_model_artifacts": [
+                {
+                    "artifact_id": MLB_ARTIFACT_ID,
+                    "sport": "MLB",
+                    "model_artifact_version": "MLB_V16_V2D_CONTEXT_SHARED_SIM_R1",
+                    "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+                    "active": True,
+                    "promoted": True,
+                    "probability_publishable": False,
+                    "created_at": "2026-09-01T02:16:35+00:00",
+                    "baseline_spec_id": MLB_SPEC_ID,
+                },
+            ],
+            "wow_mlb_publication_ratification": ratifications,
+            "wow_event_predictions": [
+                {
+                    "event_prediction_id": f"mlb-{i:03d}",
+                    "sport": "MLB",
+                    "model_artifact_id": MLB_SPEC_ID,
+                    "probability_publishable": True,
+                    "calibration_health_status": "PASS",
+                }
+                for i in range(161)
+            ],
+        }
+    )
+
+
+def _ratification(ratification_id: str, decision: str, created_at: str) -> dict[str, Any]:
+    return {
+        "ratification_id": ratification_id,
+        "spec_id": MLB_SPEC_ID,
+        "decision": decision,
+        "probability_publishable": decision == "RATIFIED",
+        "created_at": created_at,
+    }
+
+
+def test_mlb_rows_bound_to_ratified_spec_are_not_contradictions():
+    snapshot = SportBindingSnapshot(
+        sport="MLB",
+        predictions=(
+            PredictionPublishabilityRecord(
+                prediction_id="mlb-ratified-1",
+                sport="MLB",
+                model_artifact_id=MLB_SPEC_ID,
+                row_probability_publishable=True,
+            ),
+        ),
+        ratified_publication_ids=frozenset({MLB_SPEC_ID}),
+    )
+
+    result = audit_sport_binding_consistency(snapshot)
+    assert ROW_PUBLISHABLE_ARTIFACT_NOT_PUBLISHABLE not in result.blockers
+    assert result.publication_contradictions.contradiction_row_count == 0
+
+
+def test_db_adapter_binds_mlb_to_latest_publication_ratification():
+    fake_db = _mlb_fake_db(
+        [
+            _ratification("rat-1", "RATIFIED", "2026-09-03T02:48:15+00:00"),
+            _ratification("rat-3", "RATIFIED", "2026-09-03T16:08:39+00:00"),
+            _ratification("rat-2", "RATIFIED", "2026-09-03T15:30:49+00:00"),
+        ]
+    )
+
+    report = run_certification_binding_consistency_audit(fake_db, sports=("MLB",))
+    mlb = report["sports"]["MLB"]
+    assert mlb["consistency_status"] == CONSISTENT
+    assert mlb["binding_state"] == BINDING_CURRENT
+    assert mlb["certification_id"] == "rat-3"
+    assert mlb["certification_bound_artifact_id"] == MLB_ARTIFACT_ID
+    assert mlb["publication_contradictions"]["contradiction_row_count"] == 0
+    assert report["can_execute"] is False
+
+
+def test_db_adapter_flags_mlb_rows_after_ratification_is_revoked():
+    fake_db = _mlb_fake_db(
+        [
+            _ratification("rat-1", "RATIFIED", "2026-09-03T02:48:15+00:00"),
+            _ratification("rat-2", "REVOKED", "2026-11-01T00:00:00+00:00"),
+        ]
+    )
+
+    report = run_certification_binding_consistency_audit(fake_db, sports=("MLB",))
+    mlb = report["sports"]["MLB"]
+    assert mlb["consistency_status"] == BLOCKED
+    assert NO_CERTIFICATION_ROW in mlb["blockers"]
+    assert ROW_PUBLISHABLE_ARTIFACT_NOT_PUBLISHABLE in mlb["blockers"]
+    assert mlb["publication_contradictions"]["contradiction_row_count"] == 161
