@@ -85,6 +85,11 @@ Each was first reproduced as a failing regression against real PostgreSQL, then 
 
 - Reviewer GitHub reads (PR, files, diff) use a read-only QA App installation token (contents, pull requests and checks: read) minted per run (#2956), so they no longer share the repository `GITHUB_TOKEN` hourly allowance. Check publication is unchanged and still uses the separate checks-only QA App token.
 
+## Phase B4 (2026-12-01, #2136): Gemini reviewer attestation canary
+
+- Gemini (`gemini-3.5-flash`, free tier) publishes the semantic verdict through the security review: a PASS was published on #2960, a REJECT is sticky per SHA, and findings are logged (#2961). The dedicated Reviewer App installation and Gemini credential pass the zero-inference preflight.
+- B4 runs the QA bridge path (review → Reviewer App attestation → verify) once, as an owner-allowlisted exact-head canary. Global activation (`WOW_QA_INDEPENDENT_REVIEW_ACTIVE`) stays off until the canary passes, the evaluation is complete, and repeated same-SHA inference is bounded.
+
 Timestamps that only *record* an event (`audit_log.at`, column defaults, `quarantined_at`) still use `now()`; none of them drives a decision.
 
 ## Design corrections (2026-11-30, hardening pass 2)
