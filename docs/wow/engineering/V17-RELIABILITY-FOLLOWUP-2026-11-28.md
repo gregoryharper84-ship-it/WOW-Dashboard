@@ -1,12 +1,12 @@
-# V17 reliability follow-up — first implementation increment (2026-11-28)
+# V17 reliability follow-up — integration repair selection (2026-11-28)
 
 - status: IMPLEMENTED_PENDING_INDEPENDENT_REVIEW
-- scope: reliability decision contracts only
+- scope: integration dispatch selection only
 - runtime_generation: V17_ACTIVE
 - terminal_authority: V17_TERMINAL_REDUCER
 - can_execute: false
 
-## Why these three
+## Why this lane
 
 The strategic follow-up roadmap ranks engineering reliability first, then
 governed model availability, then predictive quality. Before writing anything I
@@ -27,89 +27,27 @@ not duplicated:
 | Per-sport failure taxonomy | `v17/mlb_prospective_failure_taxonomy.py`, `docs`-declared `MODEL_*` semantics |
 | All-sport recovery proof preflight | `v17/all_sport_recovery_proof_matrix.py` |
 
-Three gaps were real, and each is a new file with no shared edit surface, so they
-can land and be reviewed independently.
+One gap survived that audit: the dispatcher had no rule for *which* pull a repair
+worker should target, and nothing stopped it from paying a worker to make a branch
+current when an existing lane already does that for free.
 
-## 1. Merge-starvation prevention (#2)
+## 1. Integration repair selection (#2)
 
 `v17/pr_integration_reservation.py`
 
-Grants exactly one integration window to the oldest eligible pull request, so
-"behind main" becomes a refresh task with a reserved slot instead of a repeated
-notice. The decision names whether the branch must be refreshed and whether
-acceptance must be re-obtained.
+Given one inventory of open pull requests, the module selects at most one pull
+that needs a real code repair, and reports whether a refresh is owed and who owns
+it. It is **stateless**: one inventory in, one decision out. Cross-run
+single-flight is the dispatcher job's concurrency group, not this module's claim.
 
-Key rule: required-check success recorded against an **older** head never selects
-a pull request. A stale green check is not evidence about the current head, which
-is exactly how completed work kept re-entering the queue.
+Key rule: required-check success recorded against an **older** head never selects a
+pull request. A stale green check is not evidence about the current head, which is
+exactly how completed work kept re-entering the queue.
 
 The controller still owns refresh, checks, merge and deployment; this module
-returns `can_execute: false` and no merge authorization. Unreadable or ambiguous
-evidence (unknown `behind_by`, duplicate PR numbers, malformed reservation,
-reservation for a moved head) fails closed with an exact blocker.
+returns `can_execute: false` and no merge authorization.
 
-## 2. Verified Decision Availability SLO (#5, deadline half of #7)
-
-`v17/verified_decision_availability.py`
-
-Measures whether eligible candidates actually received a valid, publishable,
-calibrated output before their event began, using the six roadmap metrics:
-action completion, model-ready coverage, publishable probability rate, deadline
-completion, repeated-blocker rate and user-facing availability.
-
-Honesty rules: an unattested scope, missing event start, untimestamped scored
-row, or a publishable claim without a scored output yields `None` plus a finding —
-never `0`, never a pass. `evaluate_availability_targets` reports `UNKNOWN` for an
-absent target or unmeasured metric and never infers a threshold.
-
-`failure_classes` preserves the six native causes (`CAPABILITY_ABSENT`,
-`INPUTS_MISSING`, `REGISTRY_FAILURE`, `SCORING_FAILURE`, `ACTION_FAILURE`,
-`CERTIFICATION_HOLD`) so a blocked candidate is attributable to an owner instead
-of being collapsed into model unavailability (#6).
-
-## 3. Deadline-aware recovery priority (#7)
-
-`v17/deadline_aware_recovery_priority.py`
-
-Ranks recovery tasks by (1) whether repair can still finish before the earliest
-blocked event, (2) blocked-candidate count, (3) shared-producer status, (4)
-nearest deadline, (5) stable task identity. Ordering is lexicographic over
-attested evidence rather than a synthetic score, so every rank is explainable.
-
-A task whose events have all started is reported as `MISSED_DEADLINE` and listed
-in `expired_tasks`; it is never silently dropped or falsely closed. Malformed
-tasks are reported under `blocked`, not skipped.
-
-## 4. Dispatcher wiring (added after independent review of the selector)
-
-`.github/workflows/wow-v17-engineering-provider-dispatcher.yml`
-
-The selector is now callable from the dispatcher behind an explicit flag, so it
-is used rather than archived:
-
-| Flag | Behaviour |
-| --- | --- |
-| `integration_selector: "off"` (default) | No GitHub evidence read; a `DISABLED` receipt is written so the artifact is always complete. Routing is byte-for-byte the previous path. |
-| repo variable `WOW_INTEGRATION_RESERVATION_ENABLED=true` | Scheduled runs evaluate in `report` mode: reservation receipt, no provider spend. |
-| `integration_selector: report` | Manual evaluation, no provider spend. |
-| `integration_selector: dispatch` | Evaluation plus a scoped dispatch to the reserved pull **when it needs a code repair**, using the workers' existing `repair_pr` / `repair_head_sha` inputs. A pure refresh is never dispatched. |
-
-Why this is additive rather than a second controller:
-
-- The step is `continue-on-error: true`, so a selector fault degrades to today's
-  routing and never blocks provider admission. No gate reads its outcome.
-- The existing OpenAI and Anthropic dispatch steps keep every original gate and
-  only gain `&& steps.integration.outputs.dispatch_repair != 'true'`, so exactly
-  one worker starts per run. Gemini, Cursor and SURVIVAL lanes are untouched.
-- Repair dispatch reuses the sanctioned exact-head same-branch repair inputs; it
-  does not merge, push, update branches or bypass branch protection.
-- The single-writer mutex (`wow-v17-engineering-implementation-single-writer`) is
-  unchanged, as is `can_execute: false` in every receipt.
-- Receipt validation only tightens: an enabled receipt must be governance-clean
-  (`can_execute == false`, `V17_TERMINAL_REDUCER`, boolean decision flags), and a
-  claimed repair dispatch must have succeeded.
-
-### Overlap with `wow-v17-engineering-pr-keep-current`
+### Repair, not refresh
 
 `wow-v17-engineering-pr-keep-current` already keeps open, non-draft
 `wow-engineering[bot]` PRs current by calling `PUT /pulls/{n}/update-branch` with
@@ -122,14 +60,13 @@ comment routed to a human or the recovery planner.
 Its selection is narrower than "behind main": it resolves candidates with the
 exact login `wow-engineering[bot]` (`ENGINEERING_BOT_LOGIN`), open and non-draft,
 reported `mergeable_state == "behind"`. An ordinary-author PR is never read by
-that sweep, so the receipt must not credit it there.
-
-The selector imports `ENGINEERING_BOT_LOGIN` from `engineering_pr_keep_current.py`
-rather than re-declaring the login, so the credited owner and the lane that actually
-selects the pull cannot drift apart.
+that sweep, so the receipt must not credit it there. The selector imports
+`ENGINEERING_BOT_LOGIN` from `engineering_pr_keep_current.py` rather than
+re-declaring the login, so the credited owner and the lane that actually selects
+the pull cannot drift apart.
 
 Therefore **dispatching a paid provider worker merely to make a branch current
-would duplicate an existing lane**. Dispatch mode is narrowed accordingly, and the
+would duplicate an existing lane**. Dispatch is narrowed accordingly, and the
 refresh owner is claimed only where the sweep would actually see the pull:
 
 | Pull state | Author | Owner | Paid worker? |
@@ -147,15 +84,53 @@ not attested as `behind` is likewise not credited
 
 So `requires_code_repair` — not `requires_refresh`, and not
 `requires_fresh_acceptance` — is the only thing that can set `dispatch_repair`.
-Refresh-only reservations are still selected and reported, because starvation is a
-priority question; they simply never spend provider credits, and an ordinary-author
-behind pull is surfaced for a human/recovery decision rather than auto-refreshed.
+Refresh-only pulls are still selected and reported, so their age stays visible;
+they simply never spend provider credits, and an ordinary-author behind pull is
+surfaced for a human/recovery decision rather than auto-refreshed.
 
-Fail-closed evidence rules: `BEHIND` and `DIRTY` read `compare` for `behind_by`; a
-non-comparable merge state (`UNKNOWN`, absent) is unattested and cannot select the
-pull; an unrecognised merge-state string blocks the inventory. `dispatch_repair`
-is only ever true in `dispatch` mode, for a pull with attested code-repair work,
-with a writing provider (`openai`/`anthropic`).
+### Fail-closed evidence, per pull
+
+`BEHIND` and `DIRTY` read `compare` for `behind_by`; a non-comparable merge state
+(`UNKNOWN`, absent) is unattested. An unrecognised merge-state string, a missing
+author, a missing `gh` head SHA or a stale check rollup is unattested too.
+
+Unattested evidence **excludes that pull** and keeps its exact blocker in the
+receipt's `excluded` list. It does not decide the run. GitHub reports merge state
+lazily, so a single `UNKNOWN` pull would otherwise have disabled selection for the
+whole inventory; instead the rest of the inventory is still evaluated, and the
+workflow surfaces `excluded` as a count.
+
+A run reports `BLOCKED_EVIDENCE` only when there is no usable inventory at all (an
+unreadable or non-sequence payload). Duplicate PR numbers are excluded rather than
+treated as a fatal ambiguity, since neither copy can be attested as *the* pull.
+`dispatch_repair` is only ever true in `dispatch` mode, for a selected pull with
+attested code-repair work, with a writing provider (`openai`/`anthropic`).
+
+### Dispatcher wiring
+
+`.github/workflows/wow-v17-engineering-provider-dispatcher.yml`
+
+| Flag | Behaviour |
+| --- | --- |
+| `integration_selector: "off"` (default) | No GitHub evidence read; a `DISABLED` receipt is written so the artifact is always complete. Routing is byte-for-byte the previous path. |
+| repo variable `WOW_INTEGRATION_RESERVATION_ENABLED=true` | Scheduled runs evaluate in `report` mode: selection receipt, no provider spend. The variable name is retained so an owner-visible setting does not silently change meaning. |
+| `integration_selector: report` | Manual evaluation, no provider spend. |
+| `integration_selector: dispatch` | Evaluation plus a scoped dispatch to the selected pull **when it needs a code repair**, using the workers' existing `repair_pr` / `repair_head_sha` inputs. A pure refresh is never dispatched. |
+
+Why this is additive rather than a second controller:
+
+- The step is `continue-on-error: true`, so a selector fault degrades to today's
+  routing and never blocks provider admission. No gate reads its outcome.
+- The existing OpenAI and Anthropic dispatch steps keep every original gate and
+  only gain `&& steps.integration.outputs.dispatch_repair != 'true'`, so exactly
+  one worker starts per run. Gemini, Cursor and SURVIVAL lanes are untouched.
+- Repair dispatch reuses the sanctioned exact-head same-branch repair inputs; it
+  does not merge, push, update branches or bypass branch protection.
+- The single-writer mutex (`wow-v17-engineering-implementation-single-writer`) is
+  unchanged, as is `can_execute: false` in every receipt.
+- Receipt validation only tightens: an enabled receipt must be governance-clean
+  (`can_execute == false`, `V17_TERMINAL_REDUCER`, boolean decision flags), and a
+  claimed repair dispatch must have succeeded.
 
 ### Governance trust roots (CODEOWNERS)
 
@@ -164,35 +139,53 @@ Because the selector credits `wow-v17-engineering-pr-keep-current`, it imports
 the login. That import is real: `governance_trust_roots()` walks each governance
 workflow's file references and their local import closure, so both
 `pr_integration_reservation.py` (referenced by the dispatcher) and, through it,
-`engineering_pr_keep_current.py` are now owner-approval trust roots. Both are listed
+`engineering_pr_keep_current.py` are owner-approval trust roots. Both are listed
 in `.github/CODEOWNERS` and `v17/agent_identity/CODEOWNERS.proposed`; the drift tests
 in `test_v17_agent_identity_policy.py` fail if either entry is removed. This adds a
 reviewer to those files and weakens no gate.
+
+## What was cut, and why
+
+The first draft of this work also shipped a verified-decision-availability SLO
+(`v17/verified_decision_availability.py`) and a deadline-aware recovery ordering
+(`v17/deadline_aware_recovery_priority.py`), plus a reservation lifecycle inside
+the selector. All three were removed before this could be enabled:
+
+| Removed | Why |
+| --- | --- |
+| Reservation lifecycle: `--active-reservation-file`, `--reservation-seconds`, expiry, `CONTINUE_ACTIVE_RESERVATION`, `RELEASE_AND_REASSIGN`, moved-head release | No run ever passed a reservation in, so every one of those branches existed only for tests. The dispatcher's concurrency group already serialises runs, so the vocabulary promised single-flight the system did not implement. |
+| `v17/verified_decision_availability.py` + tests | No production caller. A metric module nothing feeds is inventory, not capability. |
+| `v17/deadline_aware_recovery_priority.py` + tests | No production caller; the hourly recovery cadence still orders its own work. |
+| Per-pull `pulls` projection with its `status`/`blockers` fields, the `_STATE_BLOCKERS` map that fed it, `CAN_EXECUTE`, and 13 unused `__all__` names | Nothing read them. `excluded`, `waiting` and `starvation_risk` are the per-pull outputs the receipt and the dispatcher actually use. |
+
+Net effect: production modules 1,163 → 573 lines, their tests 946 → 716 lines, and
+474 lines of module code deleted outright. The retained 573 lines are the
+classification, the fail-closed normaliser, the owner attribution and the receipt —
+the parts that actually decide a dispatch.
 
 ## Invariants held
 
 - `can_execute=false` in every return value and receipt; no live execution path.
 - No probability, calibration, ranking or publication behavior is touched.
 - No model absence is relabelled as an input problem, or the reverse.
-- The Python modules perform no network, merge, push, branch-update or deploy side
+- The Python module performs no network, merge, push, branch-update or deploy side
   effect; GitHub reads and the optional worker dispatch live only in the workflow
   step, and dispatch reuses the workers' existing exact-head repair inputs.
-- Missing, unattested or ambiguous evidence fails closed with an exact reason.
+- Unattested or ambiguous evidence never selects a pull, and its exact reason is
+  never dropped from the receipt.
 
 ## Verification
 
 All runs are from `artifacts/wow-engine` with `PYTHONPATH=.`.
 
-**Targeted — the files this follow-up owns or changes (101 passed):**
+**Targeted — the selector and the identity it shares (80 passed):**
 
 ```
 test_v17_pr_integration_reservation.py
 test_v17_pr_integration_reservation_wiring.py
 test_v17_dispatcher_integration_selector.py
-test_v17_verified_decision_availability.py
-test_v17_deadline_aware_recovery_priority.py
 test_v17_engineering_pr_keep_current.py   # shared ENGINEERING_BOT_LOGIN identity
--> 101 passed
+-> 80 passed
 ```
 
 The last file is in this set because the selector no longer restates the bot login;
@@ -209,17 +202,14 @@ test_v17_global_engineering_app_adoption.py
 -> 217 passed
 ```
 
-**Combined governance + reliability (the four governance files above plus
-`test_v17_pr_integration_reservation.py`, `..._wiring.py`,
-`test_v17_dispatcher_integration_selector.py` and
-`test_v17_engineering_pr_keep_current.py`) — 295 passed.** The SLO and recovery
-priority suites are covered by the 101-passed targeted run instead.
+**Combined governance + selector wiring (the four governance files above plus the
+three selector files) — 269 passed.**
 
 **Broad — every workflow, dispatch and concurrency contract in the engine (33
 files matching `test_*workflow*.py`, `test_*dispatch*.py`, `test_*concurrency*.py`):**
 
 ```
--> 385 passed, 22 subtests passed
+-> 386 passed, 22 subtests passed
 ```
 
 **Adjacent contracts outside those globs (70 passed):**
@@ -233,7 +223,8 @@ test_v17_exact_p1_bootstrap.py
 ```
 
 **No syntax or static breakage:** the dispatcher workflow parses as YAML and all 14
-of its `run:` blocks pass `bash -n`; the three new modules pass `py_compile`.
+of its `run:` blocks pass `bash -n`; the selector module passes `py_compile`. The
+workflow contract test also asserts that no reservation flag is wired.
 
 **Both import paths resolve:** a package import yields
 `pr_integration_reservation.ENGINEERING_BOT_LOGIN is
@@ -243,7 +234,7 @@ artifacts/wow-engine/v17/pr_integration_reservation.py select --mode off`) exits
 The `except ImportError` fallback is load-bearing: a relative import alone under
 direct execution raises `attempted relative import with no known parent package`.
 
-**CODEOWNERS coverage now includes both files.** Importing the login makes
+**CODEOWNERS coverage includes both files.** Importing the login makes
 `engineering_pr_keep_current.py` part of the governance trust-root closure, and the
 selector was already one as a workflow reference. `.github/CODEOWNERS` and
 `v17/agent_identity/CODEOWNERS.proposed` both list
@@ -265,9 +256,12 @@ weakens no gate.
 
 ## Next ranked work
 
-1. Run one authorized `report` dispatch on protected main, confirm the receipt
-   matches live PR state, then decide whether to enable the repository variable.
-2. Feed the availability SLO from the real Action/ledger inventory in
+1. Run one authorized `report` dispatch on protected main over the real open-PR
+   inventory and read `selected_pull_number`. If it picks a pull a human would
+   pick, twice, decide whether to enable the repository variable; if it picks an
+   abandoned old pull, delete this lane instead of enabling it.
+2. Decide which component owns PR selection: this selector or the picker already
+   inside `wow-v17-24h-engineering-closure-loop.yml`. Two pickers with two
+   opinions is the next real defect.
+3. If a consumer for availability metrics appears, rebuild it against
    `product_outcome_acceptance` rather than a separate caller-supplied list.
-3. Wire `prioritize_recovery_tasks` into the hourly recovery cadence so
-   `MISSED_DEADLINE` work stops consuming slots.

@@ -57,7 +57,7 @@ on:
       integration_selector:
         description: >-
           Merge-starvation selector. off keeps today's routing; report records the
-          reservation receipt; dispatch also targets the reserved PR with the
+          selection receipt; dispatch also targets the selected PR with the
           existing exact-head repair inputs. Never merges.
         required: false
         default: "off"
@@ -123,8 +123,8 @@ jobs:
       remote_fence: ${{ steps.remote_fence.outcome }}
       target_incident: ${{ steps.route.outputs.target_incident }}
       lease_group: ${{ steps.route.outputs.lease_group }}
-      integration_reservation_status: ${{ steps.integration.outputs.status }}
-      integration_reserved_pull: ${{ steps.integration.outputs.reserved_pull }}
+      integration_selector_status: ${{ steps.integration.outputs.status }}
+      integration_selected_pull: ${{ steps.integration.outputs.selected_pull }}
       allow_new_assignment: ${{ steps.route.outputs.action == 'SURVIVAL' && steps.route.outputs.independent_fallback_allowed == 'true' }}
 
     steps:
@@ -649,8 +649,10 @@ jobs:
             --route-receipt "$RUNNER_TEMP/provider-route.json" \
             --output "$RUNNER_TEMP/wow-ai-resource-pressure.json"
 
-      # Merge-starvation prevention (#2). Read-only selection of the single pull
-      # request that owns the next integration window.
+      # Integration repair selection (#2). Read-only selection of the single pull
+      # request that owns the next repair dispatch. The selector is stateless: it
+      # reads one inventory per run, so single-flight across runs is this job's
+      # concurrency group, not the selector's.
       #
       # Overlap with wow-v17-engineering-pr-keep-current: that lane updates
       # behind-main PRs with an App token, and an App-token update triggers the
@@ -662,8 +664,9 @@ jobs:
       # repair: a merge conflict, or failing required checks on the current head.
       # No branch update, no merge, no bypass, and no change to provider routing
       # gates: a selector failure degrades to today's behaviour instead of blocking
-      # dispatch.
-      - name: Select integration reservation
+      # dispatch. Unattested evidence excludes only that pull and keeps its exact
+      # blocker in the receipt, so one cloudy pull cannot blind the inventory.
+      - name: Select integration repair candidate
         id: integration
         if: steps.route.outcome == 'success'
         continue-on-error: true
@@ -675,7 +678,7 @@ jobs:
           ROUTE_PROVIDER: ${{ steps.route.outputs.provider }}
         run: |
           set -euo pipefail
-          receipt="$RUNNER_TEMP/integration-reservation.json"
+          receipt="$RUNNER_TEMP/integration-selection.json"
           mode="${INTEGRATION_SELECTOR:-off}"
           if [ "$mode" = "off" ] && [ "${RESERVATION_ENABLED:-false}" = "true" ]; then
             mode=report
@@ -699,7 +702,7 @@ jobs:
               merge_state=$(jq -r '.mergeStateStatus // empty' <<<"$item")
               # GitHub reports BEHIND lazily; an UNKNOWN/absent merge state is
               # not evidence that the branch is current, so it stays unattested
-              # and the selector fails closed instead of selecting that pull.
+              # and the selector excludes that pull instead of selecting it.
               case "$merge_state" in
                 BEHIND|DIRTY)
                   # DIRTY is a real conflict, but its base distance is still read
@@ -735,8 +738,9 @@ jobs:
           jq -e 'type == "object" and .can_execute == false' "$receipt" >/dev/null
           {
             echo "status=$(jq -r '.status' "$receipt")"
-            echo "reserved_pull=$(jq -r '.selected_pull_number // ""' "$receipt")"
-            echo "reserved_head=$(jq -r '.reserved_head_sha // ""' "$receipt")"
+            echo "selected_pull=$(jq -r '.selected_pull_number // ""' "$receipt")"
+            echo "selected_head=$(jq -r '.selected_head_sha // ""' "$receipt")"
+            echo "excluded=$(jq -r '.excluded | length' "$receipt")"
             echo "dispatch_repair=$(jq -r '.dispatch_repair // false' "$receipt")"
             echo "requires_code_repair=$(jq -r '.requires_code_repair // false' "$receipt")"
             echo "requires_refresh=$(jq -r '.requires_refresh // false' "$receipt")"
@@ -788,7 +792,7 @@ jobs:
             -f target_incident="$TARGET_INCIDENT" \
             -f lease_group="$LEASE_GROUP"
 
-      # Only fires for a reserved pull that needs a code repair (merge conflict or
+      # Only fires for a selected pull that needs a code repair (merge conflict or
       # failing required checks) in dispatch mode, with routing already on a writing
       # provider. A behind-main wow-engineering[bot] pull is left to
       # wow-v17-engineering-pr-keep-current, which updates it with an App token and
@@ -798,15 +802,15 @@ jobs:
       # silently paid for here. This replaces the generic dispatch for this run, so
       # no second worker is started; the existing single-writer mutex inside the
       # worker is unchanged.
-      - name: Dispatch reserved integration repair
+      - name: Dispatch selected integration repair
         id: dispatch_repair
         if: steps.integration.outputs.dispatch_repair == 'true' && steps.route.outputs.action == 'DISPATCH' && steps.remote_fence.outcome == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PROVIDER: ${{ steps.route.outputs.provider }}
-          REPAIR_PR: ${{ steps.integration.outputs.reserved_pull }}
-          REPAIR_HEAD: ${{ steps.integration.outputs.reserved_head }}
+          REPAIR_PR: ${{ steps.integration.outputs.selected_pull }}
+          REPAIR_HEAD: ${{ steps.integration.outputs.selected_head }}
           TARGET_INCIDENT: ${{ steps.route.outputs.target_incident }}
           LEASE_GROUP: ${{ steps.route.outputs.lease_group }}
           PARENT_RUN_ID: ${{ steps.route.outputs.parent_run_id }}
@@ -829,7 +833,7 @@ jobs:
               gh workflow run wow-v17-claude-engineering-worker.yml \
                 --repo "$GITHUB_REPOSITORY" \
                 --ref main \
-                -f fallback_reason="INTEGRATION_RESERVATION:$REPAIR_REASON" \
+                -f fallback_reason="INTEGRATION_REPAIR:$REPAIR_REASON" \
                 -f parent_run_id="$PARENT_RUN_ID" \
                 -f repair_pr="$REPAIR_PR" \
                 -f repair_head_sha="$REPAIR_HEAD" \
@@ -986,7 +990,7 @@ jobs:
                   and (.refresh_owner_reason == null
                     or (.refresh_owner_reason | type == "string"))
                 ' "$INTEGRATION_RECEIPT" >/dev/null 2>&1; then
-              echo "::error::INTEGRATION_RESERVATION_RECEIPT_INVALID"
+              echo "::error::INTEGRATION_SELECTOR_RECEIPT_INVALID"
               exit 1
             fi
             if [ "$INTEGRATION_DISPATCH_REPAIR" = "true" ] \
@@ -1050,7 +1054,7 @@ jobs:
             ${{ steps.route.outputs.receipt }}
             ${{ runner.temp }}/wow-survival/*.json
             ${{ runner.temp }}/wow-ai-resource-pressure.json
-            ${{ runner.temp }}/integration-reservation.json
+            ${{ runner.temp }}/integration-selection.json
           retention-days: 14
 
       - name: Record provider-control summary
@@ -1070,7 +1074,7 @@ jobs:
           ANTHROPIC_DISPATCH_OUTCOME: ${{ steps.dispatch_anthropic.outcome }}
           GEMINI_DISPATCH_OUTCOME: ${{ steps.dispatch_gemini.outcome }}
           INTEGRATION_STATUS: ${{ steps.integration.outputs.status }}
-          INTEGRATION_RESERVED_PULL: ${{ steps.integration.outputs.reserved_pull }}
+          INTEGRATION_SELECTED_PULL: ${{ steps.integration.outputs.selected_pull }}
           INTEGRATION_REQUIRES_CODE_REPAIR: ${{ steps.integration.outputs.requires_code_repair }}
           INTEGRATION_REQUIRES_REFRESH: ${{ steps.integration.outputs.requires_refresh }}
           INTEGRATION_REFRESH_OWNER: ${{ steps.integration.outputs.refresh_owner }}
@@ -1141,8 +1145,8 @@ jobs:
               echo "- ai_resource_advisory_only: true"
             fi
             if [ -n "${INTEGRATION_STATUS:-}" ] && [ "$INTEGRATION_STATUS" != "DISABLED" ]; then
-              echo "- integration_reservation_status: $INTEGRATION_STATUS"
-              echo "- integration_reserved_pull: ${INTEGRATION_RESERVED_PULL:-NONE}"
+              echo "- integration_selector_status: $INTEGRATION_STATUS"
+              echo "- integration_selected_pull: ${INTEGRATION_SELECTED_PULL:-NONE}"
               echo "- integration_requires_code_repair: ${INTEGRATION_REQUIRES_CODE_REPAIR:-false}"
               echo "- integration_requires_refresh: ${INTEGRATION_REQUIRES_REFRESH:-false}"
               echo "- integration_refresh_owner: ${INTEGRATION_REFRESH_OWNER:-NONE}"

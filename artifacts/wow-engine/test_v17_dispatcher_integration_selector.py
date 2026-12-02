@@ -2,7 +2,8 @@
 
 The dispatcher is the only automatic engineering entrypoint, so a wiring change
 must not disturb provider routing, the single-writer lease, or any existing gate.
-These assertions pin the wiring to be additive and reversible.
+These assertions pin the wiring to be additive and reversible, and pin the
+selector to a stateless selection with no reservation lifecycle.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ def test_selector_is_an_explicit_flag_with_safe_default(text):
 
 
 def test_selector_step_is_advisory_and_read_only(text):
-    assert "- name: Select integration reservation" in text
+    assert "- name: Select integration repair candidate" in text
     assert "        id: integration\n" in text
     assert "        continue-on-error: true\n" in text
     assert "python artifacts/wow-engine/v17/pr_integration_reservation.py select" in text
@@ -40,6 +41,14 @@ def test_selector_step_is_advisory_and_read_only(text):
     # Read-only permissions are preserved.
     assert "  pull-requests: read\n" in text
     assert "pull-requests: write" not in text
+
+
+def test_no_reservation_lifecycle_is_wired(text):
+    """The reservation subsystem was removed; no run may pass its inputs."""
+    assert "--active-reservation-file" not in text
+    assert "--reservation-seconds" not in text
+    assert "reserved_head" not in text
+    assert "reserved_pull" not in text
 
 
 def test_existing_dispatch_gates_are_preserved_and_narrowed(text):
@@ -65,13 +74,15 @@ def test_existing_dispatch_gates_are_preserved_and_narrowed(text):
 
 
 def test_repair_dispatch_uses_the_workers_existing_exact_head_inputs(text):
-    assert "- name: Dispatch reserved integration repair" in text
+    assert "- name: Dispatch selected integration repair" in text
     assert "        id: dispatch_repair\n" in text
     assert (
         "if: steps.integration.outputs.dispatch_repair == 'true' && "
         "steps.route.outputs.action == 'DISPATCH' && "
         "steps.remote_fence.outcome == 'success'"
     ) in text
+    assert "REPAIR_PR: ${{ steps.integration.outputs.selected_pull }}" in text
+    assert "REPAIR_HEAD: ${{ steps.integration.outputs.selected_head }}" in text
     assert '-f repair_pr="$REPAIR_PR"' in text
     assert '-f repair_head_sha="$REPAIR_HEAD"' in text
     assert "wow-v17-chatgpt-engineering-worker.yml" in text
@@ -88,27 +99,29 @@ def test_dispatch_is_repair_only_and_never_duplicates_keep_current(text):
     assert "wow-engineering[bot]" in text
     assert "no automatic" in text
     assert 'echo "refresh_owner_reason=$(jq -r \'.refresh_owner_reason // ""\' "$receipt")"' in text
-    assert "BEHIND|DIRTY)" in text
     assert 'echo "requires_code_repair=$(jq -r \'.requires_code_repair // false\' "$receipt")"' in text
     assert 'echo "refresh_owner=$(jq -r \'.refresh_owner // ""\' "$receipt")"' in text
     assert ".refresh_owner == null or (.refresh_owner | type == \"string\")" in text
     assert "- integration_refresh_is_never_paid_worker_work: true" in text
 
 
-def test_unknown_merge_state_is_unattested_and_cannot_select(text):
+def test_unknown_merge_state_is_unattested_and_excludes_only_that_pull(text):
     # BEHIND needs an explicit compare; a lazy/absent merge state is not proof
-    # the branch is current.
+    # the branch is current, so that pull is excluded rather than assumed current.
     assert 'case "$merge_state" in' in text
     assert 'CLEAN|BLOCKED|UNSTABLE|DRAFT|HAS_HOOKS)' in text
     assert 'BEHIND|DIRTY)' in text
     assert "compare/$head...main" in text
     assert "*)\n                  behind=null" in text
+    assert "excludes that pull" in text
+    assert "one cloudy pull cannot blind the inventory" in text
+    assert 'echo "excluded=$(jq -r \'.excluded | length\' "$receipt")"' in text
 
 
 def test_receipt_validation_extends_without_weakening(text):
     assert "PROVIDER_ROUTE_RECEIPT_INVALID" in text
     assert "REMOTE_WRITER_RECONCILIATION_REQUIRED" in text
-    assert "INTEGRATION_RESERVATION_RECEIPT_INVALID" in text
+    assert "INTEGRATION_SELECTOR_RECEIPT_INVALID" in text
     assert "INTEGRATION_REPAIR_DISPATCH_FAILED" in text
     assert 'and .can_execute == false' in text
     assert 'and .terminal_authority == "V17_TERMINAL_REDUCER"' in text
@@ -116,8 +129,9 @@ def test_receipt_validation_extends_without_weakening(text):
 
 
 def test_selector_receipt_is_archived_and_surfaced(text):
-    assert "${{ runner.temp }}/integration-reservation.json" in text
-    assert "      integration_reservation_status: ${{ steps.integration.outputs.status }}" in text
+    assert "${{ runner.temp }}/integration-selection.json" in text
+    assert "      integration_selector_status: ${{ steps.integration.outputs.status }}" in text
+    assert "      integration_selected_pull: ${{ steps.integration.outputs.selected_pull }}" in text
     assert "- integration_selector_never_merges: true" in text
 
 
