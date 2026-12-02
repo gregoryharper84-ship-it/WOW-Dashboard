@@ -872,7 +872,23 @@ def build_capability_matrix(
     ``DEFAULT_AUDIT_EVIDENCE_SNAPSHOT`` for audit reporting only; the returned
     payload explicitly records ``static_snapshot_is_authority=False``.
     """
-    obs = dict(observations or {})
+    obs: dict[tuple[str, MarketCategory], CapabilityEvidence] = {}
+    for raw_key, evidence in (observations or {}).items():
+        if not isinstance(raw_key, tuple) or len(raw_key) != 2:
+            raise ValueError(f"invalid capability matrix observation key: {raw_key!r}")
+        key_sport = _normalize_sport(raw_key[0])
+        key_market = _normalize_market(raw_key[1])
+        ev_sport = _normalize_sport(evidence.sport)
+        ev_market = _normalize_market(evidence.market_category)
+        if (key_sport, key_market) != (ev_sport, ev_market):
+            raise ValueError(
+                f"capability matrix observation key {(key_sport, key_market)!r} "
+                f"does not match embedded evidence identity {(ev_sport, ev_market)!r}"
+            )
+        norm_key = (key_sport, key_market)
+        if norm_key in obs:
+            raise ValueError(f"duplicate normalized capability matrix observation key: {norm_key!r}")
+        obs[norm_key] = evidence
     rows: list[dict[str, Any]] = []
     for sport in AUDIT_SPORTS:
         for market in MARKET_CATEGORIES:

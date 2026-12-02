@@ -332,3 +332,42 @@ def test_repository_spread_and_totals_registries_never_name_moneyline_specialist
         if is_moneyline_specialist_id(owner)
     ]
     assert violations == [], f"Spread/totals registry names moneyline specialist: {violations}"
+
+
+def test_build_capability_matrix_rejects_mismatched_observation_key_and_identity() -> None:
+    misplaced_sport = CapabilityEvidence(
+        sport="NBA",
+        market_category="MONEYLINE",
+        fitted_model_present=True,
+        probability_generated=True,
+        calibrated_certified=True,
+        qualified_publishable=True,
+        controlling_specialists=("wow.nba-game-win-probability-expert",),
+        settlement_adapter_ready=True,
+        forward_evidence_sufficient=True,
+        certification_replay_passed=True,
+        verified=True,
+    )
+    with pytest.raises(ValueError, match="does not match embedded evidence identity"):
+        build_capability_matrix(observations={("NFL", "MONEYLINE"): misplaced_sport})
+
+    misplaced_market = CapabilityEvidence(
+        sport="NFL",
+        market_category="SPREAD_HANDICAP",
+        fitted_model_present=True,
+        verified=True,
+    )
+    with pytest.raises(ValueError, match="does not match embedded evidence identity"):
+        build_capability_matrix(observations={("NFL", "MONEYLINE"): misplaced_market})
+
+    normalized_match = CapabilityEvidence(
+        sport="nfl",
+        market_category="moneyline",
+        fitted_model_present=True,
+        controlling_specialists=("wow.nfl-game-win-probability-expert",),
+        verified=True,
+    )
+    matrix = build_capability_matrix(observations={("nfl", "moneyline"): normalized_match})
+    assert matrix["cell_count"] == 28
+    cells = {(c["sport"], c["market_category"]): c for c in matrix["cells"]}
+    assert cells[("NFL", "MONEYLINE")]["achieved_milestone"] == "FITTED_MODEL_PRESENT"
