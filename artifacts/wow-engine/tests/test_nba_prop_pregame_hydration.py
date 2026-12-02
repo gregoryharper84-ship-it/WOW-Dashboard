@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -169,7 +170,7 @@ def _make_http_get(
             return _FakeResponse(box)
         if "playergamelog" in url:
             return _FakeResponse(log)
-        if "statsapi.mlb.com" in url:
+        if urlparse(url).hostname == "statsapi.mlb.com":
             return _FakeResponse({"dates": []})
         raise AssertionError(f"unexpected URL: {url}")
 
