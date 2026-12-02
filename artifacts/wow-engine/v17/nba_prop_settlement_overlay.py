@@ -56,18 +56,24 @@ def _route_status(key: tuple[str, str]) -> tuple[str, str | None, str | None]:
     return _PREVIOUS_ROUTE_STATUS(key)
 
 
-def _extract_players(game: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+def _extract_players(game: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    """Return both teams' player rows, or None when either roster is missing or empty.
+
+    Absence from the roster settles as a permanent DNP void, so that rule may only
+    be applied to a final boxscore that lists both teams' players.
+    """
     players: list[Mapping[str, Any]] = []
     for side in ("homeTeam", "awayTeam"):
         team = game.get(side)
         if not isinstance(team, Mapping):
-            continue
+            return None
         roster = team.get("players")
         if not isinstance(roster, list):
-            continue
-        for entry in roster:
-            if isinstance(entry, Mapping):
-                players.append(entry)
+            return None
+        entries = [entry for entry in roster if isinstance(entry, Mapping)]
+        if not entries:
+            return None
+        players.extend(entries)
     return players
 
 
@@ -128,6 +134,12 @@ def settle_nba_scalar(
         return {"status": "NOT_FINAL", "game_status": game.get("gameStatus"), "can_execute": False}
 
     players = _extract_players(game)
+    if players is None:
+        return {
+            "status": "OFFICIAL_SOURCE_INVALID",
+            "blocker": "NBA_FINAL_BOXSCORE_ROSTER_INCOMPLETE",
+            "can_execute": False,
+        }
     matches = [p for p in players if str(p.get("personId") or "").strip() == player_id]
     if not matches:
         return {

@@ -25,6 +25,13 @@ class _FakeResponse:
         return self._payload
 
 
+_OPPONENT_PLAYER: dict[str, Any] = {
+    "personId": 1629029,
+    "played": "1",
+    "statistics": {"points": 31, "reboundsTotal": 8, "assists": 10},
+}
+
+
 def _boxscore(
     *,
     game_id: str = "0022600123",
@@ -44,7 +51,7 @@ def _boxscore(
             "gameId": game_id,
             "gameStatus": game_status,
             "homeTeam": {"players": players},
-            "awayTeam": {"players": []},
+            "awayTeam": {"players": [_OPPONENT_PLAYER]},
         }
     }
 
@@ -197,3 +204,43 @@ def test_nba_settlement_fails_closed_on_non_final_missing_identity_dnp_and_ambig
     )
     assert unsupported["status"] == "MODEL_OR_IDENTITY_UNSUPPORTED"
     assert unsupported["blocker"] == "NBA_STAT_SETTLEMENT_UNSUPPORTED"
+
+
+def test_nba_absent_player_on_complete_final_roster_settles_dnp_void() -> None:
+    absent = nba_overlay.settle_nba_scalar(
+        _prediction("POINTS", line=25.5),
+        _snapshot(player_id="1111111"),
+        http_get=lambda url, **kw: _FakeResponse(_boxscore()),
+        now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+    )
+    assert absent["status"] == "SETTLED_VOID_DNP"
+    assert absent["outcome"]["void"] is True
+
+
+@pytest.mark.parametrize(
+    "game_patch",
+    [
+        {"homeTeam": None, "awayTeam": None},
+        {"awayTeam": None},
+        {"awayTeam": {"players": []}},
+        {"homeTeam": {"players": "not-a-list"}},
+        {"awayTeam": {"players": [None, "x"]}},
+    ],
+)
+def test_nba_incomplete_final_roster_holds_instead_of_voiding_as_dnp(game_patch: dict[str, Any]) -> None:
+    payload = _boxscore()
+    for side, value in game_patch.items():
+        if value is None:
+            payload["game"].pop(side, None)
+        else:
+            payload["game"][side] = value
+
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("POINTS", line=25.5),
+        _snapshot(player_id="1111111"),
+        http_get=lambda url, **kw: _FakeResponse(payload),
+        now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+    )
+    assert result["status"] == "OFFICIAL_SOURCE_INVALID"
+    assert result["blocker"] == "NBA_FINAL_BOXSCORE_ROSTER_INCOMPLETE"
+    assert "outcome" not in result
