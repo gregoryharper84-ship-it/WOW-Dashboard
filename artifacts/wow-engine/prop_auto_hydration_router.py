@@ -339,29 +339,38 @@ def _provider_event_ids(sport: str, role_status: Mapping[str, Any]) -> dict[str,
     return {}
 
 
+_PARSEABLE_CANONICAL_ALIASES: dict[str, tuple[str, str, str]] = {
+    "MLB": ("MLB:", "MLB_STATS_API", "MLB schedule"),
+    "NBA": ("NBA:", "NBA_OFFICIAL", "NBA CDN schedule"),
+}
+
+
 def _validate_parseable_canonical_alias(
     *,
     sport: str,
     canonical_event_id: Optional[str],
     provider_event_ids: Mapping[str, str],
 ) -> None:
-    # Daily's MLB canonical identity is explicitly MLB:<gamePk>. That prefix is
-    # safe to reconcile numerically. Opaque WOW NFL ids are deliberately NOT
-    # compared to ESPN ids; ESPN remains an alias only.
-    if sport != "MLB" or not canonical_event_id:
+    # Daily's MLB and NBA canonical identities are explicitly MLB:<gamePk> and
+    # NBA:<gameId>. Those prefixes are safe to reconcile with the official
+    # alias. Opaque WOW NFL ids are deliberately NOT compared to ESPN ids;
+    # ESPN remains an alias only.
+    spec = _PARSEABLE_CANONICAL_ALIASES.get(sport)
+    if spec is None or not canonical_event_id:
         return
+    prefix, provider, source_label = spec
     text = str(canonical_event_id).strip()
-    if not text.upper().startswith("MLB:"):
+    if not text.upper().startswith(prefix):
         return
     suffix = text.split(":", 1)[1].strip()
-    provider_value = str(provider_event_ids.get("MLB_STATS_API") or "").strip()
+    provider_value = str(provider_event_ids.get(provider) or "").strip()
     if suffix and provider_value and suffix != provider_value:
         raise PropAutoHydrationError(
             "PROP_EVENT_IDENTITY_CONFLICT",
-            "canonical MLB event id did not match the official MLB schedule alias",
+            f"canonical {sport} event id did not match the official {source_label} alias",
             detail={
                 "canonical_event_id": text,
-                "provider": "MLB_STATS_API",
+                "provider": provider,
                 "provider_event_id": provider_value,
             },
         )

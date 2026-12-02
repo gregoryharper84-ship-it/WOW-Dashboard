@@ -297,17 +297,23 @@ def _resolve_pregame_boxscore_player(
     target_key = _name_key(player_name)
     resolved_matches: list[dict[str, Any]] = []
     last_error: Optional[NBAPropHydrationError] = None
+    source_failure: Optional[NBAPropHydrationError] = None
 
     for game in candidates:
         game_id = str(game.get("gameId") or "").strip()
         if not re.fullmatch(r"[0-9]{10}", game_id):
             continue
-        box_payload = _request_json(
-            NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id),
-            http_get=http_get,
-            headers=CDN_HEADERS,
-            error_code="NBA_BOXSCORE_UNAVAILABLE",
-        )
+        try:
+            box_payload = _request_json(
+                NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id),
+                http_get=http_get,
+                headers=CDN_HEADERS,
+                error_code="NBA_BOXSCORE_UNAVAILABLE",
+            )
+        except NBAPropHydrationError as exc:
+            source_failure = exc
+            last_error = exc
+            continue
         box_game = box_payload.get("game")
         if not isinstance(box_game, Mapping) or str(box_game.get("gameId") or "").strip() != game_id:
             last_error = NBAPropHydrationError(
@@ -374,6 +380,10 @@ def _resolve_pregame_boxscore_player(
             "player matched multiple official NBA events at the requested start time",
             detail={"player": player_name, "matching_event_n": len(resolved_matches)},
         )
+    # An unreadable boxscore at the same tipoff could hold a same-named player, so a
+    # unique match only stands when the requested opponent pins the event.
+    if source_failure is not None and not opponent:
+        raise source_failure
 
     match = resolved_matches[0]
     box_game = match["box_game"]

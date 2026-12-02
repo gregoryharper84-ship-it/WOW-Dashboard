@@ -441,3 +441,78 @@ def test_daily_nba_schedule_outage_is_data_unobtainable():
     assert nba["attempted"] == 0
     assert db.rows == []
     assert result["can_execute"] is False
+
+
+def test_mismatched_canonical_nba_event_alias_fails_closed():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(_make_http_get(), opponent="LAL", canonical_event_id="NBA:0022600999")
+    assert exc.value.code == "PROP_EVENT_IDENTITY_CONFLICT"
+    assert exc.value.detail["provider"] == "NBA_OFFICIAL"
+    assert exc.value.detail["provider_event_id"] == GAME_ID
+
+
+OTHER_GAME_ID = "0022600312"
+
+
+def _two_game_http_get(*, other_boxscore_status: int):
+    schedule = _schedule_payload()
+    schedule["leagueSchedule"]["gameDates"][0]["games"].append(
+        {
+            "gameId": OTHER_GAME_ID,
+            "gameStatus": 1,
+            "gameDateTimeUTC": EVENT_START,
+            "homeTeam": {"teamId": 1610612738, "teamCity": "Boston", "teamName": "Celtics", "teamTricode": "BOS"},
+            "awayTeam": {"teamId": 1610612752, "teamCity": "New York", "teamName": "Knicks", "teamTricode": "NYK"},
+        }
+    )
+    healthy = _make_http_get(schedule=schedule)
+
+    def _http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        if f"boxscore_{OTHER_GAME_ID}.json" in url:
+            return _FakeResponse({}, status_code=other_boxscore_status)
+        return healthy(url, **kwargs)
+
+    return _http_get
+
+
+def test_unrelated_boxscore_failure_does_not_block_opponent_pinned_player():
+    result = _hydrate(_two_game_http_get(other_boxscore_status=503), opponent="LAL")
+    assert result["role_status"]["official_game_id"] == GAME_ID
+    assert len(result["game_log"]) == nba_hydrator.MIN_PRIOR_GAMES
+
+
+def test_unrelated_boxscore_failure_without_opponent_still_fails_closed():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(_two_game_http_get(other_boxscore_status=503))
+    assert exc.value.code == "NBA_BOXSCORE_UNAVAILABLE"
+
+
+def test_daily_nba_rotation_covers_a_slate_larger_than_the_budget():
+    roster = [
+        {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}
+        for idx, name in enumerate(("Nikola Jokic", "Jamal Murray", "Aaron Gordon"))
+    ]
+    box = _boxscore_payload()
+    box["game"]["homeTeam"]["players"] = roster
+    http_get = _make_http_get(boxscore=box)
+
+    seen: set[tuple[str, str]] = set()
+    attempted = []
+    for hour in range(3):
+        result = acquisition.acquire_daily_prop_snapshots(
+            db=_FakeDB(),
+            requested_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago",
+            max_candidates=7,
+            now=NOW + timedelta(hours=hour),
+            http_get=http_get,
+            include_nfl=False,
+            include_nba=True,
+        )
+        nba_receipts = [r for r in result["receipts"] if r["sport"] == "NBA"]
+        assert len(nba_receipts) == 7
+        attempted.append(result["source_results"]["NBA"][0]["attempted"])
+        seen |= {(r["player"], r["stat_type"]) for r in nba_receipts}
+
+    assert attempted == [7, 7, 7]
+    assert seen == {(p["name"], stat) for p in roster for stat in FITTED_7_ROUTES}

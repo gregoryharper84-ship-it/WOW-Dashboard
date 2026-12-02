@@ -398,110 +398,114 @@ def _acquire_nba_daily_prop_snapshots(
                         }
                     )
 
-    stop = False
-    for candidate in candidates:
-        for stat_type in nba_stat_types:
-            if stat_type not in NBA_SUPPORTED_STATS:
-                continue
-            if result["attempted"] >= max_candidates:
-                stop = True
-                break
-            result["attempted"] += 1
-            receipt = {
-                "event_id": candidate.get("event_id"),
-                "event_start_time": candidate.get("event_start_time"),
-                "sport": "NBA",
-                "player": candidate.get("player"),
-                "opponent": candidate.get("opponent"),
-                "stat_type": stat_type,
-                "line": None,
-                "side": "MORE",
-                "source_type": SOURCE_TYPE,
-                "platform": NBA_PLATFORM,
-                "source_snapshot_id": None,
-                "write_status": "PREWRITE_PENDING",
-                "terminal_reason": None,
-                "can_execute": False,
+    pairs = [
+        (candidate, stat_type)
+        for candidate in candidates
+        for stat_type in nba_stat_types
+        if stat_type in NBA_SUPPORTED_STATS
+    ]
+    # A deterministic hourly offset advances a slate larger than the budget across
+    # successive scheduled passes without mutable state, as NFL discovery does.
+    rotation_offset = 0
+    if pairs and len(pairs) > max_candidates:
+        rotation_offset = (int(now.timestamp() // 3600) * max_candidates) % len(pairs)
+    result["candidate_rotation_offset"] = rotation_offset
+    result["total_candidate_routes"] = len(pairs)
+    for candidate, stat_type in (pairs[rotation_offset:] + pairs[:rotation_offset])[:max_candidates]:
+        result["attempted"] += 1
+        receipt = {
+            "event_id": candidate.get("event_id"),
+            "event_start_time": candidate.get("event_start_time"),
+            "sport": "NBA",
+            "player": candidate.get("player"),
+            "opponent": candidate.get("opponent"),
+            "stat_type": stat_type,
+            "line": None,
+            "side": "MORE",
+            "source_type": SOURCE_TYPE,
+            "platform": NBA_PLATFORM,
+            "source_snapshot_id": None,
+            "write_status": "PREWRITE_PENDING",
+            "terminal_reason": None,
+            "can_execute": False,
+        }
+        result["receipts"].append(receipt)
+        try:
+            raw = auto_hydrate_prop_evidence(
+                sport="NBA",
+                player=candidate["player"],
+                stat_type=stat_type,
+                event_start_time=candidate["event_start_time"],
+                http_get=http_get,
+                now=now,
+                source_capture_timestamp=now.isoformat(),
+                source_label="V17_DAILY_AUTONOMOUS_DISCOVERY",
+                opponent=candidate.get("opponent"),
+                canonical_event_id=candidate["event_id"],
+            )
+            evidence = RawPropEvidence.model_validate(raw)
+            evidence.source_timestamps = {
+                **evidence.source_timestamps,
+                "WOW_AUTONOMOUS_DISCOVERY_LINE": now.isoformat(),
             }
-            result["receipts"].append(receipt)
-            try:
-                raw = auto_hydrate_prop_evidence(
-                    sport="NBA",
-                    player=candidate["player"],
-                    stat_type=stat_type,
-                    event_start_time=candidate["event_start_time"],
-                    http_get=http_get,
-                    now=now,
-                    source_capture_timestamp=now.isoformat(),
-                    source_label="V17_DAILY_AUTONOMOUS_DISCOVERY",
-                    opponent=candidate.get("opponent"),
-                    canonical_event_id=candidate["event_id"],
-                )
-                evidence = RawPropEvidence.model_validate(raw)
-                evidence.source_timestamps = {
-                    **evidence.source_timestamps,
-                    "WOW_AUTONOMOUS_DISCOVERY_LINE": now.isoformat(),
+            line = _candidate_line(evidence.game_log)
+            row = PickRequestRow(
+                row_key=f"daily:{candidate['event_id']}:{candidate['player']}:{stat_type}:{line}",
+                event_id=candidate["event_id"],
+                event_start_time=candidate["event_start_time"],
+                sport="NBA",
+                player=candidate["player"],
+                stat_type=stat_type,
+                line=line,
+                direction="MORE",
+                evidence=evidence,
+                source_type=SOURCE_TYPE,
+                platform=NBA_PLATFORM,
+                opponent=candidate.get("opponent"),
+                source_capture_timestamp=now.isoformat(),
+            )
+            normalized = _validate_evidence(row, stat_type)
+            snapshot_id, _fingerprint, snapshot = _snapshot_payload(row, normalized)
+            snapshot["source_snapshot_id"] = snapshot_id
+            result["hydrated"] += 1
+            receipt.update(
+                {
+                    "line": line,
+                    "source_snapshot_id": snapshot_id,
+                    "write_status": "SNAPSHOT_WRITE_PENDING",
                 }
-                line = _candidate_line(evidence.game_log)
-                row = PickRequestRow(
-                    row_key=f"daily:{candidate['event_id']}:{candidate['player']}:{stat_type}:{line}",
-                    event_id=candidate["event_id"],
-                    event_start_time=candidate["event_start_time"],
-                    sport="NBA",
-                    player=candidate["player"],
-                    stat_type=stat_type,
-                    line=line,
-                    direction="MORE",
-                    evidence=evidence,
-                    source_type=SOURCE_TYPE,
-                    platform=NBA_PLATFORM,
-                    opponent=candidate.get("opponent"),
-                    source_capture_timestamp=now.isoformat(),
-                )
-                normalized = _validate_evidence(row, stat_type)
-                snapshot_id, _fingerprint, snapshot = _snapshot_payload(row, normalized)
-                snapshot["source_snapshot_id"] = snapshot_id
-                result["hydrated"] += 1
-                receipt.update(
-                    {
-                        "line": line,
-                        "source_snapshot_id": snapshot_id,
-                        "write_status": "SNAPSHOT_WRITE_PENDING",
-                    }
-                )
-                try:
-                    db.table("wow_prop_evidence_snapshots").upsert(
-                        snapshot, on_conflict="source_snapshot_id"
-                    ).execute()
-                except Exception as exc:
-                    result["snapshot_write_failed"] += 1
-                    result["held"] += 1
-                    receipt["write_status"] = "SNAPSHOT_WRITE_FAILED"
-                    receipt["terminal_reason"] = f"PROP_SNAPSHOT_WRITE_FAILED:{type(exc).__name__}"
-                    result["blockers"].append(
-                        f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
-                    )
-                    continue
-                result["snapshot_write_succeeded"] += 1
-                result["persisted"] += 1
-                receipt["write_status"] = "SNAPSHOT_WRITE_SUCCEEDED"
-                receipt["terminal_reason"] = "PERSISTED_AWAITING_CANONICAL_READBACK"
-            except PropAutoHydrationError as exc:
-                result["explicit_prewrite_exclusions"] += 1
-                result["held"] += 1
-                receipt["write_status"] = "PREWRITE_EXCLUDED"
-                receipt["terminal_reason"] = exc.code
-                result["blockers"].append(f"{candidate['player']}:{stat_type}:{exc.code}")
+            )
+            try:
+                db.table("wow_prop_evidence_snapshots").upsert(
+                    snapshot, on_conflict="source_snapshot_id"
+                ).execute()
             except Exception as exc:
-                result["explicit_prewrite_exclusions"] += 1
+                result["snapshot_write_failed"] += 1
                 result["held"] += 1
-                receipt["write_status"] = "PREWRITE_EXCLUDED"
-                receipt["terminal_reason"] = f"PROP_DAILY_ACQUISITION_ERROR:{type(exc).__name__}"
+                receipt["write_status"] = "SNAPSHOT_WRITE_FAILED"
+                receipt["terminal_reason"] = f"PROP_SNAPSHOT_WRITE_FAILED:{type(exc).__name__}"
                 result["blockers"].append(
                     f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
                 )
-        if stop:
-            break
+                continue
+            result["snapshot_write_succeeded"] += 1
+            result["persisted"] += 1
+            receipt["write_status"] = "SNAPSHOT_WRITE_SUCCEEDED"
+            receipt["terminal_reason"] = "PERSISTED_AWAITING_CANONICAL_READBACK"
+        except PropAutoHydrationError as exc:
+            result["explicit_prewrite_exclusions"] += 1
+            result["held"] += 1
+            receipt["write_status"] = "PREWRITE_EXCLUDED"
+            receipt["terminal_reason"] = exc.code
+            result["blockers"].append(f"{candidate['player']}:{stat_type}:{exc.code}")
+        except Exception as exc:
+            result["explicit_prewrite_exclusions"] += 1
+            result["held"] += 1
+            receipt["write_status"] = "PREWRITE_EXCLUDED"
+            receipt["terminal_reason"] = f"PROP_DAILY_ACQUISITION_ERROR:{type(exc).__name__}"
+            result["blockers"].append(
+                f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
+            )
 
     result["blockers"] = list(dict.fromkeys(result["blockers"]))
     if result["snapshot_write_failed"] > 0 and result["snapshot_write_succeeded"] == 0:
