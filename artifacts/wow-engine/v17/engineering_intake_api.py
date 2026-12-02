@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,9 @@ import time
 
 PAGE_SIZE = 50
 ATTEMPTS = 3
+INVALID_ATTEMPTS = 5
+RETRY_BASE_SECONDS = 1.0
+RETRY_CAP_SECONDS = 8.0
 LIMITS = {'issues': 5000, 'prs': 2000, 'runs': 999}
 WORKERS = (
     'wow-v17-chatgpt-engineering-worker.yml',
@@ -93,6 +97,21 @@ def _rows(payload, kind):
     return raw, raw
 
 
+def _page_diagnostic(text):
+    """Return a bounded, content-free fingerprint of a rejected page body."""
+    if not isinstance(text, str):
+        return 'bytes=unknown'
+    data = text.encode('utf-8', 'surrogatepass')
+    stripped = text.lstrip()
+    head = stripped[:1]
+    shape = ('empty' if not stripped else
+             'array' if head == '[' else
+             'object' if head == '{' else
+             'markup' if head == '<' else 'other')
+    return (f'bytes={len(data)} sha256={hashlib.sha256(data).hexdigest()[:12]} '
+            f'head={shape}')
+
+
 def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
     """Validate a bounded enumeration; absence still needs reconciliation."""
     if kind not in LIMITS or not (1 <= page_size <= 100):
@@ -110,18 +129,25 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
         url = f'/repos/{repo}{endpoint}{"&" if "?" in endpoint else "?"}per_page={page_size}&page={page}'
         page_items = None
         raw_count = None
-        for attempt in range(1, ATTEMPTS + 1):
+        attempt = 0
+        limit = ATTEMPTS
+        while attempt < limit:
+            attempt += 1
             print(f'::notice::ENGINEERING_INTAKE_FETCH {kind} page={page} attempt={attempt}', file=sys.stderr)
+            code = 'ENGINEERING_INTAKE_API_FAILURE'
+            stdout = None
             try:
-                call = runner(['gh', 'api', url], capture_output=True, text=True, check=False)
+                call = runner(['gh', 'api', url], capture_output=True,
+                              encoding='utf-8', errors='replace', check=False)
+                stdout = call.stdout
                 if call.returncode != 0:
-                    code = 'ENGINEERING_INTAKE_API_FAILURE'
                     raise ValueError('nonzero GitHub CLI exit')
                 try:
                     payload = json.loads(call.stdout)
                     raw, page_items = _rows(payload, kind)
                 except (ValueError, TypeError) as exc:
                     code = 'ENGINEERING_INTAKE_JSON_INVALID'
+                    limit = INVALID_ATTEMPTS
                     raise ValueError('invalid or incomplete GitHub page') from exc
                 raw_count = len(raw)
                 if kind == 'runs':
@@ -133,10 +159,14 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
             except (OSError, ValueError) as exc:
                 if isinstance(exc, OSError):
                     code = 'ENGINEERING_INTAKE_API_FAILURE'
-                print(f'::warning::{code} {kind} page={page} attempt={attempt}', file=sys.stderr)
-                if attempt == ATTEMPTS:
-                    raise IntakeFailure(f'{code} {kind} page={page} attempts={ATTEMPTS}') from exc
-                sleep(0.25 * attempt)
+                    limit = ATTEMPTS
+                detail = str(exc).replace(' ', '_')[:60]
+                diagnostic = f' {_page_diagnostic(stdout)}' if stdout is not None else ''
+                print(f'::warning::{code} {kind} page={page} attempt={attempt} '
+                      f'reason={detail}{diagnostic}', file=sys.stderr)
+                if attempt >= limit:
+                    raise IntakeFailure(f'{code} {kind} page={page} attempts={attempt}') from exc
+                sleep(min(RETRY_CAP_SECONDS, RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
         assert page_items is not None and raw_count is not None
         for item in page_items:
             ident = item['databaseId'] if kind == 'runs' else item['number']

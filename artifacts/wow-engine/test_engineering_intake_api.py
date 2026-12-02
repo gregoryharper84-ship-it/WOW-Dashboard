@@ -50,7 +50,7 @@ class IntakeTests(unittest.TestCase):
                 del item[field]
                 with self.assertRaises(m.IntakeFailure):
                     m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'prs', '/pulls',
-                                  runner=FakeRun([[item]] * 3), sleep=lambda _: None)
+                                  runner=FakeRun([[item]] * 5), sleep=lambda _: None)
 
     def test_invalid_issue_or_pr_ownership_fields_are_rejected(self):
         for kind in ('issues', 'prs'):
@@ -60,7 +60,7 @@ class IntakeTests(unittest.TestCase):
                     item = {**row(100), field: value}
                     with self.assertRaises(m.IntakeFailure):
                         m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', kind, '/items',
-                                      runner=FakeRun([[item]] * 3), sleep=lambda _: None)
+                                      runner=FakeRun([[item]] * 5), sleep=lambda _: None)
 
     def test_explicit_null_body_remains_valid(self):
         m = load()
@@ -80,7 +80,7 @@ class IntakeTests(unittest.TestCase):
             payload = {'total_count': 1, 'workflow_runs': [{'id': 23}]}
             with self.assertRaises(m.IntakeFailure):
                 m.collect(repo='gregoryharper84-ship-it/WOW-Dashboard', runs=dest,
-                          worker=m.WORKERS[0], runner=FakeRun([payload] * 3), sleep=lambda _: None)
+                          worker=m.WORKERS[0], runner=FakeRun([payload] * 5), sleep=lambda _: None)
                 decision = selector.plan(
                     [{'number': 23, 'state': 'open', 'labels': ['P0']}], [],
                     runs=json.loads(dest.read_text()))
@@ -96,7 +96,7 @@ class IntakeTests(unittest.TestCase):
                 payload = {'total_count': 1, 'workflow_runs': [item]}
                 with self.assertRaises(m.IntakeFailure):
                     m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'runs', '/runs',
-                                  runner=FakeRun([payload] * 3), sleep=lambda _: None)
+                                  runner=FakeRun([payload] * 5), sleep=lambda _: None)
 
     def test_invalid_worker_ownership_fields_are_rejected(self):
         for field, value in (
@@ -112,7 +112,7 @@ class IntakeTests(unittest.TestCase):
                 payload = {'total_count': 1, 'workflow_runs': [item]}
                 with self.assertRaises(m.IntakeFailure):
                     m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'runs', '/runs',
-                                  runner=FakeRun([payload] * 3), sleep=lambda _: None)
+                                  runner=FakeRun([payload] * 5), sleep=lambda _: None)
 
     def test_active_worker_with_null_conclusion_is_valid(self):
         m = load()
@@ -298,7 +298,7 @@ class IntakeTests(unittest.TestCase):
 
     def test_malformed_json_exhausted_is_explicit_failure(self):
         m = load()
-        run = FakeRun([(0, ''), (0, ''), (0, '')])
+        run = FakeRun([(0, '')] * 5)
         with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_JSON_INVALID'):
             m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues', '/issues?state=open', runner=run,
                           sleep=lambda _: None, page_size=50)
@@ -335,7 +335,7 @@ class IntakeTests(unittest.TestCase):
 
     def test_shape_error_fails_closed_not_empty_success(self):
         m = load()
-        run = FakeRun([{'error': 'not a list'}] * 3)
+        run = FakeRun([{'error': 'not a list'}] * 5)
         with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_JSON_INVALID'):
             m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'prs', '/pulls?state=open',
                           runner=run, sleep=lambda _: None)
@@ -346,7 +346,7 @@ class IntakeTests(unittest.TestCase):
             dest = Path(d) / 'runs.json'
             dest.write_text('[{"sentinel":true}]')
             with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_JSON_INVALID'):
-                m.collect(repo='gregoryharper84-ship-it/WOW-Dashboard', runs=dest, runner=FakeRun([(0, '')] * 3),
+                m.collect(repo='gregoryharper84-ship-it/WOW-Dashboard', runs=dest, runner=FakeRun([(0, '')] * 5),
                           sleep=lambda _: None)
             self.assertEqual(json.loads(dest.read_text()), [{'sentinel': True}])
 
@@ -384,8 +384,48 @@ class IntakeTests(unittest.TestCase):
                 m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues', '/issues?state=open',
                               runner=run, sleep=delays.append)
         self.assertEqual(len(run.calls), 3)
-        self.assertEqual(delays, [0.25, 0.5])
+        self.assertEqual(delays, [1.0, 2.0])
         self.assertNotIn('TOKEN_SECRET', err.getvalue())
+
+    def test_transient_markup_page_retries_with_exponential_backoff_and_bounded_diagnostics(self):
+        m = load()
+        err = io.StringIO()
+        delays = []
+        run = FakeRun([(0, '<html>502 Bad Gateway</html>')] * 5)
+        with redirect_stderr(err):
+            with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_JSON_INVALID.*attempts=5'):
+                m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                              '/issues?state=open', runner=run, sleep=delays.append)
+        self.assertEqual(delays, [1.0, 2.0, 4.0, 8.0])
+        logged = err.getvalue()
+        self.assertIn('head=markup', logged)
+        self.assertIn('bytes=', logged)
+        self.assertNotIn('Bad Gateway', logged)
+
+    def test_closed_row_snapshot_race_recovers_within_retry_budget(self):
+        m = load()
+        delays = []
+        closed = {**row(1), 'state': 'closed'}
+        run = FakeRun([[closed], [row(1)], [row(1)]])
+        result = m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                               '/issues?state=open', runner=run, sleep=delays.append)
+        self.assertEqual(result, [row(1)])
+        self.assertEqual(delays, [1.0])
+
+    def test_intake_decodes_utf8_independently_of_locale(self):
+        m = load()
+        seen = {}
+
+        class Recorder(FakeRun):
+            def __call__(self, args, **kwargs):
+                seen.update(kwargs)
+                return super().__call__(args, **kwargs)
+
+        run = Recorder([[row(1)], [row(1)]])
+        m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                      '/issues?state=open', runner=run, sleep=lambda _: None)
+        self.assertEqual(seen.get('encoding'), 'utf-8')
+        self.assertEqual(seen.get('errors'), 'replace')
 
 
 if __name__ == '__main__':
