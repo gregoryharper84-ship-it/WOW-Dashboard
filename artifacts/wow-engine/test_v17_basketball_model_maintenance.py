@@ -212,6 +212,31 @@ def test_maintenance_route_is_internal_and_auth_wrapped(monkeypatch):
     assert sum(route.path == "/internal/v17/basketball-model-maintenance" for route in app.routes) == 1
 
 
+def test_maintenance_route_runs_isolated_nba_lineup_research(monkeypatch):
+    """The research hook gets the bound event API and can never change maintenance."""
+    app = FastAPI()
+    monkeypatch.setattr(maintenance, "scout_route_auth_dependency", lambda dep: dep)
+    base = {"status": "COMPLETE", "rows": [], "automatic_certification": False,
+            "automatic_promotion": False, "probability_publishable": False, "can_execute": False}
+    monkeypatch.setattr(maintenance, "run_basketball_model_maintenance", lambda db: dict(base))
+    db, event_api, seen = SimpleNamespace(), SimpleNamespace(), {}
+
+    def fake_research(*args, **kwargs):
+        seen["args"], seen["kwargs"] = args, kwargs
+        raise RuntimeError("research outage")
+
+    monkeypatch.setattr("v17.native_research.runner.nba_lineup_research_after_maintenance", fake_research)
+    maintenance.install_basketball_model_maintenance_route(
+        app, auth_dependency=Depends(lambda: None), db_client_fn=lambda: db, event_api=event_api,
+    )
+    response = TestClient(app).post("/internal/v17/basketball-model-maintenance")
+    body = response.json()
+    assert response.status_code == 200 and body["status"] == "COMPLETE" and body["can_execute"] is False
+    assert seen["args"] == (db,) and seen["kwargs"]["event_api"] is event_api
+    assert body["native_research"] == {"status": "FAILED", "code": "NATIVE_RESEARCH_HOOK_RUNTIMEERROR",
+                                       "evidence_only": True, "can_execute": False}
+
+
 def test_maintenance_route_sanitizes_unhandled_exception(monkeypatch):
     """Verify maintenance failures do not expose exception or provider detail."""
     app = FastAPI()

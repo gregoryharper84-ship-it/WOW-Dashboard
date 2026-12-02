@@ -427,7 +427,21 @@ jobs:
             fi
 
             if [ "$breaker" = "true" ]; then
-              if secondary_usable; then
+              # Stale KEY_MISSING breakers must not deadlock B02 after the OpenAI
+              # secret is restored when Anthropic secondary is also unavailable.
+              # AUTH_FAILED is excluded: a present key is not rotation evidence.
+              openai_key_flag=false
+              [ -n "${OPENAI_API_KEY:-}" ] && openai_key_flag=true
+              credential_probe=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
+                credential-restored-primary-probe \
+                --failure-code "$breaker_code" \
+                --openai-key-present "$openai_key_flag" \
+                --age-minutes "$age_minutes" | jq -r '.allowed')
+              if [ "$credential_probe" = "true" ]; then
+                action=DISPATCH
+                provider=openai
+                reason="${prefix}CREDENTIAL_RESTORED_PRIMARY_PROBE:${breaker_code}"
+              elif secondary_usable; then
                 action=DISPATCH
                 provider=anthropic
                 reason="${prefix}CIRCUIT_BREAKER:${breaker_code}"

@@ -16,6 +16,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
 
+_REPOSITORY_URL = "https://github.com/gregoryharper84-ship-it/WOW-Dashboard"
+_OBJECTIVE_ID = "WOW-NBA-ENGINEERING-VERIFICATION"
 _SLOT_KEY = "wow:v17:engineering:cursor-automation-pilot:single-launch"
 _WEBHOOK_ROOT = "https://api2.cursor.sh/automations/webhook/"
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -110,9 +112,16 @@ def launch_verification_pilot(
         _WEBHOOK_ROOT + str(automation_id),
         data=json.dumps({
             **reservation,
+            "objective_id": _OBJECTIVE_ID,
+            "target_sha": admission.main_sha,
+            "dispatcher_run_url": (
+                f"{_REPOSITORY_URL}/actions/runs/{admission.reservation_run_id}"
+            ),
+            "evidence_references": [f"{_REPOSITORY_URL}/issues/1950"],
+            "lanes": ["NBA_PLAYER_PROPS", "NBA_TEAM_MONEYLINE"],
             "context": (
                 "Read-only Engineering Verification smoke. Verify the dispatcher "
-                "receipt and exact main SHA, then read GitHub, Render and Supabase "
+                "run identity and exact main SHA, then read GitHub, Render and Supabase "
                 "evidence. Report missing credentials or evidence as blocked. "
                 "Do not mutate any system or launch another job."
             ),

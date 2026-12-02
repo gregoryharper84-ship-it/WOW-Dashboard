@@ -70,7 +70,14 @@ class VerificationPilotTests(TestCase):
         request = post.call_args.args[0]
         self.assertEqual(request.full_url, pilot._WEBHOOK_ROOT + str(_TARGET))
         self.assertEqual(request.get_header("Authorization"), "Bearer scoped-test-key")
-        self.assertEqual(json.loads(request.data)["mode"], "READ_ONLY_SMOKE")
+        body = json.loads(request.data)
+        self.assertEqual(body["mode"], "READ_ONLY_SMOKE")
+        self.assertEqual(body["objective_id"], "WOW-NBA-ENGINEERING-VERIFICATION")
+        self.assertEqual(body["target_sha"], _SHA)
+        self.assertEqual(body["dispatcher_run_id"], 17)
+        self.assertTrue(body["dispatcher_run_url"].endswith("/actions/runs/17"))
+        self.assertTrue(body["evidence_references"][0].endswith("/issues/1950"))
+        self.assertEqual(body["lanes"], ["NBA_PLAYER_PROPS", "NBA_TEAM_MONEYLINE"])
         self.assertNotIn("scoped-test-key", json.dumps(receipt))
 
     @patch.object(pilot, "_post")
