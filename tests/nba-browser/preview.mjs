@@ -19,7 +19,6 @@ const moneyline = [
   ] },
 ];
 
-const fixtureLink = '<p style="padding:12px"><a href="/final-lock/">Open synthetic V17 prop fixture</a></p>';
 const seededBoard = `<script>
   _teamsLLPGames = ${JSON.stringify(moneyline)};
   renderTeamsBoardOutput();
@@ -72,7 +71,6 @@ const server = createServer(async (req, res) => {
     if (req.method !== "GET") return json(405, { code: "FIXTURE_METHOD_NOT_ALLOWED" });
     if (path === "/__wow_nba_fixture") return json(200, { revision, mode: "synthetic-nba-browser", can_execute: false });
     if (path === "/") return send(200, "text/html; charset=utf-8", legacyPage
-      .replace(/<body(?:\s[^>]*)?>/i, (tag) => tag + fixtureLink)
       .replace(/<\/body>/i, () => seededBoard + "</body>"));
     if (path === "/final-lock/") return send(200, "text/html; charset=utf-8", requestsPage);
     if (/^\/final-lock\/assets\/[\w.-]+$/.test(path)) {

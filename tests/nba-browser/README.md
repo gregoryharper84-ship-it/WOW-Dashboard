@@ -12,8 +12,4 @@ npm --prefix tests/nba-browser ci --ignore-scripts
 WOW_PREVIEW_SHA="$(git rev-parse HEAD)" npm --prefix tests/nba-browser test
 ```
 
-## TestDriver replay
-
-For hosted replay, use an approved, temporary HTTPS preview that forwards to `preview.mjs` built from the same commit. Serve only the synthetic fixture. The hosted test checks the preview marker and revision before it starts the sandbox. Set the GitHub variable `WOW_TESTDRIVER_PREVIEW_URL` and supply the existing TestDriver credential through the `TD_API_KEY` secret.
-
-When the vendor account is verified to permit a run without incremental cost, set `WOW_TESTDRIVER_ZERO_COST_VERIFIED` to `true` and manually dispatch **WOW NBA browser smoke** with **testdriver_replay** enabled. The hosted job uses a single sandbox with no test retries. Clear the verification variable when the account condition stops applying. Browser fixture CI runs on relevant PRs independently of hosted replay.
+Hosted TestDriver setup is tracked in [issue #2383](https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/2383) and its pilot [PR #2384](https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/2384). This workflow uses local Chromium and fixture data.

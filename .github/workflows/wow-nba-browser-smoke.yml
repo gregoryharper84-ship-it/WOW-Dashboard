@@ -10,11 +10,6 @@ on:
       - pnpm-workspace.yaml
       - .github/workflows/wow-nba-browser-smoke.yml
   workflow_dispatch:
-    inputs:
-      testdriver_replay:
-        description: Run one hosted TestDriver replay within verified no-cost allowance
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -55,30 +50,3 @@ jobs:
           name: nba-browser-failure
           path: tests/nba-browser/test-results/
           if-no-files-found: ignore
-
-  testdriver:
-    needs: fixture
-    if: github.event_name == 'workflow_dispatch' && inputs.testdriver_replay && vars.WOW_TESTDRIVER_ZERO_COST_VERIFIED == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    concurrency:
-      group: wow-testdriver-hosted
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install pinned replay dependencies
-        working-directory: tests/nba-browser/testdriver
-        run: npm ci --ignore-scripts
-      - name: Run one advisory TestDriver replay
-        working-directory: tests/nba-browser/testdriver
-        env:
-          WOW_PREVIEW_SHA: ${{ github.sha }}
-          WOW_TESTDRIVER_PREVIEW_URL: ${{ vars.WOW_TESTDRIVER_PREVIEW_URL }}
-          TD_API_KEY: ${{ secrets.TD_API_KEY }}
-          TD_TELEMETRY: "false"
-        run: npm test
