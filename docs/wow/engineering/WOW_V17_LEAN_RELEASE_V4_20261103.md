@@ -53,9 +53,13 @@ The new `wow-v17-lean-production-readback.yml` observes a genuine successful `wo
 
 SIRT independently verifies both deploy IDs and LIVE commits, production critical logs, genuine behavior, canaries, persistence, scorer/Action receipts and rollback readiness. Model publication is still separately controlled by certified fitted specialists and `V17_TERMINAL_REDUCER`.
 
-### Optional main-scoped observers never gate `checksPass`
+### Optional main-scoped observers stay off the deploy gate
 
-`schedule` and `workflow_run` workflows execute against the protected `main` tip, so GitHub attaches their job check runs to that SHA. Render's `checksPass` trigger waits for a terminal successful conclusion of every check on the SHA it deploys, so an optional autonomous observer that ends red blocks deploys of already-merged commits it never touched (incident #2422).
+`schedule` and `workflow_run` workflows execute against the protected `main` tip, so GitHub attaches their job check runs to that SHA. **Historical, until 2026-11-25:** Render's `checksPass` trigger waited for a terminal successful conclusion of every check on the SHA it deploys, so an optional autonomous observer that ended red blocked deploys of already-merged commits it never touched (incident #2422). That trigger is retired and is not part of the current gate.
+
+**Current gate:** `wow-v17-required-checks-deploy` evaluates exactly the three ruleset-required checks — `WOW additional required regression`, `WOW governed probability backend`, `WOW required-three regression` — on the exact current `main` SHA, and only their latest GitHub Actions (App 15368) run. `v17.required_checks_deploy.required_checks_state()` ignores every other check run and never counts another App's run, so a red optional observer can no longer block a deploy. A required check that is missing or still in progress yields `REQUIRED_CHECKS_PENDING_NO_DEPLOY`; any other conclusion yields `REQUIRED_CHECKS_FAILED_NO_DEPLOY`; neither POSTs a deploy.
+
+The rules below stay binding even without the `checksPass` gate: they keep optional-observer check evidence truthful about the operation that owns it, and the regression contract pins them.
 
 Rules for every non-authoritative observer (Scout persistence resume, Engineering adoption/repair discovery and writer, read-only readback):
 
@@ -65,7 +69,7 @@ Rules for every non-authoritative observer (Scout persistence resume, Engineerin
 - never synthesize a receipt, promote a superseded or foreign target, cancel a required check, drop an unrecoverable row, or re-enable the retired API deploy controller;
 - required merge gates (`wow-verify`, `wow-engine-verify`) and the protected contexts stay fail-closed and are never blanket-isolated.
 
-The regression contract is `artifacts/wow-engine/tests/test_v17_optional_observer_checkspass_isolation.py`; a new optional observer must be added to its job list before it is enabled. Implemented by PR #2608 (FIX-2026-11-11-001).
+The regression contract is `artifacts/wow-engine/tests/test_v17_optional_observer_checkspass_isolation.py` (its filename predates the retirement); a new optional observer must be added to its job list before it is enabled. Implemented by PR #2608 (FIX-2026-11-11-001).
 
 ## Coordinated cutover, owner-authenticated
 
