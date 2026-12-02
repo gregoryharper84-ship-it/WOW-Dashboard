@@ -36,6 +36,7 @@ from v17.sport_market_capability_matrix import (
     CapabilityEvidence,
     MarketCategory,
     build_capability_matrix,
+    is_moneyline_specialist_id,
 )
 from v17.team_event_capability_manifest import normalize_team_event_sport
 
@@ -257,7 +258,7 @@ def load_live_capability_evidence(
     fwd_regs = _fetch_table(
         db,
         "wow_v17_forward_evidence_registrations",
-        "registration_id,sport,market_family,model_family,model_artifact_version",
+        "registration_id,sport,league,market_family,model_family,model_artifact_version",
         page_size=page_size,
     )
 
@@ -349,7 +350,9 @@ def load_live_capability_evidence(
     forward_sufficient: dict[tuple[str, MarketCategory], bool] = {}
     artifact_publishable: dict[tuple[str, MarketCategory], bool] = {}
     row_publishable: dict[tuple[str, MarketCategory], bool] = {}
-    specialists: dict[tuple[str, MarketCategory], set[str]] = {}
+    # Owners are scoped by league: soccer registers one 1X2 model per league, and each
+    # league-scoped row still needs exactly one controlling specialist.
+    specialists: dict[tuple[str, MarketCategory], dict[str, set[str]]] = {}
     notes: dict[tuple[str, MarketCategory], list[str]] = {}
 
     for sport in AUDIT_SPORTS:
@@ -363,7 +366,7 @@ def load_live_capability_evidence(
             forward_sufficient[key] = False
             artifact_publishable[key] = False
             row_publishable[key] = False
-            specialists[key] = set()
+            specialists[key] = {}
             notes[key] = []
 
     # --- Process artifact & certification tables ---
@@ -376,7 +379,7 @@ def load_live_capability_evidence(
         fitted[key] = True
         owner = _nonempty(row.get("provider_identity")) or _nonempty(row.get("model_family"))
         if owner:
-            specialists[key].add(owner)
+            specialists[key].setdefault("", set()).add(owner)
         has_binding = bool(_nonempty(row.get("certification_id")) and _nonempty(row.get("calibrator_version")))
         has_replay = _is_truthy_replay_passed(row.get("validation_metrics"))
         if bool(row.get("active")) and bool(row.get("promoted")) and has_binding and has_replay:
@@ -390,7 +393,7 @@ def load_live_capability_evidence(
         fitted[key] = True
         owner = _nonempty(row.get("provider_identity")) or _nonempty(row.get("model_family"))
         if owner:
-            specialists[key].add(owner)
+            specialists[key].setdefault("", set()).add(owner)
         has_binding = bool(_nonempty(row.get("certification_id")) and _nonempty(row.get("calibrator_id")))
         has_replay = _is_truthy_replay_passed(row.get("validation_metrics"))
         if bool(row.get("active")) and bool(row.get("promoted")) and has_binding and has_replay:
@@ -404,7 +407,7 @@ def load_live_capability_evidence(
         fitted[key] = True
         owner = _nonempty(row.get("provider_identity")) or _nonempty(row.get("model_family"))
         if owner:
-            specialists[key].add(owner)
+            specialists[key].setdefault("", set()).add(owner)
         has_binding = bool(_nonempty(row.get("certification_id")) and _nonempty(row.get("calibrator_version")))
         has_replay = _is_truthy_replay_passed(row.get("validation_metrics"))
         if bool(row.get("active")) and bool(row.get("promoted")) and has_binding and has_replay:
@@ -421,7 +424,7 @@ def load_live_capability_evidence(
         fitted[key] = True
         owner = _nonempty(row.get("model_family"))
         if owner:
-            specialists[key].add(owner)
+            specialists[key].setdefault("", set()).add(owner)
 
     for row in bball_certs.rows:
         sport = _safe_sport(row.get("sport"))
@@ -453,7 +456,7 @@ def load_live_capability_evidence(
             fitted[key] = True
         owner = _nonempty(row.get("controlling_specialist")) or _nonempty(row.get("model_family"))
         if owner:
-            specialists[key].add(owner)
+            specialists[key].setdefault("", set()).add(owner)
         has_binding = bool(_nonempty(row.get("artifact_id")) and _nonempty(row.get("calibration_artifact_id")))
         cert_status = _nonempty(row.get("certification_status")).upper()
         ver_status = _nonempty(row.get("independent_verification_status")).upper()
@@ -473,7 +476,8 @@ def load_live_capability_evidence(
             fitted[key] = True
         owner = _nonempty(row.get("model_family"))
         if owner:
-            specialists[key].add(owner)
+            league = _nonempty(row.get("league")).upper()
+            specialists[key].setdefault(league, set()).add(owner)
 
     # --- Process recent probability generation tables ---
 
@@ -555,7 +559,7 @@ def load_live_capability_evidence(
             fitted[key] = True
         owner = _nonempty(row.get("controlling_spread_specialist"))
         if owner:
-            specialists[key].add(owner)
+            specialists[key].setdefault("", set()).add(owner)
         generated[key] = True
         if bool(row.get("probability_publishable")):
             row_publishable[key] = True
@@ -630,7 +634,7 @@ def load_live_capability_evidence(
                 probability_generated=generated[key],
                 calibrated_certified=certified[key],
                 qualified_publishable=is_qualified_publishable,
-                controlling_specialists=tuple(sorted(specialists[key])),
+                controlling_specialists=_controlling_specialists(specialists[key], market),
                 settlement_adapter_ready=settlement_ready[key],
                 forward_evidence_sufficient=forward_sufficient[key],
                 certification_replay_passed=replay_passed[key],
@@ -640,6 +644,33 @@ def load_live_capability_evidence(
             )
 
     return observations
+
+
+def _controlling_specialists(
+    owners_by_league: dict[str, set[str]],
+    market: MarketCategory,
+) -> tuple[str, ...]:
+    """Collapse league-scoped owners to one cell-level owner only when every league has exactly one.
+
+    An owner recorded without a league applies to every league. Any league with
+    more than one owner returns every owner so the matrix blocks the cell. Spread
+    and totals cells keep raw owner ids whenever one is a moneyline specialist so
+    the cross-market derivation guard still sees it.
+    """
+    unscoped = owners_by_league.get("", set())
+    leagues = {lg: owners | unscoped for lg, owners in owners_by_league.items() if lg}
+    all_owners = set().union(unscoped, *leagues.values())
+    if not leagues:
+        return tuple(sorted(unscoped))
+    if any(len(owners) != 1 for owners in leagues.values()):
+        return tuple(sorted(all_owners))
+    if market in ("SPREAD_HANDICAP", "TOTALS") and any(
+        is_moneyline_specialist_id(owner) for owner in all_owners
+    ):
+        return tuple(sorted(all_owners))
+    return (
+        "PER_LEAGUE[" + ",".join(f"{lg}={next(iter(leagues[lg]))}" for lg in sorted(leagues)) + "]",
+    )
 
 
 def build_live_capability_matrix(

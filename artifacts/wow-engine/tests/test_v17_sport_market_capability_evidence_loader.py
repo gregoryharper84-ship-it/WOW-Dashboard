@@ -407,3 +407,78 @@ def test_pagination_and_cli_json_output(monkeypatch: pytest.MonkeyPatch, capsys:
     payload = json.loads(capsys.readouterr().out)
     assert payload["cell_count"] == 28
     assert payload["can_execute"] is False
+
+
+def _soccer_registration(reg_id: str, league: str | None, model_family: str, market: str = "OUTRIGHT_WINNER") -> dict[str, Any]:
+    return {
+        "registration_id": reg_id,
+        "sport": "SOCCER",
+        "league": league,
+        "market_family": market,
+        "model_family": model_family,
+        "model_artifact_version": f"{model_family}_v1",
+    }
+
+
+def test_one_specialist_per_league_is_not_multiple_controlling_specialists() -> None:
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    db = _FakeSupabaseClient(
+        tables={
+            "wow_v17_forward_evidence_registrations": [
+                _soccer_registration("r1", "EPL", "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL"),
+                _soccer_registration("r2", "LALIGA", "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA"),
+                _soccer_registration("r3", "LIGUE_1", "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1"),
+            ],
+        }
+    )
+    soccer_ml = _cell_map(build_live_capability_matrix(db, now=now))[("SOCCER", "MONEYLINE")]
+    assert "MULTIPLE_CONTROLLING_SPECIALISTS_FORBIDDEN" not in soccer_ml["blockers"]
+    assert soccer_ml["achieved_milestone"] == "FITTED_MODEL_PRESENT"
+    assert soccer_ml["controlling_specialist"] == (
+        "PER_LEAGUE[EPL=SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL,"
+        "LALIGA=SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA,"
+        "LIGUE_1=SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1]"
+    )
+
+
+def test_two_specialists_in_one_league_still_block() -> None:
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    db = _FakeSupabaseClient(
+        tables={
+            "wow_v17_forward_evidence_registrations": [
+                _soccer_registration("r1", "EPL", "SOCCER_1X2_EPL_A"),
+                _soccer_registration("r2", "EPL", "SOCCER_1X2_EPL_B"),
+                _soccer_registration("r3", "LALIGA", "SOCCER_1X2_LALIGA"),
+            ],
+        }
+    )
+    soccer_ml = _cell_map(build_live_capability_matrix(db, now=now))[("SOCCER", "MONEYLINE")]
+    assert "MULTIPLE_CONTROLLING_SPECIALISTS_FORBIDDEN" in soccer_ml["blockers"]
+
+
+def test_unscoped_owner_conflicting_with_league_owner_blocks() -> None:
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    db = _FakeSupabaseClient(
+        tables={
+            "wow_v17_forward_evidence_registrations": [
+                _soccer_registration("r1", None, "SOCCER_1X2_ALL_LEAGUES"),
+                _soccer_registration("r2", "EPL", "SOCCER_1X2_EPL"),
+            ],
+        }
+    )
+    soccer_ml = _cell_map(build_live_capability_matrix(db, now=now))[("SOCCER", "MONEYLINE")]
+    assert "MULTIPLE_CONTROLLING_SPECIALISTS_FORBIDDEN" in soccer_ml["blockers"]
+
+
+def test_league_scoped_moneyline_owner_on_spread_still_trips_cross_market_guard() -> None:
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    db = _FakeSupabaseClient(
+        tables={
+            "wow_v17_forward_evidence_registrations": [
+                _soccer_registration("r1", "EPL", "nba_game_win_probability_expert_v1", market="SPREAD"),
+            ],
+        }
+    )
+    spread = _cell_map(build_live_capability_matrix(db, now=now))[("SOCCER", "SPREAD_HANDICAP")]
+    assert "CROSS_MARKET_DERIVATION_FORBIDDEN" in spread["blockers"]
+    assert spread["achieved_milestone"] == "NONE"
