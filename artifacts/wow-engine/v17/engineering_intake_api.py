@@ -101,7 +101,7 @@ def _rows(payload, kind):
 def _reason(exc):
     """Return the bounded underlying cause, never the raw page body."""
     cause = exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc
-    text = ' '.join(str(cause).split()).replace('::', ':')
+    text = ' '.join(str(cause).split()).replace('%', '%25').replace('::', ':')
     return text[:100] or 'unspecified'
 
 
@@ -131,6 +131,7 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
     seen = set()
     page = 1
     expected_total = None
+    # Per-enumeration backoff cap; the whole-census drift rescan retries separately.
     retry_budget = RETRY_TOTAL_SECONDS
     while True:
         if (page - 1) * page_size >= LIMITS[kind]:

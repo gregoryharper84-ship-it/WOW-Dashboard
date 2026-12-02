@@ -451,13 +451,32 @@ class IntakeTests(unittest.TestCase):
         self.assertIn('head=array', logged)
         self.assertNotIn('SECRET PAGE TEXT', logged)
 
+    def test_invalid_page_ceiling_survives_mixed_api_failures(self):
+        cases = {
+            'invalid_then_api': ([(0, ''), (1, 'x'), (1, 'x'), (1, 'x'), (1, 'x')],
+                                 'ENGINEERING_INTAKE_API_FAILURE.*attempts=5'),
+            'api_then_invalid': ([(1, 'x'), (0, ''), (0, ''), (0, ''), (0, '')],
+                                 'ENGINEERING_INTAKE_JSON_INVALID.*attempts=5'),
+        }
+        for name, (responses, expected) in cases.items():
+            with self.subTest(case=name):
+                m = load()
+                run = FakeRun(responses)
+                delays = []
+                with self.assertRaisesRegex(m.IntakeFailure, expected):
+                    m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                                  '/issues?state=open', runner=run, sleep=delays.append)
+                self.assertEqual(len(run.calls), 5)
+                self.assertEqual(delays, [1.0, 2.0, 4.0, 8.0])
+
     def test_retry_budget_bounds_total_backoff_across_pages(self):
         m = load()
         delays = []
         first = [row(i) for i in range(1, 51)]
         second = [row(i) for i in range(51, 101)]
         run = FakeRun([(0, '')] * 4 + [first] + [(0, '')] * 4 + [second] + [(0, '')])
-        with self.assertRaisesRegex(m.IntakeFailure, 'attempts=1.*retry_budget=exhausted'):
+        with self.assertRaisesRegex(m.IntakeFailure,
+                                    'ENGINEERING_INTAKE_JSON_INVALID.*attempts=1.*retry_budget=exhausted'):
             m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
                           '/issues?state=open', runner=run, sleep=delays.append)
         self.assertEqual(len(run.calls), 11)
