@@ -37,14 +37,30 @@ class WorkflowIntakeTests(unittest.TestCase):
         self.assertIn('--issues "$RUNNER_TEMP/issues.json"', wf)
         self.assertIn('--prs "$RUNNER_TEMP/prs.json"', wf)
 
-    def test_pr_test_job_read_scopes_match_live_shadow_intake(self):
+    def test_intake_and_evidence_jobs_have_required_read_scopes(self):
         wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
-        job = wf.split('\n  test:\n', 1)[1].split('\n  select:\n', 1)[0]
-        perms = job.split('    permissions:\n', 1)[1].split('\n    steps:', 1)[0]
-        for scope in ('contents: read', 'actions: read', 'issues: read',
-                      'pull-requests: read', 'checks: read'):
-            self.assertIn(scope, perms)
-        self.assertNotIn(': write', perms)
+        workflow_perms = wf.split('\npermissions:\n', 1)[1].split('\n\nconcurrency:', 1)[0]
+        self.assertIn('issues: read', workflow_perms)
+        self.assertIn('pull-requests: read', workflow_perms)
+        blocks = {
+            'test': wf.split('\n  test:\n', 1)[1].split('\n  select:\n', 1)[0],
+            'resume': wf.split('\n  resume:\n', 1)[1].split('\n  dispatch:\n', 1)[0],
+            'dispatch': wf.split('\n  dispatch:\n', 1)[1],
+        }
+        required = {
+            'test': ('contents: read', 'actions: read', 'issues: read',
+                     'pull-requests: read', 'checks: read'),
+            'resume': ('contents: read', 'actions: read', 'pull-requests: read', 'checks: read'),
+            'dispatch': ('contents: read', 'actions: write', 'issues: read', 'pull-requests: read'),
+        }
+        for job, scopes in required.items():
+            perms = blocks[job].split('    permissions:\n', 1)[1].split('\n    steps:', 1)[0]
+            for scope in scopes:
+                self.assertIn(scope, perms)
+            if job == 'test':
+                self.assertNotIn(': write', perms)
+        select_block = wf.split('\n  select:\n', 1)[1].split('\n  resume:\n', 1)[0]
+        self.assertNotIn('    permissions:', select_block)
 
     def test_provider_inventory_history_is_still_strictly_bounded(self):
         helper = (ROOT / 'artifacts/wow-engine/v17/engineering_intake_api.py').read_text()

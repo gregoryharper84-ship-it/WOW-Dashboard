@@ -284,6 +284,7 @@ jobs:
       actions: write
       contents: read
       issues: read
+      pull-requests: read
     concurrency:
       group: wow-v17-engineering-implementation-single-writer
       cancel-in-progress: false
