@@ -313,3 +313,131 @@ def test_acquire_daily_prop_snapshots_includes_nba_with_can_execute_false():
     assert {row["stat_type"] for row in db.rows} == set(FITTED_7_ROUTES)
     assert all(row["sport"] == "NBA" for row in db.rows)
     assert all(r["can_execute"] is False for r in result["receipts"])
+
+
+def _failing_http_get(failing_fragment: str, *, status_code: int = 503, raise_exc: bool = False):
+    healthy = _make_http_get()
+
+    def _http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        if failing_fragment in url:
+            if raise_exc:
+                raise TimeoutError("upstream timed out")
+            return _FakeResponse({}, status_code=status_code)
+        return healthy(url, **kwargs)
+
+    return _http_get
+
+
+def _hydrate(http_get: Any, **overrides: Any) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "sport": "NBA",
+        "player": PLAYER_NAME,
+        "stat_type": "POINTS",
+        "event_start_time": EVENT_START,
+        "http_get": http_get,
+        "now": NOW,
+    }
+    kwargs.update(overrides)
+    return router.auto_hydrate_prop_evidence(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "fragment,expected_code",
+    [
+        ("scheduleLeagueV2.json", "NBA_SCHEDULE_UNAVAILABLE"),
+        (f"boxscore_{GAME_ID}.json", "NBA_BOXSCORE_UNAVAILABLE"),
+        ("playergamelog", "NBA_GAMELOG_UNAVAILABLE"),
+    ],
+)
+@pytest.mark.parametrize("raise_exc", [False, True])
+def test_official_source_failures_fail_closed_with_typed_codes(
+    fragment: str, expected_code: str, raise_exc: bool
+):
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(_failing_http_get(fragment, raise_exc=raise_exc))
+    assert exc.value.code == expected_code
+
+
+def test_game_log_excludes_event_day_and_later_games():
+    payload = _gamelog_payload(games=10)
+    rowset = payload["resultSets"][0]["rowSet"]
+    for offset_days, game_id in ((0, "0022600990"), (1, "0022600991")):
+        day = (EVENT_START_DT.astimezone(ZoneInfo("America/New_York")) + timedelta(days=offset_days)).date()
+        rowset.insert(0, [int(PLAYER_ID), game_id, day.isoformat(), "DEN vs. OPP", "36:00", 99, 30, 30])
+
+    result = _hydrate(_make_http_get(gamelog=payload))
+
+    assert 99.0 not in result["game_log"]
+    assert len(result["game_log"]) == nba_hydrator.MIN_PRIOR_GAMES
+    assert {row["game_id"] for row in result["box_score_log"]}.isdisjoint({"0022600990", "0022600991"})
+
+
+def test_fewer_than_ten_prior_games_fails_closed():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(_make_http_get(gamelog=_gamelog_payload(games=nba_hydrator.MIN_PRIOR_GAMES - 1)))
+    assert exc.value.code == "NBA_RECENT_GAMES_INSUFFICIENT"
+    assert exc.value.detail["games_found"] == nba_hydrator.MIN_PRIOR_GAMES - 1
+
+
+def test_started_game_on_pregame_boxscore_fails_closed():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(_make_http_get(boxscore=_boxscore_payload(game_status=2)))
+    assert exc.value.code == "EVENT_ALREADY_STARTED"
+
+
+def test_hydration_after_event_start_fails_closed():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(_make_http_get(), now=EVENT_START_DT + timedelta(minutes=1))
+    assert exc.value.code == "EVENT_ALREADY_STARTED"
+
+
+class _FailingWriteDB:
+    def table(self, name: str) -> "_FailingWriteDB":
+        assert name == "wow_prop_evidence_snapshots"
+        return self
+
+    def upsert(self, row: dict[str, Any], on_conflict: str | None = None) -> "_FailingWriteDB":
+        return self
+
+    def execute(self) -> None:
+        raise RuntimeError("write refused")
+
+
+def test_daily_nba_snapshot_write_failure_is_held_not_persisted():
+    result = acquisition.acquire_daily_prop_snapshots(
+        db=_FailingWriteDB(),
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_make_http_get(),
+        include_nfl=False,
+        include_nba=True,
+    )
+    nba = result["source_results"]["NBA"][0]
+    assert nba["persisted"] == 0
+    assert nba["held"] == 7
+    assert nba["status"] == "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
+    nba_receipts = [r for r in result["receipts"] if r["sport"] == "NBA"]
+    assert len(nba_receipts) == 7
+    assert {r["write_status"] for r in nba_receipts} == {"SNAPSHOT_WRITE_FAILED"}
+    assert result["can_execute"] is False
+
+
+def test_daily_nba_schedule_outage_is_data_unobtainable():
+    db = _FakeDB()
+    result = acquisition.acquire_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_failing_http_get("scheduleLeagueV2.json"),
+        include_nfl=False,
+        include_nba=True,
+    )
+    nba = result["source_results"]["NBA"][0]
+    assert nba["status"] == "DATA_UNOBTAINABLE"
+    assert nba["attempted"] == 0
+    assert db.rows == []
+    assert result["can_execute"] is False
