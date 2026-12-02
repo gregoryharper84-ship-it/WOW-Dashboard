@@ -109,3 +109,25 @@ def test_attester_cannot_modify_payload_in_place():
         return p
     req=SimpleNamespace(official_event_id=PACKAGE['official_event_id'],event_start_time_utc=TIP.isoformat())
     assert assemble_hydration(None,req,source_authorized=True,load_capture=lambda p:cap,build_features=lambda db,req:package,bind_features=bind,attest_features=attest,clock=lambda:NOW+timedelta(seconds=2)) is None
+
+
+def test_exact_receipt_replay_keeps_original_server_time():
+    first = _composition()
+    assert first is not None
+    original = first['feature_package']['feature_audit']['as_of']
+    retry = _composition(now=NOW+timedelta(minutes=5), audit_override={'as_of':original})
+    assert retry is not None
+    assert retry['feature_package']['feature_audit']['as_of'] == original
+    assert retry['feature_package']['feature_audit']['timestamp_attestation_id'] == first['feature_package']['feature_audit']['timestamp_attestation_id']
+    assert retry['feature_package']['can_execute'] is False
+    assert retry['feature_package']['probability_publishable'] is False
+
+
+@pytest.mark.parametrize('attested_at', [NOW-timedelta(seconds=1), TIP, TIP+timedelta(seconds=1)])
+def test_replay_receipt_outside_capture_to_tipoff_window_rejected(attested_at):
+    assert _composition(now=NOW+timedelta(minutes=5), audit_override={'as_of':attested_at.isoformat()}) is None
+
+
+def test_replay_never_allows_post_tipoff_hydration():
+    with pytest.raises(ValueError, match='NBA_FROZEN_SOURCE_NOT_PREGAME'):
+        _composition(now=TIP, audit_override={'as_of':(NOW+timedelta(seconds=3)).isoformat()})

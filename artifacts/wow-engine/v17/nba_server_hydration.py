@@ -138,7 +138,11 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
     audit = attested.get('feature_audit') or {}
     if audit.get('timestamp_attestation') != 'VERIFIED' or not audit.get('timestamp_attestation_id') or audit.get('source_replay_status') != replay['status'] or attested.get('source_snapshot_id') != 'sha256:'+manifest['raw_sha256']:
         return None
-    if not freeze <= _time(audit.get('as_of')) < _time(package['event_start_time_utc']):
+    # The trusted attester reads back the exact event/raw/feature hashes. An
+    # identical retry reuses the original database receipt, not the new freeze.
+    # It must still prove existence at or after this capture and before tipoff.
+    # Keep the original as_of; never manufacture a newer database timestamp.
+    if not _time(capture['capture_time']) <= _time(audit.get('as_of')) < _time(package['event_start_time_utc']):
         return None
     result = {**attested, 'feature_audit':{**audit,'server_owned':True},
               'probability_publishable':False,'rank_eligible':False,'can_execute':False}
