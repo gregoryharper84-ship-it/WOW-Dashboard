@@ -390,8 +390,18 @@ class _FakeQuery:
         self._rows = self._rows[:n]
         return self
 
+    def in_(self, col: str, values: list[str]) -> "_FakeQuery":
+        wanted = set(values)
+        self._rows = [r for r in self._rows if str(r.get(col)) in wanted]
+        return self
+
+    def range(self, start: int, end: int) -> "_FakeQuery":
+        self._rows = self._rows[start : end + 1]
+        return self
+
     def execute(self) -> _FakeResult:
-        return _FakeResult(self._rows)
+        # PostgREST caps every response at 1,000 rows.
+        return _FakeResult(self._rows[:1000])
 
 
 class _FakeDB:
@@ -453,3 +463,69 @@ def test_read_only_db_adapter_runs_across_sports():
     assert report["can_execute"] is False
     assert report["automatic_promotion"] is False
     assert report["read_only"] is True
+
+
+def test_db_adapter_counts_every_contradiction_and_joins_older_artifacts():
+    champion = {
+        "artifact_id": "nfl-champion",
+        "model_artifact_version": "NFL_EVENT_LOGREG_PLATT_V1_5d603a873fbb",
+        "lifecycle_state": "CHAMPION",
+        "active": True,
+        "promoted": True,
+        "probability_publishable": False,
+        "calibrator_id": "cal-1",
+        "created_at": "2026-09-01T00:00:00+00:00",
+    }
+    old_publishable = {
+        "artifact_id": "nfl-old-publishable",
+        "model_artifact_version": "NFL_OLD",
+        "lifecycle_state": "RETIRED",
+        "active": False,
+        "promoted": False,
+        "probability_publishable": True,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    newer = [
+        {
+            "artifact_id": f"nfl-shadow-{i:03d}",
+            "model_artifact_version": f"NFL_SHADOW_{i:03d}",
+            "lifecycle_state": "SHADOW",
+            "active": False,
+            "promoted": False,
+            "probability_publishable": False,
+            "created_at": f"2026-11-{(i % 28) + 1:02d}T00:00:00+00:00",
+        }
+        for i in range(60)
+    ]
+    contradicting = [
+        {
+            "event_prediction_id": f"c-{i:05d}",
+            "model_artifact_id": "nfl-champion",
+            "model_probability_publishable": True,
+            "calibration_health_status": "PASS",
+            "created_at": "2026-11-30T00:00:00+00:00",
+        }
+        for i in range(1_741)
+    ]
+    consistent = [
+        {
+            "event_prediction_id": f"ok-{i:03d}",
+            "model_artifact_id": "nfl-old-publishable",
+            "model_probability_publishable": True,
+            "calibration_health_status": "PASS",
+            "created_at": "2026-02-01T00:00:00+00:00",
+        }
+        for i in range(5)
+    ]
+    fake_db = _FakeDB(
+        {
+            "wow_nfl_event_fitted_model_artifacts": newer + [champion, old_publishable],
+            "wow_nfl_event_predictions": contradicting + consistent,
+        }
+    )
+
+    report = run_certification_binding_consistency_audit(fake_db, sports=("NFL",))
+
+    assert report["summary"]["total_publication_contradiction_rows"] == 1_741
+    assert report["read_only"] is True
+    assert report["can_execute"] is False

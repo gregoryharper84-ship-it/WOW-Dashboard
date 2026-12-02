@@ -592,12 +592,71 @@ def _safe_select(
     return list(rows) if isinstance(rows, list) else []
 
 
+# PostgREST caps every response (1,000 rows by default) regardless of .limit(),
+# so contradiction counts must be read in ordered pages to be complete.
+PAGE_SIZE = 1000
+ID_CHUNK_SIZE = 200
+
+
+def _paginated_select(
+    db: Any,
+    table: str,
+    fields: str,
+    *,
+    order_by: str,
+    eq_filters: Mapping[str, Any] | None = None,
+    in_filter: tuple[str, Sequence[str]] | None = None,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        query = db.table(table).select(fields)
+        for col, val in (eq_filters or {}).items():
+            query = query.eq(col, val)
+        if in_filter is not None:
+            query = query.in_(in_filter[0], list(in_filter[1]))
+        result = query.order(order_by).range(start, start + PAGE_SIZE - 1).execute()
+        batch = getattr(result, "data", None)
+        batch = list(batch) if isinstance(batch, list) else []
+        rows.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return rows
+        start += PAGE_SIZE
+
+
+_PUBLISHABLE_ARTIFACT_FIELDS: dict[str, str] = {
+    "wow_nfl_event_fitted_model_artifacts": (
+        "artifact_id,model_artifact_version,lifecycle_state,active,promoted,"
+        "probability_publishable,calibrator_id,certification_id,created_at"
+    ),
+    "wow_mlb_event_fitted_model_artifacts": (
+        "artifact_id,sport,model_artifact_version,lifecycle_state,active,promoted,"
+        "probability_publishable,calibrator_id,certification_id,created_at"
+    ),
+}
+
+
+def _artifact_record(row: Mapping[str, Any], sport: str) -> FittedArtifactRecord:
+    return FittedArtifactRecord(
+        artifact_id=str(row["artifact_id"]),
+        sport=sport,
+        model_artifact_version=_norm_text(row.get("model_artifact_version")),
+        active=bool(row.get("active")),
+        promoted=bool(row.get("promoted")),
+        lifecycle_state=_norm_text(row.get("lifecycle_state")),
+        probability_publishable=bool(row.get("probability_publishable")),
+        calibrator_id=_norm_text(row.get("calibrator_id")),
+        calibrator_version=_norm_text(row.get("calibrator_version")),
+        certification_id=_norm_text(row.get("certification_id")),
+        created_at=_norm_text(row.get("created_at")),
+    )
+
+
 def load_sport_binding_snapshot(
     db: Any,
     sport: str,
     *,
     artifact_limit: int = 50,
-    prediction_limit: int = 5000,
 ) -> SportBindingSnapshot:
     """Read-only Supabase loader for one sport's binding & prediction snapshot."""
     norm_sport = _norm_sport(sport)
@@ -793,13 +852,12 @@ def load_sport_binding_snapshot(
         eq_filters: dict[str, Any] = {pred_pub_col: True}
         if pred_table == "wow_event_predictions":
             eq_filters["sport"] = norm_sport
-        rows = _safe_select(
+        rows = _paginated_select(
             db,
             pred_table,
             f"{pred_id_col},{pred_art_col},{pred_pub_col},calibration_health_status",
             eq_filters=eq_filters,
-            order_by="created_at",
-            limit=prediction_limit,
+            order_by=pred_id_col,
         )
         for row in rows:
             predictions.append(
@@ -811,6 +869,25 @@ def load_sport_binding_snapshot(
                     calibration_health_status=_norm_text(row.get("calibration_health_status")),
                 )
             )
+
+    # Rows can reference artifacts older than the newest ``artifact_limit``;
+    # load those by id so a valid older join is not reported as unjoined.
+    backfill_fields = _PUBLISHABLE_ARTIFACT_FIELDS.get(artifact_table or "")
+    if backfill_fields and predictions:
+        loaded_ids = {a.artifact_id for a in artifacts}
+        missing_ids = sorted(
+            {p.model_artifact_id for p in predictions if p.model_artifact_id} - loaded_ids
+        )
+        for offset in range(0, len(missing_ids), ID_CHUNK_SIZE):
+            chunk = missing_ids[offset:offset + ID_CHUNK_SIZE]
+            for row in _paginated_select(
+                db,
+                artifact_table,
+                backfill_fields,
+                order_by="artifact_id",
+                in_filter=("artifact_id", chunk),
+            ):
+                artifacts.append(_artifact_record(row, norm_sport))
 
     return SportBindingSnapshot(
         sport=norm_sport,
