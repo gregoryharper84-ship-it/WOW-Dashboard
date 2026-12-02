@@ -126,6 +126,25 @@ RESEARCH_SPECS: dict[str, ResearchSpec] = {
 }
 
 
+# The specialist reports its own native codes (nba_current_pregame_scorer). Those
+# are the *observed* blocker; RESEARCH_SPECS holds the *mapped* blocker. Both
+# names must resolve to one task, or a producer reporting either would fork
+# duplicate research for the same missing evidence.
+SPECIALIST_BLOCKER_ALIASES: dict[str, str] = {
+    "NBA_LINEUP_EVIDENCE_MISSING": "NBA_LINEUP_EVIDENCE_SOURCE_MISSING",
+    "NBA_STARTING_ROTATION_NOT_CONFIRMED": "NBA_LINEUP_EVIDENCE_SOURCE_MISSING",
+    "NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED": "NBA_LINEUP_EVIDENCE_SOURCE_MISSING",
+    "NBA_LINEUP_UPDATE_TIMESTAMP_MISSING": "NBA_LINEUP_EVIDENCE_SOURCE_MISSING",
+    "NBA_INJURY_REPORT_NOT_CURRENT": "NBA_INJURY_REPORT_UNAVAILABLE",
+}
+
+
+def canonical_blocker_code(code: str) -> str:
+    """Resolve a specialist-reported blocker code to its mapped research blocker."""
+    token = str(code or "").strip().upper()
+    return SPECIALIST_BLOCKER_ALIASES.get(token, token)
+
+
 @dataclass(frozen=True)
 class BlockerInput:
     """One observed specialist blocker plus the context it was observed in."""
@@ -195,7 +214,7 @@ def _aware(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def task_identity(blocker: BlockerInput, missing_field: str) -> str:
+def task_identity(blocker: BlockerInput, missing_field: str, blocker_code: str) -> str:
     return sha256_json({
         "schema": "WOW_NRE_TASK_IDENTITY_V1",
         "sport": blocker.sport.upper(),
@@ -204,7 +223,7 @@ def task_identity(blocker: BlockerInput, missing_field: str) -> str:
         "market_route": blocker.market_route,
         "specialist_id": blocker.specialist_id,
         "candidate_id": blocker.candidate_id or "",
-        "blocker_code": blocker.blocker_code,
+        "blocker_code": blocker_code,
         "missing_evidence_field": missing_field,
     })
 
@@ -213,23 +232,26 @@ def build_task(blocker: BlockerInput) -> ResearchTask:
     """Map one blocker to its research task, reusing the certification inventory."""
     if not blocker.sport or not blocker.market_route or not blocker.specialist_id or not blocker.blocker_code:
         raise ValueError("NRE_BLOCKER_IDENTITY_INCOMPLETE")
+    # One identity per missing evidence, whether the specialist names its own code
+    # or the mapped code is reported directly.
+    code = canonical_blocker_code(blocker.blocker_code)
     # Only facts the caller observed are asserted; everything else stays unproven.
     assessment = assess(CertificationEvidence(
         sport=blocker.sport, surface=blocker.surface, candidate_ready=blocker.candidate_ready,
-        notes=(blocker.blocker_code,)))
-    spec = RESEARCH_SPECS.get(blocker.blocker_code)
+        notes=(code,)))
+    spec = RESEARCH_SPECS.get(code)
     fields = {"sport": blocker.sport.upper(), "league": blocker.league or "", "season": blocker.season or "",
               "market": blocker.market_route}
     missing = spec.missing_evidence_field if spec else "unmapped"
     return ResearchTask(
-        task_id=task_identity(blocker, missing),
+        task_id=task_identity(blocker, missing, code),
         sport=blocker.sport.upper(),
         league=(blocker.league or None) and blocker.league.upper(),
         season=blocker.season,
         market_route=blocker.market_route,
         specialist_id=blocker.specialist_id,
         candidate_id=blocker.candidate_id,
-        blocker_code=blocker.blocker_code,
+        blocker_code=code,
         certification_status=assessment.status,
         certification_blockers=tuple(assessment.blockers),
         missing_evidence_field=missing,
@@ -237,7 +259,7 @@ def build_task(blocker: BlockerInput) -> ResearchTask:
         required_source_type=spec.required_source_type if spec else "UNMAPPED",
         permitted_methods=spec.permitted_methods if spec else (),
         priority=spec.priority if spec else 5,
-        blocker_fingerprint=sha256_json({"blocker_code": blocker.blocker_code, "context": dict(blocker.context),
+        blocker_fingerprint=sha256_json({"blocker_code": code, "context": dict(blocker.context),
                                          **({"leads": sorted(getattr(x, "source_id", str(x)) for x in blocker.leads)}
                                             if blocker.leads else {})}),
         researchable=spec is not None,
