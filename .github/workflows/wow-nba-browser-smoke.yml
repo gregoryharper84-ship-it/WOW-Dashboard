@@ -19,13 +19,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nba-browser-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   fixture:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    concurrency:
-      group: nba-browser-smoke-${{ github.ref }}
-      cancel-in-progress: true
     env:
       WOW_PREVIEW_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       BASE_PATH: /final-lock/
