@@ -40,6 +40,12 @@ from v17.wnba_composite_auto_hydration import (
     canonical_stat as _canonical_wnba_composite_stat,
     hydrate_wnba_composite_evidence,
 )
+from v17.nba_prop_auto_hydration import (
+    NBAPropHydrationError as _NBAPropHydrationError,
+    PROVIDER_ID as NBA_PROVIDER,
+    hydrate_nba_prop_evidence as _hydrate_nba,
+    is_supported_nba_prop_stat as _is_supported_nba_prop_stat,
+)
 import wnba_prop_auto_hydration as _wnba
 from wnba_injury_status import WNBAInjuryStatusError, availability_from_report as _strict_availability
 import nfl_prop_auto_hydration as _nfl
@@ -230,6 +236,8 @@ def provider_for_sport(sport: str, stat_type: Optional[str] = None) -> str:
     normalized_stat = str(stat_type or "").strip().upper()
     if normalized_sport == "WNBA":
         return WNBA_COMPOSITE_PROVIDER if _is_wnba_composite(normalized_stat) else WNBA_PROVIDER
+    if normalized_sport == "NBA":
+        return NBA_PROVIDER if _is_supported_nba_prop_stat(normalized_stat) else UNREGISTERED_PROVIDER
     if normalized_sport == "NFL":
         return NFL_PROVIDER
     if normalized_sport == "MLB" and normalized_stat == MLB_PITCHER_FANTASY_SCORE_STAT:
@@ -322,6 +330,9 @@ def _provider_event_ids(sport: str, role_status: Mapping[str, Any]) -> dict[str,
     if sport == "WNBA":
         value = role_status.get("official_game_id")
         return {"WNBA_OFFICIAL": str(value)} if str(value or "").strip() else {}
+    if sport == "NBA":
+        value = role_status.get("official_game_id")
+        return {"NBA_OFFICIAL": str(value)} if str(value or "").strip() else {}
     if sport == "MLB":
         value = role_status.get("official_game_pk")
         return {"MLB_STATS_API": str(value)} if str(value or "").strip() else {}
@@ -547,6 +558,39 @@ def auto_hydrate_prop_evidence(
             requested_opponent=opponent,
         )
 
+    if normalized_sport == "NBA":
+        if not _is_supported_nba_prop_stat(normalized_stat):
+            raise PropAutoHydrationError(
+                "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
+                "automatic evidence hydration is not registered for this sport/stat route",
+                detail={
+                    "sport": normalized_sport,
+                    "stat_type": normalized_stat,
+                    "provider": UNREGISTERED_PROVIDER,
+                },
+            )
+        try:
+            result = _hydrate_nba(
+                player=player,
+                stat_type=stat_type,
+                event_start_time=event_start_time,
+                http_get=http_get,
+                now=now,
+                source_capture_timestamp=source_capture_timestamp,
+                source_label=source_label,
+                opponent=opponent,
+            )
+        except _NBAPropHydrationError as exc:
+            raise PropAutoHydrationError(exc.code, str(exc), detail=exc.detail) from exc
+        result = dict(result)
+        result.pop("hydration_provider", None)
+        return _bind_event_identity(
+            result,
+            sport=normalized_sport,
+            canonical_event_id=canonical_event_id,
+            requested_opponent=opponent,
+        )
+
     if normalized_sport == "NFL":
         try:
             result = _nfl.hydrate_nfl_prop_evidence(
@@ -610,6 +654,7 @@ def auto_hydrate_prop_evidence(
 
 
 __all__ = [
+    "NBA_PROVIDER",
     "NFL_PROVIDER",
     "UNREGISTERED_PROVIDER",
     "WNBA_PROVIDER",

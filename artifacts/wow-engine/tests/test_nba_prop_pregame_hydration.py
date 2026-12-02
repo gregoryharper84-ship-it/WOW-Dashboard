@@ -1,0 +1,315 @@
+"""Focused tests for governed NBA pregame prop auto-hydration and scheduler wiring.
+
+Covers:
+- provider registration for exactly the 7 fitted scalar/composite routes
+- unsupported routes (THREE_POINTERS_MADE, FANTASY_SCORE, etc.) still blocked
+- full provenance (official game id, player id, source timestamps, feature_schema_version)
+- missing lineup/availability and ruled-out typed holds
+- identity mismatch and missing minutes/prior-games typed holds
+- scheduler and acquire_daily_prop_snapshots NBA inclusion
+- can_execute=false everywhere
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import prop_auto_hydration_router as router
+from pick_request_runtime import PickRequestRow, RawPropEvidence, _snapshot_payload, _validate_evidence
+from v17 import daily_prop_acquisition as acquisition
+from v17 import nba_prop_auto_hydration as nba_hydrator
+
+NOW = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
+EVENT_START_DT = NOW + timedelta(hours=6)
+EVENT_START = EVENT_START_DT.isoformat()
+SLATE_DATE_CHICAGO = EVENT_START_DT.astimezone(ZoneInfo("America/Chicago")).date().isoformat()
+GAME_ID = "0022600311"
+PLAYER_ID = "203999"
+PLAYER_NAME = "Nikola Jokic"
+
+FITTED_7_ROUTES = (
+    "POINTS",
+    "REBOUNDS",
+    "ASSISTS",
+    "PRA",
+    "POINTS_REBOUNDS",
+    "POINTS_ASSISTS",
+    "REBOUNDS_ASSISTS",
+)
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict[str, Any], status_code: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status_code
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class _FakeTable:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def upsert(self, row: dict[str, Any], on_conflict: str | None = None) -> "_FakeTable":
+        self._rows.append(dict(row))
+        return self
+
+    def execute(self) -> dict[str, Any]:
+        return {"data": self._rows}
+
+
+class _FakeDB:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def table(self, name: str) -> _FakeTable:
+        assert name == "wow_prop_evidence_snapshots"
+        return _FakeTable(self.rows)
+
+
+def _schedule_payload(*, game_status: int = 1) -> dict[str, Any]:
+    return {
+        "leagueSchedule": {
+            "gameDates": [
+                {
+                    "gameDate": "12/02/2026 00:00:00",
+                    "games": [
+                        {
+                            "gameId": GAME_ID,
+                            "gameStatus": game_status,
+                            "gameStatusText": "8:00 pm ET",
+                            "gameDateTimeUTC": EVENT_START,
+                            "homeTeam": {"teamId": 1610612743, "teamCity": "Denver", "teamName": "Nuggets", "teamTricode": "DEN"},
+                            "awayTeam": {"teamId": 1610612747, "teamCity": "Los Angeles", "teamName": "Lakers", "teamTricode": "LAL"},
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+
+
+def _boxscore_payload(
+    *,
+    player_status: str | None = "ACTIVE",
+    not_playing_reason: str | None = None,
+    game_status: int = 1,
+) -> dict[str, Any]:
+    player_entry: dict[str, Any] = {
+        "personId": PLAYER_ID,
+        "name": PLAYER_NAME,
+        "position": "C",
+    }
+    if player_status is not None:
+        player_entry["status"] = player_status
+    if not_playing_reason is not None:
+        player_entry["notPlayingReason"] = not_playing_reason
+    return {
+        "game": {
+            "gameId": GAME_ID,
+            "gameStatus": game_status,
+            "gameStatusText": "8:00 pm ET",
+            "gameTimeUTC": EVENT_START,
+            "homeTeam": {
+                "teamId": 1610612743,
+                "teamCity": "Denver",
+                "teamName": "Nuggets",
+                "teamTricode": "DEN",
+                "players": [player_entry],
+            },
+            "awayTeam": {
+                "teamId": 1610612747,
+                "teamCity": "Los Angeles",
+                "teamName": "Lakers",
+                "teamTricode": "LAL",
+                "players": [],
+            },
+        }
+    }
+
+
+def _gamelog_payload(*, games: int = 10, minutes_value: Any = "34:15") -> dict[str, Any]:
+    headers = ["Player_ID", "Game_ID", "GAME_DATE", "MATCHUP", "MIN", "PTS", "REB", "AST"]
+    rows = []
+    for idx in range(games):
+        game_day = (EVENT_START_DT - timedelta(days=idx + 2)).date().isoformat()
+        rows.append(
+            [
+                int(PLAYER_ID),
+                f"0022600{200 + idx:03d}",
+                game_day,
+                "DEN vs. OPP",
+                minutes_value,
+                26 + (idx % 3),
+                12 + (idx % 2),
+                9 + (idx % 2),
+            ]
+        )
+    return {"resultSets": [{"name": "PlayerGameLog", "headers": headers, "rowSet": rows}]}
+
+
+def _make_http_get(
+    *,
+    schedule: dict[str, Any] | None = None,
+    boxscore: dict[str, Any] | None = None,
+    gamelog: dict[str, Any] | None = None,
+):
+    sched = schedule if schedule is not None else _schedule_payload()
+    box = boxscore if boxscore is not None else _boxscore_payload()
+    log = gamelog if gamelog is not None else _gamelog_payload()
+
+    def _http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        if "scheduleLeagueV2.json" in url:
+            return _FakeResponse(sched)
+        if f"boxscore_{GAME_ID}.json" in url:
+            return _FakeResponse(box)
+        if "playergamelog" in url:
+            return _FakeResponse(log)
+        if "statsapi.mlb.com" in url:
+            return _FakeResponse({"dates": []})
+        raise AssertionError(f"unexpected URL: {url}")
+
+    return _http_get
+
+
+@pytest.mark.parametrize("stat_type", FITTED_7_ROUTES)
+def test_provider_registered_for_exact_7_fitted_routes(stat_type: str):
+    assert router.provider_for_sport("NBA", stat_type) == router.NBA_PROVIDER
+    assert nba_hydrator.CAN_EXECUTE is False
+
+
+@pytest.mark.parametrize("stat_type", ["THREE_POINTERS_MADE", "FANTASY_SCORE", "STEALS", "BLOCKS", None])
+def test_unsupported_nba_routes_remain_unregistered(stat_type: str | None):
+    assert router.provider_for_sport("NBA", stat_type) == router.UNREGISTERED_PROVIDER
+
+
+@pytest.mark.parametrize("stat_type,expected_first", [("POINTS", 26.0), ("PRA", 47.0)])
+def test_hydrate_nba_prop_evidence_provenance_and_snapshot_contract(stat_type: str, expected_first: float):
+    result = router.auto_hydrate_prop_evidence(
+        sport="NBA",
+        player=PLAYER_NAME,
+        stat_type=stat_type,
+        event_start_time=EVENT_START,
+        http_get=_make_http_get(),
+        now=NOW,
+        opponent="LAL",
+        canonical_event_id=f"NBA:{GAME_ID}",
+    )
+    assert nba_hydrator.CAN_EXECUTE is False
+    assert len(result["game_log"]) == 10
+    assert result["game_log"][0] == expected_first
+    role = result["role_status"]
+    assert role["official_game_id"] == GAME_ID
+    assert role["player_id"] == PLAYER_ID
+    assert role["provider_event_ids"] == {"NBA_OFFICIAL": GAME_ID}
+    assert role["canonical_event_id"] == f"NBA:{GAME_ID}"
+    assert role["identity_binding_status"] == "PASS"
+    assert role["feature_schema_version"] == "PROP_FEATURES_V1"
+    assert "PROP_FEATURES_V1" in result["rate_provenance"]
+    assert set(result["source_timestamps"]) >= {
+        "NBA_CDN_SCHEDULE_V2",
+        "NBA_CDN_LIVEDATA_BOXSCORE",
+        "NBA_STATS_PLAYER_GAME_LOG",
+    }
+
+    evidence = RawPropEvidence.model_validate(result)
+    row = PickRequestRow(
+        row_key=f"nba:{GAME_ID}:{PLAYER_NAME}:{stat_type}",
+        event_id=f"NBA:{GAME_ID}",
+        event_start_time=EVENT_START,
+        sport="NBA",
+        player=PLAYER_NAME,
+        stat_type=stat_type,
+        line=25.5,
+        direction="MORE",
+        evidence=evidence,
+        source_type="AUTONOMOUS_DISCOVERY",
+        platform=router.NBA_PROVIDER,
+        opponent="LAL",
+        source_capture_timestamp=NOW.isoformat(),
+    )
+    normalized = _validate_evidence(row, stat_type)
+    snapshot_id, _fp, snapshot = _snapshot_payload(row, normalized)
+    assert snapshot_id
+    assert snapshot["sport"] == "NBA"
+    assert snapshot["stat_type"] == stat_type
+
+
+def test_missing_lineup_availability_fails_closed_with_typed_hold():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        router.auto_hydrate_prop_evidence(
+            sport="NBA",
+            player=PLAYER_NAME,
+            stat_type="POINTS",
+            event_start_time=EVENT_START,
+            http_get=_make_http_get(boxscore=_boxscore_payload(player_status=None)),
+            now=NOW,
+        )
+    assert exc.value.code == "NBA_LINEUP_AVAILABILITY_MISSING"
+
+
+def test_ruled_out_player_fails_closed_with_typed_hold():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        router.auto_hydrate_prop_evidence(
+            sport="NBA",
+            player=PLAYER_NAME,
+            stat_type="POINTS",
+            event_start_time=EVENT_START,
+            http_get=_make_http_get(
+                boxscore=_boxscore_payload(player_status="INACTIVE", not_playing_reason="INJURY_ILLNESS")
+            ),
+            now=NOW,
+        )
+    assert exc.value.code == "NBA_PLAYER_RULED_OUT_OR_INACTIVE"
+
+
+def test_missing_minutes_fails_closed_with_typed_hold():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        router.auto_hydrate_prop_evidence(
+            sport="NBA",
+            player=PLAYER_NAME,
+            stat_type="POINTS",
+            event_start_time=EVENT_START,
+            http_get=_make_http_get(gamelog=_gamelog_payload(games=10, minutes_value=None)),
+            now=NOW,
+        )
+    assert exc.value.code == "NBA_RECENT_GAMES_INSUFFICIENT"
+
+
+def test_identity_mismatch_opponent_fails_closed():
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        router.auto_hydrate_prop_evidence(
+            sport="NBA",
+            player=PLAYER_NAME,
+            stat_type="POINTS",
+            event_start_time=EVENT_START,
+            http_get=_make_http_get(),
+            now=NOW,
+            opponent="BOS",
+        )
+    assert exc.value.code == "PROP_EVENT_IDENTITY_CONFLICT"
+
+
+def test_acquire_daily_prop_snapshots_includes_nba_with_can_execute_false():
+    db = _FakeDB()
+    result = acquisition.acquire_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_make_http_get(),
+        include_nfl=False,
+        include_nba=True,
+    )
+    assert result["can_execute"] is False
+    assert result["persisted"] == 7
+    assert result["source_results"]["NBA"][0]["persisted"] == 7
+    assert len(db.rows) == 7
+    assert {row["stat_type"] for row in db.rows} == set(FITTED_7_ROUTES)
+    assert all(row["sport"] == "NBA" for row in db.rows)
+    assert all(r["can_execute"] is False for r in result["receipts"])
