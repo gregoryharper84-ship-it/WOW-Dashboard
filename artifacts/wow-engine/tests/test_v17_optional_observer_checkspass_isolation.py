@@ -1,10 +1,10 @@
-"""P0 #2422: optional main-scoped observers must not gate Render checksPass.
+"""P0 #2422: optional main-scoped observers must not gate the required-checks deploy.
 
 GitHub attaches every job's check run to the workflow-run head SHA, which for
-``schedule``/``workflow_run`` events is the protected ``main`` tip. Render's
-``checksPass`` trigger refuses to deploy while any check run on that SHA is
-``failure``, so an autonomous/optional observer that ends red blocks deploys of
-already-merged commits it never touched.
+``schedule``/``workflow_run`` events is the protected ``main`` tip. The
+``wow-v17-required-checks-deploy`` deployer refuses to deploy while any check
+run on that SHA is ``failure``, so an autonomous/optional observer that ends red
+blocks deploys of already-merged commits it never touched.
 
 ``jobs.<id>.continue-on-error`` does *not* fix this: the job's check run still
 concludes ``failure`` (the workflow run merely reports success). Only a step

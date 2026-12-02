@@ -1,8 +1,8 @@
 """The automatic Release admission callback must name its typed refusal.
 
 A `workflow_run` callback executes against protected `main`, so an opaque shell
-failure here publishes a failing check on whichever commit Render's `checksPass`
-trigger is currently evaluating. These tests pin three properties:
+failure here publishes a failing check on whichever commit the required-checks
+deployer is currently evaluating. These tests pin three properties:
 
 * a refused policy resolution still fails closed and publishes no Release check;
 * the exact typed reason is visible on the check annotation and job summary, so

@@ -1197,7 +1197,7 @@ def resolve_qa_review_policy(
     # matching artifacts. Strict callers still fail closed. The automatic
     # main-scoped workflow_run admission opts into allow_superseded_target
     # so it can exit neutral instead of publishing a failing check on the
-    # unrelated protected-main tip Render's checksPass trigger evaluates.
+    # unrelated protected-main tip the required-checks deployer evaluates.
     if len(matching) == 0 and allow_superseded_target:
         # A missing artifact alone cannot authenticate its producer. Reject
         # forged, incomplete or foreign QA runs before any neutral outcome.
@@ -1301,8 +1301,8 @@ def resolve_qa_review_policy(
         # A draft source at the exact policy head is not "current live work"
         # that a merge could release: GitHub cannot merge a draft. Without this
         # branch every QA run on a draft PR publishes a failing admission check
-        # on the unrelated protected-main commit Render's checksPass trigger is
-        # evaluating. Opt-in only, so the strict default is unchanged and a
+        # on the unrelated protected-main commit the required-checks deployer
+        # is evaluating. Opt-in only, so the strict default is unchanged and a
         # draft can never become Release evidence.
         draft_target = (
             neutralize_draft_target
