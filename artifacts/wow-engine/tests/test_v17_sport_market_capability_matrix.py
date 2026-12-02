@@ -284,6 +284,23 @@ def test_default_static_audit_snapshot_is_conservative_and_non_authoritative() -
         assert "UNVERIFIED" in cell["blockers"]
 
 
+def test_static_audit_seed_tracks_dec_2_audit_evidence_not_declared_code() -> None:
+    cells = {
+        (c["sport"], c["market_category"]): c
+        for c in build_capability_matrix(use_static_audit_seed=True)["cells"]
+    }
+    assert cells[("NFL", "PLAYER_PROPS")]["achieved_milestone"] == "PROBABILITY_GENERATED"
+    assert cells[("NBA", "PLAYER_PROPS")]["achieved_milestone"] == "FITTED_MODEL_PRESENT"
+    assert cells[("NFL", "SPREAD_HANDICAP")]["achieved_milestone"] == "FITTED_MODEL_PRESENT"
+    assert cells[("NCAAF", "SPREAD_HANDICAP")]["achieved_milestone"] == "FITTED_MODEL_PRESENT"
+    for market in ("PLAYER_PROPS", "MONEYLINE", "SPREAD_HANDICAP", "TOTALS"):
+        assert cells[("TENNIS", market)]["achieved_milestone"] == "NONE"
+    assert not any(
+        c["achieved_milestone"] in ("CALIBRATED_CERTIFIED", "QUALIFIED_PUBLISHABLE")
+        for c in cells.values()
+    )
+
+
 def test_repository_spread_and_totals_registries_never_name_moneyline_specialist() -> None:
     """Scan actual repository spread/totals scorer registrations for cross-market violations."""
     from v17 import (

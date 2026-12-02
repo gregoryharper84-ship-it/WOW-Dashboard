@@ -559,10 +559,18 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
     ("NFL", "PLAYER_PROPS"): CapabilityEvidence(
         sport="NFL",
         market_category="PLAYER_PROPS",
-        fitted_model_present=False,
+        fitted_model_present=True,
+        probability_generated=True,
+        controlling_specialists=("WOW_PROP_FITTED_MODEL_V1",),
+        settlement_adapter_ready=True,
+        forward_evidence_sufficient=False,
+        certification_replay_passed=False,
         verified=False,
-        inventory_status="MODEL_BUILD_REQUIRED",
-        notes=("Static Dec 2, 2026 audit seed (non-authoritative); live resolver required.",),
+        inventory_status="READY_FOR_LIFECYCLE_REVIEW",
+        notes=(
+            "Audit: 1,312 IMMUTABLE_PREGAME_SETTLED rows in 7d = 678 all-time cohort theses, 47 settled;"
+            " below PHASE_B_MIN_N per route.",
+        ),
     ),
     ("NFL", "MONEYLINE"): CapabilityEvidence(
         sport="NFL",
@@ -582,7 +590,7 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         sport="NFL",
         market_category="SPREAD_HANDICAP",
         fitted_model_present=True,
-        probability_generated=True,
+        probability_generated=False,
         calibrated_certified=False,
         controlling_specialists=("NFL_SPREAD_MARGIN_DISTRIBUTION_CHALLENGER_V1",),
         settlement_adapter_ready=False,
@@ -590,7 +598,7 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         certification_replay_passed=False,
         verified=False,
         inventory_status="CANDIDATE_ONLY",
-        notes=("Class C forward shadow challenger only; not certified or publishable.",),
+        notes=("Class C challenger only; audit found no qualified spread receipts.",),
     ),
     ("NFL", "TOTALS"): CapabilityEvidence(
         sport="NFL",
@@ -610,14 +618,14 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         sport="NBA",
         market_category="PLAYER_PROPS",
         fitted_model_present=True,
-        probability_generated=True,
+        probability_generated=False,
         controlling_specialists=("wow.nba-player-prop-probability-expert",),
         settlement_adapter_ready=False,
         forward_evidence_sufficient=False,
         certification_replay_passed=False,
         verified=False,
         inventory_status="CANDIDATE_ONLY",
-        notes=("Scalar candidate bridge present; live certification/forward proof unverified.",),
+        notes=("Audit: 0 of 2 request rows evaluated; zero eligible settled calibration rows per category.",),
     ),
     ("NBA", "MONEYLINE"): CapabilityEvidence(
         sport="NBA",
@@ -698,7 +706,7 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         fitted_model_present=False,
         verified=False,
         inventory_status="MODEL_BUILD_REQUIRED",
-        notes=("No fitted NCAAF player-prop specialist.",),
+        notes=("Audit: 210/210 request rows MODEL_UNAVAILABLE; no NCAAF prop artifact registered.",),
     ),
     ("NCAAF", "MONEYLINE"): CapabilityEvidence(
         sport="NCAAF",
@@ -707,20 +715,23 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         controlling_specialists=("wow.ncaaf-game-win-probability-expert",),
         verified=False,
         inventory_status="MODEL_BUILD_REQUIRED",
-        notes=("Route owner declared; live fitted/certified status unverified.",),
+        notes=(
+            "Audit: 352 forward captures, 67 settlements, 0 rank-eligible; no row in"
+            " wow_ncaaf_fitted_model_artifacts, so the artifact registry must be reconciled.",
+        ),
     ),
     ("NCAAF", "SPREAD_HANDICAP"): CapabilityEvidence(
         sport="NCAAF",
         market_category="SPREAD_HANDICAP",
         fitted_model_present=True,
-        probability_generated=True,
+        probability_generated=False,
         controlling_specialists=("WOW_V17_SPREAD_MARGIN_DISTRIBUTION_CHALLENGER_V1",),
         settlement_adapter_ready=False,
         forward_evidence_sufficient=False,
         certification_replay_passed=False,
         verified=False,
         inventory_status="CANDIDATE_ONLY",
-        notes=("Class C forward shadow challenger only.",),
+        notes=("Class C challenger; production canary fails with statement_timeout 57014 (#2663, fix in #2915).",),
     ),
     ("NCAAF", "TOTALS"): CapabilityEvidence(
         sport="NCAAF",
@@ -746,7 +757,10 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         controlling_specialists=("wow.ncaab-game-win-probability-expert",),
         verified=False,
         inventory_status="MODEL_BUILD_REQUIRED",
-        notes=("Route owner declared; live fitted/certified status unverified.",),
+        notes=(
+            "Audit: 1,336 forward captures, 241 settlements, 0 publishable;"
+            " fitted moneyline certification not yet proven.",
+        ),
     ),
     ("NCAAB", "SPREAD_HANDICAP"): CapabilityEvidence(
         sport="NCAAB",
@@ -784,7 +798,7 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
         certification_replay_passed=False,
         verified=False,
         inventory_status="CANDIDATE_ONLY",
-        notes=("3-way 1X2 Poisson specialist; server calibration/hydration and live cert unverified.",),
+        notes=("Audit: 39 forward captures, latest Nov 25 (stale), no settlement records.",),
     ),
     ("SOCCER", "SPREAD_HANDICAP"): CapabilityEvidence(
         sport="SOCCER",
@@ -814,15 +828,18 @@ DEFAULT_AUDIT_EVIDENCE_SNAPSHOT: dict[tuple[str, MarketCategory], CapabilityEvid
     ("TENNIS", "MONEYLINE"): CapabilityEvidence(
         sport="TENNIS",
         market_category="MONEYLINE",
-        fitted_model_present=True,
-        probability_generated=True,
+        fitted_model_present=False,
+        probability_generated=False,
         controlling_specialists=("TENNIS_MATCH_WIN_PROBABILITY_EXPERT_V1",),
         settlement_adapter_ready=False,
         forward_evidence_sufficient=False,
         certification_replay_passed=False,
         verified=False,
-        inventory_status="CANDIDATE_ONLY",
-        notes=("Surface-aware match winner specialist; retirement settlement & live cert unverified.",),
+        inventory_status="MODEL_BUILD_REQUIRED",
+        notes=(
+            "Specialist id declared in code only; audit found no tennis captures, predictions or"
+            " request rows.",
+        ),
     ),
     ("TENNIS", "SPREAD_HANDICAP"): CapabilityEvidence(
         sport="TENNIS",
