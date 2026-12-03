@@ -55,6 +55,12 @@
 /.github/actions/wow-claude-agent/* @gregoryharper84-ship-it
 /.github/CODEOWNERS @gregoryharper84-ship-it
 
+# Render production config (autoDeploy/checksPass): changing it can re-open the deploy path (#1663).
+/render.yaml @gregoryharper84-ship-it
+
 # Auto-computed governance trust-root dependencies: owner approval is required.
 /artifacts/wow-engine/github_actions_oidc.py @gregoryharper84-ship-it
 /artifacts/wow-engine/mcp_acceptance_auth.py @gregoryharper84-ship-it
+# Referenced by the AMRT resolver/bind steps in both protected engineering workers.
+/artifacts/wow-engine/v17/amrt_operating_loop.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_repair_binding.py @gregoryharper84-ship-it

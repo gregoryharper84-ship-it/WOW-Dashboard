@@ -1,7 +1,10 @@
-"""Fail-closed gates inside checksPass-isolated optional observers (#2742 follow-up).
+"""Fail-closed gates inside step-isolated optional observers (#2742 follow-up).
 
 #2742 made these jobs' steps ``continue-on-error`` so optional observers never
-fail the protected-main commit. Isolation must not let them act on a failed
+publish a failing check run on the protected-main commit. The isolation was
+introduced while Render's ``checksPass`` trigger was the deploy gate; that
+trigger was retired 2026-11-25 and is no longer what the gates protect, which
+does not relax them. Isolation must not let such observers act on a failed
 governance assertion, or keep a drift-failed post-deploy run recorded as
 ``ACCEPTANCE_LANES_PASSED`` (which ``post_deploy_dedupe`` would trust).
 """

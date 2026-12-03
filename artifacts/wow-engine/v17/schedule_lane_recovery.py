@@ -5,7 +5,7 @@ GitHub sheds most sub-daily schedules in this repository. Between 2026-11-19
 across active workflows (6.3%); every hourly product lane ran about 3 times a
 day instead of 24. The provider dispatcher already has an off-GitHub slot
 replay (``engineering_dispatch_slot_recovery``); this module applies the same
-rule to the hourly evidence, refresh, closure and daily basketball
+rule to the hourly evidence, refresh, closure and daily basketball and NHL
 maintenance lanes, from the same cron and token.
 
 For each lane's most recent native slot (hourly minute or daily UTC hour/minute),
@@ -46,12 +46,23 @@ LANE_TARGETS: tuple[tuple[str, int, str], ...] = (
     ("wow-v17-team-event-recoverable-refresh.yml", 17, "wow-v17-team-event-recoverable-refresh"),
     ("wow-v17-terminal-closure-controller.yml", 17, "wow-v17-terminal-closure-controller"),
 )
-# Daily recovery reuses the off-GitHub cron. Its 15-minute ticks at 13:30
-# and 13:45 UTC fall within the existing 25-45 minute recovery window.
+# Daily recovery reuses the off-GitHub cron. Its 15-minute ticks fall within
+# the existing 25-45 minute recovery window: 13:30/13:45 UTC for basketball,
+# 11:45/12:00 UTC for NHL.
 # (workflow file, UTC hour, cron minute, concurrency group namespace)
 DAILY_TARGETS: tuple[tuple[str, int, int, str], ...] = (
     ("wow-v17-basketball-model-maintenance.yml", 13, 5, "wow-v17-basketball-model-maintenance"),
+    ("wow-v17-nhl-model-maintenance.yml", 11, 15, "wow-v17-nhl-model-maintenance"),
 )
+# Run events that perform a daily target's serving job. Basketball's push run is
+# verify-only. NHL's daily 11:15 cron runs refresh-timeline only; its
+# forward-evidence `maintain` job runs on dispatch and on push to main (and on
+# the Monday 14:20 cron, which is always after the 11:15 slot), so an on-time
+# native daily run must not mark the NHL slot served.
+DEFAULT_DAILY_SERVING_EVENTS = frozenset({"schedule", "workflow_dispatch"})
+DAILY_SERVING_EVENTS: dict[str, frozenset[str]] = {
+    "wow-v17-nhl-model-maintenance.yml": frozenset({"workflow_dispatch", "push"}),
+}
 OK_STATUSES = frozenset({"DISPATCHED", "SLOT_NOT_DUE", "LANE_GROUP_BUSY", "LANE_NOT_ACTIVE", "GROUP_DISPATCHED_THIS_TICK"})
 
 
@@ -96,8 +107,9 @@ def _read_lane(workflow: str, now: datetime, call: Http, *, serving_events: froz
             if run.get("status") in ACTIVE_STATUSES:
                 active = True
             created = _parse_time(run.get("created_at"))
-            # Daily basketball workflow also runs verify-only on push. A push
-            # must not masquerade as a successful schedule/dispatch maintain job.
+            # Only runs that perform the daily serving job satisfy its slot
+            # (DAILY_SERVING_EVENTS). A basketball verify-only push or an NHL
+            # refresh-only daily cron must not masquerade as a maintain job.
             if serving_events is not None:
                 event = run.get("event")
                 if not isinstance(event, str):
@@ -125,7 +137,8 @@ def recover(token: str, *, now: datetime, http: Http) -> list[dict[str, Any]]:
         states = {
             workflow: _read_lane(
                 workflow, now, http,
-                serving_events=frozenset({"schedule", "workflow_dispatch"}) if workflow in daily_slots else None,
+                serving_events=(DAILY_SERVING_EVENTS.get(workflow, DEFAULT_DAILY_SERVING_EVENTS)
+                                if workflow in daily_slots else None),
             )
             for workflow, _ in members
         }
