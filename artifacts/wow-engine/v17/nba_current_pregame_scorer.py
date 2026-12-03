@@ -984,14 +984,18 @@ def score_nba_team_event_request(
 
     scout_research_barrier = base_runtime._run_mandatory_scout_research(req)
 
+    home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
+        str(getattr(req, "home_team", "") or evidence_map.get("home_team_alias", "")),
+        str(getattr(req, "away_team", "") or evidence_map.get("away_team_alias", "")),
+    )
     receipt = prepare_nba_current_pregame_scorer_receipt(
         event_start_time=str(
             getattr(req, "event_start_time_utc", "")
             or getattr(req, "event_start_time", "")
             or evidence_map.get("event_start_time_utc", "")
         ),
-        home_team_alias=str(getattr(req, "home_team", "") or evidence_map.get("home_team_alias", "")),
-        away_team_alias=str(getattr(req, "away_team", "") or evidence_map.get("away_team_alias", "")),
+        home_team_alias=home_alias,
+        away_team_alias=away_alias,
         current_feature_package=feature_package,
         lineup_evidence=lineup_evidence,
         source_snapshot_id=server_snapshot_id,
