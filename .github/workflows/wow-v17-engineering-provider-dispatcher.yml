@@ -744,7 +744,6 @@ jobs:
             echo "dispatch_repair=$(jq -r '.dispatch_repair // false' "$receipt")"
             echo "requires_code_repair=$(jq -r '.requires_code_repair // false' "$receipt")"
             echo "requires_refresh=$(jq -r '.requires_refresh // false' "$receipt")"
-            echo "requires_fresh_acceptance=$(jq -r '.requires_fresh_acceptance // false' "$receipt")"
             echo "refresh_owner=$(jq -r '.refresh_owner // ""' "$receipt")"
             echo "refresh_owner_reason=$(jq -r '.refresh_owner_reason // ""' "$receipt")"
             echo "starvation_risk=$(jq -r '.starvation_risk | length' "$receipt")"
@@ -985,7 +984,6 @@ jobs:
                     or (.selected_pull_number | type == "number"))
                   and (.requires_code_repair | type == "boolean")
                   and (.requires_refresh | type == "boolean")
-                  and (.requires_fresh_acceptance | type == "boolean")
                   and (.refresh_owner == null or (.refresh_owner | type == "string"))
                   and (.refresh_owner_reason == null
                     or (.refresh_owner_reason | type == "string"))

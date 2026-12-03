@@ -43,7 +43,6 @@ def plan(**overrides):
         "selected_head_sha": SHA,
         "requires_code_repair": True,
         "requires_refresh": False,
-        "requires_fresh_acceptance": True,
         "starvation_risk": [2859],
         "waiting": [2891],
         "blockers": [],
@@ -76,8 +75,8 @@ def test_github_row_normalises_identity_review_age_and_checks():
     assert record["checks"] == {"status": "SUCCESS", "sha": SHA}
     assert record["behind_by"] == 12
     assert record["age_hours"] == 48.0
-    # Acceptance is never inferred from a green rollup.
-    assert record["accepted_head_sha"] is None
+    # A green rollup never authorises anything: the record carries no acceptance.
+    assert "accepted_head_sha" not in record
 
 
 def test_review_required_and_draft_flags_are_preserved():
@@ -132,6 +131,26 @@ def test_receipt_keeps_the_per_pull_outputs_that_are_read():
     assert "pulls" not in receipt
 
 
+def test_receipt_refuses_an_unrecognised_plan_decision():
+    receipt = render_integration_receipt(
+        {"decision": "SOMETHING_ELSE", "requires_code_repair": True},
+        mode="dispatch",
+        generated_at=NOW,
+        provider="openai",
+    )
+    assert receipt["status"] == "BLOCKED_EVIDENCE"
+    assert receipt["dispatch_repair"] is False
+
+
+def test_disabled_and_report_receipts_share_one_schema():
+    off = render_integration_receipt({}, mode="off", generated_at=NOW)
+    report = render_integration_receipt(plan(), mode="report", generated_at=NOW, provider="openai")
+    assert off["status"] == "DISABLED"
+    assert off["dispatch_repair"] is False
+    assert set(off) == set(report)
+    assert "plan_decision" not in report
+
+
 def test_receipt_in_report_mode_never_dispatches_a_repair():
     receipt = render_integration_receipt(plan(), mode="report", generated_at=NOW, provider="openai")
     assert receipt["status"] == "SELECTED"
@@ -155,7 +174,7 @@ def test_dispatch_mode_targets_the_selected_head_only_for_writing_providers():
 
 def test_dispatch_mode_does_not_spend_on_work_that_needs_nothing():
     receipt = render_integration_receipt(
-        plan(requires_code_repair=False, requires_fresh_acceptance=False),
+        plan(requires_code_repair=False),
         mode="dispatch",
         generated_at=NOW,
         provider="openai",
@@ -233,7 +252,6 @@ def test_cli_report_selects_the_oldest_behind_main_pull(tmp_path):
     assert receipt["selected_head_sha"] == SHA
     assert receipt["requires_refresh"] is True
     assert receipt["requires_code_repair"] is False
-    assert receipt["requires_fresh_acceptance"] is True
     assert receipt["refresh_owner"] == "WOW_V17_ENGINEERING_PR_KEEP_CURRENT"
     assert receipt["refresh_owner_reason"] == "KEEP_CURRENT_SELECTS_THIS_PULL"
     assert receipt["dispatch_repair"] is False

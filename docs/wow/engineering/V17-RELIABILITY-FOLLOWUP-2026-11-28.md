@@ -75,18 +75,18 @@ refresh owner is claimed only where the sweep would actually see the pull:
 | Behind main, no conflict | any other author | **no automatic refresh owner** | **No.** `refresh_owner: null`, `refresh_owner_reason: NO_AUTOMATIC_REFRESH_OWNER_FOR_AUTHOR` |
 | Real merge conflict (`DIRTY`) | any | Recovery / code repair | **Yes**, exact head via `repair_pr` / `repair_head_sha` |
 | Required checks failing on current head | any | Recovery / code repair | **Yes**, exact head |
-| Otherwise ready | any | Authorized integration | No dispatch |
+| Green, current, approved, no conflict | any | Nothing to do — not selectable | **No dispatch**; the lane has no work for it |
 
 If the author evidence is absent, the owner stays unclaimed
 (`refresh_owner_reason: AUTHOR_UNATTESTED`), and a behind pull whose merge state is
 not attested as `behind` is likewise not credited
 (`MERGE_STATE_NOT_ATTESTED_AS_BEHIND`).
 
-So `requires_code_repair` — not `requires_refresh`, and not
-`requires_fresh_acceptance` — is the only thing that can set `dispatch_repair`.
-Refresh-only pulls are still selected and reported, so their age stays visible;
-they simply never spend provider credits, and an ordinary-author behind pull is
-surfaced for a human/recovery decision rather than auto-refreshed.
+So `requires_code_repair` — not `requires_refresh` — is the only thing that can
+set `dispatch_repair`. Refresh-only pulls are still selected and reported, so
+their age stays visible; they simply never spend provider credits, and an
+ordinary-author behind pull is surfaced for a human/recovery decision rather
+than auto-refreshed.
 
 ### Fail-closed evidence, per pull
 
@@ -157,11 +157,21 @@ the selector. All three were removed before this could be enabled:
 | `v17/verified_decision_availability.py` + tests | No production caller. A metric module nothing feeds is inventory, not capability. |
 | `v17/deadline_aware_recovery_priority.py` + tests | No production caller; the hourly recovery cadence still orders its own work. |
 | Per-pull `pulls` projection with its `status`/`blockers` fields, the `_STATE_BLOCKERS` map that fed it, `CAN_EXECUTE`, and 13 unused `__all__` names | Nothing read them. `excluded`, `waiting` and `starvation_risk` are the per-pull outputs the receipt and the dispatcher actually use. |
+| The acceptance dimension: `accepted_head_sha`, the `READY` outcome, and `requires_fresh_acceptance` in the plan, the receipt, the step output and the receipt-validation `jq` | No caller ever supplied acceptance evidence: `github_pull_record` always set it to `null`, so `READY` was unreachable from the CLI and the flag gated nothing. A green, current, approved pull is now simply not selectable, which is the stricter rule. |
+| Duplicated plan and receipt constructors (`_blocked`, `_disabled_receipt`) and the six non-selectable outcomes (`DRAFT`, `REVIEW_NOT_APPROVED`, `CHECKS_NOT_ON_CURRENT_HEAD`, `CHECKS_PENDING`, `CHECKS_MISSING`, `FRESH_ACCEPTANCE_REQUIRED`) | `_blocked` and `_disabled_receipt` were second hand-maintained copies of the two schemas and could drift from the primary ones. The six outcomes produced byte-identical output once the per-pull projection was gone; they collapse into one `WAITING` outcome that is never selectable. |
+| The `plan_decision` receipt key | Always equal to `status` for `report`/`dispatch` runs. No consumer read it. |
 
-Net effect: production modules 1,163 → 573 lines, their tests 946 → 716 lines, and
-474 lines of module code deleted outright. The retained 573 lines are the
-classification, the fail-closed normaliser, the owner attribution and the receipt —
-the parts that actually decide a dispatch.
+Deliberately kept, because each is read or is the fail-closed rule itself: the
+per-pull validators that only a direct caller can trip (an invalid draft flag, a
+blank author, an unknown repository state) still exclude that pull with an exact
+blocker rather than trusting it; `waiting` stays in the receipt as the audit view
+of work the lane saw; and `github_pull_record` still carries the full unattested
+record shape for a non-object row instead of returning a partial one.
+
+Net effect: production modules 1,163 → 566 lines, their tests 946 → 730 lines, and
+474 lines of module code deleted outright. The decision itself — the outcome table,
+the candidate ordering and the owner attribution — is about 60 lines; the rest is
+evidence validation, the fail-closed normaliser, the receipt and the CLI.
 
 ## Invariants held
 
@@ -178,14 +188,14 @@ the parts that actually decide a dispatch.
 
 All runs are from `artifacts/wow-engine` with `PYTHONPATH=.`.
 
-**Targeted — the selector and the identity it shares (80 passed):**
+**Targeted — the selector and the identity it shares (82 passed):**
 
 ```
 test_v17_pr_integration_reservation.py
 test_v17_pr_integration_reservation_wiring.py
 test_v17_dispatcher_integration_selector.py
 test_v17_engineering_pr_keep_current.py   # shared ENGINEERING_BOT_LOGIN identity
--> 80 passed
+-> 82 passed
 ```
 
 The last file is in this set because the selector no longer restates the bot login;
@@ -203,7 +213,7 @@ test_v17_global_engineering_app_adoption.py
 ```
 
 **Combined governance + selector wiring (the four governance files above plus the
-three selector files) — 269 passed.**
+three selector files) — 271 passed.**
 
 **Broad — every workflow, dispatch and concurrency contract in the engine (33
 files matching `test_*workflow*.py`, `test_*dispatch*.py`, `test_*concurrency*.py`):**

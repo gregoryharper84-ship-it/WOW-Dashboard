@@ -38,11 +38,16 @@ except ImportError:  # direct `python artifacts/wow-engine/v17/pr_integration_re
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 STARVATION_WARNING_HOURS = 72.0
 
-READY = "READY_FOR_AUTHORIZED_INTEGRATION"
 BEHIND_BASE = "BEHIND_BASE"
 CLOSED_OR_MERGED = "CLOSED_OR_MERGED"
 CONFLICT_REPAIR = "MERGE_CONFLICT_REPAIR_REQUIRED"
 CHECKS_REPAIR = "REQUIRED_CHECKS_FAILED_REPAIR_REQUIRED"
+# Draft, unapproved, stale, pending, missing and unaccepted evidence are one
+# outcome, not six: no consumer could tell them apart once the per-pull projection
+# was removed, and none of them may be selected. Only the blocker list on excluded
+# evidence is more specific.
+# Only a repair or a mechanical refresh is selectable; everything else waits.
+WAITING = "WAITING_FOR_ELIGIBLE_EVIDENCE"
 # Mechanical branch currency already has an owner: wow-v17-engineering-pr-keep-current
 # updates behind-main wow-engineering[bot] PRs with an App token, which triggers the
 # normal PR checks. The selector records that ownership instead of paying a provider
@@ -60,7 +65,7 @@ SELECTED = "SELECTED"
 NO_ELIGIBLE_PULL = "NO_ELIGIBLE_PULL"
 BLOCKED_EVIDENCE = "BLOCKED_EVIDENCE"
 
-SELECTABLE_STATES = frozenset({READY, BEHIND_BASE, CONFLICT_REPAIR, CHECKS_REPAIR})
+SELECTABLE_STATES = frozenset({BEHIND_BASE, CONFLICT_REPAIR, CHECKS_REPAIR})
 CODE_REPAIR_STATES = frozenset({CONFLICT_REPAIR, CHECKS_REPAIR})
 MERGE_STATES = frozenset(
     {"behind", "clean", "blocked", "dirty", "draft", "has_hooks", "unstable", "unknown"}
@@ -108,6 +113,35 @@ def _parse_ts(value: Any) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _classify(
+    *,
+    repository_state: str,
+    draft: bool,
+    review: str,
+    merge_state: str | None,
+    checks_on_current_head: bool,
+    check_status: str | None,
+    behind: int,
+) -> str:
+    """Map attested evidence to one outcome.  The precedence is the contract: a
+    conflict outranks a failing check, checks on an older head are never a verdict
+    on the current head, and anything that needs no work is not selectable."""
+    if repository_state in {"closed", "merged"}:
+        return CLOSED_OR_MERGED
+    if draft or review != "APPROVED":
+        return WAITING
+    if merge_state == "dirty":
+        # A real conflict cannot be fixed by a mechanical update-branch.
+        return CONFLICT_REPAIR
+    if not checks_on_current_head:
+        return WAITING
+    if check_status == "FAILURE":
+        return CHECKS_REPAIR
+    if check_status in {"PENDING", "MISSING"}:
+        return WAITING
+    return BEHIND_BASE if behind > 0 else WAITING
 
 
 def _assess_pull(pull: Any, index: int) -> dict[str, Any]:
@@ -168,40 +202,21 @@ def _assess_pull(pull: Any, index: int) -> dict[str, Any]:
         if not _sha(check_sha):
             blockers.append(f"PULL_{index}_REQUIRED_CHECKS_SHA_INVALID")
 
-    accepted = pull.get("accepted_head_sha")
-    if accepted is not None and not _sha(accepted):
-        blockers.append(f"PULL_{index}_ACCEPTED_HEAD_SHA_INVALID")
-
     if blockers:
         return {"index": index, "invalid": True, "number": number if _count(number) else None, "blockers": blockers}
 
-    if repository_state in {"closed", "merged"}:
-        state = CLOSED_OR_MERGED
-    elif draft:
-        state = "DRAFT"
-    elif review != "APPROVED":
-        state = "REVIEW_NOT_APPROVED"
-    elif merge_state == "dirty":
-        # A real conflict cannot be fixed by a mechanical update-branch.
-        state = CONFLICT_REPAIR
-    elif check_sha != head:
-        state = "CHECKS_NOT_ON_CURRENT_HEAD"
-    elif check_status == "FAILURE":
-        state = CHECKS_REPAIR
-    elif check_status == "PENDING":
-        state = "CHECKS_PENDING"
-    elif check_status == "MISSING":
-        state = "CHECKS_MISSING"
-    elif behind > 0:
-        state = BEHIND_BASE
-    elif accepted != head:
-        state = "FRESH_ACCEPTANCE_REQUIRED"
-    else:
-        state = READY
+    state = _classify(
+        repository_state=repository_state,
+        draft=draft,
+        review=review,
+        merge_state=merge_state,
+        checks_on_current_head=check_sha == head,
+        check_status=check_status,
+        behind=behind,
+    )
 
     requires_code_repair = state in CODE_REPAIR_STATES
     requires_refresh = state == BEHIND_BASE
-    requires_fresh_acceptance = requires_refresh or requires_code_repair or accepted != head
     return {
         "index": index,
         "invalid": False,
@@ -211,33 +226,39 @@ def _assess_pull(pull: Any, index: int) -> dict[str, Any]:
         "selectable": state in SELECTABLE_STATES,
         "requires_code_repair": requires_code_repair,
         "requires_refresh": requires_refresh,
-        "requires_fresh_acceptance": requires_fresh_acceptance,
         "merge_state": merge_state,
         "author_login": author_login,
-        "behind_by": behind,
         "age_hours": float(age_hours),
     }
 
 
-def _blocked(reason: str, **extra: Any) -> dict[str, Any]:
-    result = {
+def _plan(decision: str, *, blockers: Sequence[str] = (), **fields: Any) -> dict[str, Any]:
+    """Build one plan shape for every decision.
+
+    ``can_execute`` and the terminal authority are constants here, not parameters:
+    a blocked run and a selected run can never disagree about the plan schema.
+    """
+    plan: dict[str, Any] = {
         "can_execute": False,
         "terminal_authority": TERMINAL_AUTHORITY,
-        "decision": BLOCKED_EVIDENCE,
-        "blockers": [reason],
+        "decision": decision,
+        "blockers": list(blockers),
         "selected_pull_number": None,
         "selected_head_sha": None,
         "requires_code_repair": False,
         "requires_refresh": False,
-        "requires_fresh_acceptance": False,
         "refresh_owner": None,
         "refresh_owner_reason": None,
         "excluded": [],
         "waiting": [],
         "starvation_risk": [],
     }
-    result.update(extra)
-    return result
+    plan.update(fields)
+    return plan
+
+
+def _blocked(reason: str) -> dict[str, Any]:
+    return _plan(BLOCKED_EVIDENCE, blockers=[reason])
 
 
 def plan_integration(pulls: Sequence[Mapping[str, Any]], *, now: datetime) -> dict[str, Any]:
@@ -308,24 +329,20 @@ def plan_integration(pulls: Sequence[Mapping[str, Any]], *, now: datetime) -> di
         else:
             refresh_owner_reason = REFRESH_OWNER_NO_OWNER
 
-    return {
-        "can_execute": False,
-        "terminal_authority": TERMINAL_AUTHORITY,
-        "decision": SELECTED if selected else NO_ELIGIBLE_PULL,
-        # Excluded pulls keep their exact reason in the receipt; they never vote on
-        # the decision, so one unattested pull cannot blind the whole inventory.
-        "blockers": [],
-        "selected_pull_number": selected_number,
-        "selected_head_sha": selected["head_sha"] if selected else None,
-        "requires_code_repair": bool(selected and selected["requires_code_repair"]),
-        "requires_refresh": bool(selected and selected["requires_refresh"]),
-        "requires_fresh_acceptance": bool(selected and selected["requires_fresh_acceptance"]),
-        "refresh_owner": refresh_owner,
-        "refresh_owner_reason": refresh_owner_reason,
-        "excluded": excluded,
-        "waiting": waiting,
-        "starvation_risk": starvation_risk,
-    }
+    # Excluded pulls keep their exact reason in the receipt; they never vote on the
+    # decision, so one unattested pull cannot blind the whole inventory.
+    return _plan(
+        SELECTED if selected else NO_ELIGIBLE_PULL,
+        selected_pull_number=selected_number,
+        selected_head_sha=selected["head_sha"] if selected else None,
+        requires_code_repair=bool(selected and selected["requires_code_repair"]),
+        requires_refresh=bool(selected and selected["requires_refresh"]),
+        refresh_owner=refresh_owner,
+        refresh_owner_reason=refresh_owner_reason,
+        excluded=excluded,
+        waiting=waiting,
+        starvation_risk=starvation_risk,
+    )
 
 
 def summarize_status_rollup(rollup: Any) -> str:
@@ -378,9 +395,8 @@ def github_pull_record(pull: Any, *, now: datetime, behind_by: Any) -> dict[str,
     """Normalise one ``gh pr list`` row into the attested pull record.
 
     ``behind_by`` must come from an explicit base comparison; when it is unknown
-    the record stays unattested and that pull is excluded.  No acceptance is
-    inferred from a green rollup, so ``accepted_head_sha`` is only ever supplied
-    by a caller that holds independent QA/Release evidence for the exact head.
+    the record stays unattested and that pull is excluded.  A green rollup is not
+    a verdict: only a repair or a mechanical refresh becomes selectable.
     """
     if not isinstance(pull, Mapping):
         return {
@@ -390,7 +406,6 @@ def github_pull_record(pull: Any, *, now: datetime, behind_by: Any) -> dict[str,
             "draft": False,
             "review_state": "PENDING",
             "checks": {"status": "UNATTESTED", "sha": None},
-            "accepted_head_sha": None,
             "behind_by": behind_by,
             "merge_state": None,
             "author_login": None,
@@ -413,7 +428,6 @@ def github_pull_record(pull: Any, *, now: datetime, behind_by: Any) -> dict[str,
             "status": summarize_status_rollup(pull.get("statusCheckRollup")),
             "sha": head,
         },
-        "accepted_head_sha": None,
         "behind_by": behind_by,
         "merge_state": str(pull.get("mergeStateStatus") or "").strip().lower() or None,
         "author_login": _author_login(pull),
@@ -425,13 +439,18 @@ def render_integration_receipt(
     plan: Mapping[str, Any], *, mode: str, generated_at: datetime, provider: str = "none"
 ) -> dict[str, Any]:
     """Render the auditable selector receipt; never authorises a merge."""
-    decision = plan.get("decision")
-    if decision == BLOCKED_EVIDENCE:
-        status = BLOCKED_EVIDENCE
-    elif decision == NO_ELIGIBLE_PULL:
-        status = NO_ELIGIBLE_PULL
-    else:
+    # One receipt shape for every mode: `off` renders the same keys with nothing
+    # evaluated, so a disabled run archives like any other and the schema cannot
+    # drift between the two constructions. An unrecognised decision fails closed.
+    decision = "NOT_EVALUATED" if mode == "off" else plan.get("decision")
+    if decision == SELECTED:
         status = SELECTED
+    elif decision in (NO_ELIGIBLE_PULL, BLOCKED_EVIDENCE):
+        status = decision
+    elif mode == "off":
+        status = "DISABLED"
+    else:
+        status = BLOCKED_EVIDENCE
     # Branch currency is not a code repair: wow-v17-engineering-pr-keep-current
     # already updates behind-main wow-engineering[bot] PRs with an App token that
     # triggers normal CI. Paying a provider worker for a mechanical update-branch
@@ -454,12 +473,10 @@ def render_integration_receipt(
         "status": status,
         "mode": mode,
         "provider": str(provider).strip().lower() or "none",
-        "plan_decision": decision,
         "selected_pull_number": plan.get("selected_pull_number"),
         "selected_head_sha": plan.get("selected_head_sha"),
         "requires_code_repair": requires_code_repair,
         "requires_refresh": requires_refresh,
-        "requires_fresh_acceptance": bool(plan.get("requires_fresh_acceptance")),
         "refresh_owner": refresh_owner,
         "refresh_owner_reason": refresh_owner_reason,
         "dispatch_repair": dispatch_repair,
@@ -486,30 +503,6 @@ def _write_receipt(path: str, receipt: Mapping[str, Any]) -> None:
     Path(path).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _disabled_receipt(generated_at: datetime) -> dict[str, Any]:
-    return {
-        "status": "DISABLED",
-        "mode": "off",
-        "provider": "none",
-        "plan_decision": "NOT_EVALUATED",
-        "selected_pull_number": None,
-        "selected_head_sha": None,
-        "requires_code_repair": False,
-        "requires_refresh": False,
-        "requires_fresh_acceptance": False,
-        "refresh_owner": None,
-        "refresh_owner_reason": None,
-        "dispatch_repair": False,
-        "starvation_risk": [],
-        "waiting": [],
-        "excluded": [],
-        "blockers": [],
-        "can_execute": False,
-        "terminal_authority": TERMINAL_AUTHORITY,
-        "generated_at": _iso(generated_at),
-    }
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI used by the provider dispatcher.  Read-only; never merges."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -526,7 +519,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if now is None:
         raise SystemExit("NOW_INVALID")
     if args.mode == "off":
-        receipt = _disabled_receipt(now)
+        receipt = render_integration_receipt({}, mode="off", generated_at=now)
         _write_receipt(args.output, receipt)
         print(json.dumps(receipt, sort_keys=True))
         return 0

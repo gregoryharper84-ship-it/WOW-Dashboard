@@ -25,7 +25,6 @@ def pull(**overrides):
         "draft": False,
         "review_state": "APPROVED",
         "checks": {"status": "SUCCESS", "sha": SHA},
-        "accepted_head_sha": SHA,
         "behind_by": 0,
         "age_hours": 10.0,
     }
@@ -33,21 +32,28 @@ def pull(**overrides):
     return record
 
 
-def test_ready_pull_is_selected_without_merge_authority():
+def repair(**overrides):
+    """A pull whose required checks fail on its current head."""
+    head = overrides.get("head_sha", SHA)
+    return pull(checks={"status": "FAILURE", "sha": head}, **overrides)
+
+
+def test_a_pull_that_needs_nothing_is_never_selected():
+    """Green, approved, current and conflict-free: the repair lane has no work."""
     result = plan_integration([pull()], now=NOW)
-    assert result["decision"] == "SELECTED"
-    assert result["selected_pull_number"] == 2859
+    assert result["decision"] == "NO_ELIGIBLE_PULL"
+    assert result["selected_pull_number"] is None
     assert result["requires_refresh"] is False
-    assert result["requires_fresh_acceptance"] is False
+    assert result["requires_code_repair"] is False
+    assert result["waiting"] == [2859]
     assert result["can_execute"] is False
     assert result["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
-def test_behind_main_is_selected_as_refresh_and_requires_fresh_acceptance():
+def test_behind_main_is_selected_as_a_mechanical_refresh_not_a_repair():
     result = plan_integration([pull(behind_by=37)], now=NOW)
     assert result["decision"] == "SELECTED"
     assert result["requires_refresh"] is True
-    assert result["requires_fresh_acceptance"] is True
     assert result["requires_code_repair"] is False
 
 
@@ -71,12 +77,11 @@ def test_oldest_eligible_pull_is_selected_before_newer_work():
 
 
 def test_only_one_pull_is_ever_selected():
-    first = pull(number=2859)
+    first = repair()
     second = pull(
         number=2864,
         head_sha=OTHER,
         checks={"status": "SUCCESS", "sha": OTHER},
-        accepted_head_sha=OTHER,
     )
     result = plan_integration([first, second], now=NOW)
     assert result["selected_pull_number"] == 2859
@@ -98,7 +103,7 @@ def test_closed_draft_and_unapproved_pulls_are_never_selectable():
 def test_unattested_pull_is_excluded_without_blocking_the_inventory():
     """One cloudy merge state must not blind every other pull."""
     cloudy = pull(number=2903, behind_by=None)
-    result = plan_integration([pull(number=2901), cloudy], now=NOW)
+    result = plan_integration([repair(number=2901), cloudy], now=NOW)
     assert result["decision"] == "SELECTED"
     assert result["selected_pull_number"] == 2901
     assert result["excluded"] == [
@@ -108,7 +113,7 @@ def test_unattested_pull_is_excluded_without_blocking_the_inventory():
 
 
 def test_unrecognised_merge_state_excludes_only_that_pull():
-    result = plan_integration([pull(merge_state="SOMETHING_NEW"), pull(number=2900)], now=NOW)
+    result = plan_integration([pull(merge_state="SOMETHING_NEW"), repair(number=2900)], now=NOW)
     assert result["decision"] == "SELECTED"
     assert result["selected_pull_number"] == 2900
     assert result["excluded"][0]["blockers"] == ["PULL_0_MERGE_STATE_UNKNOWN"]
@@ -116,7 +121,7 @@ def test_unrecognised_merge_state_excludes_only_that_pull():
 
 def test_duplicate_pull_numbers_are_excluded_rather_than_blocking():
     duplicate = pull(number=2859, head_sha=OTHER)
-    result = plan_integration([pull(), duplicate, pull(number=2900)], now=NOW)
+    result = plan_integration([pull(), duplicate, repair(number=2900)], now=NOW)
     assert result["decision"] == "SELECTED"
     assert result["selected_pull_number"] == 2900
     assert [item["number"] for item in result["excluded"]] == [2859, 2859]
@@ -146,7 +151,6 @@ def test_plan_exposes_no_unread_per_pull_projection():
         "selected_head_sha",
         "requires_code_repair",
         "requires_refresh",
-        "requires_fresh_acceptance",
         "refresh_owner",
         "refresh_owner_reason",
         "excluded",
@@ -157,23 +161,15 @@ def test_plan_exposes_no_unread_per_pull_projection():
 
 def test_starvation_risk_is_visible_for_waiting_work():
     waiting = pull(number=2859, age_hours=120.0, review_state="PENDING")
-    selected = pull(
-        number=2900,
-        head_sha=OTHER,
-        age_hours=2.0,
-        checks={"status": "SUCCESS", "sha": OTHER},
-        accepted_head_sha=OTHER,
-    )
+    selected = repair(number=2900, head_sha=OTHER, age_hours=2.0)
     result = plan_integration([selected, waiting], now=NOW)
     assert result["selected_pull_number"] == 2900
     assert result["starvation_risk"] == [2859]
 
 
 def test_selection_is_deterministic_for_equal_ages():
-    a = pull(number=2900, head_sha=OTHER, age_hours=8.0, checks={"status": "SUCCESS", "sha": OTHER},
-             accepted_head_sha=OTHER)
-    b = pull(number=2666, head_sha=OTHER, age_hours=8.0, checks={"status": "SUCCESS", "sha": OTHER},
-             accepted_head_sha=OTHER)
+    a = repair(number=2900, head_sha=OTHER, age_hours=8.0)
+    b = repair(number=2666, head_sha=OTHER, age_hours=8.0)
     assert plan_integration([a, b], now=NOW)["selected_pull_number"] == 2666
     assert plan_integration([b, a], now=NOW)["selected_pull_number"] == 2666
 
