@@ -876,12 +876,15 @@ def test_qa_policy_rejects_missing_duplicate_or_expired_artifacts(mutation, reas
 
 @pytest.mark.parametrize("conclusion", ["success", "failure"])
 def test_main_scoped_admission_neutralizes_absent_qa_policy_artifact(conclusion):
-    """Automatic workflow_run admission must not poison checksPass.
+    """Automatic workflow_run admission must not add a red main-tip check.
 
-    Observed on main tip e82af6a (2026-11-10): upstream QA failed before
-    uploading wow-v17-qa-policy-{run}-{attempt} (TARGET_PR_IDENTITY_MISMATCH
-    on draft/retargeted #2559). Strict resolve still fails closed; only the
-    opt-in main-scoped callback may exit neutral with no Release check.
+    Until 2026-11-25 (when Render's ``checksPass`` auto-deploy was retired)
+    such a check blocked deploys of the protected-main commit; the spurious
+    failure is unwanted regardless. Observed on main tip e82af6a (2026-11-10):
+    upstream QA failed before uploading wow-v17-qa-policy-{run}-{attempt}
+    (TARGET_PR_IDENTITY_MISMATCH on draft/retargeted #2559). Strict resolve
+    still fails closed; only the opt-in main-scoped callback may exit neutral
+    with no Release check.
     """
     routes, archive = qa_policy_routes()
     # Both successful and failed authenticated QA producers may have no policy;

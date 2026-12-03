@@ -282,6 +282,39 @@ class SemanticFindingsLogTests(unittest.TestCase):
         self.assertEqual(self._log({"decision": "HOLD"}), "")
 
 
+class QaInferenceReadinessGateTests(unittest.TestCase):
+    """#2136: no Gemini inference until exact-head regression evidence is ready."""
+
+    def setUp(self):
+        import yaml
+        path = Path(__file__).resolve().parents[2] / "workflows" / "wow-v17-independent-qa-check.yml"
+        self.steps = yaml.safe_load(path.read_text())["jobs"]["qa"]["steps"]
+        self.by_id = {s.get("id"): s for s in self.steps if s.get("id")}
+
+    def test_readiness_runs_before_any_inference_path_step(self):
+        order = [s.get("id") for s in self.steps]
+        for step_id in ("review_credential", "preflight", "capture", "review", "recheck",
+                        "source_review", "source_review_artifact"):
+            self.assertLess(order.index("readiness"), order.index(step_id))
+            self.assertIn("steps.readiness.outputs.ready == 'true'", self.by_id[step_id]["if"])
+        self.assertNotIn("steps.readiness.outputs.ready", self.by_id["readiness"]["if"])
+
+    def test_readiness_fails_closed_and_defers_only_on_pending(self):
+        run = self.by_id["readiness"]["run"]
+        self.assertIn("ready) echo \"ready=true\"", run)
+        self.assertIn("echo \"ready=false\"", run)
+        self.assertIn("RELEASE_READINESS_DISPOSITION_INVALID\"; exit 1", run)
+
+    def test_decide_defers_only_on_explicit_false(self):
+        decide = self.by_id["decide"]
+        self.assertEqual(decide["env"]["INFERENCE_READY"], "${{ steps.readiness.outputs.ready }}")
+        run = decide["run"]
+        gate = '[ "$REVIEW_ACTIVE" = "true" ] && [ "${INFERENCE_READY:-}" = "false" ]'
+        self.assertIn(gate, run)
+        self.assertLess(run.index(gate), run.index("SOURCE_REVIEW_ARTIFACT_ID_MISSING"))
+        self.assertIn('echo "count=0"', run[run.index(gate):run.index("SOURCE_REVIEW_ARTIFACT_ID_MISSING")])
+
+
 class ReviewerReadTokenWorkflowTests(unittest.TestCase):
     WF = ROOT / ".github" / "workflows" / "wow-v17-simple-security-review.yml"
 

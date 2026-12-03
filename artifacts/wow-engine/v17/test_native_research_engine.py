@@ -583,3 +583,146 @@ def test_prop_feed_blocker_surfaces_candidates_with_rights_but_never_verifies():
     neg = run_native_research(MemoryResearchStore(), [nfl], fetcher=fetcher(FakeSession(empty)), now=NOW,
                               owner="t")["tasks"][0]
     assert neg["outcome"] == "NO_SOURCE_FOUND"
+
+
+# -- NBA lineup evidence: specialist code -> one research task -------------------
+def nba_lineup_blocker(code: str = "NBA_LINEUP_EVIDENCE_SOURCE_MISSING") -> BlockerInput:
+    return BlockerInput(sport="NBA", season="2026-27", market_route="NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+                        specialist_id="NBA_GAME_WIN_PROBABILITY_EXPERT_V1", blocker_code=code)
+
+
+def test_nba_specialist_blocker_codes_share_one_deduplicated_task():
+    from v17.native_research.contract import canonical_blocker_code
+
+    canonical = build_task(nba_lineup_blocker())
+    assert canonical.researchable and canonical.required_source_type == "LINEUP_FEED"
+    for code in ("NBA_LINEUP_EVIDENCE_MISSING", "NBA_STARTING_ROTATION_NOT_CONFIRMED",
+                 "NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED", "NBA_LINEUP_UPDATE_TIMESTAMP_MISSING"):
+        alias = build_task(nba_lineup_blocker(code))
+        assert canonical_blocker_code(code) == "NBA_LINEUP_EVIDENCE_SOURCE_MISSING"
+        # Same missing evidence: one identity and one fingerprint, never a fork.
+        assert (alias.task_id, alias.blocker_fingerprint) == (canonical.task_id, canonical.blocker_fingerprint)
+        assert alias.blocker_code == "NBA_LINEUP_EVIDENCE_SOURCE_MISSING" and alias.researchable
+    injury = build_task(nba_lineup_blocker("NBA_INJURY_REPORT_NOT_CURRENT"))
+    assert injury.task_id == build_task(nba_lineup_blocker("NBA_INJURY_REPORT_UNAVAILABLE")).task_id
+    assert injury.required_source_type == "INJURY_REPORT_FEED"
+
+
+def test_canonicalization_never_changes_a_mapped_task_identity():
+    """Every spec key is already its own canonical form, and the identity formula is
+    the pre-canonicalization one byte for byte, so stored production tasks keep their
+    task_id and blocker_fingerprint."""
+    for code in contract.RESEARCH_SPECS:
+        blocker = BlockerInput(sport="NBA", league="NBA", season="2026-27",
+                               market_route="NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+                               specialist_id="NBA_GAME_WIN_PROBABILITY_EXPERT_V1", candidate_id="cand",
+                               blocker_code=code, context={"source": "PRODUCTION"})
+        task = build_task(blocker)
+        assert contract.canonical_blocker_code(code) == code
+        assert task.task_id == contract.sha256_json({
+            "schema": "WOW_NRE_TASK_IDENTITY_V1", "sport": "NBA", "league": "NBA", "season": "2026-27",
+            "market_route": "NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+            "specialist_id": "NBA_GAME_WIN_PROBABILITY_EXPERT_V1", "candidate_id": "cand",
+            "blocker_code": code, "missing_evidence_field": task.missing_evidence_field})
+        assert task.blocker_fingerprint == contract.sha256_json(
+            {"blocker_code": code, "context": {"source": "PRODUCTION"}})
+
+
+def test_every_lineup_evidence_gap_the_nba_scorer_reports_is_researchable():
+    """Guards the mapping: a new specialist hold that nothing researches is a defect."""
+    from v17.nba_current_pregame_scorer import LINEUP_EVIDENCE_GAP_CODES
+
+    for code in LINEUP_EVIDENCE_GAP_CODES:
+        task = build_task(nba_lineup_blocker(code))
+        assert task.researchable and task.blocker_code in contract.RESEARCH_SPECS
+        assert task.required_source_type in {"LINEUP_FEED", "INJURY_REPORT_FEED"}
+
+
+def test_external_intake_accepts_the_specialist_code_as_the_same_blocker():
+    from v17.native_research.intake import blockers_from_submissions, validate_submission
+
+    payload = {"schema_version": "WOW_EXTERNAL_RESEARCH_EVIDENCE_V1", "sport": "NBA", "season": "2026-27",
+               "blocker_code": "NBA_LINEUP_EVIDENCE_MISSING",
+               "market_route": "NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+               "specialist_id": "NBA_GAME_WIN_PROBABILITY_EXPERT_V1",
+               "sources": [{"url": "https://github.com/owner/lineups"}]}
+    sub, code = validate_submission(payload, author="gregoryharper84-ship-it")
+    assert code is None and sub["blocker_code"] == "NBA_LINEUP_EVIDENCE_SOURCE_MISSING"
+    report = build_task(blockers_from_submissions([{"comment_id": 1, "submission": sub}])[0])
+    assert report.task_id == build_task(nba_lineup_blocker()).task_id
+    assert report.required_source_type == "LINEUP_FEED"
+
+
+# -- current-season evidence gate before hydration -------------------------------
+def test_season_evidence_rejects_previous_season_and_never_assumes_current():
+    from v17.native_research.verify import season_evidence
+
+    assert season_evidence("2026-27 confirmed starters", "2026-27")["status"] == "CURRENT_SEASON_NAMED"
+    assert season_evidence("2026/2027 injury report", "2026-27")["status"] == "CURRENT_SEASON_NAMED"
+    prior = season_evidence("Archive: 2025-26 season only", "2026-27")
+    assert prior["status"] == "PRIOR_SEASON_ONLY" and prior["observed"] == ["2025-26"]
+    assert season_evidence("no season stated", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("2025-26 then 2026-27", "2026-27")["status"] == "CURRENT_SEASON_NAMED"
+    # Only a previous span is previous-season evidence: a later span, a bare year and a
+    # short numeric pair all stay unverified rather than being rejected.
+    future = season_evidence("Planning for 2027-28", "2026-27")
+    assert future["status"] == "OTHER_SEASON_ONLY" and future["observed"] == ["2027-28"]
+    assert season_evidence("Bare 2026 reference", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("final score 26-27", "2026-27")["status"] == "SEASON_UNSTATED"
+    # A date is not a span season, so it must never make a source previous-season.
+    assert season_evidence("Updated 2024-11-05 and stable", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("Updated 2024-11", "2026-27")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("Copyright 2024-05", "2026-27")["status"] == "SEASON_UNSTATED"
+    # A four-digit second year is a real span; a non-consecutive one is not.
+    assert season_evidence("2025-2026 season", "2026-27")["status"] == "PRIOR_SEASON_ONLY"
+    assert season_evidence("2024-2026 comparison", "2026-27")["status"] == "SEASON_UNSTATED"
+    # Single-year seasons: current is provable, and a span label can never make an NFL
+    # task previous-season evidence (2025-26 is that league's 2025 season).
+    assert season_evidence("2026 injury report", "2026")["status"] == "CURRENT_SEASON_NAMED"
+    assert season_evidence("Copyright 2024", "2026")["status"] == "SEASON_UNSTATED"
+    assert season_evidence("2025-26 archive", "2026")["status"] == "SEASON_UNSTATED"
+
+
+def test_previous_season_feed_candidate_is_rejected_before_any_hydration():
+    store = MemoryResearchStore()
+    r = routes(readme=b"# lineups\n\n2025-26 season archive. CC0 1.0 public domain dedication.\n")
+    out = run_native_research(store, [nba_lineup_blocker()], fetcher=fetcher(FakeSession(r)), now=NOW,
+                              owner="t")["tasks"][0]
+    assert out["outcome"] == "NO_SOURCE_FOUND" and out["progress_after"] == 1
+    assert out["remaining_blockers"] == ["NBA_LINEUP_EVIDENCE_SOURCE_MISSING", "NO_CANDIDATE_SOURCE"]
+    findings = list(store.tables["wow_nre_findings"].values())
+    assert not [f for f in findings if f["finding_type"] == "CANDIDATE_SOURCE"]
+    rejection = [f for f in findings if f["verification"].get("rejected") == "PRIOR_SEASON_ONLY"]
+    assert rejection and rejection[0]["freshness"] == "STALE"
+    assert store.tables["wow_nre_source_rights"] == {}  # rejected before rights assessment
+
+
+def test_a_dated_readme_is_not_rejected_as_previous_season():
+    store = MemoryResearchStore()
+    r = routes(readme=b"# lineups\n\nSource API documented 2024-11-05. CC0 1.0 public domain dedication.\n")
+    out = run_native_research(store, [nba_lineup_blocker()], fetcher=fetcher(FakeSession(r)), now=NOW,
+                              owner="t")["tasks"][0]
+    assert out["outcome"] == "CANDIDATE_FOUND_UNVERIFIED"
+    findings = list(store.tables["wow_nre_findings"].values())
+    assert [f for f in findings if f["finding_type"] == "CANDIDATE_SOURCE"]
+    assert not [f for f in findings if f["verification"].get("rejected")]
+
+
+def test_only_a_previous_span_season_source_is_rejected():
+    store = MemoryResearchStore()
+    r = routes(readme=b"# lineups\n\nPlanning for the 2027-28 season. CC0 1.0 public domain dedication.\n")
+    out = run_native_research(store, [nba_lineup_blocker()], fetcher=fetcher(FakeSession(r)), now=NOW,
+                              owner="t")["tasks"][0]
+    assert out["outcome"] == "CANDIDATE_FOUND_UNVERIFIED"
+    findings = list(store.tables["wow_nre_findings"].values())
+    candidate = [f for f in findings if f["finding_type"] == "CANDIDATE_SOURCE"][0]
+    assert candidate["verification"]["season_evidence"] == "OTHER_SEASON_ONLY"
+    assert not [f for f in findings if f["verification"].get("rejected")]
+
+
+def test_feed_discovery_queries_include_the_current_season():
+    session = FakeSession(routes())
+    run_native_research(MemoryResearchStore(), [nba_lineup_blocker()], fetcher=fetcher(session), now=NOW,
+                        owner="t")
+    searches = [url for url, _ in session.calls if "/search/repositories" in url]
+    assert searches and any("2026-27" in url for url in searches)
