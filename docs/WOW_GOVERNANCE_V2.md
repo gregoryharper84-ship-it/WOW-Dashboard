@@ -50,7 +50,8 @@ validation process. No owner fallback can waive those other gates.
 **One-time bootstrap:** obtain a genuine external distinct-principal review
 of the reviewer installation itself before protected merge; then configure
 the QA App and providers and canary-test both the PASS and no-review
-failure path, pin `WOW Independent Security Review` in ruleset #24907422,
+failure path, keeping `WOW Independent Security Review` optional — it joins
+ruleset #24907422 only once its workflow registers it as a required check,
 enable strict base synchronization, and retire the redundant legacy loops
 only after demonstrated enforcement. All GitHub ruleset/admin/secret
 operations require the authorized administrator; documentation is not an
@@ -61,7 +62,7 @@ automatic ruleset mutation.
 1. A distinct, authenticated Security/Architect reviewer validates this new trust-root migration itself through the existing authorized path. Neither an owner's self-review nor a deterministic CI PASS is that independent review.
 2. Configure credentials only in the existing `wow-qa` GitHub Environment: `WOW_QA_APP_ID`, `WOW_QA_APP_PRIVATE_KEY`, and QA-only `WOW_QA_REVIEW_ANTHROPIC_API_KEY` and/or `WOW_QA_REVIEW_GEMINI_API_KEY`. Owner authorizes any relevant API spend; never expose credential values in comments or logs.
 3. After the reviewed migration merges to `main`, run it on one exact-head PR. Confirm an actual external reviewer response, correct SHA/diff digest, **QA App** check provenance, and fail-closed results for a REJECT and a moved SHA.
-4. Repository admin updates ruleset `24907422`: **require** `WOW Independent Security Review` pinned to GitHub App `5245832`, keeping `WOW required-three regression`, `WOW governed probability backend`, and `WOW additional required regression`. Set `strict_required_status_checks_policy=true` so advancing `main` requires recertification against the new base SHA. The direct review receipt binds **both PR head SHA and base SHA**, and its runner rejects either moving during review. Verify the effective branch protection rejects unreviewed trust-root changes and stale head/base check combinations. The GitHub ruleset is not automatically updated by adding this workflow.
+4. Repository admin keeps ruleset `24907422` requiring exactly `WOW required-three regression`, `WOW governed probability backend`, and `WOW additional required regression` — the three GitHub Actions checks. `WOW Independent Security Review` is not a required check: no workflow registers it as one, so requiring it would block every PR on a check that never arrives. It binds when present only if it is pinned to its own App. Set `strict_required_status_checks_policy=true` so advancing `main` requires recertification against the new base SHA. The direct review receipt binds **both PR head SHA and base SHA**, and its runner rejects either moving during review. Verify the effective branch protection rejects unreviewed trust-root changes and stale head/base check combinations. The GitHub ruleset is not automatically updated by adding this workflow.
 5. Only after that enforcement is verified, retire the obsolete trusted certifier/canary dependencies via a separately independently reviewed change. Keep release actor separation and independent postdeploy verification by SIRT. Release is not authorized merely because a reviewer check passed.
 
 ## Policy

@@ -41,14 +41,6 @@
           },
           {
             "context": "WOW required-three regression"
-          },
-          {
-            "context": "WOW Independent QA exact-head",
-            "integration_id": "__WOW_QA_APP_ID__"
-          },
-          {
-            "context": "WOW Release Authority exact-head",
-            "integration_id": "__WOW_RELEASE_APP_ID__"
           }
         ]
       }

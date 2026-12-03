@@ -110,9 +110,10 @@ separation comes from pinning each required check to its App's `integration_id` 
    - Triggers: upstream workflow completion, an hourly sweep (bounded to 20 open PRs) and manual dispatch per PR.
      Each role runs as one serialized queue, and a decision is always published at the SHA it evaluated.
 5. **Phase D — protection (owner):** install `artifacts/wow-engine/v17/agent_identity/CODEOWNERS.proposed` as
-   `.github/CODEOWNERS`; *Settings → Rules → Rulesets → New branch ruleset → Import* `ruleset-main.proposed.json`,
-   replacing `__WOW_QA_APP_ID__` / `__WOW_RELEASE_APP_ID__`. Add the two App checks only after Phase C publishes them,
-   or every PR blocks. Run all live probes above and record them. This is where `required_approving_review_count: 0`
+   `.github/CODEOWNERS`; *Settings → Rules → Rulesets → New branch ruleset → Import* `ruleset-main.proposed.json` as
+   written — it requires only the three GitHub Actions regression checks and has no placeholders to fill in. Add
+   `WOW Independent QA exact-head` and `WOW Release Authority exact-head` to its required checks only after Phase C
+   publishes them, or every PR blocks. Run all live probes above and record them. This is where `required_approving_review_count: 0`
    together with code-owner review and last-push approval is proven or disproven. If an ordinary App PR cannot merge
    autonomously, or any `/.github/` change merges without you, the design must change. Never weaken owner protection to
    make autonomy work.

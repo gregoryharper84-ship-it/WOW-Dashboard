@@ -41,9 +41,7 @@ def _iso(stamp):
 
 
 def _proposed_ruleset():
-    text = (PROPOSED / "ruleset-main.proposed.json").read_text()
-    text = text.replace("__WOW_QA_APP_ID__", APP_IDS["qa"]).replace("__WOW_RELEASE_APP_ID__", APP_IDS["release"])
-    return json.loads(text)
+    return json.loads((PROPOSED / "ruleset-main.proposed.json").read_text())
 
 
 def owner_inventory():
@@ -404,11 +402,21 @@ def test_missing_permission_holds():
     assert "IDENTITY_PERMISSION_MISSING:qa:checks:write" in findings
 
 
-def test_qa_check_satisfiable_by_release_app_is_not_source_pinned():
+def test_role_check_is_silent_when_absent_and_required_to_be_pinned_when_present():
     owner = owner_inventory()
     checks = rule(owner, "required_status_checks")["parameters"]["required_status_checks"]
-    next(c for c in checks if c["context"] == m.QA_CHECK)["integration_id"] = APP_IDS["release"]
+    assert not [f for f in run(owner)["findings"] if m.QA_CHECK in f]      # optional: no finding
+    checks.append({"context": m.QA_CHECK, "integration_id": APP_IDS["qa"]})
+    assert not [f for f in run(owner)["findings"] if m.QA_CHECK in f]      # pinned to its own App
+    checks[-1]["integration_id"] = APP_IDS["release"]
     assert f"PROTECTION_CHECK_NOT_SOURCE_PINNED:{m.QA_CHECK}" in run(owner)["findings"]
+
+
+def test_proposed_ruleset_requires_only_the_three_actions_contexts():
+    """A Phase D import must not require a check no workflow produces (live ruleset 24907422)."""
+    params = rule(owner_inventory(), "required_status_checks")["parameters"]
+    assert [c["context"] for c in params["required_status_checks"]] == list(m.REQUIRED_REGRESSION_CHECKS)
+    assert params["strict_required_status_checks_policy"] is True
 
 
 def test_any_bypass_actor_holds():

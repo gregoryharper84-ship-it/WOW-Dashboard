@@ -451,11 +451,12 @@ def evaluate(owner: dict[str, Any], *, principals: list[dict] | None = None,
         for ctx in REQUIRED_REGRESSION_CHECKS:
             if ctx not in contexts:
                 findings.append(f"PROTECTION_CHECK_MISSING:{ctx}")
+        # Role checks are optional until Phase C publishes them; a required one must be pinned to
+        # its own App, or the other App (or any publisher with checks: write) could satisfy it.
         for role, ctx in ROLE_CHECKS.items():
             check = contexts.get(ctx)
-            if not check:
-                findings.append(f"PROTECTION_CHECK_MISSING:{ctx}")
-            elif not bound_ids[role] or str(check.get("integration_id") or "") != bound_ids[role]:
+            if check and (not bound_ids[role]
+                          or str(check.get("integration_id") or "") != bound_ids[role]):
                 findings.append(f"PROTECTION_CHECK_NOT_SOURCE_PINNED:{ctx}")
         for actor in (a for r in rulesets for a in r.get("bypass_actors") or []):
             findings.append(f"PROTECTION_BYPASS_PRESENT:{actor.get('actor_type')}:{actor.get('actor_id')}")
