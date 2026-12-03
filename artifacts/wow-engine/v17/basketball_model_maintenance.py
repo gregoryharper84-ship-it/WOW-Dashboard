@@ -34,6 +34,9 @@ from basketball_training_replay import (
     run_training_replay, verify_training_provenance, verify_training_freshness,
 )
 from github_actions_oidc import scout_route_auth_dependency
+from v17.basketball_team_event_certification_replay import (
+    install_basketball_team_event_certification_replay_route,
+)
 from v17.team_event_model_development_manifest import development_lane
 
 CAN_EXECUTE = False
@@ -719,6 +722,9 @@ def install_basketball_model_maintenance_route(
     db_client_fn: Any,
     event_api: Any = None,
 ) -> None:
+    install_basketball_team_event_certification_replay_route(
+        app, auth_dependency=auth_dependency, db_client_fn=db_client_fn
+    )
     path = "/internal/v17/basketball-model-maintenance"
     if any(getattr(route, "path", None) == path for route in app.router.routes):
         return
