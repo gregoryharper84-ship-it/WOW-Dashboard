@@ -32,6 +32,7 @@
 /artifacts/wow-engine/v17/persistent_worker_safety.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_authenticated_worker_handoff.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_closure_gate.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_evidence_producer.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_operational_lanes.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_protected_worker_adoption.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_receipt_bridge.py @gregoryharper84-ship-it

@@ -581,6 +581,26 @@ EVIDENCE_ROLES = {
 }
 
 
+def published_evidence(receipts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The newest ``amrt_evidence`` block per kind, published under its own role.
+
+    A block only counts for the role that owns it, so a diagnostic receipt can
+    never be read as an approval, and absence stays absence. The producer and
+    this consumer share one rule instead of two that could drift.
+    """
+    published: dict[str, Any] = {"qa": None, "release": None, "production": None}
+    for row in latest_ledger_receipts(receipts):
+        meta = _row_meta(row) or {}
+        block = meta.get("amrt_evidence")
+        if not isinstance(block, Mapping):
+            continue
+        for kind, role in EVIDENCE_ROLES.items():
+            value = block.get(kind)
+            if isinstance(value, Mapping) and meta.get("amrt_role") == role:
+                published[kind] = dict(value)
+    return published
+
+
 def cycle_evidence_from_ledger(
     *,
     incident_id: str,
@@ -601,16 +621,7 @@ def cycle_evidence_from_ledger(
     keeps a diagnostic receipt from being mistaken for an approval, and it lets
     any later process rebuild the exact state the previous one saw.
     """
-    published: dict[str, Any] = {"qa": None, "release": None, "production": None}
-    for row in latest_ledger_receipts(receipts):
-        meta = _row_meta(row) or {}
-        block = meta.get("amrt_evidence")
-        if not isinstance(block, Mapping):
-            continue
-        for kind, role in EVIDENCE_ROLES.items():
-            value = block.get(kind)
-            if isinstance(value, Mapping) and meta.get("amrt_role") == role:
-                published[kind] = dict(value)
+    published = published_evidence(receipts)
     return {
         "incident_id": incident_id,
         "now": now,

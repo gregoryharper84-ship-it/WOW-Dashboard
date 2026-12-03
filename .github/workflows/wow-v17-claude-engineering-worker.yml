@@ -684,6 +684,10 @@ jobs:
           AMRT_SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
           AMRT_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
           AMRT_WORKER_ID: ${{ steps.safety.outputs.worker_id }}
+          # Public App identities, used to pin the QA/Release check evidence the
+          # AMRT loop consumes to the roles that are allowed to publish it.
+          WOW_QA_APP_ID: ${{ vars.WOW_QA_APP_ID }}
+          WOW_RELEASE_APP_ID: ${{ vars.WOW_RELEASE_APP_ID }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           WOW_CAN_EXECUTE: "false"

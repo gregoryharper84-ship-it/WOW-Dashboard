@@ -250,6 +250,49 @@ can never certify, and the reviewed, CI and review SHAs must each equal the
 head QA signed — an internally consistent chain over a different commit is
 still refused.
 
+### Who publishes those blocks
+
+Until now nothing did: `cycle_evidence_from_ledger()` had no producer, so the
+loop could name `REQUEST_INDEPENDENT_QA` or `AWAIT_AUTHORIZED_RELEASE` but never
+leave them. `amrt_evidence_producer.py` is the producer for the QA and Release
+blocks, and it decides nothing. On every run the worker republishes what the
+existing check path already decided at the bound head:
+
+- `qa` — the independent QA App's own successful check run for
+  `WOW Independent QA exact-head` at that exact head, with every ruleset
+  required regression green at the same head. The App identity is pinned from
+  the public `vars.WOW_QA_APP_ID`; a same-named check published by any other
+  integration is refused, never read as this role's verdict.
+- `release` — an actual merge of that same head into protected `main`, after
+  that head's Release Authority check passed. `merge_sha` is the real merge
+  commit. The Release check publishes `merge_or_release_authorized: false` by
+  design, so its pass is never republished as release authority: an unmerged
+  head, or a head merged without independent QA at that head, produces no
+  Release block at all.
+
+Each block is written once per head, as its own append-only row under its own
+role; a block already durable at that head is not rewritten. Nothing that is
+not a pass is published. The refusal is a typed code (`AMRT_QA_EVIDENCE_*`,
+`AMRT_RELEASE_EVIDENCE_*`, `AMRT_RELEASE_NOT_MERGED`) printed as
+`AMRT_EVIDENCE_HELD:<code>`, so absence stays absence — which the loop already
+reads as "not yet signed". The QA and Release check workflows themselves are
+unchanged and receive no credential; the producer runs where the existing AMRT
+worker already holds the ledger writer.
+
+A merge also closes the source PR, so it leaves the open-PR inventory. The
+worker therefore resumes the delivered head from the row it published at that
+head (`pr_number` + `head_sha`) and binds it to the cycle as a `merged` target.
+Without that, a merged repair re-dispatches instead of proving release and
+production. The resumed head must equal the merged PR's immutable head; a moved
+head is a typed hold.
+
+The `production` block is still unpublished by anything. The producer advances
+the loop to `COMPLETE_PRODUCTION_PROOF`; reaching
+`CLOSE_WITH_INDEPENDENT_PROOF` additionally needs the post-deploy reads
+(deployed SHA, Action acceptance, persistence readback, reconciliation)
+published under `RELEASE_VERIFICATION`. That is a separate producer and is not
+claimed here.
+
 Both inventory reads are bounded and refuse rather than truncate: the open-PR
 inventory is paged up to ten pages and raises
 `AMRT_OPEN_PR_INVENTORY_NOT_EXHAUSTIVE` if it cannot be exhausted, and the ledger
