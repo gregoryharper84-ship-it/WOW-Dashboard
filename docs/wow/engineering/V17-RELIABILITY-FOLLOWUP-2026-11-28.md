@@ -254,6 +254,65 @@ the drift tests in `test_v17_agent_identity_policy.py` (inside the 217) fail if
 either entry is removed. Adding coverage assigns an extra required reviewer and
 weakens no gate.
 
+## Picker ownership: one component selects repair work (2026-12-03)
+
+Two components claimed repair PR selection: this selector, and the picker inside
+`wow-v17-24h-engineering-closure-loop.yml` that scanned for
+`Morning-Green-Autonomous: true` and handed the oldest match to
+`wow-v17-morning-green-continuation.yml`.
+
+**Decision: the selector owns repair selection. The closure loop stood down.**
+
+Why this direction and not the reverse:
+
+- The loop's filter is a `gh api --jq` line. It never reads check runs, never
+  pins a head at selection time, and cannot exclude an unattested pull, so it
+  cannot tell a repair candidate from any other open PR. The selector reads
+  attested evidence per pull, pins the selected head, records a receipt and
+  fails closed (`INTEGRATION_SELECTOR_RECEIPT_INVALID`).
+- The handoff was already redundant: `wow-v17-morning-green-continuation.yml`
+  wakes itself on every `wow-verify`/`wow-engine-verify` completion and sweeps
+  on `7,27,47`, so `-f pr_number` only re-ran a lane that runs anyway.
+- The loop's remaining lifecycle duty was not selection either. Refreshing a
+  behind-main branch belongs to `wow-v17-morning-green-continuation`'s ordinary
+  sweep, which dispatches `wow-v17-engineering-pr-keep-current.yml` with the
+  wow-engineering App token exactly because a `GITHUB_TOKEN` update fires no
+  follow-on `workflow_run`, so no QA/Release runs for it (observed on #2757). The
+  loop's own `update-branch` used `github.token` and then exited, leaving the PR
+  current but uncertified — a second, worse updater for pulls keep-current
+  already owns, since `Morning-Green-Autonomous` PRs are authored by
+  `wow-engineering[bot]`, which is precisely that sweep's filter.
+
+What changed:
+
+| Component | Before | After |
+| --- | --- | --- |
+| Selector (`pr_integration_reservation.py`) | Picked the repair pull when routed | Unchanged — the only picker |
+| Closure loop action | `RESUME_REPAIR_PR` | `WAIT_FOR_EXISTING_REPAIR_PR` |
+| Closure loop on `behind` | `update-branch` with `GITHUB_TOKEN` | Deleted — keep-current owns refresh with the App token |
+| Closure loop on `dirty` | `BLOCKED_WITH_EXACT_REASON` | Deleted — conflicts are the selector's and auto-repair's |
+| Closure loop otherwise | `gh workflow run … -f pr_number` | Deleted — the coordinator wakes itself on every verify completion |
+| Closure loop lifecycle step | 45 lines, 3 branches, 1 write path | Deleted; 8 `run:` blocks remain |
+
+Unchanged, deliberately: the `wow-v17-engineering-implementation-single-writer`
+concurrency group and `cancel-in-progress: false`, every dispatch gate
+(`action == 'DISPATCH'`, provider, `remote_fence`, `dispatch_repair != 'true'`),
+and `can_execute: false` in both receipts. The loop still never starts new work
+while its own PR is open; it now neither repairs nor refreshes that PR.
+Pinned by `test_24h_loop_selects_nothing_and_writes_no_branch`: no
+`update-branch`, no `gh pr close`, no `-f pr_number=`, no continuation handoff,
+and both owners named where the decision is made. The selector-side pins were
+already carried by `test_repair_dispatch_uses_the_workers_existing_exact_head_inputs`,
+`test_selector_step_is_advisory_and_read_only` and
+`test_single_writer_lease_and_no_merge_capability`, so the overlapping second
+test from the first pass was deleted instead of kept as a duplicate.
+
+Left alone: `wow-v17-engineering-auto-repair.yml` and
+`wow-v17-rapid-repair.yml` still pass `repair_pr`/`repair_head_sha` for their own
+incident-scoped lanes, and the experiment lane still repairs its own
+`Model-Experiment-Autonomous` PR. Those are separate owners of separate PR
+classes, not a second general picker.
+
 ## Not done (deliberately)
 
 - No live workflow dispatch, deployment, route readback or production receipt:
@@ -270,8 +329,7 @@ weakens no gate.
    inventory and read `selected_pull_number`. If it picks a pull a human would
    pick, twice, decide whether to enable the repository variable; if it picks an
    abandoned old pull, delete this lane instead of enabling it.
-2. Decide which component owns PR selection: this selector or the picker already
-   inside `wow-v17-24h-engineering-closure-loop.yml`. Two pickers with two
-   opinions is the next real defect.
+2. ~~Decide which component owns PR selection.~~ Resolved 2026-12-03: the
+   selector owns it and the closure loop stood down to branch currentness only.
 3. If a consumer for availability metrics appears, rebuild it against
    `product_outcome_acceptance` rather than a separate caller-supplied list.

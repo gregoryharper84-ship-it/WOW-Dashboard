@@ -32,7 +32,7 @@ def test_24h_loop_runs_hourly_and_advances_real_work() -> None:
     assert 'cron: "47 * * * *"' in text
     assert "push:" in text
     assert "branches: [main]" in text
-    assert "wow-v17-morning-green-continuation.yml" in text
+    assert "WAIT_FOR_EXISTING_REPAIR_PR" in text
     assert "wow-v17-release-resume-agent.yml" in text
     assert "P0 planner runs independently every 15 minutes" in text
     assert "wow-v17-engineering-provider-dispatcher.yml" in text
@@ -45,7 +45,7 @@ def test_24h_loop_runs_hourly_and_advances_real_work() -> None:
 
 def test_24h_loop_prioritizes_product_reliability_before_model_improvement() -> None:
     text = _text(LOOP)
-    repair_pr = text.index('action="RESUME_REPAIR_PR"')
+    repair_pr = text.index('action="WAIT_FOR_EXISTING_REPAIR_PR"')
     release = text.index('action="VERIFY_RELEASE"')
     repair = text.index('action="REQUEST_ADMITTED_REPAIR"')
     product = text.index('action="VERIFY_PRODUCT"')
@@ -67,32 +67,22 @@ def test_continuation_selector_never_hands_off_draft_prs() -> None:
     assert 'contains("Model-Experiment-Autonomous: true")' in text
 
 
-def test_repair_pr_base_drift_is_revalidated_in_place_without_pr_recreation() -> None:
-    text = _text(LOOP)
-    resume = text.split("- name: Resume autonomous repair PR", 1)[1].split(
-        "- name: Resume release verification", 1
-    )[0]
-    assert "mergeable_state=$(jq -r" in resume
-    assert '.mergeable_state // "unknown"' in resume
-    assert '[ "$mergeable_state" = "behind" ]' in resume
-    assert "REVALIDATE_IN_PLACE" in resume
-    assert '"/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/update-branch"' in resume
-    assert '-f expected_head_sha="$head_sha"' in resume
-    assert "Same PR preserved" in resume
-    assert "stale certification is not dispatched" in resume
-    assert "gh pr close" not in resume
-    assert "create_pull_request" not in resume
-
-
-def test_real_merge_conflict_preserves_same_pr_and_fails_closed() -> None:
-    text = _text(LOOP)
-    resume = text.split("- name: Resume autonomous repair PR", 1)[1].split(
-        "- name: Resume release verification", 1
-    )[0]
-    assert '[ "$mergeable_state" = "dirty" ]' in resume
-    assert "BLOCKED_WITH_EXACT_REASON" in resume
-    assert "RESTACK_SAME_PR is required" in resume
-    assert "do not close, supersede, or recreate it" in resume
+def test_24h_loop_selects_nothing_and_writes_no_branch() -> None:
+    """One picker and one refresher, and neither of them is this loop."""
+    loop = _text(LOOP)
+    assert "WAIT_FOR_EXISTING_REPAIR_PR" in loop
+    # No pull is handed to a repair or refresh lane from here.
+    assert "gh workflow run wow-v17-morning-green-continuation.yml" not in loop
+    assert "-f pr_number=" not in loop
+    # Branch currentness moved to the App-token lane: a GITHUB_TOKEN update here
+    # fires no follow-on workflow_run and would leave the PR current but
+    # uncertified (observed on #2757).
+    assert "update-branch" not in loop
+    assert "gh pr close" not in loop
+    assert "create_pull_request" not in loop
+    # Both owners are named where the decision is made, not only in a comment.
+    assert "wow-v17-engineering-pr-keep-current" in loop
+    assert "integration selector" in loop
 
 
 def test_open_experiment_pr_is_actively_advanced_only_after_product_health_pass() -> None:
@@ -243,7 +233,7 @@ def test_release_verifier_is_independently_scheduled_and_controller_does_not_res
     assert 'cron: "37 * * * *"' in verifier
     assert "engineering_agent_team.py priority)" in verifier
     assert "engineering_agent_team.py priority --exclude-release)" in loop
-    assert loop.index("action=\"RESUME_REPAIR_PR\"") < loop.index("action=\"REQUEST_ADMITTED_REPAIR\"")
+    assert loop.index("action=\"WAIT_FOR_EXISTING_REPAIR_PR\"") < loop.index("action=\"REQUEST_ADMITTED_REPAIR\"")
     assert "can_execute: false" in loop
     assert "permission_profile: \":read-only\"" in verifier
 

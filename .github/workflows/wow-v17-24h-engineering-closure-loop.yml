@@ -64,10 +64,18 @@ jobs:
           target=""
           reason="No unfinished reliability item; run deterministic detector."
 
+          # This loop selects no pull and writes no branch. Repair selection is the
+          # provider dispatcher's integration selector (v17/pr_integration_reservation.py),
+          # which reads attested evidence, pins an exact head and fails closed; branch
+          # currentness is wow-v17-engineering-pr-keep-current, which updates with the
+          # wow-engineering App token so normal PR CI runs. A GITHUB_TOKEN update here
+          # would start no follow-on workflow_run and leave the PR current but
+          # uncertified. An open autonomous repair PR is only a reason not to start
+          # new work.
           if [ -n "$repair_pr" ]; then
-            action="RESUME_REPAIR_PR"
+            action="WAIT_FOR_EXISTING_REPAIR_PR"
             target="$repair_pr"
-            reason="An autonomous repair PR is open; finish its CI/merge lifecycle before starting new work."
+            reason="An autonomous repair PR is open; refresh is owned by wow-v17-engineering-pr-keep-current and repair selection by the integration selector. Do not start new work."
           elif [ "$state" = "DEPLOYED_PENDING_VERIFY" ] || [ "$state" = "MERGED_PENDING_DEPLOY" ] || [ "$state" = "PR_CREATED" ]; then
             action="VERIFY_RELEASE"
             target="$incident"
@@ -91,7 +99,7 @@ jobs:
 
           lifecycle_owner="LIFECYCLE_CONTROLLER_AGENT"
           case "$action" in
-            RESUME_REPAIR_PR|VERIFY_RELEASE)
+            WAIT_FOR_EXISTING_REPAIR_PR|VERIFY_RELEASE)
               lifecycle_owner="RELEASE_VERIFICATION_OWNER_AGENT"
               ;;
             DETECT|VERIFY_PRODUCT)
@@ -123,47 +131,6 @@ jobs:
             --arg reason "$reason" \
             '{action:$action,lifecycle_owner:$lifecycle_owner,target:$target,incident:$incident,state:$state,severity:$severity,product_health:$product_health,reason:$reason,can_execute:false}' \
             | tee "$RUNNER_TEMP/wow-24h-decision.json"
-
-      - name: Resume autonomous repair PR
-        if: steps.decision.outputs.action == 'RESUME_REPAIR_PR'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.decision.outputs.target }}
-        run: |
-          set -euo pipefail
-
-          pr_json=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
-          head_sha=$(jq -r '.head.sha // ""' <<<"$pr_json")
-          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr_json")
-          mergeable_state=$(jq -r '.mergeable_state // "unknown"' <<<"$pr_json")
-
-          [ "$head_repo" = "$GITHUB_REPOSITORY" ] || {
-            echo "::error::Repair PR must be same-repository."
-            exit 1
-          }
-          [ -n "$head_sha" ] || {
-            echo "::error::Repair PR head SHA is missing."
-            exit 1
-          }
-
-          if [ "$mergeable_state" = "behind" ]; then
-            echo "REVALIDATE_IN_PLACE: PR #${PR_NUMBER} is behind protected main; updating the same branch with expected head ${head_sha}." >> "$GITHUB_STEP_SUMMARY"
-            gh api \
-              --method PUT \
-              "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/update-branch" \
-              -f expected_head_sha="$head_sha" >/dev/null
-            echo "Same PR preserved. The synchronize event will rerun exact-head CI and trusted governance; stale certification is not dispatched." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          if [ "$mergeable_state" = "dirty" ]; then
-            echo "BLOCKED_WITH_EXACT_REASON: PR #${PR_NUMBER} has a real merge conflict. Preserve the same PR; do not close, supersede, or recreate it. RESTACK_SAME_PR is required." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          gh workflow run wow-v17-morning-green-continuation.yml \
-            --repo "$GITHUB_REPOSITORY" --ref main -f pr_number="$PR_NUMBER"
 
       - name: Resume release verification
         if: steps.decision.outputs.action == 'VERIFY_RELEASE'
@@ -300,6 +267,7 @@ jobs:
             echo "- product_health: ${{ steps.decision.outputs.product_health || 'UNKNOWN' }}"
             echo "- reason: ${{ steps.decision.outputs.reason || 'NONE' }}"
             echo "- policy: finish existing work before starting new work"
+            echo "- selection: refresh is wow-v17-engineering-pr-keep-current; repair selection is the integration selector"
             echo "- product policy: no discretionary model research while golden user journey is not PASS"
             echo "- model improvement: challenger/experiment only until governed evidence earns promotion"
             echo "- can_execute: false"
