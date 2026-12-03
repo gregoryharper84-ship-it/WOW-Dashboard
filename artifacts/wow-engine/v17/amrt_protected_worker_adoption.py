@@ -23,7 +23,7 @@ from v17.agent_identity_policy import QA_CHECK, RELEASE_CHECK
 from v17.amrt_authenticated_worker_handoff import persist_authenticated_specialist_handoff
 from v17.amrt_evidence_producer import PublishResult, publish_missing
 from v17.amrt_operating_loop import (
-    CycleDecision, bounded_cycle, cycle_evidence_from_ledger,
+    CycleDecision, bounded_cycle, cycle_evidence_from_ledger, published_source,
 )
 from v17.amrt_repair_binding import REPO_ROOT, bindable_numbers, load_candidates
 from v17.amrt_repair_target_evidence import bind_repair_target, read_required_check_runs
@@ -273,30 +273,26 @@ class DeliveryTarget:
 
 
 def _published_head(receipts: Sequence[dict[str, Any]]) -> tuple[int, str] | None:
-    """Resume a delivered head from evidence this loop itself published.
+    """Resume a delivered head from the QA evidence this loop itself published.
 
     After the merge the PR leaves the open inventory, so the exact head is read
     back from the ledger row the producer wrote at that head -- never guessed
-    from a branch name or from a later commit on ``main``.
+    from a branch name or from a later commit on ``main``. The block is read
+    through the loop's own extraction rule, so a row that does not publish QA
+    under the QA role cannot be resumed from.
     """
-    from v17.amrt_operating_loop import latest_ledger_receipts
-
-    for row in reversed(latest_ledger_receipts(receipts)):
-        tests = row.get("tests")
-        meta = (
-            tests[0] if isinstance(tests, list) and len(tests) == 1
-            and isinstance(tests[0], dict) else {}
-        )
-        block = meta.get("amrt_evidence")
-        qa = block.get("qa") if isinstance(block, dict) else None
-        number, head = row.get("pr_number"), row.get("head_sha")
-        if (isinstance(qa, dict) and qa.get("decision") == "PASS"
-                and qa.get("head_sha") == head
-                and isinstance(number, int) and not isinstance(number, bool)
-                and number > 0
-                and isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head)):
-            return number, head
-    return None
+    source = published_source(receipts, "qa")
+    if source is None:
+        return None
+    qa, row = source
+    number, head = row.get("pr_number"), row.get("head_sha")
+    if (qa.get("decision") != "PASS" or qa.get("head_sha") != head
+            or isinstance(number, bool) or not isinstance(number, int)
+            or number < 1
+            or not isinstance(head, str)
+            or re.fullmatch(r"[0-9a-f]{40}", head) is None):
+        return None
+    return number, head
 
 
 def delivery_target(
@@ -380,8 +376,9 @@ def publish_stage_evidence(
         pr_number=target.pr_number, head_sha=target.head_sha, pull=target.pull,
         qa_app_id=qa_app_id, release_app_id=release_app_id,
         qa_check_runs=_check_runs_at(read, head_sha=target.head_sha, name=QA_CHECK),
-        # An unread inventory cannot be "green"; the QA block refuses either way.
-        regression_check_runs=regression if regression is not None else [],
+        # An unread inventory cannot be "green": required_checks_state(None) is
+        # "pending", so the QA block refuses either way.
+        regression_check_runs=regression,
         release_check_runs=_check_runs_at(
             read, head_sha=target.head_sha, name=RELEASE_CHECK,
         ),
@@ -448,7 +445,7 @@ def run_operating_cycle(
     worker_id: str, now: datetime,
     receipts: Sequence[dict[str, Any]] = (),
     root: Path = REPO_ROOT,
-    merged_target: dict[str, Any] | None = None,
+    target: DeliveryTarget | None = None,
 ) -> CycleDecision:
     """Re-verify live ownership, compute the cycle and publish it to handoff."""
     issue = read(f"/repos/{REPO}/issues/{issue_number}")
@@ -469,7 +466,7 @@ def run_operating_cycle(
         # Bind that head's stage evidence here; without it the loop can only
         # announce adoption and every later stage stays unreachable across runs.
         try:
-            target = bind_repair_target(
+            bound = bind_repair_target(
                 read, repo=REPO, pr_number=bindable_source_prs[0],
             )
         except Exception as exc:
@@ -482,22 +479,19 @@ def run_operating_cycle(
                     else "AMRT_REPAIR_TARGET_EVIDENCE_UNAVAILABLE")
             print("AMRT_REPAIR_TARGET_EVIDENCE_HELD:" + hold, file=sys.stderr)
         else:
-            print(target.describe())
-            branch, pr = target.branch(), target.pull()
-    elif isinstance(merged_target, dict):
+            print(bound.describe())
+            branch, pr = bound.branch(), bound.pull()
+    elif target is not None and target.merged:
         # A merged delivery PR has left the open inventory, but its signed head
         # is still this incident's exact delivery vehicle. Without it a merged
         # repair re-dispatches instead of proving release and production.
-        head = str(merged_target.get("head_sha") or "")
-        branch = {"head_sha": head, "base_is_current": None}
+        branch = {"head_sha": target.head_sha}
         pr = {
-            "number": merged_target.get("number"),
             "state": "merged",
-            "head_sha": head,
+            "head_sha": target.head_sha,
             # Unread is empty, which the loop already routes to
             # COLLECT_STAGE_EVIDENCE rather than guessing a pass.
-            "ci_state": str(merged_target.get("ci_state") or ""),
-            "review_decision": "",
+            "ci_state": target.ci_state,
         }
     decision = operating_cycle(
         manifest=manifest, issue=issue, lease_data=lease_data,
@@ -615,7 +609,7 @@ def main() -> int:
             # decided at this exact head. Nothing here decides anything: an
             # unpublished or non-passing verdict stays absent, which the loop
             # already reads as "not yet signed".
-            merged_target: dict[str, Any] | None = None
+            target: DeliveryTarget | None = None
             published: list[dict[str, Any]] = []
             try:
                 target = delivery_target(
@@ -623,12 +617,6 @@ def main() -> int:
                     issue_number=issue_number, receipts=receipts,
                 )
                 if target is not None:
-                    if target.merged:
-                        merged_target = {
-                            "number": target.pr_number,
-                            "head_sha": target.head_sha,
-                            "ci_state": target.ci_state,
-                        }
                     result = publish_stage_evidence(
                         read=lambda path: github_read(path, token),
                         target=target, issue_number=issue_number,
@@ -661,7 +649,7 @@ def main() -> int:
                 manifest=manifest, lease_data=lease_data,
                 issue_number=issue_number, lease_group=lease_group,
                 worker_id=worker_id, now=datetime.now(timezone.utc),
-                receipts=receipts, merged_target=merged_target,
+                receipts=receipts, target=target,
             )
             print("AMRT_CYCLE:" + decision.stage + ":" + decision.action
                   + ":" + decision.next_owner)

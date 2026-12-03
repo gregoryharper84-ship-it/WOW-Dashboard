@@ -43,8 +43,7 @@ CAN_EXECUTE = False
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 QA_ROLE = "INDEPENDENT_QA"
 RELEASE_ROLE = "RELEASE_VERIFICATION"
-EVIDENCE_ROLE = {"qa": QA_ROLE, "release": RELEASE_ROLE}
-NEXT_OWNER = {"qa": "RELEASE_VERIFICATION", "release": "INDEPENDENT_QA"}
+ROLE_FOR_KIND = {"qa": QA_ROLE, "release": RELEASE_ROLE}
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -76,6 +75,14 @@ def _app_id(value: Any, code: str) -> int:
     return int(text)
 
 
+def _run_id(row: Mapping[str, Any], prefix: str) -> int:
+    """A real run identity: it is the durable ref a block can point at."""
+    value = row.get("id")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        _hold(prefix + "_RUN_ID_INVALID")
+    return value
+
+
 def _check_run(
     check_runs: Any, *, name: str, head_sha: str, app_id: int, prefix: str,
 ) -> Mapping[str, Any]:
@@ -98,7 +105,8 @@ def _check_run(
     ]
     if not authentic:
         _hold(prefix + "_FOREIGN_SOURCE")
-    latest = max(authentic, key=lambda row: int(row.get("id") or 0))
+    # ``_run_id`` refuses a run the block could not durably point at.
+    latest = max(authentic, key=lambda row: _run_id(row, prefix))
     if latest.get("head_sha") != head_sha:
         _hold(prefix + "_HEAD_MISMATCH")
     if latest.get("status") != "completed":
@@ -129,7 +137,7 @@ def qa_block(
         "head_sha": head_sha,
         "decision": "PASS",
         "negative_regression_pass": True,
-        "receipt_ref": f"github:check-run:{run.get('id')}@{head_sha}",
+        "receipt_ref": f"github:check-run:{_run_id(run, 'AMRT_QA_EVIDENCE')}@{head_sha}",
     }
 
 
@@ -149,8 +157,14 @@ def release_block(
     if (not isinstance(qa, Mapping) or qa.get("decision") != "PASS"
             or qa.get("head_sha") != head_sha):
         _hold("AMRT_RELEASE_EVIDENCE_REQUIRES_QA")
+    if qa.get("actor") == f"github-app:{app}":
+        # The Release Authority must not be the actor whose QA it confirms.
+        _hold("AMRT_RELEASE_EVIDENCE_ACTOR_NOT_INDEPENDENT")
     if not isinstance(pull, Mapping):
         _hold("AMRT_RELEASE_EVIDENCE_PULL_INVALID")
+    base = pull.get("base")
+    if not isinstance(base, Mapping) or base.get("ref") != "main":
+        _hold("AMRT_RELEASE_EVIDENCE_BASE_NOT_MAIN")
     merged_sha = pull.get("merge_commit_sha")
     head = pull.get("head")
     if pull.get("merged") is not True or not _sha(merged_sha):
@@ -174,7 +188,7 @@ def evidence_row(
     head_sha: str, worker_run_id: str, priority: str, change_class: str,
 ) -> dict[str, Any]:
     """One append-only receipt carrying exactly one published block."""
-    if kind not in EVIDENCE_ROLE:
+    if kind not in ROLE_FOR_KIND:
         _hold("AMRT_EVIDENCE_KIND_INVALID")
     if not _sha(head_sha):
         _hold("AMRT_EVIDENCE_HEAD_INVALID")
@@ -196,9 +210,11 @@ def evidence_row(
         pr_number=pr_number,
         head_sha=head_sha,
         tests=[{
-            "amrt_role": EVIDENCE_ROLE[kind],
+            "amrt_role": ROLE_FOR_KIND[kind],
             "amrt_state": "ROUTED",
-            "next_owner": NEXT_OWNER[kind],
+            # Both blocks hand off to the release verifier: it consumes the QA
+            # signature, then the merge it authorized, then owes production proof.
+            "next_owner": RELEASE_ROLE,
             "reason_codes": [],
             "evidence_refs": [ref],
             "amrt_evidence": {kind: dict(block)},
@@ -224,9 +240,10 @@ def publish_missing(
     published = published_evidence(receipts)
     rows: list[dict[str, Any]] = []
     holds: list[str] = []
-    merged_sha = pull.get("merge_commit_sha") if isinstance(pull, Mapping) else None
+    merged_sha = pull.get("merge_commit_sha")
 
-    def publish(kind: str, block: Mapping[str, Any]) -> Mapping[str, Any]:
+    def publish(kind: str, block: Mapping[str, Any]) -> bool:
+        """Append one block; a refusal or a failed write publishes nothing."""
         try:
             row = evidence_row(
                 incident_id=incident_id, kind=kind, block=block,
@@ -236,24 +253,25 @@ def publish_missing(
             )
         except EvidencePublishHold as exc:
             holds.append(str(exc))
-            return published.get(kind) or None
+            return False
         except Exception:
             # A receipt-validation refusal is a typed code; the upstream
             # message can carry identifiers, so it is never surfaced.
             holds.append("AMRT_EVIDENCE_ROW_INVALID")
-            return published.get(kind) or None
+            return False
         try:
             write(row)
         except Exception:
             # Persistence is reported as a typed code only; one refused kind
             # must not silently take the other kind's evidence with it.
             holds.append("AMRT_EVIDENCE_PERSISTENCE_FAILED")
-            return published.get(kind) or None
+            return False
         rows.append(row)
-        return block
+        return True
 
     qa = published.get("qa")
-    if not (isinstance(qa, Mapping) and qa.get("head_sha") == head_sha):
+    if not (isinstance(qa, Mapping) and qa.get("decision") == "PASS"
+            and qa.get("head_sha") == head_sha):
         try:
             candidate = qa_block(
                 head_sha=head_sha, qa_app_id=qa_app_id,
@@ -263,11 +281,12 @@ def publish_missing(
         except EvidencePublishHold as exc:
             holds.append(str(exc))
         else:
-            qa = publish("qa", candidate)
+            if publish("qa", candidate):
+                qa = candidate
 
     release = published.get("release")
-    if not (isinstance(release, Mapping) and merged_sha
-            and release.get("merge_sha") == merged_sha):
+    if not (isinstance(release, Mapping) and release.get("authorized") is True
+            and merged_sha and release.get("merge_sha") == merged_sha):
         try:
             candidate = release_block(
                 head_sha=head_sha, release_app_id=release_app_id,

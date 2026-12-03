@@ -581,23 +581,34 @@ EVIDENCE_ROLES = {
 }
 
 
-def published_evidence(receipts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The newest ``amrt_evidence`` block per kind, published under its own role.
+def published_source(
+    receipts: Sequence[Mapping[str, Any]], kind: str,
+) -> tuple[dict[str, Any], Mapping[str, Any]] | None:
+    """The newest ``kind`` block and the row that published it under its role.
 
     A block only counts for the role that owns it, so a diagnostic receipt can
-    never be read as an approval, and absence stays absence. The producer and
-    this consumer share one rule instead of two that could drift.
+    never be read as an approval, and absence stays absence. Producer, consumer
+    and delivery resume share this one rule instead of three that could drift.
     """
-    published: dict[str, Any] = {"qa": None, "release": None, "production": None}
+    found: tuple[dict[str, Any], Mapping[str, Any]] | None = None
     for row in latest_ledger_receipts(receipts):
         meta = _row_meta(row) or {}
         block = meta.get("amrt_evidence")
         if not isinstance(block, Mapping):
             continue
-        for kind, role in EVIDENCE_ROLES.items():
-            value = block.get(kind)
-            if isinstance(value, Mapping) and meta.get("amrt_role") == role:
-                published[kind] = dict(value)
+        value = block.get(kind)
+        if (isinstance(value, Mapping)
+                and meta.get("amrt_role") == EVIDENCE_ROLES.get(kind)):
+            found = (dict(value), row)
+    return found
+
+
+def published_evidence(receipts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The newest ``amrt_evidence`` block per kind, published under its own role."""
+    published: dict[str, Any] = {}
+    for kind in EVIDENCE_ROLES:
+        source = published_source(receipts, kind)
+        published[kind] = None if source is None else source[0]
     return published
 
 

@@ -23,7 +23,7 @@ from v17.amrt_evidence_producer import (
 )
 from v17.amrt_operating_loop import bounded_cycle, cycle_evidence_from_ledger
 from v17.amrt_protected_worker_adoption import (
-    delivery_target, publish_stage_evidence, run_operating_cycle,
+    DeliveryTarget, delivery_target, publish_stage_evidence, run_operating_cycle,
 )
 
 HEAD = "a" * 40
@@ -65,10 +65,12 @@ def release_runs(*, app=RELEASE_APP, **overrides):
     return [check(RELEASE_CHECK, app=app, rid=98, **overrides)]
 
 
-def merged_pull(*, head=HEAD, merge=MERGE, number=2845):
+def merged_pull(*, head=HEAD, merge=MERGE, number=2845, base="main"):
     return {
         "number": number, "state": "closed", "merged": True,
-        "merge_commit_sha": merge, "head": {"sha": head},
+        "merge_commit_sha": merge,
+        "base": {"ref": base, "sha": BASE_SHA},
+        "head": {"sha": head},
     }
 
 
@@ -141,6 +143,19 @@ def test_qa_block_requires_every_required_regression_green():
         )
 
 
+def test_qa_block_refuses_a_run_without_a_durable_identity():
+    """The block's receipt ref is the run it names, so that run must exist."""
+    for run_id in (0, None, "99", True):
+        with pytest.raises(
+            EvidencePublishHold, match="AMRT_QA_EVIDENCE_RUN_ID_INVALID",
+        ):
+            qa_block(
+                head_sha=HEAD, qa_app_id=str(QA_APP),
+                qa_check_runs=[check(QA_CHECK, app=QA_APP, rid=run_id)],
+                regression_check_runs=regressions(),
+            )
+
+
 def test_qa_block_refuses_an_unbound_app_identity():
     for configured in ("", None, "not-an-id"):
         with pytest.raises(
@@ -195,6 +210,29 @@ def test_release_block_refuses_a_merge_without_qa_at_that_head():
                 head_sha=HEAD, release_app_id=str(RELEASE_APP),
                 release_check_runs=release_runs(), pull=merged_pull(), qa=qa,
             )
+
+
+def test_release_block_refuses_a_merge_outside_protected_main():
+    for base in ({**merged_pull()["base"], "ref": "release/2026"}, None):
+        pull = {**merged_pull(), "base": base}
+        with pytest.raises(
+            EvidencePublishHold, match="AMRT_RELEASE_EVIDENCE_BASE_NOT_MAIN",
+        ):
+            release_block(
+                head_sha=HEAD, release_app_id=str(RELEASE_APP),
+                release_check_runs=release_runs(), pull=pull, qa=passing_qa(),
+            )
+
+
+def test_release_block_refuses_the_qa_app_as_its_own_authority():
+    with pytest.raises(
+        EvidencePublishHold, match="AMRT_RELEASE_EVIDENCE_ACTOR_NOT_INDEPENDENT",
+    ):
+        release_block(
+            head_sha=HEAD, release_app_id=str(QA_APP),
+            release_check_runs=release_runs(app=QA_APP), pull=merged_pull(),
+            qa=passing_qa(),
+        )
 
 
 def test_release_block_refuses_a_foreign_or_failing_release_check():
@@ -308,6 +346,37 @@ def test_an_open_pr_publishes_qa_only():
     result, written = publish([], pull=open_pull())
     assert [row["tests"][0]["amrt_role"] for row in written] == ["INDEPENDENT_QA"]
     assert "AMRT_RELEASE_NOT_MERGED" in result.holds
+
+
+def block_row(kind, block):
+    return stored(evidence_row(
+        incident_id=INCIDENT, kind=kind, block=block, pr_number=2845,
+        head_sha=HEAD, worker_run_id=WORKER, priority="P0", change_class="B",
+    ))
+
+
+def test_a_non_pass_block_at_the_head_does_not_suppress_the_real_pass():
+    _result, written = publish(
+        [block_row("qa", {**passing_qa(), "decision": "HOLD"})],
+        pull=open_pull(),
+    )
+    assert [row["tests"][0]["amrt_evidence"]["qa"]["decision"]
+            for row in written] == ["PASS"]
+
+
+def test_a_non_authorizing_block_is_not_read_as_the_merge():
+    release = release_block(
+        head_sha=HEAD, release_app_id=str(RELEASE_APP),
+        release_check_runs=release_runs(), pull=merged_pull(), qa=passing_qa(),
+    )
+    _result, written = publish(
+        [block_row("release", {**release, "authorized": False})],
+        pull=merged_pull(),
+    )
+    release_rows = [row for row in written
+                    if "release" in row["tests"][0]["amrt_evidence"]]
+    assert [row["tests"][0]["amrt_evidence"]["release"]["authorized"]
+            for row in release_rows] == [True]
 
 
 # --------------------------------------------------------------------------
@@ -433,6 +502,15 @@ def test_worker_publishes_qa_before_merge_and_release_after(tmp_path, monkeypatc
     assert after is not None and after.merged is True
     assert after.pr_number == 2845 and after.head_sha == HEAD
 
+    # The block is read through the loop's own rule, so a row that does not
+    # publish QA under the QA role cannot resume a delivered head.
+    misattributed = dict(receipts[0])
+    misattributed["tests"] = [{**receipts[0]["tests"][0],
+                               "amrt_role": "CODE_CI_ENGINEER"}]
+    assert delivery_target(
+        read=read_merged, issue_number=INCIDENT, receipts=[misattributed],
+    ) is None
+
     second = publish_stage_evidence(
         read=read_merged, target=after, issue_number=INCIDENT,
         receipts=receipts, worker_run_id=WORKER, qa_app_id=str(QA_APP),
@@ -500,7 +578,12 @@ def test_merged_delivery_head_reaches_the_cycle_instead_of_redispatched(
         read=read_cycle, manifest=manifest(), lease_data=lease_data(),
         issue_number=INCIDENT, lease_group=GROUP, worker_id=WORKER, now=NOW,
         receipts=receipts,
-        merged_target={"number": 2845, "head_sha": HEAD, "ci_state": "success"},
+        # The producer's own resolved delivery: merged, so it left the open
+        # inventory, and the cycle binds the signed head it carries.
+        target=DeliveryTarget(
+            pr_number=2845, head_sha=HEAD, pull=merged_pull(),
+            ci_state="success",
+        ),
     )
     assert decision.action == "COMPLETE_PRODUCTION_PROOF"
     payload = json.loads(

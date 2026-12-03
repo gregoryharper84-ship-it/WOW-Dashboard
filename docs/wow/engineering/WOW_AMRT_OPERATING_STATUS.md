@@ -267,8 +267,9 @@ existing check path already decided at the bound head:
   that head's Release Authority check passed. `merge_sha` is the real merge
   commit. The Release check publishes `merge_or_release_authorized: false` by
   design, so its pass is never republished as release authority: an unmerged
-  head, or a head merged without independent QA at that head, produces no
-  Release block at all.
+  head, a head merged without independent QA at that head, a merge whose base
+  is not `main`, or a Release App configured as the same App as QA (authority
+  confirming its own QA is not independent) produces no Release block at all.
 
 Each block is written once per head, as its own append-only row under its own
 role; a block already durable at that head is not rewritten. Nothing that is
@@ -281,10 +282,11 @@ worker already holds the ledger writer.
 
 A merge also closes the source PR, so it leaves the open-PR inventory. The
 worker therefore resumes the delivered head from the row it published at that
-head (`pr_number` + `head_sha`) and binds it to the cycle as a `merged` target.
-Without that, a merged repair re-dispatches instead of proving release and
-production. The resumed head must equal the merged PR's immutable head; a moved
-head is a typed hold.
+head (`pr_number` + `head_sha`), read through the loop's own extraction rule so
+only a block published under the QA role can resume it, and binds that same
+typed delivery target to the cycle as `merged`. Without that, a merged repair
+re-dispatches instead of proving release and production. The resumed head must
+equal the merged PR's immutable head; a moved head is a typed hold.
 
 The `production` block is still unpublished by anything. The producer advances
 the loop to `COMPLETE_PRODUCTION_PROOF`; reaching
