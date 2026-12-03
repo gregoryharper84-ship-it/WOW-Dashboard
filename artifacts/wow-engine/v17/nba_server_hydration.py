@@ -47,7 +47,7 @@ def replay_scoreboard(body, *, expected_sha256, package, source_http_date,
     if not isinstance(body, bytes) or not 0 < len(body) <= MAX_CAPTURE_BYTES:
         raise ValueError('NBA_RAW_SOURCE_CAPTURE_INVALID')
     digest = sha256(body).hexdigest()
-    if digest != expected_sha256:
+    if not isinstance(expected_sha256, str) or digest != expected_sha256.strip().lower():
         raise ValueError('NBA_SOURCE_EVENT_REPLAY_NOT_VERIFIED')
     if package.get('sport') != 'NBA' or package.get('status') != 'PASS':
         raise ValueError('NBA_FROZEN_FEATURE_PACKAGE_INVALID')
@@ -116,6 +116,8 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
             or _time(getattr(req, "event_start_time_utc", None)) != _time(package.get("event_start_time_utc"))):
         raise ValueError("NBA_CAPTURE_EVENT_IDENTITY_MISMATCH")
     capture = load_capture(package)
+    if not isinstance(capture, Mapping) or not {'body', 'sha256', 'source_http_date', 'capture_time'} <= capture.keys():
+        return None
     freeze = _time(clock())
     manifest, replay = replay_scoreboard(capture['body'], expected_sha256=capture['sha256'],
                                          package=package, source_http_date=capture['source_http_date'],
@@ -135,14 +137,20 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
     attested = attest_features(db, bound)
     if not isinstance(attested, Mapping) or signature(attested) != bound_signature:
         return None
-    audit = attested.get('feature_audit') or {}
+    audit = attested.get('feature_audit')
+    if not isinstance(audit, Mapping):
+        return None
     if audit.get('timestamp_attestation') != 'VERIFIED' or not audit.get('timestamp_attestation_id') or audit.get('source_replay_status') != replay['status'] or attested.get('source_snapshot_id') != 'sha256:'+manifest['raw_sha256']:
         return None
     # The trusted attester reads back the exact event/raw/feature hashes. An
     # identical retry reuses the original database receipt, not the new freeze.
     # It must still prove existence at or after this capture and before tipoff.
     # Keep the original as_of; never manufacture a newer database timestamp.
-    if not _time(capture['capture_time']) <= _time(audit.get('as_of')) < _time(package['event_start_time_utc']):
+    try:
+        as_of = _time(audit.get('as_of'))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not _time(capture['capture_time']) <= as_of < _time(package['event_start_time_utc']):
         return None
     result = {**attested, 'feature_audit':{**audit,'server_owned':True},
               'probability_publishable':False,'rank_eligible':False,'can_execute':False}
