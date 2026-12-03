@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 import httpx
 
+from v17 import nba_official_source_rights as source_rights
 import v17.prop_exact_route_settlement as settlement
 import v17.prop_exact_route_settlement_scope_guard as scope_guard
 from v17.nba_points_official_history import BOX_BASE, HEADERS as NBA_CDN_HEADERS
@@ -50,8 +51,43 @@ _PREVIOUS_ROUTE_STATUS = settlement._route_status
 _PREVIOUS_RUN_EXACT_ROUTE_SETTLEMENT = settlement.run_exact_route_settlement
 
 
+FINAL_BOXSCORE_PURPOSE = "FINAL_BOXSCORE"
+NBA_SOURCE_RIGHTS_BLOCKER = "NBA_OFFICIAL_SOURCE_RIGHTS_NOT_APPROVED"
+
+
+def nba_final_boxscore_ready() -> bool:
+    return source_rights.nba_official_source_ready(FINAL_BOXSCORE_PURPOSE) is True
+
+
+def nba_final_boxscore_rights_hold() -> dict[str, Any]:
+    return {
+        "status": "OFFICIAL_SOURCE_UNAVAILABLE",
+        "blocker": NBA_SOURCE_RIGHTS_BLOCKER,
+        "can_execute": False,
+    }
+
+
+def _final_boxscore_url_allowed(url: str) -> bool:
+    return (
+        nba_final_boxscore_ready()
+        and source_rights.nba_official_source_url_allowed(FINAL_BOXSCORE_PURPOSE, url) is True
+    )
+
+
+def nba_final_boxscore_outcome_allowed(snapshot: Mapping[str, Any], outcome: Mapping[str, Any]) -> bool:
+    """Revalidate current permission and the exact endpoint before durable writes."""
+    role = snapshot.get("role_status")
+    game_id = str(role.get("official_game_id") or "").strip() if isinstance(role, Mapping) else ""
+    if not _GAME_ID_RE.fullmatch(game_id):
+        return False
+    url = f"{BOX_BASE}boxscore_{game_id}.json"
+    return outcome.get("settlement_source") == url and _final_boxscore_url_allowed(url)
+
+
 def _route_status(key: tuple[str, str]) -> tuple[str, str | None, str | None]:
     if key in NBA_SUPPORTED:
+        if not nba_final_boxscore_ready():
+            return "OFFICIAL_SOURCE_UNAVAILABLE", None, NBA_SOURCE_RIGHTS_BLOCKER
         return settlement.SETTLEMENT_READY, OFFICIAL_SOURCE, None
     return _PREVIOUS_ROUTE_STATUS(key)
 
@@ -112,8 +148,23 @@ def settle_nba_scalar(
         }
 
     url = f"{BOX_BASE}boxscore_{game_id}.json"
+    if not _final_boxscore_url_allowed(url):
+        return nba_final_boxscore_rights_hold()
+
+    def fetch_exact_endpoint(request_url: str, **kwargs: Any) -> Any:
+        # The permit applies to this exact URL, not a redirect target.
+        if request_url != url:
+            raise RuntimeError("NBA_FINAL_BOXSCORE_URL_MISMATCH")
+        kwargs["follow_redirects"] = False
+        response = http_get(request_url, **kwargs)
+        if int(getattr(response, "status_code", 0)) != 200:
+            raise RuntimeError("NBA_FINAL_BOXSCORE_HTTP_NOT_OK")
+        return response
+
     try:
-        payload = settlement._request_json(url, http_get=http_get, headers=NBA_CDN_HEADERS)
+        payload = settlement._request_json(
+            url, http_get=fetch_exact_endpoint, headers=NBA_CDN_HEADERS
+        )
     except Exception as exc:
         return {
             "status": "OFFICIAL_SOURCE_UNAVAILABLE",
@@ -220,11 +271,13 @@ def run_exact_route_settlement(
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     requested_routes = settlement._parse_routes(req.routes)
     supported_requested = set(requested_routes) & set(settlement.SUPPORTED_SETTLEMENT_ROUTES)
+    if not nba_final_boxscore_ready():
+        supported_requested.difference_update(NBA_SUPPORTED)
     predictions = scope_guard._eligible_forward_predictions(
         db,
         requested_routes=supported_requested,
         now=now,
-    )
+    ) if supported_requested else []
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     existing = settlement._existing_outcomes(db, ids) if ids else set()
     pending = [
@@ -281,7 +334,10 @@ def run_exact_route_settlement(
 
         outcome = result.get("outcome") if isinstance(result.get("outcome"), dict) else None
         if outcome is not None:
-            settlement._persist_outcome(db, outcome)
+            if key in NBA_SUPPORTED and not nba_final_boxscore_outcome_allowed(snapshot, outcome):
+                result = nba_final_boxscore_rights_hold()
+            else:
+                settlement._persist_outcome(db, outcome)
         results.append({
             "prediction_id": prediction_id,
             "route": route_token(*key),

@@ -318,11 +318,17 @@ def run_exact_route_settlement(
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     requested_routes = settlement._parse_routes(req.routes)
     supported_requested = set(requested_routes) & set(settlement.SUPPORTED_SETTLEMENT_ROUTES)
+    # Do not import the NBA overlay here: importing it also installs it. Use
+    # the already-installed overlay, which owns the NBA-specific safeguards.
+    nba_overlay = sys.modules.get("v17.nba_prop_settlement_overlay")
+    nba_supported = getattr(settlement, "NBA_SUPPORTED", frozenset())
+    if nba_overlay is None or not nba_overlay.nba_final_boxscore_ready():
+        supported_requested.difference_update(nba_supported)
     predictions = scope_guard._eligible_forward_predictions(
         db,
         requested_routes=supported_requested,
         now=now,
-    )
+    ) if supported_requested else []
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     existing = settlement._existing_outcomes(db, ids) if ids else set()
     pending = [
@@ -364,7 +370,7 @@ def run_exact_route_settlement(
             result = settle_nfl_scalar(
                 prediction, snapshot, http_get=http_get, now=now
             )
-        elif key in getattr(settlement, "NBA_SUPPORTED", frozenset()) and callable(
+        elif nba_overlay is not None and key in nba_supported and callable(
             getattr(settlement, "settle_nba_scalar", None)
         ):
             result = settlement.settle_nba_scalar(
@@ -378,7 +384,14 @@ def run_exact_route_settlement(
 
         outcome = result.get("outcome") if isinstance(result.get("outcome"), dict) else None
         if outcome is not None:
-            settlement._persist_outcome(db, outcome)
+            if (
+                nba_overlay is not None
+                and key in nba_supported
+                and not nba_overlay.nba_final_boxscore_outcome_allowed(snapshot, outcome)
+            ):
+                result = nba_overlay.nba_final_boxscore_rights_hold()
+            else:
+                settlement._persist_outcome(db, outcome)
         results.append({
             "prediction_id": prediction_id,
             "route": route_token(*key),
