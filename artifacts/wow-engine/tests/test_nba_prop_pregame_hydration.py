@@ -16,12 +16,23 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 import prop_auto_hydration_router as router
 from pick_request_runtime import PickRequestRow, RawPropEvidence, _snapshot_payload, _validate_evidence
 from v17 import daily_prop_acquisition as acquisition
 from v17 import nba_prop_auto_hydration as nba_hydrator
+from v17 import nba_official_source_rights as rights
+from v17 import nfl_prop_evidence_control_plane as nfl
+from v17 import prop_evidence_acquisition_scheduler as scheduler
+
+
+@pytest.fixture(autouse=True)
+def _reviewed_offline_fixture_entitlement(monkeypatch):
+    # Permissions are simulated only around the injected HTTP/DB fixtures.
+    monkeypatch.setattr(rights, "nba_official_source_ready", lambda *purposes: True)
+    monkeypatch.setattr(rights, "nba_official_source_url_allowed", lambda purpose, url: True)
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
 EVENT_START_DT = NOW + timedelta(hours=6)
@@ -517,3 +528,357 @@ def test_daily_nba_rotation_covers_a_slate_larger_than_the_budget():
 
     assert attempted == [7, 7, 7]
     assert seen == {(p["name"], stat) for p in roster for stat in FITTED_7_ROUTES}
+
+
+
+@pytest.mark.parametrize("entry", ["adapter", "router"])
+def test_no_entitlement_blocks_before_nba_http_and_hydration(monkeypatch, entry):
+    monkeypatch.setattr(rights, "nba_official_source_ready", lambda *purposes: False)
+    http_calls = []
+    hydration_calls = []
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        return _make_http_get()(url, **kwargs)
+
+    if entry == "adapter":
+        with pytest.raises(nba_hydrator.NBAPropHydrationError) as exc:
+            nba_hydrator.hydrate_nba_prop_evidence(
+                player=PLAYER_NAME, stat_type="POINTS", event_start_time=EVENT_START,
+                now=NOW, http_get=record_http,
+            )
+    else:
+        original = router._hydrate_nba
+
+        def record_hydration(**kwargs):
+            hydration_calls.append(kwargs)
+            return original(**kwargs)
+
+        monkeypatch.setattr(router, "_hydrate_nba", record_hydration)
+        with pytest.raises(router.PropAutoHydrationError) as exc:
+            _hydrate(record_http)
+
+    assert exc.value.code == "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+    assert http_calls == []
+    assert hydration_calls == []
+
+
+def test_unauthorized_scheduled_nba_uses_no_http_write_or_candidate_budget(monkeypatch):
+    monkeypatch.setattr(rights, "nba_official_source_ready", lambda *purposes: False)
+    nfl_limits = []
+    mlb_limits = []
+    http_calls = []
+    db = _FakeDB()
+
+    def nfl_page(request, **kwargs):
+        nfl_limits.append(request.max_candidates)
+        return {"attempted": 0, "status": "COMPLETED"}
+
+    def mlb_page(**kwargs):
+        mlb_limits.append(kwargs["max_candidates"])
+        return {"attempted": 0, "status": "COMPLETED"}
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        return _make_http_get()(url, **kwargs)
+
+    def acquire_offline(**kwargs):
+        return acquisition.acquire_daily_prop_snapshots(now=NOW, http_get=record_http, **kwargs)
+
+    monkeypatch.setattr(nfl, "acquire_nfl_forward_evidence_batch", nfl_page)
+    monkeypatch.setattr(acquisition, "_acquire_mlb_daily_prop_snapshots", mlb_page)
+    monkeypatch.setattr(scheduler, "acquire_daily_prop_snapshots", acquire_offline)
+    result = scheduler._acquire_once(
+        db_client_fn=lambda: db, requested_date=SLATE_DATE_CHICAGO,
+        timezone_name="America/Chicago", max_candidates=10,
+    )
+    assert result["source_results"]["NBA"][0]["attempted"] == 0
+    assert result["source_results"]["NBA"][0]["persisted"] == 0
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" in result["blockers"]
+    assert result["can_execute"] is False
+    assert http_calls == []
+    assert db.rows == []
+    assert nfl_limits == [5]
+    assert mlb_limits == [10]
+
+
+def test_daily_nba_helper_blocks_before_http_without_rights(monkeypatch):
+    monkeypatch.setattr(rights, "nba_official_source_ready", lambda *purposes: False)
+    db = _FakeDB()
+    http_calls = []
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        return _make_http_get()(url, **kwargs)
+
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db, requested_date=SLATE_DATE_CHICAGO, requested_timezone="America/Chicago",
+        max_candidates=7, now=NOW, http_get=record_http,
+    )
+    assert result["blockers"] == ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"]
+    assert result["attempted"] == result["persisted"] == 0
+    assert result["receipts"] == []
+    assert http_calls == []
+    assert db.rows == []
+
+
+def test_last_mile_purpose_and_full_query_match_the_get(monkeypatch):
+    checked = []
+    requested = []
+
+    def allow(purpose, url):
+        checked.append((purpose, url))
+        return True
+
+    def handle_request(request):
+        requested.append(str(request.url))
+        fixture = _make_http_get()(str(request.url))
+        return httpx.Response(fixture.status_code, json=fixture.json())
+
+    monkeypatch.setattr(rights, "nba_official_source_url_allowed", allow)
+    with httpx.Client(transport=httpx.MockTransport(handle_request), trust_env=False) as client:
+        response = _hydrate(client.get, canonical_event_id=f"NBA:{GAME_ID}")
+    assert response["role_status"]["canonical_event_id"] == f"NBA:{GAME_ID}"
+    assert [purpose for purpose, _ in checked] == ["PREGAME_SCHEDULE", "PREGAME_BOXSCORE", "PREGAME_GAMELOG"]
+    assert [url for _, url in checked] == requested
+    assert httpx.URL(requested[-1]).params["PlayerID"] == PLAYER_ID
+
+
+def test_provider_redirect_is_never_followed_even_with_client_default_enabled():
+    requested = []
+
+    def handle_request(request):
+        requested.append(str(request.url))
+        return httpx.Response(302, headers={"location": "https://redirect.invalid/out-of-scope"})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle_request), follow_redirects=True, trust_env=False,
+    ) as client:
+        with pytest.raises(router.PropAutoHydrationError) as exc:
+            _hydrate(client.get)
+
+    assert exc.value.code == "NBA_SCHEDULE_UNAVAILABLE"
+    assert requested == [nba_hydrator.NBA_SCHEDULE_URL]
+
+
+@pytest.mark.parametrize("denied", ["PREGAME_SCHEDULE", "PREGAME_BOXSCORE", "PREGAME_GAMELOG"])
+def test_last_mile_denied_url_never_reaches_get(monkeypatch, denied):
+    requested = []
+
+    def deny_one(purpose, url):
+        return purpose != denied
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        return _make_http_get()(url, **kwargs)
+
+    monkeypatch.setattr(rights, "nba_official_source_url_allowed", deny_one)
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(fake_get)
+    assert exc.value.code == "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+    denied_url = {
+        "PREGAME_SCHEDULE": nba_hydrator.NBA_SCHEDULE_URL,
+        "PREGAME_BOXSCORE": nba_hydrator.NBA_BOXSCORE_URL_TEMPLATE.format(game_id=GAME_ID),
+        "PREGAME_GAMELOG": nba_hydrator.NBA_PLAYER_GAMELOG_URL,
+    }[denied]
+    assert denied_url not in requested
+
+
+@pytest.mark.parametrize("box_status,expected_code", [
+    (None, "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"),
+    (0, "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"),
+    (True, "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"),
+    ("1", "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"),
+    (2, "EVENT_ALREADY_STARTED"),
+    (3, "EVENT_ALREADY_STARTED"),
+])
+def test_exact_boxscore_phase_alone_is_required_before_gamelog(box_status, expected_code):
+    box = _boxscore_payload()
+    if box_status is None:
+        box["game"].pop("gameStatus")
+    else:
+        box["game"]["gameStatus"] = box_status
+    urls = []
+
+    def record_get(url, **kwargs):
+        urls.append(url)
+        return _make_http_get(boxscore=box)(url, **kwargs)
+
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(record_get, canonical_event_id=f"NBA:{GAME_ID}")
+    assert exc.value.code == expected_code
+    assert urls == [
+        nba_hydrator.NBA_SCHEDULE_URL,
+        nba_hydrator.NBA_BOXSCORE_URL_TEMPLATE.format(game_id=GAME_ID),
+    ]
+
+
+@pytest.mark.parametrize("returned_id", [None, OTHER_GAME_ID, f" {GAME_ID} ", int(GAME_ID)])
+def test_hydration_rejects_inexact_response_game_id_before_gamelog(returned_id):
+    box = _boxscore_payload()
+    box["game"]["gameId"] = returned_id
+    urls = []
+
+    def record_get(url, **kwargs):
+        urls.append(url)
+        return _make_http_get(boxscore=box)(url, **kwargs)
+
+    with pytest.raises(router.PropAutoHydrationError) as exc:
+        _hydrate(record_get, canonical_event_id=f"NBA:{GAME_ID}")
+    assert exc.value.code == "PROP_EVENT_IDENTITY_CONFLICT"
+    assert nba_hydrator.NBA_PLAYER_GAMELOG_URL not in urls
+
+
+@pytest.mark.parametrize("game_overrides", [
+    {"gameId": None},
+    {"gameId": OTHER_GAME_ID},
+    {"gameId": f" {GAME_ID} "},
+    {"gameStatus": None},
+    {"gameStatus": 0},
+    {"gameStatus": True},
+    {"gameStatus": "1"},
+    {"gameStatus": 3},
+])
+def test_daily_nba_discovery_does_not_hydrate_or_write_unverified_box(game_overrides, monkeypatch):
+    box = _boxscore_payload()
+    box["game"].update(game_overrides)
+    if game_overrides == {"gameStatus": None}:
+        box["game"].pop("gameStatus")
+    attempted = []
+    db = _FakeDB()
+
+    def record_hydration(**kwargs):
+        attempted.append(kwargs)
+        return _hydrate(_make_http_get(), canonical_event_id=f"NBA:{GAME_ID}")
+
+    monkeypatch.setattr(acquisition, "auto_hydrate_prop_evidence", record_hydration)
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db, requested_date=SLATE_DATE_CHICAGO, requested_timezone="America/Chicago",
+        max_candidates=7, now=NOW, http_get=_make_http_get(boxscore=box),
+    )
+
+    assert result["attempted"] == result["persisted"] == 0
+    assert result["receipts"] == []
+    assert attempted == db.rows == []
+
+
+
+@pytest.mark.parametrize("blocked_purpose", list(nba_hydrator.PREGAME_SOURCE_PURPOSES))
+@pytest.mark.parametrize("entry", ["daily", "request"])
+def test_last_http_revocation_prevents_nba_snapshot_write(monkeypatch, blocked_purpose, entry):
+    import pick_request_runtime_core as core
+    from types import SimpleNamespace
+
+    revoked = False
+    db = _FakeDB()
+    all_urls = {}
+    denied_urls = []
+    hydrated = _make_http_get()
+
+    def allow(purpose, url):
+        if revoked and purpose == blocked_purpose:
+            denied_urls.append(url)
+            return False
+        all_urls[purpose] = url
+        return True
+
+    def transport(url, **kwargs):
+        nonlocal revoked
+        reply = hydrated(url, **kwargs)
+        if "playergamelog" in url:
+            revoked = True
+        return reply
+
+    monkeypatch.setattr(rights, "nba_official_source_url_allowed", allow)
+    if entry == "daily":
+        result = acquisition._acquire_nba_daily_prop_snapshots(
+            db=db, requested_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago", max_candidates=1, now=NOW,
+            http_get=transport,
+        )
+        assert result["receipts"][0]["terminal_reason"] == "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+        assert result["receipts"][0]["write_status"] == "PREWRITE_EXCLUDED"
+        assert result["snapshot_write_failed"] == 0
+    else:
+        def hydrate(**kwargs):
+            return router.auto_hydrate_prop_evidence(
+                **kwargs, http_get=transport, now=NOW,
+            )
+
+        monkeypatch.setattr(core, "auto_hydrate_prop_evidence", hydrate)
+        monkeypatch.setattr(core, "_apply_portfolio_governance", lambda *a, **kw: None)
+        invocations = []
+
+        def unexpected(*args, **kwargs):
+            invocations.append((args, kwargs))
+            raise AssertionError("rights denial must not invoke research or scoring")
+
+        monkeypatch.setattr(core, "_run_mandatory_scout_research", unexpected)
+        endpoint = None
+
+        def post(*args, **kwargs):
+            def register(fn):
+                nonlocal endpoint
+                endpoint = fn
+                return fn
+            return register
+
+        app = SimpleNamespace(router=SimpleNamespace(routes=[]), post=post)
+        api = SimpleNamespace(
+            prod=SimpleNamespace(
+                PROP_CAPABILITY_KEY="PROPS",
+                _runtime_capability=lambda *_: {"capability_status": "AVAILABLE"},
+                base_api=SimpleNamespace(
+                    _controlling_specialist_provider=lambda *_: {"controlling_specialist": "NBA"},
+                ),
+                get_client=lambda: db,
+            ),
+            _prop_route_artifact=lambda *_: {"ok": True, "code": "PROP_CERTIFIED_MODEL_ARTIFACT_READY"},
+            score_prop=unexpected,
+        )
+        core.install_pick_request_routes(app, market_api=api, auth_dependency=None)
+        result = endpoint(core.PickRequestBatch(
+            response_mode="FULL",
+            rows=[core.PickRequestRow(
+                sport="NBA", event_id=f"NBA:{GAME_ID}", event_start_time=EVENT_START,
+                player=PLAYER_NAME, stat_type="POINTS", line=25.5, direction="MORE",
+            )],
+        ), x_wow_model_identity=None)
+        assert result["rows"][0]["terminal_status"] == "HELD"
+        assert result["rows"][0]["code"] == "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+        assert invocations == []
+    assert revoked
+    assert denied_urls == [all_urls[blocked_purpose]]
+    assert db.rows == []
+
+
+
+def test_caller_cannot_supply_a_source_trace_in_evidence_or_row():
+    from pydantic import ValidationError
+
+    raw = _hydrate(_make_http_get())
+    assert "record_nba_pregame_sources" not in raw
+    with pytest.raises(ValidationError):
+        RawPropEvidence.model_validate({**raw, "record_nba_pregame_sources": []})
+    with pytest.raises(ValidationError):
+        PickRequestRow(
+            sport="NBA", event_id=f"NBA:{GAME_ID}", event_start_time=EVENT_START,
+            player=PLAYER_NAME, stat_type="POINTS", line=25.5, direction="MORE",
+            record_nba_pregame_sources=[],
+        )
+
+
+def test_snapshot_without_a_complete_server_trace_fails_closed():
+    with pytest.raises(nba_hydrator.NBAPropHydrationError) as exc:
+        nba_hydrator.require_nba_pregame_snapshot_rights([])
+    assert exc.value.code == "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+
+
+def test_server_trace_cannot_be_used_after_actual_tipoff():
+    traces = []
+    _hydrate(_make_http_get(), record_nba_pregame_sources=traces.append)
+    from dataclasses import replace
+    expired = replace(traces[0], event_start=datetime.now(timezone.utc) - timedelta(seconds=1))
+    with pytest.raises(nba_hydrator.NBAPropHydrationError) as exc:
+        nba_hydrator.require_nba_pregame_snapshot_rights([expired])
+    assert exc.value.code == "EVENT_ALREADY_STARTED"

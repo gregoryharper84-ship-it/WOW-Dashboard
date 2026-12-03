@@ -20,6 +20,7 @@ line and are never replaced by these autonomous candidates.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import re
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -278,10 +279,19 @@ def _acquire_nba_daily_prop_snapshots(
         FEATURE_SCHEMA_VERSION,
         INACTIVE_STATUSES,
         NBA_BOXSCORE_URL_TEMPLATE,
+        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
         NBA_SCHEDULE_URL,
+        NBAPropHydrationError,
+        NBAPregameSourceTrace,
+        PREGAME_BOXSCORE,
+        PREGAME_SCHEDULE,
         PROVIDER_ID as NBA_PLATFORM,
         SUPPORTED_STATS as NBA_SUPPORTED_STATS,
+        _request_json,
+        _require_pregame_boxscore_game,
         _team_full_name,
+        require_nba_pregame_snapshot_rights,
+        nba_prop_pregame_sources_ready,
     )
 
     nba_stat_types = (
@@ -311,6 +321,10 @@ def _acquire_nba_daily_prop_snapshots(
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "can_execute": False,
     }
+    if not nba_prop_pregame_sources_ready():
+        result["status"] = "DATA_UNOBTAINABLE"
+        result["blockers"] = [NBA_OFFICIAL_SOURCE_RIGHTS_MISSING]
+        return result
     if max_candidates <= 0:
         return result
     try:
@@ -320,15 +334,16 @@ def _acquire_nba_daily_prop_snapshots(
         return result
 
     try:
-        resp = http_get(NBA_SCHEDULE_URL, headers=CDN_HEADERS, timeout=12.0)
-        if int(getattr(resp, "status_code", 200)) != 200:
-            raise RuntimeError(f"HTTP_{getattr(resp, 'status_code', 0)}")
-        schedule_payload = resp.json()
-        if not isinstance(schedule_payload, dict):
-            raise TypeError("NBA schedule response was not an object")
-    except Exception as exc:
+        schedule_payload = _request_json(
+            NBA_SCHEDULE_URL, purpose=PREGAME_SCHEDULE, http_get=http_get,
+            headers=CDN_HEADERS, error_code="NBA_SCHEDULE_UNAVAILABLE",
+        )
+    except NBAPropHydrationError as exc:
         result["status"] = "DATA_UNOBTAINABLE"
-        result["blockers"] = [f"NBA_PROP_SCHEDULE_ACQUISITION_FAILED:{type(exc).__name__}"]
+        result["blockers"] = [
+            exc.code if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
+            else f"NBA_PROP_SCHEDULE_ACQUISITION_FAILED:{exc.detail.get('error_type', 'RuntimeError')}"
+        ]
         return result
 
     league = schedule_payload.get("leagueSchedule")
@@ -349,22 +364,22 @@ def _acquire_nba_daily_prop_snapshots(
                 or event_start.astimezone(zone).date().isoformat() != requested_date
             ):
                 continue
-            game_id = str(game.get("gameId") or "").strip()
-            if not game_id:
+            game_id = game.get("gameId")
+            if type(game_id) is not str or not re.fullmatch(r"[0-9]{10}", game_id):
                 continue
             try:
-                box_resp = http_get(
-                    NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id),
-                    headers=CDN_HEADERS,
-                    timeout=12.0,
+                box_payload = _request_json(
+                    NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id), purpose=PREGAME_BOXSCORE,
+                    http_get=http_get, headers=CDN_HEADERS, error_code="NBA_BOXSCORE_UNAVAILABLE",
                 )
-                if int(getattr(box_resp, "status_code", 200)) != 200:
-                    continue
-                box_payload = box_resp.json()
-                box_game = box_payload.get("game") if isinstance(box_payload, dict) else None
-                if not isinstance(box_game, dict) or int(box_game.get("gameStatus") or 0) != 1:
-                    continue
-            except Exception:
+                box_game = _require_pregame_boxscore_game(box_payload, game_id)
+            except NBAPropHydrationError as exc:
+                if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING:
+                    result["status"] = "DATA_UNOBTAINABLE"
+                    result["blockers"] = [exc.code]
+                    return result
+                if exc.code in ("PROP_EVENT_IDENTITY_CONFLICT", "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"):
+                    result["blockers"].append(f"{game_id}:{exc.code}")
                 continue
             for side in ("home", "away"):
                 other = "away" if side == "home" else "home"
@@ -431,6 +446,7 @@ def _acquire_nba_daily_prop_snapshots(
         }
         result["receipts"].append(receipt)
         try:
+            nba_sources: list[NBAPregameSourceTrace] = []
             raw = auto_hydrate_prop_evidence(
                 sport="NBA",
                 player=candidate["player"],
@@ -442,6 +458,7 @@ def _acquire_nba_daily_prop_snapshots(
                 source_label="V17_DAILY_AUTONOMOUS_DISCOVERY",
                 opponent=candidate.get("opponent"),
                 canonical_event_id=candidate["event_id"],
+                record_nba_pregame_sources=nba_sources.append,
             )
             evidence = RawPropEvidence.model_validate(raw)
             evidence.source_timestamps = {
@@ -475,6 +492,13 @@ def _acquire_nba_daily_prop_snapshots(
                     "write_status": "SNAPSHOT_WRITE_PENDING",
                 }
             )
+            try:
+                require_nba_pregame_snapshot_rights(nba_sources)
+            except NBAPropHydrationError as exc:
+                # Treat lost source scope as an explicit prewrite exclusion,
+                # never a database failure or a persisted receipt.
+                receipt["source_snapshot_id"] = None
+                raise PropAutoHydrationError(exc.code, str(exc), detail=exc.detail) from exc
             try:
                 db.table("wow_prop_evidence_snapshots").upsert(
                     snapshot, on_conflict="source_snapshot_id"
@@ -514,6 +538,8 @@ def _acquire_nba_daily_prop_snapshots(
         result["status"] = "COMPLETED_WITH_ROW_BLOCKERS"
     elif result["held"] > 0:
         result["status"] = "COMPLETED_WITH_ROW_BLOCKERS"
+    elif result["blockers"]:
+        result["status"] = "COMPLETED_WITH_SOURCE_BLOCKERS" if result["attempted"] else "DATA_UNOBTAINABLE"
     return result
 
 
@@ -543,6 +569,9 @@ def acquire_daily_prop_snapshots(
             max_candidates=max_candidates, now=now, http_get=http_get,
         )
 
+    from v17.nba_prop_auto_hydration import nba_prop_pregame_sources_ready
+
+    nba_budget_eligible = include_nba and nba_prop_pregame_sources_ready()
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     budget = max(1, int(max_candidates))
     nfl_pages: list[dict[str, Any]] = []
@@ -589,13 +618,13 @@ def acquire_daily_prop_snapshots(
                 priority_targets=priority_targets, _discovery_cache=discovery_cache,
             )
 
-        nfl_initial_budget = min(budget, max(1, (budget + 1) // (3 if include_nba else 2)))
+        nfl_initial_budget = min(budget, max(1, (budget + 1) // (3 if nba_budget_eligible else 2)))
         first = nfl_page(0, nfl_initial_budget, first_page=True)
         nfl_pages.append(first)
         nfl_attempted = int(first.get("attempted") or 0)
 
     if include_nba:
-        nba_budget = max(0, budget - nfl_attempted)
+        nba_budget = max(0, budget - nfl_attempted) if nba_budget_eligible else 0
         if include_nfl:
             nba_budget = min(nba_budget, max(1, (budget + 1) // 2))
         nba_result = _acquire_nba_daily_prop_snapshots(

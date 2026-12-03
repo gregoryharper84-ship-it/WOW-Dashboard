@@ -42,7 +42,9 @@ from v17.wnba_composite_auto_hydration import (
 )
 from v17.nba_prop_auto_hydration import (
     NBAPropHydrationError as _NBAPropHydrationError,
+    NBAPregameSourceTrace,
     PROVIDER_ID as NBA_PROVIDER,
+    require_nba_prop_pregame_source_rights as _require_nba_prop_source_rights,
     hydrate_nba_prop_evidence as _hydrate_nba,
     is_supported_nba_prop_stat as _is_supported_nba_prop_stat,
 )
@@ -517,6 +519,7 @@ def auto_hydrate_prop_evidence(
     source_label: str = "NORMALIZED_PICK_REQUEST",
     opponent: Optional[str] = None,
     canonical_event_id: Optional[str] = None,
+    record_nba_pregame_sources: Optional[Callable[[NBAPregameSourceTrace], None]] = None,
 ) -> dict[str, Any]:
     normalized_sport = str(sport or "").strip().upper()
     normalized_stat = str(stat_type or "").strip().upper()
@@ -579,6 +582,7 @@ def auto_hydrate_prop_evidence(
                 },
             )
         try:
+            _require_nba_prop_source_rights()
             result = _hydrate_nba(
                 player=player,
                 stat_type=stat_type,
@@ -588,6 +592,7 @@ def auto_hydrate_prop_evidence(
                 source_capture_timestamp=source_capture_timestamp,
                 source_label=source_label,
                 opponent=opponent,
+                record_nba_pregame_sources=record_nba_pregame_sources,
             )
         except _NBAPropHydrationError as exc:
             raise PropAutoHydrationError(exc.code, str(exc), detail=exc.detail) from exc

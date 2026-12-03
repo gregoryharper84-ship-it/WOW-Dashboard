@@ -15,6 +15,7 @@ execution authority exists here. can_execute=false unconditionally.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 import re
@@ -24,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from v17 import nba_official_source_rights as _source_rights
 from v17.nba_scalar_fitted_candidate import (
     COMPONENTS_BY_STAT,
     NBAScalarCandidateError,
@@ -36,6 +38,11 @@ EVIDENCE_VERSION = "NBA_PROP_AUTO_HYDRATION_V1"
 FEATURE_SCHEMA_VERSION = "PROP_FEATURES_V1"
 MIN_PRIOR_GAMES = 10
 MAX_EVENT_START_DELTA_SECONDS = 900.0
+NBA_OFFICIAL_SOURCE_RIGHTS_MISSING = "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+PREGAME_SCHEDULE = "PREGAME_SCHEDULE"
+PREGAME_BOXSCORE = "PREGAME_BOXSCORE"
+PREGAME_GAMELOG = "PREGAME_GAMELOG"
+PREGAME_SOURCE_PURPOSES = (PREGAME_SCHEDULE, PREGAME_BOXSCORE, PREGAME_GAMELOG)
 
 NBA_SCHEDULE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
 NBA_BOXSCORE_URL_TEMPLATE = "https://cdn.nba.com/static/json/liveData/boxscore/boxscore_{game_id}.json"
@@ -154,18 +161,83 @@ def nba_season_label(event_start: datetime) -> str:
     return f"{start_year}-{end_year:02d}"
 
 
+def nba_prop_pregame_sources_ready() -> bool:
+    """A fitted route alone does not authorize use of any official source."""
+    return _source_rights.nba_official_source_ready(*PREGAME_SOURCE_PURPOSES) is True
+
+
+def require_nba_prop_pregame_source_rights() -> None:
+    if not nba_prop_pregame_sources_ready():
+        raise NBAPropHydrationError(
+            NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+            "NBA pregame prop evidence requires all three official source entitlements",
+        )
+
+
+@dataclass(frozen=True)
+class NBAPregameSourceTrace:
+    """In-process trace of the three selected, phase-validated provider requests."""
+
+    schedule_url: str
+    boxscore_url: str
+    gamelog_url: str
+    event_start: datetime
+
+    def scoped_urls(self) -> tuple[tuple[str, str], ...]:
+        return (
+            (PREGAME_SCHEDULE, self.schedule_url),
+            (PREGAME_BOXSCORE, self.boxscore_url),
+            (PREGAME_GAMELOG, self.gamelog_url),
+        )
+
+
+def require_nba_pregame_snapshot_rights(traces: list[NBAPregameSourceTrace]) -> None:
+    """Refuse a snapshot write without a complete server trace and current scope."""
+    require_nba_prop_pregame_source_rights()
+    if len(traces) != 1 or not isinstance(traces[0], NBAPregameSourceTrace):
+        raise NBAPropHydrationError(
+            NBA_OFFICIAL_SOURCE_RIGHTS_MISSING, "server NBA pregame source trace is missing",
+        )
+    trace = traces[0]
+    if trace.event_start <= datetime.now(timezone.utc):
+        raise NBAPropHydrationError("EVENT_ALREADY_STARTED", "NBA snapshot is no longer pregame")
+    for purpose, url in trace.scoped_urls():
+        if _source_rights.nba_official_source_url_allowed(purpose, url) is not True:
+            raise NBAPropHydrationError(
+                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+                "NBA pregame snapshot source URL is no longer authorized for this purpose",
+                detail={"purpose": purpose},
+            )
+
+
+def _wire_url(url: str, params: Optional[Mapping[str, Any]] = None) -> str:
+    return str(httpx.URL(url, params=params))
+
+
 def _request_json(
     url: str,
     *,
+    purpose: str,
     http_get: Callable[..., Any],
     headers: Mapping[str, str],
     params: Optional[Mapping[str, Any]] = None,
     error_code: str = "NBA_SOURCE_UNAVAILABLE",
 ) -> Mapping[str, Any]:
     try:
-        kwargs: dict[str, Any] = {"headers": dict(headers), "timeout": 12.0}
+        kwargs: dict[str, Any] = {
+            "headers": dict(headers), "timeout": 12.0, "follow_redirects": False,
+        }
         if params:
             kwargs["params"] = dict(params)
+        # Use the same URL/query encoding as httpx GET, without authorizing a
+        # broader bare gamelog endpoint or any redirect target.
+        request_url = _wire_url(url, kwargs.get("params"))
+        if _source_rights.nba_official_source_url_allowed(purpose, request_url) is not True:
+            raise NBAPropHydrationError(
+                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+                "NBA pregame prop source URL is not authorized for this purpose",
+                detail={"purpose": purpose},
+            )
         response = http_get(url, **kwargs)
         status_code = int(getattr(response, "status_code", 200))
         if status_code != 200:
@@ -247,6 +319,7 @@ def _schedule_candidates(
 ) -> list[dict[str, Any]]:
     payload = _request_json(
         NBA_SCHEDULE_URL,
+        purpose=PREGAME_SCHEDULE,
         http_get=http_get,
         headers=CDN_HEADERS,
         error_code="NBA_SCHEDULE_UNAVAILABLE",
@@ -286,6 +359,39 @@ def _schedule_candidates(
     return [game for delta, game in matches if abs(delta - nearest) <= 60.0]
 
 
+def _require_pregame_boxscore_game(
+    payload: Mapping[str, Any], expected_game_id: str,
+) -> Mapping[str, Any]:
+    """Validate the returned identity and phase before consuming a roster."""
+    box_game = payload.get("game")
+    if (
+        type(expected_game_id) is not str
+        or not re.fullmatch(r"[0-9]{10}", expected_game_id)
+        or not isinstance(box_game, Mapping)
+        or type(box_game.get("gameId")) is not str
+        or box_game["gameId"] != expected_game_id
+    ):
+        raise NBAPropHydrationError(
+            "PROP_EVENT_IDENTITY_CONFLICT",
+            "official NBA boxscore gameId did not match the canonical schedule gameId",
+            detail={"game_id": expected_game_id},
+        )
+    status = box_game.get("gameStatus")
+    if type(status) is not int or status not in (1, 2, 3):
+        raise NBAPropHydrationError(
+            "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED",
+            "official NBA boxscore did not affirm a recognized game phase",
+            detail={"game_id": expected_game_id},
+        )
+    if status != 1:
+        raise NBAPropHydrationError(
+            "EVENT_ALREADY_STARTED",
+            "official NBA pregame boxscore no longer marks the event as scheduled",
+            detail={"game_id": expected_game_id, "game_status": status},
+        )
+    return box_game
+
+
 def _resolve_pregame_boxscore_player(
     *,
     candidates: list[dict[str, Any]],
@@ -300,12 +406,13 @@ def _resolve_pregame_boxscore_player(
     source_failure: Optional[NBAPropHydrationError] = None
 
     for game in candidates:
-        game_id = str(game.get("gameId") or "").strip()
-        if not re.fullmatch(r"[0-9]{10}", game_id):
+        game_id = game.get("gameId")
+        if type(game_id) is not str or not re.fullmatch(r"[0-9]{10}", game_id):
             continue
         try:
             box_payload = _request_json(
                 NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id),
+                purpose=PREGAME_BOXSCORE,
                 http_get=http_get,
                 headers=CDN_HEADERS,
                 error_code="NBA_BOXSCORE_UNAVAILABLE",
@@ -314,13 +421,12 @@ def _resolve_pregame_boxscore_player(
             source_failure = exc
             last_error = exc
             continue
-        box_game = box_payload.get("game")
-        if not isinstance(box_game, Mapping) or str(box_game.get("gameId") or "").strip() != game_id:
-            last_error = NBAPropHydrationError(
-                "PROP_EVENT_IDENTITY_CONFLICT",
-                "official NBA boxscore gameId did not match schedule gameId",
-                detail={"game_id": game_id},
-            )
+        try:
+            box_game = _require_pregame_boxscore_game(box_payload, game_id)
+        except NBAPropHydrationError as exc:
+            last_error = exc
+            if exc.code != "EVENT_ALREADY_STARTED":
+                source_failure = exc
             continue
         raw_box_start = box_game.get("gameTimeUTC")
         if raw_box_start:
@@ -355,7 +461,6 @@ def _resolve_pregame_boxscore_player(
                     continue
                 resolved_matches.append(
                     {
-                        "game": game,
                         "box_game": box_game,
                         "game_id": game_id,
                         "game_start_utc": box_start.isoformat(),
@@ -386,19 +491,6 @@ def _resolve_pregame_boxscore_player(
         raise source_failure
 
     match = resolved_matches[0]
-    box_game = match["box_game"]
-    schedule_game = match["game"]
-    if int(box_game.get("gameStatus") or schedule_game.get("gameStatus") or 0) != 1:
-        raise NBAPropHydrationError(
-            "EVENT_ALREADY_STARTED",
-            "official NBA pregame boxscore no longer marks the event as scheduled",
-            detail={
-                "game_id": match["game_id"],
-                "game_status": box_game.get("gameStatus"),
-                "game_status_text": box_game.get("gameStatusText"),
-            },
-        )
-
     opp = match["opponent"]
     opp_name = _team_full_name(opp)
     opp_tricode = str(opp.get("teamTricode") or "").strip().upper()
@@ -496,6 +588,15 @@ def _gamelog_rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [dict(zip(headers, row)) for row in rows]
 
 
+def _player_gamelog_params(player_id: str, event_start: datetime) -> dict[str, str]:
+    return {
+        "PlayerID": player_id,
+        "Season": nba_season_label(event_start),
+        "SeasonType": "Regular Season",
+        "LeagueID": "00",
+    }
+
+
 def _player_game_log(
     *,
     player_id: str,
@@ -503,17 +604,12 @@ def _player_game_log(
     event_start: datetime,
     http_get: Callable[..., Any],
 ) -> tuple[list[float], list[dict[str, Any]]]:
-    season = nba_season_label(event_start)
     payload = _request_json(
         NBA_PLAYER_GAMELOG_URL,
+        purpose=PREGAME_GAMELOG,
         http_get=http_get,
         headers=STATS_HEADERS,
-        params={
-            "PlayerID": player_id,
-            "Season": season,
-            "SeasonType": "Regular Season",
-            "LeagueID": "00",
-        },
+        params=_player_gamelog_params(player_id, event_start),
         error_code="NBA_GAMELOG_UNAVAILABLE",
     )
     rows = _gamelog_rows(payload)
@@ -569,7 +665,7 @@ def _player_game_log(
         raise NBAPropHydrationError(
             "NBA_RECENT_GAMES_INSUFFICIENT",
             "fewer than ten official prior NBA games with verified minutes and stat components were available",
-            detail={"games_found": len(recent), "required": MIN_PRIOR_GAMES, "season": season},
+            detail={"games_found": len(recent), "required": MIN_PRIOR_GAMES, "season": nba_season_label(event_start)},
         )
     return [float(item["stat"]) for item in recent], [
         {
@@ -593,6 +689,7 @@ def hydrate_nba_prop_evidence(
     source_capture_timestamp: Optional[str] = None,
     source_label: str = "NORMALIZED_PICK_REQUEST",
     opponent: Optional[str] = None,
+    record_nba_pregame_sources: Optional[Callable[[NBAPregameSourceTrace], None]] = None,
 ) -> dict[str, Any]:
     stat = canonical_nba_prop_stat(stat_type)
     components = COMPONENT_COLUMNS[stat]
@@ -609,20 +706,46 @@ def hydrate_nba_prop_evidence(
             detail={"event_start_time": event_start.isoformat(), "captured_at": captured.isoformat()},
         )
 
-    candidates = _schedule_candidates(event_start, http_get=http_get)
+    require_nba_prop_pregame_source_rights()
+    observed: set[str] = set()
+
+    def observe_get(url: str, **kwargs: Any) -> Any:
+        # _request_json has already checked the scoped, normalized URL.
+        response = http_get(url, **kwargs)
+        if int(getattr(response, "status_code", 200)) == 200:
+            observed.add(_wire_url(url, kwargs.get("params")))
+        return response
+
+    source_get = observe_get if record_nba_pregame_sources is not None else http_get
+    candidates = _schedule_candidates(event_start, http_get=source_get)
     resolved = _resolve_pregame_boxscore_player(
         candidates=candidates,
         player_name=normalized_player,
         event_start=event_start,
         opponent=opponent,
-        http_get=http_get,
+        http_get=source_get,
     )
     game_log, box_score_log = _player_game_log(
         player_id=resolved["person_id"],
         components=components,
         event_start=event_start,
-        http_get=http_get,
+        http_get=source_get,
     )
+    if record_nba_pregame_sources is not None:
+        trace = NBAPregameSourceTrace(
+            schedule_url=_wire_url(NBA_SCHEDULE_URL),
+            boxscore_url=_wire_url(NBA_BOXSCORE_URL_TEMPLATE.format(game_id=resolved["game_id"])),
+            gamelog_url=_wire_url(
+                NBA_PLAYER_GAMELOG_URL, _player_gamelog_params(resolved["person_id"], event_start),
+            ),
+            event_start=event_start,
+        )
+        if any(url not in observed for _, url in trace.scoped_urls()):
+            raise NBAPropHydrationError(
+                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+                "selected NBA pregame URLs were not observed in this server hydration",
+            )
+        record_nba_pregame_sources(trace)
 
     timestamp = captured.isoformat()
     source_timestamps = {
@@ -653,11 +776,7 @@ def hydrate_nba_prop_evidence(
             "opponent_tricode": resolved["opponent_tricode"],
             "official_game_id": resolved["game_id"],
             "official_game_start_utc": resolved["game_start_utc"],
-            "schedule_status": str(
-                resolved["box_game"].get("gameStatusText")
-                or resolved["game"].get("gameStatusText")
-                or "Scheduled"
-            ),
+            "schedule_status": str(resolved["box_game"].get("gameStatusText") or "Scheduled"),
             "feature_schema_version": FEATURE_SCHEMA_VERSION,
             "availability": {
                 "status": "AVAILABLE",
