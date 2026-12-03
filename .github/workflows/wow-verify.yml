@@ -11,7 +11,9 @@ permissions:
   contents: read
 
 # PR runs may supersede older PR runs. A push to protected main is authoritative
-# for Render checksPass and must always reach a terminal check conclusion.
+# for the deploy gate and must always reach a terminal check conclusion;
+# Render's checksPass trigger, which a cancelled main run would once have
+# blocked, was retired 2026-11-25.
 concurrency:
   group: wow-verify-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
