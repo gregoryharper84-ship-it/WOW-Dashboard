@@ -266,6 +266,7 @@ def operating_cycle(
     receipts: Sequence[dict[str, Any]] = (),
     branch: dict[str, Any] | None = None,
     pr: dict[str, Any] | None = None,
+    stage_evidence_hold: str = "",
 ) -> CycleDecision:
     """Ask the operating loop which governed action this dispatch may take.
 
@@ -296,6 +297,7 @@ def operating_cycle(
         branch=branch,
         pr=pr,
         implementation_actor=worker_id,
+        stage_evidence_hold=stage_evidence_hold,
     )
     evidence["source_pr_numbers"] = list(source_pr_numbers)
     if bindable_source_prs is not None:
@@ -323,6 +325,7 @@ def run_operating_cycle(
     )
     branch: dict[str, Any] | None = None
     pr: dict[str, Any] | None = None
+    hold = ""
     if len(bindable_source_prs) == 1:
         # Exactly one PR may be repaired, so its head is the delivery vehicle.
         # Bind that head's stage evidence here; without it the loop can only
@@ -333,12 +336,13 @@ def run_operating_cycle(
             )
         except Exception as exc:
             # Unread stage evidence is never a pass and never a dispatch. The
-            # cycle still publishes the adoption hold with the typed reason.
+            # published cycle is a typed hold, so no prompt can read the
+            # adoption as authorization to repair on an unread head.
             reason = str(exc)
-            code = (reason if isinstance(exc, ValueError)
+            hold = (reason if isinstance(exc, ValueError)
                     and re.fullmatch(r"AMRT_[A-Z0-9_]{1,80}", reason)
-                    else type(exc).__name__.upper())
-            print("AMRT_REPAIR_TARGET_EVIDENCE_HELD:" + code, file=sys.stderr)
+                    else "AMRT_REPAIR_TARGET_EVIDENCE_UNAVAILABLE")
+            print("AMRT_REPAIR_TARGET_EVIDENCE_HELD:" + hold, file=sys.stderr)
         else:
             print(target.describe())
             branch, pr = target.branch(), target.pull()
@@ -348,6 +352,7 @@ def run_operating_cycle(
         source_pr_numbers=source_pr_numbers,
         bindable_source_prs=bindable_source_prs,
         receipts=receipts, branch=branch, pr=pr,
+        stage_evidence_hold=hold,
     )
     payload = {
         **decision.as_dict(),

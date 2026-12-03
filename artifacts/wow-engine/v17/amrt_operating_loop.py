@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +55,9 @@ from v17.amrt_operational_lanes import (
 CAN_EXECUTE = False
 STALL_LIMIT = 3
 MAX_STALL_SECONDS = 6 * 60 * 60
+# A caller-reported evidence hold is a typed code, never free text: it reaches
+# the published cycle payload and the step summary.
+HOLD_CODE = re.compile(r"AMRT_[A-Z0-9_]{1,80}")
 
 STAGES = (
     "ADMIT",
@@ -588,6 +592,7 @@ def cycle_evidence_from_ledger(
     branch: Mapping[str, Any] | None = None,
     pr: Mapping[str, Any] | None = None,
     implementation_actor: str = "",
+    stage_evidence_hold: str = "",
 ) -> dict[str, Any]:
     """Assemble loop evidence from rows that explicitly publish it.
 
@@ -615,6 +620,9 @@ def cycle_evidence_from_ledger(
         "branch": branch,
         "pr": pr,
         "implementation_actor": implementation_actor,
+        # Set only when a bound repair target's stage evidence could not be
+        # read. The loop turns this into a hold, never into an adoption.
+        "stage_evidence_hold": stage_evidence_hold,
         # Governed routing metadata, not an evidence claim: the admitted
         # manifest row supplies the change class for the closure conjunction.
         "change_class": (
@@ -765,6 +773,28 @@ def next_cycle(evidence: Mapping[str, Any]) -> CycleDecision:
                 incident, "INVESTIGATE", "ROOT_CAUSE_INVESTIGATOR",
                 "COMPLETE_REPRODUCTION", root.next_owner, root.reasons,
             )
+
+    # ---- unread stage evidence --------------------------------------------
+    # A bound repair target whose exact head, required checks or review decision
+    # could not be read is a hold, never an adoption. Falling through to
+    # ADOPT_EXISTING_SOURCE_PR here would let an unread (or red) CI state
+    # authorize a repair, which is the leap this loop exists to prevent.
+    hold = str(evidence.get("stage_evidence_hold") or "").strip()
+    if hold:
+        if not HOLD_CODE.fullmatch(hold):
+            raise ValueError("AMRT_EVIDENCE_HOLD_CODE_INVALID")
+        return _cycle(
+            incident, "REGRESSION", "CODE_CI_ENGINEER",
+            "COLLECT_STAGE_EVIDENCE", "CODE_CI_ENGINEER",
+            (hold, "AMRT_BOUND_TARGET_EVIDENCE_UNREAD"),
+            evidence_refs=tuple(
+                "pr:%d" % number
+                for number in _pr_numbers(evidence.get("source_pr_numbers"))[:25]
+            ),
+            required_evidence=(
+                "exact_head_required_checks", "independent_review_decision",
+            ),
+        )
 
     branch = evidence.get("branch") if isinstance(evidence.get("branch"), Mapping) else {}
     pull = evidence.get("pr") if isinstance(evidence.get("pr"), Mapping) else {}

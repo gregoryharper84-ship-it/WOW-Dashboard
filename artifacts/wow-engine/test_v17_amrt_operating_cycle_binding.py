@@ -348,7 +348,7 @@ def test_bound_branch_behind_main_is_refreshed_not_dispatched(tmp_path, monkeypa
 
 
 def test_unreadable_stage_evidence_never_advances_the_cycle(tmp_path, monkeypatch):
-    """A failed read holds at adoption and says so; it never guesses PASS."""
+    """A failed read is a hold, never an adoption and never a dispatch."""
     monkeypatch.chdir(tmp_path)
     base = read_from([open_pr(2845)], files={2845: ["docs/note.md"]})
 
@@ -361,8 +361,46 @@ def test_unreadable_stage_evidence_never_advances_the_cycle(tmp_path, monkeypatc
         read=read, manifest=manifest(), lease_data=lease_data(),
         issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
     )
-    assert decision.action == "ADOPT_EXISTING_SOURCE_PR"
-    assert decision.evidence_refs == ("pr:2845",)
+    assert decision.stage == "REGRESSION"
+    assert decision.action == "COLLECT_STAGE_EVIDENCE"
+    assert decision.requires_owner_action is False
+    assert "AMRT_REPAIR_TARGET_EVIDENCE_UNAVAILABLE" in decision.reasons
+    assert "AMRT_BOUND_TARGET_EVIDENCE_UNREAD" in decision.reasons
+    payload = json.loads(
+        Path("artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json").read_text()
+    )
+    assert payload["action"] == "COLLECT_STAGE_EVIDENCE"
+
+
+def test_a_typed_stage_evidence_refusal_survives_into_the_cycle(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    base = read_from([open_pr(2845)], files={2845: ["docs/note.md"]})
+
+    def read(path):
+        if path.endswith("/pulls/2845"):
+            raise ValueError("AMRT_REPAIR_PULL_NOT_OPEN")
+        return base(path)
+
+    decision = run_operating_cycle(
+        read=read, manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.action == "COLLECT_STAGE_EVIDENCE"
+    assert decision.reasons[0] == "AMRT_REPAIR_PULL_NOT_OPEN"
+
+
+def test_worker_prompts_do_not_authorize_an_unread_adoption():
+    """The prompt may only authorize actions that carry a read exact head."""
+    root = Path(__file__).resolve().parents[2]
+    for name in (
+        "wow-v17-chatgpt-engineering-worker.yml",
+        "wow-v17-claude-engineering-worker.yml",
+    ):
+        text = (root / ".github" / "workflows" / name).read_text()
+        assert "REPAIR_CI_FAILURE" in text
+        assert "REWORK_EXACT_HEAD" in text
+        assert "including COLLECT_STAGE_EVIDENCE and ADOPT_EXISTING_SOURCE_PR" in text
+        assert "or one of ADOPT_EXISTING_SOURCE_PR" not in text
 
 
 def test_trust_root_pr_live_is_not_announced_as_adopted(tmp_path, monkeypatch):

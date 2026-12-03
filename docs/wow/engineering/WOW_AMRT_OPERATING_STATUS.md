@@ -50,8 +50,8 @@ schedule; it just never had an AMRT-owned gateway incident to claim.
 | `.github/workflows/wow-v17-{chatgpt,claude}-engineering-worker.yml` | New read-only `Resolve AMRT repair target` step before the existing bind step; `repair_target` now falls back to its outputs (`inputs.repair_pr \|\| steps.amrt_target.outputs.repair_pr`). The implementation prompt reads `amrt-cycle.json` and proceeds only when the action is `DISPATCH_IMPLEMENTATION`. No new workflow, job, scheduler or writer. |
 | `artifacts/wow-engine/v17/engineering_resident_supervisor.py` | `pending_pr_for_issue` internals factored into `_iter_open_prs`; new `bindable_repair_binding` and `get_pull_request_files`. An AMRT incident now dispatches when exactly one PR is bindable (or none references it) and holds otherwise. Read faults hold. |
 | `artifacts/wow-engine/v17/amrt_repair_target_evidence.py` | New. Reads the bound repair target's exact `head.sha`, its ruleset-required check state at that head and a standing review decision, and returns loop evidence. CI classification is delegated to `required_checks_deploy.required_checks_state`, so the loop and the deploy gate agree on "green" (three ruleset checks, App `15368`, latest run at that exact SHA). A review decision is only ever negative: a standing `CHANGES_REQUESTED` from the newest submitted review per reviewer; `APPROVED` is never derived here. An unread inventory is reported unread, never passed. |
-| `artifacts/wow-engine/v17/amrt_protected_worker_adoption.py` | When exactly one source PR is bindable, binds its stage evidence into the cycle packet before deciding. A failed read holds at adoption with a typed `AMRT_REPAIR_TARGET_EVIDENCE_HELD` line rather than advancing. Four bounded reads added to the existing allowlist: the pull, its reviews, the required checks at that head, `main`'s head. |
-| `.github/workflows/wow-v17-{chatgpt,claude}-engineering-worker.yml` | The implementation prompt now proceeds on `DISPATCH_IMPLEMENTATION`, or on `ADOPT_EXISTING_SOURCE_PR`, `REPAIR_CI_FAILURE` or `REWORK_EXACT_HEAD` while a repair target is bound. Every other action still holds with its stated reason. No gate, lease fence, diff guard or bind step was changed. |
+| `artifacts/wow-engine/v17/amrt_protected_worker_adoption.py` | When exactly one source PR is bindable, binds its stage evidence into the cycle packet before deciding. A failed read is published as `stage_evidence_hold` with a typed `AMRT_REPAIR_TARGET_EVIDENCE_HELD` line; it never falls through to an adoption. Four bounded reads added to the existing allowlist: the pull, its reviews, the required checks at that head, `main`'s head. |
+| `.github/workflows/wow-v17-{chatgpt,claude}-engineering-worker.yml` | The implementation prompt now proceeds on `DISPATCH_IMPLEMENTATION`, or on `REPAIR_CI_FAILURE` or `REWORK_EXACT_HEAD` while a repair target is bound. `COLLECT_STAGE_EVIDENCE` and `ADOPT_EXISTING_SOURCE_PR` are explicitly non-dispatching, and every other action still holds with its stated reason. No gate, lease fence, diff guard or bind step was changed. |
 | `artifacts/wow-engine/test_v17_amrt_operating_loop.py`, `..._cycle_binding.py`, `test_v17_amrt_repair_binding.py` | 100 tests, including the parametrized two-incident acceptance walk, every binding refusal, the trust-root policy resolving from an explicit repo root, and the `render.yaml`-only refusal. |
 
 ### The loop's precedence
@@ -130,9 +130,10 @@ Proven in CI-equivalent local runs:
 decision enter the same evidence packet, so a second run can tell `AWAIT_EXACT_HEAD_CI`
 from `REPAIR_CI_FAILURE`, `REWORK_EXACT_HEAD`, `REFRESH_STALE_BRANCH` and
 `REQUEST_INDEPENDENT_QA` instead of restating adoption;
-- an unreadable check, review or pull read holds at adoption and never reports
-green; an unread `main` is not a current base; approval is never derived from a
-REST review list;
+- an unreadable check, review or pull read publishes a non-dispatching
+`COLLECT_STAGE_EVIDENCE` hold (`AMRT_BOUND_TARGET_EVIDENCE_UNREAD` plus the typed
+code) and never reports green; an unread `main` is not a current base; approval
+is never derived from a REST review list;
 
 Not proven: any of the above against live GitHub, Render or Supabase state. No
 live read of an App-authored PR was performed from this environment.
@@ -187,8 +188,12 @@ the packet in the same run, so the worker no longer stalls on
 `ADOPT_EXISTING_SOURCE_PR`: it dispatches the repair when checks are red or
 review asks for rework, waits on `AWAIT_EXACT_HEAD_CI` while they run, refreshes
 a branch behind `main`, and hands a green head to independent QA.
-`ADOPT_EXISTING_SOURCE_PR` now appears only when the target's stage evidence
-could not be read; that is a hold, not an authorization.
+When the target's stage evidence cannot be read, the cycle publishes
+`COLLECT_STAGE_EVIDENCE` with the typed code and
+`AMRT_BOUND_TARGET_EVIDENCE_UNREAD`; no dispatching action is published for that
+head, and a hold that repeats escalates to the accountable owner. An evidence
+hold is never an authorization, and `ADOPT_EXISTING_SOURCE_PR` is no longer a
+dispatching action anywhere in the worker.
 
 ### Durable evidence contract
 
