@@ -56,8 +56,9 @@ def _now(db):
     return db.execute("select clock_timestamp() as t").fetchone()["t"]
 
 
-def _insert(db, **overrides):
-    anchor = _now(db)
+def _insert(db, *, anchor=None, **overrides):
+    if anchor is None:
+        anchor = _now(db)
     row = {
         "received_at": anchor - timedelta(days=1),  # MUST be replaced by database clock
         "sport": "NBA",
@@ -103,13 +104,23 @@ def test_server_clock_and_distinct_observations(db):
 
 @pytest.mark.parametrize("field,delta", [
     ("event_start_time_utc", -1),
-    ("source_http_at", -301),
     ("source_captured_at", 10),
     ("feature_frozen_at", 10),
 ])
 def test_impossible_or_late_clock_rejected(db, field, delta):
+    anchor = _now(db)
     with pytest.raises(psycopg.errors.CheckViolation):
-        _insert(db, **{field: _now(db) + timedelta(seconds=delta)})
+        _insert(db, anchor=anchor, **{field: anchor + timedelta(seconds=delta)})
+
+
+def test_source_freshness_matches_exact_300_second_capture_boundary(db):
+    anchor = _now(db)
+    capture_at = anchor - timedelta(seconds=2)
+    boundary = capture_at - timedelta(seconds=300)
+    accepted = _insert(db, anchor=anchor, source_http_at=boundary)
+    assert accepted["source_captured_at"] - accepted["source_http_at"] == timedelta(seconds=300)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert(db, anchor=anchor, source_http_at=boundary - timedelta(microseconds=1))
 
 
 def test_read_write_privileges_and_nondestructive_rollback(db):
