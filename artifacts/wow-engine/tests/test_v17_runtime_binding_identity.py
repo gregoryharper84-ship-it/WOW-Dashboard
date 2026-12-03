@@ -91,6 +91,21 @@ def test_matching_production_binding_is_verified_but_not_persistence():
     assert receipt["production_persistence_verified"] is False
 
 
+def test_matching_database_does_not_verify_nonproduction_runtime():
+    for env in ("", "staging", "preview", "prod"):
+        receipt = runtime_binding_identity(
+            service="web",
+            supabase_url=PRODUCTION_URL,
+            expected_project_ref=PRODUCTION_REF,
+            environment=env,
+            storage_read_status="READABLE",
+        )
+        assert receipt["status"] == "RUNTIME_ENVIRONMENT_NOT_PRODUCTION"
+        assert "RUNTIME_ENVIRONMENT_NOT_PRODUCTION" in receipt["blockers"]
+        assert receipt["production_persistence_verified"] is False
+        assert receipt["can_execute"] is False
+
+
 def test_mismatch_and_unreadable_bindings_fail_closed():
     mismatch = _receipt(PRODUCTION_URL, "zyxwvutsrqponmlkjihg")
     unreadable = _receipt("", PRODUCTION_REF)
@@ -167,6 +182,7 @@ def test_route_read_probe_uses_the_canonical_prediction_ledger_column(monkeypatc
     """A wrong column silently turned every production read probe into UNAVAILABLE."""
     monkeypatch.setenv("SUPABASE_URL", PRODUCTION_URL)
     monkeypatch.setenv(EXPECTED_PROJECT_REF_ENV, PRODUCTION_REF)
+    monkeypatch.setenv("WOW_ENVIRONMENT", "production")
     calls: list[tuple[str, object]] = []
 
     class FakeQuery:

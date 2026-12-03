@@ -9,7 +9,8 @@ This module derives one sanitized receipt from the configured ``SUPABASE_URL``.
 The observed and expected project refs are published only as SHA-256 digests so
 a log line can be compared across services without printing a credential-bearing
 connection string. A receipt says ``PRODUCTION_IDENTITY_VERIFIED`` only when the
-owner has declared an expected production project ref, that ref is not the known
+runtime is explicitly configured for production, the owner has declared an
+expected production project ref, that ref is not the known
 validation project, and the observed binding matches it.
 
 It never connects to Supabase, writes a row, scores a sport, certifies a model,
@@ -42,6 +43,7 @@ STATUS_EXPECTED_IS_VALIDATION = "PRODUCTION_EXPECTED_BINDING_IS_VALIDATION"
 STATUS_VALIDATION = "RUNTIME_BOUND_TO_VALIDATION_PROJECT"
 STATUS_MISMATCH = "RUNTIME_BINDING_MISMATCH"
 STATUS_UNREADABLE = "RUNTIME_BINDING_UNREADABLE"
+STATUS_NON_PRODUCTION = "RUNTIME_ENVIRONMENT_NOT_PRODUCTION"
 
 LOGGER = logging.getLogger("wow.v17.runtime_binding_identity")
 
@@ -101,6 +103,9 @@ def runtime_binding_identity(
     elif observed != expected:
         status = STATUS_MISMATCH
         blockers.append("RUNTIME_BINDING_PROJECT_MISMATCH")
+    elif env.lower() != "production":
+        status = STATUS_NON_PRODUCTION
+        blockers.append(STATUS_NON_PRODUCTION)
     else:
         status = STATUS_VERIFIED
 
@@ -208,6 +213,7 @@ __all__ = [
     "STATUS_EXPECTED_UNSET",
     "STATUS_MISMATCH",
     "STATUS_UNREADABLE",
+    "STATUS_NON_PRODUCTION",
     "STATUS_VALIDATION",
     "STATUS_VERIFIED",
     "VALIDATION_DATABASE_PROJECT_REF",
