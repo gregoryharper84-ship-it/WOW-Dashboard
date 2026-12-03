@@ -26,8 +26,9 @@ from typing import Any, Mapping, Sequence
 
 from fastapi import FastAPI
 
-from basketball_team_event_specialist import FEATURE_SCHEMA_VERSION, MODEL_FAMILY
+from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY
 from github_actions_oidc import scout_route_auth_dependency
+from v17.nba_team_event_certification_replay import _sha256_json
 from v17.team_event_model_development_manifest import development_lane
 
 CAN_EXECUTE = False
@@ -134,7 +135,10 @@ def _positive_int(value: Any) -> bool:
 def _number(value: Any, *, low: float | None = None, high: float | None = None) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    parsed = float(value)
+    try:
+        parsed = float(value)
+    except OverflowError:
+        return False
     if not isfinite(parsed):
         return False
     if low is not None and parsed < low:
@@ -154,6 +158,41 @@ def _iso_date(value: Any) -> date | None:
         return None
 
 
+_ARTIFACT_CHECKSUM_FIELDS = (
+    "sport", "model_family", "model_artifact_version", "feature_schema_version",
+    "feature_names", "intercept", "coefficients", "means", "scales",
+)
+
+
+def _artifact_payload_blocker(artifact: Mapping[str, Any]) -> str | None:
+    payload = artifact.get("artifact_payload")
+    if not isinstance(payload, Mapping) or any(k not in payload for k in _ARTIFACT_CHECKSUM_FIELDS):
+        return "ARTIFACT_PAYLOAD_INVALID"
+    if any(payload[k] != artifact.get(k) for k in _ARTIFACT_CHECKSUM_FIELDS[:4]):
+        return "ARTIFACT_PAYLOAD_INVALID"
+    names = payload["feature_names"]
+    if not isinstance(names, (list, tuple)) or tuple(names) != FEATURE_NAMES:
+        return "ARTIFACT_PAYLOAD_INVALID"
+    if not _number(payload["intercept"]):
+        return "ARTIFACT_PAYLOAD_INVALID"
+    for name in ("coefficients", "means", "scales"):
+        vector = payload[name]
+        if not isinstance(vector, (list, tuple)) or len(vector) != len(FEATURE_NAMES):
+            return "ARTIFACT_PAYLOAD_INVALID"
+        if not all(_number(value) for value in vector):
+            return "ARTIFACT_PAYLOAD_INVALID"
+        if name == "scales" and any(value <= 0 for value in vector):
+            return "ARTIFACT_PAYLOAD_INVALID"
+    # Use the same score-payload fields and canonical JSON hashing as the
+    # existing numerical NBA replay and the basketball artifact trainer.
+    computed = _sha256_json({key: payload[key] for key in _ARTIFACT_CHECKSUM_FIELDS})
+    if computed != _text(payload.get("artifact_checksum")).lower() or computed != _text(
+        artifact.get("artifact_checksum")
+    ).lower():
+        return "ARTIFACT_CHECKSUM_MISMATCH"
+    return None
+
+
 def _artifact_blockers(artifact: Mapping[str, Any]) -> list[str]:
     blockers: list[str] = []
     if _text(artifact.get("model_family")) != MODEL_FAMILY:
@@ -166,8 +205,9 @@ def _artifact_blockers(artifact: Mapping[str, Any]) -> list[str]:
         blockers.append("ARTIFACT_FORMAT_UNSUPPORTED")
     if not _hex64(artifact.get("artifact_checksum")):
         blockers.append("ARTIFACT_CHECKSUM_INVALID")
-    if not isinstance(artifact.get("artifact_payload"), Mapping):
-        blockers.append("ARTIFACT_PAYLOAD_INVALID")
+    payload_blocker = _artifact_payload_blocker(artifact)
+    if payload_blocker:
+        blockers.append(payload_blocker)
     if not (
         _positive_int(artifact.get("training_row_count"))
         and _positive_int(artifact.get("holdout_row_count"))
@@ -297,6 +337,9 @@ def _binding_blockers(
         if (
             artifact.get("promoted") is not True
             or artifact.get("active") is not True
+            or not artifact.get("certified_at")
+            or calibrator.get("promoted") is not True
+            or calibrator.get("active") is not True
             or not certification.get("model_artifact_version")
         ):
             blockers.append("CERTIFICATION_STATE_INCONSISTENT")
@@ -378,8 +421,8 @@ def _promotion_state(
         and artifact.get("promoted") is True
         and artifact.get("active") is True
         and artifact.get("certified_at")
-        and calibrator.get("promoted") is False
-        and calibrator.get("active") is False
+        and calibrator.get("promoted") is True
+        and calibrator.get("active") is True
     ):
         return "CERTIFIED_ACTIVE"
     return "INCONSISTENT"
@@ -559,6 +602,24 @@ def _bound_calibrator(
     return max(candidates, key=lambda row: _text(row.get("created_at")))
 
 
+def _registered_calibrator(
+    rows: Sequence[Mapping[str, Any]],
+    sport: str,
+    model_version: str,
+    calibration_version: str,
+) -> Mapping[str, Any] | None:
+    if not calibration_version:
+        return None
+    candidates = [
+        row for row in rows
+        if isinstance(row, Mapping)
+        and _text(row.get("sport")).upper() == sport
+        and _text(row.get("model_artifact_version")) == model_version
+        and _text(row.get("calibrator_version")) == calibration_version
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _latest_certification(
     rows: Sequence[Mapping[str, Any]],
     sport: str,
@@ -673,7 +734,10 @@ def build_basketball_certification_report(
         if registered_version:
             # The registration row owns the lane: replay exactly what it names.
             artifact = _artifact_by_version(artifacts, sport, registered_version)
-            calibrator = _bound_calibrator(calibrators, sport, registered_version)
+            calibrator = _registered_calibrator(
+                calibrators, sport, registered_version,
+                _text(certification.get("calibrator_version")),
+            )
         else:
             artifact = _latest_artifact(artifacts, sport)
             calibrator = (
@@ -776,11 +840,44 @@ def run_basketball_certification_replay(db: Any) -> dict[str, Any]:
         .limit(10)
         .execute()
     )
-    return build_basketball_certification_report(
-        artifacts,
-        calibrators,
-        certifications,
-    )
+    # Look up frozen registry identities independently of the recent
+    # challenger windows. Never backfill an absent exact row from that window.
+    for sport in SUPPORTED_SPORTS:
+        certification = _latest_certification(certifications, sport)
+        version = _registered_version(certification)
+        if not version:
+            continue
+        cal_version = _text(certification.get("calibrator_version"))
+        artifacts = [
+            row for row in artifacts
+            if not (
+                isinstance(row, Mapping) and _text(row.get("sport")).upper() == sport
+                and _text(row.get("model_artifact_version")) == version
+            )
+        ]
+        exact_artifacts = _rows(
+            db.table(ARTIFACT_TABLE).select(_ARTIFACT_COLUMNS)
+            .eq("sport", sport).eq("model_artifact_version", version).limit(2).execute()
+        )
+        if len(exact_artifacts) == 1:
+            artifacts.extend(exact_artifacts)
+        if not cal_version:
+            continue
+        calibrators = [
+            row for row in calibrators
+            if not (
+                isinstance(row, Mapping) and _text(row.get("sport")).upper() == sport
+                and _text(row.get("calibrator_version")) == cal_version
+            )
+        ]
+        exact_calibrators = _rows(
+            db.table(CALIBRATOR_TABLE).select(_CALIBRATOR_COLUMNS)
+            .eq("sport", sport).eq("calibrator_version", cal_version)
+            .eq("model_artifact_version", version).limit(2).execute()
+        )
+        if len(exact_calibrators) == 1:
+            calibrators.extend(exact_calibrators)
+    return build_basketball_certification_report(artifacts, calibrators, certifications)
 
 
 def install_basketball_team_event_certification_replay_route(

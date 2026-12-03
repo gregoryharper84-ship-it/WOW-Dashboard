@@ -1,8 +1,10 @@
+from hashlib import sha256
+import json
 from types import SimpleNamespace
 
 from fastapi import FastAPI
 
-from basketball_team_event_specialist import FEATURE_SCHEMA_VERSION, MODEL_FAMILY
+from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY
 from v17.basketball_team_event_certification_replay import (
     ALREADY_CERTIFIED,
     ARTIFACT_MISSING,
@@ -52,6 +54,22 @@ def _artifact(sport="NBA", **overrides):
         "created_at": "2026-12-01T19:31:48+00:00",
     }
     row.update(overrides)
+    if "artifact_payload" not in overrides:
+        payload = {
+            **{key: row[key] for key in (
+                "sport", "model_family", "model_artifact_version", "feature_schema_version"
+            )},
+            "feature_names": FEATURE_NAMES,
+            "intercept": 0.1,
+            "coefficients": [0.2] * len(FEATURE_NAMES),
+            "means": [0.0] * len(FEATURE_NAMES),
+            "scales": [1.0] * len(FEATURE_NAMES),
+        }
+        if "artifact_checksum" not in overrides:
+            row["artifact_checksum"] = sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+        row["artifact_payload"] = {**payload, "artifact_checksum": row["artifact_checksum"]}
     return row
 
 
@@ -277,7 +295,7 @@ def test_certified_lane_reports_already_certified():
     result = assess_basketball_lane(
         "NBA",
         _artifact(promoted=True, active=True, certified_at="2026-12-01T20:00:00+00:00"),
-        _calibrator(),
+        _calibrator(promoted=True, active=True),
         _certification(capability_status="CERTIFIED", reason_code="OK"),
     ).as_dict()
     assert result["status"] == ALREADY_CERTIFIED
@@ -455,10 +473,16 @@ class _Query:
     def select(self, *_args, **_kwargs):
         return self
 
-    def order(self, *_args, **_kwargs):
+    def eq(self, key, value):
+        self.rows = [row for row in self.rows if row.get(key) == value]
         return self
 
-    def limit(self, *_args, **_kwargs):
+    def order(self, key, *, desc=False):
+        self.rows = sorted(self.rows, key=lambda row: row[key], reverse=desc)
+        return self
+
+    def limit(self, count):
+        self.rows = self.rows[:count]
         return self
 
     def execute(self):
@@ -515,3 +539,58 @@ def test_route_install_is_idempotent():
     assert paths.count(
         "/internal/v17/basketball-team-event-certification-replay"
     ) == 1
+
+
+def test_registered_pair_outside_both_challenger_windows_still_replays():
+    artifact, calibrator, certification = _registered_pair()
+    artifacts = [
+        _artifact(model_artifact_version=f"later-fit-{i}") for i in range(205)
+    ]
+    # Two issues at once: wrong newer calibrations for the same fit, and a
+    # historical registered calibrator outside the global lookback window.
+    calibrators = [
+        _calibrator(calibrator_version=f"later-cal-{i}", model_artifact_version=REGISTERED_VERSION)
+        for i in range(405)
+    ]
+    db = _DB({
+        "wow_basketball_team_event_model_artifacts": [*artifacts, artifact],
+        "wow_basketball_team_event_calibrators": [*calibrators, calibrator],
+        "wow_basketball_team_event_certification": [certification],
+    })
+    nba = run_basketball_certification_replay(db)["sports"][0]
+    assert nba["status"] == INDEPENDENT_REVIEW_REQUIRED
+    assert nba["model_artifact_version"] == REGISTERED_VERSION
+    assert nba["calibrator_version"] == REGISTERED_CALIBRATOR
+    assert nba["challenger"]["model_artifact_version"].startswith("later-fit-")
+
+
+def test_exact_calibrator_wins_against_newer_same_fit_calibration():
+    old_fit, old_cal, cert = _registered_pair()
+    new_cal = _calibrator(model_artifact_version=REGISTERED_VERSION)
+    nba = build_basketball_certification_report([old_fit], [old_cal, new_cal], [cert])["sports"][0]
+    assert nba["status"] == INDEPENDENT_REVIEW_REQUIRED
+    assert nba["calibrator_version"] == REGISTERED_CALIBRATOR
+
+
+def test_replay_rejects_missing_or_tampered_artifact_payload_despite_receipt():
+    for replacement in ({}, {"intercept": 0.2}, {"scales": [0.0] * len(FEATURE_NAMES)}):
+        artifact = _artifact()
+        valid_receipt = _receipt(artifact)
+        artifact["artifact_payload"] = (
+            {**artifact["artifact_payload"], **replacement} if replacement else {}
+        )
+        result = assess_basketball_lane(
+            "NBA", artifact, _calibrator(), _certification(),
+            certification_evidence_receipts=[valid_receipt],
+        ).as_dict()
+        assert result["status"] == BLOCKED
+        assert result["independent_review_bound"] is False
+
+
+def test_certified_status_cannot_use_inactive_calibrator():
+    artifact = _artifact(promoted=True, active=True, certified_at="2026-12-01T20:00:00+00:00")
+    result = assess_basketball_lane(
+        "NBA", artifact, _calibrator(), _certification(capability_status="CERTIFIED", reason_code="OK"),
+    ).as_dict()
+    assert result["status"] == STATE_INCONSISTENT
+    assert result["promotion_state"] == "INCONSISTENT"
