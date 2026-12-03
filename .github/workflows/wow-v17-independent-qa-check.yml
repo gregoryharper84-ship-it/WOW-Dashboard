@@ -97,7 +97,8 @@ jobs:
         id: target
         # Automatic callbacks are checks on protected main, not the PR head.
         # An unreadable/invalid source publishes no QA check and must not
-        # fail main (Render checksPass). Manual dispatch still fails hard.
+        # fail main (Render's checksPass trigger, retired 2026-11-25, no longer
+        # gates it). Manual dispatch still fails hard.
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:

@@ -508,9 +508,11 @@ jobs:
           WOW_CAN_EXECUTE: "false"
           WOW_DRY_RUN_ONLY: "true"
         run: |
-          # Render's native checksPass trigger deploys this very commit. A
-          # lagging production SHA is therefore expected and reported, never a
-          # failure: the check asserts containment in main, not equality.
+          # Render's native checksPass trigger, which used to deploy this very
+          # commit, was retired 2026-11-25; wow-v17-required-checks-deploy is the
+          # single writer now. A lagging production SHA is therefore expected and
+          # reported, never a failure: the check asserts containment in main, not
+          # equality.
           if [ -z "${RENDER_API_KEY:-}" ]; then
             echo "::notice::LIVE_SHA_ANCESTRY_UNVERIFIED: RENDER_API_KEY is not configured; no live readback was performed."
             exit 0
