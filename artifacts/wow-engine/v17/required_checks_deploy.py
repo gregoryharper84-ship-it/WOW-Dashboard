@@ -202,9 +202,9 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
                     deploys={role: deploys(role) for role in SERVICES})
     if decision["status"] in NON_ADVANCING:
         return decision
-    # Native auto-deploy is off, so this is the only writer. If a service is
-    # still on checksPass, Render may rebuild the same SHA later; that is never
-    # different code (11-23..11-25: 14 of 26 SHAs were built twice that way).
+    # Native auto-deploy is off, so this is the only writer. A native checksPass
+    # rebuild of the same SHA (11-23..11-25: 14 of 26 SHAs were built twice,
+    # before the trigger was retired) was never different code.
     posted = {}
     for role in decision["trigger"]:
         if main_sha() != target_sha:  # recheck immediately before every write
@@ -281,7 +281,7 @@ def main() -> int:
     except Exception as exc:  # every failure leaves a typed, credential-free receipt
         if not wrote["post"] and not isinstance(exc, DeployHold):
             # A transient read failure before any write must not become one more
-            # failing check on the main commit that checksPass is evaluating.
+            # failing check on the main commit the deploy gate acts on.
             outcome = {"status": "PRE_WRITE_SOURCE_UNAVAILABLE_NO_DEPLOY", "target_sha": target,
                        "production_verified": False, "can_execute": False}
             code = 0

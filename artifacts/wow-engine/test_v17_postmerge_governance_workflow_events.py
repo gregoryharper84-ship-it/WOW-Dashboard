@@ -122,8 +122,9 @@ def test_postmerge_release_requires_exactly_three_native_protected_checks():
 
 def test_main_readback_is_nonblocking_and_not_a_replacement_sirt_certificate():
     source = READBACK.read_text(encoding="utf-8")
-    # Observe after Render's checksPass build, not when the CI that starts
-    # that build finishes. The observer cannot hold up a required CI gate.
+    # Observe after the deploy, not when the CI that starts it finishes.
+    # Render's checksPass build trigger was retired 2026-11-25. The observer
+    # cannot hold up a required CI gate.
     assert 'cron: "11 * * * *"' in source
     assert "workflow_run:" not in source
     assert "workflow_dispatch:" in source
