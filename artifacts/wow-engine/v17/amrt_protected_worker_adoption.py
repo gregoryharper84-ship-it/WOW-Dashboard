@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 
 from v17.amrt_authenticated_worker_handoff import persist_authenticated_specialist_handoff
 from v17.amrt_repair_binding import REPO_ROOT, bindable_numbers, load_candidates
+from v17.amrt_repair_target_evidence import bind_repair_target
 from v17.amrt_operating_loop import (
     CycleDecision, bounded_cycle, cycle_evidence_from_ledger,
 )
@@ -35,7 +36,15 @@ ALLOWED_GITHUB_PATH = re.compile(
     r"(?:issues/[0-9]+"
     r"|issues/1138/comments\?per_page=100&page=[0-9]+"
     r"|pulls\?state=open&per_page=100&page=[0-9]+"
-    r"|pulls/[0-9]+/files\?per_page=100&page=1)$"
+    r"|pulls/[0-9]+/files\?per_page=100&page=1"
+    # Bound repair-target stage evidence: the exact pull, its submitted
+    # reviews, the ruleset-required checks at that head, and main's head for
+    # base currency. Read-only and bounded; nothing else is reachable.
+    r"|pulls/[0-9]+"
+    r"|pulls/[0-9]+/reviews\?per_page=100&page=[0-9]+"
+    r"|commits/[0-9a-f]{40}/check-runs\?check_name=[A-Za-z0-9%._~-]+"
+    r"&filter=latest&per_page=100&page=1"
+    r"|branches/main)$"
 )
 LEDGER_TABLE = "wow_engineering_attempt_receipts"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
@@ -172,6 +181,15 @@ def admitted_context(
 def source_pr_inventory(
     read: Callable[[str], Any], issue_number: str, *, root: Path = REPO_ROOT,
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    numbers, bindable, _candidates = source_pr_inventory_with_candidates(
+        read, issue_number, root=root,
+    )
+    return numbers, bindable
+
+
+def source_pr_inventory_with_candidates(
+    read: Callable[[str], Any], issue_number: str, *, root: Path = REPO_ROOT,
+) -> tuple[tuple[int, ...], tuple[int, ...], list[dict[str, Any]]]:
     """(open PRs naming this incident, those this worker may repair).
 
     One inventory and one predicate, shared with the resident supervisor and the
@@ -187,7 +205,7 @@ def source_pr_inventory(
     incident = int(issue_number)
     candidates = load_candidates(REPO, incident, fetch=read)
     numbers = tuple(sorted({int(c["pr"]["number"]) for c in candidates}))
-    return numbers, bindable_numbers(incident, candidates, root=root)
+    return numbers, bindable_numbers(incident, candidates, root=root), candidates
 
 
 def read_incident_receipts(
@@ -246,14 +264,17 @@ def operating_cycle(
     source_pr_numbers: Sequence[int] = (),
     bindable_source_prs: Sequence[int] | None = None,
     receipts: Sequence[dict[str, Any]] = (),
+    branch: dict[str, Any] | None = None,
+    pr: dict[str, Any] | None = None,
 ) -> CycleDecision:
     """Ask the operating loop which governed action this dispatch may take.
 
-    Only admission and writer authority are observable at this point in the
-    existing worker: no repair branch exists yet, CI has not run against a
-    candidate SHA and no independent QA receipt exists. The loop therefore
-    either admits the dispatch or names the exact evidence that blocks it.
-    Later stages consume QA, Release and production-verification evidence.
+    Admission, writer authority and, when a repair target is bound, its exact
+    head, required-check state and standing review decision are the evidence
+    this dispatch can observe. Without a bound target no repair branch exists
+    yet and CI has not run against a candidate SHA, so the loop admits the
+    dispatch or names the exact evidence that blocks it. Later stages consume
+    durable QA, Release and production-verification evidence.
     """
     entries = [
         item for item in manifest.get("restoration", [])
@@ -272,6 +293,8 @@ def operating_cycle(
             "authority": "EXISTING_AUTHENTICATED_ENGINEERING_WORKER",
         },
         receipts=receipts,
+        branch=branch,
+        pr=pr,
         implementation_actor=worker_id,
     )
     evidence["source_pr_numbers"] = list(source_pr_numbers)
@@ -295,15 +318,36 @@ def run_operating_cycle(
         heartbeat=heartbeat, lease_data=lease_data,
         worker_id=worker_id, lease_group=lease_group,
     )
-    source_pr_numbers, bindable_source_prs = source_pr_inventory(
-        read, issue_number, root=root,
+    source_pr_numbers, bindable_source_prs, _candidates = (
+        source_pr_inventory_with_candidates(read, issue_number, root=root)
     )
+    branch: dict[str, Any] | None = None
+    pr: dict[str, Any] | None = None
+    if len(bindable_source_prs) == 1:
+        # Exactly one PR may be repaired, so its head is the delivery vehicle.
+        # Bind that head's stage evidence here; without it the loop can only
+        # announce adoption and every later stage stays unreachable across runs.
+        try:
+            target = bind_repair_target(
+                read, repo=REPO, pr_number=bindable_source_prs[0],
+            )
+        except Exception as exc:
+            # Unread stage evidence is never a pass and never a dispatch. The
+            # cycle still publishes the adoption hold with the typed reason.
+            reason = str(exc)
+            code = (reason if isinstance(exc, ValueError)
+                    and re.fullmatch(r"AMRT_[A-Z0-9_]{1,80}", reason)
+                    else type(exc).__name__.upper())
+            print("AMRT_REPAIR_TARGET_EVIDENCE_HELD:" + code, file=sys.stderr)
+        else:
+            print(target.describe())
+            branch, pr = target.branch(), target.pull()
     decision = operating_cycle(
         manifest=manifest, issue=issue, lease_data=lease_data,
         issue_number=issue_number, worker_id=worker_id, now=now,
         source_pr_numbers=source_pr_numbers,
         bindable_source_prs=bindable_source_prs,
-        receipts=receipts,
+        receipts=receipts, branch=branch, pr=pr,
     )
     payload = {
         **decision.as_dict(),

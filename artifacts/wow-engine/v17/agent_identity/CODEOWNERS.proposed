@@ -64,3 +64,8 @@
 # Referenced by the AMRT resolver/bind steps in both protected engineering workers.
 /artifacts/wow-engine/v17/amrt_operating_loop.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_repair_binding.py @gregoryharper84-ship-it
+# Bound repair-target evidence reads the canonical required-check classifier.
+/artifacts/wow-engine/v17/amrt_repair_target_evidence.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/required_checks_deploy.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/lean_production_readback.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/live_deploy_ancestry.py @gregoryharper84-ship-it

@@ -832,7 +832,9 @@ jobs:
             If artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json exists (read it from the
             trusted parent handoff path during a repair), it states the governed AMRT stage,
             action and missing evidence for this incident. Proceed only when its action is
-            DISPATCH_IMPLEMENTATION; otherwise report its stated blocking reason and required
+            DISPATCH_IMPLEMENTATION, or one of ADOPT_EXISTING_SOURCE_PR, REPAIR_CI_FAILURE
+            and REWORK_EXACT_HEAD while a repair target is bound (${{ steps.repair_target.outputs.bound }}).
+            For every other action report its stated blocking reason and required
             evidence instead of writing code.
             If this is a targeted PR repair, your working directory is .wow-repair-target,
             a separate untrusted PR worktree; protected workflow actions remain on main.
