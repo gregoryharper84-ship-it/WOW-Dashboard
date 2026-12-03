@@ -801,7 +801,8 @@ def test_qa_source_superseded_is_neutral_only_for_verified_workflow_run(state, c
 
 def test_qa_draft_at_exact_event_head_is_neutral_only_for_verified_workflow_run():
     """Mirrors Release --neutral-if-draft-target (2026-11-20: draft #2738 caused
-    21 of 27 failing qa jobs on main e9d7b057, blocking Render checksPass)."""
+    21 of 27 failing qa jobs on main e9d7b057, which then blocked Render's
+    native checksPass auto-deploy, itself retired 2026-11-25)."""
     event_pr = [{"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}}]
     live = {"number": 7, "state": "open", "draft": True, "merged_at": None,
             "head": {"sha": HEAD, "ref": "draft/x", "repo": {"full_name": REPO}},
