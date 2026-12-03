@@ -277,15 +277,22 @@ def _settlement_inventory_result(tokens: list[str]) -> dict[str, Any]:
 
 def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
                                          ) -> frozenset[tuple[str, str, str, str]]:
-    """Upcoming theses already captured in both directions by the route's active artifact."""
-    active = db.table("wow_prop_fitted_model_artifacts").select("model_artifact_version") \
+    """Upcoming theses already captured in both directions by the route's active
+    artifact under its current calibrator.
+
+    The identity is (model_artifact_version, calibrator_version): a governed
+    calibrator change on the same artifact yields distinct immutable rows, so
+    theses captured before the change are scored once more under it.
+    """
+    active = db.table("wow_prop_fitted_model_artifacts").select("model_artifact_version,calibrator_version") \
         .eq("sport", sport).eq("stat_type", stat_type).eq("active", True).execute().data or []
-    versions = {str(row["model_artifact_version"]) for row in active if row.get("model_artifact_version")}
-    if not versions:
+    identities = {(str(row["model_artifact_version"]), str(row.get("calibrator_version") or ""))
+                  for row in active if row.get("model_artifact_version")}
+    if not identities:
         return frozenset()
     rows = _paginate(
         lambda: db.table("wow_predictions")
-        .select("event_id,player,stat_type,line,direction,model_artifact_version")
+        .select("event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
@@ -295,7 +302,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
     directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
     for row in rows:
         key = _thesis_key(row)
-        if key is not None and str(row.get("model_artifact_version")) in versions:
+        identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
+        if key is not None and identity in identities:
             directions[key].add(str(row.get("direction") or "").upper())
     return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
 
