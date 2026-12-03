@@ -131,3 +131,36 @@ def test_replay_receipt_outside_capture_to_tipoff_window_rejected(attested_at):
 def test_replay_never_allows_post_tipoff_hydration():
     with pytest.raises(ValueError, match='NBA_FROZEN_SOURCE_NOT_PREGAME'):
         _composition(now=TIP, audit_override={'as_of':(NOW+timedelta(seconds=3)).isoformat()})
+
+
+def test_replay_accepts_equivalent_uppercase_digest():
+    body = raw()
+    manifest, _ = replay_scoreboard(
+        body, expected_sha256=sha256(body).hexdigest().upper(), package=PACKAGE,
+        source_http_date=NOW.isoformat(), capture_time=NOW.isoformat(),
+        freeze_time=NOW.isoformat(),
+    )
+    assert manifest['raw_sha256'] == sha256(body).hexdigest()
+
+
+@pytest.mark.parametrize('capture', [None, [], {}, {'body': b'{}'}])
+def test_missing_capture_never_binds_or_attests(capture):
+    from types import SimpleNamespace
+    req = SimpleNamespace(official_event_id=PACKAGE['official_event_id'], event_start_time_utc=TIP.isoformat())
+    def forbidden(*args, **kwargs):
+        pytest.fail('missing capture must never bind or attest')
+    assert assemble_hydration(
+        None, req, source_authorized=True, load_capture=lambda p: capture,
+        build_features=lambda db, req: PACKAGE, bind_features=forbidden,
+        attest_features=forbidden, clock=lambda: NOW,
+    ) is None
+
+
+@pytest.mark.parametrize('as_of', [None, '', 'not-a-date', '2026-12-01T22:00:03'])
+def test_malformed_attestation_time_fails_closed(as_of):
+    assert _composition(audit_override={'as_of': as_of}) is None
+
+
+@pytest.mark.parametrize('audit', [None, [], 'VERIFIED'])
+def test_non_mapping_attestation_audit_fails_closed(audit):
+    assert _composition(result_override={'feature_audit': audit}) is None
