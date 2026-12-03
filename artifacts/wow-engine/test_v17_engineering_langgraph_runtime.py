@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import sys
+from importlib.util import find_spec
 from pathlib import Path
 
+import pytest
 import yaml
 
 from v17.engineering_langgraph_runtime import langgraph_runtime_status
@@ -21,6 +24,15 @@ def _clear_runtime_env(monkeypatch):
         "WOW_DRY_RUN_ONLY",
     ):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_lean_runtime_fixture_does_not_import_the_web_stack():
+    if find_spec("fastapi") is not None:
+        pytest.skip("requires the dependency set of the lean control-plane workflow")
+
+    assert "api_prod_market_acceptance" not in sys.modules
+    assert "v17.team_event_bridge_runtime" not in sys.modules
+    assert "v17.multisport_team_event_bridges" not in sys.modules
 
 
 def test_langgraph_worker_runtime_is_disabled_and_non_executable_by_default(monkeypatch):
