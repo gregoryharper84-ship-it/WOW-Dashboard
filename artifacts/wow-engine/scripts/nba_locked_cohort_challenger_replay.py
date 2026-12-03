@@ -10,16 +10,21 @@ https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/espn_nba_sc
 (owner approved training use, 2026-12-03). Rows go through the production
 normalizer `normalize_sportsdataverse_game` (regular season only, espn-* ids).
 
+Data window (owner, 2026-12-03: "Only use the last 3 years of data"): seasons
+--first-season .. 2027; default 2024, so 2023-24, 2024-25 and 2025-26 plus the
+locked current season. Nothing older is loaded. --first-season 2020 reproduces
+the original all-history research report.
+
 Split by season, never by row:
-  history only : 2020
-  train        : 2021-2025
+  history only : first season (feature history, never a training row)
+  train        : first season + 1 .. 2025
   calibration  : 2026 (Platt fit only)
   LOCKED eval  : 2027 through --cutoff. Its manifest is hashed and written before
                  any fit, and the fit asserts no locked game is in train or
                  calibration.
 
 Usage:
-  python scripts/nba_locked_cohort_challenger_replay.py --data-dir DIR --out DIR [--cutoff 2026-12-01]
+  python scripts/nba_locked_cohort_challenger_replay.py --data-dir DIR --out DIR [--cutoff 2026-12-01] [--first-season 2024]
 """
 from __future__ import annotations
 
@@ -46,28 +51,34 @@ from calibration import _fit_platt_1d  # noqa: E402
 from nba_season_isolated_features import build_season_isolated_features  # noqa: E402
 
 can_execute = False
-TRAIN = frozenset({2021, 2022, 2023, 2024, 2025})
 CAL = frozenset({2026})
 LOCK = frozenset({2027})
-SEASON_FILES = range(2020, 2028)
+LAST_TRAIN_SEASON = 2025
+DEFAULT_FIRST_SEASON = 2024
 BOOTSTRAP_SEED = 20261203
 BOOTSTRAP_DRAWS = 5000
 
 
-def load_games(data_dir: Path, cutoff: date) -> list[TrainingGame]:
+def train_seasons(first_season: int) -> frozenset[int]:
+    if not 2020 <= first_season < LAST_TRAIN_SEASON:
+        raise ValueError(f"first_season must be in 2020..{LAST_TRAIN_SEASON - 1}")
+    return frozenset(range(first_season + 1, LAST_TRAIN_SEASON + 1))
+
+
+def load_games(data_dir: Path, cutoff: date, first_season: int = DEFAULT_FIRST_SEASON) -> list[TrainingGame]:
     import csv
 
     observed = datetime.now(timezone.utc).isoformat()
     games: list[TrainingGame] = []
     seen: set[str] = set()
-    for year in SEASON_FILES:
+    for year in range(first_season, max(LOCK) + 1):
         path = data_dir / f"nba_schedule_{year}.csv"
         with path.open(newline="", encoding="utf-8") as fh:
             for raw in csv.DictReader(fh):
                 raw = {k: ("" if v is None else v) for k, v in raw.items()}
                 raw["_wow_source_observed_at"] = observed
                 row = normalize_sportsdataverse_game(raw, "NBA", observed, source_release_year=year)
-                if row is None or row["game_id"] in seen:
+                if row is None or row["game_id"] in seen or int(row["season"]) < first_season:
                     continue
                 game_date = date.fromisoformat(row["game_date"])
                 if game_date > cutoff:
@@ -104,8 +115,8 @@ def metrics(p: np.ndarray, y: np.ndarray) -> dict:
             "bias": round(float(np.mean(p - y)), 6)}
 
 
-def fit_eval(rows, locked_ids: set[str]):
-    tr = [r for r in rows if r[1] in TRAIN]
+def fit_eval(rows, locked_ids: set[str], train: frozenset[int]):
+    tr = [r for r in rows if r[1] in train]
     ca = [r for r in rows if r[1] in CAL]
     ev = [r for r in rows if r[1] in LOCK]
     if ({r[0] for r in tr} | {r[0] for r in ca}) & locked_ids:
@@ -143,16 +154,17 @@ def fit_eval(rows, locked_ids: set[str]):
     return result, {r[0]: (p, y) for r, p, y in zip(ev, cal(ev), Y(ev))}
 
 
-def run(data_dir: Path, out: Path, cutoff: date) -> str:
+def run(data_dir: Path, out: Path, cutoff: date, first_season: int = DEFAULT_FIRST_SEASON) -> str:
     out.mkdir(parents=True, exist_ok=True)
-    games = load_games(data_dir, cutoff)
+    train = train_seasons(first_season)
+    games = load_games(data_dir, cutoff, first_season)
     locked, lock_sha, lock_text = lock_manifest(games)
     (out / "locked_cohort_2026_27.json").write_text(lock_text)
     (out / "locked_cohort_2026_27.sha256").write_text(lock_sha + "\n")
     locked_ids = {g.game_id for g in locked}
     season_of = {g.game_id: g.season for g in games}
-    inc, inc_pred = fit_eval(_as_rows(build_pregame_features(games, "NBA"), season_of), locked_ids)
-    ch, ch_pred = fit_eval(_as_rows(build_season_isolated_features(games, "NBA"), season_of), locked_ids)
+    inc, inc_pred = fit_eval(_as_rows(build_pregame_features(games, "NBA"), season_of), locked_ids, train)
+    ch, ch_pred = fit_eval(_as_rows(build_season_isolated_features(games, "NBA"), season_of), locked_ids, train)
     common = sorted(set(inc_pred) & set(ch_pred))
     pi = np.array([inc_pred[g][0] for g in common])
     pc = np.array([ch_pred[g][0] for g in common])
@@ -171,6 +183,9 @@ def run(data_dir: Path, out: Path, cutoff: date) -> str:
             "p_challenger_not_better": round(float(np.mean(boots >= 0)), 4)},
         "can_execute": False,
     }
+    if first_season != 2020:
+        report["data_window"] = {"first_season": first_season, "history_only": first_season,
+                                 "train": sorted(train), "calibration": sorted(CAL), "locked_eval": sorted(LOCK)}
     text = json.dumps(report, indent=1, sort_keys=True)
     (out / "challenger_report.json").write_text(text)
     return text
@@ -181,8 +196,9 @@ def main(argv=None) -> None:
     ap.add_argument("--data-dir", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cutoff", type=date.fromisoformat, default=date(2026, 12, 1))
+    ap.add_argument("--first-season", type=int, default=DEFAULT_FIRST_SEASON)
     args = ap.parse_args(argv)
-    text = run(args.data_dir, args.out, args.cutoff)
+    text = run(args.data_dir, args.out, args.cutoff, args.first_season)
     print(text)
     print("REPORT_SHA256", hashlib.sha256(text.encode()).hexdigest())
 

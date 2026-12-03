@@ -119,5 +119,26 @@ def test_challenger_is_not_imported_by_any_serving_or_training_path():
     assert importers == []
 
 
+def _replay_module():
+    import importlib.util
+    path = Path(__file__).resolve().parent / "scripts" / "nba_locked_cohort_challenger_replay.py"
+    spec = importlib.util.spec_from_file_location("nba_locked_cohort_challenger_replay", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_replay_window_defaults_to_last_three_seasons():
+    R = _replay_module()
+    assert R.DEFAULT_FIRST_SEASON == 2024
+    assert R.train_seasons(2024) == frozenset({2025})
+    assert R.train_seasons(2020) == frozenset({2021, 2022, 2023, 2024, 2025})
+    assert not (R.train_seasons(2024) & (R.CAL | R.LOCK))
+    for bad in (2019, 2025):
+        with pytest.raises(ValueError):
+            R.train_seasons(bad)
+    assert R.can_execute is False
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
