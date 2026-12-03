@@ -21,11 +21,14 @@ def _nfl_snapshot(snapshot_id, *, hours_to_start=2, player="Test Receiver"):
     return row
 
 
-def _db(*snapshots, active_version="WNBA_POINTS_MODEL_V1"):
+CALIBRATOR = "WNBA_PROP_PRECALIBRATION_BOOTSTRAP_V1"  # what the fake scorer stamps on its rows
+
+
+def _db(*snapshots, active_version="WNBA_POINTS_MODEL_V1", calibrator=CALIBRATOR):
     return _Db({"wow_prop_evidence_snapshots": list(snapshots), "wow_predictions": [], "wow_outcomes": [],
                 "wow_prop_fitted_model_artifacts": [
                     {"sport": "NFL", "stat_type": "RECEIVING_YARDS", "active": True,
-                     "model_artifact_version": active_version}]})
+                     "model_artifact_version": active_version, "calibrator_version": calibrator}]})
 
 
 def test_nfl_core_routes_use_the_generic_exact_route_scorer():
@@ -56,6 +59,39 @@ def test_pregame_snapshots_become_immutable_forward_predictions_and_past_events_
     db.tables["wow_prop_fitted_model_artifacts"][0]["model_artifact_version"] = "NEW_ARTIFACT_V2"
     fresh = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW, max_snapshots=1)
     assert fresh["routes"][0]["skipped_captured_for_active_artifact"] == 0
+
+
+def _capture_two_theses(db):
+    db.tables["wow_prop_evidence_snapshots"].append(
+        _nfl_snapshot("00000000-0000-0000-0000-00000000a004", hours_to_start=5, player="Later Receiver"))
+    run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    assert len(db.tables["wow_predictions"]) == 4
+
+
+def test_calibrator_change_on_same_artifact_rescores_captured_theses_once():
+    db = _db(_nfl_snapshot("00000000-0000-0000-0000-00000000a001"))
+    _capture_two_theses(db)
+    same = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    assert same["routes"][0]["skipped_captured_for_active_artifact"] == 2
+    assert same["captured_forward_predictions"] == 0
+    # A governed calibrator change on the same artifact is a new identity: none of
+    # the theses captured under the old calibrator are skipped any more.
+    db.tables["wow_prop_fitted_model_artifacts"][0]["calibrator_version"] = "NEW_CALIBRATOR_V2"
+    changed = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    assert changed["routes"][0]["skipped_captured_for_active_artifact"] == 0
+    # Rows stamped with the new calibrator are skipped on the next run.
+    for row in db.tables["wow_predictions"]:
+        row["calibration_version"] = "NEW_CALIBRATOR_V2"
+    again = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    assert again["routes"][0]["skipped_captured_for_active_artifact"] == 2
+
+
+def test_rows_from_another_artifact_with_the_same_calibrator_are_not_skipped():
+    db = _db(_nfl_snapshot("00000000-0000-0000-0000-00000000a001"))
+    _capture_two_theses(db)
+    db.tables["wow_prop_fitted_model_artifacts"][0]["model_artifact_version"] = "NEW_ARTIFACT_V2"
+    out = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
+    assert out["routes"][0]["skipped_captured_for_active_artifact"] == 0
 
 
 class _SlowMarket(_Market):

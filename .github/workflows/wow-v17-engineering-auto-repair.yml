@@ -115,6 +115,65 @@ jobs:
           jq -c '{targets: [.targets[] | {pr_number, head_sha, source_role}], deferred, can_execute}' \
             "$RUNNER_TEMP/hold-targets.json" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Delegate one stale App integration to keep-current
+        # Reuse the existing hourly controller and existing serialized App sync.
+        # No merge, approval, new writer or new scheduled workflow.
+        # GitHub sheds this cron (3 runs in ~48 h on 12-01/02), so also ride the
+        # QA/Release completions that already wake discover.
+        if: >-
+          (github.event_name == 'schedule' || github.event_name == 'workflow_run') &&
+          github.ref == 'refs/heads/main' &&
+          github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
+          steps.targets.outputs.has_targets == 'false'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Gates hold only at dispatch time: never stack a second queued sync.
+          active=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/wow-v17-engineering-pr-keep-current.yml/runs?per_page=20" |
+            jq -e '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$active" -ne 0 ]; then
+            echo "KEEP_CURRENT_ALREADY_ACTIVE:${active}; no dispatch. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          candidates=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces --arg repo "$GITHUB_REPOSITORY" '
+            if length == 0 or any(.[]; type != "array") then error("invalid PR inventory") else
+              add | map(select(.user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
+                .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+                (.head.ref | startswith("wow-engineering/exact-replay-")) and .auto_merge == null and
+                (.number | type == "number" and . > 0 and . == floor))) | sort_by(.number) | reverse | .[:3] | map(.number)
+            end')
+          for pr_number in $(jq -r '.[]' <<<"$candidates"); do
+            detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
+            if ! jq -e --arg repo "$GITHUB_REPOSITORY" --argjson n "$pr_number" '
+              .number == $n and .user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
+              .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+              (.head.ref | startswith("wow-engineering/exact-replay-")) and .auto_merge == null and
+              .mergeable_state == "behind" and (.head.sha | test("^[0-9a-f]{40}$"))' <<<"$detail" >/dev/null; then
+              continue
+            fi
+            sha=$(jq -r '.head.sha' <<<"$detail")
+            checks=$(gh api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
+            if ! jq -e --arg sha "$sha" '
+              .total_count == (.check_runs | length) and (.check_runs as $runs |
+              [["WOW required-three regression",15368],["WOW governed probability backend",15368],
+               ["WOW additional required regression",15368],["WOW Independent QA exact-head",5245832],
+               ["WOW Release Authority exact-head",5245853]] | all(.[]; . as $expected |
+                ($runs | map(select(.name == $expected[0] and .head_sha == $sha)) | sort_by(.id) | last) as $check |
+                $check.app.id == $expected[1] and $check.status == "completed" and $check.conclusion == "success"))' <<<"$checks" >/dev/null; then
+              continue
+            fi
+            if ! gh workflow run wow-v17-engineering-pr-keep-current.yml --repo "$GITHUB_REPOSITORY" --ref main -f pr_number="$pr_number"; then
+              echo "BRANCH_SYNC_HTTP_ERROR:dispatch:#${pr_number} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Keep-current dispatch accepted for #${pr_number}; synchronization not yet verified. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          done
+          echo "No eligible stale App integration selected. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+
   route-hold-findings:
     needs: discover
     if: needs.discover.outputs.has_targets == 'true'

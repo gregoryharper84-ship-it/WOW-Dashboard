@@ -255,10 +255,40 @@ jobs:
             ${{ runner.temp }}/wow-v17-qa-review-policy.json
             ${{ runner.temp }}/wow-v17-qa-review-policy.json.sha256
 
+      - name: Defer inference until exact-head regression evidence is ready
+        # #2136: Decide publishes nothing while required regression evidence is
+        # pending, so inference before that point is spent for no decision. Each
+        # head fans out to several workflow_run events; only the one that sees the
+        # evidence ready proceeds to Gemini. ready=false defers exactly like the
+        # existing pending path; any error fails closed.
+        id: readiness
+        continue-on-error: ${{ github.event_name == 'workflow_run' }}
+        timeout-minutes: 3
+        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          tool=artifacts/wow-engine/v17/independent_release_checks.py
+          pre="$RUNNER_TEMP/pre-inference-evidence.json"
+          python "$tool" gather --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" \
+            --expected-head "$HEAD_SHA" --legacy-review-policy > "$pre"
+          readiness=$(python "$tool" classify-release-readiness --evidence "$pre")
+          case "$(jq -er '.disposition' <<<"$readiness")" in
+            ready) echo "ready=true" >> "$GITHUB_OUTPUT" ;;
+            pending)
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::REVIEW_INFERENCE_DEFERRED_EVIDENCE_PENDING:$(jq -er '.pending_checks | join(", ")' <<<"$readiness")" ;;
+            *) echo "::error::RELEASE_READINESS_DISPOSITION_INVALID"; exit 1 ;;
+          esac
+
       - name: Require isolated adversarial-review credential
         id: review_credential
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           KEY_PRESENT: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY != '' }}
@@ -271,7 +301,7 @@ jobs:
       - name: Preflight independent semantic reviewer before inference
         id: preflight
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
@@ -291,7 +321,7 @@ jobs:
       - name: Capture complete exact-head source evidence
         id: capture
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -320,7 +350,7 @@ jobs:
       - name: Run isolated read-only Gemini semantic review
         id: review
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
@@ -337,7 +367,7 @@ jobs:
       - name: Recheck PR head and diff after review
         id: recheck
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -361,7 +391,7 @@ jobs:
       - name: Build versioned exact-head review artifact
         id: source_review
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           RESULT: ${{ steps.review.outputs.structured_output }}
@@ -386,7 +416,7 @@ jobs:
       - name: Upload short-lived exact-head review receipt
         id: source_review_artifact
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wow-v17-independent-source-review-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -449,6 +479,7 @@ jobs:
           REVIEW_MODE: ${{ steps.policy.outputs.mode }}
           GLOBAL_REVIEW_ACTIVE: ${{ steps.policy.outputs.global_review_active }}
           ZERO_CREDIT_ACTIVE: ${{ steps.policy.outputs.zero_credit_active }}
+          INFERENCE_READY: ${{ steps.readiness.outputs.ready }}
           SOURCE_REVIEW_ARTIFACT_ID: ${{ steps.source_review_artifact.outputs.artifact-id }}
         run: |
           set -euo pipefail
@@ -459,6 +490,12 @@ jobs:
             --qa-policy-json "$RUNNER_TEMP/wow-v17-qa-review-policy.json")
           [ "${GLOBAL_REVIEW_ACTIVE:-false}" != "true" ] || args+=(--current-review-active)
           [ "${ZERO_CREDIT_ACTIVE:-false}" != "true" ] || args+=(--zero-credit-policy-enabled)
+          if [ "$REVIEW_ACTIVE" = "true" ] && [ "${INFERENCE_READY:-}" = "false" ]; then
+            echo "count=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::RELEASE_QA_EVIDENCE_PENDING:inference deferred (no check published)"
+            echo "QA deferred until exact-head native regression completes; Gemini inference not spent. No QA check published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ "$REVIEW_ACTIVE" = "true" ]; then
             [[ "$SOURCE_REVIEW_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || {
               echo "::error::SOURCE_REVIEW_ARTIFACT_ID_MISSING"; exit 1;
@@ -497,6 +534,7 @@ jobs:
           POLICY_OUTCOME: ${{ steps.policy.outcome }}
           POLICY_RECEIPT_OUTCOME: ${{ steps.policy_receipt.outcome }}
           POLICY_ARTIFACT_OUTCOME: ${{ steps.policy_artifact.outcome }}
+          READINESS_OUTCOME: ${{ steps.readiness.outcome }}
           REVIEW_CREDENTIAL_OUTCOME: ${{ steps.review_credential.outcome }}
           PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
           CAPTURE_OUTCOME: ${{ steps.capture.outcome }}
@@ -517,8 +555,9 @@ jobs:
           decision="$RUNNER_TEMP/decisions/decision-$PR_NUMBER.json"
           if [ ! -s "$decision" ]; then
             failed_step=qa_decision_unavailable
-            for step in review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
+            for step in readiness review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
               case "$step" in
+                readiness) outcome="${READINESS_OUTCOME:-skipped}" ;;
                 review_credential) outcome="${REVIEW_CREDENTIAL_OUTCOME:-skipped}" ;;
                 policy) outcome="${POLICY_OUTCOME:-skipped}" ;;
                 preflight) outcome="${PREFLIGHT_OUTCOME:-skipped}" ;;
