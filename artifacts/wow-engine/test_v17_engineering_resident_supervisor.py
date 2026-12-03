@@ -17,6 +17,7 @@ from v17.engineering_resident_supervisor import (
     PENDING_DISPATCH_KEY,
     GitHubTransport,
     active_engineering_workflow,
+    bindable_repair_binding,
     dispatch_once,
     next_approved_issue,
     pending_pr_for_issue,
@@ -63,11 +64,12 @@ def open_pr_record(
 class FakeClient:
     def __init__(
         self, *, active=False, issue_open=True, open_pr=False,
-        open_pr_pages=None,
+        open_pr_pages=None, files=None,
     ):
         self.active = active
         self.issue_open = issue_open
         self.open_pr = open_pr
+        self.files = files or {}
         self.sent = []
         self.provider_state = "PROVIDER_ADMITTED"
         self.remote_clear = True
@@ -92,6 +94,9 @@ class FakeClient:
         if suffix.startswith("issues/"):
             return {"state": "open" if self.issue_open else "closed"}
         raise AssertionError(suffix)
+
+    def get_pull_request_files(self, number):
+        return [{"filename": path} for path in self.files.get(number, [])]
 
     def get_open_pull_request_page(self, page):
         self.open_pr_calls.append(page)
@@ -1242,3 +1247,89 @@ def test_resident_supervisor_triggers_cursor_reconciliation_and_resumes_after_re
     })
     assert client.remote_writer_clear() is True
     assert client.provider_admission() == "PROVIDER_ADMITTED"
+
+
+# --- AMRT adoption is executable through the existing repair-target inputs ---
+
+AMRT_ISSUE = {
+    "issue_number": 1021,
+    "severity": "P0",
+    "priority_rank": 1,
+    "execution_lane": "RAPID",
+    "rapid_stream": "ENGINEERING_AUTONOMY",
+    "lease_group": "P0_ENGINEERING_AUTONOMY",
+    "conflict_keys": ["ENGINEERING_AUTONOMY"],
+    "amrt_owned": True,
+    "amrt_accountable_owner": "gregoryharper84-ship-it",
+    "change_class": "B",
+    "can_execute": False,
+}
+AMRT_MANIFEST = {**MANIFEST, "restoration": [AMRT_ISSUE]}
+
+
+def repair_pr_record(number, *, paths=("docs/note.md",), issue_number=1021, draft=False):
+    return {
+        **open_pr_record(number, issue_number=issue_number, draft=draft),
+        "changed_files": len(paths),
+        "user": {"login": "wow-engineering[bot]"},
+        "base": {"ref": "main", "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+        "head": {
+            "sha": "a" * 40, "ref": f"engineering/app-{number}",
+            "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"},
+        },
+    }
+
+
+def amrt_client(*, prs=None, files=None):
+    rows = [] if prs is None else prs
+    return FakeClient(
+        open_pr_pages=[rows],
+        files=files if files is not None else {pr["number"]: ["docs/note.md"] for pr in rows},
+    )
+
+
+def test_amrt_incident_with_no_existing_pr_dispatches_a_first_repair():
+    client, store = amrt_client(), FakeRedis()
+    assert dispatch_once(client, store, AMRT_MANIFEST) == "DISPATCHED_TO_PROTECTED_ENGINEERING_WORKFLOW"
+    assert client.sent == [AMRT_ISSUE]
+
+
+def test_amrt_incident_with_one_bindable_pr_dispatches_instead_of_holding():
+    client = amrt_client(prs=[repair_pr_record(2940)])
+    store = FakeRedis()
+    assert dispatch_once(client, store, AMRT_MANIFEST) == "DISPATCHED_TO_PROTECTED_ENGINEERING_WORKFLOW"
+    assert client.sent == [AMRT_ISSUE]
+    # The PR number is not sent here: the worker re-resolves it from its own
+    # read-only inventory and binds through the existing repair_pr input.
+    assert bindable_repair_binding(client, 1021).pr_number == 2940
+
+
+def test_amrt_incident_with_only_a_trust_root_pr_still_holds():
+    paths = (".github/workflows/wow-engineering-24x7.yml",)
+    client = amrt_client(
+        prs=[repair_pr_record(2940, paths=paths)], files={2940: list(paths)},
+    )
+    assert dispatch_once(client, FakeRedis(), AMRT_MANIFEST) == "AWAITING_EXISTING_PR_REVIEW_OR_REPAIR"
+    assert not client.sent
+    binding = bindable_repair_binding(client, 1021)
+    assert binding.state == "NONE"
+    assert binding.referencing == 1
+
+
+def test_amrt_incident_with_two_bindable_prs_holds_for_owner_selection():
+    client = amrt_client(
+        prs=[repair_pr_record(2940), repair_pr_record(2941)],
+        files={2940: ["docs/a.md"], 2941: ["docs/b.md"]},
+    )
+    assert dispatch_once(client, FakeRedis(), AMRT_MANIFEST) == "AWAITING_EXISTING_PR_REVIEW_OR_REPAIR"
+    assert not client.sent
+    assert bindable_repair_binding(client, 1021).state == "AMBIGUOUS"
+
+
+def test_amrt_inventory_fault_holds_rather_than_opening_a_second_writer():
+    client = amrt_client(prs=[repair_pr_record(2940)])
+    client.fail_open_pr_page = 1
+    binding = bindable_repair_binding(client, 1021)
+    assert binding.state == "NONE"
+    assert binding.referencing == 1
+    assert dispatch_once(client, FakeRedis(), AMRT_MANIFEST) == "AWAITING_EXISTING_PR_REVIEW_OR_REPAIR"

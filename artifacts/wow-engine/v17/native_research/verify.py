@@ -1,6 +1,7 @@
 """Freshness and cross-source verification. Unverified or conflicting evidence fails closed."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Sequence
 
@@ -30,6 +31,58 @@ def results_freshness(rows: Sequence[ResultRow], now: datetime) -> dict[str, Any
             "unscored_past_dated": len(unscored_past),
             "latest_result_date": latest.isoformat() if latest else None,
             "as_of_date": today.isoformat()}
+
+
+_SEASON_RANGE = re.compile(r"(?<!\d)(\d{4})\s*[-\u2013\u2014_/]\s*(\d{2,4})(?!\d)")
+_SINGLE_YEAR = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+
+
+def _season_labels(text: str) -> list[str]:
+    """Span labels whose second year is the year after the first.
+
+    A date (``2024-11``) or a score (``2024-11``) matches the year range pattern
+    but is not a season, so it is not evidence either way.
+    """
+    labels = set()
+    for start, end in _SEASON_RANGE.findall(text or ""):
+        following = int(start) + 1
+        if len(end) == 2 and int(end) == following % 100:
+            labels.add(f"{start}-{end}")
+        elif len(end) == 4 and int(end) == following:
+            labels.add(f"{start}-{end[-2:]}")
+    return sorted(labels)
+
+
+def season_evidence(text: str, season: str | None) -> dict[str, Any]:
+    """Whether a feed document is about the season we must hydrate.
+
+    Only an explicit previous *span* season label (2025-26) makes a document
+    previous-season evidence, and only that status is rejected downstream. A
+    document that states no season, or names a bare four-digit year, stays
+    unverified (the existing ceiling): it is never assumed current and never
+    rejected on evidence it does not contain. Single-year seasons (NFL ``2026``)
+    therefore cannot be failed by a span label either.
+    """
+    raw = str(season or "").strip()
+    head = raw[:4]
+    if not head.isdigit():
+        return {"status": "SEASON_UNSTATED", "observed": []}
+    body = text or ""
+    if re.fullmatch(r"\d{4}", raw):
+        observed = sorted({m.group(1) for m in _SINGLE_YEAR.finditer(body)})
+        return {"status": "CURRENT_SEASON_NAMED" if head in observed else "SEASON_UNSTATED",
+                "observed": observed}
+    required = f"{head}-{str(int(head) + 1)[-2:]}"
+    observed = _season_labels(body)
+    if required in observed:
+        status = "CURRENT_SEASON_NAMED"
+    elif observed and all(token.split("-")[0] < head for token in observed):
+        status = "PRIOR_SEASON_ONLY"
+    elif observed:
+        status = "OTHER_SEASON_ONLY"
+    else:
+        status = "SEASON_UNSTATED"
+    return {"status": status, "observed": observed}
 
 
 def _similar(a: str, b: str) -> float:
