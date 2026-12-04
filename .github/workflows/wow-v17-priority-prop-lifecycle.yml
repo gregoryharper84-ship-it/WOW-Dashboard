@@ -277,7 +277,7 @@ jobs:
           fi
 
           settlement_failures=0
-          settlement_body="$(printf '{"routes":%s,"limit":20}' "${ROUTES_JSON}")"
+          settlement_body="$(printf '{"routes":%s,"limit":60}' "${ROUTES_JSON}")"
           if ! post_oidc_json "/v17/prop-priority-settlement-run" "${settlement_body}" "/tmp/${SPORT}-priority-settlement.json" 120; then
             settlement_failures=1
           else
