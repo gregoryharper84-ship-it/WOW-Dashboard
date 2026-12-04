@@ -42,6 +42,21 @@ BEGIN;
 
 SET LOCAL ROLE wow_quota_owner;
 
+-- Serialise the backfill against live quota traffic. A reserve (or consume)
+-- that commits while this UPDATE waits still evaluates its counting subquery
+-- against the snapshot taken before the wait: the row lock wait re-reads the
+-- quota_window row it is updating, but not the reservation rows the
+-- correlated count scans. Without a table lock, such a request is counted --
+-- or not counted -- as of the wrong moment and leaves reserved_count wrong
+-- (typically short by the reservation that committed mid-backfill, which the
+-- next fn_begin_consumption turns into a reserved_count >= 0 CHECK violation).
+-- ACCESS EXCLUSIVE here blocks fn_reserve, fn_begin_consumption, fn_release
+-- and fn_recover_unsent for the duration, so no reservation can move between
+-- the count and the write. Lock order matches the row-lock order those
+-- functions use (reservation, then quota_window).
+LOCK TABLE wow_reviewer_quota.reservation, wow_reviewer_quota.quota_window
+IN ACCESS EXCLUSIVE MODE;
+
 -- Make the column mean what it says for windows that already exist: an
 -- outstanding reservation is a row in state RESERVED, and nothing else.
 -- consumed_count is left exactly as it was, so no window gains spend
