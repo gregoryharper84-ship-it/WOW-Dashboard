@@ -109,3 +109,32 @@ def test_release_publishing_job_is_not_isolated():
     release = workflow["jobs"]["release"]
     assert "continue-on-error" not in release
     assert all("continue-on-error" not in json.dumps(s) for s in release["steps"])
+
+
+def test_publish_step_rechecks_live_state_immediately_before_the_post():
+    """#2837: resolved open at 02:30:08, merged at 02:31:01, and the publish step
+    stamped QA_REVIEW_EXECUTION_FAILED:recheck on the merged commit at 02:32:34.
+    The step must re-prove live state after the deferral check and before the
+    POST, and must stay fail-closed when that read is unavailable."""
+    publish = next(s for s in _steps(QA, "qa") if s["name"] == "Publish exact-head check")
+    assert publish["if"] == "always() && steps.target.outputs.pr_number != ''"
+    assert "continue-on-error" not in publish
+    env = publish["env"]
+    assert env["PR_NUMBER"] == "${{ steps.target.outputs.pr_number }}"
+    assert env["HEAD_SHA"] == "${{ steps.target.outputs.head_sha }}"
+    run = publish["run"]
+    # The state read must not ride the checks-only App token (no pull_requests
+    # scope): that read 403s and the gate would silently fall back to publish.
+    assert env["GH_TOKEN"] == "${{ steps.app_token.outputs.token }}"
+    assert env["PR_READ_TOKEN"] == "${{ github.token }}"
+    assert 'GH_TOKEN="${PR_READ_TOKEN:-}" gh api' in run
+    mint = next(s for s in _steps(QA, "qa") if s["name"] == "Mint checks-only App token")
+    assert mint["with"]["permission-checks"] == "write"
+    assert "permission-pull-requests" not in mint["with"]
+    assert run.index("publish-gate") > run.index("QA deferred until exact-head")
+    assert run.index("publish-gate") < run.index("check-runs")
+    assert run.index("disposition // empty") < run.index("check-runs")
+    # Neutral skips the POST and records the reason; an unreadable gate still
+    # publishes the fail-closed decision rather than silently withholding it.
+    assert "no QA check published" in run
+    assert "QA_PUBLISH_GATE_UNAVAILABLE" in run
