@@ -630,6 +630,14 @@ jobs:
             echo "QA deferred until exact-head native regression completes. No QA check published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # A decide step that wrote no decision file is not an authorising
+          # decision. Type it separately so the invariant code keeps its narrow
+          # meaning: a decision exists and claims execution or release authority.
+          decision_file="$RUNNER_TEMP/wow-v17-qa-terminal-decision.json"
+          if [ ! -f "$decision_file" ]; then
+            echo "::error::QA_DECISION_FILE_MISSING: $decision_file was not written; decide produced no terminal decision to publish."
+            exit 1
+          fi
           # Assert the fail-closed decision invariant before anything below can
           # exit 0. The deferral path above has no decision file; the gate's
           # neutral path does, and a neutral must never mask a decision that

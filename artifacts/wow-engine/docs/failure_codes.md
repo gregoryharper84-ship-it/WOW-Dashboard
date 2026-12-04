@@ -296,6 +296,7 @@ Emitted by `artifacts/wow-engine/v17/independent_release_checks.py` and the `wow
 | `QA_REVIEW_CANARY_SCOPE_MISMATCH` | independent QA canary | Canary receipt does not bind the exact admitted PR number and head SHA. | N/A |
 | `QA_REVIEW_CANARY_OWNER_AUTHORED` | independent QA canary | Owner-authored PR is not eligible for the ordinary inert canary path. | N/A |
 | `QA_REVIEW_CANARY_TRUST_ROOT` | independent QA canary | Trust-root changes are not eligible for the ordinary inert canary path. | N/A |
+| `QA_DECISION_FILE_MISSING` | independent QA | The decide step produced no terminal decision file for the exact head, so there is nothing to assert or publish; fails closed before the publish gate. Typed separately from `QA_DECISION_INVARIANT_VIOLATED`, which means a decision file exists and claims execution or release authority. | N/A |
 | `QA_DECISION_INVARIANT_VIOLATED` | independent QA | A QA decision file claimed merge/release or execution authority; nothing published. Asserted before the publish gate's neutral exit, so a neutralised run (closed, draft or moved head) still fails closed instead of skipping the invariant. | N/A |
 | `QA_CHECK_PUBLISH_FAILED` | independent QA | Creating the QA check run with the QA App token failed. | N/A |
 | `QA_REVIEW_EXECUTION_FAILED` | independent QA | Review capture, provider, receipt, or decision execution failed after an exact target was resolved; the QA App publishes a failure and a run-scoped outcome artifact is retained. Suffixed with the failed step. | N/A |

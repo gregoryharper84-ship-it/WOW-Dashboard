@@ -981,6 +981,37 @@ def test_publish_step_cannot_neutralize_away_the_decision_invariant(fake_gh):
     assert not (fake_gh / "get.log").exists()  # invariant precedes the live read
 
 
+def test_publish_reports_a_missing_decision_file_as_its_own_code(fake_gh):
+    """A decide step that wrote nothing is not an authorising decision.
+
+    The gate would resolve QA_SOURCE_PR_CLOSED here. The run must still fail
+    closed, but with the missing-file code rather than the invariant code,
+    which stays reserved for a decision that exists and claims authority.
+    """
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "closed", "draft": False,
+            "merged_at": "2026-12-04T02:31:01Z",
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="1")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "::error::QA_DECISION_FILE_MISSING" in proc.stdout
+    assert "QA_DECISION_INVARIANT_VIOLATED" not in proc.stdout
+    assert "no QA check published" not in proc.stdout
+    assert not (fake_gh / "gh.log").exists()   # no POST
+    assert not (fake_gh / "get.log").exists()  # missing-file check precedes the live read
+
+
 def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
     """The control for the gate above: nothing about an open exact head changes."""
     runner = fake_gh / "runner"
@@ -2537,11 +2568,14 @@ def test_release_review_policy_selector_rejects_unknown_activation(fake_gh):
 
 
 def test_publish_refuses_a_decision_that_claims_authority(fake_gh):
-    decisions = fake_gh / "runner" / "decisions"
-    decisions.mkdir(parents=True)
-    (decisions / "decision-7.json").write_text(json.dumps({**m.decision("qa", [], evidence()), "can_execute": True}))
+    runner = fake_gh / "runner"
+    runner.mkdir(parents=True, exist_ok=True)
+    # The publish step reads RUNNER_TEMP/wow-v17-qa-terminal-decision.json; write
+    # that file, not a decisions/ sibling, or the test only proves the missing path.
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(
+        json.dumps({**m.decision("qa", [], evidence()), "can_execute": True}))
     env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}", FAKE_GH_LOG=str(fake_gh / "gh.log"),
-               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(fake_gh / "runner"), GITHUB_STEP_SUMMARY=str(fake_gh / "s.md"))
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner), GITHUB_STEP_SUMMARY=str(fake_gh / "s.md"))
     proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")], env=env,
                           capture_output=True, text=True)
     assert proc.returncode != 0 and "::error::QA_DECISION_INVARIANT_VIOLATED" in proc.stdout
