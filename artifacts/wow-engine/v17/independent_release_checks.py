@@ -409,6 +409,36 @@ def _same_origin_pr(repo: str, number: int, live: object) -> bool:
     )
 
 
+def publish_gate(repo: str, *, pr: int, head: str, live: object) -> dict[str, Any]:
+    """Re-check live PR state immediately before the QA check POST.
+
+    Resolution runs before a multi-minute semantic review, so a target that was
+    an open exact head when it was resolved can merge, close, become a draft or
+    move while inference runs. A verdict posted on that dead head is not
+    evidence -- absence already blocks every live head -- so the caller resolves
+    neutral (no check published) instead of stamping a HOLD (observed
+    2026-12-04: ``QA_REVIEW_EXECUTION_FAILED:recheck`` on merged #2837 at
+    a8ebd771).
+
+    Only a proved same-origin, main-based PR whose reviewed head is no longer a
+    live open head is neutralized. Foreign, off-base, malformed or unreadable
+    identity stays strict so the caller still publishes its fail-closed
+    decision. This gate can only withhold a dead-head check; it can never turn
+    anything into a PASS.
+    """
+    if not _positive_int(pr) or SHA_RE.fullmatch(str(head or "")) is None:
+        return {"disposition": "publish"}
+    if not isinstance(live, dict) or not _same_origin_pr(repo, int(pr), live):
+        return {"disposition": "publish"}
+    if live.get("state") == "closed":
+        return {"disposition": "neutral", "reason": "QA_SOURCE_PR_CLOSED"}
+    if live.get("draft") is True and not live.get("merged_at"):
+        return {"disposition": "neutral", "reason": "QA_SOURCE_PR_DRAFT"}
+    if (live.get("head") or {}).get("sha") != head:
+        return {"disposition": "neutral", "reason": "QA_SOURCE_PR_HEAD_SUPERSEDED"}
+    return {"disposition": "publish"}
+
+
 def targets(repo: str, *, pr: str | None = None,
             workflow_run_prs: list[dict] | None = None,
             neutral_superseded: bool = False, fetch: Fetch = gh_fetch) -> dict[str, Any]:
@@ -919,6 +949,11 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--pr")
     t.add_argument("--workflow-run-prs", help="JSON array from github.event.workflow_run.pull_requests")
     t.add_argument("--neutral-superseded", action="store_true")
+    gate = sub.add_parser("publish-gate")
+    gate.add_argument("--repo", required=True)
+    gate.add_argument("--pr", required=True, type=int)
+    gate.add_argument("--head", required=True)
+    gate.add_argument("--live-json", required=True, type=Path)
     g = sub.add_parser("gather")
     g.add_argument("--repo", required=True)
     g.add_argument("--pr", required=True, type=int)
@@ -957,6 +992,10 @@ def main(argv: list[str] | None = None) -> int:
         prs = json.loads(args.workflow_run_prs) if args.workflow_run_prs else None
         print(json.dumps(targets(args.repo, pr=args.pr, workflow_run_prs=prs,
                                  neutral_superseded=args.neutral_superseded)))
+        return 0
+    if args.cmd == "publish-gate":
+        live = json.loads(Path(args.live_json).read_text())
+        print(json.dumps(publish_gate(args.repo, pr=args.pr, head=args.head, live=live), sort_keys=True))
         return 0
     if args.cmd == "resolve-qa-policy":
         try:
