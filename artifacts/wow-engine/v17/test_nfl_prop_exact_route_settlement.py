@@ -209,3 +209,48 @@ def test_overlay_preserves_governance_flags_and_support_registration():
     assert nfl_overlay.NFL_SUPPORTED.issubset(settlement.SUPPORTED_SETTLEMENT_ROUTES)
     assert settlement.settle_nfl_scalar is nfl_overlay.settle_nfl_scalar
     assert settlement.run_exact_route_settlement is nfl_overlay.run_exact_route_settlement
+
+
+def test_rows_that_cannot_settle_do_not_starve_the_bounded_batch(monkeypatch):
+    # Production 12-04 (#487): rows whose player has no official stat row for
+    # a final game stay held forever. Ordered only by kickoff, they refilled
+    # every 20-row batch and starved every later settleable row and game.
+    absent = [
+        dict(_prediction("RECEIVING_YARDS"), prediction_id=f"absent-{i}", player=f"Inactive Player {i}")
+        for i in range(3)
+    ]
+    present = dict(_prediction("RECEIVING_YARDS"), prediction_id="present-1")
+    rows = absent + [present]
+    snapshots = {}
+    for row in rows:
+        snap = _snapshot()
+        snap["role_status"] = dict(snap["role_status"], player=row["player"])
+        snapshots[row["prediction_id"]] = snap
+        row["source_snapshot_id"] = row["prediction_id"]
+    persisted = []
+    monkeypatch.setattr(nfl_overlay.scope_guard, "_eligible_forward_predictions",
+                        lambda *_a, **_k: [dict(r) for r in rows])
+    monkeypatch.setattr(settlement, "_existing_outcomes", lambda *_a, **_k: set())
+    monkeypatch.setattr(settlement, "_snapshots", lambda _db, ids: {i: snapshots[i] for i in ids})
+    monkeypatch.setattr(settlement, "_persist_outcome", lambda _db, outcome: persisted.append(outcome))
+
+    out = nfl_overlay.run_exact_route_settlement(
+        settlement.ExactRouteSettlementRequest(routes=["NFL:RECEIVING_YARDS"], limit=1),
+        db=object(), http_get=_get_factory(), now=NOW,
+    )
+
+    assert out["pending_predictions_considered"] == 1
+    assert out["settled_or_voided"] == 1
+    assert [r["prediction_id"] for r in out["results"]] == ["present-1"]
+    assert len(persisted) == 1 and persisted[0]["prediction_id"] == "present-1"
+    assert out["can_execute"] is False
+
+
+def test_queue_order_falls_back_when_official_stats_are_unavailable(monkeypatch):
+    rows = [dict(_prediction("RECEIVING_YARDS"), prediction_id=f"row-{i}") for i in range(3)]
+
+    def failing_get(url, **_kwargs):
+        raise RuntimeError("source down")
+
+    ordered = nfl_overlay._settleable_first(rows, http_get=failing_get, now=NOW)
+    assert [r["prediction_id"] for r in ordered] == ["row-0", "row-1", "row-2"]

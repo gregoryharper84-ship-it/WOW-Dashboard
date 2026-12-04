@@ -98,7 +98,8 @@ jobs:
         # Automatic callbacks are checks on protected main, not the PR head.
         # An unreadable/invalid source publishes no QA check and must not
         # fail main (Render's checksPass trigger, retired 2026-11-25, no longer
-        # gates it). Manual dispatch still fails hard.
+        # gates it). Manual dispatch still fails hard on an unreadable or
+        # invalid source.
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
@@ -111,24 +112,28 @@ jobs:
           set -euo pipefail
           tool=artifacts/wow-engine/v17/independent_release_checks.py
           if [ "$EVENT" = "workflow_dispatch" ]; then
-            resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" --pr "$INPUT_PR")
             if [ -n "${INPUT_HEAD_SHA:-}" ]; then
               [[ "$INPUT_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::QA_INPUT_HEAD_SHA_INVALID"; exit 1; }
-              jq -e --arg sha "$INPUT_HEAD_SHA" '.targets | length == 1 and .[0].head == $sha' <<<"$resolved" >/dev/null || { echo "::error::QA_INPUT_HEAD_SHA_STALE"; exit 1; }
             fi
+            selector=(--pr "$INPUT_PR")
           elif [ "$EVENT" = "workflow_run" ] && [ "${WR_PRS:-[]}" != "[]" ] && [ "${WR_PRS:-null}" != "null" ]; then
-            resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" --workflow-run-prs "$WR_PRS" --neutral-superseded)
+            selector=(--workflow-run-prs "$WR_PRS")
           else
-            # The job if above skips a workflow_run whose pull_requests array is
-            # empty. Reaching this branch means the guard was bypassed; still
-            # refuse to guess a PR or publish a check.
+            # Protected pre-admission skips a workflow_run without a PR; if that
+            # is ever bypassed, guess nothing and publish nothing.
             echo "::error::QA_TARGETS_UNRESOLVED: workflow_run PR identity is missing"
             exit 1
           fi
-          if [ "$EVENT" = "workflow_run" ] && [ "$(jq -r '.disposition // empty' <<<"$resolved")" = "neutral" ]; then
-            reason=$(jq -r '.reason // "QA_SOURCE_PR_HEAD_SUPERSEDED"' <<<"$resolved")
-            echo "::notice::${reason}: no QA check published (QA_SOURCE_PR_HEAD_SUPERSEDED or QA_SOURCE_PR_DRAFT)."
+          # State-gated for every event: a proved closed, moved or draft exact head
+          # resolves neutral (QA_SOURCE_PR_HEAD_SUPERSEDED / QA_SOURCE_PR_CLOSED /
+          # QA_SOURCE_PR_DRAFT), so no check is published and absence still blocks.
+          resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" "${selector[@]}" --neutral-superseded)
+          if [ "$(jq -r '.disposition // empty' <<<"$resolved")" = "neutral" ]; then
+            echo "::notice::$(jq -r .reason <<<"$resolved"): no QA check published."
             exit 0
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "${INPUT_HEAD_SHA:-}" ]; then
+            jq -e --arg sha "$INPUT_HEAD_SHA" '.targets | length == 1 and .[0].head == $sha' <<<"$resolved" >/dev/null || { echo "::error::QA_INPUT_HEAD_SHA_STALE"; exit 1; }
           fi
           if [ "$(jq '.errors | length' <<<"$resolved")" != "0" ]; then
             echo "::error::QA_TARGETS_UNRESOLVED: $(jq -c .errors <<<"$resolved")"
@@ -610,12 +615,43 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          # The minted App token is checks-only and cannot read a pull request.
+          # Read the live state with the workflow token, the same credential the
+          # resolve/readiness steps already read pulls with; otherwise the gate
+          # 403s and silently falls back to publishing the HOLD.
+          PR_READ_TOKEN: ${{ github.token }}
           DECIDE_OUTCOME: ${{ steps.decide.outcome }}
           DECIDE_COUNT: ${{ steps.decide.outputs.count }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
           set -euo pipefail
           if [ "${DECIDE_COUNT:-}" = "0" ] && [ "${DECIDE_OUTCOME:-}" = "success" ]; then
             echo "QA deferred until exact-head native regression completes. No QA check published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Resolution precedes the multi-minute semantic review, so re-check the
+          # live PR state immediately before the POST. A head that merged, closed,
+          # became a draft or moved during review is not a live target: absence
+          # already blocks, and a verdict on a dead head is not evidence (#2837:
+          # resolved open at 02:30:08, merged at 02:31:01, and this step published
+          # QA_REVIEW_EXECUTION_FAILED:recheck on the merged commit). Unreadable or
+          # unproved state is never a neutral shortcut: it still publishes the
+          # fail-closed decision.
+          gate='{"disposition":"publish"}'
+          live="$RUNNER_TEMP/qa-live-pr-state.json"
+          if [ -n "${PR_NUMBER:-}" ] && [ -n "${HEAD_SHA:-}" ]; then
+            if ! { GH_TOKEN="${PR_READ_TOKEN:-}" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" >"$live" \
+                   && gate=$(python artifacts/wow-engine/v17/independent_release_checks.py publish-gate \
+                        --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --head "$HEAD_SHA" --live-json "$live"); }; then
+              gate='{"disposition":"publish"}'
+              echo "::warning::QA_PUBLISH_GATE_UNAVAILABLE: live PR state unreadable; publishing the fail-closed HOLD."
+            fi
+          fi
+          if [ "$(jq -r '.disposition // empty' <<<"$gate")" = "neutral" ]; then
+            reason=$(jq -r '.reason // "QA_SOURCE_PR_CLOSED"' <<<"$gate")
+            echo "::notice::${reason}: no QA check published."
+            echo "${reason}: target is no longer a live head; no QA check published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
