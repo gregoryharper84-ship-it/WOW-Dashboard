@@ -307,6 +307,52 @@ def settle_nfl_scalar(
     return result
 
 
+def _settleable_first(
+    rows: list[dict[str, Any]],
+    *,
+    http_get: Callable[..., Any],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Order a bounded settlement batch so held rows cannot starve it.
+
+    Queue order only: a row whose player already has an official stat row for
+    its game goes ahead of rows that will hold. Holds are unchanged (a missing
+    player row still holds; never zero or void). On any source error the
+    original kickoff order is kept.
+    """
+    seasons = {
+        str(row.get("event_id") or "")[:4]
+        for row in rows
+        if route_key(row.get("sport"), row.get("stat_type")) in NFL_SUPPORTED
+    }
+    present: set[tuple[str, str]] = set()
+    games: set[str] = set()
+    try:
+        for token in sorted(seasons):
+            if not token.isdigit():
+                continue
+            stats, _digest = nfl_hydration._cached_nflverse_rows(
+                int(token), http_get=http_get, now_ts=now.timestamp()
+            )
+            for stat in stats:
+                game_id = str(stat.get("game_id") or "").strip()
+                games.add(game_id)
+                present.add((game_id, nfl_hydration._name_key(_nfl_row_name(stat))))
+    except Exception:  # noqa: BLE001 - ordering is advisory; keep kickoff order
+        return list(rows)
+
+    def rank(row: Mapping[str, Any]) -> int:
+        if route_key(row.get("sport"), row.get("stat_type")) not in NFL_SUPPORTED:
+            return 1
+        game_id = str(row.get("event_id") or "").strip()
+        if game_id not in games:
+            return 1
+        name = nfl_hydration._name_key(str(row.get("player") or ""))
+        return 0 if (game_id, name) in present else 2
+
+    return sorted(rows, key=rank)
+
+
 def run_exact_route_settlement(
     req: settlement.ExactRouteSettlementRequest,
     *,
@@ -331,10 +377,11 @@ def run_exact_route_settlement(
     ) if supported_requested else []
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     existing = settlement._existing_outcomes(db, ids) if ids else set()
-    pending = [
-        row for row in predictions
-        if str(row.get("prediction_id")) not in existing
-    ][: req.limit]
+    pending = _settleable_first(
+        [row for row in predictions if str(row.get("prediction_id")) not in existing],
+        http_get=http_get,
+        now=now,
+    )[: req.limit]
     snapshot_ids = [
         str(row["source_snapshot_id"])
         for row in pending
