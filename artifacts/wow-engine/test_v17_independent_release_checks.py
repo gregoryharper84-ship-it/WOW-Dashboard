@@ -1017,21 +1017,33 @@ def test_publish_reports_an_unreadable_decision_file_as_its_own_code(fake_gh, co
     """An empty or malformed decision file is not an authority claim.
 
     Only a well-formed decision that sets can_execute or
-    merge_or_release_authorized keeps QA_DECISION_INVARIANT_VIOLATED.
+    merge_or_release_authorized keeps QA_DECISION_INVARIANT_VIOLATED. The live
+    PR is closed, so a shape check placed after the gate's neutral exit would
+    exit 0 and never reach this code; the assertion must bite before the read.
     """
     runner = fake_gh / "runner"
-    runner.mkdir(parents=True, exist_ok=True)
+    (runner / "decisions").mkdir(parents=True, exist_ok=True)
+    live = {"number": 7, "state": "closed", "draft": False,
+            "merged_at": "2026-12-04T02:31:01Z",
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
     (runner / "wow-v17-qa-terminal-decision.json").write_text(content)
     env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
-               FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
                GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
-               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token")
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="1")
     proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
                           cwd=ROOT, env=env, capture_output=True, text=True)
     assert proc.returncode != 0
     assert "::error::QA_DECISION_FILE_UNREADABLE" in proc.stdout
     assert "QA_DECISION_INVARIANT_VIOLATED" not in proc.stdout
-    assert not (fake_gh / "gh.log").exists()
+    assert "no QA check published" not in proc.stdout
+    assert not (fake_gh / "gh.log").exists()   # no POST
+    assert not (fake_gh / "get.log").exists()  # shape check precedes the live read
 
 
 def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
