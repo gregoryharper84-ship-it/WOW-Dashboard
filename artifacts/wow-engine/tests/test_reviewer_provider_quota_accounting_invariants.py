@@ -64,7 +64,9 @@ def test_admission_judges_outstanding_plus_spent():
         f"{name}: fn_reserve must admit only while outstanding + spent is under the "
         "window limit; a consumed unit is never refunded and must still count"
     )
-    assert not ADMITS_ON_CHARGES_ALONE.search(sql), (
+    # Strip the correct sum first: untrimmed, its second operand also reads as a
+    # bare ``reserved_count < limit_count``.
+    assert not ADMITS_ON_CHARGES_ALONE.search(ADMITS_BELOW_LIMIT.sub(" ", sql)), (
         f"{name}: admission is back to counting charges alone, which counts spend as "
         "outstanding and makes the two counters mean the same thing"
     )
