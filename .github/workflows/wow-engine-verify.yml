@@ -82,13 +82,26 @@ jobs:
           echo "shard ${{ matrix.shard }} file count=$(wc -l < "$RUNNER_TEMP/wow-engine-shard.txt")"
           cat "$RUNNER_TEMP/wow-engine-shard.txt"
       - name: Run full-coverage shard
+        id: pytest
         run: |
           mapfile -t tests < "$RUNNER_TEMP/wow-engine-shard.txt"
           if [ "${#tests[@]}" -eq 0 ]; then
             echo "No files assigned to shard; fail closed."
             exit 1
           fi
-          python -m pytest -q --tb=short -rs "${tests[@]}"
+          python -m pytest -q --tb=short -rs "${tests[@]}" --junitxml="$RUNNER_TEMP/pytest-results.xml"
+      - name: Publish pytest summary
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: dorny/test-reporter@a43b3a5f7366b97d083190328d2c652e1a8b6aa2 # v3.0.0
+        with:
+          name: Pytest
+          path: ${{ runner.temp }}/pytest-results.xml
+          reporter: python-xunit
+          report-title: Pytest results
+          list-suites: failed
+          list-tests: failed
+          use-actions-summary: 'true'
 
   agent-runtime-integration:
     name: WOW durable Agent Runtime integration
