@@ -643,6 +643,13 @@ jobs:
           # neutral path does, and a neutral must never mask a decision that
           # authorises execution or release.
           for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
+            # An empty or malformed file is a broken decide step, not an
+            # authority claim. Type it separately; the invariant below stays
+            # reserved for a well-formed decision that actually claims authority.
+            if ! jq -e 'type == "object" and (.can_execute | type) == "boolean" and (.merge_or_release_authorized | type) == "boolean"' "$decision" >/dev/null 2>&1; then
+              echo "::error::QA_DECISION_FILE_UNREADABLE: $decision is empty, malformed or missing boolean can_execute/merge_or_release_authorized."
+              exit 1
+            fi
             jq -e '.can_execute == false and .merge_or_release_authorized == false' "$decision" >/dev/null || {
               echo "::error::QA_DECISION_INVARIANT_VIOLATED: $decision"; exit 1; }
           done

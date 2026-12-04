@@ -1012,6 +1012,28 @@ def test_publish_reports_a_missing_decision_file_as_its_own_code(fake_gh):
     assert not (fake_gh / "get.log").exists()  # missing-file check precedes the live read
 
 
+@pytest.mark.parametrize("content", ["", "{not json", "{}"])
+def test_publish_reports_an_unreadable_decision_file_as_its_own_code(fake_gh, content):
+    """An empty or malformed decision file is not an authority claim.
+
+    Only a well-formed decision that sets can_execute or
+    merge_or_release_authorized keeps QA_DECISION_INVARIANT_VIOLATED.
+    """
+    runner = fake_gh / "runner"
+    runner.mkdir(parents=True, exist_ok=True)
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(content)
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "::error::QA_DECISION_FILE_UNREADABLE" in proc.stdout
+    assert "QA_DECISION_INVARIANT_VIOLATED" not in proc.stdout
+    assert not (fake_gh / "gh.log").exists()
+
+
 def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
     """The control for the gate above: nothing about an open exact head changes."""
     runner = fake_gh / "runner"
