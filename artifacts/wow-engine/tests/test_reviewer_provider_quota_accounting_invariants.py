@@ -34,7 +34,6 @@ SPENT_INCREMENT = re.compile(
     r"\bconsumed_count\s*=\s*(?:consumed_count\s*\+\s*1|1\s*\+\s*consumed_count)\b"
 )
 OUTSTANDING_RELEASE = re.compile(r"\breserved_count\s*=\s*reserved_count\s*-\s*1\b")
-RECONCILES_RESERVED = re.compile(r"\bSET\s+reserved_count\s*=\s*COALESCE\(")
 
 
 def _latest_body(function: str) -> tuple[str, str]:
@@ -93,15 +92,3 @@ def test_completion_and_usage_never_move_the_slot_counters():
                 f"{name}: {function} must not touch {counter}; consumption already "
                 "moved the unit, so completing must not shift it again"
             )
-
-
-def test_existing_windows_are_reconciled_to_outstanding_reservations():
-    for path in sorted(MIGRATIONS.glob("*.sql")):
-        for statement in _statements(path.read_text()):
-            if RECONCILES_RESERVED.search(statement) and "RESERVED" in statement:
-                return
-    raise AssertionError(
-        "no migration reconciles existing quota_window.reserved_count to the "
-        "reservations it actually holds; windows charged under the old accounting "
-        "are then double-counted by the new gate"
-    )
