@@ -16,6 +16,7 @@ publication, ranking, promotion, registration, or execution authority.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import re
 import sys
 from typing import Any, Callable, Mapping
 
@@ -307,6 +308,11 @@ def settle_nfl_scalar(
     return result
 
 
+# nflverse canonical game id, e.g. 2026_12_PHI_DAL. Other event ids (ESPN
+# numbers, probes) never select a season file.
+_CANONICAL_GAME_ID = re.compile(r"^(\d{4})_\d{2}_[A-Z]{2,3}_[A-Z]{2,3}$")
+
+
 def _settleable_first(
     rows: list[dict[str, Any]],
     *,
@@ -317,29 +323,30 @@ def _settleable_first(
 
     Queue order only: a row whose player already has an official stat row for
     its game goes ahead of rows that will hold. Holds are unchanged (a missing
-    player row still holds; never zero or void). On any source error the
-    original kickoff order is kept.
+    player row still holds; never zero or void). Only canonical nflverse game
+    ids select a season file; rows of a season whose stats cannot be read keep
+    their kickoff order.
     """
-    seasons = {
-        str(row.get("event_id") or "")[:4]
-        for row in rows
-        if route_key(row.get("sport"), row.get("stat_type")) in NFL_SUPPORTED
-    }
+    seasons: set[int] = set()
+    for row in rows:
+        if route_key(row.get("sport"), row.get("stat_type")) not in NFL_SUPPORTED:
+            continue
+        match = _CANONICAL_GAME_ID.match(str(row.get("event_id") or "").strip())
+        if match:
+            seasons.add(int(match.group(1)))
     present: set[tuple[str, str]] = set()
     games: set[str] = set()
-    try:
-        for token in sorted(seasons):
-            if not token.isdigit():
-                continue
+    for season in sorted(seasons):
+        try:
             stats, _digest = nfl_hydration._cached_nflverse_rows(
-                int(token), http_get=http_get, now_ts=now.timestamp()
+                season, http_get=http_get, now_ts=now.timestamp()
             )
-            for stat in stats:
-                game_id = str(stat.get("game_id") or "").strip()
-                games.add(game_id)
-                present.add((game_id, nfl_hydration._name_key(_nfl_row_name(stat))))
-    except Exception:  # noqa: BLE001 - ordering is advisory; keep kickoff order
-        return list(rows)
+        except Exception:  # noqa: BLE001 - an unreadable season only loses its own priority
+            continue
+        for stat in stats:
+            game_id = str(stat.get("game_id") or "").strip()
+            games.add(game_id)
+            present.add((game_id, nfl_hydration._name_key(_nfl_row_name(stat))))
 
     def rank(row: Mapping[str, Any]) -> int:
         if route_key(row.get("sport"), row.get("stat_type")) not in NFL_SUPPORTED:
