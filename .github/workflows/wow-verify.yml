@@ -152,7 +152,20 @@ jobs:
           print("wow_session_exposure schema initialized")
           PY
       - name: Run isolated required-three shard
-        run: python -m pytest "${{ matrix.suite }}" -q --tb=short -rs
+        id: pytest
+        run: python -m pytest "${{ matrix.suite }}" -q --tb=short -rs --junitxml="$RUNNER_TEMP/pytest-results.xml"
+      - name: Publish pytest summary
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: dorny/test-reporter@a43b3a5f7366b97d083190328d2c652e1a8b6aa2 # v3.0.0
+        with:
+          name: Pytest
+          path: ${{ runner.temp }}/pytest-results.xml
+          reporter: python-xunit
+          report-title: Pytest results
+          list-suites: failed
+          list-tests: failed
+          use-actions-summary: 'true'
 
   required-three:
     name: WOW required-three regression
@@ -218,7 +231,20 @@ jobs:
           print("wow_session_exposure schema initialized")
           PY
       - name: Run isolated additional regression shard
-        run: python -m pytest "${{ matrix.suite }}" -q --tb=short -rs
+        id: pytest
+        run: python -m pytest "${{ matrix.suite }}" -q --tb=short -rs --junitxml="$RUNNER_TEMP/pytest-results.xml"
+      - name: Publish pytest summary
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: dorny/test-reporter@a43b3a5f7366b97d083190328d2c652e1a8b6aa2 # v3.0.0
+        with:
+          name: Pytest
+          path: ${{ runner.temp }}/pytest-results.xml
+          reporter: python-xunit
+          report-title: Pytest results
+          list-suites: failed
+          list-tests: failed
+          use-actions-summary: 'true'
 
   additional-required:
     name: WOW additional required regression
