@@ -136,4 +136,22 @@ def test_worker_requirements_pin_langgraph_and_postgres_checkpoint_ranges():
     text = REQUIREMENTS.read_text()
     assert "langgraph>=1.2.12,<2.0.0" in text
     assert "langgraph-checkpoint-postgres>=3.1.2,<4.0.0" in text
-    assert "opentelemetry-api>=1.45.0,<2.0.0" in text
+    assert "opentelemetry-api>=1.45.0,<1.46.0" in text
+
+
+def test_fastapi_native_telemetry_compatible_with_installed_opentelemetry():
+    if find_spec("fastapi") is None:
+        pytest.skip("requires web stack")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    probe = FastAPI()
+
+    @probe.get("/ping")
+    def _ping():
+        return {"ok": True}
+
+    with TestClient(probe) as client:
+        resp = client.get("/ping")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
