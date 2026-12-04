@@ -48,6 +48,23 @@ def _strip_espn(value: Any) -> str:
     return token.removeprefix("espn-").strip()
 
 
+def _team_name(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _team_matches(row: Mapping[str, Any], role: str, alias: str) -> bool:
+    """Accept exact source ID or full display name, never a guessed alias."""
+    team_id = _strip_espn(row.get(f"{role}_id"))
+    if not team_id.isascii() or not team_id.isdecimal():
+        return False
+    token = _strip_espn(alias)
+    if token.isascii() and token.isdecimal():
+        return token == team_id
+    if alias.strip().startswith("espn-"):
+        return False
+    return bool(_team_name(alias)) and _team_name(alias) == _team_name(row.get(f"{role}_display_name"))
+
+
 def schedule_season_year(event_time: datetime) -> int:
     """SportsDataverse NBA schedule assets use the season-ending year."""
     return event_time.year + 1 if event_time.month >= 7 else event_time.year
@@ -104,13 +121,15 @@ def resolve_nba_current_event_identity(
         row for row in rows
         if isinstance(row, Mapping)
         and str(row.get("game_date") or row.get("date") or "")[:10] in candidate_dates
-        and _strip_espn(row.get("home_id")) == home_id
-        and _strip_espn(row.get("away_id")) == away_id
+        and _team_matches(row, "home", home_team_alias)
+        and _team_matches(row, "away", away_team_alias)
+        and _strip_espn(row.get("home_id")) != _strip_espn(row.get("away_id"))
         and str(row.get("game_id") or row.get("id") or "").strip()
     ]
 
     ids = {
-        str(row.get("game_id") or row.get("id") or "").strip()
+        (str(row.get("game_id") or row.get("id") or "").strip(),
+         _strip_espn(row.get("home_id")), _strip_espn(row.get("away_id")))
         for row in matches
     }
     if not ids:
@@ -118,7 +137,7 @@ def resolve_nba_current_event_identity(
     if len(ids) != 1:
         raise NBAEventIdentityError("NBA_CANONICAL_EVENT_AMBIGUOUS")
 
-    event_id = next(iter(ids))
+    event_id, home_id, away_id = next(iter(ids))
     selected = next(
         row for row in matches
         if str(row.get("game_id") or row.get("id") or "").strip() == event_id
