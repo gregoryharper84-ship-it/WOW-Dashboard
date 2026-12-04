@@ -254,3 +254,28 @@ def test_queue_order_falls_back_when_official_stats_are_unavailable(monkeypatch)
 
     ordered = nfl_overlay._settleable_first(rows, http_get=failing_get, now=NOW)
     assert [r["prediction_id"] for r in ordered] == ["row-0", "row-1", "row-2"]
+
+
+def test_non_canonical_event_id_does_not_disable_queue_order():
+    # Production 12-04 04:45 UTC: an eligible row with an ESPN event id
+    # ("401872947") made the season token "4018"; that download failed and
+    # the whole batch fell back to kickoff order (held 20, settled 0).
+    junk = [
+        dict(_prediction("RECEIVING_YARDS"), prediction_id="espn-id", event_id="401872947", player="X"),
+        dict(_prediction("RECEIVING_YARDS"), prediction_id="probe", event_id="SYNTHETIC-NFL-PROBE", player="Y"),
+        dict(_prediction("RECEIVING_YARDS"), prediction_id="absent", player="Inactive Player"),
+    ]
+    present = dict(_prediction("RECEIVING_YARDS"), prediction_id="present")
+    seasons_fetched = []
+
+    def get(url, **_kwargs):
+        if "stats_player_week_" in url:
+            seasons_fetched.append(url.rsplit("_", 1)[-1])
+            if not url.endswith("_2026.csv"):
+                raise RuntimeError("404")
+        return _get_factory()(url)
+
+    ordered = nfl_overlay._settleable_first(junk + [present], http_get=get, now=NOW)
+    assert ordered[0]["prediction_id"] == "present"
+    assert ordered[-1]["prediction_id"] == "absent"
+    assert seasons_fetched == ["2026.csv"]
