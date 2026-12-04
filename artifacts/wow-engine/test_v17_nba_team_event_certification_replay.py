@@ -862,3 +862,47 @@ def test_holdout_boundary_drift_blocks_numerical_replay():
     assert report["probability_publishable"] is False
     assert report["can_execute"] is False
 
+
+def test_nba_numerical_replay_uses_registered_pair_not_newer_challenger():
+    tables = _fixture()
+    artifacts = tables["wow_basketball_team_event_model_artifacts"]
+    calibrators = tables["wow_basketball_team_event_calibrators"]
+    registered = artifacts[0]["model_artifact_version"]
+    registered_calibrator = calibrators[0]["calibrator_version"]
+    artifacts.append({
+        **artifacts[0],
+        "model_artifact_version": "UNREGISTERED_CHALLENGER",
+        "created_at": "2026-12-03T13:33:21+00:00",
+    })
+    calibrators.append({
+        **calibrators[0],
+        "calibrator_version": "UNREGISTERED_CALIBRATOR",
+        "created_at": "2026-12-03T13:33:21+00:00",
+    })
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    assert report["model_artifact_version"] == registered
+    assert report["calibrator_version"] == registered_calibrator
+    assert report["certification_binding_valid"] is True
+    assert report["numerical_replay_status"] == "PASS"
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_nba_numerical_replay_does_not_substitute_for_missing_registered_artifact():
+    tables = _fixture()
+    artifacts = tables["wow_basketball_team_event_model_artifacts"]
+    artifacts[0] = {**artifacts[0], "model_artifact_version": "UNREGISTERED_CHALLENGER"}
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    assert report["status"] == "CANDIDATE_ARTIFACT_MISSING"
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_nba_numerical_replay_does_not_substitute_for_missing_registered_calibrator():
+    tables = _fixture()
+    calibrators = tables["wow_basketball_team_event_calibrators"]
+    calibrators[0] = {**calibrators[0], "calibrator_version": "UNREGISTERED_CALIBRATOR"}
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    assert report["status"] == "CALIBRATOR_MISSING"
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False

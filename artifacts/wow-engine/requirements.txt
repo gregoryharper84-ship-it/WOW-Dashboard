@@ -1,4 +1,4 @@
-fastapi>=0.110
+fastapi>=0.110,<0.121  # 0.121+ native telemetry calls opentelemetry._logs.get_logger with positional args incompatible with opentelemetry-api 1.45.x
 uvicorn[standard]>=0.29
 numpy>=1.26
 scipy>=1.11,<2
