@@ -123,6 +123,14 @@ def test_publish_step_rechecks_live_state_immediately_before_the_post():
     assert env["PR_NUMBER"] == "${{ steps.target.outputs.pr_number }}"
     assert env["HEAD_SHA"] == "${{ steps.target.outputs.head_sha }}"
     run = publish["run"]
+    # The state read must not ride the checks-only App token (no pull_requests
+    # scope): that read 403s and the gate would silently fall back to publish.
+    assert env["GH_TOKEN"] == "${{ steps.app_token.outputs.token }}"
+    assert env["PR_READ_TOKEN"] == "${{ github.token }}"
+    assert 'GH_TOKEN="${PR_READ_TOKEN:-}" gh api' in run
+    mint = next(s for s in _steps(QA, "qa") if s["name"] == "Mint checks-only App token")
+    assert mint["with"]["permission-checks"] == "write"
+    assert "permission-pull-requests" not in mint["with"]
     assert run.index("publish-gate") > run.index("QA deferred until exact-head")
     assert run.index("publish-gate") < run.index("check-runs")
     assert run.index("disposition // empty") < run.index("check-runs")

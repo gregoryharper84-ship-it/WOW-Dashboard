@@ -615,6 +615,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          # The minted App token is checks-only and cannot read a pull request.
+          # Read the live state with the workflow token, the same credential the
+          # resolve/readiness steps already read pulls with; otherwise the gate
+          # 403s and silently falls back to publishing the HOLD.
+          PR_READ_TOKEN: ${{ github.token }}
           DECIDE_OUTCOME: ${{ steps.decide.outcome }}
           DECIDE_COUNT: ${{ steps.decide.outputs.count }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
@@ -636,7 +641,7 @@ jobs:
           gate='{"disposition":"publish"}'
           live="$RUNNER_TEMP/qa-live-pr-state.json"
           if [ -n "${PR_NUMBER:-}" ] && [ -n "${HEAD_SHA:-}" ]; then
-            if ! { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" >"$live" \
+            if ! { GH_TOKEN="${PR_READ_TOKEN:-}" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" >"$live" \
                    && gate=$(python artifacts/wow-engine/v17/independent_release_checks.py publish-gate \
                         --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --head "$HEAD_SHA" --live-json "$live"); }; then
               gate='{"disposition":"publish"}'

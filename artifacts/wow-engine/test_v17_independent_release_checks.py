@@ -935,15 +935,19 @@ def test_publish_step_withholds_the_check_when_the_pr_merged_during_review(fake_
         m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
     env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
                FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
-               FAKE_GH_JSON_ONLY="1",
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
                GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
                GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
                PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
     proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
                           cwd=ROOT, env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "::notice::QA_SOURCE_PR_CLOSED: no QA check published." in proc.stdout
     assert not (fake_gh / "gh.log").exists()
+    reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
+    assert [read["path"] for read in reads] == [f"repos/{REPO}/pulls/7"]
+    assert reads[0]["token"] == "workflow-read-token"  # never the checks-only App token
 
 
 def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
@@ -958,9 +962,10 @@ def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
         m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
     env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
                FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
-               FAKE_GH_JSON_ONLY="1",
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
                GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
                GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
                PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
     proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
                           cwd=ROOT, env=env, capture_output=True, text=True)
@@ -968,6 +973,9 @@ def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
     posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
     assert len(posted) == 1
     assert posted[0]["payload"]["conclusion"] == "failure"
+    reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
+    assert reads[0]["path"] == f"repos/{REPO}/pulls/7"
+    assert reads[0]["token"] == "workflow-read-token"
 
 
 @pytest.mark.parametrize("change", [
@@ -1609,6 +1617,9 @@ if "--method" in args:
 path = args[-1]
 routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
 status, body = routes.get(path, [404, {"message": "Not Found"}])
+if os.environ.get("FAKE_GH_GET_LOG"):
+    with open(os.environ["FAKE_GH_GET_LOG"], "a") as fh:
+        fh.write(json.dumps({"path": path, "token": os.environ.get("GH_TOKEN")}) + "\n")
 if os.environ.get("FAKE_GH_JSON_ONLY") == "1":
     print(json.dumps(body))
 else:
