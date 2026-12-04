@@ -9,6 +9,12 @@ against charged every reserve -- including in-place renewals -- and never
 returned the unit on consumption, so a window looked fully spent while nothing
 was in flight.
 
+Each assertion names the behaviour a revert would change, and tolerates
+whitespace, column order and operand order, so reformatting a function does not
+fail it. Behaviour that needs a live row -- a stale token that matches no
+reservation, an expired reservation, a crash between statements -- stays in the
+PostgreSQL suites.
+
 The newest migration to define a function wins here, exactly as applying them
 in filename order with ``psql -f`` does.
 """
@@ -18,6 +24,17 @@ import re
 from pathlib import Path
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+
+ADMITS_BELOW_LIMIT = re.compile(
+    r"\b(?:reserved_count\s*\+\s*consumed_count|consumed_count\s*\+\s*reserved_count)"
+    r"\s*<\s*limit_count\b"
+)
+ADMITS_ON_CHARGES_ALONE = re.compile(r"\breserved_count\s*<\s*limit_count\b")
+SPENT_INCREMENT = re.compile(
+    r"\bconsumed_count\s*=\s*(?:consumed_count\s*\+\s*1|1\s*\+\s*consumed_count)\b"
+)
+OUTSTANDING_RELEASE = re.compile(r"\breserved_count\s*=\s*reserved_count\s*-\s*1\b")
+RECONCILES_RESERVED = re.compile(r"\bSET\s+reserved_count\s*=\s*COALESCE\(")
 
 
 def _latest_body(function: str) -> tuple[str, str]:
@@ -35,52 +52,54 @@ def _latest_body(function: str) -> tuple[str, str]:
     return found
 
 
-def test_admission_counts_spend_plus_outstanding_reservations():
+def _statements(sql: str) -> list[str]:
+    """Split SQL into statements, each with its whitespace collapsed."""
+    return [" ".join(part.split()) for part in sql.split(";")]
+
+
+def test_admission_judges_outstanding_plus_spent():
     name, body = _latest_body("fn_reserve")
-    normalised = " ".join(body.split())
-    assert "reserved_count + consumed_count < limit_count" in normalised, (
-        f"{name}: fn_reserve must admit only while outstanding + spent is under "
-        "the window limit; a consumed unit is never refunded and must still count"
+    sql = " ".join(body.split())
+    assert ADMITS_BELOW_LIMIT.search(sql), (
+        f"{name}: fn_reserve must admit only while outstanding + spent is under the "
+        "window limit; a consumed unit is never refunded and must still count"
     )
-    assert "AND reserved_count < limit_count" not in normalised, (
-        f"{name}: admission is back to counting charges alone, which double-counts "
-        "spend as outstanding and makes the two counters mean the same thing"
+    assert not ADMITS_ON_CHARGES_ALONE.search(sql), (
+        f"{name}: admission is back to counting charges alone, which counts spend as "
+        "outstanding and makes the two counters mean the same thing"
     )
 
 
 def test_consumption_moves_the_unit_from_outstanding_to_spent():
     name, body = _latest_body("fn_begin_consumption")
-    normalised = " ".join(body.split())
-    assert re.search(
-        r"SET consumed_count = consumed_count \+ 1, reserved_count = reserved_count - 1",
-        normalised,
+    assert any(
+        SPENT_INCREMENT.search(statement) and OUTSTANDING_RELEASE.search(statement)
+        for statement in _statements(body)
     ), (
-        f"{name}: the spend and the outstanding release must happen in one "
-        "statement, or a crash between them leaves the window miscounted"
-    )
-    assert "RETURNING true INTO v_consumed" in normalised, (
-        f"{name}: a reservation UPDATE that matched no row (stale token, or expiry "
-        "between the clock read and the write) must not bill a consumption"
+        f"{name}: one statement must record the spend and release the outstanding "
+        "unit; split across statements a crash between them leaves the window "
+        "miscounted, and without the release a completed call keeps its reserve"
     )
 
 
 def test_completion_and_usage_never_move_the_slot_counters():
     for function in ("fn_mark_completed", "fn_complete_with_usage"):
         name, body = _latest_body(function)
-        normalised = " ".join(body.split())
-        assert "reserved_count" not in normalised, f"{name}: {function} must not touch reserved_count"
-        assert "consumed_count" not in normalised, f"{name}: {function} must not touch consumed_count"
+        sql = " ".join(body.split())
+        for counter in ("reserved_count", "consumed_count"):
+            assert counter not in sql, (
+                f"{name}: {function} must not touch {counter}; consumption already "
+                "moved the unit, so completing must not shift it again"
+            )
 
 
 def test_existing_windows_are_reconciled_to_outstanding_reservations():
-    name, body = _latest_body("fn_reserve")  # any file from the 20261204 fix onward
-    assert name >= "20261204", f"current definition is {name}, older than the accounting fix"
-    migration = (MIGRATIONS / name).read_text()
-    assert re.search(
-        r"UPDATE wow_reviewer_quota\.quota_window w\s+SET reserved_count = COALESCE\(\(",
-        migration,
-    ), (
-        f"{name}: windows that already exist must be reconciled to the number of "
-        "RESERVED rows, or the new gate double-counts their legacy charges"
+    for path in sorted(MIGRATIONS.glob("*.sql")):
+        for statement in _statements(path.read_text()):
+            if RECONCILES_RESERVED.search(statement) and "RESERVED" in statement:
+                return
+    raise AssertionError(
+        "no migration reconciles existing quota_window.reserved_count to the "
+        "reservations it actually holds; windows charged under the old accounting "
+        "are then double-counted by the new gate"
     )
-    assert "r.state = 'RESERVED'" in migration
