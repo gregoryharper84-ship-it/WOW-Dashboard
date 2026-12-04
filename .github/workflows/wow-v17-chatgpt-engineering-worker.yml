@@ -48,7 +48,7 @@ jobs:
 
     steps:
       - name: Checkout exact dispatch SHA (no persisted credential)
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -89,7 +89,7 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
           cache: pip
@@ -782,7 +782,7 @@ jobs:
       # worktree can be detached at an untrusted PR head at this point.
       - name: Checkout protected AMRT integration source
         if: steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
           path: .wow-v17-protected-amrt
@@ -1161,7 +1161,7 @@ jobs:
 
       - name: Upload Claude cross-provider utilization receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-claude-utilization-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -1290,7 +1290,7 @@ jobs:
 
       - name: Upload exact-head governance receipt
         if: steps.impl.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-engineering-governance-${{ steps.impl.outputs.head_sha }}
           if-no-files-found: error
@@ -1478,7 +1478,7 @@ jobs:
 
       - name: Upload dual-stream dispatch receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-dual-stream-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error

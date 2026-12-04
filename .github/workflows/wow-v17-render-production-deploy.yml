@@ -60,7 +60,7 @@ jobs:
           test -n "$WOW_RENDER_SERVICE_ID"
 
       - name: Checkout controller source
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -1026,7 +1026,7 @@ jobs:
           retention-days: 90
 
       - name: Checkout deployment-pointer reconciler
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
           fetch-depth: 1

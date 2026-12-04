@@ -68,13 +68,13 @@ jobs:
     steps:
       - name: Checkout protected main resolver
         continue-on-error: true
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: main
           persist-credentials: false
       - name: Set up Python
         continue-on-error: true
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
       - name: Discover exact-head HOLD targets with source-pinned independent App IDs
@@ -192,7 +192,7 @@ jobs:
     steps:
       - name: Checkout protected main
         continue-on-error: true
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: main
           persist-credentials: false
@@ -219,7 +219,7 @@ jobs:
 
       - name: Set up Python
         continue-on-error: true
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
 
@@ -584,7 +584,7 @@ jobs:
     steps:
       - name: Checkout protected main for read-only discovery
         continue-on-error: true
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: main
           # Exact-source preflight uses git merge-base; shallow checkout is
@@ -594,7 +594,7 @@ jobs:
 
       - name: Set up Python
         continue-on-error: true
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
 
@@ -680,7 +680,7 @@ jobs:
     steps:
       - name: Checkout protected main, never PR code as authority
         continue-on-error: true
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: main
           fetch-depth: 0
@@ -688,7 +688,7 @@ jobs:
 
       - name: Set up Python
         continue-on-error: true
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
 
