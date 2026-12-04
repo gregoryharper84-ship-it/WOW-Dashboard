@@ -100,7 +100,8 @@ def replay_scoreboard(body, *, expected_sha256, package, source_http_date,
 
 def assemble_hydration(db, req, *, source_authorized, load_capture,
                        build_features, bind_features, attest_features,
-                       clock=lambda: datetime.now(timezone.utc)):
+                       clock=lambda: datetime.now(timezone.utc),
+                       required_attestation_policy=None):
     """Compose trusted server dependencies; no source = no usable package.
 
     Production composition must bind build_features to the existing canonical
@@ -124,14 +125,20 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
                                          capture_time=capture['capture_time'], freeze_time=freeze)
     bound = bind_features(package, capture_manifest=manifest, replay_receipt=replay,
                           feature_freeze_timestamp=freeze.isoformat())
+    bound = {**bound, 'feature_audit': {
+        **bound['feature_audit'], 'source_capture_timestamp': manifest['capture_host_clock_utc'],
+    }}
     # Freeze the exact bound feature payload and event identity before the
     # attester runs, including protection against in-place mutation.
     identity_fields = ("sport", "official_event_id", "event_start_time_utc",
                        "home_team_id", "away_team_id", "feature_schema_version",
                        "source_snapshot_id", "source_snapshot_timestamp")
     def signature(value):
+        audit = value.get("feature_audit")
+        lineage = ({key: audit.get(key) for key in ("source_capture_timestamp",
+                    "feature_timestamp", "dataset_id")} if isinstance(audit, Mapping) else None)
         return json.dumps({"identity": {k: value.get(k) for k in identity_fields},
-                           "features": value.get("features")},
+                           "features": value.get("features"), "lineage": lineage},
                           sort_keys=True, separators=(",", ":"), allow_nan=False)
     bound_signature = signature(bound)
     attested = attest_features(db, bound)
@@ -142,12 +149,16 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
         return None
     if audit.get('timestamp_attestation') != 'VERIFIED' or not audit.get('timestamp_attestation_id') or audit.get('source_replay_status') != replay['status'] or attested.get('source_snapshot_id') != 'sha256:'+manifest['raw_sha256']:
         return None
-    # The trusted attester reads back the exact event/raw/feature hashes. An
-    # identical retry reuses the original database receipt, not the new freeze.
-    # It must still prove existence at or after this capture and before tipoff.
-    # Keep the original as_of; never manufacture a newer database timestamp.
+    # A retry of the exact frozen observation retains its original DB receipt.
+    # Never use an old receipt to attest a new freeze or manufacture a timestamp.
     try:
         as_of = _time(audit.get('as_of'))
+        if required_attestation_policy is not None and (
+            audit.get('timestamp_attestation_policy') != required_attestation_policy
+            or _time(audit.get('feature_timestamp')) != freeze
+            or as_of < freeze
+        ):
+            return None
     except (TypeError, ValueError, OverflowError):
         return None
     if not _time(capture['capture_time']) <= as_of < _time(package['event_start_time_utc']):
@@ -170,7 +181,8 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture):
     from v17.basketball_team_event_forward_features import (
         hydrate_current_basketball_features, bind_nba_frozen_source_to_features,
     )
-    from v17.source_capture_attestation import attest_bound_source_features
+
+    from v17.source_capture_attestation import NBA_OBSERVATION_POLICY
 
     def build(db, req):
         home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
@@ -185,4 +197,10 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture):
     return assemble_hydration(db, req, source_authorized=source_authorized,
                               load_capture=load_capture, build_features=build,
                               bind_features=bind_nba_frozen_source_to_features,
-                              attest_features=attest_bound_source_features)
+                              attest_features=_attest_nba_observation,
+                              required_attestation_policy=NBA_OBSERVATION_POLICY)
+
+
+def _attest_nba_observation(db, package, *, now=None):
+    from v17.source_capture_attestation import attest_bound_source_features
+    return attest_bound_source_features(db, package, now=now, use_nba_observation=True)
