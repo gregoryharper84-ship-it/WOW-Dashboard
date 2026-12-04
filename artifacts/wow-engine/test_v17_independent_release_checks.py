@@ -863,6 +863,113 @@ def test_dispatch_state_gate_never_masks_foreign_or_off_base_identity(change):
     assert out["errors"] == ["TARGET_PR_IDENTITY_MISMATCH"]
 
 
+def _gate_live(*, state="open", draft=False, merged_at=None, sha=HEAD,
+               repo_full_name=REPO, base_ref="main", number=7):
+    return {"number": number, "state": state, "draft": draft, "merged_at": merged_at,
+            "head": {"sha": sha, "ref": "fix/qa-state-gate", "repo": {"full_name": repo_full_name}},
+            "base": {"ref": base_ref, "repo": {"full_name": REPO}}}
+
+
+@pytest.mark.parametrize(("live", "reason"), [
+    # Merged during the review window (#2837 at 02:31:01, published at 02:32:34).
+    (_gate_live(state="closed", merged_at="2026-12-04T02:31:01Z"), "QA_SOURCE_PR_CLOSED"),
+    (_gate_live(state="closed"), "QA_SOURCE_PR_CLOSED"),
+    (_gate_live(draft=True), "QA_SOURCE_PR_DRAFT"),
+    (_gate_live(sha=OLD), "QA_SOURCE_PR_HEAD_SUPERSEDED"),
+])
+def test_publish_gate_neutralizes_a_target_that_stopped_being_live(live, reason):
+    """A target resolved while open can stop being a live head before the POST.
+    The pre-POST gate resolves neutral so no HOLD (and no
+    QA_REVIEW_EXECUTION_FAILED:recheck) is stamped on the dead head."""
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=live)
+    assert out == {"disposition": "neutral", "reason": reason}
+
+
+def test_publish_gate_publishes_for_the_live_exact_head():
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=_gate_live())
+    assert out == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize("change", [
+    {"repo_full_name": "foreign/WOW-Dashboard"},
+    {"base_ref": "release"},
+    {"number": 8},
+])
+def test_publish_gate_never_neutralizes_unproved_identity(change):
+    """Foreign, off-base or renumbered identity is never a neutral shortcut: the
+    fail-closed decision is still published."""
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=_gate_live(**change))
+    assert out == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize("live", [
+    None,
+    ["unexpected"],
+    {"number": 7},
+    {"number": 7, "state": "closed", "head": {"sha": "malformed"}},
+])
+def test_publish_gate_publishes_when_live_state_is_unproved(live):
+    """Unreadable or unprovable state must never withhold the fail-closed HOLD."""
+    assert m.publish_gate(REPO, pr=7, head=HEAD, live=live) == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize(("pr", "head"), [(0, HEAD), (-1, HEAD), (7, "abc"), (7, "Z" * 40)])
+def test_publish_gate_ignores_malformed_input(pr, head):
+    # A closed same-origin PR would neutralize, so this also pins validation order.
+    live = _gate_live(state="closed")
+    assert m.publish_gate(REPO, pr=pr, head=head, live=live) == {"disposition": "publish"}
+
+
+def test_publish_step_withholds_the_check_when_the_pr_merged_during_review(fake_gh):
+    """#2837 end to end: resolved open at 02:30:08, merged at 02:31:01, recheck
+    relabelled as QA_REVIEW_EXECUTION_FAILED:recheck at 02:32:33. The publish
+    step must re-prove live state, resolve neutral and post nothing."""
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "closed", "draft": False,
+            "merged_at": "2026-12-04T02:31:01Z",
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(json.dumps(
+        m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1",
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "::notice::QA_SOURCE_PR_CLOSED: no QA check published." in proc.stdout
+    assert not (fake_gh / "gh.log").exists()
+
+
+def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
+    """The control for the gate above: nothing about an open exact head changes."""
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "open", "draft": False, "merged_at": None,
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(json.dumps(
+        m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1",
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
+    assert len(posted) == 1
+    assert posted[0]["payload"]["conclusion"] == "failure"
+
+
 @pytest.mark.parametrize("change", [
     {"head": {"sha": HEAD, "repo": {"full_name": "foreign/WOW-Dashboard"}}},
     {"base": {"ref": "development", "repo": {"full_name": REPO}}},
@@ -1502,7 +1609,10 @@ if "--method" in args:
 path = args[-1]
 routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
 status, body = routes.get(path, [404, {"message": "Not Found"}])
-print(f"HTTP/2.0 {status} OK\r\n\r\n" + json.dumps(body))
+if os.environ.get("FAKE_GH_JSON_ONLY") == "1":
+    print(json.dumps(body))
+else:
+    print(f"HTTP/2.0 {status} OK\r\n\r\n" + json.dumps(body))
 '''
 
 
