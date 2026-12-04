@@ -4,6 +4,9 @@ import json
 import re
 from types import SimpleNamespace
 
+import httpx
+from postgrest import SyncPostgrestClient
+
 import v17.spread_margin_replay as replay
 from v17.spread_margin_challenger import SpreadChallengerUnavailable
 
@@ -301,3 +304,51 @@ def test_persisted_ncaaf_cursor_continues_after_short_nonempty_pages(monkeypatch
     assert [request["cursor"] for request in client.request_log] == [
         None, ("NCAAF:1", "row-1"), ("NCAAF:1", "row-3"), ("NCAAF:2", "row-final"),
     ]
+
+
+def test_persisted_ncaaf_keyset_renders_the_documented_postgrest_logic_tree(monkeypatch):
+    """Pin the exact wire form PostgREST is asked to parse for a cursor page.
+
+    The fake client asserts the shape of the logic tree it is handed, but it
+    never renders a request, so only the real request builder can prove the
+    two-column order and the exact quoted ``or`` expression that reaches
+    PostgREST.
+    """
+    monkeypatch.setattr(replay, "NCAAF_PERSISTED_PAGE_SIZE", 2)
+    first_page = [
+        {"training_row_id": "869d0037-5ea7-4231-a05c-a329ae01f0be", "official_event_id": "NCAAF:401752665"},
+        {"training_row_id": "26486a5f-7878-435e-b30e-45e6a76701be", "official_event_id": "NCAAF:401752665"},
+    ]
+    pages = [first_page, []]
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=pages[len(sent) - 1])
+
+    client = SyncPostgrestClient(
+        "https://example.supabase.co/rest/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    rows = replay._load_ncaaf_persisted_feature_rows(client)
+
+    assert [row["training_row_id"] for row in rows] == [row["training_row_id"] for row in first_page]
+    assert len(sent) == 2
+
+    opening, cursor = sent[0].url.params, sent[1].url.params
+    # Event key first, immutable row id as the tiebreak, never an OFFSET range.
+    assert opening["order"] == "official_event_id.asc,training_row_id.asc"
+    assert cursor["order"] == "official_event_id.asc,training_row_id.asc"
+    assert opening["limit"] == cursor["limit"] == "2"
+    assert "range" not in sent[0].headers and "range" not in sent[1].headers
+    assert "or" not in opening
+
+    # Reserved characters are quoted the way PostgREST's URL grammar requires.
+    assert cursor["official_event_id"] == "gte.NCAAF:401752665"
+    # .or_() supplies the outer parentheses, so the filter text itself must not.
+    assert cursor["or"] == (
+        '(official_event_id.gt."NCAAF:401752665",'
+        'and(official_event_id.eq."NCAAF:401752665",'
+        'training_row_id.gt."26486a5f-7878-435e-b30e-45e6a76701be"))'
+    )
