@@ -990,7 +990,7 @@ jobs:
 
       - name: Upload exact-head governance receipt
         if: steps.impl.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-engineering-governance-${{ steps.impl.outputs.head_sha }}
           if-no-files-found: error
@@ -1413,7 +1413,7 @@ jobs:
 
       - name: Upload dual-stream dispatch receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-dual-stream-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error

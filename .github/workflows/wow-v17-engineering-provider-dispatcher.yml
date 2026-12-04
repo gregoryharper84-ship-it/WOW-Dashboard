@@ -869,7 +869,7 @@ jobs:
       - name: Upload provider-control receipt
         id: provider_receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-engineering-provider-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -1107,7 +1107,7 @@ jobs:
 
       - name: Upload independent-provider receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-independent-provider-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -1158,7 +1158,7 @@ jobs:
           --receipt "$RUNNER_TEMP/cursor-verification-pilot.json"
       - name: Upload Cursor verification receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-cursor-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cursor-verification-pilot.json
