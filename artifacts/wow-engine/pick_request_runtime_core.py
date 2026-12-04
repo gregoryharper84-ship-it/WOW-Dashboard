@@ -49,6 +49,7 @@ from v17.nba_prop_auto_hydration import (
 )
 from qualification_policy_v2 import classify_prop_probability
 from prop_terminal_reducer_v2 import EVENT_BLOCKERS, TRUE_MODEL_REJECTION_LABELS, reduce_prop_terminal
+from v17.prop_capability_manifest import runtime_prop_stat_aliases
 from v17.player_availability_gate import (
     AVAILABILITY_AVAILABLE,
     AVAILABILITY_UNAVAILABLE,
@@ -148,6 +149,7 @@ PROP_STAT_ALIASES: dict[tuple[str, str], str] = {
     ("NFL", "ANYTIME_TOUCHDOWN"): "ANYTIME_TD",
     ("NFL", "ANYTIME_TOUCHDOWNS"): "ANYTIME_TD",
 }
+PROP_STAT_ALIASES.update(runtime_prop_stat_aliases())
 
 PickSourceType = Literal[
     "SCREENSHOT",
