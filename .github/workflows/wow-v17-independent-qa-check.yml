@@ -630,6 +630,14 @@ jobs:
             echo "QA deferred until exact-head native regression completes. No QA check published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # Assert the fail-closed decision invariant before anything below can
+          # exit 0. The deferral path above has no decision file; the gate's
+          # neutral path does, and a neutral must never mask a decision that
+          # authorises execution or release.
+          for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
+            jq -e '.can_execute == false and .merge_or_release_authorized == false' "$decision" >/dev/null || {
+              echo "::error::QA_DECISION_INVARIANT_VIOLATED: $decision"; exit 1; }
+          done
           # Resolution precedes the multi-minute semantic review, so re-check the
           # live PR state immediately before the POST. A head that merged, closed,
           # became a draft or moved during review is not a live target: absence
@@ -655,8 +663,6 @@ jobs:
             exit 0
           fi
           for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
-            jq -e '.can_execute == false and .merge_or_release_authorized == false' "$decision" >/dev/null || {
-              echo "::error::QA_DECISION_INVARIANT_VIOLATED: $decision"; exit 1; }
             payload=$(jq '{name: .check_name, head_sha: .head_sha, status: "completed",
               conclusion: .conclusion, output: {title: .title, summary: .summary}}' "$decision")
             if ! gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - <<<"$payload" >/dev/null; then

@@ -138,3 +138,22 @@ def test_publish_step_rechecks_live_state_immediately_before_the_post():
     # publishes the fail-closed decision rather than silently withholding it.
     assert "no QA check published" in run
     assert "QA_PUBLISH_GATE_UNAVAILABLE" in run
+
+
+def test_decision_invariant_is_asserted_before_the_gate_neutral_exit():
+    """A neutralised run must not skip the terminal decision invariant.
+
+    The gate exits 0 without a POST when the head stopped being a live target.
+    can_execute / merge_or_release_authorized must already be proven, so that
+    exit cannot hide a decision that authorises execution or release.
+    """
+    publish = next(s for s in _steps(QA, "qa") if s["name"] == "Publish exact-head check")
+    run = publish["run"]
+    invariant = run.index("QA_DECISION_INVARIANT_VIOLATED")
+    neutral = run.index('= "neutral"')
+    assert run.index("QA deferred until exact-head") < invariant
+    assert invariant < run.index("publish-gate")
+    assert invariant < neutral
+    # The neutral branch still exits before any POST.
+    assert neutral < run.index("check-runs")
+    assert run[neutral:].index("exit 0") < run[neutral:].index("check-runs")
