@@ -889,7 +889,30 @@ def release_findings(ev: dict, *, qa_app_id: str, release_app_id: str,
     return sorted(set(findings))
 
 
-def decision(kind: str, findings: list[str], ev: dict) -> dict[str, Any]:
+def refusal_evidence(detail: dict | None) -> str:
+    """Bounded, non-secret evidence appended to a HOLD summary.
+
+    A refusal that happens before the provider is reached (quota admission,
+    credential, window) must name its own gate on the published check: the
+    typed finding alone only says the step did not finish. Anything unusable
+    is dropped, never guessed, and this can only ever annotate a failure.
+    """
+    if not isinstance(detail, dict) or not detail:
+        return ""
+    parts: list[str] = []
+    for key in sorted(detail):
+        value = detail[key]
+        if value is None or value == "":
+            continue
+        label = re.sub(r"[^a-z0-9_]", "", str(key).lower())[:40]
+        text = re.sub(r"[^A-Za-z0-9_.:\-|/]", "", str(value))[:200]
+        if label and text:
+            parts.append(f"{label}={text}")
+    return "\n\nRefusal evidence: " + ", ".join(parts) if parts else ""
+
+
+def decision(kind: str, findings: list[str], ev: dict,
+             *, detail: dict | None = None) -> dict[str, Any]:
     # Always published at the SHA that was evaluated. A stale trigger therefore marks
     # only the superseded commit and can never overwrite the current head's check.
     head = ev.get("expected_head_sha")
@@ -905,6 +928,7 @@ def decision(kind: str, findings: list[str], ev: dict) -> dict[str, Any]:
                      "All exact-head conditions satisfied. Evidence only: not merge, deployment or "
                      "probability authority. can_execute=false.") if passed else
                     "Typed findings:\n" + "\n".join(f"- `{f}`" for f in findings) +
+                    refusal_evidence(detail) +
                     "\n\nFail-closed. can_execute=false."),
         "merge_or_release_authorized": False,
         "can_execute": False,

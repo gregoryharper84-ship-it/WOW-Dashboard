@@ -228,6 +228,7 @@ def main(argv=None):
     ap.add_argument("--input", type=Path, required=True)
     ap.add_argument("--artifact", type=Path)
     ap.add_argument("--output", type=Path)
+    ap.add_argument("--refusal-output", type=Path)
     args = ap.parse_args(argv)
     try:
         captured = json.loads(args.input.read_text(encoding="utf-8"))
@@ -243,6 +244,23 @@ def main(argv=None):
             attest(captured, artifact, verify_only=args.mode == "verify")
         print("GEMINI_" + args.mode.upper() + "_VERIFIED")
         return 0
+    except semantic.ProviderUnavailable as exc:
+        # A provider/quota refusal happens before any review byte is sent. Its
+        # typed gate is written for the caller so the published HOLD can say
+        # WOW06 / PROVIDER_QUOTA_EXHAUSTED and name the exhausted window rather
+        # than only "the review failed". Best effort: the run fails regardless.
+        refusal = getattr(exc, "refusal", None) or {"code": str(exc)}
+        if args.refusal_output is not None:
+            try:
+                args.refusal_output.write_text(json.dumps(refusal, sort_keys=True) + "\n",
+                                               encoding="utf-8")
+            except OSError:
+                pass
+        print("QA_REVIEW_PROVIDER_REFUSAL:" + str(refusal.get("code", "")), file=sys.stderr)
+        reason = str(exc)
+        print("::error::" + (reason if re.fullmatch("[A-Z][A-Z0-9_]{2,90}", reason)
+                               else "GEMINI_QA_REVIEW_HOLD"), file=sys.stderr)
+        return 1
     except (GeminiHold, source.SourceReviewError, semantic.Hold) as exc:
         reason = str(exc)
         print("::error::" + (reason if re.fullmatch("[A-Z][A-Z0-9_]{2,90}", reason)
