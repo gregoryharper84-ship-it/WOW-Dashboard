@@ -173,9 +173,12 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture):
     from v17.source_capture_attestation import attest_bound_source_features
 
     def build(db, req):
+        home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
+            req.home_team, req.away_team
+        )
         return hydrate_current_basketball_features(
             db, sport='NBA', event_start_time=req.event_start_time_utc,
-            home_team_alias=req.home_team, away_team_alias=req.away_team,
+            home_team_alias=home_alias, away_team_alias=away_alias,
             event_id=req.official_event_id,
         )
 

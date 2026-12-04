@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from agent_runtime.idempotency import input_hash as _compute_input_hash
 from agent_runtime.registry import worker_spec
@@ -60,6 +60,9 @@ def normalize_team_event_sport(sport: str, league: str | None) -> str:
 
 class TeamEventRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Populated only by server-side NBA discovery after canonical resolution.
+    # Keep display names intact; callers cannot supply this private context.
+    _canonical_nba_team_aliases: tuple[str, str] | None = PrivateAttr(default=None)
 
     requester_host_identity: str
     research_run_id: str = Field(min_length=1, max_length=128)
