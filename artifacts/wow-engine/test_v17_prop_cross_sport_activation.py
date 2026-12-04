@@ -171,7 +171,6 @@ def test_player_prefixed_and_board_stat_aliases_normalize_across_all_seven_sport
         ("NFL", "PLAYER_PASS_ATTEMPTS", "PASS_ATTEMPTS", BUILD_REQUIRED, False),
         ("NFL", "PLAYER_COMPLETIONS", "COMPLETIONS", BUILD_REQUIRED, False),
         ("NFL", "PLAYER_RUSH_ATTEMPTS", "RUSH_ATTEMPTS", BUILD_REQUIRED, False),
-        ("NFL", "PLAYER_RECEPTIONS", "RECEPTIONS", BUILD_REQUIRED, False),
         ("NFL", "PLAYER_FANTASY_SCORE", "FANTASY_SCORE", CANDIDATE_ONLY, False),
         # NCAAF (build-required)
         ("NCAAF", "PLAYER_RECEIVING_YARDS", "RECEIVING_YARDS", BUILD_REQUIRED, False),

@@ -396,37 +396,33 @@ class _ScoringReceiptMarketApi:
         """
         def score() -> Any:
             model_identity = self._wrapped.prod._reject_llp_prop_identity(x_wow_model_identity)
-            certified_resolver = getattr(self._wrapped, "_prop_route_artifact", None)
-            certified = certified_resolver(req.sport, req.stat_type) if callable(certified_resolver) else None
-            certified_ready = isinstance(certified, dict) and certified.get("ok") is True
-            if not certified_ready:
-                from v17.fantasy_score_candidate_persistence_bridge import (
-                    is_fantasy_score_request,
-                    score_fantasy_candidate_research,
-                )
-                from v17.nba_scalar_candidate_bridge import (
-                    is_nba_scalar_candidate_request,
-                    score_nba_scalar_candidate_research,
-                )
-                from v17.wnba_composite_candidate_bridge import (
-                    is_wnba_composite_candidate_request,
-                    score_wnba_composite_candidate_research,
-                )
+            from v17.fantasy_score_candidate_persistence_bridge import (
+                is_fantasy_score_request,
+                score_fantasy_candidate_research,
+            )
+            from v17.nba_scalar_candidate_bridge import (
+                is_nba_scalar_candidate_request,
+                score_nba_scalar_candidate_research,
+            )
+            from v17.wnba_composite_candidate_bridge import (
+                is_wnba_composite_candidate_request,
+                score_wnba_composite_candidate_research,
+            )
 
-                if is_fantasy_score_request(req):
-                    return score_fantasy_candidate_research(
-                        self._wrapped,
-                        req,
-                        model_identity=model_identity,
-                    )
-                if is_wnba_composite_candidate_request(req):
-                    return score_wnba_composite_candidate_research(
-                        self._wrapped,
-                        req,
-                        model_identity=model_identity,
-                    )
-                if is_nba_scalar_candidate_request(req):
-                    return score_nba_scalar_candidate_research(
+            candidate_scorer = None
+            if is_fantasy_score_request(req):
+                candidate_scorer = score_fantasy_candidate_research
+            elif is_wnba_composite_candidate_request(req):
+                candidate_scorer = score_wnba_composite_candidate_research
+            elif is_nba_scalar_candidate_request(req):
+                candidate_scorer = score_nba_scalar_candidate_research
+
+            if candidate_scorer is not None:
+                certified_resolver = getattr(self._wrapped, "_prop_route_artifact", None)
+                certified = certified_resolver(req.sport, req.stat_type) if callable(certified_resolver) else None
+                certified_ready = isinstance(certified, dict) and certified.get("ok") is True
+                if not certified_ready:
+                    return candidate_scorer(
                         self._wrapped,
                         req,
                         model_identity=model_identity,

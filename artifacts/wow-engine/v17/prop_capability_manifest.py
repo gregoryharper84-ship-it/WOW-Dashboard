@@ -486,8 +486,9 @@ for _football_sport in ("NFL", "NCAAF"):
         (_football_sport, "PLAYER_RUSHING_YARDS"): "RUSHING_YARDS",
         (_football_sport, "PLAYER_RUSH_ATTEMPTS"): "RUSH_ATTEMPTS",
         (_football_sport, "PLAYER_RECEIVING_YARDS"): "RECEIVING_YARDS",
-        (_football_sport, "PLAYER_RECEPTIONS"): "RECEPTIONS",
     })
+
+STAT_ALIASES[("NCAAF", "PLAYER_RECEPTIONS")] = "RECEPTIONS"
 
 
 def normalize_prop_sport(value: str) -> str:
