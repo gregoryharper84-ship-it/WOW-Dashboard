@@ -796,3 +796,34 @@ def test_nba_hook_unchanged_leads_deduplicate_without_provider_refetch(monkeypat
     assert len(store.tables["wow_nre_research_attempts"]) == attempts
     assert len(second_session.calls) == 1 and second_session.calls[0][0].startswith(endpoint)
     assert again["can_execute"] is False and again["spend_usd"] == 0
+
+
+def test_nba_hook_intake_outage_preserves_leads_and_deduplicates_recovery(monkeypatch):
+    from copy import deepcopy
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+
+    monkeypatch.setattr("v17.native_research.store.SupabaseResearchStore", lambda db: db)
+    endpoint = "https://api.github.com/repos/gregoryharper84-ship-it/WOW-Dashboard/issues/2880/comments"
+    good_routes = {endpoint: (200, json.dumps([_nba_personnel_comment()]).encode()),
+                   "search:": (200, b'{"items": []}')}
+    store = MemoryResearchStore()
+    first = nba_lineup_research_after_maintenance(store, now=NOW,
+        fetcher=fetcher(FakeSession(good_routes)))
+    assert len(first["tasks"]) == 2
+    before = deepcopy(store.tables)
+    outage_session = FakeSession({endpoint: (503,)})
+    outage = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(minutes=1),
+        fetcher=fetcher(outage_session))
+    assert outage["status"] == "FAILED" and outage["tasks"] == []
+    assert outage["intake"]["code"] == "NRE_SOURCE_HTTP_FAILED"
+    assert outage["can_execute"] is False and outage["prediction_authority"] is False
+    assert outage["spend_usd"] == 0
+    assert store.tables == before
+    assert all(url.startswith(endpoint) for url, _ in outage_session.calls)
+    recovery_session = FakeSession(good_routes)
+    recovered = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(minutes=2),
+        fetcher=fetcher(recovery_session))
+    assert len(recovered["tasks"]) == 2
+    assert all(t["decision"] == "DEDUP_UNCHANGED" for t in recovered["tasks"])
+    assert store.tables["wow_nre_research_attempts"] == before["wow_nre_research_attempts"]
+    assert len(recovery_session.calls) == 1 and recovery_session.calls[0][0].startswith(endpoint)

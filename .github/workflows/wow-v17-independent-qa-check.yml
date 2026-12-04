@@ -615,12 +615,43 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          # The minted App token is checks-only and cannot read a pull request.
+          # Read the live state with the workflow token, the same credential the
+          # resolve/readiness steps already read pulls with; otherwise the gate
+          # 403s and silently falls back to publishing the HOLD.
+          PR_READ_TOKEN: ${{ github.token }}
           DECIDE_OUTCOME: ${{ steps.decide.outcome }}
           DECIDE_COUNT: ${{ steps.decide.outputs.count }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
           set -euo pipefail
           if [ "${DECIDE_COUNT:-}" = "0" ] && [ "${DECIDE_OUTCOME:-}" = "success" ]; then
             echo "QA deferred until exact-head native regression completes. No QA check published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Resolution precedes the multi-minute semantic review, so re-check the
+          # live PR state immediately before the POST. A head that merged, closed,
+          # became a draft or moved during review is not a live target: absence
+          # already blocks, and a verdict on a dead head is not evidence (#2837:
+          # resolved open at 02:30:08, merged at 02:31:01, and this step published
+          # QA_REVIEW_EXECUTION_FAILED:recheck on the merged commit). Unreadable or
+          # unproved state is never a neutral shortcut: it still publishes the
+          # fail-closed decision.
+          gate='{"disposition":"publish"}'
+          live="$RUNNER_TEMP/qa-live-pr-state.json"
+          if [ -n "${PR_NUMBER:-}" ] && [ -n "${HEAD_SHA:-}" ]; then
+            if ! { GH_TOKEN="${PR_READ_TOKEN:-}" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" >"$live" \
+                   && gate=$(python artifacts/wow-engine/v17/independent_release_checks.py publish-gate \
+                        --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --head "$HEAD_SHA" --live-json "$live"); }; then
+              gate='{"disposition":"publish"}'
+              echo "::warning::QA_PUBLISH_GATE_UNAVAILABLE: live PR state unreadable; publishing the fail-closed HOLD."
+            fi
+          fi
+          if [ "$(jq -r '.disposition // empty' <<<"$gate")" = "neutral" ]; then
+            reason=$(jq -r '.reason // "QA_SOURCE_PR_CLOSED"' <<<"$gate")
+            echo "::notice::${reason}: no QA check published."
+            echo "${reason}: target is no longer a live head; no QA check published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do

@@ -771,7 +771,12 @@ def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now
                 lead for _, lead in sorted(leads.get(b.blocker_code, {}).items())))
                 for b in blockers]
         except FetchBlocked as exc:
-            intake = {"accepted": 0, "rejected": [], "code": exc.code}
+            # An unavailable intake is not evidence that previously seen leads vanished.
+            # Preserve the existing tasks and their evidence fingerprints until recovery.
+            return {"status": "FAILED", "producer": NBA_LINEUP_PRODUCER,
+                    "producer_present": producer_present, "lineup_source_authorized": False,
+                    "tasks": [], "intake": {"accepted": 0, "rejected": [], "code": exc.code},
+                    "spend_usd": 0, **INERT}
     receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now, fetcher=fetcher)
     receipt["intake"] = intake
     receipt["producer"] = NBA_LINEUP_PRODUCER
