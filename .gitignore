@@ -68,3 +68,5 @@ __pycache__/
 **/production_dump_*.sql
 **/prod-dump-*.sql
 **/prod_dump_*.sql
+
+/datasets/
