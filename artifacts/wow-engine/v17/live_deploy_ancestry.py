@@ -1,14 +1,15 @@
 """GET-only live deployed-SHA ancestry assertion for CI-gated Render deploys.
 
-This check runs on protected ``main`` — the same commit Render's native
-``checksPass`` trigger is evaluating. It therefore must never assert that
+This check runs on protected ``main`` — the same commit the deploy gate acts on.
+Render's native ``checksPass`` trigger, which used to evaluate that commit, was
+retired 2026-11-25. It therefore must never assert that
 production already equals HEAD: that would deny the very deployment it is
 waiting for, which is the release-gate circularity the repository already
 repaired once (#2510) in ``lean_production_readback``.
 
 It asserts only invariants a *pending* deployment cannot violate:
 
-* both services are still the canonical repository/branch/``checksPass`` pair;
+* both services still use the canonical repository/branch with a CI-gated trigger;
 * each service has exactly one live deploy with a well-formed commit SHA;
 * that live SHA is contained in protected ``main``'s history.
 
@@ -38,6 +39,10 @@ class AncestryHold(ValueError):
     pass
 
 
+# Render deploys only CI-gated commits: native checksPass, or "off" with the
+# required-checks deployer as the single writer. "commit" (or missing) never.
+CI_GATED_TRIGGERS = frozenset({"checksPass", "off"})
+
 def assert_service(role: str, service: Any) -> None:
     """The live service must still be the canonical CI-gated production one."""
     if not isinstance(service, dict):
@@ -45,7 +50,7 @@ def assert_service(role: str, service: Any) -> None:
     if (service.get("id") != SERVICES[role]
             or service.get("branch") != "main"
             or service.get("repo") != "https://github.com/" + REPO
-            or service.get("autoDeployTrigger") != "checksPass"):
+            or service.get("autoDeployTrigger") not in CI_GATED_TRIGGERS):
         raise AncestryHold("RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:" + role)
 
 
@@ -155,9 +160,10 @@ def main() -> int:
     except Exception as exc:
         # A typed hold is real evidence (divergence, foreign service, malformed
         # deploy) and fails closed. A transport/credential gap is only an
-        # unverified observation: this check runs on the same commit Render's
-        # checksPass trigger is evaluating, so an infrastructure blip must never
-        # deny the deployment it is meant to observe.
+        # unverified observation: this check runs on the same commit the deploy gate
+        # acts on, so an infrastructure blip must never deny the deployment it is
+        # meant to observe. Render's checksPass trigger, which such a red check would
+        # once have blocked, retired 2026-11-25.
         hold = isinstance(exc, AncestryHold)
         reason = str(exc) if hold else "ANCESTRY_SOURCE_UNAVAILABLE_OR_INVALID"
         outcome = {

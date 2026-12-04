@@ -24,7 +24,7 @@ QA = ROOT / ".github/workflows/wow-v17-independent-qa-check.yml"
 REL = ROOT / ".github/workflows/wow-v17-release-authority-check.yml"
 AUTO = "${{ github.event_name == 'workflow_run' }}"
 GUARD = "!contains(steps.*.outcome, 'failure')"
-EVALUATION = ("policy", "policy_receipt", "policy_artifact", "review_credential", "preflight",
+EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "review_credential", "preflight",
               "capture", "review", "recheck", "source_review", "source_review_artifact",
               "reviewer_app", "reviewer_attest", "reviewer_verify", "decide")
 

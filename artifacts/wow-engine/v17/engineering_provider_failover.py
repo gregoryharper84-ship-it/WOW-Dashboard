@@ -501,14 +501,69 @@ def verify_gemini_worker_completion(
 
 
 # Billing and credential failures cannot heal merely because 120 minutes elapsed.
-# The last completed successful primary run clears this state; explicit force_provider
-# remains the operator-controlled recovery probe, not an automatic retry loop.
+# The last completed successful primary run clears this state. The single automatic
+# exception is a bounded, age-gated KEY_MISSING primary probe (below); explicit
+# force_provider remains the operator-controlled recovery path.
 OPENAI_PERSISTENT_BREAKER_CODES = frozenset({
     "OPENAI_API_BILLING_REQUIRED",
     "OPENAI_API_QUOTA_EXCEEDED",
     "OPENAI_API_KEY_MISSING",
     "OPENAI_API_AUTH_FAILED",
 })
+
+# Only KEY_MISSING may probe primary from key presence alone. AUTH_FAILED usually
+# still has a nonempty rejected key, so presence is not recovery evidence and must
+# keep preferring a healthy secondary (or SURVIVAL) until credentials are rotated
+# via an explicit operator path. Billing/quota breakers never auto-heal here.
+OPENAI_CREDENTIAL_RESTORED_PROBE_CODES = frozenset({
+    "OPENAI_API_KEY_MISSING",
+})
+
+# A stale KEY_MISSING receipt is not proof that the secret is still absent.
+# Without a bounded re-probe, the resident supervisor refuses to dispatch even
+# after the secret is restored, so the fixed dispatcher can never run (#1021).
+# One re-probe per interval, still bounded by the normal cooldown/attempt cap.
+CREDENTIAL_RECHECK_INTERVAL_MINUTES = 60
+PROVIDER_CREDENTIAL_RECHECK_DUE = "PROVIDER_CREDENTIAL_RECHECK_DUE"
+
+
+def credential_recheck_due(
+    reason_codes: Any,
+    *,
+    age_minutes: float,
+    credential_recheck_interval_minutes: int = CREDENTIAL_RECHECK_INTERVAL_MINUTES,
+) -> bool:
+    """The one age predicate shared by the supervisor and dispatcher probe."""
+    codes = reason_codes if isinstance(reason_codes, (set, frozenset, list, tuple)) else ()
+    return (
+        any(code in codes for code in OPENAI_CREDENTIAL_RESTORED_PROBE_CODES)
+        and age_minutes >= max(0, int(credential_recheck_interval_minutes))
+    )
+
+
+def credential_restored_primary_probe(
+    breaker_code: str,
+    *,
+    openai_key_present: bool,
+    age_minutes: float,
+    credential_recheck_interval_minutes: int = CREDENTIAL_RECHECK_INTERVAL_MINUTES,
+) -> bool:
+    """True when a prior KEY_MISSING breaker should yield to a present OpenAI key.
+
+    Historical worker failures classified as KEY_MISSING stay in the persistent
+    breaker set. Without this probe, a restored secret cannot re-enter primary
+    dispatch when Anthropic secondary is also unavailable -- B02 admission then
+    deadlocks on a stale KEY_MISSING receipt even after the key returns.
+
+    AUTH_FAILED is intentionally excluded: a present key does not prove the
+    rejected credential was rotated, and must not bypass a healthy secondary.
+    """
+    return bool(openai_key_present) and credential_recheck_due(
+        {breaker_code},
+        age_minutes=age_minutes,
+        credential_recheck_interval_minutes=credential_recheck_interval_minutes,
+    )
+
 
 GEMINI_WORKER_WORKFLOW_PATH = ".github/workflows/wow-v17-gemini-engineering-worker.yml"
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -530,8 +585,24 @@ def circuit_breaker_active(
     )
 
 
-def resident_provider_admission(route: dict[str, Any], *, updated_at: str, now: datetime) -> str:
-    """Consume protected dispatcher's receipt; elapsed time never proves recovery."""
+def resident_provider_admission(
+    route: dict[str, Any],
+    *,
+    updated_at: str,
+    now: datetime,
+    credential_recheck_interval_minutes: int = CREDENTIAL_RECHECK_INTERVAL_MINUTES,
+) -> str:
+    """Consume protected dispatcher's receipt; elapsed time never proves recovery.
+
+    The single exception is a bounded KEY_MISSING re-probe: the secret may have
+    been restored after the receipt was written. The resident supervisor and the
+    hourly dispatcher probe are the two automatic entrypoints that can ask the
+    failover route to reclassify it; both share the same age interval.
+    That returns PROVIDER_CREDENTIAL_RECHECK_DUE, which permits exactly one
+    dispatch probe under the normal cooldown and attempt cap. It is not an
+    admission, never clears billing/quota/auth breakers, and a fresh receipt
+    immediately restores the hold.
+    """
     if (route.get("can_execute") is not False
             or route.get("terminal_authority") != "V17_TERMINAL_REDUCER"
             or route.get("action") not in {"DISPATCH", "SURVIVAL", "NO_ACTION"}
@@ -546,9 +617,25 @@ def resident_provider_admission(route: dict[str, Any], *, updated_at: str, now: 
         return "PROVIDER_STATUS_UNVERIFIED"
     reason = route["reason"]
     if route["action"] == "SURVIVAL" and route.get("provider") == "deterministic":
-        if any(code in reason.split(":") for code in OPENAI_PERSISTENT_BREAKER_CODES):
+        reason_codes = reason.split(":")
+        # A mixed receipt can carry KEY_MISSING alongside quota/billing/auth.
+        # The stricter persistent breaker must win: a present key is not proof
+        # that a quota wall or a rejected credential was repaired.
+        if any(
+            code in reason_codes
+            for code in OPENAI_PERSISTENT_BREAKER_CODES
+            - OPENAI_CREDENTIAL_RESTORED_PROBE_CODES
+        ):
             return "PROVIDER_QUOTA_BLOCKED"
-        if any(code in reason.split(":") for code in OPENAI_FAILOVER_ELIGIBLE):
+        if credential_recheck_due(
+            reason_codes,
+            age_minutes=age,
+            credential_recheck_interval_minutes=credential_recheck_interval_minutes,
+        ):
+            return PROVIDER_CREDENTIAL_RECHECK_DUE
+        if any(code in reason_codes for code in OPENAI_PERSISTENT_BREAKER_CODES):
+            return "PROVIDER_QUOTA_BLOCKED"
+        if any(code in reason_codes for code in OPENAI_FAILOVER_ELIGIBLE):
             return "PROVIDER_THROTTLED" if age < 120 else "PROVIDER_RECOVERY_UNVERIFIED"
         if reason == "REMOTE_WRITER_RECONCILIATION_REQUIRED":
             return "PROVIDER_RECOVERY_UNVERIFIED"
@@ -724,6 +811,15 @@ def main() -> None:
     breaker.add_argument("--age-minutes", type=float, required=True)
     breaker.add_argument("--cooldown-minutes", type=int, default=120)
 
+    credential_probe = sub.add_parser("credential-restored-primary-probe")
+    credential_probe.add_argument("--failure-code", required=True)
+    credential_probe.add_argument(
+        "--openai-key-present",
+        choices=("true", "false"),
+        required=True,
+    )
+    credential_probe.add_argument("--age-minutes", type=float, required=True)
+
     survival = sub.add_parser("survival-receipt")
     survival.add_argument("--reason", required=True)
     survival.add_argument("--parent-run-id", default="")
@@ -774,6 +870,21 @@ def main() -> None:
             cooldown_minutes=args.cooldown_minutes,
         )
         print(json.dumps({"active": active}, sort_keys=True))
+        return
+
+    if args.command == "credential-restored-primary-probe":
+        allowed = credential_restored_primary_probe(
+            args.failure_code,
+            openai_key_present=args.openai_key_present == "true",
+            age_minutes=args.age_minutes,
+        )
+        print(json.dumps({
+            "allowed": allowed,
+            "age_minutes": args.age_minutes,
+            "recheck_interval_minutes": CREDENTIAL_RECHECK_INTERVAL_MINUTES,
+            "can_execute": False,
+            "terminal_authority": "V17_TERMINAL_REDUCER",
+        }, sort_keys=True))
         return
 
     if args.command == "verify-gemini-provenance":

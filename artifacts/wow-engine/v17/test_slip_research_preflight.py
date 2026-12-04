@@ -112,6 +112,26 @@ def prop(row, event, *, player="NUGGETS-15", team="HOME", line=24.5):
     return data
 
 
+def post_news_receipt(candidate):
+    """A complete *claimed* post-news receipt; never independently authenticated."""
+    news = candidate["news_evidence"]
+    return dict(
+        immutable_pregame_receipt_id=news["new_model_receipt_id"],
+        fitted_model_hash="synthetic-fitted-model",
+        calibration_receipt_id="synthetic-calibration",
+        consumed_news_review_receipt_id=news["independent_review_receipt_id"],
+        frozen_at_utc="2026-11-19T23:55:00Z",
+        sport=candidate["sport"], official_event_id=candidate["official_event_id"],
+        market_family=candidate["market_family"],
+        market_period=candidate["market_period"], side=candidate["side"],
+        settlement_basis=candidate["settlement_basis"],
+        exact_line=candidate["exact_line"],
+        official_player_id=candidate.get("official_player_id"),
+        stat_type=candidate.get("stat_type"),
+        selected_team_id=candidate.get("selected_team_id"),
+    )
+
+
 def cards(*rows):
     return [{"card_id": f"slip-{i}", "structure": "FLEX", "legs": list(legs)}
             for i, legs in enumerate(rows)]
@@ -304,7 +324,11 @@ def test_player_team_transfer_injury_news_and_material_rescore_hold():
     player["news_evidence"]["material_change"] = True
     out = audit_research_slips(cards([player, leg("other", "other")]), as_of_utc=AS_OF)
     assert "MATERIAL_NEWS_RESCORE_NOT_VERIFIED" in out["cards"][0]["blockers"]
+    # Bare receipt IDs cannot prove a new fitted scorer consumed material news.
     player["news_evidence"]["new_model_receipt_id"] = "synthetic-refresh"
+    out = audit_research_slips(cards([player, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "MATERIAL_NEWS_RESCORE_NOT_VERIFIED" in out["cards"][0]["blockers"]
+    player["news_evidence"]["new_model_receipt"] = post_news_receipt(player)
     out = audit_research_slips(cards([player, leg("other", "other")]), as_of_utc=AS_OF)
     assert out["cards"][0]["status"] == "RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED"
     assert not out["cards"][0]["model_rescore_verified"]
@@ -850,3 +874,437 @@ def test_nov22_tate_under_longest_reception_requires_explosive_tail_and_return_s
     assert not any(x.startswith("LONGEST_RECEPTION_") for x in third["cards"][0]["blockers"])
     assert third["cards"][0]["can_publish_as_certified"] is False
     assert third["joint_probability"] is None
+
+
+def test_nov23_research_high_confidence_claims_fail_closed_even_with_favorable_prices():
+    # The caller can type "STRONG" and a price but cannot authenticate the
+    # fitted specialist, calibrated lower bound or a parlay joint distribution.
+    a = leg("fav-a", "event-a")
+    b = leg("fav-b", "event-b")
+    a["confidence_label"] = "STRONG"
+    a["market_quote"]["american_odds"] = -350
+    card = {
+        "card_id": "nov23-synthetic-favorite-slip",
+        "confidence_label": "ELITE",
+        "legs": [a, b],
+    }
+    result = audit_research_slips([card], as_of_utc=AS_OF)
+    report = result["cards"][0]
+    assert "SLIP_JOINT_CONFIDENCE_UNVERIFIED" in report["blockers"]
+    assert "RESEARCH_STRONG_CONFIDENCE_CLAIM_UNVERIFIED" in report["legs"][0]["blockers"]
+    assert report["joint_probability"] is None
+    assert report["joint_probability_certified"] is False
+    assert report["can_publish_as_certified"] is False
+    assert report["can_execute"] is False
+
+
+def test_nov23_value_claim_and_high_confidence_are_separate_unsupported_claims():
+    a = leg("fav-value", "event-a")
+    a["confidence_label"] = "HIGH_CONFIDENCE"
+    a["value_claim"] = "STRONG_VALUE"
+    b = leg("other", "event-b")
+    report = audit_research_slips(
+        [{"card_id": "nov23-synthetic", "legs": [a, b]}],
+        as_of_utc=AS_OF,
+    )["cards"][0]
+    assert "RESEARCH_STRONG_CONFIDENCE_CLAIM_UNVERIFIED" in report["legs"][0]["blockers"]
+    assert "RESEARCH_VALUE_CLAIM_UNSUPPORTED" in report["legs"][0]["blockers"]
+    assert report["status"] == "RESEARCH_HOLD"
+
+
+SPORTS_13 = (
+    "NFL", "NBA", "NHL", "NCAAF", "MLB", "WNBA", "NCAAB",
+    "SOCCER", "TENNIS", "GOLF", "MMA", "BOXING", "CRICKET",
+)
+
+
+@pytest.mark.parametrize("sport", SPORTS_13)
+@pytest.mark.parametrize("market,side,line", [
+    ("MONEYLINE", "HOME", None),
+    ("POINT_SPREAD", "AWAY", -3.5),
+    ("GAME_TOTAL", "UNDER", 218.5),
+    ("TEAM_TOTAL", "OVER", 110.5),
+    ("PLAYER_PROP", "UNDER", 8.5),
+])
+def test_all_sports_all_markets_hold_old_receipt_after_material_change(sport, market, side, line):
+    candidate = leg("person", "evt-1", sport=sport, market=market, side=side, line=line)
+    candidate["news_evidence"]["material_change"] = True
+    candidate["news_evidence"]["new_model_receipt_id"] = "new-receipt"
+    # Regression: a bare ID is not proof of post-change specialist consumption.
+    out = audit_research_slips(cards([candidate, leg("other", "evt-2")]), as_of_utc=AS_OF)
+    assert "MATERIAL_NEWS_RESCORE_NOT_VERIFIED" in out["cards"][0]["blockers"]
+    assert out["cards"][0]["can_publish_as_certified"] is False
+    assert out["cards"][0]["joint_probability"] is None
+
+
+@pytest.mark.parametrize("mutation", [
+    "stale", "after-start", "wrong-event", "wrong-market", "wrong-side",
+    "wrong-line", "wrong-review", "wrong-stat", "wrong-player",
+])
+def test_post_change_scorer_claim_must_match_exact_market_and_news(mutation):
+    p = prop("hart", "nba-nyk", player="NBA-HART", line=8.5)
+    p["stat_type"] = "REBOUNDS"
+    p["market_quote"]["stat_type"] = "REBOUNDS"
+    p["news_evidence"]["material_change"] = True
+    p["news_evidence"]["new_model_receipt_id"] = "new-receipt"
+    receipt = post_news_receipt(p)
+    if mutation == "stale":
+        receipt["frozen_at_utc"] = "2026-11-19T23:00:00Z"
+    elif mutation == "after-start":
+        receipt["frozen_at_utc"] = "2026-11-20T02:01:00Z"
+    elif mutation == "wrong-event":
+        receipt["official_event_id"] = "other"
+    elif mutation == "wrong-market":
+        receipt["market_family"] = "MONEYLINE"
+    elif mutation == "wrong-side":
+        receipt["side"] = "OVER"
+    elif mutation == "wrong-line":
+        receipt["exact_line"] = 9.5
+    elif mutation == "wrong-review":
+        receipt["consumed_news_review_receipt_id"] = "old-news"
+    elif mutation == "wrong-stat":
+        receipt["stat_type"] = "POINTS"
+    elif mutation == "wrong-player":
+        receipt["official_player_id"] = "NBA-KAT"
+    p["news_evidence"]["new_model_receipt"] = receipt
+    out = audit_research_slips(cards([p, leg("other", "nba-other")]), as_of_utc=AS_OF)
+    assert "MATERIAL_NEWS_RESCORE_NOT_VERIFIED" in out["cards"][0]["blockers"]
+
+
+def test_scout_context_invalidation_holds_a_card_even_if_news_field_claims_no_change():
+    x = leg("hart", "nba-nyk", market="POINT_SPREAD", side="HOME", line=-3.5)
+    x["news_evidence"]["material_change"] = False
+    x["context_change_impact"] = {
+        "impact_status": "CONTEXT_STALE_RECALC_REQUIRED",
+        "research_invalidation_requested": True,
+        "affected_market_families": ["SPREAD_HANDICAP", "PARTICIPANT_PROP_UNDER"],
+    }
+    out = audit_research_slips(cards([x, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "CONTEXT_STALE_RECALC_REQUIRED" in out["cards"][0]["blockers"]
+    assert out["cards"][0]["can_publish_as_certified"] is False
+
+
+def test_research_completeness_never_authenticates_post_news_fitted_consumption():
+    x = prop("hart", "nba-nyk", player="NBA-HART", line=8.5)
+    x["news_evidence"]["material_change"] = True
+    x["news_evidence"]["new_model_receipt_id"] = "new-receipt"
+    x["news_evidence"]["new_model_receipt"] = post_news_receipt(x)
+    out = audit_research_slips(cards([x, leg("other", "other")]), as_of_utc=AS_OF)
+    assert out["cards"][0]["blockers"] == []
+    assert out["cards"][0]["status"] == "RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED"
+    assert out["cards"][0]["can_publish_as_certified"] is False
+    assert out["cards"][0]["model_rescore_verified"] is False
+    assert out["joint_probability"] is None
+
+
+@pytest.mark.parametrize("market,side,line", [
+    ("MONEYLINE", "HOME", None),
+    ("POINT_SPREAD", "AWAY", -4.5),
+    ("GAME_TOTAL", "UNDER", 215.5),
+    ("TEAM_TOTAL", "OVER", 110.5),
+    ("PLAYER_PROP", "UNDER", 8.5),
+])
+def test_explicit_peer_hold_survives_later_no_news_assessment(market, side, line):
+    held = leg("hart", "nba-nyk", market=market, side=side, line=line)
+    held["research_recommendation_status"] = "CONTEXT_STALE_RECALC_REQUIRED"
+    held["context_change_impact"] = {
+        "impact_status": "NO_MATERIAL_EVENT_RECEIPT",
+        "research_invalidation_requested": False,
+    }
+    report = audit_research_slips(
+        cards([held, leg("other", "nba-other")]), as_of_utc=AS_OF
+    )
+    assert "CONTEXT_STALE_RECALC_REQUIRED" in report["cards"][0]["blockers"]
+    assert report["cards"][0]["can_publish_as_certified"] is False
+    assert report["joint_probability"] is None
+
+
+def test_impact_status_hold_survives_recommendation_reset():
+    held = leg("hart", "nba-nyk")
+    held["research_recommendation_status"] = "NO_MATERIAL_EVENT_RECEIPT"
+    held["context_change_impact"] = {
+        "impact_status": "CONTEXT_UNRESOLVED_REVIEW_REQUIRED",
+        "research_invalidation_requested": False,
+    }
+    report = audit_research_slips(
+        cards([held, leg("other", "nba-other")]), as_of_utc=AS_OF
+    )
+    assert "CONTEXT_STALE_RECALC_REQUIRED" in report["cards"][0]["blockers"]
+    assert report["cards"][0]["can_publish_as_certified"] is False
+
+
+def test_context_hold_remains_when_receipt_claim_is_supplied():
+    held = prop("hart", "nba-nyk", player="NBA-HART", line=8.5)
+    held["research_recommendation_status"] = "CONTEXT_STALE_RECALC_REQUIRED"
+    held["context_change_impact"] = {
+        "impact_status": "NO_MATERIAL_EVENT_RECEIPT",
+        "research_invalidation_requested": False,
+    }
+    held["news_evidence"]["new_model_receipt_id"] = "new-receipt"
+    held["news_evidence"]["new_model_receipt"] = post_news_receipt(held)
+    report = audit_research_slips(
+        cards([held, leg("other", "nba-other")]), as_of_utc=AS_OF
+    )
+    assert "CONTEXT_STALE_RECALC_REQUIRED" in report["cards"][0]["blockers"]
+    assert report["cards"][0]["can_publish_as_certified"] is False
+
+@pytest.mark.parametrize("target,quoted,expected", [
+    (2, 1.9, "RESEARCH_PAYOUT_TARGET_NOT_MET"),
+    (3, 2.5, "RESEARCH_PAYOUT_TARGET_NOT_MET"),
+    (5, 4.99, "RESEARCH_PAYOUT_TARGET_NOT_MET"),
+    (2, 2.0, None),
+    (3, 3.1, None),
+    (5, 5.0, None),
+    (True, 3.0, "RESEARCH_PAYOUT_TARGET_INVALID"),
+    (10, 10.0, "RESEARCH_PAYOUT_TARGET_INVALID"),
+])
+def test_nov25_requested_payout_requires_matching_whole_lineup_quote(target, quoted, expected):
+    card = prizepicks_card(
+        prizepicks_prop("a", "event-a"),
+        prizepicks_prop("b", "event-b"),
+    )
+    card["target_gross_payout_multiple"] = target
+    card["platform_lineup_payout"]["gross_payout_multiple"] = quoted
+    before = deepcopy(card)
+    out = audit_research_slips([card], as_of_utc=AS_OF)
+    assert card == before
+    if expected:
+        assert expected in out["cards"][0]["blockers"]
+    else:
+        assert not out["cards"][0]["blockers"]
+    assert out["joint_probability"] is None
+    assert out["can_execute"] is False
+    assert out["cards"][0]["executable_quote_verified"] is False
+
+
+def test_nov25_target_without_bound_quote_is_not_a_confirmed_multiplier():
+    card = prizepicks_card(
+        prizepicks_prop("a", "event-a"),
+        prizepicks_prop("b", "event-b"),
+    )
+    card["target_gross_payout_multiple"] = 3
+    card["platform_lineup_payout"]["gross_payout_multiple"] = 3.5
+    card["platform_lineup_payout"]["ordered_offer_bindings"][0]["exact_line"] = 99.5
+    out = audit_research_slips([card], as_of_utc=AS_OF)
+    assert "RESEARCH_PAYOUT_TARGET_UNVERIFIED" in out["cards"][0]["blockers"]
+    non_pp = cards([leg("a", "event-a"), leg("b", "event-b")])[0]
+    non_pp["target_gross_payout_multiple"] = 2
+    out = audit_research_slips([non_pp], as_of_utc=AS_OF)
+    assert "RESEARCH_PAYOUT_TARGET_UNVERIFIED" in out["cards"][0]["blockers"]
+    assert out["can_execute"] is False
+
+
+def test_nov25_explicit_target_cannot_bypass_optimizer_preflight_on_non_pp_card():
+    targeted, unrelated = cards(
+        [leg("a", "event-a"), leg("b", "event-b")],
+        [leg("c", "event-c"), leg("d", "event-d")],
+    )
+    targeted["target_gross_payout_multiple"] = 3
+    original = deepcopy([targeted, unrelated])
+    result = optimize_portfolio([targeted, unrelated], research_as_of_utc=AS_OF)
+    assert [targeted, unrelated] == original
+    assert result.research_preflight is not None
+    gov = result.cards[0]["portfolio_governance"]
+    assert "RESEARCH_PAYOUT_TARGET_UNVERIFIED" in gov["research_blockers"]
+    assert gov["portfolio_status"] == "HELD_RESEARCH_ONLY"
+    assert not gov["portfolio_qualified"]
+    assert result.cards[1]["portfolio_governance"]["portfolio_qualified"] is True
+    assert result.probability_fields_mutated is False
+    assert result.can_execute is False
+
+
+def test_nov25_optimizer_preserves_target_and_rechecks_prizepicks_quote():
+    card = prizepicks_card(
+        prizepicks_prop("a", "event-a", player="NBA-A"),
+        prizepicks_prop("b", "event-b", player="NBA-B"),
+    )
+    card["target_gross_payout_multiple"] = 3
+    result = optimize_portfolio([card], research_as_of_utc=AS_OF)
+    assert result.cards[0]["target_gross_payout_multiple"] == 3
+    gov = result.cards[0]["portfolio_governance"]
+    assert "RESEARCH_PAYOUT_TARGET_NOT_MET" in gov["original_research_blockers"]
+    assert "RESEARCH_PAYOUT_TARGET_NOT_MET" in gov["research_blockers"]
+    assert result.cards_qualified == 0
+    assert result.can_execute is False
+
+
+
+def _nov29_nfl_context(stat="RECEIVING_YARDS", side="OVER"):
+    row = prop("nfl-research", "nfl-game", player="NFL-PLAYER", line=29.5)
+    row.update(sport="NFL", stat_type=stat, side=side, direction=side)
+    for key in ("market_quote", "player_roster_evidence", "prop_matchup_evidence",
+                "opportunity_evidence", "news_evidence", "official_fixture_evidence"):
+        row[key]["sport"] = "NFL"
+    row["market_quote"].update(stat_type=stat, side=side)
+    row["prop_matchup_evidence"]["stat_type"] = stat
+    row["opportunity_evidence"].update(stat_type=stat, opportunity_unit="TARGETS")
+    context = dict(
+        sport="NFL", official_event_id="nfl-game", official_player_id="NFL-PLAYER",
+        player_team_id="HOME", stat_type=stat, side=side, exact_line=29.5,
+        market_period="FULL_GAME", settlement_basis="INCL_OT",
+        observed_at_utc="2026-11-19T23:55:00Z", source_receipt_id="synthetic-context",
+        possession_distribution_source_id="synthetic-possession",
+        turnover_scenario_source_id="synthetic-turnovers",
+        playing_time_scenario_source_id="synthetic-playing-time",
+        offensive_protection_source_id="synthetic-protection",
+        starting_qb_id="synthetic-qb", qb_availability_source_id="synthetic-availability",
+        qb_conditioned_target_distribution_source_id="synthetic-targets",
+        qb_conditioned_catch_distribution_source_id="synthetic-catches",
+        yards_per_catch_distribution_source_id="synthetic-yards",
+        explosive_play_scenario_source_id="synthetic-tails",
+        player_role="QB", role_source_id="synthetic-role",
+        designed_run_distribution_source_id="synthetic-runs",
+        scramble_distribution_source_id="synthetic-scrambles",
+        pressure_to_scramble_source_id="synthetic-pressure",
+        kneel_down_settlement_source_id="synthetic-kneels",
+        weather_scenario_source_id="synthetic-weather",
+    )
+    row["nfl_opportunity_downside_evidence"] = context
+    return row
+
+
+@pytest.mark.parametrize("field,blocker", [
+    ("starting_qb_id", "NFL_QB_CONDITIONED_RECEIVING_UNVERIFIED"),
+    ("qb_conditioned_target_distribution_source_id", "NFL_QB_CONDITIONED_RECEIVING_UNVERIFIED"),
+    ("qb_conditioned_catch_distribution_source_id", "NFL_QB_CONDITIONED_RECEIVING_UNVERIFIED"),
+    ("explosive_play_scenario_source_id", "NFL_RECEIVING_YARD_TAIL_UNVERIFIED"),
+    ("turnover_scenario_source_id", "NFL_OFFENSIVE_DOWNSIDE_SCENARIOS_UNVERIFIED"),
+    ("playing_time_scenario_source_id", "NFL_OFFENSIVE_DOWNSIDE_SCENARIOS_UNVERIFIED"),
+])
+def test_nov29_receiving_context_missing_evidence_holds(field, blocker):
+    # Strong-confidence claims promote NFL downside findings to blockers (1a37d4c).
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"].pop(field)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert blocker in out["cards"][0]["legs"][0]["blockers"]
+    assert out["can_execute"] is False
+
+
+@pytest.mark.parametrize("field,value", [
+    ("official_player_id", "WRONG"), ("exact_line", 30.5),
+    ("player_team_id", "AWAY"), ("side", "UNDER"),
+    ("observed_at_utc", START), ("observed_at_utc", "2026-11-20T00:01:00Z"),
+])
+def test_nov29_receiving_context_exact_binding(field, value):
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"][field] = value
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["blockers"]
+
+
+@pytest.mark.parametrize("stat,side", [("RECEIVING_YARDS", "OVER"),
+    ("RECEIVING_YARDS", "UNDER"), ("RECEPTIONS", "OVER"), ("RUSHING_YARDS", "OVER")])
+def test_nov29_complete_claims_are_only_reviewable(stat, side):
+    row = _nov29_nfl_context(stat, side)
+    frozen = deepcopy(row)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert row == frozen
+    assert not any(b.startswith("NFL_") for b in out["cards"][0]["blockers"])
+    assert out["certified_sporting_probability"] is None
+    assert out["joint_probability"] is None
+    assert out["can_execute"] is False
+
+
+def test_nov29_missing_context_and_qb_rush_components():
+    row = _nov29_nfl_context("RUSHING_YARDS")
+    row["confidence_label"] = "STRONG"
+    del row["nfl_opportunity_downside_evidence"]["scramble_distribution_source_id"]
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_QB_RUSHING_COMPONENTS_UNVERIFIED" in out["cards"][0]["blockers"]
+    del row["nfl_opportunity_downside_evidence"]
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in out["cards"][0]["blockers"]
+
+
+def test_nov29_context_before_material_news_is_stale():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["news_evidence"].update(material_change=True, last_reviewed_at_utc=AS_OF)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_DOWNSIDE_CONTEXT_RESCENARIO_REQUIRED" in out["cards"][0]["blockers"]
+
+def test_nov29_and_nov25_research_blockers_are_registered():
+    from pathlib import Path
+    registry = (Path(__file__).resolve().parents[1] / "docs" / "failure_codes.md").read_text(encoding="utf-8")
+    required = {
+        "RESEARCH_PAYOUT_TARGET_INVALID", "RESEARCH_PAYOUT_TARGET_UNVERIFIED",
+        "RESEARCH_PAYOUT_TARGET_NOT_MET", "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING",
+        "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED",
+        "NFL_OFFENSIVE_DOWNSIDE_SCENARIOS_UNVERIFIED",
+        "NFL_QB_CONDITIONED_RECEIVING_UNVERIFIED", "NFL_RECEIVING_YARD_TAIL_UNVERIFIED",
+        "NFL_RUSHING_ROLE_UNVERIFIED", "NFL_QB_RUSHING_COMPONENTS_UNVERIFIED",
+        "NFL_DOWNSIDE_CONTEXT_RESCENARIO_REQUIRED",
+    }
+    assert all(f"| `{code}` |" in registry for code in required)
+
+@pytest.mark.parametrize("field", [
+    # Empty stat_type is intentionally out of scope: NFL downside only applies
+    # to receiving/rushing props, so blanking stat_type short-circuits the gate.
+    "official_event_id", "official_player_id",
+    "side", "market_period", "settlement_basis",
+])
+def test_nov29_missing_identity_on_both_sides_never_matches(field):
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row[field] = ""
+    row["nfl_opportunity_downside_evidence"][field] = ""
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nov29_blank_stat_type_does_not_emit_nfl_downside_codes():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["stat_type"] = ""
+    row["nfl_opportunity_downside_evidence"]["stat_type"] = ""
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    leg_blockers = out["cards"][0]["legs"][0]["blockers"]
+    assert not any(b.startswith("NFL_") for b in leg_blockers)
+    assert "PROP_PLAYER_OR_STAT_ID_MISSING" in leg_blockers or "PROP_STAT_ID_UNVERIFIED" in leg_blockers
+
+
+def test_nov29_missing_numeric_line_on_both_sides_never_matches():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["exact_line"] = None
+    row["nfl_opportunity_downside_evidence"]["exact_line"] = None
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_OPPORTUNITY_DOWNSIDE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nov29_missing_nfl_context_is_warning_for_provisional_research():
+    row = _nov29_nfl_context()
+    row.pop("nfl_opportunity_downside_evidence")
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    card = out["cards"][0]
+    leg_report = card["legs"][0]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["warnings"]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" not in leg_report["blockers"]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in card["warnings"]
+    assert card["status"] == "RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED"
+    assert out["can_execute"] is False
+
+
+def test_nov29_strong_leg_claim_turns_missing_nfl_context_into_hold():
+    row = _nov29_nfl_context()
+    row.pop("nfl_opportunity_downside_evidence")
+    row["confidence_label"] = "STRONG"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    leg_report = out["cards"][0]["legs"][0]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["blockers"]
+    assert "RESEARCH_STRONG_CONFIDENCE_CLAIM_UNVERIFIED" in leg_report["blockers"]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" not in leg_report["warnings"]
+
+
+def test_nov29_strong_card_claim_applies_nfl_context_hold_to_legs():
+    row = _nov29_nfl_context()
+    row.pop("nfl_opportunity_downside_evidence")
+    card = cards([row, leg("other", "other")])[0]
+    card["confidence_label"] = "STRONG"
+    out = audit_research_slips([card], as_of_utc=AS_OF)
+    leg_report = out["cards"][0]["legs"][0]
+    assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["blockers"]
+    assert "SLIP_JOINT_CONFIDENCE_UNVERIFIED" in out["cards"][0]["blockers"]
+

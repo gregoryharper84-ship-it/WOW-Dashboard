@@ -39,6 +39,7 @@ from v17.team_event_capability_manifest import (
 from v17.rundown_sport_registry import REGULAR_SEASON
 from v17.team_event_feature_consumption import build_feature_consumption_receipt
 from v17.matchup_discovery import discover_matchup, matchup_consumption_audit
+from v17.context_change_impact import hold_scored_after_material_change
 from v17.team_event_producer_adoption import inspect_team_event_producer_adoption
 from v17.cross_sport_evidence_integrity import (
     CRITICAL_STATUS_CONTRACT,
@@ -400,7 +401,13 @@ def _attach_feature_consumption_receipt(
             *prior, "TEAM_EVENT_EVIDENCE_PREFLIGHT_FAILED", *audit.get("blockers", [])
         ]))
     out["can_execute"] = False
-    return out
+    # Downgrade-only chronology check for every registered team/event scorer.
+    # Exact fitted feature consumption remains separately uncertified and must
+    # not be inferred from a later model timestamp alone.
+    return hold_scored_after_material_change(
+        out,
+        latest_material_update_timestamp=getattr(req, "latest_material_update_timestamp", None),
+    )
 
 
 def score_registered_team_event_request(
@@ -589,6 +596,73 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "can_execute": False,
         }
     return health
+
+
+def _offline_prop_registry_type_and_root(*, repo_root: Any = None):
+    import sys
+    from pathlib import Path
+
+    source_root = Path(__file__).resolve().parents[3]
+    if str(source_root) not in sys.path:
+        sys.path.insert(0, str(source_root))
+    from wow.scoring.offline_producer_registry import V17OfflinePropProducerRegistry
+
+    return V17OfflinePropProducerRegistry, source_root if repo_root is None else Path(repo_root)
+
+
+def _offline_prop_registry(*, repo_root: Any = None, source_provenance_verifier: Any = None):
+    registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
+    return registry_type(repo_root=root, source_provenance_verifier=source_provenance_verifier)
+
+
+def offline_prop_producer_health(*, repo_root: Any = None, source_provenance_verifier: Any = None) -> dict[str, Any]:
+    """Return the enrolled offline prop producer's read-only health contract."""
+    registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
+    report = registry_type.verify_enrollment(
+        repo_root=root, source_provenance_verifier=source_provenance_verifier
+    )
+    return {
+        "producer_id": report.producer_id,
+        "enrolled": report.enrolled,
+        "status_code": report.status_code,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+        "verified_markets": report.verified_markets,
+        "held_markets": report.held_markets,
+        "errors": report.errors,
+    }
+
+
+def score_offline_prop_via_v17(
+    *,
+    sport: str,
+    market: str,
+    features: Mapping[str, Any],
+    line: float,
+    repo_root: Any = None,
+    source_provenance_verifier: Any = None,
+) -> dict[str, Any]:
+    """Resolve and invoke the existing enrolled producer registry.
+
+    V17 publication path always requires complete active features
+    (``require_complete_features=True``). Missing/null inputs fail closed
+    as HTTP 422 ``OFFLINE_PROP_MISSING_INPUT`` without median invention.
+    """
+    registry = _offline_prop_registry(
+        repo_root=repo_root, source_provenance_verifier=source_provenance_verifier
+    )
+    from wow.scoring.offline_calibrator_scorer import OfflinePropInputError
+
+    try:
+        return registry.score_prop_for_v17(
+            sport=str(sport).strip().lower(),
+            market=str(market).strip(),
+            features=dict(features),
+            line=float(line),
+            require_complete_features=True,
+        )
+    except OfflinePropInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def discovery_only_candidate(sport: str, *, candidate_id: str | None = None) -> dict[str, Any]:
@@ -1054,6 +1128,8 @@ __all__ = [
     "score_ncaaf_team_event_request",
     "score_registered_team_event_request",
     "team_event_bridge_health",
+    "offline_prop_producer_health",
+    "score_offline_prop_via_v17",
     "unregister_team_event_bridge",
     "verified_three_team_parlay_status",
 ]

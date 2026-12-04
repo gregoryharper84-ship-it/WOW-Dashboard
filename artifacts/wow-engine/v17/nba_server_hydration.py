@@ -1,0 +1,185 @@
+"""NBA-only, dormant producer composition for incident #1950.
+
+Dependencies and authorization are server configuration, never request fields.
+No HTTP collector, source grant, scoring, or publication authority is added.
+The loader must return the original permitted scoreboard response bytes and
+capture metadata, not a projection or a request-supplied manifest.
+"""
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import re
+from typing import Mapping
+
+MAX_CAPTURE_BYTES = 4 * 1024 * 1024
+
+
+def _time(value):
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    if parsed.utcoffset() is None:
+        raise ValueError('NBA_FROZEN_SOURCE_NOT_PREGAME')
+    return parsed.astimezone(timezone.utc)
+
+
+def _id(value):
+    value = str(value or '')
+    if not re.fullmatch(r'(?:espn-)?[0-9]+', value):
+        raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+    return value.removeprefix('espn-')
+
+
+def _unique_object(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError('NBA_RAW_SOURCE_CAPTURE_INVALID')
+        out[key] = value
+    return out
+
+
+def _reject_constant(_value):
+    raise ValueError('NBA_RAW_SOURCE_CAPTURE_INVALID')
+
+
+def replay_scoreboard(body, *, expected_sha256, package, source_http_date,
+                      capture_time, freeze_time):
+    """Derive the existing binder's receipt from actual bytes, not booleans."""
+    if not isinstance(body, bytes) or not 0 < len(body) <= MAX_CAPTURE_BYTES:
+        raise ValueError('NBA_RAW_SOURCE_CAPTURE_INVALID')
+    digest = sha256(body).hexdigest()
+    if not isinstance(expected_sha256, str) or digest != expected_sha256.strip().lower():
+        raise ValueError('NBA_SOURCE_EVENT_REPLAY_NOT_VERIFIED')
+    if package.get('sport') != 'NBA' or package.get('status') != 'PASS':
+        raise ValueError('NBA_FROZEN_FEATURE_PACKAGE_INVALID')
+    tip = _time(package['event_start_time_utc'])
+    source, capture, freeze = map(_time, (source_http_date, capture_time, freeze_time))
+    if not source <= capture <= freeze < tip:
+        raise ValueError('NBA_FROZEN_SOURCE_NOT_PREGAME')
+    if (capture-source).total_seconds() > 300:
+        raise ValueError('NBA_SOURCE_CLOCK_SKEW_EXCEEDED')
+    data = json.loads(body, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    if not isinstance(data, Mapping) or not isinstance(data.get('events'), list):
+        raise ValueError('NBA_CAPTURE_EVENT_SET_INVALID')
+    eid = _id(package['official_event_id'])
+    if any(not isinstance(event, Mapping) for event in data['events']):
+        raise ValueError('NBA_CAPTURE_EVENT_SET_INVALID')
+    matches = [event for event in data['events'] if str(event.get('id')) == eid]
+    if len(matches) != 1:
+        raise ValueError('NBA_CAPTURE_CANONICAL_EVENT_NOT_UNIQUE')
+    event = matches[0]
+    competitions = event.get('competitions')
+    if not isinstance(competitions, list) or len(competitions) != 1 or not isinstance(competitions[0], Mapping):
+        raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+    match = competitions[0]
+    if str(match.get('id')) != eid or _time(event.get('date')) != tip or _time(match.get('date')) != tip:
+        raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+    status = match.get('status')
+    status = status.get('type') if isinstance(status, Mapping) else None
+    if not isinstance(status, Mapping) or status.get('state') != 'pre' or status.get('completed') is not False:
+        raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+    competitors = match.get('competitors')
+    if not isinstance(competitors, list) or len(competitors) != 2:
+        raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+    roles = {}
+    for item in competitors:
+        if not isinstance(item, Mapping) or item.get('homeAway') not in ('home','away') or item['homeAway'] in roles or not isinstance(item.get('team'), Mapping):
+            raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+        roles[item['homeAway']] = _id(item['team'].get('id'))
+    if roles != {'home':_id(package['home_team_id']), 'away':_id(package['away_team_id'])} or roles['home'] == roles['away']:
+        raise ValueError('NBA_CAPTURE_EVENT_IDENTITY_MISMATCH')
+    manifest = {'sport':'NBA','disposition':'RAW_SOURCE_CAPTURE_ONLY',
+                'raw_sha256':digest,'source_http_date':source.isoformat(),
+                'capture_host_clock_utc':capture.isoformat(),
+                'events_pregame_eligible':[{'event_id':eid,'event_start_utc':tip.isoformat(),
+                                            'state':'pre','home':{'team_id':roles['home']},
+                                            'away':{'team_id':roles['away']}}]}
+    receipt = {'status':'RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS','raw_sha256':digest,
+               'independent_timestamp_attestation':'NOT_ESTABLISHED'}
+    return manifest, receipt
+
+
+def assemble_hydration(db, req, *, source_authorized, load_capture,
+                       build_features, bind_features, attest_features,
+                       clock=lambda: datetime.now(timezone.utc)):
+    """Compose trusted server dependencies; no source = no usable package.
+
+    Production composition must bind build_features to the existing canonical
+    NBA builder, bind_features to bind_nba_frozen_source_to_features and
+    attest_features to attest_bound_source_features. These are deliberately
+    injectable for isolated tests; they must never be exposed as request fields.
+    No lineup source is enabled in this candidate.
+    """
+    if source_authorized is not True or not callable(load_capture):
+        return None
+    package = build_features(db, req)
+    if (_id(getattr(req, "official_event_id", None)) != _id(package.get("official_event_id"))
+            or _time(getattr(req, "event_start_time_utc", None)) != _time(package.get("event_start_time_utc"))):
+        raise ValueError("NBA_CAPTURE_EVENT_IDENTITY_MISMATCH")
+    capture = load_capture(package)
+    if not isinstance(capture, Mapping) or not {'body', 'sha256', 'source_http_date', 'capture_time'} <= capture.keys():
+        return None
+    freeze = _time(clock())
+    manifest, replay = replay_scoreboard(capture['body'], expected_sha256=capture['sha256'],
+                                         package=package, source_http_date=capture['source_http_date'],
+                                         capture_time=capture['capture_time'], freeze_time=freeze)
+    bound = bind_features(package, capture_manifest=manifest, replay_receipt=replay,
+                          feature_freeze_timestamp=freeze.isoformat())
+    # Freeze the exact bound feature payload and event identity before the
+    # attester runs, including protection against in-place mutation.
+    identity_fields = ("sport", "official_event_id", "event_start_time_utc",
+                       "home_team_id", "away_team_id", "feature_schema_version",
+                       "source_snapshot_id", "source_snapshot_timestamp")
+    def signature(value):
+        return json.dumps({"identity": {k: value.get(k) for k in identity_fields},
+                           "features": value.get("features")},
+                          sort_keys=True, separators=(",", ":"), allow_nan=False)
+    bound_signature = signature(bound)
+    attested = attest_features(db, bound)
+    if not isinstance(attested, Mapping) or signature(attested) != bound_signature:
+        return None
+    audit = attested.get('feature_audit')
+    if not isinstance(audit, Mapping):
+        return None
+    if audit.get('timestamp_attestation') != 'VERIFIED' or not audit.get('timestamp_attestation_id') or audit.get('source_replay_status') != replay['status'] or attested.get('source_snapshot_id') != 'sha256:'+manifest['raw_sha256']:
+        return None
+    # The trusted attester reads back the exact event/raw/feature hashes. An
+    # identical retry reuses the original database receipt, not the new freeze.
+    # It must still prove existence at or after this capture and before tipoff.
+    # Keep the original as_of; never manufacture a newer database timestamp.
+    try:
+        as_of = _time(audit.get('as_of'))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not _time(capture['capture_time']) <= as_of < _time(package['event_start_time_utc']):
+        return None
+    result = {**attested, 'feature_audit':{**audit,'server_owned':True},
+              'probability_publishable':False,'rank_eligible':False,'can_execute':False}
+    return {'feature_package':result,'source_snapshot_id':result['source_snapshot_id'],
+            'lineup_evidence':{'injury_report':{'status':'UNAVAILABLE'},
+                               'expected_starters_rotation':'UNAVAILABLE'}}
+
+
+def hydrate_nba_features(db, req, *, source_authorized, load_capture):
+    """Candidate entry point for a future server-owned event_api registration.
+
+    Do not register until the existing approved capture loader and writer
+    admission are verified. No request property can supply the loader or grant.
+    """
+    if source_authorized is not True or not callable(load_capture):
+        return None
+    from v17.basketball_team_event_forward_features import (
+        hydrate_current_basketball_features, bind_nba_frozen_source_to_features,
+    )
+    from v17.source_capture_attestation import attest_bound_source_features
+
+    def build(db, req):
+        return hydrate_current_basketball_features(
+            db, sport='NBA', event_start_time=req.event_start_time_utc,
+            home_team_alias=req.home_team, away_team_alias=req.away_team,
+            event_id=req.official_event_id,
+        )
+
+    return assemble_hydration(db, req, source_authorized=source_authorized,
+                              load_capture=load_capture, build_features=build,
+                              bind_features=bind_nba_frozen_source_to_features,
+                              attest_features=attest_bound_source_features)
