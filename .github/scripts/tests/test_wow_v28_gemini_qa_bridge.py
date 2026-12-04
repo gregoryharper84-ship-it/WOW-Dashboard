@@ -1,7 +1,11 @@
 """Offline negative/positive tests for V28 Gemini QA bridge."""
 import importlib.util
+import io
+import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -152,6 +156,49 @@ class TestGeminiQaBridge(unittest.TestCase):
                                "credential_scope": "WOW_QA_REVIEW_OPENAI_API_KEY"}}
         with self.assertRaisesRegex(bridge.GeminiHold, "PROVENANCE"):
             bridge.attestation_body(artifact)
+
+
+class ProviderRefusalEvidenceTests(unittest.TestCase):
+    """The QA CLI must publish the typed refusal it received, not a generic hold."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.input = self.tmp / "capture.json"
+        self.output = self.tmp / "result.json"
+        self.refusal = self.tmp / "refusal.json"
+
+    def _run(self, exc):
+        self.input.write_text(json.dumps(CAPTURED), encoding="utf-8")
+        with patch.object(bridge, "model_review", side_effect=exc), \
+             patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = bridge.main(["review", "--input", str(self.input),
+                                "--output", str(self.output),
+                                "--refusal-output", str(self.refusal)])
+        return code, err.getvalue()
+
+    def test_quota_refusal_writes_window_evidence_and_still_fails(self):
+        exc = bridge.semantic.ProviderUnavailable("PROVIDER_QUOTA_EXHAUSTED")
+        exc.refusal = {"code": "PROVIDER_QUOTA_EXHAUSTED", "ledger_errcode": "WOW06",
+                       "provider": "gemini-generative-api", "kind": "inference",
+                       "endpoint": "GEMINI_API:POST:GENERATE_CONTENT",
+                       "window_key": "gemini-generative-api|wow-v28-gemini-qa-bridge:inference|2026-12-04"}
+        code, err = self._run(exc)
+        self.assertEqual(code, 1)
+        written = json.loads(self.refusal.read_text(encoding="utf-8"))
+        self.assertEqual(written["code"], "PROVIDER_QUOTA_EXHAUSTED")
+        self.assertEqual(written["ledger_errcode"], "WOW06")
+        self.assertIn("2026-12-04", written["window_key"])
+        self.assertIn("::error::PROVIDER_QUOTA_EXHAUSTED", err)
+        self.assertIn("QA_REVIEW_PROVIDER_REFUSAL:PROVIDER_QUOTA_EXHAUSTED", err)
+        self.assertFalse(self.output.exists())
+
+    def test_refusal_without_ledger_evidence_is_still_typed_and_fails(self):
+        code, err = self._run(bridge.semantic.ProviderUnavailable("PROVIDER_QUOTA_LEDGER_UNAVAILABLE"))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(self.refusal.read_text(encoding="utf-8")),
+                         {"code": "PROVIDER_QUOTA_LEDGER_UNAVAILABLE"})
+        self.assertIn("::error::PROVIDER_QUOTA_LEDGER_UNAVAILABLE", err)
 
 
 if __name__ == "__main__":
