@@ -32,6 +32,8 @@ Hardening pass 2:
 
 Schema: artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
         + artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql (B2 usage)
+        + artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql
+          (reserved_count = outstanding, consumed_count = spent, admission on their sum)
 """
 from __future__ import annotations
 
