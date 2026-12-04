@@ -475,6 +475,49 @@ def test_timeline_projection_holds_for_scheduled_prior_game_missing_settlement()
     assert caught.value.detail["reason"] == "SOURCE_TIMELINE_PRIOR_GAME_UNSETTLED_IN_RECEIPT"
 
 
+def _same_night_receipt(prior_start: str) -> dict:
+    return {
+        "season": SEASON, "season_scope": "FULL_SEASON",
+        "provenance_complete": True, "schedule_digest": "a" * 64,
+        "verified_at": "2026-12-03T11:00:00Z",
+        "settled_events": [{
+            "official_event_id": "2026020440",
+            "event_start_time": "2026-12-02T00:00:00Z",
+        }],
+        "scheduled_events": [
+            {"official_event_id": "2026020440", "event_start_time": "2026-12-02T00:00:00Z"},
+            {"official_event_id": "2026020448", "event_start_time": prior_start},
+        ],
+        "source": "NHL_SOURCE_REINGEST",
+    }
+
+
+@pytest.mark.parametrize("prior_start", ["2026-12-04T00:00:00Z", "2026-12-03T23:01:00Z"])
+def test_timeline_projection_ignores_same_slate_game_that_cannot_be_final(prior_start):
+    # Morning capture (#2968 lane): a 7:00 pm ET game is still scheduled, so
+    # it cannot be final before a 7:30 pm puck drop and cannot change rest,
+    # Elo or form. It must not hold the later game on the same night.
+    target = datetime(2026, 12, 4, 0, 30, tzinfo=timezone.utc)
+    projected = fitted.timeline_receipt_for_target(
+        _same_night_receipt(prior_start), event_start_time=target, season=SEASON,
+        as_of_utc=datetime(2026, 12, 3, 11, 48, tzinfo=timezone.utc),
+    )
+    assert projected["settled_prior_event_ids"] == ["2026020440"]
+
+
+@pytest.mark.parametrize("prior_start", ["2026-12-03T23:00:00Z", "2026-12-03T20:00:00Z"])
+def test_timeline_projection_holds_when_unsettled_prior_could_be_final(prior_start):
+    # 90 minutes or more before the target, an unsettled earlier game could
+    # already be final; the target still holds until it is re-ingested.
+    target = datetime(2026, 12, 4, 0, 30, tzinfo=timezone.utc)
+    with pytest.raises(fitted.NHLFittedSpecialistError) as caught:
+        fitted.timeline_receipt_for_target(
+            _same_night_receipt(prior_start), event_start_time=target, season=SEASON,
+            as_of_utc=datetime(2026, 12, 3, 11, 48, tzinfo=timezone.utc),
+        )
+    assert caught.value.detail["reason"] == "SOURCE_TIMELINE_PRIOR_GAME_UNSETTLED_IN_RECEIPT"
+
+
 @pytest.mark.parametrize("bad_scheduled", [
     [None],
     [{"official_event_id": "", "event_start_time": "2026-11-17T00:00:00Z"}],

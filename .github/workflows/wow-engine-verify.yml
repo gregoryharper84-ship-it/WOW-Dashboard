@@ -482,6 +482,29 @@ jobs:
               raise SystemExit("NBA_SHADOW_DB_CONTRACT_NOT_PROVEN")
           print("NBA_SHADOW_DB_CONTRACT_VERIFIED")
           PY
+      - name: Prove NBA capture observation chronology and role bounds in disposable PostgreSQL
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_nba_capture_observation_postgres.py --junitxml="$RUNNER_TEMP/nba-observation-db.xml"
+          python - "$RUNNER_TEMP/nba-observation-db.xml" <<'PYTEST_XML'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          tests, skipped, failures, errors = (
+              sum(int(s.get(k, "0")) for s in suites)
+              for k in ("tests", "skipped", "failures", "errors")
+          )
+          if tests < 6 or skipped or failures or errors:
+              raise SystemExit("NBA_CAPTURE_OBSERVATION_REAL_POSTGRES_CONTRACT_NOT_PROVEN")
+          print(f"NBA_CAPTURE_OBSERVATION_REAL_POSTGRES_VERIFIED tests={tests}")
+          PYTEST_XML
   deployment-truth:
     name: WOW live deployed-SHA ancestry (observation, never a deploy gate)
     # Protected-main only: a pull_request head can never be live, and asserting
