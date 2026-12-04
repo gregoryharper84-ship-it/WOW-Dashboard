@@ -204,6 +204,66 @@ def _has_measurement(value: Any) -> bool:
     return True
 
 
+# Goalie identity is stricter than generic measurement presence: booleans,
+# non-positive IDs, and placeholder tokens never confirm a starter.
+_GOALIE_IDENTITY_PLACEHOLDERS = frozenset({
+    "unknown", "unk", "tbd", "tba", "n/a", "na", "none", "null",
+    "placeholder", "pending", "projected", "unconfirmed", "undecided",
+    "undetermined", "unavailable",
+})
+
+
+def _normalize_goalie_identity(value: Any) -> str | None:
+    """Canonical home/away starter identity, or None when unusable.
+
+    Accepts non-blank non-placeholder text, positive non-boolean numeric IDs,
+    or structured identities with player_id/goalie_id/id/name. Distinct raw
+    shapes that do not share a resolvable identity remain distinct so
+    conflicting or unresolved pairs fail closed pending a canonical resolver.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not isfinite(value):
+            return None
+        if value <= 0:
+            return None
+        if float(value) == int(value):
+            return f"id:{int(value)}"
+        return f"id:{value}"
+    if isinstance(value, str):
+        token = value.strip()
+        if not token or token.casefold() in _GOALIE_IDENTITY_PLACEHOLDERS:
+            return None
+        return f"name:{token.casefold()}"
+    if isinstance(value, dict):
+        for key in ("player_id", "goalie_id", "id"):
+            if key in value and value[key] is not None:
+                nested = _normalize_goalie_identity(value[key])
+                if nested is not None:
+                    return nested
+        if value.get("name") is not None:
+            return _normalize_goalie_identity(value.get("name"))
+        return None
+    return None
+
+
+def _normalize_official_source_id(source_id: Any) -> str:
+    """Case/whitespace-insensitive official provider identity."""
+    return str(source_id or "").strip().casefold()
+
+
+def _goalie_pair_signature(row: dict[str, Any]) -> tuple[str, str] | None:
+    values = row.get("values") if _has_measurement(row.get("values")) else row.get("value")
+    if not isinstance(values, dict):
+        return None
+    home = _normalize_goalie_identity(values.get("home"))
+    away = _normalize_goalie_identity(values.get("away"))
+    if home is None or away is None:
+        return None
+    return (home, away)
+
+
 def _conflicting_observations(rows: list[Any], checks: list[str], metric: str) -> bool:
     """Quarantine unreconciled same-tier disagreement about the same subject.
 
@@ -211,9 +271,12 @@ def _conflicting_observations(rows: list[Any], checks: list[str], metric: str) -
     compared separately. Numeric disagreement is flagged for research review;
     this layer does not decide materiality or invent reconciliation.
     """
-    if metric == "exact_current_quote":
+    if metric in ("exact_current_quote", "confirmed_starting_goalies"):
         # Opposite book sides and differing prices are competing quotes,
-        # not a contradictory player/lineup fact.
+        # not a contradictory player/lineup fact. Goalie starter pairs are
+        # compared after identity normalization in
+        # `_screen_confirmed_starting_goalies`; raw JSON disagreement here
+        # would falsely quarantine casing/whitespace/shape-equivalent IDs.
         return False
     observations: dict[tuple[str, str, str], str] = {}
     for row, check in zip(rows, checks):
@@ -235,10 +298,37 @@ def _conflicting_observations(rows: list[Any], checks: list[str], metric: str) -
 
 def _confirmed_goalie_pair(row: dict[str, Any]) -> bool:
     """Each official source must identify *both* starters by side."""
-    values = row.get("values") or row.get("value")
-    return (isinstance(values, dict)
-            and _has_measurement(values.get("home"))
-            and _has_measurement(values.get("away")))
+    return _goalie_pair_signature(row) is not None
+
+
+def _screen_confirmed_starting_goalies(
+    rows: list[Any], checks: list[str]
+) -> str | None:
+    """Return failure code, or None when dual official sources agree on one pair.
+
+    Groups complete official pairs by deterministic home/away identity and
+    ignores caller subject/side scope so differently scoped contradictory
+    pairs cannot evade quarantine. Source IDs are deduped after case/whitespace
+    normalization.
+    """
+    pair_sources: dict[tuple[str, str], set[str]] = {}
+    for row, check in zip(rows, checks):
+        if check != "RESEARCH_SOURCE_SCREENED" or not isinstance(row, dict):
+            continue
+        if str(row.get("source_class") or "").upper() not in (
+            "LEAGUE_OFFICIAL", "TEAM_OFFICIAL",
+        ):
+            continue
+        pair = _goalie_pair_signature(row)
+        source_id = _normalize_official_source_id(row.get("source_id"))
+        if pair is None or not source_id:
+            continue
+        pair_sources.setdefault(pair, set()).add(source_id)
+    if len(pair_sources) > 1:
+        return "CONFLICT_QUARANTINED"
+    if len(pair_sources) == 1 and len(next(iter(pair_sources.values()))) >= 2:
+        return None
+    return "TWO_INDEPENDENT_OFFICIAL_GOALIE_SOURCES_REQUIRED"
 
 
 def _screen_row(row: Any, candidate: dict[str, Any], event_start: datetime,
@@ -300,18 +390,13 @@ def discover_matchup(candidate: dict[str, Any], *, now: datetime | None = None) 
             # masking it behind a missing two-source goalie confirmation.
             failures[metric] = checks[0]
         elif metric == "confirmed_starting_goalies":
-            # NHL research screening requires two distinct official providers.
-            # A solitary beat report or projected lineup is not confirmation.
-            official_sources = {
-                str(row["source_id"]) for row, check in zip(rows, checks)
-                if check == "RESEARCH_SOURCE_SCREENED"
-                and str(row.get("source_class") or "").upper() in ("LEAGUE_OFFICIAL", "TEAM_OFFICIAL")
-                and _confirmed_goalie_pair(row)
-            }
-            if len(official_sources) >= 2:
+            # NHL research screening requires two distinct official providers
+            # that agree on one explicit home/away starter pair.
+            goalie_failure = _screen_confirmed_starting_goalies(rows, checks)
+            if goalie_failure is None:
                 screened.append(metric)
             else:
-                failures[metric] = "TWO_INDEPENDENT_OFFICIAL_GOALIE_SOURCES_REQUIRED"
+                failures[metric] = goalie_failure
         elif "RESEARCH_SOURCE_SCREENED" in checks:
             screened.append(metric)
         else:
