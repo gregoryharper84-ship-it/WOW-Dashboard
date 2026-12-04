@@ -29,6 +29,8 @@
 /artifacts/wow-engine/v17/engineering_remote_writer_release.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/cursor_terminal_status_receipt.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/cursor_cloud_handoff.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_automation_pilot.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_automation_workflow.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/governance_dispatcher.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/governance_dispatcher_github.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/independent_release_checks.py @gregoryharper84-ship-it
@@ -57,7 +59,7 @@
 /.github/actions/wow-chatgpt-agent/* @gregoryharper84-ship-it
 /.github/actions/wow-claude-agent/* @gregoryharper84-ship-it
 /.github/CODEOWNERS @gregoryharper84-ship-it
-# Render production config (autoDeploy/checksPass): changing it can re-open the deploy path (#1663).
+# Render production config (autoDeploy/checksPass; checksPass retired 2026-11-25): changing it can re-open the deploy path (#1663).
 /render.yaml @gregoryharper84-ship-it
 
 # Auto-computed governance trust-root dependencies: owner approval is required.
