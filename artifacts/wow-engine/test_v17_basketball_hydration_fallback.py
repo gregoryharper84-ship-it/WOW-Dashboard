@@ -99,6 +99,44 @@ def test_sdv_completed_non_regular_season_games_never_enter_fitted_training():
         ) is not None
 
 
+def test_season_type_2_all_star_and_cup_championship_never_enter_fitted_training():
+    # ESPN tags All-Star games and in-season cup championships (NBA Cup,
+    # WNBA Commissioner's Cup) as season_type=2. SportsDataverse NBA
+    # 2024-2026 and WNBA 2025 schedules carry them as type_abbreviation
+    # ALLSTAR / CC; only STD is a regular-season standings game (#1950).
+    retrieved = "2026-09-22T19:00:00+00:00"
+    for sport in ("NBA", "WNBA"):
+        for value in ("ALLSTAR", "CC", "cc", "RD16", "FINAL", "", None, 1):
+            row = _sportsdataverse_row()
+            row["season_type"] = "2"
+            row["type_abbreviation"] = value
+            assert hydration.normalize_sportsdataverse_game(
+                row, sport, retrieved
+            ) is None, (sport, repr(value))
+        for value in ("STD", " STD "):
+            row = _sportsdataverse_row()
+            row["season_type"] = "2"
+            row["type_abbreviation"] = value
+            assert hydration.normalize_sportsdataverse_game(
+                row, sport, retrieved
+            ) is not None, (sport, repr(value))
+        legacy = _sportsdataverse_row()
+        assert "type_abbreviation" not in legacy
+        assert hydration.normalize_sportsdataverse_game(legacy, sport, retrieved) is not None
+
+        for value in ("ALLSTAR", "CC", "", None):
+            event = _espn_event()
+            event["competitions"][0]["type"] = {"id": "x", "abbreviation": value}
+            assert hydration.normalize_espn_game(event, sport, retrieved) is None, (sport, repr(value))
+        event = _espn_event()
+        event["competitions"][0]["type"] = "CC"
+        assert hydration.normalize_espn_game(event, sport, retrieved) is None
+        event = _espn_event()
+        event["competitions"][0]["type"] = {"id": "1", "abbreviation": "STD"}
+        assert hydration.normalize_espn_game(event, sport, retrieved) is not None
+        assert hydration.normalize_espn_game(_espn_event(), sport, retrieved) is not None
+
+
 def test_nba_hydration_does_not_persist_completed_postseason_source_rows(monkeypatch):
     # Exercise the actual batch ingestion path, not just the normalizer.
     playoff = _sportsdataverse_row(

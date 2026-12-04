@@ -41,6 +41,12 @@ from mlb_1ip_specialist import score_mlb_1ip, starter_changed
 from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
 from prop_auto_hydration import PITCHER_STRIKEOUT_MIN_REQUIRED_STARTS, PropAutoHydrationError
 from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provisional_participation
+from v17.nba_prop_auto_hydration import (
+    NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+    NBAPropHydrationError,
+    NBAPregameSourceTrace,
+    require_nba_pregame_snapshot_rights,
+)
 from qualification_policy_v2 import classify_prop_probability
 from prop_terminal_reducer_v2 import EVENT_BLOCKERS, TRUE_MODEL_REJECTION_LABELS, reduce_prop_terminal
 from v17.player_availability_gate import (
@@ -526,6 +532,7 @@ def _auto_hydration_hold(code: str) -> bool:
     return code in {
         "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
         "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
+        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
         "MLB_STARTER_STATUS_UNRESOLVED",
     }
 
@@ -1271,6 +1278,9 @@ def install_pick_request_routes(
                 continue
 
             acquisition: dict[str, Any]
+            nba_sources: Optional[list[NBAPregameSourceTrace]] = (
+                [] if sport == "NBA" and row.evidence is None else None
+            )
             if row.evidence is None:
                 try:
                     raw = auto_hydrate_prop_evidence(
@@ -1280,6 +1290,7 @@ def install_pick_request_routes(
                         event_start_time=row.event_start_time,
                         source_capture_timestamp=row.source_capture_timestamp,
                         source_label=f"{row.source_type}:{row.platform or 'UNKNOWN'}",
+                        **({"record_nba_pregame_sources": nba_sources.append} if nba_sources is not None else {}),
                     )
                     row = row.model_copy(
                         update={"evidence": RawPropEvidence.model_validate(raw)}
@@ -1404,6 +1415,19 @@ def install_pick_request_routes(
             snapshot_id, fingerprint, snapshot = _snapshot_payload(
                 row, normalized, premodel_blockers
             )
+            if nba_sources is not None:
+                try:
+                    require_nba_pregame_snapshot_rights(nba_sources)
+                except NBAPropHydrationError as exc:
+                    acquisition["status"] = "FAILED_SOURCE_RIGHTS"
+                    outcomes.append(
+                        _terminal(
+                            row_key, "HELD", exc.code,
+                            detail={**exc.detail, "message": str(exc), "specialist_invoked": False},
+                            acquisition=acquisition,
+                        )
+                    )
+                    continue
             try:
                 market_api.prod.get_client().table("wow_prop_evidence_snapshots").upsert(
                     snapshot,

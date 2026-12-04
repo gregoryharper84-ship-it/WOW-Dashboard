@@ -48,8 +48,9 @@ def test_unknown_timezone_falls_back_to_utc_instead_of_raising():
 def _run_one_pass(monkeypatch, acquire: Any) -> list[str]:
     calls: list[str] = []
 
-    def _acquire(*, db, requested_date, requested_timezone, max_candidates, include_nfl=False):
+    def _acquire(*, db, requested_date, requested_timezone, max_candidates, include_nfl=False, include_nba=False):
         assert include_nfl is True  # The autonomous pass must include active-season NFL.
+        assert include_nba is True  # The autonomous pass must include active-season NBA.
         calls.append(requested_date)
         return acquire(requested_date)
 
