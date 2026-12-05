@@ -277,7 +277,10 @@ jobs:
         id: readiness
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         timeout-minutes: 3
-        if: steps.policy.outputs.review_active == 'true' && !contains(steps.*.outcome, 'failure')
+        if: >-
+          (steps.policy.outputs.review_active == 'true' ||
+           steps.policy.outputs.advisory_review == 'true') &&
+          !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -580,13 +583,21 @@ jobs:
               --source-review-artifact-id "$SOURCE_REVIEW_ARTIFACT_ID"
               --source-review-producer-context)
           elif [ "${REVIEW_MODE:-}" = "provider_advisory" ]; then
-            # Optional advisory artifact: include when present; otherwise deterministic Decide.
-            if [[ "${SOURCE_REVIEW_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]] \
-                && [ -f "$RUNNER_TEMP/wow-v17-independent-source-review.json" ] \
+            # Optional advisory artifact: include when a completed local review
+            # exists. Upload failure must not drop a completed REJECT veto —
+            # producer_context still authenticates the in-run receipt without a
+            # remote artifact id (use the workflow run id as the local evidence id).
+            if [ -f "$RUNNER_TEMP/wow-v17-independent-source-review.json" ] \
                 && [ -f "$RUNNER_TEMP/source-review-run.json" ]; then
+              if [[ "${SOURCE_REVIEW_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+                local_artifact_id="$SOURCE_REVIEW_ARTIFACT_ID"
+              else
+                local_artifact_id="$GITHUB_RUN_ID"
+                echo "::notice::QA_PROVIDER_ADVISORY_LOCAL_REJECT_WITHOUT_UPLOAD: attaching in-run receipt"
+              fi
               args+=(--source-review-json "$RUNNER_TEMP/wow-v17-independent-source-review.json"
                 --source-review-run-json "$RUNNER_TEMP/source-review-run.json"
-                --source-review-artifact-id "$SOURCE_REVIEW_ARTIFACT_ID"
+                --source-review-artifact-id "$local_artifact_id"
                 --source-review-producer-context)
               echo "::notice::QA_PROVIDER_ADVISORY_SOURCE_REVIEW_ATTACHED"
             else
@@ -643,34 +654,36 @@ jobs:
           fi
           decision="$RUNNER_TEMP/decisions/decision-$PR_NUMBER.json"
           if [ ! -s "$decision" ]; then
-            # provider_advisory: advisory inference unavailability is not a fabricated
-            # execution failure; Decide should have run. If it did not, keep fail-closed
-            # only for policy/readiness/decide hard failures.
-            if [ "${REVIEW_MODE:-}" = "provider_advisory" ] && [ "${DECIDE_OUTCOME:-}" = "success" ]; then
-              echo "::error::QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING"; exit 1
-            fi
+            # Always write a fail-closed terminal decision so Upload/Publish can
+            # still emit a check run. provider_advisory Decide-success-without-
+            # output is a hard defect, not an early abort that skips the artifact.
             failed_step=qa_decision_unavailable
-            for step in readiness review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
-              case "$step" in
-                readiness) outcome="${READINESS_OUTCOME:-skipped}" ;;
-                review_credential) outcome="${REVIEW_CREDENTIAL_OUTCOME:-skipped}" ;;
-                policy) outcome="${POLICY_OUTCOME:-skipped}" ;;
-                preflight) outcome="${PREFLIGHT_OUTCOME:-skipped}" ;;
-                reviewer_app) outcome="${REVIEWER_APP_OUTCOME:-skipped}" ;;
-                reviewer_attest) outcome="${REVIEWER_ATTEST_OUTCOME:-skipped}" ;;
-                reviewer_verify) outcome="${REVIEWER_VERIFY_OUTCOME:-skipped}" ;;
-                capture) outcome="${CAPTURE_OUTCOME:-skipped}" ;;
-                review) outcome="${REVIEW_OUTCOME:-skipped}" ;;
-                recheck) outcome="${RECHECK_OUTCOME:-skipped}" ;;
-                source_review) outcome="${SOURCE_REVIEW_OUTCOME:-skipped}" ;;
-                decide) outcome="${DECIDE_OUTCOME:-skipped}" ;;
-              esac
-              if [ "$outcome" = "failure" ]; then failed_step=$step; break; fi
-            done
-            if [ "$failed_step" = "qa_decision_unavailable" ]; then
-              if [ "$POLICY_RECEIPT_OUTCOME" = "failure" ]; then failed_step=policy_receipt
-              elif [ "$POLICY_ARTIFACT_OUTCOME" = "failure" ]; then failed_step=policy_artifact
-              elif [ "$SOURCE_REVIEW_ARTIFACT_OUTCOME" = "failure" ]; then failed_step=source_review_artifact
+            if [ "${REVIEW_MODE:-}" = "provider_advisory" ] && [ "${DECIDE_OUTCOME:-}" = "success" ]; then
+              echo "::error::QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING"
+              failed_step=decide
+            else
+              for step in readiness review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
+                case "$step" in
+                  readiness) outcome="${READINESS_OUTCOME:-skipped}" ;;
+                  review_credential) outcome="${REVIEW_CREDENTIAL_OUTCOME:-skipped}" ;;
+                  policy) outcome="${POLICY_OUTCOME:-skipped}" ;;
+                  preflight) outcome="${PREFLIGHT_OUTCOME:-skipped}" ;;
+                  reviewer_app) outcome="${REVIEWER_APP_OUTCOME:-skipped}" ;;
+                  reviewer_attest) outcome="${REVIEWER_ATTEST_OUTCOME:-skipped}" ;;
+                  reviewer_verify) outcome="${REVIEWER_VERIFY_OUTCOME:-skipped}" ;;
+                  capture) outcome="${CAPTURE_OUTCOME:-skipped}" ;;
+                  review) outcome="${REVIEW_OUTCOME:-skipped}" ;;
+                  recheck) outcome="${RECHECK_OUTCOME:-skipped}" ;;
+                  source_review) outcome="${SOURCE_REVIEW_OUTCOME:-skipped}" ;;
+                  decide) outcome="${DECIDE_OUTCOME:-skipped}" ;;
+                esac
+                if [ "$outcome" = "failure" ]; then failed_step=$step; break; fi
+              done
+              if [ "$failed_step" = "qa_decision_unavailable" ]; then
+                if [ "$POLICY_RECEIPT_OUTCOME" = "failure" ]; then failed_step=policy_receipt
+                elif [ "$POLICY_ARTIFACT_OUTCOME" = "failure" ]; then failed_step=policy_artifact
+                elif [ "$SOURCE_REVIEW_ARTIFACT_OUTCOME" = "failure" ]; then failed_step=source_review_artifact
+                fi
               fi
             fi
             echo "::error::QA_REVIEW_EXECUTION_FAILED:$failed_step"

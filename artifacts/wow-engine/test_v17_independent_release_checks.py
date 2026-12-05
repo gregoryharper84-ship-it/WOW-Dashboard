@@ -1135,6 +1135,17 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
     assert "steps.target.outputs.pr_number != ''" in decide_if
     assert "steps.policy.outputs.mode == 'provider_advisory'" in decide_if
     assert "!contains(steps.*.outcome, 'failure')" in decide_if
+    readiness_if = " ".join(str(steps["Defer inference until exact-head regression evidence is ready"]["if"]).split())
+    assert "steps.policy.outputs.review_active == 'true'" in readiness_if
+    assert "steps.policy.outputs.advisory_review == 'true'" in readiness_if
+    decide_run = steps["Decide at exact head (read-only)"]["run"]
+    assert "QA_PROVIDER_ADVISORY_LOCAL_REJECT_WITHOUT_UPLOAD" in decide_run
+    assert "wow-v17-independent-source-review.json" in decide_run
+    terminal_run = steps["Preserve terminal QA decision for every resolved target"]["run"]
+    assert "QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING" in terminal_run
+    assert "exit 1" not in terminal_run.split("QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING", 1)[1].split(
+        "QA_REVIEW_EXECUTION_FAILED", 1
+    )[0]
     # The original Release classifier already neutralizes a successful QA
     # job whose terminal outcome upload is deliberately skipped.
     assert steps["Upload terminal QA outcome"]["if"].startswith(
@@ -1283,6 +1294,33 @@ def test_provider_advisory_gather_tolerates_missing_source_review():
     assert ev["source_review"] is None
     assert not any(err.startswith("SOURCE_REVIEW_UNAVAILABLE:") for err in ev["evidence_errors"])
     assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
+
+
+@pytest.mark.parametrize("reason", [
+    "SOURCE_REVIEW_ARTIFACT_CHECKSUM_MISMATCH",
+    "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
+    "SOURCE_REVIEW_DIFF_INVENTORY_MISMATCH",
+])
+def test_provider_advisory_gather_blocks_invalid_source_review_evidence(reason):
+    def corrupt(**_kwargs):
+        raise m._source_review_module.SourceReviewError(reason)
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_resolver=corrupt,
+    )
+    assert ev["independent_review_active"] is False
+    assert ev["source_review"] is None
+    assert f"SOURCE_REVIEW_UNAVAILABLE:{reason}" in ev["evidence_errors"]
+    findings = m.qa_findings(ev)
+    assert f"QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:{reason}" in findings
 
 
 def test_gather_collects_exact_head_evidence():

@@ -55,6 +55,14 @@ QA_REVIEW_POLICY_MODES = frozenset({
     "legacy", "independent", "canary", "zero_credit", "provider_advisory",
 })
 MANDATORY_SOURCE_REVIEW_MODES = frozenset({"independent", "canary"})
+# provider_advisory may omit inference entirely. Only these resolver failures
+# mean "no advisory artifact to consume"; every other SourceReviewError is
+# invalid/corrupt evidence and must remain a blocking evidence error.
+ADVISORY_ABSENT_SOURCE_REVIEW_REASONS = frozenset({
+    "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING",
+    "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
+    "SOURCE_REVIEW_GITHUB_TOKEN_MISSING",
+})
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_PAGES = 10
 PER_PAGE = 100
@@ -388,8 +396,13 @@ def gather(
                     expected_workflow_run_id=source_review_run_id,
                     expected_workflow_run_attempt=source_review_run_attempt,
                 )
-            except _source_review_module.SourceReviewError:
+            except _source_review_module.SourceReviewError as exc:
                 ev["source_review"] = None
+                reason = str(exc)
+                if reason not in ADVISORY_ABSENT_SOURCE_REVIEW_REASONS:
+                    # Invalid checksum/provenance/diff inventory must not be
+                    # collapsed into "advisory inference absent".
+                    errors.append(f"SOURCE_REVIEW_UNAVAILABLE:{exc}")
     else:
         ev["source_review"] = None
     return ev
