@@ -1,0 +1,30 @@
+# One-shot NBA acceptance dry-run cron. Schedule never fires (Feb 31).
+# Copies WOW_ACTION_API_KEY from the live web service via fromService envVarKey
+# so the secret never enters git or agent context. Trigger with Render "Run".
+# can_execute=false always; evidence-only.
+services:
+  - type: cron
+    name: wow-nba-team-event-acceptance-dryrun
+    runtime: python
+    plan: starter
+    region: oregon
+    schedule: "0 0 31 2 *"
+    buildCommand: "python -c 'print(0)'"
+    startCommand: python artifacts/wow-engine/scripts/nba_team_event_acceptance_dry_run.py
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: WOW_ACTION_API_KEY
+        fromService:
+          name: wow-governed-probability-engine
+          type: web
+          envVarKey: WOW_ACTION_API_KEY
+      - key: WOW_ENGINE_BASE_URL
+        value: "https://wow-governed-probability-engine.onrender.com"
+      - key: WOW_CAN_EXECUTE
+        value: "false"
+      - key: WOW_DRY_RUN_ONLY
+        value: "true"
+      - key: WOW_ENVIRONMENT
+        value: "production"
