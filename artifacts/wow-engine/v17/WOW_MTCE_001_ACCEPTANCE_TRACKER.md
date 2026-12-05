@@ -10,15 +10,17 @@ baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 overall = WORKING_NOT_COMPLETE
-exact_head_verified_green = b46e36d7a20e452606e1af213013ef5ba3372433
-ci_exact_head_b46e36d = 27 pass / 2 skipping / 0 fail
-current_tip = b1fb20ba079f037cb7c169354eaf1631dfd1b996
+exact_head_verified_green = 837e28caadee9707ff377071399e653b08cc91d9
+ci_exact_head_837e28c = 27 pass / 2 skipping / 0 fail / 0 pending
+ci_skips = Mergify Merge Queue; WOW live deployed-SHA ancestry (observation)
+prior_verified_green = b46e36d7a20e452606e1af213013ef5ba3372433
 draft = true
 draft_to_ready = FORBIDDEN_403 (cursor[bot] App)
 mergeable = MERGEABLE
 mergeStateStatus = CLEAN
-console_origin_tip = d1e81071c169247cc1ac5dedfd2ad4a51d5f8387
+console_origin_tip = a69d1e38e501e560dfe8b6156d17e9022079ce4b
 console_live_url = https://wow-mtce-console.apps.grok.bot
+console_note = Parent republishing tip a69d1e3; Private expected
 render_web = srv-da7sa9gu01pc73brt80g live @ 84c42ec (main)
 render_worker = srv-dapkbc0473hc73c1978g live @ 84c42ec (main)
 application_db = wow-engine-validation / iczfhsmjrrafhvcpmqhr
@@ -77,8 +79,8 @@ Inventory file: `artifacts/wow-engine/v17/WOW_MTCE_001_ROOT_CAUSE_INVENTORY.json
 | Multi-sport route matrix | RECORDED | `WOW_MTCE_001_MULTI_SPORT_ROUTE_STATE_MATRIX.json` |
 | Empirical logistic 3101/780 | REPRODUCED | prior receipts |
 | NBA POINTS acquisition | BLOCKED_WITH_EXACT_REASON | rights; CDN 403; 0 snapshots |
-| Exact-head CI `b46e36d` | GREEN | 27/2/0 |
-| PR merge / production | NOT_PERFORMED | Draft; 403 ready |
+| Exact-head CI `837e28c` | GREEN | 27 pass / 2 skipping / 0 fail |
+| PR merge / production | NOT_PERFORMED | Draft; AUTH-001 403 ready |
 
 ## Typed blockers (active)
 
