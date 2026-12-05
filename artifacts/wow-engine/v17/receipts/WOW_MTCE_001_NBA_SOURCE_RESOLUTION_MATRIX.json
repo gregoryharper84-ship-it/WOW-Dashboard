@@ -1,0 +1,82 @@
+{
+  "attempt_class": "AUTHORIZED_ALTERNATIVE_PROBE",
+  "authentic_book_lines_invented": false,
+  "can_execute": false,
+  "capture_observations_are_prop_offers": false,
+  "capture_observations_nba": 128,
+  "genuine_points_pregame_snapshot": false,
+  "kind": "WOW_MTCE_001_NBA_SOURCE_RESOLUTION_MATRIX",
+  "next_action": "Obtain reviewed NBAOfficialSourcePermit + authentic book lines; do not invent auth receipts or lines",
+  "prop_evidence_snapshots_nba": 0,
+  "receipt_sha256": "1401a5410e960d63c4de8c281b2907f88fe13f1b37117d2ebe4a332026bab3ec",
+  "sources": [
+    {
+      "codes": [
+        "NBA_CDN_SCHEDULE_HTTP_403",
+        "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+      ],
+      "http_status": 403,
+      "id": "NBA_CDN_SCHEDULE",
+      "reviewed_permits_count": 0,
+      "rights_gate": "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "url": "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
+    },
+    {
+      "codes": [
+        "NBA_STATS_SCOREBOARD_TIMEOUT"
+      ],
+      "error": "ReadTimeout",
+      "http_status": null,
+      "id": "NBA_STATS_SCOREBOARDV2",
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "url": "https://stats.nba.com/stats/scoreboardv2"
+    },
+    {
+      "codes": [
+        "ESPN_PUBLIC_OK_NOT_NBA_OFFICIAL_PERMIT"
+      ],
+      "http_status": 200,
+      "id": "ESPN_NBA_SCOREBOARD",
+      "note": "Usable for research schedule context only; cannot satisfy nba_official_source_rights",
+      "status": "RESEARCH_REACHABLE_NOT_OFFICIAL_PERMIT",
+      "url": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+    },
+    {
+      "codes": [
+        "ESPN_PUBLIC_OK_NOT_NBA_OFFICIAL_PERMIT"
+      ],
+      "http_status": 200,
+      "id": "ESPN_NBA_TEAMS",
+      "status": "RESEARCH_REACHABLE_NOT_OFFICIAL_PERMIT",
+      "url": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
+    },
+    {
+      "codes": [
+        "BALLDONTLIE_UNAUTHORIZED_NO_KEY"
+      ],
+      "http_status": 401,
+      "id": "BALLDONTLIE_GAMES",
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "url": "https://api.balldontlie.io/v1/games?per_page=1"
+    },
+    {
+      "codes": [
+        "SPORTSDATAVERSE_DOCS_REACHABLE"
+      ],
+      "http_status": 200,
+      "id": "SPORTSDATAVERSE_DOCS",
+      "status": "DOCS_ONLY_NOT_FEED",
+      "url": "https://api.sportsdataverse.org/"
+    },
+    {
+      "codes": [
+        "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT"
+      ],
+      "http_status": null,
+      "id": "BOOK_LINE_FEED",
+      "status": "ABSENT",
+      "url": null
+    }
+  ]
+}

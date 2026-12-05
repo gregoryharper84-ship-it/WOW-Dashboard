@@ -1,0 +1,112 @@
+{
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "kind": "WOW_MTCE_001_MULTI_SPORT_ROUTE_STATE_MATRIX",
+  "nfl_mlb_functionality_preserved": true,
+  "note": "Framework routes may integrate without every sport certified",
+  "receipt_sha256": "b81684cab3dce6ac7ba9b2fe49f8480129702fd943fc74ae5a2463d7d28adf85",
+  "routes": [
+    {
+      "blocked": [
+        "CERTIFICATION_ELIGIBLE",
+        "CERTIFIED",
+        "PRODUCTION_ACCEPTED"
+      ],
+      "codes": [
+        "CERT_NUMERICAL_REPLAY_BLOCKED",
+        "CERT_COMPARISON_NO_APPROVED_POLICY"
+      ],
+      "evidence": "EMPIRICAL_CANDIDATE_TRAINED; native replay runtime NUMERICAL_REPLAY_BLOCKED; research pass \u2260 eligibility",
+      "route": "NBA.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "TRAINING_EXECUTED",
+        "REPLAY_EXECUTED"
+      ]
+    },
+    {
+      "blocked": [
+        "REPLAY_EXECUTED",
+        "CERTIFICATION_ELIGIBLE",
+        "CERTIFIED",
+        "PRODUCTION_ACCEPTED"
+      ],
+      "codes": [
+        "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+        "NBA_CDN_SCHEDULE_HTTP_403",
+        "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
+        "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT"
+      ],
+      "route": "NBA.PROP.POINTS",
+      "states": [
+        "IMPLEMENTED",
+        "TRAINING_EXECUTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "codes": [
+        "TRAINER_REGRESSION_PROTECTION_ONLY"
+      ],
+      "evidence": "REGRESSION_PROTECTION_INVENTORIED \u2014 preserved, not mutated",
+      "route": "NFL.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "codes": [
+        "TRAINER_REGRESSION_PROTECTION_ONLY"
+      ],
+      "evidence": "Trainer HOLD protects existing MLB; Render health shows MLB CERTIFIED_OPERATIONAL separately from MTCE trainer",
+      "route": "MLB.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "codes": [
+        "TRAINER_DB_REQUIRED_FOR_NATIVE_FACTORY"
+      ],
+      "route": "NHL.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "codes": [
+        "TRAINER_EVIDENCE_BLOCKED"
+      ],
+      "route": "NCAAF.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "codes": [
+        "TRAINER_EVIDENCE_BLOCKED"
+      ],
+      "route": "NCAAB.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "codes": [
+        "TRAINER_EVIDENCE_BLOCKED"
+      ],
+      "route": "WNBA.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    }
+  ],
+  "source_head_sha": "b1fb20ba079f037cb7c169354eaf1631dfd1b996"
+}
