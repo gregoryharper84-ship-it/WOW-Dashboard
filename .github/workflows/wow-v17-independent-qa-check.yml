@@ -630,6 +630,29 @@ jobs:
             echo "QA deferred until exact-head native regression completes. No QA check published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # A decide step that wrote no decision file is not an authorising
+          # decision. Type it separately so the invariant code keeps its narrow
+          # meaning: a decision exists and claims execution or release authority.
+          decision_file="$RUNNER_TEMP/wow-v17-qa-terminal-decision.json"
+          if [ ! -f "$decision_file" ]; then
+            echo "::error::QA_DECISION_FILE_MISSING: $decision_file was not written; decide produced no terminal decision to publish."
+            exit 1
+          fi
+          # Assert the fail-closed decision invariant before anything below can
+          # exit 0. The deferral path above has no decision file; the gate's
+          # neutral path does, and a neutral must never mask a decision that
+          # authorises execution or release.
+          for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
+            # An empty or malformed file is a broken decide step, not an
+            # authority claim. Type it separately; the invariant below stays
+            # reserved for a well-formed decision that actually claims authority.
+            if ! jq -e 'type == "object" and (.can_execute | type) == "boolean" and (.merge_or_release_authorized | type) == "boolean"' "$decision" >/dev/null 2>&1; then
+              echo "::error::QA_DECISION_FILE_UNREADABLE: $decision is empty, malformed or missing boolean can_execute/merge_or_release_authorized."
+              exit 1
+            fi
+            jq -e '.can_execute == false and .merge_or_release_authorized == false' "$decision" >/dev/null || {
+              echo "::error::QA_DECISION_INVARIANT_VIOLATED: $decision"; exit 1; }
+          done
           # Resolution precedes the multi-minute semantic review, so re-check the
           # live PR state immediately before the POST. A head that merged, closed,
           # became a draft or moved during review is not a live target: absence
@@ -655,8 +678,6 @@ jobs:
             exit 0
           fi
           for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
-            jq -e '.can_execute == false and .merge_or_release_authorized == false' "$decision" >/dev/null || {
-              echo "::error::QA_DECISION_INVARIANT_VIOLATED: $decision"; exit 1; }
             payload=$(jq '{name: .check_name, head_sha: .head_sha, status: "completed",
               conclusion: .conclusion, output: {title: .title, summary: .summary}}' "$decision")
             if ! gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - <<<"$payload" >/dev/null; then
