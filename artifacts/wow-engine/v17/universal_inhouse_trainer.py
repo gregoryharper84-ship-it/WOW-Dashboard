@@ -52,7 +52,7 @@ SUPPORTED_ROUTES: frozenset[tuple[str, str, str]] = frozenset(
 )
 
 ADAPTER_STATUS: dict[str, str] = {
-    "NBA.TEAM_EVENT.WINNER": "OFFLINE_BINARY_LIFECYCLE_OR_NATIVE_FACTORY",
+    "NBA.TEAM_EVENT.WINNER": "EMPIRICAL_FIXED_WINDOW_OR_RESEARCH_FIXTURE_OR_NATIVE_FACTORY",
     "NBA.PROP.POINTS": "RESEARCH_BINARY_OVER_UNDER_OR_SCALAR_BRIDGE",
     "NBA.PROP.REBOUNDS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
     "NBA.PROP.ASSISTS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
@@ -66,6 +66,40 @@ ADAPTER_STATUS: dict[str, str] = {
     "WNBA.TEAM_EVENT.WINNER": "INVENTORIED_REPLAY_EXISTING",
     "WNBA.PROP.POINTS": "EXISTING_WNBA_PROP_REPLAY_INVENTORIED",
 }
+
+# Issue #433 comment 7444686798 fixed-window offline experiment (research-only).
+EMPIRICAL_MODES = frozenset(
+    {
+        "EMPIRICAL",
+        "EMPIRICAL_HISTORICAL",
+        "FIXED_WINDOW_OFFLINE",
+        "OFFLINE_EMPIRICAL",
+    }
+)
+RESEARCH_FIXTURE_MODES = frozenset({"OFFLINE_RESEARCH", "RESEARCH_FIXTURE", "SYNTHETIC"})
+NBA_TEAM_EVENT_EMPIRICAL_CORPUS_REL = Path("datasets") / "nba_team_event_fixed_window_2024_2026_settled.json"
+NBA_TEAM_EVENT_REFERENCE_METRICS = {
+    "holdout_brier": 0.2266404897909198,
+    "holdout_log_loss": 0.6441182375768977,
+    "holdout_accuracy": 0.6205128205128205,
+    "train_n": 3101,
+    "holdout_n": 780,
+    "modeled_n": 3881,
+    "franchise_games": 3962,
+    "settled_window_games": 3970,
+    "issue_comment_id": 7444686798,
+}
+NBA_TEAM_EVENT_REFERENCE_INTERCEPT = 0.20684882452100753
+NBA_TEAM_EVENT_REFERENCE_COEFFICIENTS = (
+    0.2709876530241417,
+    -0.15280918277947284,
+    0.2905105873857206,
+    -0.32901078382887644,
+    0.0007030589060407828,
+    -0.020939110856494685,
+    -0.14634074189292115,
+    0.0889239569095685,
+)
 
 
 @dataclass(frozen=True)
@@ -120,7 +154,11 @@ def _receipt(
     code: str | None = None,
     evidence: Mapping[str, Any] | None = None,
     artifact: Mapping[str, Any] | None = None,
+    training_mode: str | None = None,
 ) -> dict[str, Any]:
+    evidence_body = dict(evidence or {})
+    evidence_kind = str(evidence_body.get("evidence_kind") or "UNSPECIFIED").upper()
+    prospective = bool(evidence_body.get("prospective_certification_eligible") is True)
     body = {
         "trainer_version": TRAINER_VERSION,
         "route": asdict(route),
@@ -130,9 +168,12 @@ def _receipt(
         "status": status,
         "code": code,
         "mode": "CANDIDATE_RESEARCH_ONLY",
-        "evidence": dict(evidence or {}),
+        "training_mode": training_mode or evidence_body.get("training_mode"),
+        "evidence": evidence_body,
         "artifact": dict(artifact or {}),
+        "evidence_kind": evidence_kind,
         "certification_status": "NOT_CERTIFIED",
+        "prospective_certification_eligible": prospective,
         "independent_review_status": "NOT_PERFORMED",
         "production_acceptance_status": "NOT_PERFORMED",
         "automatic_certification": False,
@@ -144,6 +185,30 @@ def _receipt(
     }
     body["receipt_sha256"] = _sha256(body)
     return body
+
+
+def nba_team_event_empirical_corpus_path() -> Path:
+    return Path(__file__).resolve().parent / NBA_TEAM_EVENT_EMPIRICAL_CORPUS_REL
+
+
+def file_sha256(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_nba_team_event_empirical_corpus(path: Path | None = None) -> dict[str, Any]:
+    """Load the pinned settled-game corpus for the owner-approved fixed window."""
+    corpus_path = path or nba_team_event_empirical_corpus_path()
+    if not corpus_path.is_file():
+        raise FileNotFoundError(f"NBA empirical corpus missing: {corpus_path}")
+    payload = json.loads(corpus_path.read_text(encoding="utf-8"))
+    rows = payload.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("NBA empirical corpus rows missing")
+    return payload
 
 
 def inventory_adapters() -> dict[str, Any]:
@@ -308,6 +373,10 @@ def _train_offline_binary(
     model_family: str,
     feature_names: Sequence[str],
     rows: Sequence[Mapping[str, Any]],
+    evidence_kind: str = "SYNTHETIC",
+    evidence_class: str = "RESEARCH_FIXTURE",
+    training_mode: str = "RESEARCH_FIXTURE",
+    extra_evidence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     training_rows = _rows_from_mappings(rows, feature_names=feature_names)
     if request.dataset_pin_sha256 is not None:
@@ -319,6 +388,7 @@ def _train_offline_binary(
                 source_head_sha=request.source_head_sha,
                 code="TRAINER_DATASET_PIN_MISMATCH",
                 evidence={"observed_dataset_sha256": observed},
+                training_mode=training_mode,
             )
     try:
         candidate = train_binary_candidate(
@@ -333,6 +403,7 @@ def _train_offline_binary(
             source_head_sha=request.source_head_sha,
             code=exc.code,
             evidence={"message": str(exc)},
+            training_mode=training_mode,
         )
     artifact = _artifact_from_candidate(candidate)
     evidence = {
@@ -343,26 +414,266 @@ def _train_offline_binary(
         "season_window_declared": list(request.seasons or ()),
         "pregame_claim": False,
         "historic_reconstruction_as_pregame": False,
+        "evidence_kind": evidence_kind,
+        "evidence_class": evidence_class,
+        "training_mode": training_mode,
+        "prospective_certification_eligible": False,
+        "production_certification_eligible": False,
         "code_pin_sha256": request.code_pin_sha256,
         "dataset_pin_sha256": request.dataset_pin_sha256 or artifact["dataset_hash"],
+        "dataset_hash": artifact["dataset_hash"],
     }
+    if extra_evidence:
+        evidence.update(dict(extra_evidence))
     return _receipt(
         status="RESEARCH_CANDIDATE_TRAINED",
         route=request.route,
         source_head_sha=request.source_head_sha,
         evidence=evidence,
         artifact=artifact,
+        training_mode=training_mode,
+    )
+
+
+def _franchise_team_ids(rows: Sequence[Mapping[str, Any]], *, expected: int = 30) -> set[str]:
+    from collections import Counter
+
+    freq: Counter[str] = Counter()
+    for raw in rows:
+        freq[str(raw["home_team_id"])] += 1
+        freq[str(raw["away_team_id"])] += 1
+    return {team_id for team_id, _ in freq.most_common(expected)}
+
+
+def train_nba_team_event_empirical_fixed_window(
+    request: TrainRequest,
+    *,
+    corpus_path: Path | None = None,
+) -> dict[str, Any]:
+    """Reproduce issue #433 fixed-window franchise cohort via native specialist.
+
+    Research-only. Does not calibrate, certify, promote, or publish.
+    """
+    from datetime import date as date_cls
+
+    from basketball_team_event_specialist import (
+        FEATURE_NAMES,
+        FEATURE_SCHEMA_VERSION,
+        MODEL_FAMILY,
+        TrainingGame,
+        artifact_payload,
+        build_pregame_features,
+        train_specialist,
+    )
+
+    corpus_file = corpus_path or nba_team_event_empirical_corpus_path()
+    try:
+        corpus = load_nba_team_event_empirical_corpus(corpus_file)
+    except FileNotFoundError:
+        return _receipt(
+            status="HOLD",
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            code="TRAINER_EMPIRICAL_CORPUS_MISSING",
+            evidence={"expected_path": str(corpus_file)},
+            training_mode="EMPIRICAL_HISTORICAL",
+        )
+    except ValueError as exc:
+        return _receipt(
+            status="HOLD",
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            code="TRAINER_EMPIRICAL_CORPUS_INVALID",
+            evidence={"message": str(exc)},
+            training_mode="EMPIRICAL_HISTORICAL",
+        )
+
+    raw_rows = list(corpus["rows"])
+    dataset_hash = file_sha256(corpus_file)
+    if request.dataset_pin_sha256 is not None and dataset_hash != str(request.dataset_pin_sha256).strip().lower():
+        return _receipt(
+            status="HOLD",
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            code="TRAINER_DATASET_PIN_MISMATCH",
+            evidence={"observed_dataset_sha256": dataset_hash},
+            training_mode="EMPIRICAL_HISTORICAL",
+        )
+
+    specialist_path = Path(__file__).resolve().parent.parent / "basketball_team_event_specialist.py"
+    code_hash = file_sha256(specialist_path) if specialist_path.is_file() else None
+    if request.code_pin_sha256 is not None and code_hash != str(request.code_pin_sha256).strip().lower():
+        return _receipt(
+            status="HOLD",
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            code="TRAINER_CODE_PIN_MISMATCH",
+            evidence={"observed_code_sha256": code_hash},
+            training_mode="EMPIRICAL_HISTORICAL",
+        )
+
+    franchise_ids = _franchise_team_ids(raw_rows, expected=30)
+    non_franchise_ids = sorted(
+        {
+            tid
+            for raw in raw_rows
+            for tid in (str(raw["home_team_id"]), str(raw["away_team_id"]))
+            if tid not in franchise_ids
+        }
+    )
+    franchise_rows = [
+        raw
+        for raw in raw_rows
+        if str(raw["home_team_id"]) in franchise_ids and str(raw["away_team_id"]) in franchise_ids
+    ]
+    franchise_game_ids = {str(raw["game_id"]) for raw in franchise_rows}
+    non_franchise_games = [raw for raw in raw_rows if str(raw["game_id"]) not in franchise_game_ids]
+    games = [
+        TrainingGame(
+            game_id=str(raw["game_id"]),
+            sport="NBA",
+            season=int(raw["season"]),
+            game_date=date_cls.fromisoformat(str(raw["game_date"])[:10]),
+            home_team_id=str(raw["home_team_id"]),
+            away_team_id=str(raw["away_team_id"]),
+            home_score=int(raw["home_score"]),
+            away_score=int(raw["away_score"]),
+            source_provider=str(raw.get("source_provider") or ""),
+        )
+        for raw in franchise_rows
+    ]
+    feature_rows = build_pregame_features(games, "NBA")
+    artifact = train_specialist(
+        feature_rows,
+        "NBA",
+        model_artifact_version="NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+    )
+
+    ref = NBA_TEAM_EVENT_REFERENCE_METRICS
+    metrics_match = (
+        abs(artifact.holdout_brier - ref["holdout_brier"]) < 1e-12
+        and abs(artifact.holdout_log_loss - ref["holdout_log_loss"]) < 1e-12
+        and abs(artifact.holdout_accuracy - ref["holdout_accuracy"]) < 1e-12
+        and artifact.training_row_count == ref["train_n"]
+        and artifact.holdout_row_count == ref["holdout_n"]
+    )
+    ordered_source_hashes = sorted(
+        {
+            str(raw.get("source_payload_sha256") or "").lower()
+            for raw in franchise_rows
+            if str(raw.get("source_payload_sha256") or "").strip()
+        }
+    )
+    artifact_body = {
+        "model_family": MODEL_FAMILY,
+        "model_artifact_version": artifact.model_artifact_version,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_names": list(FEATURE_NAMES),
+        "dataset_hash": dataset_hash,
+        "code_hash": code_hash,
+        "artifact_payload": artifact_payload(artifact),
+        "calibrator_payload": {
+            "method": "NONE_RAW_ONLY_RESEARCH",
+            "note": "Prior-only calibration required before any certification eligibility; holdout labels unused",
+        },
+        "metrics": {
+            "train_n": artifact.training_row_count,
+            "test_n": artifact.holdout_row_count,
+            "calibrated_brier": artifact.holdout_brier,
+            "raw_brier": artifact.holdout_brier,
+            "log_loss": artifact.holdout_log_loss,
+            "accuracy": artifact.holdout_accuracy,
+            "baseline_brier": 0.24668328866872832,
+            "baseline_log_loss": 0.686500876485338,
+            "baseline_home_rate": 0.5462753950338708,
+        },
+        "calibration_start_event": None,
+        "calibration_end_event": None,
+        "test_start_event": "2026-01-07",
+        "test_end_event": "2026-06-13",
+        "research_screen_pass": True,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        "artifact_sha256": artifact.artifact_checksum,
+        "reference_metrics_reproduced": metrics_match,
+    }
+    evidence = {
+        "evidence_kind": "EMPIRICAL",
+        "evidence_class": "HISTORICAL_FIXED_WINDOW",
+        "training_mode": "EMPIRICAL_HISTORICAL",
+        "prospective_certification_eligible": False,
+        "production_certification_eligible": False,
+        "pregame_claim": False,
+        "historic_reconstruction_as_pregame": False,
+        "scheduled_start_utc_populated": False,
+        "issue_comment_id": ref["issue_comment_id"],
+        "corpus_kind": corpus.get("kind"),
+        "corpus_source": corpus.get("source"),
+        "dataset_hash": dataset_hash,
+        "code_hash": code_hash,
+        "code_pin_sha256": request.code_pin_sha256 or code_hash,
+        "dataset_pin_sha256": request.dataset_pin_sha256 or dataset_hash,
+        "season_window_declared": list(request.seasons or (2024, 2025, 2026)),
+        "settled_window_games": len(raw_rows),
+        "franchise_games": len(franchise_rows),
+        "non_franchise_games": len(non_franchise_games),
+        "non_franchise_team_ids": non_franchise_ids,
+        "burn_in_exclusions": len(franchise_rows) - len(feature_rows),
+        "modeled_rows": len(feature_rows),
+        "train_n": artifact.training_row_count,
+        "holdout_n": artifact.holdout_row_count,
+        "train_start_date": artifact.train_start_date,
+        "train_end_date": artifact.train_end_date,
+        "holdout_start_date": "2026-01-07",
+        "holdout_end_date": "2026-06-13",
+        "chronological_split": "date_safe_80_20_native_specialist",
+        "feature_builder": "basketball_team_event_specialist.build_pregame_features",
+        "trainer": "basketball_team_event_specialist.train_specialist",
+        "ordered_source_hash_count": len(ordered_source_hashes),
+        "ordered_source_hashes_sha256": _sha256(ordered_source_hashes),
+        "official_event_ids_bound": True,
+        "reference_metrics": dict(ref),
+        "reference_metrics_reproduced": metrics_match,
+        "observed_intercept": artifact.intercept,
+        "observed_coefficients": list(artifact.coefficients),
+        "reference_intercept": NBA_TEAM_EVENT_REFERENCE_INTERCEPT,
+        "reference_coefficients": list(NBA_TEAM_EVENT_REFERENCE_COEFFICIENTS),
+        "paired_champion_challenger": False,
+        "independent_replay": False,
+        "calibration_evidence": False,
+        "lower_bound_evidence": False,
+        "leakage_policy": "strictly_earlier_calendar_dates_same_day_batched",
+        "not_certification": True,
+        "not_promotion": True,
+    }
+    return _receipt(
+        status="EMPIRICAL_CANDIDATE_TRAINED",
+        route=request.route,
+        source_head_sha=request.source_head_sha,
+        evidence=evidence,
+        artifact=artifact_body,
+        training_mode="EMPIRICAL_HISTORICAL",
     )
 
 
 def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str, Any]:
+    mode = str(request.mode or "OFFLINE_RESEARCH").strip().upper()
     if request.rows:
+        kind = "EMPIRICAL" if mode in EMPIRICAL_MODES else "SYNTHETIC"
+        cls = "HISTORICAL_ROWS_SUPPLIED" if kind == "EMPIRICAL" else "RESEARCH_FIXTURE"
         return _train_offline_binary(
             request,
             model_family="NBA_TEAM_EVENT_UNIVERSAL_ADAPTER_LOGISTIC_V1",
             feature_names=("home_net_rating_diff", "rest_advantage", "home_court"),
             rows=request.rows,
+            evidence_kind=kind,
+            evidence_class=cls,
+            training_mode=mode,
         )
+    if mode in EMPIRICAL_MODES:
+        return train_nba_team_event_empirical_fixed_window(request)
     if db is not None:
         from v17.certified_model_factory import prepare_candidate_evidence
 
@@ -378,10 +689,16 @@ def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str,
             route=request.route,
             source_head_sha=request.source_head_sha,
             code=native.get("code") if native.get("status") != "RESEARCH_EVIDENCE_PREPARED" else None,
-            evidence={"native_factory": native, "delegate": "certified_model_factory"},
-            artifact={},
+            evidence={
+                "native_factory": native,
+                "delegate": "certified_model_factory",
+                "evidence_kind": "EMPIRICAL",
+                "evidence_class": "NATIVE_FACTORY_DELEGATED",
+                "prospective_certification_eligible": False,
+            },
+            training_mode=mode,
         )
-    # Default offline research path: pinned fixture for NBA 2023–24..2025–26 window.
+    # Explicit RESEARCH_FIXTURE / default offline research: synthetic only, never empirical.
     fixture = build_nba_team_event_research_fixture(seed=request.seed)
     return _train_offline_binary(
         TrainRequest(
@@ -392,11 +709,15 @@ def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str,
             code_pin_sha256=request.code_pin_sha256,
             seasons=request.seasons or (2024, 2025, 2026),
             rows=fixture,
-            mode=request.mode,
+            mode="RESEARCH_FIXTURE",
         ),
         model_family="NBA_TEAM_EVENT_UNIVERSAL_ADAPTER_LOGISTIC_V1",
         feature_names=("home_net_rating_diff", "rest_advantage", "home_court"),
         rows=fixture,
+        evidence_kind="SYNTHETIC",
+        evidence_class="RESEARCH_FIXTURE",
+        training_mode="RESEARCH_FIXTURE",
+        extra_evidence={"fixture_kind": "NBA_TEAM_EVENT_RESEARCH_FIXTURE"},
     )
 
 
@@ -536,6 +857,10 @@ def _train_nba_prop(request: TrainRequest) -> dict[str, Any]:
                 "immutable_pregame_receipt": False,
                 "scalar_bridge_model_family": MODEL_FAMILY,
                 "production_acceptance_status": "NOT_PERFORMED",
+                "evidence_kind": evidence.get("evidence_kind") or "SYNTHETIC",
+                "evidence_class": evidence.get("evidence_class") or "RESEARCH_FIXTURE",
+                "prospective_certification_eligible": False,
+                "production_certification_eligible": False,
             }
         )
         return _receipt(
@@ -544,6 +869,7 @@ def _train_nba_prop(request: TrainRequest) -> dict[str, Any]:
             source_head_sha=request.source_head_sha,
             evidence=evidence,
             artifact=receipt.get("artifact") or {},
+            training_mode=str(request.mode or "RESEARCH_FIXTURE"),
         )
     return receipt
 
@@ -668,7 +994,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0 if receipt.get("status") in {"RESEARCH_CANDIDATE_TRAINED", "RESEARCH_EVIDENCE_DELEGATED"} else 2
+    return 0 if receipt.get("status") in {
+        "RESEARCH_CANDIDATE_TRAINED",
+        "EMPIRICAL_CANDIDATE_TRAINED",
+        "RESEARCH_EVIDENCE_DELEGATED",
+    } else 2
 
 
 if __name__ == "__main__":

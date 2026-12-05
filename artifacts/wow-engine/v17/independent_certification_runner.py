@@ -40,6 +40,7 @@ def _packet(
     checks: Mapping[str, Any] | None = None,
     comparison: Mapping[str, Any] | None = None,
     replay: Mapping[str, Any] | None = None,
+    eligibility: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     body = {
         "runner_version": RUNNER_VERSION,
@@ -48,6 +49,8 @@ def _packet(
         "checks": dict(checks or {}),
         "champion_challenger": dict(comparison or {}),
         "replay": dict(replay or {}),
+        "certification_eligibility": dict(eligibility or {}),
+        "prospective_certification_eligible": bool((eligibility or {}).get("eligible") is True),
         "automatic_certification": False,
         "automatic_promotion": False,
         "probability_publishable": False,
@@ -57,6 +60,90 @@ def _packet(
     }
     body["certification_receipt_sha256"] = _sha256(body)
     return body
+
+
+def assess_certification_eligibility(
+    *,
+    candidate: Mapping[str, Any] | None,
+    leakage: Mapping[str, Any] | None,
+    comparison: Mapping[str, Any] | None,
+    replay: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Prospective certification eligibility requires every mandatory gate.
+
+    Passing this assessment is NOT auto-certification or promotion. It only
+    marks that independent review may consider the packet; production
+    acceptance remains NOT_PERFORMED.
+    """
+    blockers: list[str] = []
+    evidence = dict((candidate or {}).get("evidence") or {})
+    artifact = dict((candidate or {}).get("artifact") or {})
+    evidence_kind = str(
+        (candidate or {}).get("evidence_kind")
+        or evidence.get("evidence_kind")
+        or ""
+    ).upper()
+
+    dataset_hash = str(artifact.get("dataset_hash") or evidence.get("dataset_hash") or "").lower()
+    code_hash = str(artifact.get("code_hash") or evidence.get("code_hash") or evidence.get("code_pin_sha256") or "").lower()
+    if _SHA256.fullmatch(dataset_hash) is None:
+        blockers.append("CERT_DATASET_HASH_REQUIRED")
+    if _SHA256.fullmatch(code_hash) is None:
+        blockers.append("CERT_CODE_HASH_REQUIRED")
+
+    if evidence_kind in {"", "SYNTHETIC", "UNSPECIFIED"} or str(evidence.get("evidence_class") or "").upper() == "RESEARCH_FIXTURE":
+        blockers.append("CERT_EMPIRICAL_EVIDENCE_REQUIRED")
+    if evidence_kind not in {"EMPIRICAL", "HISTORICAL"} and "EMPIRICAL" not in evidence_kind:
+        if "CERT_EMPIRICAL_EVIDENCE_REQUIRED" not in blockers:
+            blockers.append("CERT_EMPIRICAL_EVIDENCE_REQUIRED")
+
+    if leakage is None:
+        blockers.append("CERT_LEAKAGE_CHECK_REQUIRED")
+    elif not leakage.get("leakage_free"):
+        blockers.append("CERT_TEMPORAL_LEAKAGE")
+
+    if comparison is None or comparison.get("status") != "COMPARISON_COMPLETE":
+        blockers.append("CERT_PAIRED_CHAMPION_CHALLENGER_REQUIRED")
+    else:
+        nested = comparison.get("champion_challenger") if isinstance(comparison.get("champion_challenger"), Mapping) else comparison
+        has_paired = isinstance(nested, Mapping) and (
+            nested.get("recommendation") is not None
+            or nested.get("historical") is not None
+            or nested.get("prospective") is not None
+            or nested.get("cohorts") is not None
+        )
+        if not has_paired:
+            blockers.append("CERT_PAIRED_RESULTS_INCOMPLETE")
+
+    replay_status = str((replay or {}).get("status") or "NOT_RUN").upper()
+    if replay is None or replay_status in {"", "NOT_RUN", "HOLD"}:
+        blockers.append("CERT_INDEPENDENT_REPLAY_REQUIRED")
+
+    if evidence.get("calibration_evidence") is not True:
+        blockers.append("CERT_CALIBRATION_EVIDENCE_REQUIRED")
+    if evidence.get("lower_bound_evidence") is not True:
+        blockers.append("CERT_LOWER_BOUND_EVIDENCE_REQUIRED")
+
+    if candidate and candidate.get("automatic_certification") is True:
+        blockers.append("CERT_AUTO_CERTIFICATION_FORBIDDEN")
+    if candidate and candidate.get("automatic_promotion") is True:
+        blockers.append("CERT_AUTO_PROMOTION_FORBIDDEN")
+    if candidate and candidate.get("can_execute") is not False:
+        blockers.append("CERT_EXECUTION_FLAG_FORBIDDEN")
+
+    eligible = not blockers
+    return {
+        "eligible": eligible,
+        "status": "CERTIFICATION_ELIGIBLE_PENDING_INDEPENDENT_REVIEW" if eligible else "NOT_CERTIFICATION_ELIGIBLE",
+        "blockers": blockers,
+        "evidence_kind": evidence_kind or "UNSPECIFIED",
+        "dataset_hash_present": _SHA256.fullmatch(dataset_hash) is not None,
+        "code_hash_present": _SHA256.fullmatch(code_hash) is not None,
+        "note": "Eligibility is not certification, promotion, or publication",
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "can_execute": False,
+    }
 
 
 def verify_candidate_receipt(candidate: Mapping[str, Any]) -> dict[str, Any]:
@@ -101,16 +188,23 @@ def verify_candidate_receipt(candidate: Mapping[str, Any]) -> dict[str, Any]:
 
     artifact = candidate.get("artifact") or {}
     feature_names = list((artifact.get("feature_names") or []))
-    checks["feature_schema_present"] = bool(feature_names) or candidate.get("status") != "RESEARCH_CANDIDATE_TRAINED"
+    trained_statuses = {"RESEARCH_CANDIDATE_TRAINED", "EMPIRICAL_CANDIDATE_TRAINED"}
+    is_trained = candidate.get("status") in trained_statuses
+    checks["feature_schema_present"] = bool(feature_names) or not is_trained
     if artifact.get("dataset_hash"):
         checks["dataset_hash_format_valid"] = _SHA256.fullmatch(str(artifact["dataset_hash"]).lower()) is not None
     else:
-        checks["dataset_hash_format_valid"] = candidate.get("status") != "RESEARCH_CANDIDATE_TRAINED"
+        checks["dataset_hash_format_valid"] = not is_trained
 
     # Leakage / chronology markers already enforced by binary lifecycle; surface them.
     evidence = candidate.get("evidence") or {}
     checks["pregame_claim_absent"] = evidence.get("pregame_claim") is not True
     checks["historic_not_labeled_pregame"] = evidence.get("historic_reconstruction_as_pregame") is not True
+    checks["evidence_kind_labeled"] = str(
+        candidate.get("evidence_kind") or evidence.get("evidence_kind") or ""
+    ).upper() in {"SYNTHETIC", "EMPIRICAL", "HISTORICAL", "EMPIRICAL_HISTORICAL"}
+    checks["not_auto_certified"] = candidate.get("automatic_certification") is False
+    checks["prospective_not_claimed"] = candidate.get("prospective_certification_eligible") is not True
 
     route = candidate.get("route") or {}
     surface = str(route.get("surface") or "").upper()
@@ -127,9 +221,9 @@ def verify_candidate_receipt(candidate: Mapping[str, Any]) -> dict[str, Any]:
         checks["prop_stat_present"] = True
 
     metrics = artifact.get("metrics") or {}
-    if candidate.get("status") == "RESEARCH_CANDIDATE_TRAINED":
+    if is_trained:
         checks["holdout_sample_present"] = int(metrics.get("test_n") or 0) >= 50
-        checks["brier_present"] = metrics.get("calibrated_brier") is not None
+        checks["brier_present"] = metrics.get("calibrated_brier") is not None or metrics.get("raw_brier") is not None
         checks["log_loss_or_brier_baseline"] = (
             metrics.get("baseline_brier") is not None or metrics.get("log_loss") is not None
         )
@@ -232,27 +326,66 @@ def run_independent_certification(
     if not sections:
         return _packet(status="HOLD", code="CERT_NO_INPUTS")
 
+    comparison_section = sections.get("comparison") if isinstance(sections.get("comparison"), Mapping) else None
+    leakage_section = sections.get("leakage") if isinstance(sections.get("leakage"), Mapping) else None
+    eligibility = assess_certification_eligibility(
+        candidate=candidate if isinstance(candidate, Mapping) else None,
+        leakage=leakage_section,
+        comparison=comparison_section,
+        replay=replay_section,
+    )
+    sections["certification_eligibility"] = eligibility
+
+    evidence_kind = str(
+        (candidate or {}).get("evidence_kind")
+        or ((candidate or {}).get("evidence") or {}).get("evidence_kind")
+        or "UNSPECIFIED"
+    ).upper()
+    research_label = evidence_kind in {"SYNTHETIC", "UNSPECIFIED"} or str(
+        ((candidate or {}).get("evidence") or {}).get("evidence_class") or ""
+    ).upper() == "RESEARCH_FIXTURE"
+
     if codes:
         return _packet(
             status="HOLD",
             code=codes[0],
-            checks={"failed_codes": codes, "sections": {k: v.get("status") for k, v in sections.items() if isinstance(v, Mapping)}},
-            comparison=(sections.get("comparison") or {}).get("champion_challenger")
-            if isinstance(sections.get("comparison"), Mapping)
+            checks={
+                "failed_codes": codes,
+                "sections": {k: v.get("status") for k, v in sections.items() if isinstance(v, Mapping)},
+                "research_fixture_only": research_label,
+            },
+            comparison=(comparison_section or {}).get("champion_challenger")
+            if isinstance(comparison_section, Mapping)
             else None,
             replay=replay_section or {"status": "NOT_RUN"},
+            eligibility=eligibility,
         )
 
+    # Research / empirical verification may pass without prospective eligibility.
+    # CERTIFICATION_ELIGIBLE requires every gate; never auto-certify or promote.
+    if eligibility.get("eligible"):
+        status = "CERTIFICATION_ELIGIBLE_PENDING_INDEPENDENT_REVIEW"
+        note = "Prospective eligibility only; independent review and production acceptance still required"
+    elif research_label:
+        status = "INDEPENDENT_CERTIFICATION_PASS_RESEARCH"
+        note = "RESEARCH_FIXTURE / SYNTHETIC evidence only; NOT production or prospective certification"
+    else:
+        status = "INDEPENDENT_CERTIFICATION_PASS_RESEARCH"
+        note = "Empirical research verification only; prospective certification eligibility blockers remain"
+
     return _packet(
-        status="INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+        status=status,
         checks={
             "sections": {k: (v.get("status") if isinstance(v, Mapping) else v) for k, v in sections.items()},
-            "note": "Research/certification evidence only; not production promotion",
+            "note": note,
+            "research_fixture_only": research_label,
+            "eligibility_blockers": list(eligibility.get("blockers") or []),
         },
-        comparison=(sections.get("comparison") or {}).get("champion_challenger")
-        if isinstance(sections.get("comparison"), Mapping)
-        else sections.get("comparison"),
+        comparison=(comparison_section or {}).get("champion_challenger")
+        if isinstance(comparison_section, Mapping)
+        else comparison_section,
         replay=replay_section or {"status": "NOT_RUN"},
+        eligibility=eligibility,
     )
 
 
@@ -283,7 +416,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0 if result.get("status") == "INDEPENDENT_CERTIFICATION_PASS_RESEARCH" else 2
+    return 0 if result.get("status") in {
+        "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+        "CERTIFICATION_ELIGIBLE_PENDING_INDEPENDENT_REVIEW",
+    } else 2
 
 
 if __name__ == "__main__":

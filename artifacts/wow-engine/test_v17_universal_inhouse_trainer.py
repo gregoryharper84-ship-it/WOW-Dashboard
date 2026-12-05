@@ -65,9 +65,13 @@ def test_nba_team_event_offline_fixture_trains_research_candidate():
             source_head_sha=SHA,
             seed=DEFAULT_SEED,
             seasons=(2024, 2025, 2026),
+            mode="RESEARCH_FIXTURE",
         )
     )
     assert receipt["status"] == "RESEARCH_CANDIDATE_TRAINED"
+    assert receipt["evidence_kind"] == "SYNTHETIC"
+    assert receipt["evidence"]["evidence_class"] == "RESEARCH_FIXTURE"
+    assert receipt["prospective_certification_eligible"] is False
     assert receipt["certification_status"] == "NOT_CERTIFIED"
     assert receipt["automatic_promotion"] is False
     assert receipt["probability_publishable"] is False
@@ -81,6 +85,46 @@ def test_nba_team_event_offline_fixture_trains_research_candidate():
     assert len(receipt["receipt_sha256"]) == 64
     assert receipt["evidence"]["pregame_claim"] is False
     assert receipt["evidence"]["historic_reconstruction_as_pregame"] is False
+
+
+def test_nba_team_event_empirical_fixed_window_reproduces_reference_metrics():
+    from v17.universal_inhouse_trainer import (
+        NBA_TEAM_EVENT_REFERENCE_METRICS,
+        file_sha256,
+        nba_team_event_empirical_corpus_path,
+    )
+
+    corpus = nba_team_event_empirical_corpus_path()
+    assert corpus.is_file(), "pinned empirical corpus required for offline reproduction"
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            seed=DEFAULT_SEED,
+            seasons=(2024, 2025, 2026),
+            mode="EMPIRICAL_HISTORICAL",
+            dataset_pin_sha256=file_sha256(corpus),
+        )
+    )
+    assert receipt["status"] == "EMPIRICAL_CANDIDATE_TRAINED"
+    assert receipt["evidence_kind"] == "EMPIRICAL"
+    assert receipt["evidence"]["evidence_class"] == "HISTORICAL_FIXED_WINDOW"
+    assert receipt["prospective_certification_eligible"] is False
+    assert receipt["automatic_certification"] is False
+    assert receipt["automatic_promotion"] is False
+    assert receipt["can_execute"] is False
+    metrics = receipt["artifact"]["metrics"]
+    ref = NBA_TEAM_EVENT_REFERENCE_METRICS
+    assert metrics["train_n"] == ref["train_n"]
+    assert metrics["test_n"] == ref["holdout_n"]
+    assert abs(metrics["calibrated_brier"] - ref["holdout_brier"]) < 1e-12
+    assert abs(metrics["log_loss"] - ref["holdout_log_loss"]) < 1e-12
+    assert abs(metrics["accuracy"] - ref["holdout_accuracy"]) < 1e-12
+    assert receipt["evidence"]["reference_metrics_reproduced"] is True
+    assert len(receipt["evidence"]["dataset_hash"]) == 64
+    assert len(receipt["evidence"]["code_hash"]) == 64
+    assert receipt["evidence"]["non_franchise_games"] == 8
+    assert receipt["evidence"]["burn_in_exclusions"] == 81
 
 
 def test_nba_fixture_is_deterministic():

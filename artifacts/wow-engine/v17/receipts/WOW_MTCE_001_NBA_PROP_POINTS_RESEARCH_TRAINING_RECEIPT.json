@@ -91,7 +91,10 @@
     "authentic_historical_offer": false,
     "chronological_split": "60/20/20",
     "code_pin_sha256": null,
+    "dataset_hash": "da971f7754800d662cea0b3b26453061c295ca3060a8de81cdee19929502b3a0",
     "dataset_pin_sha256": "da971f7754800d662cea0b3b26453061c295ca3060a8de81cdee19929502b3a0",
+    "evidence_class": "RESEARCH_FIXTURE",
+    "evidence_kind": "SYNTHETIC",
     "feature_names": [
       "rolling_mean",
       "matchup_residual",
@@ -103,6 +106,8 @@
     "lane": "WOW_PROP_LANE",
     "pregame_claim": false,
     "production_acceptance_status": "NOT_PERFORMED",
+    "production_certification_eligible": false,
+    "prospective_certification_eligible": false,
     "row_count": 360,
     "scalar_bridge_model_family": "NBA_PLAYER_PROP_EMPIRICAL_RESIDUAL_JOINT_V1",
     "season_window_declared": [
@@ -111,14 +116,17 @@
       2026
     ],
     "seed": 17,
-    "stat": "POINTS"
+    "stat": "POINTS",
+    "training_mode": "RESEARCH_FIXTURE"
   },
+  "evidence_kind": "SYNTHETIC",
   "independent_review_status": "NOT_PERFORMED",
   "mode": "CANDIDATE_RESEARCH_ONLY",
   "probability_publishable": false,
   "production_acceptance_status": "NOT_PERFORMED",
+  "prospective_certification_eligible": false,
   "rank_eligible": false,
-  "receipt_sha256": "71bb26a3b5c67c5b6ba7c7e2a498138be6a22dd79df2df1a96d4e780c328221e",
+  "receipt_sha256": "80be1c2c0b7165fdf463ad6e3b55f80ca0aff184150e3b214b84922db7c7f9e6",
   "route": {
     "market": "POINTS",
     "period": "GAME",
@@ -127,8 +135,9 @@
     "surface": "PROP"
   },
   "route_key": "NBA.PROP.POINTS",
-  "source_head_sha": "69ec1043633c642b20cec9969aedc985d55bff50",
+  "source_head_sha": "c770f357a1f1a579c8c0701d2fa8327ff932f103",
   "status": "RESEARCH_CANDIDATE_TRAINED",
   "terminal_authority": "V17_TERMINAL_REDUCER",
-  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1"
+  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1",
+  "training_mode": "RESEARCH_FIXTURE"
 }

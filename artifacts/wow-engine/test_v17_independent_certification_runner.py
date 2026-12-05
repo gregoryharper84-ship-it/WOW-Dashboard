@@ -114,8 +114,37 @@ def test_end_to_end_independent_certification_research_pass():
     assert result["status"] == "INDEPENDENT_CERTIFICATION_PASS_RESEARCH"
     assert result["can_execute"] is False
     assert result["automatic_certification"] is False
+    assert result["prospective_certification_eligible"] is False
     assert result["production_acceptance_status"] == "NOT_PERFORMED"
+    assert result["checks"]["research_fixture_only"] is True
+    assert "CERT_EMPIRICAL_EVIDENCE_REQUIRED" in result["certification_eligibility"]["blockers"]
+    assert "CERT_INDEPENDENT_REPLAY_REQUIRED" in result["certification_eligibility"]["blockers"]
+    assert "CERT_CALIBRATION_EVIDENCE_REQUIRED" in result["certification_eligibility"]["blockers"]
+    assert "CERT_LOWER_BOUND_EVIDENCE_REQUIRED" in result["certification_eligibility"]["blockers"]
     assert len(result["certification_receipt_sha256"]) == 64
+
+
+def test_empirical_candidate_still_not_auto_certification_eligible_without_gates():
+    from v17.universal_inhouse_trainer import DEFAULT_SEED
+
+    candidate = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            seed=DEFAULT_SEED,
+            mode="EMPIRICAL_HISTORICAL",
+        )
+    )
+    assert candidate["status"] == "EMPIRICAL_CANDIDATE_TRAINED"
+    result = run_independent_certification(candidate=candidate, paired_rows=_paired_rows())
+    assert result["status"] == "INDEPENDENT_CERTIFICATION_PASS_RESEARCH"
+    assert result["prospective_certification_eligible"] is False
+    blockers = result["certification_eligibility"]["blockers"]
+    assert "CERT_LEAKAGE_CHECK_REQUIRED" in blockers or "CERT_INDEPENDENT_REPLAY_REQUIRED" in blockers
+    assert "CERT_CALIBRATION_EVIDENCE_REQUIRED" in blockers
+    assert "CERT_LOWER_BOUND_EVIDENCE_REQUIRED" in blockers
+    assert result["automatic_certification"] is False
+    assert result["automatic_promotion"] is False
 
 
 def test_no_inputs_holds():

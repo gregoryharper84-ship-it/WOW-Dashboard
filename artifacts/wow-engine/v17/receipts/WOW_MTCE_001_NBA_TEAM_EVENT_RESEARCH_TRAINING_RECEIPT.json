@@ -1,5 +1,5 @@
 {
-  "adapter_status": "OFFLINE_BINARY_LIFECYCLE_OR_NATIVE_FACTORY",
+  "adapter_status": "EMPIRICAL_FIXED_WINDOW_OR_RESEARCH_FIXTURE_OR_NATIVE_FACTORY",
   "artifact": {
     "artifact_payload": {
       "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
@@ -85,28 +85,37 @@
   "evidence": {
     "chronological_split": "60/20/20",
     "code_pin_sha256": null,
+    "dataset_hash": "276457a3c12a257194859ce4f027f4088a9ccdd0bf78abec77600963a94a4651",
     "dataset_pin_sha256": "276457a3c12a257194859ce4f027f4088a9ccdd0bf78abec77600963a94a4651",
+    "evidence_class": "RESEARCH_FIXTURE",
+    "evidence_kind": "SYNTHETIC",
     "feature_names": [
       "home_net_rating_diff",
       "rest_advantage",
       "home_court"
     ],
+    "fixture_kind": "NBA_TEAM_EVENT_RESEARCH_FIXTURE",
     "historic_reconstruction_as_pregame": false,
     "pregame_claim": false,
+    "production_certification_eligible": false,
+    "prospective_certification_eligible": false,
     "row_count": 360,
     "season_window_declared": [
       2024,
       2025,
       2026
     ],
-    "seed": 17
+    "seed": 17,
+    "training_mode": "RESEARCH_FIXTURE"
   },
+  "evidence_kind": "SYNTHETIC",
   "independent_review_status": "NOT_PERFORMED",
   "mode": "CANDIDATE_RESEARCH_ONLY",
   "probability_publishable": false,
   "production_acceptance_status": "NOT_PERFORMED",
+  "prospective_certification_eligible": false,
   "rank_eligible": false,
-  "receipt_sha256": "ab26b8e2a249a870fd5ba9b593d1b1a1a04000fcf4c13b22c8ef0c9eb424d365",
+  "receipt_sha256": "cde7b45bc01068b296327e21a7682dd96e25f1bec436e59773a9865269b8ca3e",
   "route": {
     "market": "WINNER",
     "period": "GAME",
@@ -115,8 +124,9 @@
     "surface": "TEAM_EVENT"
   },
   "route_key": "NBA.TEAM_EVENT.WINNER",
-  "source_head_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+  "source_head_sha": "c770f357a1f1a579c8c0701d2fa8327ff932f103",
   "status": "RESEARCH_CANDIDATE_TRAINED",
   "terminal_authority": "V17_TERMINAL_REDUCER",
-  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1"
+  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1",
+  "training_mode": "RESEARCH_FIXTURE"
 }
