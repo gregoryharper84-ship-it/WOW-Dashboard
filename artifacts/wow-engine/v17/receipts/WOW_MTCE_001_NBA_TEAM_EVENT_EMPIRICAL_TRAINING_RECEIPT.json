@@ -201,7 +201,7 @@
   "production_acceptance_status": "NOT_PERFORMED",
   "prospective_certification_eligible": false,
   "rank_eligible": false,
-  "receipt_sha256": "cf1bdab1c7ecd664200761244e21e0831e3667051c2c6606a6aa39d03fbb6d66",
+  "receipt_sha256": "382784a95a9dcd92c24ff23c7e06c47fc903afbaee20ce6ba31a7a8b4667ad87",
   "route": {
     "market": "WINNER",
     "period": "GAME",
@@ -210,7 +210,7 @@
     "surface": "TEAM_EVENT"
   },
   "route_key": "NBA.TEAM_EVENT.WINNER",
-  "source_head_sha": "c770f357a1f1a579c8c0701d2fa8327ff932f103",
+  "source_head_sha": "e9db7e3e87a954251bdf5fb4956334730eacef08",
   "status": "EMPIRICAL_CANDIDATE_TRAINED",
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1",

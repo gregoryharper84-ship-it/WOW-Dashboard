@@ -26,13 +26,13 @@
   "probability_publishable": false,
   "prop_evidence_snapshots_nba": 0,
   "prospective_certification_eligible": false,
-  "receipt_sha256": "c856f3f1c8fb12e1399529cc1f4393d70c8f1d83437475dbd128c3ca7ee92884",
+  "receipt_sha256": "bf51dd4ef6885cd9fa9c151fe3897a737a60dd9fcf4aecad64f6823e8ce61d0c",
   "reuse_path": [
     "v17.nba_scalar_fitted_candidate",
     "v17.prop_fitted_provider",
     "v17.prop_universal_forward_evidence"
   ],
-  "source_head_sha": "c770f357a1f1a579c8c0701d2fa8327ff932f103",
+  "source_head_sha": "e9db7e3e87a954251bdf5fb4956334730eacef08",
   "stat": "POINTS",
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "typed_blockers": [
