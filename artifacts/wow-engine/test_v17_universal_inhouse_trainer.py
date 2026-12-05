@@ -154,6 +154,30 @@ def test_nba_team_event_elo_challenger_reproduces_reference_metrics():
     assert receipt["evidence"]["holdout_cohort_label"] == "RETROSPECTIVE_CHRONOLOGICAL_HOLDOUT"
 
 
+def test_elo_intercept_calib_and_portfolio_modes_are_research_only():
+    calib = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            mode="ELO_INTERCEPT_CALIB_RESEARCH",
+        )
+    )
+    assert calib["status"] == "ELO_INTERCEPT_CALIB_RESEARCH_RECORDED"
+    assert calib["artifact"]["calibrator_payload"]["intercept"] == -0.15242801732957986
+    assert calib["prospective_certification_eligible"] is False
+    assert calib["automatic_promotion"] is False
+    portfolio = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            mode="CURRENT_SEASON_CHALLENGER_PORTFOLIO",
+        )
+    )
+    assert portfolio["status"] == "CHALLENGER_PORTFOLIO_FROZEN"
+    assert len(portfolio["evidence"]["frozen_candidates"]) == 5
+    assert portfolio["can_execute"] is False
+
+
 def test_nba_fixture_is_deterministic():
     a = build_nba_team_event_research_fixture(n=300, seed=DEFAULT_SEED)
     b = build_nba_team_event_research_fixture(n=300, seed=DEFAULT_SEED)

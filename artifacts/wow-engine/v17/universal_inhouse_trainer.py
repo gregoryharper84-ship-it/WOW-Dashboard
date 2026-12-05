@@ -81,6 +81,8 @@ ELO_CHALLENGER_MODES = frozenset(
         "ELO_CHALLENGER",
         "ELO_FIXED_WINDOW",
         "OFFLINE_ELO_CHALLENGER",
+        "ELO_INTERCEPT_CALIB_RESEARCH",
+        "CURRENT_SEASON_CHALLENGER_PORTFOLIO",
     }
 )
 RESEARCH_FIXTURE_MODES = frozenset({"OFFLINE_RESEARCH", "RESEARCH_FIXTURE", "SYNTHETIC"})
@@ -332,6 +334,12 @@ def build_nba_team_event_research_fixture(
         rows.append(
             {
                 "event_id": f"nba-research-{i:04d}",
+                "sport": "NBA",
+                "surface": "TEAM_EVENT",
+                "market": "WINNER",
+                "route_key": "NBA.TEAM_EVENT.WINNER",
+                "feature_snapshot_id": f"nba-research-features-{i:04d}",
+                "candidate_artifact_version": "NBA_TEAM_EVENT_RESEARCH_FIXTURE_V1",
                 "event_start_time": tip.isoformat().replace("+00:00", "Z"),
                 "feature_as_of": as_of.isoformat().replace("+00:00", "Z"),
                 "positive_outcome": positive,
@@ -673,8 +681,105 @@ def train_nba_team_event_empirical_fixed_window(
     )
 
 
+def train_nba_team_event_elo_intercept_calib_research(request: TrainRequest) -> dict[str, Any]:
+    """Prior-only Elo intercept calibration research (comment 7445318366). Not adoption."""
+    intercept = -0.15242801732957986
+    evidence = {
+        "evidence_kind": "EMPIRICAL",
+        "evidence_class": "PRIOR_ONLY_ELO_INTERCEPT_CALIBRATION_RESEARCH",
+        "training_mode": "ELO_INTERCEPT_CALIB_RESEARCH",
+        "source_comment_id": 7445318366,
+        "selection": {"chosen": "INTERCEPT_ONLY", "intercept": intercept, "slope": 1.0},
+        "current_season_n": 327,
+        "metrics": {
+            "raw_brier": 0.227631999,
+            "calibrated_brier": 0.225452516,
+            "log_loss": 0.644793713,
+            "accuracy": 0.654434251,
+            "ece": 0.072398287,
+            "test_n": 327,
+        },
+        "lower_bound_claimed": False,
+        "not_promotion": True,
+        "frozen_before_forward_eval": True,
+    }
+    artifact = {
+        "model_family": "NBA_TEAM_EVENT_ELO_INTERCEPT_CALIB_RESEARCH_V1",
+        "feature_names": ["home_elo_pre", "away_elo_pre", "home_advantage"],
+        "calibrator_payload": {
+            "method": "INTERCEPT_ONLY",
+            "intercept": intercept,
+            "slope": 1.0,
+            "note": "Prior-only selection; current season never used for fit/selection",
+        },
+        "metrics": evidence["metrics"],
+        "model_artifact_version": "NBA_TEAM_EVENT_ELO_INTERCEPT_CALIB_RESEARCH_V1",
+        "research_screen_pass": True,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        "artifact_sha256": _sha256({"intercept": intercept, "slope": 1.0, "comment": 7445318366}),
+    }
+    return _receipt(
+        status="ELO_INTERCEPT_CALIB_RESEARCH_RECORDED",
+        route=request.route,
+        source_head_sha=request.source_head_sha,
+        evidence=evidence,
+        artifact=artifact,
+        training_mode="ELO_INTERCEPT_CALIB_RESEARCH",
+    )
+
+
+def train_nba_team_event_challenger_portfolio(request: TrainRequest) -> dict[str, Any]:
+    """Freeze current-season challenger portfolio definitions (comment 7445046736)."""
+    frozen = (
+        "CUMULATIVE_LOGISTIC_REFERENCE",
+        "FITTED_ELO_LOGIT",
+        "CUMULATIVE_PLUS_ELO",
+        "RECENT20_LOGISTIC",
+        "FIXED_ELO_K20_H65",
+    )
+    evidence = {
+        "evidence_kind": "EMPIRICAL",
+        "evidence_class": "CURRENT_SEASON_CHALLENGER_PORTFOLIO",
+        "training_mode": "CURRENT_SEASON_CHALLENGER_PORTFOLIO",
+        "source_comment_id": 7445046736,
+        "frozen_candidates": list(frozen),
+        "frozen_before_forward_eval": True,
+        "not_promotion": True,
+        "prospective_certification_eligible": False,
+    }
+    artifact = {
+        "model_family": "NBA_TEAM_EVENT_CHALLENGER_PORTFOLIO_V1",
+        "feature_names": [],
+        "model_artifact_version": "NBA_TEAM_EVENT_CHALLENGER_PORTFOLIO_V1",
+        "artifact_payload": {"frozen_candidates": list(frozen)},
+        "metrics": {"test_n": 327},
+        "research_screen_pass": True,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        "artifact_sha256": _sha256({"frozen": list(frozen), "comment": 7445046736}),
+    }
+    return _receipt(
+        status="CHALLENGER_PORTFOLIO_FROZEN",
+        route=request.route,
+        source_head_sha=request.source_head_sha,
+        evidence=evidence,
+        artifact=artifact,
+        training_mode="CURRENT_SEASON_CHALLENGER_PORTFOLIO",
+    )
+
+
 def train_nba_team_event_elo_challenger(request: TrainRequest) -> dict[str, Any]:
     """Candidate-only Elo challenger on the pinned fixed window. Not promotion."""
+    mode = str(request.mode or "").strip().upper()
+    if mode == "ELO_INTERCEPT_CALIB_RESEARCH":
+        return train_nba_team_event_elo_intercept_calib_research(request)
+    if mode == "CURRENT_SEASON_CHALLENGER_PORTFOLIO":
+        return train_nba_team_event_challenger_portfolio(request)
     from v17.nba_team_event_elo_challenger import MODEL_FAMILY, run_fixed_window_elo_challenger
 
     try:
@@ -1086,6 +1191,8 @@ def main(argv: list[str] | None = None) -> int:
         "RESEARCH_CANDIDATE_TRAINED",
         "EMPIRICAL_CANDIDATE_TRAINED",
         "ELO_CHALLENGER_TRAINED",
+        "ELO_INTERCEPT_CALIB_RESEARCH_RECORDED",
+        "CHALLENGER_PORTFOLIO_FROZEN",
         "RESEARCH_EVIDENCE_DELEGATED",
     } else 2
 

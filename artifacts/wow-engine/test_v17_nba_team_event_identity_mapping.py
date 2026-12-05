@@ -45,8 +45,10 @@ def test_empirical_corpus_identity_report_flags_missing_scheduled_start():
     corpus = load_nba_team_event_empirical_corpus(nba_team_event_empirical_corpus_path())
     report = analyze_identity_fragmentation(corpus["rows"])
     assert report["can_execute"] is False
-    assert report["authoritative_alias_bound"] is True
+    assert report["authoritative_alias_bound"] is False
+    assert report["research_alias_hypothesis"] is True
     assert report["scheduled_start_utc_populated_rows"] == 0
     assert "SCHEDULED_START_UTC_UNPOPULATED_IN_APPROVED_WINDOW" in report["typed_blockers"]
+    assert "ESPN_FRANCHISE_CROSSWALK_UNVERIFIED" in report["typed_blockers"]
     assert report["bare_id_count"] == 0
     assert report["prefixed_id_count"] >= 30

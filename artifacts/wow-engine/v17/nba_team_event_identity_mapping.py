@@ -146,13 +146,24 @@ def analyze_identity_fragmentation(rows: Sequence[Mapping[str, Any]]) -> dict[st
         blockers.append("ESPN_ID_ALIAS_AUTHORITY_REQUIRED")
     return {
         "can_execute": False,
-        "authoritative_alias_bound": True,
-        "authoritative_alias_pair_count": len(AUTHORITATIVE_ESPN_BARE_TO_PREFIXED),
+        "authoritative_alias_bound": False,
+        "research_alias_hypothesis": True,
+        "observed_overlap_pair_count": len(AUTHORITATIVE_ESPN_BARE_TO_PREFIXED),
         "alias_provenance": dict(ALIAS_PROVENANCE),
         "blanket_normalization_authorized": False,
         "scheduled_start_utc_populated_rows": scheduled_start_populated,
         "scheduled_start_utc_total_rows": len(rows),
-        "typed_blockers": blockers,
+        "typed_blockers": list(
+            dict.fromkeys(
+                blockers
+                + ["ESPN_FRANCHISE_CROSSWALK_UNVERIFIED"]
+                + (
+                    ["SCHEDULED_START_UTC_MANUFACTURE_FORBIDDEN"]
+                    if scheduled_start_populated == 0
+                    else []
+                )
+            )
+        ),
         "season_counts": {str(k): dict(v) for k, v in sorted(by_season.items())},
         "bare_id_count": len(bare_ids),
         "prefixed_id_count": len(prefixed_ids),

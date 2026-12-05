@@ -3,7 +3,7 @@
   "dataset_path": "/agent/repos/WOW-Dashboard/artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
   "kind": "WOW_MTCE_001_NBA_TEAM_EVENT_IDENTITY_MAPPING_RECEIPT",
   "prospective_certification_eligible": false,
-  "receipt_sha256": "0dbc9e239b999fddd310714eafec0e5c691b40deef6cd5983d8435f5d3d132a6",
+  "receipt_sha256": "8fc01176fb3058b38b1c9118d39e2003a65ddb27ddfceda7c333eb304eccd683",
   "report": {
     "alias_provenance": {
       "observed_at_utc": "2026-12-05T20:00:00+00:00",
@@ -12,7 +12,7 @@
       "source_project": "wow-engine-validation",
       "source_table": "wow_nba_training_games"
     },
-    "authoritative_alias_bound": true,
+    "authoritative_alias_bound": false,
     "authoritative_alias_pair_count": 31,
     "bare_id_count": 0,
     "blanket_normalization_authorized": false,
@@ -24,8 +24,9 @@
     },
     "naive_prefix_collision_count": 0,
     "naive_prefix_collision_sample": [],
-    "note": "Authoritative aliases cover overlapping bare/prefixed forms only; do not invent tip-off times",
+    "note": "31 overlapping bare/prefixed forms are research alias hypotheses pending verified provider franchise crosswalk; preserve originals",
     "prefixed_id_count": 39,
+    "research_alias_hypothesis": true,
     "research_hypothesis": "same-provider numeric-prefix normalization only; preserve originals/provenance",
     "scheduled_start_utc_populated_rows": 0,
     "scheduled_start_utc_total_rows": 3970,
@@ -41,9 +42,10 @@
       }
     },
     "typed_blockers": [
-      "SCHEDULED_START_UTC_UNPOPULATED_IN_APPROVED_WINDOW"
+      "SCHEDULED_START_UTC_UNPOPULATED_IN_APPROVED_WINDOW",
+      "ESPN_FRANCHISE_CROSSWALK_UNVERIFIED"
     ],
     "unresolved_id_sample": []
   },
-  "source_head_sha": "9517a06d89c9c147e457e440bffcc2d6fa3f2f4e"
+  "source_head_sha": "b1ea04a61709545dac0055e8dba5e2075a294624"
 }

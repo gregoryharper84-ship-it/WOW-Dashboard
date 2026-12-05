@@ -1,0 +1,35 @@
+{
+  "automatic_promotion": false,
+  "can_execute": false,
+  "current_season_metrics_comment_7445046736": {
+    "cumulative_logistic_reference": {
+      "accuracy": 0.6055045872,
+      "brier": 0.2369117184,
+      "log_loss": 0.6662784483
+    },
+    "fitted_elo_logit": {
+      "accuracy": 0.6574923547,
+      "brier": 0.2231439668,
+      "log_loss": 0.6377454471
+    },
+    "fixed_elo": {
+      "accuracy": 0.6605504587,
+      "brier": 0.2276319989,
+      "log_loss": 0.650953403
+    }
+  },
+  "frozen_before_forward_eval": true,
+  "frozen_candidates": [
+    "CUMULATIVE_LOGISTIC_REFERENCE",
+    "FITTED_ELO_LOGIT",
+    "CUMULATIVE_PLUS_ELO",
+    "RECENT20_LOGISTIC",
+    "FIXED_ELO_K20_H65"
+  ],
+  "kind": "WOW_MTCE_001_NBA_TEAM_EVENT_CURRENT_SEASON_CHALLENGER_PORTFOLIO_RECEIPT",
+  "note": "L3 challenger hypothesis portfolio; reconstructed transfer not immutable pregame",
+  "prospective_certification_eligible": false,
+  "receipt_sha256": "5fc160361d720fb235ff2568c6a961f1238b32a65dcb03ec24eee3cb15d9232b",
+  "source_comment_id": 7445046736,
+  "source_head_sha": "b1ea04a61709545dac0055e8dba5e2075a294624"
+}

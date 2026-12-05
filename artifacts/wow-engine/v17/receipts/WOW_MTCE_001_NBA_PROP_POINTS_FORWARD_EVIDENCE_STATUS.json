@@ -1,59 +1,48 @@
 {
-  "attempt_class": "LIVE_GOVERNED_PATH_PROBE",
+  "attempted_at_utc": "2026-12-05T21:11:16.780801+00:00",
   "authentic_historical_offers_invented": false,
+  "authorized_alternatives_inspected": [
+    "v17.nba_prop_auto_hydration",
+    "v17.daily_prop_acquisition._acquire_nba_daily_prop_snapshots",
+    "v17.prop_universal_forward_evidence",
+    "v17.source_capture_attestation",
+    "v17.nba_official_source_rights (_REVIEWED_PERMITS empty)"
+  ],
   "automatic_certification": false,
   "automatic_promotion": false,
   "can_execute": false,
-  "capture_attempt": {
-    "attempted_at_utc": "2026-12-05T20:45:01.018806+00:00",
-    "authentic_book_lines_invented": false,
-    "candidate_model_artifact_version": "NBA_POINTS_JOINT_RESIDUAL_CANDIDATE_V1_ee0620690bcd",
-    "discovery_half_point_lines_are_not_authentic_offers": true,
-    "line_source_if_hydrated": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
+  "candidate_model_artifact_version": "NBA_POINTS_JOINT_RESIDUAL_CANDIDATE_V1_ee0620690bcd",
+  "evidence_kind": "EMPIRICAL_ACQUISITION_ATTEMPT",
+  "first_genuine_points_pregame_snapshot": false,
+  "interpretation": {
+    "capture_observations_are": "source/event attestations \u2014 NOT player-prop offers",
+    "daily_prop_acquisition_line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY \u2014 not authentic book lines",
+    "prop_universal_forward_evidence": "consumes existing eligible snapshots; cannot bootstrap from team capture observations"
+  },
+  "issue_comment_ids": [
+    7445318366,
+    7445378168
+  ],
+  "kind": "WOW_MTCE_001_NBA_PROP_POINTS_ACQUISITION_ATTEMPT_RECEIPT",
+  "live_probe": {
     "nba_prop_pregame_sources_ready": false,
     "raw_cdn_schedule_http_status": 403,
-    "reuse_path": [
-      "v17.nba_scalar_fitted_candidate",
-      "v17.prop_fitted_provider",
-      "v17.prop_universal_forward_evidence",
-      "v17.daily_prop_acquisition._acquire_nba_daily_prop_snapshots",
-      "v17.nba_prop_auto_hydration"
-    ],
-    "schedule_probe": {
-      "code": "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
-      "detail": {
-        "purpose": "PREGAME_SCHEDULE"
-      },
-      "status": "BLOCKED"
-    }
+    "reviewed_permits_empty": true,
+    "schedule_probe_code": "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
   },
-  "certification_status": "NOT_CERTIFIED",
-  "evidence_kind": "EMPIRICAL_CAPTURE_ATTEMPT",
-  "fitted_artifact": {
-    "active": false,
-    "candidate_research_active": true,
-    "model_artifact_version": "NBA_POINTS_JOINT_RESIDUAL_CANDIDATE_V1_ee0620690bcd",
-    "model_family": "NBA_PLAYER_PROP_EMPIRICAL_RESIDUAL_JOINT_V1",
-    "probability_publishable": false,
-    "promoted": false,
-    "sport": "NBA",
-    "stat_type": "POINTS"
+  "next_action": "Obtain reviewed NBA official source permits AND authentic pregame book-line producer; team capture observations cannot substitute",
+  "observed_counts": {
+    "wow_prop_evidence_snapshots_nba": 0,
+    "wow_v17_forward_evidence_captures_nba": 0,
+    "wow_v17_nba_capture_observation_events": 11,
+    "wow_v17_nba_capture_observations": 125,
+    "wow_v17_source_capture_attestations_nba": 60
   },
-  "forward_evidence_captures_nba": 0,
-  "issue_comment_ids": [
-    7444615544,
-    7444686798,
-    7444839062
-  ],
-  "kind": "WOW_MTCE_001_NBA_PROP_POINTS_FORWARD_EVIDENCE_STATUS",
-  "lane": "WOW_PROP_LANE",
-  "next_action": "Obtain reviewed NBA official source permits + authentic pregame book lines; do not invent lines or waive rights gates",
-  "probability_publishable": false,
-  "prop_evidence_snapshots_nba": 0,
   "prospective_certification_eligible": false,
-  "receipt_sha256": "15ffdd223ed12f6fc3520654aefbc093c76ab817aa3e879862d76e08183fe658",
-  "source_head_sha": "9517a06d89c9c147e457e440bffcc2d6fa3f2f4e",
-  "stat": "POINTS",
+  "receipt_sha256": "7e5319ea6cb5e39ab6f9d810e77fab6edd2572df2baa2ea0ed5ddccc7ac36d2b",
+  "rights_or_403_bypassed": false,
+  "shadow_scoring_receipt": false,
+  "source_head_sha": "b1ea04a61709545dac0055e8dba5e2075a294624",
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "typed_blockers": [
     "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
@@ -61,6 +50,7 @@
     "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
     "NBA_FORWARD_EVIDENCE_CAPTURES_ABSENT",
     "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT",
+    "NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS",
     "NBA_SCALAR_FORWARD_COHORT_NOT_CERTIFIED",
     "NBA_SCALAR_EXACT_LINE_CALIBRATION_MISSING",
     "NBA_SCALAR_CANONICAL_ACTION_CANARY_MISSING"
