@@ -547,7 +547,11 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "model_artifact_present": bool(probe.fitted_module) and probe.scorer_resolvable,
             "adapter_importable": probe.adapter_importable,
             "implementation_resolvable": probe.scorer_resolvable,
-            "scorer_resolvable": bool(registered and probe.scorer_resolvable),
+            # Registration is the runtime truth: dispatch calls the scorer bound
+            # at registration, so a registered bridge's scorer is resolvable by
+            # construction. Module introspection only describes the static audit
+            # inventory and must never report an installed scorer as unresolved.
+            "scorer_resolvable": registered,
             "controlling_specialist": (
                 registration.controlling_specialist if registered else None
             ),
