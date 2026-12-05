@@ -80,6 +80,28 @@ def _schedule_rows(
     return rows
 
 
+def _schedule_team_matches(alias: str, row: Mapping[str, Any], *, side: str) -> bool:
+    """Match ESPN numeric ids, tricodes, or display names against one schedule side."""
+    token = _strip_espn(alias)
+    if not token:
+        return False
+    row_id = _strip_espn(row.get(f"{side}_id"))
+    if token.isdigit():
+        return bool(row_id) and row_id == token
+    abbrev = str(row.get(f"{side}_abbreviation") or "").strip()
+    display = str(
+        row.get(f"{side}_display_name")
+        or row.get(f"{side}_name")
+        or row.get(f"{side}_short_display_name")
+        or ""
+    ).strip()
+    needle = token.casefold()
+    return bool(
+        (abbrev and abbrev.casefold() == needle)
+        or (display and display.casefold() == needle)
+    )
+
+
 def resolve_nba_current_event_identity(
     *,
     event_start_time: str,
@@ -88,9 +110,9 @@ def resolve_nba_current_event_identity(
     fetcher: Any = fetch_sportsdataverse_games,
 ) -> dict[str, Any]:
     event_time = _aware(event_start_time)
-    home_id = _strip_espn(home_team_alias)
-    away_id = _strip_espn(away_team_alias)
-    if not home_id or not away_id or home_id == away_id:
+    home_alias = str(home_team_alias or "").strip()
+    away_alias = str(away_team_alias or "").strip()
+    if not home_alias or not away_alias or _strip_espn(home_alias) == _strip_espn(away_alias):
         raise NBAEventIdentityError("NBA_PROVIDER_TEAM_ALIAS_INVALID")
 
     # SportsDataverse game_date is calendar-date schedule identity. Allow ±1 day
@@ -104,8 +126,8 @@ def resolve_nba_current_event_identity(
         row for row in rows
         if isinstance(row, Mapping)
         and str(row.get("game_date") or row.get("date") or "")[:10] in candidate_dates
-        and _strip_espn(row.get("home_id")) == home_id
-        and _strip_espn(row.get("away_id")) == away_id
+        and _schedule_team_matches(home_alias, row, side="home")
+        and _schedule_team_matches(away_alias, row, side="away")
         and str(row.get("game_id") or row.get("id") or "").strip()
     ]
 
@@ -123,6 +145,10 @@ def resolve_nba_current_event_identity(
         row for row in matches
         if str(row.get("game_id") or row.get("id") or "").strip() == event_id
     )
+    home_id = _strip_espn(selected.get("home_id"))
+    away_id = _strip_espn(selected.get("away_id"))
+    if not home_id or not away_id or home_id == away_id or not home_id.isdigit() or not away_id.isdigit():
+        raise NBAEventIdentityError("NBA_CANONICAL_TEAM_ID_INVALID")
     return {
         "event_id": f"espn-{event_id.removeprefix('espn-')}",
         "game_date": str(selected.get("game_date") or selected.get("date") or "")[:10],

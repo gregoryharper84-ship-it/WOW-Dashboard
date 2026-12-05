@@ -12,6 +12,10 @@ def _fetch(_sport, _year):
             "game_date": "2026-10-07",
             "home_id": "13",
             "away_id": "24",
+            "home_abbreviation": "LAL",
+            "away_abbreviation": "SAS",
+            "home_display_name": "Los Angeles Lakers",
+            "away_display_name": "San Antonio Spurs",
         }
     ]
 
@@ -100,3 +104,37 @@ def test_october_2026_identity_fetches_2027_schedule_asset():
     )
     assert out["event_id"] == "espn-401950001"
     assert seen == {"sport": "NBA", "year": 2027}
+
+
+def test_resolves_abbreviation_aliases_to_espn_team_ids():
+    out = identity.resolve_nba_current_event_identity(
+        event_start_time="2026-10-08T00:30:00Z",
+        home_team_alias="LAL",
+        away_team_alias="SAS",
+        fetcher=_fetch,
+    )
+    assert out["event_id"] == "espn-401950001"
+    assert out["home_team_id"] == "espn-13"
+    assert out["away_team_id"] == "espn-24"
+
+
+def test_resolves_display_name_aliases_to_espn_team_ids():
+    out = identity.resolve_nba_current_event_identity(
+        event_start_time="2026-10-08T00:30:00Z",
+        home_team_alias="Los Angeles Lakers",
+        away_team_alias="San Antonio Spurs",
+        fetcher=_fetch,
+    )
+    assert out["home_team_id"] == "espn-13"
+    assert out["away_team_id"] == "espn-24"
+
+
+def test_abbreviation_mismatch_fails_closed():
+    with pytest.raises(identity.NBAEventIdentityError) as exc:
+        identity.resolve_nba_current_event_identity(
+            event_start_time="2026-10-08T00:30:00Z",
+            home_team_alias="DET",
+            away_team_alias="BOS",
+            fetcher=_fetch,
+        )
+    assert exc.value.code == "NBA_CANONICAL_EVENT_NOT_FOUND"

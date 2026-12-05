@@ -946,6 +946,7 @@ def score_nba_team_event_request(
     server_snapshot_id = None
     server_hydrated = False
     hydrate = getattr(event_api, "hydrate_nba_features", None)
+    hydration_fault: dict[str, Any] | None = None
     if callable(hydrate):
         try:
             server_evidence = hydrate(req)
@@ -958,10 +959,34 @@ def score_nba_team_event_request(
             if verified is not None:
                 feature_package, lineup_evidence, server_snapshot_id = verified
                 server_hydrated = True
-        except Exception:
+            elif server_evidence is None:
+                hydration_fault = {
+                    "hydration_producer_status": "NO_PACKAGE",
+                    "hydration_producer_bound": True,
+                }
+            else:
+                hydration_fault = {
+                    "hydration_producer_status": "PACKAGE_FAILED_SERVER_BOUNDARY",
+                    "hydration_producer_bound": True,
+                }
+        except Exception as exc:  # noqa: BLE001 - never fall back to caller features
             # A producer fault never authorizes fallback to caller-supplied
-            # features; preserve a typed canonical-hydration HOLD.
+            # features; preserve a typed canonical-hydration HOLD and keep the
+            # producer fault code for acceptance/debug receipts.
             server_hydrated = False
+            hydration_fault = {
+                "hydration_producer_status": "PRODUCER_EXCEPTION",
+                "hydration_producer_bound": True,
+                "hydration_fault_type": type(exc).__name__,
+                "hydration_fault_code": str(
+                    getattr(exc, "code", None) or getattr(exc, "args", [None])[0] or ""
+                )[:200],
+            }
+    else:
+        hydration_fault = {
+            "hydration_producer_status": "PRODUCER_NOT_BOUND",
+            "hydration_producer_bound": False,
+        }
 
     if canonical_hydration_required:
         if not server_hydrated:
@@ -970,7 +995,11 @@ def score_nba_team_event_request(
                 code="MODEL_INPUTS_INSUFFICIENT",
                 blocker="NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
                 status_code=422,
-                extra={"model_invoked": False, "canonical_hydration_required": True},
+                extra={
+                    "model_invoked": False,
+                    "canonical_hydration_required": True,
+                    **(hydration_fault or {}),
+                },
             )
     else:
         if not server_hydrated:
@@ -979,8 +1008,25 @@ def score_nba_team_event_request(
                 code="MODEL_INPUTS_INSUFFICIENT",
                 blocker="NBA_UNTRUSTED_CALLER_FEATURES_REJECTED",
                 status_code=422,
-                extra={"model_invoked": False, "canonical_hydration_required": False},
+                extra={
+                    "model_invoked": False,
+                    "canonical_hydration_required": False,
+                    **(hydration_fault or {}),
+                },
             )
+
+    if server_hydrated and isinstance(feature_package, Mapping):
+        bound_home = str(feature_package.get("home_team_id") or "").strip()
+        bound_away = str(feature_package.get("away_team_id") or "").strip()
+        if (
+            bound_home.startswith("espn-")
+            and bound_away.startswith("espn-")
+            and bound_home != bound_away
+        ):
+            try:
+                req._canonical_nba_team_aliases = (bound_home, bound_away)
+            except Exception:  # noqa: BLE001 - optional private bind; package remains authoritative
+                pass
 
     scout_research_barrier = base_runtime._run_mandatory_scout_research(req)
 
