@@ -521,9 +521,17 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
         registered = registration is not None
         probe = probe_sport(sport)
         certification, certification_id = certification_state(sport, registered=registered)
-        # NBA may be registered while canonical server hydration is still absent.
-        # Keep the typed scorer failure, but do not report health as UP.
-        nba_hydration_blocked = registered and sport == "NBA"
+        # NBA remains blocked in health only while the server-owned producer is
+        # unbound. Once install_nba_server_hydration succeeds in this process,
+        # stop hardcoding UNAVAILABLE so /health matches live capture evidence.
+        nba_hydration_blocked = False
+        if registered and sport == "NBA":
+            try:
+                from v17.nba_server_hydration_install import nba_server_hydration_installed
+
+                nba_hydration_blocked = nba_server_hydration_installed() is not True
+            except Exception:
+                nba_hydration_blocked = True
         scoring_blockers = (
             ["NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"]
             if nba_hydration_blocked else []

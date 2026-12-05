@@ -41,6 +41,10 @@ jobs:
             producer_path: /internal/v17/wnba-prop-forward-evidence/acquire
             max_candidates: 8
             routes_json: '["WNBA:POINTS","WNBA:REBOUNDS","WNBA:ASSISTS","WNBA:THREE_POINTERS_MADE"]'
+          - sport: NBA
+            producer_path: /internal/v17/nba-prop-forward-evidence/acquire
+            max_candidates: 8
+            routes_json: '["NBA:POINTS","NBA:REBOUNDS","NBA:ASSISTS","NBA:PRA"]'
     env:
       WOW_SERVICE_URL: https://wow-governed-probability-engine.onrender.com
       WOW_OIDC_AUDIENCE: wow-v17-multiscout
@@ -241,6 +245,13 @@ jobs:
                   fi
                 fi
                 ;;
+              NBA)
+                body="$(printf '{"requested_date":"%s","requested_timezone":"America/Chicago","candidate_offset":0,"max_candidates":%s}' "${slate_date}" "${MAX_CANDIDATES}")"
+                if ! post_oidc_json "${PRODUCER_PATH}" "${body}" "/tmp/${SPORT}-evidence-${slate_date}.json" 120; then
+                  echo "${SPORT} evidence producer transport was ambiguous for ${slate_date}; durable settlement/audit will still inspect persisted rows." >&2
+                  return 1
+                fi
+                ;;
               *)
                 echo "Unsupported priority sport ${SPORT}." >&2
                 return 1
@@ -254,17 +265,33 @@ jobs:
           for key in ('can_execute','automatic_certification','automatic_promotion','probability_publishable'):
               if payload.get(key) is not False:
                   raise SystemExit(f'{sport}: {key} must remain false')
-          if payload.get('status') in {'DATA_UNOBTAINABLE','RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE'}:
+          blockers=list(payload.get('blockers') or [])
+          # NBA official CDN/stats remain default-deny until code-reviewed permits land.
+          # The producer must stay reachable and fail-closed; treat that gate as a held
+          # seed rather than a transport/source failure so settlement/audit still run.
+          if (
+              sport == 'NBA'
+              and payload.get('status') == 'DATA_UNOBTAINABLE'
+              and blockers == ['NBA_OFFICIAL_SOURCE_RIGHTS_MISSING']
+          ):
+              print(json.dumps({
+                  'sport':sport,'requested_date':slate,'status':payload.get('status'),
+                  'rights_gate':'NBA_OFFICIAL_SOURCE_RIGHTS_MISSING',
+                  'attempted':payload.get('attempted'),'persisted':payload.get('persisted'),
+                  'can_execute':False,
+              }, sort_keys=True))
+          elif payload.get('status') in {'DATA_UNOBTAINABLE','RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE'}:
               raise SystemExit(f"{sport}: evidence production failed: {payload.get('status')} blockers={payload.get('blockers')} source_diagnostics={payload.get('source_diagnostics')}")
-          print(json.dumps({
-              'sport':sport,'requested_date':slate,'status':payload.get('status'),
-              'total_candidates':payload.get('total_candidates'),'attempted':payload.get('attempted'),
-              'already_captured':payload.get('already_captured'),'hydrated':payload.get('hydrated'),
-              'persisted':payload.get('persisted'),'held':payload.get('held'),
-              'next_offset':payload.get('next_offset'),'source_diagnostics':payload.get('source_diagnostics') or [],
-              'schedule_source_provider':payload.get('schedule_source_provider'),
-              'can_execute':False,
-          }, sort_keys=True))
+          else:
+              print(json.dumps({
+                  'sport':sport,'requested_date':slate,'status':payload.get('status'),
+                  'total_candidates':payload.get('total_candidates'),'attempted':payload.get('attempted'),
+                  'already_captured':payload.get('already_captured'),'hydrated':payload.get('hydrated'),
+                  'persisted':payload.get('persisted'),'held':payload.get('held'),
+                  'next_offset':payload.get('next_offset'),'source_diagnostics':payload.get('source_diagnostics') or [],
+                  'schedule_source_provider':payload.get('schedule_source_provider'),
+                  'can_execute':False,
+              }, sort_keys=True))
           PY
           }
 
