@@ -6,112 +6,70 @@
     "automatic_certification": false,
     "automatic_promotion": false,
     "blockers": [
+      "CERT_COMPARISON_NO_APPROVED_POLICY",
       "CERT_INDEPENDENT_REPLAY_REQUIRED",
       "CERT_CALIBRATION_EVIDENCE_REQUIRED",
-      "CERT_LOWER_BOUND_EVIDENCE_REQUIRED"
+      "CERT_LOWER_BOUND_EVIDENCE_REQUIRED",
+      "CERT_PROSPECTIVE_LABEL_WITHOUT_PREGAME_ATTESTATION",
+      "CERT_RETROSPECTIVE_HOLDOUT_MISLABELED_PROSPECTIVE"
     ],
     "can_execute": false,
+    "code_hash_bound": true,
     "code_hash_present": true,
+    "dataset_hash_bound": true,
     "dataset_hash_present": true,
     "eligible": false,
     "evidence_kind": "EMPIRICAL",
     "note": "Eligibility is not certification, promotion, or publication",
+    "replay_bind": {
+      "ok": null,
+      "status": null
+    },
     "status": "NOT_CERTIFICATION_ELIGIBLE"
   },
-  "certification_receipt_sha256": "006d637e39d68ca4bc389a96832974f9f63fc09e6c92894e956fa1c1761bd802",
+  "certification_receipt_sha256": "759c442af7d6b33489cfebd3a78b0b02546d0a2cc2d22623717d7ab453ada4b9",
   "champion_challenger": {
     "automatic_promotion": false,
     "can_execute": false,
     "cohorts": {
       "HISTORICAL_REPLAY": {
-        "base_rate": 0.5153846153846153,
+        "base_rate": 0.5,
         "brier": {
-          "challenger": 0.23823387294735765,
-          "incumbent": 0.25071755387680567,
+          "challenger": 0.0625,
+          "incumbent": 0.12249999999999998,
           "paired_diff": {
-            "ci_high": 0.001362846049256504,
-            "ci_low": -0.025539729053755254,
-            "mean": -0.01248368092944802,
-            "sd": 0.1391472033617885
+            "ci_high": -0.06,
+            "ci_low": -0.06,
+            "mean": -0.06,
+            "sd": 1.4238309865648918e-17
           }
         },
         "calibration": {
           "challenger": {
-            "bias": 0.03255052050601148,
-            "ece": 0.06248944523447894
+            "bias": 0.0,
+            "ece": 0.25
           },
           "incumbent": {
-            "bias": 0.030890779649244804,
-            "ece": 0.030890779649244804
+            "bias": 0.0,
+            "ece": 0.3499999999999999
           }
         },
         "harm": {
-          "flipped_to_wrong": 64,
-          "flipped_to_wrong_rate": 0.31840796019900497,
-          "harmed_row_ids": [
-            "espn-401809250",
-            "espn-401810378",
-            "espn-401810382",
-            "espn-401810386",
-            "espn-401810393",
-            "espn-401810395",
-            "espn-401810405",
-            "espn-401810412",
-            "espn-401810414",
-            "espn-401810417",
-            "espn-401810429",
-            "espn-401810431",
-            "espn-401810434",
-            "espn-401810437",
-            "espn-401810440",
-            "espn-401810442",
-            "espn-401810446",
-            "espn-401810452",
-            "espn-401810453",
-            "espn-401810456",
-            "espn-401810457",
-            "espn-401810471",
-            "espn-401810483",
-            "espn-401810489",
-            "espn-401810491",
-            "espn-401810502",
-            "espn-401810512",
-            "espn-401810514",
-            "espn-401810519",
-            "espn-401810521",
-            "espn-401810536",
-            "espn-401810541",
-            "espn-401810546",
-            "espn-401810548",
-            "espn-401810552",
-            "espn-401810558",
-            "espn-401810562",
-            "espn-401810567",
-            "espn-401810569",
-            "espn-401810571",
-            "espn-401810585",
-            "espn-401810591",
-            "espn-401810597",
-            "espn-401810600",
-            "espn-401810604",
-            "espn-401810610",
-            "espn-401810614",
-            "espn-401810617",
-            "espn-401810621",
-            "espn-401810625"
-          ],
-          "incumbent_correct_rows": 201,
-          "worse_log_loss_on_correct_rows": 79,
-          "wrong_rows_fixed": 86
+          "flipped_to_wrong": 0,
+          "flipped_to_wrong_rate": 0.0,
+          "harmed_row_ids": [],
+          "incumbent_correct_rows": 20,
+          "worse_log_loss_on_correct_rows": 0,
+          "wrong_rows_fixed": 0
         },
         "log_loss": {
-          "challenger": 0.6691166336983065,
-          "incumbent": 0.6945925634280605,
+          "challenger": 0.2876820724517809,
+          "incumbent": 0.4307829160924542,
           "paired_diff": {
-            "ci_high": 0.005190340275005521,
-            "ci_low": -0.054305956060035215,
-            "mean": -0.025475929729754026,
-            "sd": 0.3037594383362449
+            "ci_high": -0.14310084364067333,
+            "ci_low": -0.14310084364067333,
+            "mean": -0.14310084364067333,
+            "sd": 0.0
           }
         },
         "lower_bound": {
@@ -124,97 +82,46 @@
             "status": "NO_LOWER_BOUNDS"
           }
         },
-        "n": 390
+        "n": 20
       },
       "PROSPECTIVE_HOLDOUT": {
-        "base_rate": 0.6025641025641025,
+        "base_rate": 0.5,
         "brier": {
-          "challenger": 0.21504710663448218,
-          "incumbent": 0.24264902346064546,
+          "challenger": 0.0625,
+          "incumbent": 0.12249999999999998,
           "paired_diff": {
-            "ci_high": -0.01610658108651742,
-            "ci_low": -0.03881545949505639,
-            "mean": -0.02760191682616321,
-            "sd": 0.12016084071097918
+            "ci_high": -0.06,
+            "ci_low": -0.06,
+            "mean": -0.06,
+            "sd": 1.4238309865648918e-17
           }
         },
         "calibration": {
           "challenger": {
-            "bias": -0.04770924513510211,
-            "ece": 0.05519368829789248
+            "bias": 0.0,
+            "ece": 0.25
           },
           "incumbent": {
-            "bias": -0.0562887075302424,
-            "ece": 0.0562887075302424
+            "bias": 0.0,
+            "ece": 0.3499999999999999
           }
         },
         "harm": {
-          "flipped_to_wrong": 54,
-          "flipped_to_wrong_rate": 0.2297872340425532,
-          "harmed_row_ids": [
-            "espn-401810768",
-            "espn-401810779",
-            "espn-401810782",
-            "espn-401810784",
-            "espn-401810787",
-            "espn-401810789",
-            "espn-401810797",
-            "espn-401810801",
-            "espn-401810802",
-            "espn-401810833",
-            "espn-401810834",
-            "espn-401810846",
-            "espn-401810860",
-            "espn-401810863",
-            "espn-401810867",
-            "espn-401810869",
-            "espn-401810872",
-            "espn-401810881",
-            "espn-401810897",
-            "espn-401810902",
-            "espn-401810916",
-            "espn-401810918",
-            "espn-401810933",
-            "espn-401810941",
-            "espn-401810946",
-            "espn-401810947",
-            "espn-401810958",
-            "espn-401810969",
-            "espn-401810970",
-            "espn-401810975",
-            "espn-401810976",
-            "espn-401810995",
-            "espn-401810999",
-            "espn-401811005",
-            "espn-401811006",
-            "espn-401811020",
-            "espn-401811023",
-            "espn-401811028",
-            "espn-401811036",
-            "espn-401811037",
-            "espn-401811038",
-            "espn-401858693",
-            "espn-401866755",
-            "espn-401869375",
-            "espn-401869377",
-            "espn-401869381",
-            "espn-401869389",
-            "espn-401869410",
-            "espn-401871153",
-            "espn-401871156"
-          ],
-          "incumbent_correct_rows": 235,
-          "worse_log_loss_on_correct_rows": 93,
-          "wrong_rows_fixed": 80
+          "flipped_to_wrong": 0,
+          "flipped_to_wrong_rate": 0.0,
+          "harmed_row_ids": [],
+          "incumbent_correct_rows": 20,
+          "worse_log_loss_on_correct_rows": 0,
+          "wrong_rows_fixed": 0
         },
         "log_loss": {
-          "challenger": 0.619119841455488,
-          "incumbent": 0.6784091895426277,
+          "challenger": 0.2876820724517809,
+          "incumbent": 0.4307829160924542,
           "paired_diff": {
-            "ci_high": -0.03414241068055535,
-            "ci_low": -0.0837372709217124,
-            "mean": -0.059289348087139745,
-            "sd": 0.2579075773007199
+            "ci_high": -0.14310084364067333,
+            "ci_low": -0.14310084364067333,
+            "mean": -0.14310084364067333,
+            "sd": 0.0
           }
         },
         "lower_bound": {
@@ -227,11 +134,11 @@
             "status": "NO_LOWER_BOUNDS"
           }
         },
-        "n": 390
+        "n": 20
       }
     },
     "evaluator_version": "V17_CHALLENGER_EVALUATOR_V1",
-    "input_hash": "1d364c43a92e6c9241cd34ebb3959881026a608c94ab3eb4416b2ddb53cdde37",
+    "input_hash": "bcadbe2b6e1f9e0fd000282b5d1fdac429a53b26ec67325f75382c6918547a73",
     "market_family": "NBA_WINNER",
     "method": {
       "bins": 10,
@@ -248,17 +155,23 @@
   },
   "checks": {
     "eligibility_blockers": [
+      "CERT_COMPARISON_NO_APPROVED_POLICY",
       "CERT_INDEPENDENT_REPLAY_REQUIRED",
       "CERT_CALIBRATION_EVIDENCE_REQUIRED",
-      "CERT_LOWER_BOUND_EVIDENCE_REQUIRED"
+      "CERT_LOWER_BOUND_EVIDENCE_REQUIRED",
+      "CERT_PROSPECTIVE_LABEL_WITHOUT_PREGAME_ATTESTATION",
+      "CERT_RETROSPECTIVE_HOLDOUT_MISLABELED_PROSPECTIVE"
     ],
     "note": "Empirical research verification only; prospective certification eligibility blockers remain",
     "research_fixture_only": false,
     "sections": {
+      "calibration_bounds": "HOLD",
       "candidate_receipt": "CANDIDATE_RECEIPT_VERIFIED",
       "certification_eligibility": "NOT_CERTIFICATION_ELIGIBLE",
       "comparison": "COMPARISON_COMPLETE",
-      "leakage": null
+      "leakage": "LEAKAGE_CHECK_PASS",
+      "prospective_integrity": "HOLD",
+      "replay_bind": "NUMERICAL_REPLAY_BLOCKED"
     }
   },
   "code": null,
@@ -268,7 +181,7 @@
   "replay": {
     "status": "NOT_RUN"
   },
-  "runner_version": "V17_INDEPENDENT_CERTIFICATION_RUNNER_V1",
+  "runner_version": "V17_INDEPENDENT_CERTIFICATION_RUNNER_V2",
   "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
   "terminal_authority": "V17_TERMINAL_REDUCER"
 }

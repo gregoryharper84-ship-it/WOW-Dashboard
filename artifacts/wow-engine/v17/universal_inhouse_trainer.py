@@ -76,6 +76,13 @@ EMPIRICAL_MODES = frozenset(
         "OFFLINE_EMPIRICAL",
     }
 )
+ELO_CHALLENGER_MODES = frozenset(
+    {
+        "ELO_CHALLENGER",
+        "ELO_FIXED_WINDOW",
+        "OFFLINE_ELO_CHALLENGER",
+    }
+)
 RESEARCH_FIXTURE_MODES = frozenset({"OFFLINE_RESEARCH", "RESEARCH_FIXTURE", "SYNTHETIC"})
 NBA_TEAM_EVENT_EMPIRICAL_CORPUS_REL = Path("datasets") / "nba_team_event_fixed_window_2024_2026_settled.json"
 NBA_TEAM_EVENT_REFERENCE_METRICS = {
@@ -574,12 +581,11 @@ def train_nba_team_event_empirical_fixed_window(
         "artifact_payload": artifact_payload(artifact),
         "calibrator_payload": {
             "method": "NONE_RAW_ONLY_RESEARCH",
-            "note": "Prior-only calibration required before any certification eligibility; holdout labels unused",
+            "note": "Prior-only calibration required before any certification eligibility; holdout labels unused; Platt research did not beat raw",
         },
         "metrics": {
             "train_n": artifact.training_row_count,
             "test_n": artifact.holdout_row_count,
-            "calibrated_brier": artifact.holdout_brier,
             "raw_brier": artifact.holdout_brier,
             "log_loss": artifact.holdout_log_loss,
             "accuracy": artifact.holdout_accuracy,
@@ -644,9 +650,18 @@ def train_nba_team_event_empirical_fixed_window(
         "independent_replay": False,
         "calibration_evidence": False,
         "lower_bound_evidence": False,
+        "dataset_hash_bound": True,
+        "code_hash_bound": True,
+        "holdout_cohort_label": "RETROSPECTIVE_CHRONOLOGICAL_HOLDOUT",
+        "holdout_labeled_prospective": False,
         "leakage_policy": "strictly_earlier_calendar_dates_same_day_batched",
         "not_certification": True,
         "not_promotion": True,
+        "platt_vs_identity": {
+            "selected": "IDENTITY_RAW_COMPARATOR",
+            "note": "Independent Platt diagnostic on same 780 games did not improve raw Brier/logloss; retain raw research comparator; no bounds claim",
+            "source_comment_id": 7444839062,
+        },
     }
     return _receipt(
         status="EMPIRICAL_CANDIDATE_TRAINED",
@@ -655,6 +670,77 @@ def train_nba_team_event_empirical_fixed_window(
         evidence=evidence,
         artifact=artifact_body,
         training_mode="EMPIRICAL_HISTORICAL",
+    )
+
+
+def train_nba_team_event_elo_challenger(request: TrainRequest) -> dict[str, Any]:
+    """Candidate-only Elo challenger on the pinned fixed window. Not promotion."""
+    from v17.nba_team_event_elo_challenger import MODEL_FAMILY, run_fixed_window_elo_challenger
+
+    try:
+        result = run_fixed_window_elo_challenger()
+    except FileNotFoundError:
+        return _receipt(
+            status="HOLD",
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            code="TRAINER_EMPIRICAL_CORPUS_MISSING",
+            training_mode="ELO_CHALLENGER",
+        )
+    evidence = {
+        "evidence_kind": "EMPIRICAL",
+        "evidence_class": "HISTORICAL_FIXED_WINDOW_ELO_CHALLENGER",
+        "training_mode": "ELO_CHALLENGER",
+        "holdout_cohort_label": "RETROSPECTIVE_CHRONOLOGICAL_HOLDOUT",
+        "prospective_certification_eligible": False,
+        "production_certification_eligible": False,
+        "pregame_claim": False,
+        "historic_reconstruction_as_pregame": False,
+        "dataset_hash": result["dataset_hash"],
+        "dataset_pin_sha256": result["dataset_hash"],
+        "dataset_hash_bound": True,
+        "code_hash": file_sha256(Path(__file__).resolve().parent / "nba_team_event_elo_challenger.py"),
+        "code_pin_sha256": file_sha256(Path(__file__).resolve().parent / "nba_team_event_elo_challenger.py"),
+        "code_hash_bound": True,
+        "reference_metrics_reproduced": result["reference_metrics_reproduced"],
+        "reference_metrics": result["reference_metrics"],
+        "elo_config": result["config"],
+        "calibration_evidence": False,
+        "lower_bound_evidence": False,
+        "not_promotion": True,
+        "seed": request.seed,
+    }
+    artifact = {
+        "model_family": MODEL_FAMILY,
+        "feature_names": ["home_elo_pre", "away_elo_pre", "home_advantage"],
+        "dataset_hash": result["dataset_hash"],
+        "code_hash": evidence["code_hash"],
+        "artifact_payload": {
+            "model_family": MODEL_FAMILY,
+            "config": result["config"],
+            "model_artifact_version": "NBA_TEAM_EVENT_ELO_CHALLENGER_FIXED_WINDOW_V1",
+        },
+        "calibrator_payload": {
+            "method": "NONE_RAW_ONLY_RESEARCH",
+            "note": "Elo calibration evaluated separately; Platt did not improve logistic raw comparator",
+        },
+        "metrics": result["metrics"],
+        "research_screen_pass": True,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        "artifact_sha256": result["artifact_sha256"],
+        "reference_metrics_reproduced": result["reference_metrics_reproduced"],
+        "model_artifact_version": "NBA_TEAM_EVENT_ELO_CHALLENGER_FIXED_WINDOW_V1",
+    }
+    return _receipt(
+        status="ELO_CHALLENGER_TRAINED",
+        route=request.route,
+        source_head_sha=request.source_head_sha,
+        evidence=evidence,
+        artifact=artifact,
+        training_mode="ELO_CHALLENGER",
     )
 
 
@@ -672,6 +758,8 @@ def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str,
             evidence_class=cls,
             training_mode=mode,
         )
+    if mode in ELO_CHALLENGER_MODES:
+        return train_nba_team_event_elo_challenger(request)
     if mode in EMPIRICAL_MODES:
         return train_nba_team_event_empirical_fixed_window(request)
     if db is not None:
@@ -997,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if receipt.get("status") in {
         "RESEARCH_CANDIDATE_TRAINED",
         "EMPIRICAL_CANDIDATE_TRAINED",
+        "ELO_CHALLENGER_TRAINED",
         "RESEARCH_EVIDENCE_DELEGATED",
     } else 2
 

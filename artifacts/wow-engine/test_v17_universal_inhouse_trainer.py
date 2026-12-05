@@ -117,14 +117,41 @@ def test_nba_team_event_empirical_fixed_window_reproduces_reference_metrics():
     ref = NBA_TEAM_EVENT_REFERENCE_METRICS
     assert metrics["train_n"] == ref["train_n"]
     assert metrics["test_n"] == ref["holdout_n"]
-    assert abs(metrics["calibrated_brier"] - ref["holdout_brier"]) < 1e-12
+    assert abs(metrics["raw_brier"] - ref["holdout_brier"]) < 1e-12
     assert abs(metrics["log_loss"] - ref["holdout_log_loss"]) < 1e-12
     assert abs(metrics["accuracy"] - ref["holdout_accuracy"]) < 1e-12
     assert receipt["evidence"]["reference_metrics_reproduced"] is True
+    assert receipt["evidence"]["holdout_cohort_label"] == "RETROSPECTIVE_CHRONOLOGICAL_HOLDOUT"
     assert len(receipt["evidence"]["dataset_hash"]) == 64
     assert len(receipt["evidence"]["code_hash"]) == 64
     assert receipt["evidence"]["non_franchise_games"] == 8
     assert receipt["evidence"]["burn_in_exclusions"] == 81
+
+
+def test_nba_team_event_elo_challenger_reproduces_reference_metrics():
+    from v17.nba_team_event_elo_challenger import REFERENCE_METRICS
+
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            seed=DEFAULT_SEED,
+            mode="ELO_CHALLENGER",
+        )
+    )
+    assert receipt["status"] == "ELO_CHALLENGER_TRAINED"
+    assert receipt["evidence_kind"] == "EMPIRICAL"
+    assert receipt["prospective_certification_eligible"] is False
+    assert receipt["automatic_promotion"] is False
+    metrics = receipt["artifact"]["metrics"]
+    ref = REFERENCE_METRICS
+    assert metrics["train_n"] == ref["train_n"]
+    assert metrics["test_n"] == ref["holdout_n"]
+    assert abs(metrics["raw_brier"] - ref["holdout_brier"]) < 1e-12
+    assert abs(metrics["log_loss"] - ref["holdout_log_loss"]) < 1e-12
+    assert abs(metrics["accuracy"] - ref["holdout_accuracy"]) < 1e-12
+    assert receipt["evidence"]["reference_metrics_reproduced"] is True
+    assert receipt["evidence"]["holdout_cohort_label"] == "RETROSPECTIVE_CHRONOLOGICAL_HOLDOUT"
 
 
 def test_nba_fixture_is_deterministic():

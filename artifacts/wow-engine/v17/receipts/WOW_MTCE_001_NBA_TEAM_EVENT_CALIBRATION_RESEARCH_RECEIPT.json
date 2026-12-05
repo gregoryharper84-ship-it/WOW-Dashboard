@@ -1,0 +1,55 @@
+{
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "bootstrap_cal_minus_raw": {
+    "brier_ci": [
+      -0.0006378663,
+      0.0011548155
+    ],
+    "days": 136,
+    "draws": 2000,
+    "log_loss_ci": [
+      -0.0015342228,
+      0.002787643
+    ],
+    "seed": 17
+  },
+  "can_execute": false,
+  "elo_raw_holdout": {
+    "accuracy": 0.7038461538461539,
+    "brier": 0.20061415634901422,
+    "calibration_evaluated_separately": true,
+    "ece": 0.04562182257632231,
+    "log_loss": 0.5879574692708718,
+    "lower_bound_claimed": false,
+    "n": 780
+  },
+  "governed_calibration_selection_reused": true,
+  "kind": "WOW_MTCE_001_NBA_TEAM_EVENT_CALIBRATION_RESEARCH_RECEIPT",
+  "lower_bound_claimed": false,
+  "method": "INDEPENDENT_UNREGULARIZED_TWO_PARAMETER_PLATT_MLE",
+  "note": "Platt did not improve raw logistic; retain IDENTITY_RAW research comparator; Elo calibration separate; no bounds",
+  "platt_holdout": {
+    "accuracy": 0.6192307692307693,
+    "brier": 0.22693134467697873,
+    "ece": 0.0229507037608773,
+    "intercept": -0.027905726038661816,
+    "log_loss": 0.6448082705347722,
+    "n": 780,
+    "slope": 0.9177764695598283
+  },
+  "platt_improved": false,
+  "prospective_certification_eligible": false,
+  "raw_holdout": {
+    "accuracy": 0.6205128205128205,
+    "brier": 0.2266404897909198,
+    "ece": 0.014832341444837931,
+    "log_loss": 0.6441182375768977,
+    "n": 780
+  },
+  "receipt_sha256": "45faffe1f96e48d75e6319d790e9d55a98128d6950fbd58b4c5c8e0cb2ffd4e4",
+  "selected_for_research_comparator": "IDENTITY_RAW",
+  "selection_without_final_holdout": true,
+  "source_comment_id": 7444839062,
+  "source_head_sha": "7203e07ac01639406924669f81bd1c03dcce9f23"
+}

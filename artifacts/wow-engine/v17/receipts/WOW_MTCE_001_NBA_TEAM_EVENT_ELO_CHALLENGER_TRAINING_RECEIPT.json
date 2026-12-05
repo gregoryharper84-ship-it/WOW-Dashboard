@@ -1,0 +1,113 @@
+{
+  "adapter_status": "EMPIRICAL_FIXED_WINDOW_OR_RESEARCH_FIXTURE_OR_NATIVE_FACTORY",
+  "artifact": {
+    "artifact_payload": {
+      "config": {
+        "frozen_before_forward_eval": true,
+        "holdout_tuning": false,
+        "home_advantage": 65.0,
+        "initial": 1500.0,
+        "k": 20.0,
+        "same_day_batched": true,
+        "seasonal_reset": false
+      },
+      "model_artifact_version": "NBA_TEAM_EVENT_ELO_CHALLENGER_FIXED_WINDOW_V1",
+      "model_family": "NBA_TEAM_EVENT_ELO_CHALLENGER_V1"
+    },
+    "artifact_sha256": "ce61e80ed19b091b762b3645a6a6f14b71c5fb88a1002d08aca990dc0b4be570",
+    "automatic_certification": false,
+    "automatic_promotion": false,
+    "calibrator_payload": {
+      "method": "NONE_RAW_ONLY_RESEARCH",
+      "note": "Elo calibration evaluated separately; Platt did not improve logistic raw comparator"
+    },
+    "can_execute": false,
+    "code_hash": "ae294318b21f7be1db47154c4f6f9c071965b351d5d067bfc2311732d7ca71ec",
+    "dataset_hash": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+    "feature_names": [
+      "home_elo_pre",
+      "away_elo_pre",
+      "home_advantage"
+    ],
+    "metrics": {
+      "accuracy": 0.7038461538461539,
+      "brier": 0.20061415634901433,
+      "log_loss": 0.5879574692708709,
+      "raw_brier": 0.20061415634901433,
+      "test_n": 780,
+      "train_n": 3101
+    },
+    "model_artifact_version": "NBA_TEAM_EVENT_ELO_CHALLENGER_FIXED_WINDOW_V1",
+    "model_family": "NBA_TEAM_EVENT_ELO_CHALLENGER_V1",
+    "probability_publishable": false,
+    "reference_metrics_reproduced": true,
+    "research_screen_pass": true
+  },
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "certification_status": "NOT_CERTIFIED",
+  "code": null,
+  "evidence": {
+    "calibration_evidence": false,
+    "code_hash": "ae294318b21f7be1db47154c4f6f9c071965b351d5d067bfc2311732d7ca71ec",
+    "code_hash_bound": true,
+    "code_pin_sha256": "ae294318b21f7be1db47154c4f6f9c071965b351d5d067bfc2311732d7ca71ec",
+    "dataset_hash": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+    "dataset_hash_bound": true,
+    "dataset_pin_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+    "elo_config": {
+      "frozen_before_forward_eval": true,
+      "holdout_tuning": false,
+      "home_advantage": 65.0,
+      "initial": 1500.0,
+      "k": 20.0,
+      "same_day_batched": true,
+      "seasonal_reset": false
+    },
+    "evidence_class": "HISTORICAL_FIXED_WINDOW_ELO_CHALLENGER",
+    "evidence_kind": "EMPIRICAL",
+    "historic_reconstruction_as_pregame": false,
+    "holdout_cohort_label": "RETROSPECTIVE_CHRONOLOGICAL_HOLDOUT",
+    "lower_bound_evidence": false,
+    "not_promotion": true,
+    "pregame_claim": false,
+    "production_certification_eligible": false,
+    "prospective_certification_eligible": false,
+    "reference_metrics": {
+      "holdout_accuracy": 0.7038461538461539,
+      "holdout_brier": 0.20061415634901422,
+      "holdout_log_loss": 0.5879574692708718,
+      "holdout_n": 780,
+      "issue_comment_ids": [
+        7444839062,
+        7444899925
+      ],
+      "train_n": 3101
+    },
+    "reference_metrics_reproduced": true,
+    "seed": 17,
+    "training_mode": "ELO_CHALLENGER"
+  },
+  "evidence_kind": "EMPIRICAL",
+  "independent_review_status": "NOT_PERFORMED",
+  "mode": "CANDIDATE_RESEARCH_ONLY",
+  "probability_publishable": false,
+  "production_acceptance_status": "NOT_PERFORMED",
+  "prospective_certification_eligible": false,
+  "rank_eligible": false,
+  "receipt_sha256": "bc948c8e3135ef5b21d0cdf61dc56f7a931f368e58d15d146f06d38e0444ca7a",
+  "route": {
+    "market": "WINNER",
+    "period": "GAME",
+    "settlement": "OFFICIAL_FINAL",
+    "sport": "NBA",
+    "surface": "TEAM_EVENT"
+  },
+  "route_key": "NBA.TEAM_EVENT.WINNER",
+  "source_head_sha": "7203e07ac01639406924669f81bd1c03dcce9f23",
+  "status": "ELO_CHALLENGER_TRAINED",
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1",
+  "training_mode": "ELO_CHALLENGER"
+}
