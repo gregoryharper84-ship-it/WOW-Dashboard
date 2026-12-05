@@ -1,0 +1,138 @@
+"""WOW-MTCE-001 universal trainer adapter proofs."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from v17.universal_inhouse_trainer import (
+    DEFAULT_SEED,
+    RouteIdentity,
+    TrainRequest,
+    build_nba_team_event_research_fixture,
+    inventory_adapters,
+    run_training,
+)
+
+
+SHA = "a" * 40
+
+
+def test_inventory_lists_supported_routes_without_execution():
+    inv = inventory_adapters()
+    assert inv["can_execute"] is False
+    keys = {row["route_key"] for row in inv["routes"]}
+    assert "NBA.TEAM_EVENT.WINNER" in keys
+    assert "NBA.PROP.POINTS" in keys
+    assert "NFL.TEAM_EVENT.WINNER" in keys
+    assert len(inv["inventory_sha256"]) == 64
+
+
+def test_unsupported_route_holds():
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("SOCCER", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+        )
+    )
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "TRAINER_ROUTE_UNSUPPORTED"
+    assert receipt["can_execute"] is False
+
+
+def test_bad_sha_and_seed_fail_closed():
+    bad_sha = run_training(
+        TrainRequest(route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"), source_head_sha="nope")
+    )
+    assert bad_sha["code"] == "TRAINER_SOURCE_SHA_INVALID"
+    bad_seed = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            seed=99,
+        )
+    )
+    assert bad_seed["code"] == "TRAINER_SEED_UNSUPPORTED"
+
+
+def test_nba_team_event_offline_fixture_trains_research_candidate():
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            seed=DEFAULT_SEED,
+            seasons=(2024, 2025, 2026),
+        )
+    )
+    assert receipt["status"] == "RESEARCH_CANDIDATE_TRAINED"
+    assert receipt["certification_status"] == "NOT_CERTIFIED"
+    assert receipt["automatic_promotion"] is False
+    assert receipt["probability_publishable"] is False
+    assert receipt["can_execute"] is False
+    assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    artifact = receipt["artifact"]
+    assert artifact["research_screen_pass"] is True
+    assert artifact["metrics"]["test_n"] >= 50
+    assert len(artifact["dataset_hash"]) == 64
+    assert len(artifact["artifact_sha256"]) == 64
+    assert len(receipt["receipt_sha256"]) == 64
+    assert receipt["evidence"]["pregame_claim"] is False
+    assert receipt["evidence"]["historic_reconstruction_as_pregame"] is False
+
+
+def test_nba_fixture_is_deterministic():
+    a = build_nba_team_event_research_fixture(n=300, seed=DEFAULT_SEED)
+    b = build_nba_team_event_research_fixture(n=300, seed=DEFAULT_SEED)
+    assert a == b
+    assert a[0]["feature_as_of"] < a[0]["event_start_time"]
+
+
+def test_nfl_and_mlb_remain_regression_protection_holds():
+    for sport in ("NFL", "MLB"):
+        receipt = run_training(
+            TrainRequest(
+                route=RouteIdentity(sport, "TEAM_EVENT", "WINNER"),
+                source_head_sha=SHA,
+            )
+        )
+        assert receipt["status"] == "HOLD"
+        assert receipt["code"] == "TRAINER_REGRESSION_PROTECTION_ONLY"
+
+
+def test_nba_prop_points_requires_admissible_observations():
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "PROP", "POINTS"),
+            source_head_sha=SHA,
+        )
+    )
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "TRAINER_PROP_OBSERVATIONS_REQUIRED"
+
+
+def test_dataset_pin_mismatch_holds():
+    rows = build_nba_team_event_research_fixture(n=300)
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+            dataset_pin_sha256="b" * 64,
+            rows=rows,
+        )
+    )
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "TRAINER_DATASET_PIN_MISMATCH"
+
+
+def test_metrics_are_finite():
+    receipt = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "TEAM_EVENT", "WINNER"),
+            source_head_sha=SHA,
+        )
+    )
+    metrics = receipt["artifact"]["metrics"]
+    for key in ("raw_brier", "calibrated_brier", "baseline_brier", "ece"):
+        assert math.isfinite(float(metrics[key]))

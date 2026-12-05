@@ -1,0 +1,122 @@
+{
+  "adapter_status": "OFFLINE_BINARY_LIFECYCLE_OR_NATIVE_FACTORY",
+  "artifact": {
+    "artifact_payload": {
+      "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
+      "calibration_end_index": 288,
+      "calibrator_selection_version": "FORWARD_CALIBRATION_SELECTION_V2",
+      "coefficients": [
+        4.688510828058125,
+        -0.005302261153027028,
+        0.0
+      ],
+      "feature_names": [
+        "home_net_rating_diff",
+        "rest_advantage",
+        "home_court"
+      ],
+      "intercept": 0.37163982604546475,
+      "model_family": "NBA_TEAM_EVENT_UNIVERSAL_ADAPTER_LOGISTIC_V1",
+      "scaler_mean": [
+        0.04388888888888866,
+        -0.009259259259259259,
+        1.0
+      ],
+      "scaler_scale": [
+        6.058490038219911,
+        1.4174531827814363,
+        1.0
+      ],
+      "split_policy": "CHRONOLOGICAL_60_20_20",
+      "train_end_index": 216
+    },
+    "artifact_sha256": "6257c27fa87181591c865d9c9efca50dc4a16e960021731fd33d9af971011ff1",
+    "automatic_certification": false,
+    "automatic_promotion": false,
+    "calibration_end_event": "2024-10-17T17:00:00Z",
+    "calibration_start_event": "2024-07-20T23:00:00Z",
+    "calibrator_payload": {
+      "bins": [],
+      "method": "IDENTITY_RAW_PROBABILITY_V1",
+      "selection": {
+        "decision": "IDENTITY",
+        "empirical_brier": 0.04174397031539889,
+        "empirical_log_loss": 0.20408760203944507,
+        "evaluation_n": 22,
+        "fit_n": 50,
+        "identity_brier": 0.021847374822250694,
+        "identity_log_loss": 0.0952410986775525,
+        "reason": "FORWARD_PROPER_SCORE_COMPARISON",
+        "test_block_used_for_selection": false
+      },
+      "selection_version": "FORWARD_CALIBRATION_SELECTION_V2",
+      "training_n": 72
+    },
+    "can_execute": false,
+    "dataset_hash": "276457a3c12a257194859ce4f027f4088a9ccdd0bf78abec77600963a94a4651",
+    "feature_names": [
+      "home_net_rating_diff",
+      "rest_advantage",
+      "home_court"
+    ],
+    "metrics": {
+      "baseline_brier": 0.24924982853223593,
+      "baseline_log_loss": 0.6916461478108796,
+      "calibrated_brier": 0.023177383141998836,
+      "calibrated_log_loss": 0.10063995675014856,
+      "calibration_n": 72,
+      "ece": 0.08540301284943831,
+      "raw_brier": 0.023177383141998836,
+      "raw_log_loss": 0.10063995675014856,
+      "test_n": 72,
+      "train_n": 216
+    },
+    "model_family": "NBA_TEAM_EVENT_UNIVERSAL_ADAPTER_LOGISTIC_V1",
+    "probability_publishable": false,
+    "research_screen_pass": true,
+    "test_end_event": "2025-01-15T17:00:00Z",
+    "test_start_event": "2024-10-18T23:00:00Z"
+  },
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "certification_status": "NOT_CERTIFIED",
+  "code": null,
+  "evidence": {
+    "chronological_split": "60/20/20",
+    "code_pin_sha256": null,
+    "dataset_pin_sha256": "276457a3c12a257194859ce4f027f4088a9ccdd0bf78abec77600963a94a4651",
+    "feature_names": [
+      "home_net_rating_diff",
+      "rest_advantage",
+      "home_court"
+    ],
+    "historic_reconstruction_as_pregame": false,
+    "pregame_claim": false,
+    "row_count": 360,
+    "season_window_declared": [
+      2024,
+      2025,
+      2026
+    ],
+    "seed": 17
+  },
+  "independent_review_status": "NOT_PERFORMED",
+  "mode": "CANDIDATE_RESEARCH_ONLY",
+  "probability_publishable": false,
+  "production_acceptance_status": "NOT_PERFORMED",
+  "rank_eligible": false,
+  "receipt_sha256": "ab26b8e2a249a870fd5ba9b593d1b1a1a04000fcf4c13b22c8ef0c9eb424d365",
+  "route": {
+    "market": "WINNER",
+    "period": "GAME",
+    "settlement": "OFFICIAL_FINAL",
+    "sport": "NBA",
+    "surface": "TEAM_EVENT"
+  },
+  "route_key": "NBA.TEAM_EVENT.WINNER",
+  "source_head_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+  "status": "RESEARCH_CANDIDATE_TRAINED",
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1"
+}
