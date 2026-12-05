@@ -6,7 +6,7 @@ activated, non-promoted CANDIDATE/SHADOW artifacts. Genuine artifact absence is
 refined through the V17 capability manifest; transport, registry, RPC, scorer,
 and malformed-response failures are never rewritten.
 
-The module also composes bounded WNBA, MLB, and NFL forward-evidence
+The module also composes bounded WNBA, MLB, NBA, and NFL forward-evidence
 control-plane routes. These evidence routes can never certify, promote, publish,
 rank, price, or execute.
 """
@@ -16,6 +16,7 @@ from typing import Any
 
 import pick_request_runtime_core as _runtime_core
 from v17.mlb_prop_evidence_control_plane import install_mlb_prop_forward_evidence_route
+from v17.nba_prop_evidence_control_plane import install_nba_prop_forward_evidence_route
 from v17.nba_scalar_candidate_bridge import candidate_preflight as _nba_scalar_candidate_preflight
 from v17.wnba_composite_candidate_bridge import candidate_preflight as _wnba_composite_candidate_preflight
 from v17.prop_capability_manifest import prop_capability as _prop_capability, runtime_prop_stat_aliases
@@ -217,6 +218,11 @@ def _install_wnba_composite_registration_overlay() -> None:
             db_client_fn=db_client_fn,
         )
         install_mlb_prop_forward_evidence_route(
+            app,
+            auth_dependency=auth_dependency,
+            db_client_fn=db_client_fn,
+        )
+        install_nba_prop_forward_evidence_route(
             app,
             auth_dependency=auth_dependency,
             db_client_fn=db_client_fn,
