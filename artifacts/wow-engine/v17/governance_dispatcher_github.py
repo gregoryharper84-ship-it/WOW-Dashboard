@@ -436,7 +436,14 @@ def source_review_status(
         return "PASS"
     except module.SourceReviewError as exc:
         text = str(exc)
-        if text == "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING":
+        if text in {
+            "SOURCE_REVIEW_ARTIFACT_MISSING",
+            "SOURCE_REVIEW_ARTIFACT_DUPLICATE",
+            # Legacy combined code retained until every caller emits the split.
+            "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING",
+        }:
+            if text == "SOURCE_REVIEW_ARTIFACT_DUPLICATE":
+                return "INVALID"
             prefix = f"wow-v17-independent-source-review-{pr['number']}-{(pr.get('head') or {}).get('sha')}-"
             if artifact_pages:
                 artifacts = []

@@ -39,6 +39,21 @@ class SourceReviewError(ValueError):
     """Raised when independent exact-head review evidence is incomplete."""
 
 
+def _require_unique_matching_artifacts(matching: list[Any]) -> Mapping[str, Any]:
+    """Distinguish verified absence from conflicting live inventory.
+
+    Zero live matches is typed absence. Two or more live matches is a duplicate
+    conflict and must never be collapsed into absence.
+    """
+    if len(matching) == 0:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_MISSING")
+    if len(matching) != 1:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE")
+    record = matching[0]
+    _require(isinstance(record, Mapping), "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+    return record
+
+
 def verify_unique_artifact_inventory(
     records: object,
     *,
@@ -67,8 +82,8 @@ def verify_unique_artifact_inventory(
             _require(created <= clock, "SOURCE_REVIEW_ARTIFACT_TIME_INVALID")
             if clock < created + MAX_REVIEW_AGE:
                 matching.append(record)
-    _require(len(matching) == 1, "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
-    _require(matching[0]["id"] == expected_artifact_id, "SOURCE_REVIEW_ARTIFACT_REPLAYED")
+    unique = _require_unique_matching_artifacts(matching)
+    _require(unique["id"] == expected_artifact_id, "SOURCE_REVIEW_ARTIFACT_REPLAYED")
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -260,8 +275,7 @@ def resolve_current_source_review(
             _require(name_match is not None, "SOURCE_REVIEW_ARTIFACT_NAME_INVALID")
             suffix = f"-{name_match.group(1)}-{name_match.group(2)}"
             matching = [record for record in matching if str(record.get("name", "")).endswith(suffix)]
-    _require(len(matching) == 1, "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
-    artifact_meta = matching[0]
+    artifact_meta = _require_unique_matching_artifacts(matching)
     artifact_id = _positive_int(artifact_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
     artifact_name = artifact_meta.get("name")
     name_match = re.fullmatch(

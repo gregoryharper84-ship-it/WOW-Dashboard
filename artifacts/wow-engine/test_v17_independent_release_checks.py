@@ -1139,8 +1139,19 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
     assert "steps.policy.outputs.review_active == 'true'" in readiness_if
     assert "steps.policy.outputs.advisory_review == 'true'" in readiness_if
     decide_run = steps["Decide at exact head (read-only)"]["run"]
-    assert "QA_PROVIDER_ADVISORY_LOCAL_REJECT_WITHOUT_UPLOAD" in decide_run
+    assert "QA_PROVIDER_ADVISORY_SOURCE_REVIEW_EVIDENCE_INCOMPLETE" in decide_run
+    assert "local_receipt_without_artifact_id" in decide_run
+    assert "post_inference_receipt_missing" in decide_run
+    assert "GITHUB_RUN_ID" not in decide_run.split("provider_advisory", 1)[1]
     assert "wow-v17-independent-source-review.json" in decide_run
+    # Advisory inference requires successful preflight and capture before Gemini.
+    capture_if = " ".join(str(steps["Capture complete exact-head source evidence"]["if"]).split())
+    assert "steps.preflight.outcome == 'success'" in capture_if
+    review_if = " ".join(str(steps["Run isolated read-only Gemini semantic review"]["if"]).split())
+    assert "steps.preflight.outcome == 'success'" in review_if
+    assert "steps.capture.outcome == 'success'" in review_if
+    upload_if = " ".join(str(steps["Upload short-lived exact-head review receipt"]["if"]).split())
+    assert "steps.source_review.outcome == 'success'" in upload_if
     terminal_run = steps["Preserve terminal QA decision for every resolved target"]["run"]
     assert "QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING" in terminal_run
     assert "exit 1" not in terminal_run.split("QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING", 1)[1].split(
@@ -1276,7 +1287,7 @@ def test_zero_credit_gather_rejects_disallowed_file_operations(operation, previo
 def test_provider_advisory_gather_tolerates_missing_source_review():
     def unavailable(**_kwargs):
         raise m._source_review_module.SourceReviewError(
-            "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING"
+            "SOURCE_REVIEW_ARTIFACT_MISSING"
         )
 
     qa_policy = {
@@ -1350,8 +1361,8 @@ def test_provider_advisory_gather_attaches_reject_when_policy_present():
 
 
 @pytest.mark.parametrize("reason", [
-    "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED",
-    "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED",
+    "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
+    "SOURCE_REVIEW_GITHUB_TOKEN_MISSING",
 ])
 def test_provider_advisory_gather_tolerates_unavailable_remote_resolve(reason):
     def unavailable(**_kwargs):
@@ -1374,6 +1385,9 @@ def test_provider_advisory_gather_tolerates_unavailable_remote_resolve(reason):
 
 
 @pytest.mark.parametrize("reason", [
+    "SOURCE_REVIEW_ARTIFACT_DUPLICATE",
+    "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED",
+    "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED",
     "SOURCE_REVIEW_ARTIFACT_CHECKSUM_MISMATCH",
     "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
     "SOURCE_REVIEW_DIFF_INVENTORY_MISMATCH",
@@ -1398,6 +1412,39 @@ def test_provider_advisory_gather_blocks_invalid_source_review_evidence(reason):
     assert f"SOURCE_REVIEW_UNAVAILABLE:{reason}" in ev["evidence_errors"]
     findings = m.qa_findings(ev)
     assert f"QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:{reason}" in findings
+
+
+def test_provider_advisory_duplicate_conflict_holds_through_qa_and_release():
+    """Two live exact-head matches must HOLD even under provider_advisory."""
+    def duplicate(**_kwargs):
+        raise m._source_review_module.SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE")
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_resolver=duplicate,
+    )
+    assert "SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE" in ev["evidence_errors"]
+    assert "QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE" in m.qa_findings(ev)
+    with_qa(ev)
+    assert (
+        "RELEASE_QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE"
+        in m.release_findings(ev, qa_app_id=QA_APP, release_app_id=REL_APP)
+    )
+
+
+def test_advisory_absent_reasons_exclude_duplicate_and_download_failures():
+    assert "SOURCE_REVIEW_ARTIFACT_MISSING" in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_DUPLICATE" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
 
 
 def test_gather_collects_exact_head_evidence():

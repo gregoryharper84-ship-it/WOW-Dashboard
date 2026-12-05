@@ -367,7 +367,7 @@ def test_replayed_or_duplicate_artifact_inventory_holds():
     review.verify_unique_artifact_inventory(
         single, prefix=f"wow-v17-independent-source-review-1822-{HEAD}-", expected_artifact_id=77, now=NOW
     )
-    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE"):
         review.verify_unique_artifact_inventory(
             single + [{**single[0], "id": 78}],
             prefix=f"wow-v17-independent-source-review-1822-{HEAD}-",
@@ -379,7 +379,7 @@ def test_replayed_or_duplicate_artifact_inventory_holds():
             single, prefix=f"wow-v17-independent-source-review-1822-{HEAD}-",
             expected_artifact_id=78, now=NOW,
         )
-    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_MISSING"):
         review.verify_unique_artifact_inventory(
             [{"id": 77, "name": name, "expired": True, "created_at": NOW.isoformat()}],
             prefix=f"wow-v17-independent-source-review-1822-{HEAD}-",
@@ -437,7 +437,7 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
         "artifacts": [record, {**record, "id": 78}]
     }
     routes[exact] = {"artifacts": [record, {**record, "id": 78}]}
-    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE"):
         review.resolve_current_source_review(
             repository=review.CANONICAL_REPOSITORY,
             pr_number=1822,
@@ -448,6 +448,54 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
             get_json=routes.__getitem__,
             download_artifact=lambda artifact_id: archive.getvalue(),
         )
+
+
+def test_resolve_current_source_review_zero_matches_is_typed_missing():
+    routes = {"/actions/artifacts?per_page=100&page=1": {"artifacts": []}}
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_MISSING"):
+        review.resolve_current_source_review(
+            repository=review.CANONICAL_REPOSITORY,
+            pr_number=1822,
+            head_sha=HEAD,
+            head_ref="copilot/fix",
+            token="read-only",
+            now=NOW,
+            get_json=routes.__getitem__,
+            download_artifact=lambda _artifact_id: b"",
+        )
+
+
+def test_resolve_current_source_review_download_failure_holds_after_unique_match():
+    receipt = artifact(now=NOW)
+    name = f"wow-v17-independent-source-review-1822-{HEAD}-12345-1"
+    record = {"id": 77, "name": name, "expired": False, "created_at": NOW.isoformat()}
+    metadata = {
+        "id": 77,
+        "name": name,
+        "expired": False,
+        "workflow_run": {"id": 12345},
+    }
+    routes = {
+        "/actions/artifacts?per_page=100&page=1": {"artifacts": [record]},
+        f"/actions/artifacts?name={name}&per_page=100&page=1": {"artifacts": [record]},
+        "/actions/artifacts/77": metadata,
+    }
+
+    def boom(_artifact_id):
+        raise review.SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED")
+
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DOWNLOAD_FAILED"):
+        review.resolve_current_source_review(
+            repository=review.CANONICAL_REPOSITORY,
+            pr_number=1822,
+            head_sha=HEAD,
+            head_ref="copilot/fix",
+            token="read-only",
+            now=NOW,
+            get_json=routes.__getitem__,
+            download_artifact=boom,
+        )
+    assert receipt["review"]["decision"] in {"PASS", "REJECT"}
 
 
 def test_review_resolution_ignores_prior_distinct_run_artifacts():

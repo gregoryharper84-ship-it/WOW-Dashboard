@@ -55,18 +55,15 @@ QA_REVIEW_POLICY_MODES = frozenset({
     "legacy", "independent", "canary", "zero_credit", "provider_advisory",
 })
 MANDATORY_SOURCE_REVIEW_MODES = frozenset({"independent", "canary"})
-# provider_advisory may omit inference entirely. Only these resolver failures
-# mean "no advisory artifact to consume"; every other SourceReviewError is
-# invalid/corrupt evidence and must remain a blocking evidence error.
+# provider_advisory may omit inference entirely. Only verified zero-result
+# inventory (or authenticated transport/token unavailability before a review
+# exists) may collapse to advisory absence. Duplicate inventory, download
+# failures against a known receipt, inventory-cap errors, provenance/digest
+# failures, and any other SourceReviewError remain blocking evidence errors.
 ADVISORY_ABSENT_SOURCE_REVIEW_REASONS = frozenset({
-    "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING",
+    "SOURCE_REVIEW_ARTIFACT_MISSING",
     "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
     "SOURCE_REVIEW_GITHUB_TOKEN_MISSING",
-    # Remote resolve could not retrieve optional advisory evidence. These are
-    # availability failures, not corrupt-receipt integrity failures — Release
-    # currently hits inventory-limit when the repo artifact list is too large.
-    "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED",
-    "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED",
 })
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_PAGES = 10

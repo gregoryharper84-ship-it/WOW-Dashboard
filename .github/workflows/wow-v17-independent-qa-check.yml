@@ -359,7 +359,8 @@ jobs:
            !contains(steps.*.outcome, 'failure')) ||
           (steps.policy.outputs.advisory_review == 'true' &&
            steps.readiness.outputs.ready == 'true' &&
-           steps.review_credential.outcome == 'success')
+           steps.review_credential.outcome == 'success' &&
+           steps.preflight.outcome == 'success')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -394,7 +395,9 @@ jobs:
            !contains(steps.*.outcome, 'failure')) ||
           (steps.policy.outputs.advisory_review == 'true' &&
            steps.readiness.outputs.ready == 'true' &&
-           steps.review_credential.outcome == 'success')
+           steps.review_credential.outcome == 'success' &&
+           steps.preflight.outcome == 'success' &&
+           steps.capture.outcome == 'success')
         shell: bash
         env:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
@@ -417,7 +420,10 @@ jobs:
            !contains(steps.*.outcome, 'failure')) ||
           (steps.policy.outputs.advisory_review == 'true' &&
            steps.readiness.outputs.ready == 'true' &&
-           steps.review_credential.outcome == 'success')
+           steps.review_credential.outcome == 'success' &&
+           steps.preflight.outcome == 'success' &&
+           steps.capture.outcome == 'success' &&
+           steps.review.outcome == 'success')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -447,7 +453,11 @@ jobs:
            !contains(steps.*.outcome, 'failure')) ||
           (steps.policy.outputs.advisory_review == 'true' &&
            steps.readiness.outputs.ready == 'true' &&
-           steps.review_credential.outcome == 'success')
+           steps.review_credential.outcome == 'success' &&
+           steps.preflight.outcome == 'success' &&
+           steps.capture.outcome == 'success' &&
+           steps.review.outcome == 'success' &&
+           steps.recheck.outcome == 'success')
         shell: bash
         env:
           RESULT: ${{ steps.review.outputs.structured_output }}
@@ -478,7 +488,12 @@ jobs:
            !contains(steps.*.outcome, 'failure')) ||
           (steps.policy.outputs.advisory_review == 'true' &&
            steps.readiness.outputs.ready == 'true' &&
-           steps.review_credential.outcome == 'success')
+           steps.review_credential.outcome == 'success' &&
+           steps.preflight.outcome == 'success' &&
+           steps.capture.outcome == 'success' &&
+           steps.review.outcome == 'success' &&
+           steps.recheck.outcome == 'success' &&
+           steps.source_review.outcome == 'success')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wow-v17-independent-source-review-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -583,23 +598,29 @@ jobs:
               --source-review-artifact-id "$SOURCE_REVIEW_ARTIFACT_ID"
               --source-review-producer-context)
           elif [ "${REVIEW_MODE:-}" = "provider_advisory" ]; then
-            # Optional advisory artifact: include when a completed local review
-            # exists. Upload failure must not drop a completed REJECT veto —
-            # producer_context still authenticates the in-run receipt without a
-            # remote artifact id (use the workflow run id as the local evidence id).
+            # Optional advisory artifact: attach only when a verified GitHub
+            # artifact id exists. Post-inference evidence failure (local
+            # REJECT/PASS receipt without upload, or raw review without a
+            # built receipt) must HOLD — never collapse to absence, and never
+            # substitute the workflow run id for a verified artifact id.
             if [ -f "$RUNNER_TEMP/wow-v17-independent-source-review.json" ] \
                 && [ -f "$RUNNER_TEMP/source-review-run.json" ]; then
               if [[ "${SOURCE_REVIEW_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
-                local_artifact_id="$SOURCE_REVIEW_ARTIFACT_ID"
+                args+=(--source-review-json "$RUNNER_TEMP/wow-v17-independent-source-review.json"
+                  --source-review-run-json "$RUNNER_TEMP/source-review-run.json"
+                  --source-review-artifact-id "$SOURCE_REVIEW_ARTIFACT_ID"
+                  --source-review-producer-context)
+                echo "::notice::QA_PROVIDER_ADVISORY_SOURCE_REVIEW_ATTACHED"
               else
-                local_artifact_id="$GITHUB_RUN_ID"
-                echo "::notice::QA_PROVIDER_ADVISORY_LOCAL_REJECT_WITHOUT_UPLOAD: attaching in-run receipt"
+                decision=$(jq -r '.review.decision // empty' \
+                  "$RUNNER_TEMP/wow-v17-independent-source-review.json")
+                echo "::error::QA_PROVIDER_ADVISORY_SOURCE_REVIEW_EVIDENCE_INCOMPLETE:local_receipt_without_artifact_id decision=${decision:-unknown}"
+                exit 1
               fi
-              args+=(--source-review-json "$RUNNER_TEMP/wow-v17-independent-source-review.json"
-                --source-review-run-json "$RUNNER_TEMP/source-review-run.json"
-                --source-review-artifact-id "$local_artifact_id"
-                --source-review-producer-context)
-              echo "::notice::QA_PROVIDER_ADVISORY_SOURCE_REVIEW_ATTACHED"
+            elif [ -f "$RUNNER_TEMP/gemini-review-result.json" ] \
+                || [ -f "$RUNNER_TEMP/source-review-result.json" ]; then
+              echo "::error::QA_PROVIDER_ADVISORY_SOURCE_REVIEW_EVIDENCE_INCOMPLETE:post_inference_receipt_missing"
+              exit 1
             else
               echo "::notice::QA_PROVIDER_ADVISORY_INFERENCE_ABSENT: proceeding with deterministic Decide"
             fi
