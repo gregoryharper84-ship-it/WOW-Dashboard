@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .models import ContractSnapshot
 
@@ -70,6 +70,49 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
     latitude = _optional_float(raw.get("settlement_latitude"), "settlement_latitude", blockers)
     longitude = _optional_float(raw.get("settlement_longitude"), "settlement_longitude", blockers)
     explicit_type = _clean_optional(raw.get("settlement_location_type"))
+    settlement_authority = _clean_optional(raw.get("settlement_authority"))
+    settlement_source_family = _clean_optional(raw.get("settlement_source_family"))
+    upstream_data_provider = _clean_optional(raw.get("upstream_data_provider"))
+    settlement_product_id = _clean_optional(raw.get("settlement_product_id"))
+    contract_terms_url = _clean_optional(raw.get("contract_terms_url"))
+    settlement_source_url = _clean_optional(raw.get("settlement_source_url"))
+    settlement_observation_timestamp_convention = _clean_optional(
+        raw.get("settlement_observation_timestamp_convention")
+    )
+    raw_publication_delay = raw.get("settlement_publication_delay_minutes")
+    if raw_publication_delay in (None, ""):
+        settlement_publication_delay_minutes = None
+    else:
+        try:
+            settlement_publication_delay_minutes = int(raw_publication_delay)
+        except (TypeError, ValueError):
+            settlement_publication_delay_minutes = None
+            blockers.append("SETTLEMENT_PUBLICATION_DELAY_INVALID")
+    raw_member_ids = raw.get("settlement_member_station_ids", ())
+    if raw_member_ids in (None, ""):
+        settlement_member_station_ids: tuple[str, ...] = ()
+    elif isinstance(raw_member_ids, Sequence) and not isinstance(raw_member_ids, (str, bytes)):
+        settlement_member_station_ids = tuple(
+            str(item).strip() for item in raw_member_ids if str(item).strip()
+        )
+        if len(settlement_member_station_ids) != len(raw_member_ids):
+            blockers.append("SETTLEMENT_MEMBER_STATION_IDS_INVALID_OR_DUPLICATE")
+    else:
+        settlement_member_station_ids = ()
+        blockers.append("SETTLEMENT_MEMBER_STATION_IDS_INVALID")
+    if bool(settlement_authority) != bool(settlement_source_family):
+        blockers.append("SETTLEMENT_AUTHORITY_FAMILY_PAIR_REQUIRED")
+    if settlement_source_family == "KALSHI_WEATHER_INDEX":
+        if lane != "HOURLY_TEMPERATURE":
+            blockers.append("KALSHI_WEATHER_INDEX_LANE_MISMATCH")
+        if settlement_authority != "KALSHI":
+            blockers.append("KALSHI_WEATHER_INDEX_AUTHORITY_MISMATCH")
+        if explicit_type and explicit_type.upper() != "SOURCE_LOCATION_CODE":
+            blockers.append("KALSHI_WEATHER_INDEX_LOCATION_TYPE_MISMATCH")
+        if not upstream_data_provider:
+            blockers.append("KALSHI_WEATHER_INDEX_UPSTREAM_PROVIDER_MISSING")
+    elif settlement_member_station_ids:
+        blockers.append("SETTLEMENT_MEMBER_STATIONS_NOT_ALLOWED_FOR_SOURCE_FAMILY")
 
     station_present = bool(station_id or station_name)
     source_code_present = bool(location_code)
@@ -108,6 +151,28 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
     elif location_type:
         blockers.append(f"SETTLEMENT_LOCATION_TYPE_UNSUPPORTED:{location_type}")
 
+    if location_code == "KALSHI_WEATHER_INDEX:MIAMI":
+        if settlement_source_family != "KALSHI_WEATHER_INDEX":
+            blockers.append("MIAMI_INDEX_SETTLEMENT_SOURCE_FAMILY_MISSING")
+        if settlement_authority != "KALSHI":
+            blockers.append("MIAMI_INDEX_SETTLEMENT_AUTHORITY_MISSING")
+        if settlement_product_id != "MIAWINDEX":
+            blockers.append("MIAMI_INDEX_PRODUCT_ID_MISSING")
+        if upstream_data_provider != "SYNOPTIC_DATA":
+            blockers.append("MIAMI_INDEX_UPSTREAM_PROVIDER_MISMATCH")
+        if settlement_member_station_ids != (
+            "KMIA1M", "KOPF1M", "KFLL1M", "KFXE1M", "KPMP1M"
+        ):
+            blockers.append("MIAMI_INDEX_MEMBER_STATION_SET_MISMATCH")
+        if settlement_observation_timestamp_convention != "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR":
+            blockers.append("MIAMI_INDEX_TIMESTAMP_CONVENTION_MISSING_OR_INVALID")
+        if settlement_publication_delay_minutes != 5:
+            blockers.append("MIAMI_INDEX_PUBLICATION_DELAY_MISMATCH")
+        if not contract_terms_url or "MIAWINDEX.PDF" not in contract_terms_url.upper():
+            blockers.append("MIAMI_INDEX_METHODOLOGY_DOCUMENT_MISSING")
+        if not settlement_source_url or "SYNOPTICDATA.COM" not in settlement_source_url.upper():
+            blockers.append("MIAMI_INDEX_UPSTREAM_SOURCE_URL_MISSING")
+
     if blockers:
         settlement_block = any(
             b.startswith("SETTLEMENT_") or b.startswith("CONTRACT_FIELD_MISSING:settlement")
@@ -143,6 +208,15 @@ def resolve_weather_contract(raw: Mapping[str, Any]) -> ContractSnapshot:
         settlement_location_code=location_code,
         settlement_latitude=latitude,
         settlement_longitude=longitude,
+        settlement_authority=settlement_authority,
+        settlement_source_family=settlement_source_family,
+        upstream_data_provider=upstream_data_provider,
+        settlement_product_id=settlement_product_id,
+        settlement_member_station_ids=settlement_member_station_ids,
+        settlement_observation_timestamp_convention=settlement_observation_timestamp_convention,
+        settlement_publication_delay_minutes=settlement_publication_delay_minutes,
+        contract_terms_url=contract_terms_url,
+        settlement_source_url=settlement_source_url,
     )
 
 
