@@ -39,6 +39,21 @@ class SourceReviewError(ValueError):
     """Raised when independent exact-head review evidence is incomplete."""
 
 
+def _require_unique_matching_artifacts(matching: list[Any]) -> Mapping[str, Any]:
+    """Distinguish verified absence from conflicting live inventory.
+
+    Zero live matches is typed absence. Two or more live matches is a duplicate
+    conflict and must never be collapsed into absence.
+    """
+    if len(matching) == 0:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_MISSING")
+    if len(matching) != 1:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE")
+    record = matching[0]
+    _require(isinstance(record, Mapping), "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+    return record
+
+
 def verify_unique_artifact_inventory(
     records: object,
     *,
@@ -67,8 +82,8 @@ def verify_unique_artifact_inventory(
             _require(created <= clock, "SOURCE_REVIEW_ARTIFACT_TIME_INVALID")
             if clock < created + MAX_REVIEW_AGE:
                 matching.append(record)
-    _require(len(matching) == 1, "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
-    _require(matching[0]["id"] == expected_artifact_id, "SOURCE_REVIEW_ARTIFACT_REPLAYED")
+    unique = _require_unique_matching_artifacts(matching)
+    _require(unique["id"] == expected_artifact_id, "SOURCE_REVIEW_ARTIFACT_REPLAYED")
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -260,8 +275,7 @@ def resolve_current_source_review(
             _require(name_match is not None, "SOURCE_REVIEW_ARTIFACT_NAME_INVALID")
             suffix = f"-{name_match.group(1)}-{name_match.group(2)}"
             matching = [record for record in matching if str(record.get("name", "")).endswith(suffix)]
-    _require(len(matching) == 1, "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
-    artifact_meta = matching[0]
+    artifact_meta = _require_unique_matching_artifacts(matching)
     artifact_id = _positive_int(artifact_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
     artifact_name = artifact_meta.get("name")
     name_match = re.fullmatch(
@@ -982,9 +996,14 @@ def resolve_source_review_run(
         "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
     )
 
+    # Exact-name inventory only. A repository-wide artifact crawl overflows the
+    # 2000-row guard on this repo and was the Release Authority HOLD on #3038
+    # (SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED) even after the exact
+    # receipt was already located by id/name.
     records = []
+    listing = f"/actions/artifacts?name={expected_name}&"
     for page in range(1, 21):
-        response = json_fetch(f"/actions/artifacts?per_page=100&page={page}")
+        response = json_fetch(f"{listing}per_page=100&page={page}")
         _require(isinstance(response, Mapping) and isinstance(response.get("artifacts"), list),
                  "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
         page_records = response["artifacts"]
@@ -1034,7 +1053,10 @@ def build_qa_review_policy(
     _positive_int(pr_number, "QA_POLICY_PR_NUMBER")
     _require(bool(SHA.fullmatch(head_sha)), "QA_POLICY_HEAD_INVALID")
     _require(isinstance(head_ref, str) and bool(head_ref), "QA_POLICY_HEAD_REF_INVALID")
-    _require(mode in {"legacy", "independent", "canary", "zero_credit"}, "QA_POLICY_MODE_INVALID")
+    _require(
+        mode in {"legacy", "independent", "canary", "zero_credit", "provider_advisory"},
+        "QA_POLICY_MODE_INVALID",
+    )
     _require(isinstance(run, Mapping), "QA_POLICY_RUN_INVALID")
     _positive_int(run.get("id"), "QA_POLICY_RUN_ID")
     attempt = _positive_int(run.get("run_attempt"), "QA_POLICY_RUN_ATTEMPT")
@@ -1103,7 +1125,10 @@ def verify_qa_review_policy(
     _require(isinstance(target.get("head_ref"), str) and bool(target["head_ref"]),
              "QA_POLICY_HEAD_REF_INVALID")
     policy_mode = artifact.get("mode")
-    _require(policy_mode in {"legacy", "independent", "canary", "zero_credit"}, "QA_POLICY_MODE_INVALID")
+    _require(
+        policy_mode in {"legacy", "independent", "canary", "zero_credit", "provider_advisory"},
+        "QA_POLICY_MODE_INVALID",
+    )
     scope = artifact.get("canary_scope")
     if policy_mode == "canary":
         _require(
@@ -1357,7 +1382,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head-sha", required=True)
     parser.add_argument("--head-ref")
     parser.add_argument("--attempt", type=int)
-    parser.add_argument("--policy-mode", choices=("legacy", "independent", "canary", "zero_credit"))
+    parser.add_argument(
+        "--policy-mode",
+        choices=("legacy", "independent", "canary", "zero_credit", "provider_advisory"),
+    )
     args = parser.parse_args(argv)
     try:
         if args.capture:
