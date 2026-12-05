@@ -1,3 +1,4 @@
+- [NBA ESPN settlement season label (2026-12-03)](nba-espn-settlement-season-20261203.md) — map fall NBA settlement dates to canonical ending year; provider crosswalk and source rights remain fail-closed.
 - [NBA loader boundary hardening (2026-12-02)](nba-loader-boundary-hardening-20261202.md) — compare canonical hex digests, reject absent captures and malformed attestation times without binding or publication; retain exact identity and pregame clock checks.
 - [NBA exact receipt retry (2026-12-01)](nba-source-receipt-retry-20261201.md) — original database receipt remains valid on identical pregame replay; keep capture and tipoff bounds and exact payload identity.
 - [Native Swarm repeated research gap / feedback (2026-11-24)](wow-native-swarm-learning-20261124.md) — repeated five-worker HOLDs on the same event are not new evidence; compare immutable per-run receipts and distinct events, publish research-only prioritized gaps, never adjust certified probabilities.
