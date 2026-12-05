@@ -222,8 +222,8 @@
   "issue": 433,
   "kind": "WOW_MTCE_001_ROOT_CAUSE_INVENTORY",
   "pr": 3039,
-  "probed_at_tip": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
-  "receipt_sha256": "10a32a90ba67439cf8d0febf4e2386047916eff2c4af7ed7b712782d8e5cb0cf",
+  "probed_at_tip": "3359246695dc02fea1af9f72931be749c4692955",
+  "receipt_sha256": "7f582bcf7c98af4819489782ccaa4d4ad43f846b61b12cdfa20482d7459c9f88",
   "verified_green_head": "837e28caadee9707ff377071399e653b08cc91d9",
   "mtce_002": {
     "kind": "WOW_MTCE_002_INVENTORY_DELTA",
