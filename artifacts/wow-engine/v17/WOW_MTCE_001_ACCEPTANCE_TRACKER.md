@@ -21,7 +21,7 @@ draft_to_ready = DISSOLVED (GraphQL markPullRequestReadyForReview; REST PATCH st
 mergeable = MERGEABLE
 mergeStateStatus = CLEAN
 merge_sha = null
-console_origin_tip = a69d1e38e501e560dfe8b6156d17e9022079ce4b
+console_origin_tip = b07c62d657cf700492ebdfce95c155eb9ca7a5df
 console_live_url = https://wow-mtce-console.apps.grok.bot
 console_note = Parent publish-app required after MTCE-002 console tip push
 render_web = srv-da7sa9gu01pc73brt80g live @ 84c42ec (main)
@@ -49,7 +49,7 @@ authentic_nba_prop_snapshot = false
 | 13 | Continuous-learning workflow verified | **PARTIAL** | CL wiring + BI audit receipt; no auto-adopt / no promotion |
 | 14 | NFL+MLB functionality preserved | **YES** | Render NFL+MLB `CERTIFIED_OPERATIONAL` / `READY`; trainer HOLD |
 | 15 | Live GPT Action sync verified | **NO** | `/v17/action/health` 404; `LIVE_GPT_EDITOR_SYNC=NOT_ATTESTED` |
-| 16 | Sprint console reconciled with runtime receipts | **PARTIAL** | Origin tip `a69d1e3`; MTCE-002 package needs console tip + parent republish |
+| 16 | Sprint console reconciled with runtime receipts | **PARTIAL** | Origin tip `b07c62d`; MTCE-002 package needs console tip + parent republish |
 
 **Checklist score: 4 YES / 6 PARTIAL / 6 NO = 4/16 hard-complete (10/16 with partials).**
 
