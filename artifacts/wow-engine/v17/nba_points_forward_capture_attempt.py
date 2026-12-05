@@ -123,8 +123,13 @@ def attempt_nba_points_forward_capture(
     # Deduplicate preserving order.
     typed_blockers = list(dict.fromkeys(typed_blockers))
 
+    if sources_ready is False:
+        typed_blockers.append("NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS")
+        typed_blockers = list(dict.fromkeys(typed_blockers))
+
     body = {
         "kind": "WOW_MTCE_001_NBA_PROP_POINTS_FORWARD_EVIDENCE_STATUS",
+        "status": "BLOCKED_WITH_EXACT_REASON",
         "evidence_kind": "EMPIRICAL_CAPTURE_ATTEMPT",
         "attempt_class": "LIVE_GOVERNED_PATH_PROBE",
         "stat": "POINTS",
@@ -144,8 +149,18 @@ def attempt_nba_points_forward_capture(
         "prop_evidence_snapshots_nba": int(prop_evidence_snapshots_nba),
         "forward_evidence_captures_nba": int(forward_evidence_captures_nba),
         "capture_attempt": probe,
+        "authorized_alternatives_tried": [
+            "nba_prop_pregame_sources_ready",
+            "NBA CDN schedule via nba_prop_auto_hydration._request_json",
+            "raw CDN schedule GET",
+        ],
+        "nba_capture_observations_note": (
+            "wow_v17_nba_capture_observations are team-event rows, not prop offers"
+        ),
         "typed_blockers": typed_blockers,
         "authentic_historical_offers_invented": False,
+        "genuine_points_pregame_snapshot": False,
+        "shadow_scoring_receipt": None,
         "next_action": (
             "Obtain reviewed NBA official source permits + authentic pregame book lines; "
             "do not invent lines or waive rights gates"

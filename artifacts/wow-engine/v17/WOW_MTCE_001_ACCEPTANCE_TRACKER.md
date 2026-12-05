@@ -9,43 +9,42 @@ terminal_authority = V17_TERMINAL_REDUCER
 baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
+overall = WORKING_NOT_COMPLETE
 phase3_tip = ddf98322812c150cc530d40f191fab1cac316cb0
-phase2_verified_head = b1ea04a61709545dac0055e8dba5e2075a294624
-phase3_local_pytest = 58 passed (cert stress 24 + trainer + identity + POINTS)
-console_origin_tip = 451a235
+prior_tip = 6e128ed036e061bbfa22a0092afc7cd04cd3dcc8
 console_live_url = https://wow-mtce-console.apps.grok.bot
-console_note = LIVE may serve prior build; Phase 3 console commits need parent publish-app
+console_note = Private expected; runtime-receipt console tip needs parent publish-app
 ```
 
 | Deliverable | Status | Proof |
 |---|---|---|
-| CERT stress 15 unexpected (7445378168) | FIXED | positive allowlists; 0 permissive; 0 exceptions |
+| Native replay + CERT-002 binding | RUNTIME_RECEIPT | `nba_team_event_certification_replay` via bridge; registry pair invoked; empirical candidate mismatch fail-closed |
+| Challenger evaluator runtime | RUNTIME_RECEIPT | Shared `challenger_evaluator.evaluate`; SHADOW_ONLY_NO_APPROVED_POLICY |
+| Continuous learning #2164 | WIRED_NO_AUTO_ADOPT | learning_capture_guard + postmortem ledger + L0–L4; no parameter adoption |
 | Empirical logistic 3101/780 | REPRODUCED | Brier/LL/acc within 1e-12 |
-| Elo fixed-window 780 | REPRODUCED | Brier/LL/acc within 1e-12 |
-| Elo intercept calib | RECORDED | intercept=-0.15242801732957986 slope=1.0 |
-| Current-season portfolio | RECORDED | 5 frozen challenger defs |
-| NBA POINTS acquisition | BLOCKED_WITH_EXACT_REASON | 125 team obs ≠ offers; rights; CDN 403; 0 snapshots |
-| Identity / timestamps | RESEARCH_HYPOTHESIS | ESPN crosswalk unverified; scheduled_start unpopulated |
-| Console | LIVE_PRIOR + REPUBLISH_PENDING | Origin 451a235; parent publish-app |
-| PR merge / production | NOT_PERFORMED | Draft; research ≠ statistical cert |
+| Elo + intercept calib | RECORDED | Phase 3 receipts retained |
+| NBA POINTS acquisition | BLOCKED_WITH_EXACT_REASON | rights; CDN 403; 0 snapshots; observations ≠ offers |
+| CERT stress 15 unexpected | FIXED | positive allowlists retained |
+| Console | LIVE_PRIOR + REPUBLISH_PENDING | Origin tip pending; parent publish-app |
+| PR merge / production | NOT_PERFORMED | Separate framework merge from statistical certification |
 
 ## Typed blockers
 
 ```text
-CERT_INDEPENDENT_REPLAY_REQUIRED
+CERT_NUMERICAL_REPLAY_BLOCKED
+CERT_REPLAY_CANDIDATE_VERSION_MISMATCH (empirical ≠ registered pair)
+CERT_COMPARISON_NO_APPROVED_POLICY
 CERT_CALIBRATION_EVIDENCE_REQUIRED
 CERT_LOWER_BOUND_EVIDENCE_REQUIRED
-CERT_COMPARISON_NO_APPROVED_POLICY
-CERT_PROSPECTIVE_COHORT_EMPTY
-SCHEDULED_START_UTC_UNPOPULATED_IN_APPROVED_WINDOW
-ESPN_FRANCHISE_CROSSWALK_UNVERIFIED
+CERT_LEAKAGE_CHECK_REQUIRED
+SUPABASE_SERVICE_CLIENT_UNAVAILABLE (anon RLS empty; agent has MCP SQL only)
 NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
 NBA_CDN_SCHEDULE_HTTP_403
 NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT
 NBA_FORWARD_EVIDENCE_CAPTURES_ABSENT
 NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT
 NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS
-CONSOLE_PHASE3_REPUBLISH_PENDING_PARENT_PUBLISH_APP
+CONSOLE_RUNTIME_RECEIPTS_REPUBLISH_PENDING_PARENT_PUBLISH_APP
 ```
 
 ## States separation
@@ -61,3 +60,4 @@ automatic_promotion = false
 ```
 
 Green CI ≠ production acceptance. Research framework may integrate without statistical certification.
+Research pass ≠ eligibility. Never green-cert incomplete evidence.

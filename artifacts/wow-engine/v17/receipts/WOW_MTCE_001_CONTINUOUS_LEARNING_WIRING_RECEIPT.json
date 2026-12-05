@@ -1,0 +1,46 @@
+{
+  "auto_parameter_adoption": false,
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "bridge_version": "V17_MTCE_CONTINUOUS_LEARNING_BRIDGE_V1",
+  "can_execute": false,
+  "candidate_model_artifact_version": "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+  "grades": {
+    "attempted": 0,
+    "blocked": 0,
+    "levels_observed": [],
+    "recorded": 0,
+    "samples": []
+  },
+  "infrastructure": {
+    "continuous_intelligence_cycle": "v17.continuous_intelligence_cycle.run_continuous_intelligence_cycle",
+    "learning_capture_guard": "v17.learning_capture_guard.capture_eligibility",
+    "levels_preserved": [
+      "L0",
+      "L1",
+      "L2",
+      "L3",
+      "L4"
+    ],
+    "postmortem_learning_ledger": "v17.postmortem_learning_ledger.build_postmortem_outcome",
+    "si_learning_levels": "v17.si_learning_levels.classify_learning"
+  },
+  "invoked_at_utc": "2026-12-05T21:39:06.152631+00:00",
+  "issue_ref": "#2164",
+  "note": "Immutable forecast grading hooks connected to #2164 infrastructure; no automatic parameter adoption; L0\u2013L4 classifications preserved",
+  "parameter_adoption_attempted": false,
+  "probability_overwrite_forbidden": true,
+  "receipt_sha256": "d478726cc2645fec46e2015e88117833d827dd0cdeb25b1370971ee55e4723b1",
+  "research_learning_is_not_certification": true,
+  "route": {
+    "market": "WINNER",
+    "period": "GAME",
+    "settlement": "OFFICIAL_FINAL",
+    "sport": "NBA",
+    "surface": "TEAM_EVENT"
+  },
+  "source_head_sha": "6e128ed036e061bbfa22a0092afc7cd04cd3dcc8",
+  "status": "CONTINUOUS_LEARNING_WIRING_RECORDED",
+  "trainer_receipt_sha256": "21cb3660a88402f04882728ffa749ce54ae533f260935f079f991bf88fc29ba6",
+  "trainer_status": "EMPIRICAL_CANDIDATE_TRAINED"
+}

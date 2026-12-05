@@ -1140,21 +1140,56 @@ def run_independent_certification(
 
     replay_section: dict[str, Any] | None = dict(replay_override) if replay_override is not None else None
     if replay_section is None and db is not None and str(sport or "").upper() == "NBA":
-        from v17.nba_team_event_certification_replay import run_nba_team_event_certification_replay
+        from v17.mtce_native_certification_bridge import (
+            normalize_native_replay_for_cert,
+            run_bound_native_replay,
+        )
 
         try:
-            replay_section = dict(run_nba_team_event_certification_replay(db))
-            replay_section["runner_invocation"] = "nba_team_event_certification_replay"
-        except Exception as exc:  # noqa: BLE001 - keep provider errors typed
-            replay_section = {
-                "status": REPLAY_BLOCKED,
-                "code": "CERT_NBA_REPLAY_EXCEPTION",
-                "error_type": type(exc).__name__,
-                "numerical_replay_status": "FAILED",
+            bound = run_bound_native_replay(
+                db,
+                candidate=candidate if isinstance(candidate, Mapping) else None,
+                sport="NBA",
+            )
+            replay_section = dict(bound.get("normalized_replay") or {})
+            replay_section["native_bridge_receipt_sha256"] = bound.get("receipt_sha256")
+            replay_section["native_invocation"] = bound.get("native_invocation")
+            sections["native_replay_bridge"] = {
+                "bridge_version": bound.get("bridge_version"),
+                "native_invocation": bound.get("native_invocation"),
+                "code": bound.get("code"),
+                "receipt_sha256": bound.get("receipt_sha256"),
+                "replay_bind_ok": (bound.get("replay_bind") or {}).get("ok"),
+                "replay_bind_blockers": (bound.get("replay_bind") or {}).get("blockers"),
+                "research_pass_is_not_eligibility": True,
+                "can_execute": False,
             }
+        except Exception as exc:  # noqa: BLE001 - keep provider errors typed
+            replay_section = normalize_native_replay_for_cert(
+                {
+                    "status": REPLAY_BLOCKED,
+                    "numerical_replay_status": "FAILED",
+                    "exact_bundle_match": False,
+                    "blockers": ["CERT_NBA_REPLAY_EXCEPTION"],
+                    "error_type": type(exc).__name__,
+                },
+                candidate=candidate if isinstance(candidate, Mapping) else None,
+            )
             hard_codes.append("CERT_NBA_REPLAY_EXCEPTION")
         sections["replay"] = replay_section
     elif replay_section is not None:
+        # Allow callers to pass raw native payloads; normalize when markers present.
+        if (
+            "replay_evidence_sha256" in replay_section
+            or str(replay_section.get("runner_invocation") or "") == "nba_team_event_certification_replay"
+            or str(replay_section.get("status") or "").startswith("REPLAY_EVIDENCE_")
+        ):
+            from v17.mtce_native_certification_bridge import normalize_native_replay_for_cert
+
+            replay_section = normalize_native_replay_for_cert(
+                replay_section,
+                candidate=candidate if isinstance(candidate, Mapping) else None,
+            )
         sections["replay"] = replay_section
 
     if not sections:

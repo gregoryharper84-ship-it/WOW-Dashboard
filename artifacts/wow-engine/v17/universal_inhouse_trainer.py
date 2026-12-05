@@ -1148,6 +1148,25 @@ def run_training(request: TrainRequest, *, db: Any | None = None) -> dict[str, A
     return adapter(request, db=db)
 
 
+def attach_continuous_learning_hooks(
+    training_receipt: Mapping[str, Any],
+    *,
+    settled_forecasts: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Connect a trainer receipt to #2164 learning infrastructure (no auto-adopt).
+
+    Returns a separate continuous-learning receipt; does not mutate or re-hash
+    the original training receipt.
+    """
+    from v17.mtce_continuous_learning_bridge import connect_universal_trainer_learning
+
+    return connect_universal_trainer_learning(
+        training_receipt=training_receipt,
+        settled_forecasts=settled_forecasts,
+        source_head_sha=str(training_receipt.get("source_head_sha") or ""),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="WOW V17 universal in-house trainer adapter")
     parser.add_argument("--sport", required=True)
