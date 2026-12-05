@@ -9,10 +9,14 @@ terminal_authority = V17_TERMINAL_REDUCER
 baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
-working_head = e296503c7e2a4a09db2d3f2c172a980de3e00727
+working_head = 175b2a5a16b67929dbdad58f456c1c6ec320fe81
 empirical_trainer_commit = e9db7e3e87a954251bdf5fb4956334730eacef08
 critical_evidence = issue #433 comment 7444686798 (follow-up to 7444615544)
 local_pytest = 20 passed (universal_inhouse_trainer + independent_certification_runner)
+exact_head_ci_tip = 175b2a5a16b67929dbdad58f456c1c6ec320fe81
+exact_head_ci = GREEN_NO_FAILURES (27 pass; 2 skipping; 0 fail) via gh pr checks 3039
+console_origin_tip = 3711f63916a32cc04863e433e75b9149483db43a
+console_republish = BLOCKED_WITH_EXACT_REASON PUBLISH_APP_TOOL_UNAVAILABLE_ON_SUBAGENT (GetDynamicTools/CallDynamicTool cursor-cloud publish-app not present; vite preview http://127.0.0.1:8765 ready)
 ```
 
 | Deliverable | Owner | Status | Proof | Next action |
@@ -32,7 +36,8 @@ local_pytest = 20 passed (universal_inhouse_trainer + independent_certification_
 | NFL/MLB regression protection | AMRT | ENFORCED | Adapter returns `TRAINER_REGRESSION_PROTECTION_ONLY` | Keep fixtures untouched |
 | Production registry / Action | AMRT | NOT_PERFORMED | Gates unchanged | Only after governed promotion evidence |
 | Continuous learning (#2164) | AMRT | NOT_IN_THIS_DIFF | Out of scope for admission unblock | Separate governed path |
-| Sprint console | AMRT | UPDATED_FOR_EMPIRICAL | `wow-mtce-console` loaders point at EMPIRICAL receipts + POINTS forward status | Republish after GitHub receipts are on branch tip |
+| Sprint console | AMRT | CODE_PUSHED_REPUBLISH_BLOCKED | Origin tip `3711f63` loads EMPIRICAL receipts; `publish-app` tool absent on this subagent | Parent/desktop must invoke `cursor-cloud publish-app` with preview `http://127.0.0.1:8765` |
+| Exact-head CI (#3039) | AMRT | GREEN_NO_FAILURES | tip `175b2a5`; 27 pass incl. rapid regression, required-three, governed shards, CodeQL; 2 skipping | No MTCE CI fix required |
 
 ## Objective IDs (issue #433 comment 7444686798)
 
@@ -81,6 +86,7 @@ NBA_SCALAR_FORWARD_COHORT_NOT_CERTIFIED
 NBA_SCALAR_EXACT_LINE_CALIBRATION_MISSING
 NBA_SCALAR_CANONICAL_ACTION_CANARY_MISSING
 LONG_WINDOW_FROZEN_ARTIFACT_PAIRED_COMPARISON_PENDING
+PUBLISH_APP_TOOL_UNAVAILABLE_ON_SUBAGENT
 ```
 
 ## Backend / capability / governance / editor (independent)
