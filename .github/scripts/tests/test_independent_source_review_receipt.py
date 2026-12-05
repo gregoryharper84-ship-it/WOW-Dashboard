@@ -411,8 +411,10 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
         "expired": False,
         "workflow_run": {"id": 12345},
     }
+    exact = f"/actions/artifacts?name={name}&per_page=100&page=1"
     routes = {
         "/actions/artifacts?per_page=100&page=1": {"artifacts": [record]},
+        exact: {"artifacts": [record]},
         "/actions/artifacts/77": metadata,
         "/actions/runs/12345": CONSUMER_RUN,
     }
@@ -434,6 +436,7 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
     routes["/actions/artifacts?per_page=100&page=1"] = {
         "artifacts": [record, {**record, "id": 78}]
     }
+    routes[exact] = {"artifacts": [record, {**record, "id": 78}]}
     with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
         review.resolve_current_source_review(
             repository=review.CANONICAL_REPOSITORY,
@@ -472,10 +475,14 @@ def test_review_resolution_ignores_prior_distinct_run_artifacts():
          "expired": False, "created_at": NOW.isoformat()},
     ]
     run = {**CONSUMER_RUN, "id": 12346}
+    latest_name = records[1]["name"]
     routes = {
         "/actions/artifacts?per_page=100&page=1": {"artifacts": records},
+        f"/actions/artifacts?name={latest_name}&per_page=100&page=1": {
+            "artifacts": [records[1]],
+        },
         "/actions/artifacts/78": {
-            "id": 78, "name": records[1]["name"], "expired": False,
+            "id": 78, "name": latest_name, "expired": False,
             "workflow_run": {"id": 12346},
         },
         "/actions/runs/12346": run,
@@ -1173,6 +1180,7 @@ def test_all_receipt_consumers_can_rederive_source_run_and_artifact_provenance(m
     source_artifact = artifact()
     artifact_id = 77
     artifact_name = f"wow-v17-independent-source-review-1822-{HEAD}-12345-1"
+    requested = []
     responses = [
         CONSUMER_RUN,
         {
@@ -1207,6 +1215,7 @@ def test_all_receipt_consumers_can_rederive_source_run_and_artifact_provenance(m
     def fake_urlopen(request, timeout):
         assert request.headers["Authorization"] == "token scoped-read-only"
         assert timeout == 30
+        requested.append(request.full_url)
         return Response(responses.pop(0))
 
     monkeypatch.setattr(review, "urlopen", fake_urlopen)
@@ -1219,6 +1228,57 @@ def test_all_receipt_consumers_can_rederive_source_run_and_artifact_provenance(m
     )
     assert result == CONSUMER_RUN
     assert not responses
+    # #3038 Release HOLD: must not crawl the repository-wide artifact list.
+    inventory_urls = [url for url in requested if "/actions/artifacts?" in url]
+    assert len(inventory_urls) == 1
+    assert f"name={artifact_name}" in inventory_urls[0]
+    assert "name=" in inventory_urls[0]
+
+
+def test_source_run_resolution_never_crawls_unbounded_repo_inventory(monkeypatch):
+    """Regression for Release Authority INVENTORY_LIMIT_EXCEEDED on #3038."""
+    source_artifact = artifact()
+    artifact_id = 77
+    artifact_name = f"wow-v17-independent-source-review-1822-{HEAD}-12345-1"
+    overflow = [{
+        "id": i,
+        "expired": False,
+        "name": f"unrelated-{i}",
+        "created_at": NOW.isoformat(),
+    } for i in range(review.MAX_ARTIFACT_INVENTORY + 1)]
+
+    def get_json(path):
+        if path == "/actions/runs/12345":
+            return CONSUMER_RUN
+        if path == f"/actions/artifacts/{artifact_id}":
+            return {
+                "id": artifact_id,
+                "expired": False,
+                "name": artifact_name,
+                "workflow_run": {"id": 12345},
+            }
+        if path.startswith(f"/actions/artifacts?name={artifact_name}&"):
+            return {"artifacts": [{
+                "id": artifact_id,
+                "expired": False,
+                "name": artifact_name,
+                "created_at": NOW.isoformat(),
+            }]}
+        if path.startswith("/actions/artifacts?"):
+            raise AssertionError(f"unbounded inventory crawl forbidden: {path}")
+        raise AssertionError(path)
+
+    result = review.resolve_source_review_run(
+        source_artifact,
+        artifact_id=artifact_id,
+        repository=review.CANONICAL_REPOSITORY,
+        token="scoped-read-only",
+        now=NOW,
+        get_json=get_json,
+    )
+    assert result == CONSUMER_RUN
+    # Prove the overflow fixture would trip the old unbounded crawl.
+    assert len(overflow) > review.MAX_ARTIFACT_INVENTORY
 
 
 def test_source_run_resolution_holds_on_foreign_or_duplicate_artifact(monkeypatch):

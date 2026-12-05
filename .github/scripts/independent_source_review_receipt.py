@@ -982,9 +982,14 @@ def resolve_source_review_run(
         "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
     )
 
+    # Exact-name inventory only. A repository-wide artifact crawl overflows the
+    # 2000-row guard on this repo and was the Release Authority HOLD on #3038
+    # (SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED) even after the exact
+    # receipt was already located by id/name.
     records = []
+    listing = f"/actions/artifacts?name={expected_name}&"
     for page in range(1, 21):
-        response = json_fetch(f"/actions/artifacts?per_page=100&page={page}")
+        response = json_fetch(f"{listing}per_page=100&page={page}")
         _require(isinstance(response, Mapping) and isinstance(response.get("artifacts"), list),
                  "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
         page_records = response["artifacts"]
