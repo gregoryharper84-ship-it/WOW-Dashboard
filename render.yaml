@@ -50,6 +50,14 @@ services:
         value: "1"
       - key: WOW_V17_ACTIVE
         value: "1"
+      - key: WOW_NBA_SCOREBOARD_CAPTURE_AUTHORIZED
+        # Owner source-use grant for ESPN NBA scoreboard capture (#1950).
+        # Activates server-owned hydration producer; can_execute stays false.
+        value: "true"
+      - key: WOW_NBA_PERSONNEL_CAPTURE_AUTHORIZED
+        # Owner source-use grant for ESPN NBA injury/lineup personnel capture.
+        # Requires scoreboard authorization; never grants publication/execution.
+        value: "true"
       - key: WOW_V17_SOURCE_MODE
         # Class-B Free-Core rollout is explicit. Merge keeps current HYBRID
         # behavior; FREE_CORE is enabled only after governed production acceptance.
@@ -202,6 +210,11 @@ services:
       - key: WOW_CAN_EXECUTE
         value: "false"
       - key: WOW_DRY_RUN_ONLY
+        value: "true"
+      - key: WOW_NBA_SCOREBOARD_CAPTURE_AUTHORIZED
+        # Mirror web grant so worker-side NBA hydration stays authorization-parity.
+        value: "true"
+      - key: WOW_NBA_PERSONNEL_CAPTURE_AUTHORIZED
         value: "true"
       - key: SENTRY_DSN
         sync: false
