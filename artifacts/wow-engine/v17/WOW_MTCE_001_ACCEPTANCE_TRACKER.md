@@ -10,12 +10,20 @@ baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 overall = WORKING_NOT_COMPLETE
+exact_head = b46e36d7a20e452606e1af213013ef5ba3372433
+ci_exact_head = 27 pass / 2 skipping / 0 fail / 0 pending
+ci_skips = Mergify Merge Queue; WOW live deployed-SHA ancestry (observation)
+mergeable = MERGEABLE
+mergeStateStatus = CLEAN
+draft = true
+draft_to_ready = FORBIDDEN_403
 phase3_tip = ddf98322812c150cc530d40f191fab1cac316cb0
 runtime_tip = 52017591ce917fc203a23dea1f4cc232f986cf14
 runtime_impl = 4c71f866a80bb8160f823ecf097843c9a3a4d9f8
 prior_tip = 6e128ed036e061bbfa22a0092afc7cd04cd3dcc8
+console_origin_tip = d1e81071c169247cc1ac5dedfd2ad4a51d5f8387
 console_live_url = https://wow-mtce-console.apps.grok.bot
-console_note = Private expected; runtime-receipt console tip needs parent publish-app
+console_note = Private expected; parent republishing console tip d1e8107
 ```
 
 | Deliverable | Status | Proof |
@@ -27,8 +35,9 @@ console_note = Private expected; runtime-receipt console tip needs parent publis
 | Elo + intercept calib | RECORDED | Phase 3 receipts retained |
 | NBA POINTS acquisition | BLOCKED_WITH_EXACT_REASON | rights; CDN 403; 0 snapshots; observations ≠ offers |
 | CERT stress 15 unexpected | FIXED | positive allowlists retained |
-| Console | LIVE_PRIOR + REPUBLISH_PENDING | Origin tip pending; parent publish-app |
-| PR merge / production | NOT_PERFORMED | Separate framework merge from statistical certification |
+| Console | ORIGIN_TIP_d1e8107 | Parent republishing; Private expected |
+| Exact-head CI `b46e36d` | GREEN | 27 pass / 2 skipping / 0 fail |
+| PR merge / production | NOT_PERFORMED | Draft; draft→ready 403; framework ≠ statistical cert |
 
 ## Typed blockers
 
@@ -46,7 +55,8 @@ NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT
 NBA_FORWARD_EVIDENCE_CAPTURES_ABSENT
 NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT
 NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS
-CONSOLE_RUNTIME_RECEIPTS_REPUBLISH_PENDING_PARENT_PUBLISH_APP
+DRAFT_TO_READY_FORBIDDEN_403
+CONSOLE_REPUBLISH_IN_PROGRESS_PARENT_PUBLISH_APP
 ```
 
 ## States separation
