@@ -11,6 +11,7 @@ sport adapter and pass its own certification/acceptance work before registration
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -48,11 +49,18 @@ from v17.cross_sport_evidence_integrity import (
 )
 from v17.team_event_model_registry_audit import (
     certification_state,
+    fitted_artifact_backed,
     probe_sport,
     resolve_state,
 )
+from v17.team_event_artifact_chain import (
+    artifact_chain_evidence,
+    artifact_chain_probe_summary,
+    artifact_chain_snapshot,
+)
 
 CAN_EXECUTE = False
+_LOGGER = logging.getLogger("wow.v17.team_event_bridge")
 DISCOVERY_ONLY_LABEL = "DISCOVERY CANDIDATE — NOT MODEL-SUPPORTED"
 NO_VERIFIED_THREE_TEAM_PARLAY = (
     "NO VERIFIED 3-TEAM PARLAY — insufficient model-supported cross-sport rows."
@@ -520,6 +528,7 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
         registration = TEAM_EVENT_BRIDGES.get(sport)
         registered = registration is not None
         probe = probe_sport(sport)
+        chain = artifact_chain_evidence(sport, probe=probe)
         certification, certification_id = certification_state(sport, registered=registered)
         # NBA may be registered while canonical server hydration is still absent.
         # Keep the typed scorer failure, but do not report health as UP.
@@ -544,7 +553,35 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "supported_regimes": list(
                 registration.supported_regimes if registered else ()
             ),
-            "model_artifact_present": bool(probe.fitted_module) and probe.scorer_resolvable,
+            # Same definition as the audit table's fitted_artifact_backed:
+            # a fitted module counts only with its declared artifact resolver.
+            "model_artifact_present": fitted_artifact_backed(probe),
+            # Declaration, runtime resolution and governed promotion are three
+            # different facts.  ``probe_state`` says whether the chain was
+            # actually resolved; probing happens at /health only (see
+            # v17.team_event_artifact_chain) and scoring-path health reads the
+            # cached snapshot without IO.
+            "artifact_chain_status": chain["status"],
+            "artifact_chain_resolution": {
+                "probe_state": chain["probe_state"],
+                "resolver": chain["resolver"],
+                "artifact_version": chain["artifact_version"],
+                "lifecycle_state": chain["lifecycle_state"],
+                "probe_error": chain["probe_error"],
+                "probed_at": chain["probed_at"],
+                # A stuck probe worker is not a transient budget expiry; its
+                # age explains why the chain stopped resolving.
+                "probe_worker_age_seconds": chain.get("probe_worker_age_seconds"),
+                # Derived for consumers: PROBED and inside the TTL. ``stale`` is
+                # only the carry-forward marker, so a row can be neither fresh
+                # nor stale (never probed).
+                "fresh": bool(chain.get("fresh")),
+                "probe_age_seconds": chain.get("probe_age_seconds"),
+                # A reused last-good row after an exhausted probe budget is not
+                # a fresh resolution; carry that distinction to consumers.
+                "stale": bool(chain.get("stale")),
+                "can_execute": False,
+            },
             "adapter_importable": probe.adapter_importable,
             "implementation_resolvable": probe.scorer_resolvable,
             "scorer_resolvable": bool(registered and probe.scorer_resolvable),
@@ -740,6 +777,13 @@ def _install_health_overlay() -> None:
             value = original_endpoint()
             if isinstance(value, dict):
                 base_payload.update(value)
+        # Bounded artifact-chain probe: one client and at most one resolver
+        # call per sport per TTL, only on this HTTP boundary.
+        try:
+            chain_probe = artifact_chain_snapshot(refresh=True)
+        except Exception:  # noqa: BLE001 - probing must never break /health
+            _LOGGER.warning("v17 artifact chain probe failed", exc_info=True)
+            chain_probe = artifact_chain_snapshot()
         bridges = team_event_bridge_health()
         return {
             **base_payload,
@@ -747,6 +791,8 @@ def _install_health_overlay() -> None:
             "runtime_generation": (
                 "V17_ACTIVE" if os.getenv("WOW_V17_ACTIVE", "0") == "1" else "V17_INACTIVE"
             ),
+            # Diagnostic only; no status or gate reads it.
+            "artifact_chain_probe_summary": artifact_chain_probe_summary(chain_probe),
             "team_event_bridges": bridges,
             "team_event_bridge_summary": {
                 "registered": sum(1 for value in bridges.values() if value["registered"]),
