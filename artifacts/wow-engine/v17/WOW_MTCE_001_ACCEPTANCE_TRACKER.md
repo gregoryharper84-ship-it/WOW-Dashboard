@@ -10,12 +10,15 @@ baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 prior_verified_head = 7203e07ac01639406924669f81bd1c03dcce9f23
-phase2_tip = 9517a06d89c9c147e457e440bffcc2d6fa3f2f4e
+phase2_implementation_tip = 9517a06d89c9c147e457e440bffcc2d6fa3f2f4e
+phase2_tip = ecd864a21e97c5f0ff3bf046cde7e8ae63757e81
 prior_exact_head_ci = GREEN (8 workflow families / 27 pass / 2 skip / 0 fail on 7203e07)
 phase2_local_pytest = 37 passed (trainer + cert + identity + POINTS capture)
-console_origin_tip_pre_phase2 = 3711f63916a32cc04863e433e75b9149483db43a
+phase2_exact_head_ci = PENDING_AFTER_PUSH_ecd864a
+console_origin_tip = 451a235
 console_live_url = https://wow-mtce-console.apps.grok.bot
-console_republish = PENDING_PARENT_PUBLISH_APP_AFTER_PHASE2_CONSOLE_COMMIT
+console_live_note = LIVE serves prior build; Phase 2 console tip 451a235 needs parent publish-app republish
+console_republish = PENDING_PARENT_PUBLISH_APP (tool unavailable on this subagent)
 ```
 
 | Deliverable | Owner | Status | Proof | Next action |
