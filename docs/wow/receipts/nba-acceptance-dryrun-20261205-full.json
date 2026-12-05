@@ -110,7 +110,7 @@
           {
             "audit_result": "BLOCKED",
             "blockers": [
-              "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+              "NBA_STARTING_ROTATION_NOT_CONFIRMED"
             ],
             "calibrated_lower_bound": null,
             "calibrated_probability": null,
@@ -129,13 +129,12 @@
             "detail": {
               "backend_route_status": "SPORT_SPECIFIC_TEAM_EVENT_BRIDGE_BLOCKED",
               "blockers": [
-                "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+                "NBA_STARTING_ROTATION_NOT_CONFIRMED"
               ],
               "can_execute": false,
               "candidate_family": "TEAM_EVENT",
               "candidate_removed": false,
               "candidate_state": "HELD_PENDING_MODEL_INPUTS",
-              "canonical_hydration_required": true,
               "code": "MODEL_INPUTS_INSUFFICIENT",
               "controlling_engine_identity": "LLP_TEAM_BETTING_ENGINE",
               "durable_retry_watcher_bound": true,
@@ -149,6 +148,40 @@
               "league": "NBA",
               "market_probability_substitution_allowed": false,
               "model_invoked": false,
+              "nba_receipt": {
+                "away_team_id": "espn-2",
+                "blockers": [
+                  "NBA_STARTING_ROTATION_NOT_CONFIRMED"
+                ],
+                "calibrated_lower_bound": null,
+                "calibrated_probability": null,
+                "calibrated_upper_bound": null,
+                "calibration_artifact_id": null,
+                "calibration_artifact_sha256": null,
+                "calibration_version": null,
+                "can_execute": false,
+                "certification_id": null,
+                "code": "MODEL_INPUTS_INSUFFICIENT",
+                "dataset_id": "sha256:8e2471a96a2fb944fb573679c481a0ff04956ea660c60348210f8fdfca4e8e9c",
+                "feature_as_of": "2026-12-05",
+                "feature_timestamp": "2026-12-05T04:29:40.038442+00:00",
+                "home_team_id": "espn-8",
+                "identity_provider": "SPORTSDATAVERSE_ESPN",
+                "identity_resolution": "SPORTSDATAVERSE_SCHEDULE_EXACT_TEAM_DATE_MATCH",
+                "model_artifact_id": null,
+                "model_artifact_sha256": null,
+                "model_artifact_version": null,
+                "official_event_id": "espn-401909452",
+                "probability_publishable": false,
+                "rank_eligible": false,
+                "raw_probability": null,
+                "research_receipt": null,
+                "source_snapshot_id": "sha256:fbcddbad274e35e94e4f08dbc0c834a575d54a3affa92c2c5ab6db5338367b01",
+                "source_snapshot_timestamp": "2026-12-05T04:29:39+00:00",
+                "sport": "NBA",
+                "status": "HOLD",
+                "typed_failure": "MODEL_INPUTS_INSUFFICIENT"
+              },
               "probability_package_present": false,
               "probability_publishable": false,
               "rank_eligible": false,
@@ -228,7 +261,7 @@
               }
             },
             "event_decision": "MODEL_INPUTS_INSUFFICIENT",
-            "event_key": "NBA:401909452",
+            "event_key": "NBA:espn-401909452",
             "internal_ceiling": "MODEL_INPUTS_INSUFFICIENT",
             "market_edge_status": "NOT_EVALUATED",
             "market_gate": "NOT_EVALUATED",
@@ -1469,11 +1502,11 @@
   },
   "can_execute": false,
   "event": {
-    "away_team": "BOS",
+    "away_team": "espn-2",
     "event_date": "2026-12-05",
-    "event_key": "NBA:401909452",
+    "event_key": "NBA:espn-401909452",
     "event_start_time_utc": "2026-12-06T00:30:00Z",
-    "home_team": "DET"
+    "home_team": "espn-8"
   },
   "presence": {
     "WOW_ACTION_API_KEY": true
@@ -1481,7 +1514,7 @@
   "score_can_execute": false,
   "score_row_summary": {
     "blockers": [
-      "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+      "NBA_STARTING_ROTATION_NOT_CONFIRMED"
     ],
     "can_execute": false,
     "code": "MODEL_INPUTS_INSUFFICIENT",
