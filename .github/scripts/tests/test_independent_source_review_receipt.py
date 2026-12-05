@@ -593,6 +593,29 @@ def test_artifact_checksum_is_verified_by_cli(tmp_path):
     assert result == 1
 
 
+def test_provider_advisory_policy_mode_is_accepted_and_verified():
+    policy = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822,
+        head_sha=HEAD,
+        head_ref="copilot/fix",
+        mode="provider_advisory",
+        run=PRODUCER_RUN,
+        now=NOW,
+    )
+    assert policy["mode"] == "provider_advisory"
+    assert policy["canary_scope"] is None
+    review.verify_qa_review_policy(
+        policy,
+        run=CONSUMER_RUN,
+        expected_repository=review.CANONICAL_REPOSITORY,
+        expected_pr_number=1822,
+        expected_head_sha=HEAD,
+        expected_attempt=1,
+        now=NOW,
+    )
+
+
 def qa_policy(mode="independent", *, now=NOW, event=None):
     run = PRODUCER_RUN if event is None else {**PRODUCER_RUN, "event": event}
     return review.build_qa_review_policy(
@@ -1026,6 +1049,9 @@ def test_workflow_integrates_read_only_review_in_protected_qa_boundary():
     assert "WOW_QA_INDEPENDENT_REVIEW_ACTIVE" in workflow
     assert "WOW_QA_INDEPENDENT_REVIEW_CANARY_PR" in workflow
     assert "WOW_QA_INDEPENDENT_REVIEW_CANARY_SHA" in workflow
+    assert "mode=provider_advisory" in workflow
+    assert "advisory_review=" in workflow
+    assert "QA_PROVIDER_ADVISORY_INFERENCE_ABSENT" in workflow
     assert "Select exact-head review policy" in workflow
     assert "wow-v17-qa-policy-${{ github.run_id }}-${{ github.run_attempt }}" in workflow
     assert "independent_review_canary" in workflow

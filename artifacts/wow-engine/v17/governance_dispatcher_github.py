@@ -778,6 +778,7 @@ def reconcile(
     controller_run_attempt: int = 1,
     source_sha: str,
     zero_credit_mode: bool = False,
+    provider_advisory_mode: bool = False,
 ) -> dict[str, Any]:
     if not SHA_RE.fullmatch(source_sha):
         raise DispatchError("CONTROLLER_SOURCE_SHA_INVALID")
@@ -795,6 +796,10 @@ def reconcile(
     _journal_key()
     if not isinstance(zero_credit_mode, bool):
         raise DispatchError("ZERO_CREDIT_POLICY_INVALID")
+    if not isinstance(provider_advisory_mode, bool):
+        raise DispatchError("PROVIDER_ADVISORY_POLICY_INVALID")
+    if zero_credit_mode and provider_advisory_mode:
+        raise DispatchError("REVIEW_POLICY_MODES_CONFLICT")
     owner_id, owner_login = _owner(client)
     workflows = list_workflows(client)
     wip_by_role = count_wip(client, workflows) if workflows else {role: 0 for role in WORKFLOWS}
@@ -837,6 +842,7 @@ def reconcile(
                 "available_roles": available_roles,
                 "completed_role_runs": {},
                 "zero_credit_mode": zero_credit_mode,
+                "provider_advisory_mode": provider_advisory_mode,
             }
             preflight = policy.classify_target(
                 **target_evidence,
@@ -1025,6 +1031,8 @@ def main() -> int:
         print(json.dumps({"action": "HOLD", "finding": "CONTROLLER_RUN_IDENTITY_INVALID"}))
         return 2
     try:
+        # WOW_QA_INDEPENDENT_REVIEW_ACTIVE now selects provider_advisory QA policy:
+        # external reviewer availability is advisory for dispatch, not a hard gate.
         result = reconcile(
             client=GitHub(token),
             input_pr=input_pr,
@@ -1033,6 +1041,7 @@ def main() -> int:
             controller_run_attempt=int(run_attempt),
             source_sha=source_sha,
             zero_credit_mode=(zero_credit_setting == "true"),
+            provider_advisory_mode=(paid_review_setting == "true"),
         )
     except DispatchError as exc:
         print(json.dumps({"action": "HOLD", "finding": str(exc), "can_execute": False}))

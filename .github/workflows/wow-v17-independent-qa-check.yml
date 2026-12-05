@@ -197,7 +197,10 @@ jobs:
             [ "${CANARY_REQUESTED:-false}" != "true" ] || { echo "::error::QA_ZERO_CREDIT_CANARY_CONFLICT"; exit 1; }
             mode=zero_credit
           elif [ "$global_active" = "true" ]; then
-            mode=independent
+            # Permanent #2136 path: WOW_QA_INDEPENDENT_REVIEW_ACTIVE selects
+            # provider_advisory (external Gemini/inference is optional evidence).
+            # Deterministic Decide must PASS without a review artifact; REJECT still HOLDs.
+            mode=provider_advisory
           elif [ "${CANARY_REQUESTED:-false}" = "true" ]; then
             [ "$EVENT" = "workflow_dispatch" ] || {
               echo "::error::QA_REVIEW_CANARY_REQUIRES_DISPATCH"; exit 1;
@@ -212,10 +215,15 @@ jobs:
           else
             mode=legacy
           fi
+          # review_active = mandatory semantic review (independent/canary only).
+          # advisory_review = optional Gemini attempt for provider_advisory.
           active=false
+          advisory=false
           [ "$mode" != "independent" ] && [ "$mode" != "canary" ] || active=true
+          [ "$mode" != "provider_advisory" ] || advisory=true
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "review_active=$active" >> "$GITHUB_OUTPUT"
+          echo "advisory_review=$advisory" >> "$GITHUB_OUTPUT"
           echo "global_review_active=$global_active" >> "$GITHUB_OUTPUT"
           echo "zero_credit_active=$zero_credit_active" >> "$GITHUB_OUTPUT"
 
@@ -292,21 +300,37 @@ jobs:
 
       - name: Require isolated adversarial-review credential
         id: review_credential
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' ||
+           steps.policy.outputs.advisory_review == 'true') &&
+          steps.readiness.outputs.ready == 'true' &&
+          (steps.policy.outputs.advisory_review == 'true' ||
+           !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
           KEY_PRESENT: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY != '' }}
+          ADVISORY_REVIEW: ${{ steps.policy.outputs.advisory_review }}
         run: |
           set -euo pipefail
-          [ "${KEY_PRESENT:-false}" = "true" ] || {
-            echo "::error::QA_REVIEW_PROVIDER_CREDENTIAL_MISSING"; exit 1;
-          }
+          if [ "${KEY_PRESENT:-false}" != "true" ]; then
+            if [ "${ADVISORY_REVIEW:-false}" = "true" ]; then
+              echo "::notice::QA_PROVIDER_ADVISORY_CREDENTIAL_ABSENT: skipping optional inference"
+              exit 1
+            fi
+            echo "::error::QA_REVIEW_PROVIDER_CREDENTIAL_MISSING"; exit 1
+          fi
 
       - name: Preflight independent semantic reviewer before inference
         id: preflight
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           !contains(steps.*.outcome, 'failure')) ||
+          (steps.policy.outputs.advisory_review == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           steps.review_credential.outcome == 'success')
         shell: bash
         env:
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
@@ -325,8 +349,14 @@ jobs:
 
       - name: Capture complete exact-head source evidence
         id: capture
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           !contains(steps.*.outcome, 'failure')) ||
+          (steps.policy.outputs.advisory_review == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           steps.review_credential.outcome == 'success')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -354,8 +384,14 @@ jobs:
 
       - name: Run isolated read-only Gemini semantic review
         id: review
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           !contains(steps.*.outcome, 'failure')) ||
+          (steps.policy.outputs.advisory_review == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           steps.review_credential.outcome == 'success')
         shell: bash
         env:
           WOW_QA_REVIEW_GEMINI_API_KEY: ${{ secrets.WOW_QA_REVIEW_GEMINI_API_KEY }}
@@ -371,8 +407,14 @@ jobs:
 
       - name: Recheck PR head and diff after review
         id: recheck
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           !contains(steps.*.outcome, 'failure')) ||
+          (steps.policy.outputs.advisory_review == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           steps.review_credential.outcome == 'success')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -395,8 +437,14 @@ jobs:
 
       - name: Build versioned exact-head review artifact
         id: source_review
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           !contains(steps.*.outcome, 'failure')) ||
+          (steps.policy.outputs.advisory_review == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           steps.review_credential.outcome == 'success')
         shell: bash
         env:
           RESULT: ${{ steps.review.outputs.structured_output }}
@@ -420,8 +468,14 @@ jobs:
 
       - name: Upload short-lived exact-head review receipt
         id: source_review_artifact
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.policy.outputs.review_active == 'true' && steps.readiness.outputs.ready == 'true' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          (steps.policy.outputs.review_active == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           !contains(steps.*.outcome, 'failure')) ||
+          (steps.policy.outputs.advisory_review == 'true' &&
+           steps.readiness.outputs.ready == 'true' &&
+           steps.review_credential.outcome == 'success')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wow-v17-independent-source-review-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -433,8 +487,11 @@ jobs:
 
       - name: Mint dedicated semantic reviewer App token
         id: reviewer_app
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.source_review_artifact.outputs.artifact-id != '' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          steps.source_review_artifact.outputs.artifact-id != '' &&
+          (steps.policy.outputs.advisory_review == 'true' ||
+           !contains(steps.*.outcome, 'failure'))
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.WOW_REVIEWER_APP_ID }}
@@ -444,8 +501,11 @@ jobs:
 
       - name: Submit Gemini App review at exact PR head
         id: reviewer_attest
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.source_review_artifact.outputs.artifact-id != '' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          steps.source_review_artifact.outputs.artifact-id != '' &&
+          (steps.policy.outputs.advisory_review == 'true' ||
+           !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -459,8 +519,11 @@ jobs:
 
       - name: Verify Gemini App attestation before QA decision
         id: reviewer_verify
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.source_review_artifact.outputs.artifact-id != '' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
+        if: >-
+          steps.source_review_artifact.outputs.artifact-id != '' &&
+          (steps.policy.outputs.advisory_review == 'true' ||
+           !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -474,7 +537,14 @@ jobs:
       - name: Decide at exact head (read-only)
         id: decide
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
-        if: steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')
+        if: >-
+          steps.target.outputs.pr_number != '' &&
+          steps.policy.outcome != 'failure' &&
+          steps.policy_receipt.outcome != 'failure' &&
+          steps.policy_artifact.outcome != 'failure' &&
+          steps.readiness.outcome != 'failure' &&
+          (steps.policy.outputs.mode == 'provider_advisory' ||
+           !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -509,6 +579,19 @@ jobs:
               --source-review-run-json "$RUNNER_TEMP/source-review-run.json"
               --source-review-artifact-id "$SOURCE_REVIEW_ARTIFACT_ID"
               --source-review-producer-context)
+          elif [ "${REVIEW_MODE:-}" = "provider_advisory" ]; then
+            # Optional advisory artifact: include when present; otherwise deterministic Decide.
+            if [[ "${SOURCE_REVIEW_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]] \
+                && [ -f "$RUNNER_TEMP/wow-v17-independent-source-review.json" ] \
+                && [ -f "$RUNNER_TEMP/source-review-run.json" ]; then
+              args+=(--source-review-json "$RUNNER_TEMP/wow-v17-independent-source-review.json"
+                --source-review-run-json "$RUNNER_TEMP/source-review-run.json"
+                --source-review-artifact-id "$SOURCE_REVIEW_ARTIFACT_ID"
+                --source-review-producer-context)
+              echo "::notice::QA_PROVIDER_ADVISORY_SOURCE_REVIEW_ATTACHED"
+            else
+              echo "::notice::QA_PROVIDER_ADVISORY_INFERENCE_ABSENT: proceeding with deterministic Decide"
+            fi
           else
             args+=(--legacy-review-policy)
           fi
@@ -552,6 +635,7 @@ jobs:
           REVIEWER_VERIFY_OUTCOME: ${{ steps.reviewer_verify.outcome }}
           DECIDE_OUTCOME: ${{ steps.decide.outcome }}
           DECIDE_COUNT: ${{ steps.decide.outputs.count }}
+          REVIEW_MODE: ${{ steps.policy.outputs.mode }}
         run: |
           set -euo pipefail
           if [ "${DECIDE_COUNT:-}" = "0" ] && [ "${DECIDE_OUTCOME:-}" = "success" ]; then
@@ -559,6 +643,12 @@ jobs:
           fi
           decision="$RUNNER_TEMP/decisions/decision-$PR_NUMBER.json"
           if [ ! -s "$decision" ]; then
+            # provider_advisory: advisory inference unavailability is not a fabricated
+            # execution failure; Decide should have run. If it did not, keep fail-closed
+            # only for policy/readiness/decide hard failures.
+            if [ "${REVIEW_MODE:-}" = "provider_advisory" ] && [ "${DECIDE_OUTCOME:-}" = "success" ]; then
+              echo "::error::QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING"; exit 1
+            fi
             failed_step=qa_decision_unavailable
             for step in readiness review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
               case "$step" in

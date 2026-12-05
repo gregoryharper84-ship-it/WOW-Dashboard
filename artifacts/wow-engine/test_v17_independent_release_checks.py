@@ -730,6 +730,104 @@ def test_decision_is_published_at_the_evaluated_sha_and_never_authorizes():
     assert ok["check_name"] == m.RELEASE_CHECK and ok["conclusion"] == "success" and "can_execute=false" in ok["summary"]
 
 
+def _provider_advisory_evidence(*, source_review=None, author="wow-engineering[bot]"):
+    ev = evidence(
+        independent_review_active=False,
+        source_review=source_review,
+        author=author,
+    )
+    ev["qa_review_policy"]["mode"] = "provider_advisory"
+    return ev
+
+
+def test_provider_advisory_passes_without_source_review_artifact():
+    ev = _provider_advisory_evidence(source_review=None)
+    assert m.qa_findings(ev) == []
+    with_qa(ev)
+    assert m.release_findings(ev, qa_app_id=QA_APP, release_app_id=REL_APP) == []
+    summary = m.decision("qa", [], ev)["summary"]
+    assert "PROVIDER-ADVISORY DETERMINISTIC QA" in summary
+    assert "no semantic review claimed" in summary
+
+
+def test_provider_advisory_rejects_when_source_review_decision_is_reject():
+    files = ["artifacts/wow-engine/v17/x.py"]
+    diff_sha = source_review.canonical_diff([{
+        "filename": files[0],
+        "previous_filename": None,
+        "status": "modified",
+        "patch": "@@ -1 +1 @@\n-old\n+new",
+        "additions": 1,
+        "deletions": 1,
+    }], expected_count=1)[1]
+    rejected = source_review_evidence(
+        files,
+        author="wow-engineering[bot]",
+        producer_context=True,
+        review_result={
+            "decision": "REJECT",
+            "summary": "A blocking security defect is present.",
+            "reviewed_head_sha": HEAD,
+            "reviewed_diff_sha256": diff_sha,
+            "reviewed_files": files,
+            "assessment": {
+                "source_review": "FAIL",
+                "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{
+                "severity": "high",
+                "file": files[0],
+                "detail": "Unsafe trust boundary.",
+                "evidence": "The handler accepts untrusted authority.",
+            }],
+        },
+    )
+    ev = _provider_advisory_evidence(source_review=rejected)
+    ev["source_review"]["producer_context"] = True
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_REJECTED" in m.qa_findings(ev)
+    with_qa(ev)
+    assert "RELEASE_QA_INDEPENDENT_SOURCE_REVIEW_REJECTED" in m.release_findings(
+        ev, qa_app_id=QA_APP, release_app_id=REL_APP,
+    )
+
+
+def test_provider_advisory_pass_artifact_is_advisory_not_authority():
+    review = source_review_evidence(
+        ["artifacts/wow-engine/v17/x.py"],
+        author="wow-engineering[bot]",
+        producer_context=True,
+    )
+    ev = _provider_advisory_evidence(source_review=review)
+    ev["source_review"]["producer_context"] = True
+    assert m.qa_findings(ev) == []
+    summary = m.decision("qa", [], ev)["summary"]
+    assert "PROVIDER-ADVISORY QA" in summary
+    assert "advisory source-review PASS" in summary
+    assert "not an independent semantic-review authority" in summary
+    out = m.decision("qa", [], ev)
+    assert out["can_execute"] is False and out["merge_or_release_authorized"] is False
+
+
+def test_provider_advisory_mode_conflict_when_mandatory_flag_true():
+    ev = _provider_advisory_evidence(source_review=None)
+    ev["independent_review_active"] = True
+    assert "QA_REVIEW_POLICY_MODE_CONFLICT" in m.qa_findings(ev)
+
+
+def test_provider_advisory_allowed_in_release_policy_set():
+    assert "provider_advisory" in m.QA_REVIEW_POLICY_MODES
+    ev = _provider_advisory_evidence(source_review=None)
+    with_qa(ev)
+    assert "RELEASE_QA_REVIEW_POLICY_INVALID" not in m.release_findings(
+        ev, qa_app_id=QA_APP, release_app_id=REL_APP,
+    )
+    ev["qa_review_policy"]["mode"] = "not_a_mode"
+    assert "RELEASE_QA_REVIEW_POLICY_INVALID" in m.release_findings(
+        ev, qa_app_id=QA_APP, release_app_id=REL_APP,
+    )
+
+
 # --- target resolution and evidence gathering ---------------------------------------
 
 
@@ -1026,12 +1124,17 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
         "Select exact-head review policy",
         "Build immutable QA review-policy receipt",
         "Upload immutable QA review-policy receipt",
-        "Decide at exact head (read-only)",
     ):
         # The empty-pr_number skip is unchanged; the added conjunct only makes
         # the step run less often (fail-fast under step-level isolation).
         assert steps[name]["if"] == (
             "steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')")
+    # provider_advisory Decide must still run when optional inference steps fail,
+    # so it uses an explicit hard-gate list instead of blanket step-failure contain.
+    decide_if = " ".join(str(steps["Decide at exact head (read-only)"]["if"]).split())
+    assert "steps.target.outputs.pr_number != ''" in decide_if
+    assert "steps.policy.outputs.mode == 'provider_advisory'" in decide_if
+    assert "!contains(steps.*.outcome, 'failure')" in decide_if
     # The original Release classifier already neutralizes a successful QA
     # job whose terminal outcome upload is deliberately skipped.
     assert steps["Upload terminal QA outcome"]["if"].startswith(
@@ -1157,6 +1260,29 @@ def test_zero_credit_gather_rejects_disallowed_file_operations(operation, previo
     else:
         assert ev["zero_credit_disallowed_file_operations"] == []
         assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in findings
+
+
+def test_provider_advisory_gather_tolerates_missing_source_review():
+    def unavailable(**_kwargs):
+        raise m._source_review_module.SourceReviewError(
+            "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING"
+        )
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,  # overridden by policy mode
+        source_review_resolver=unavailable,
+    )
+    assert ev["independent_review_active"] is False
+    assert ev["source_review"] is None
+    assert not any(err.startswith("SOURCE_REVIEW_UNAVAILABLE:") for err in ev["evidence_errors"])
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
 
 
 def test_gather_collects_exact_head_evidence():
@@ -1696,11 +1822,18 @@ def _run_decide(tmp, wf, routes, env_extra):
     env = dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", FAKE_GH_ROUTES=str(tmp / "routes.json"),
                FAKE_GH_LOG=str(tmp / "gh.log"), GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
                GITHUB_OUTPUT=str(tmp / "out.txt"), GITHUB_STEP_SUMMARY=str(tmp / "summary.md"), GH_TOKEN="read-only",
-               PR_NUMBER="7", HEAD_SHA=HEAD, REVIEW_ACTIVE="true", REVIEW_ACTIVATION="false",
+               PR_NUMBER="7", HEAD_SHA=HEAD,
+               REVIEW_ACTIVE=("true" if review_active else "false"),
+               REVIEW_MODE=review_mode, REVIEW_ACTIVATION="false",
                SOURCE_REVIEW_ARTIFACT_ID="99", SOURCE_QA_RUN_ID="12345", SOURCE_QA_RUN_ATTEMPT="1",
                PYTHONPATH=f"{tmp}{os.pathsep}{os.environ.get('PYTHONPATH', '')}",
                FAKE_SOURCE_REVIEW=json.dumps(source), FAKE_QA_POLICY=json.dumps(qa_policy))
     env.update(env_extra)
+    # Keep REVIEW_MODE aligned with any REVIEW_ACTIVE override from env_extra.
+    if "REVIEW_MODE" not in env_extra and "REVIEW_ACTIVE" in env_extra:
+        env["REVIEW_MODE"] = (
+            "independent" if env.get("REVIEW_ACTIVE") == "true" else env.get("REVIEW_MODE", "legacy")
+        )
     proc = subprocess.run(["bash", "-c", _step_script(wf, "Decide at exact head (read-only)")],
                           cwd=ROOT, env=env, capture_output=True, text=True)
     return proc, runner, env
@@ -2416,10 +2549,12 @@ def test_activated_qa_review_requires_its_separate_provider_credential():
 @pytest.mark.parametrize(
     ("global_active", "canary_requested", "canary_pr", "canary_sha", "event", "expected"),
     [
-        ("false", "false", "", "", "workflow_dispatch", ("legacy", "false")),
-        ("false", "true", "7", HEAD, "workflow_dispatch", ("canary", "true")),
-        ("true", "false", "", "", "workflow_run", ("independent", "true")),
-        ("true", "true", "7", HEAD, "workflow_dispatch", ("independent", "true")),
+        # expected: (mode, review_active, advisory_review)
+        ("false", "false", "", "", "workflow_dispatch", ("legacy", "false", "false")),
+        ("false", "true", "7", HEAD, "workflow_dispatch", ("canary", "true", "false")),
+        # WOW_QA_INDEPENDENT_REVIEW_ACTIVE permanently selects provider_advisory.
+        ("true", "false", "", "", "workflow_run", ("provider_advisory", "false", "true")),
+        ("true", "true", "7", HEAD, "workflow_dispatch", ("provider_advisory", "false", "true")),
     ],
 )
 def test_qa_review_policy_selector_is_scoped_and_staged(
@@ -2431,6 +2566,7 @@ def test_qa_review_policy_selector_is_scoped_and_staged(
         env=dict(
             os.environ,
             REVIEW_ACTIVATION=global_active,
+            ZERO_CREDIT_ACTIVATION="false",
             CANARY_REQUESTED=canary_requested,
             CANARY_PR=canary_pr,
             CANARY_SHA=canary_sha,
@@ -2444,7 +2580,11 @@ def test_qa_review_policy_selector_is_scoped_and_staged(
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert (values["mode"], values["review_active"]) == expected
+    assert (
+        values["mode"],
+        values["review_active"],
+        values["advisory_review"],
+    ) == expected
 
 
 @pytest.mark.parametrize(("event", "pr", "sha"), [
