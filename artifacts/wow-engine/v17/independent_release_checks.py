@@ -352,59 +352,40 @@ def gather(
             except (TypeError, ValueError):
                 errors.append("QA_REVIEW_POLICY_RUN_ID_INVALID")
     ev["independent_review_active"] = independent_review_active
-    if independent_review_active:
-        if source_review_data is not None:
-            ev["source_review"] = {
-                **source_review_data,
-                "producer_context": source_review_producer_context,
-            }
-        else:
-            try:
-                resolver = source_review_resolver or _source_review_module.resolve_current_source_review
-                ev["source_review"] = resolver(
-                    repository=repo,
-                    pr_number=pr_number,
-                    head_sha=str(ev["pr"]["head_sha"] or ""),
-                    head_ref=str(ev["pr"]["head_ref"] or ""),
-                    token=os.environ.get("GH_TOKEN", ""),
-                    expected_file_paths=ev["source_review_paths"],
-                    expected_workflow_run_id=source_review_run_id,
-                    expected_workflow_run_attempt=source_review_run_attempt,
-                )
-            except _source_review_module.SourceReviewError as exc:
-                ev["source_review"] = None
-                errors.append(f"SOURCE_REVIEW_UNAVAILABLE:{exc}")
-    elif mode == "provider_advisory":
-        # Advisory: attach a provided or resolvable artifact when present so a
-        # genuine REJECT remains an exact-head security veto. Absence is not an
-        # evidence error and must not become QA_INDEPENDENT_SOURCE_REVIEW_MISSING.
-        if source_review_data is not None:
-            ev["source_review"] = {
-                **source_review_data,
-                "producer_context": source_review_producer_context,
-            }
-        else:
-            try:
-                resolver = source_review_resolver or _source_review_module.resolve_current_source_review
-                ev["source_review"] = resolver(
-                    repository=repo,
-                    pr_number=pr_number,
-                    head_sha=str(ev["pr"]["head_sha"] or ""),
-                    head_ref=str(ev["pr"]["head_ref"] or ""),
-                    token=os.environ.get("GH_TOKEN", ""),
-                    expected_file_paths=ev["source_review_paths"],
-                    expected_workflow_run_id=source_review_run_id,
-                    expected_workflow_run_attempt=source_review_run_attempt,
-                )
-            except _source_review_module.SourceReviewError as exc:
-                ev["source_review"] = None
-                reason = str(exc)
-                if reason not in ADVISORY_ABSENT_SOURCE_REVIEW_REASONS:
-                    # Invalid checksum/provenance/diff inventory must not be
-                    # collapsed into "advisory inference absent".
-                    errors.append(f"SOURCE_REVIEW_UNAVAILABLE:{exc}")
-    else:
+    # Attach source-review evidence for mandatory modes and for provider_advisory.
+    # provider_advisory is selected from qa_review_policy.mode above; it is not an
+    # elif of `qa_review_policy is not None` and remains reachable whenever that
+    # policy mode is present. Absence is tolerated only in advisory mode.
+    attach_source_review = independent_review_active or mode == "provider_advisory"
+    if not attach_source_review:
         ev["source_review"] = None
+        return ev
+    if source_review_data is not None:
+        ev["source_review"] = {
+            **source_review_data,
+            "producer_context": source_review_producer_context,
+        }
+        return ev
+    try:
+        resolver = source_review_resolver or _source_review_module.resolve_current_source_review
+        ev["source_review"] = resolver(
+            repository=repo,
+            pr_number=pr_number,
+            head_sha=str(ev["pr"]["head_sha"] or ""),
+            head_ref=str(ev["pr"]["head_ref"] or ""),
+            token=os.environ.get("GH_TOKEN", ""),
+            expected_file_paths=ev["source_review_paths"],
+            expected_workflow_run_id=source_review_run_id,
+            expected_workflow_run_attempt=source_review_run_attempt,
+        )
+    except _source_review_module.SourceReviewError as exc:
+        ev["source_review"] = None
+        reason = str(exc)
+        if independent_review_active or reason not in ADVISORY_ABSENT_SOURCE_REVIEW_REASONS:
+            # Mandatory modes always record unavailability. Advisory mode also
+            # records invalid checksum/provenance/diff inventory — only true
+            # absence collapses to a silent omit.
+            errors.append(f"SOURCE_REVIEW_UNAVAILABLE:{exc}")
     return ev
 
 

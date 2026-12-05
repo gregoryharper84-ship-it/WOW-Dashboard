@@ -1296,6 +1296,59 @@ def test_provider_advisory_gather_tolerates_missing_source_review():
     assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
 
 
+def test_provider_advisory_gather_attaches_reject_when_policy_present():
+    """Regression for a false Gemini REJECT on #3038: provider_advisory must
+    still attach source_review when qa_review_policy is present so REJECT vetoes."""
+    files = ["artifacts/x.py"]
+    diff_sha = source_review.canonical_diff([{
+        "filename": files[0],
+        "previous_filename": None,
+        "status": "modified",
+        "patch": "@@ -1 +1 @@\n-old\n+new",
+        "additions": 1,
+        "deletions": 1,
+    }], expected_count=1)[1]
+    rejected = source_review_evidence(
+        files,
+        author="bot",
+        producer_context=True,
+        review_result={
+            "decision": "REJECT",
+            "summary": "A blocking security defect is present.",
+            "reviewed_head_sha": HEAD,
+            "reviewed_diff_sha256": diff_sha,
+            "reviewed_files": files,
+            "assessment": {
+                "source_review": "FAIL",
+                "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{
+                "severity": "high",
+                "file": files[0],
+                "detail": "Unsafe trust boundary.",
+                "evidence": "The handler accepts untrusted authority.",
+            }],
+        },
+    )
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_data=rejected,
+        source_review_producer_context=True,
+    )
+    assert ev["independent_review_active"] is False
+    assert isinstance(ev["source_review"], dict)
+    assert ev["source_review"]["artifact"]["review"]["decision"] == "REJECT"
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_REJECTED" in m.qa_findings(ev)
+
+
 @pytest.mark.parametrize("reason", [
     "SOURCE_REVIEW_ARTIFACT_CHECKSUM_MISMATCH",
     "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
