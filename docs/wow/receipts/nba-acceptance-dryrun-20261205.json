@@ -1,0 +1,348 @@
+{
+  "basketball_team_event_certification_replay": {
+    "automatic_certification": false,
+    "automatic_promotion": false,
+    "can_execute": false,
+    "error": null,
+    "http_status": 200,
+    "keys": [
+      "automatic_certification",
+      "automatic_promotion",
+      "can_execute",
+      "probability_publishable",
+      "sports",
+      "status",
+      "summary"
+    ],
+    "probability_publishable": false,
+    "sports": [
+      {
+        "blockers": [
+          "INDEPENDENT_CERTIFICATION_REVIEW_REQUIRED"
+        ],
+        "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+        "can_execute": false,
+        "certification_status": "SHADOW",
+        "independent_review_bound": false,
+        "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+        "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+        "probability_publishable": false,
+        "promotion_state": "INERT",
+        "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+        "sport": "NBA",
+        "status": "INDEPENDENT_REVIEW_REQUIRED"
+      },
+      {
+        "blockers": [
+          "INDEPENDENT_CERTIFICATION_REVIEW_REQUIRED"
+        ],
+        "calibrator_version": "WNBA_TEAM_EVENT_PLATT_V1_20261204T212921Z",
+        "can_execute": false,
+        "certification_status": "SHADOW",
+        "independent_review_bound": false,
+        "model_artifact_version": "WNBA_TEAM_EVENT_LOGISTIC_V1_20261204T212921Z",
+        "next_gate": "PREGAME_FEATURE_REPLAY_THEN_CERTIFICATION",
+        "probability_publishable": false,
+        "promotion_state": "INERT",
+        "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+        "sport": "WNBA",
+        "status": "INDEPENDENT_REVIEW_REQUIRED"
+      }
+    ],
+    "status": "BASKETBALL_CERTIFICATION_REPLAY_COMPLETE"
+  },
+  "can_execute": false,
+  "cron_run_ids": [
+    "crn-dc9oeiuk1f9s73fjgkr0-1796441983",
+    "crn-dc9oeiuk1f9s73fjgkr0-1796442192"
+  ],
+  "event": {
+    "away_team": "BOS",
+    "event_date": "2026-12-05",
+    "event_key": "NBA:401909452",
+    "event_start_time_utc": "2026-12-06T00:30:00Z",
+    "home_team": "DET"
+  },
+  "latest_score_blockers": [
+    "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+  ],
+  "presence": {
+    "WOW_ACTION_API_KEY": true
+  },
+  "score_can_execute": false,
+  "score_error": null,
+  "score_first_row": {
+    "audit_result": "BLOCKED",
+    "blockers": [
+      "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+    ],
+    "calibrated_probability": null,
+    "can_execute": false,
+    "code": "MODEL_INPUTS_INSUFFICIENT",
+    "detail": {
+      "backend_route_status": "SPORT_SPECIFIC_TEAM_EVENT_BRIDGE_BLOCKED",
+      "blockers": [
+        "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+      ],
+      "can_execute": false,
+      "candidate_family": "TEAM_EVENT",
+      "candidate_removed": false,
+      "candidate_state": "HELD_PENDING_MODEL_INPUTS",
+      "canonical_hydration_required": true,
+      "code": "MODEL_INPUTS_INSUFFICIENT",
+      "controlling_engine_identity": "LLP_TEAM_BETTING_ENGINE",
+      "durable_retry_watcher_bound": true,
+      "failed_contract_scope": [
+        "CONTROLLING_SPECIALIST"
+      ],
+      "generic_reasoning_substitution_allowed": false,
+      "global_terminal_authority": "V17_TERMINAL_REDUCER",
+      "global_terminal_reducer": "V17_TERMINAL_REDUCER",
+      "host_terminal_authority": false,
+      "league": "NBA",
+      "market_probability_substitution_allowed": false,
+      "model_invoked": false,
+      "probability_package_present": false,
+      "probability_publishable": false
+    },
+    "detail_keys": [
+      "backend_route_status",
+      "blockers",
+      "can_execute",
+      "candidate_family",
+      "candidate_removed",
+      "candidate_state",
+      "canonical_hydration_required",
+      "code",
+      "controlling_engine_identity",
+      "durable_retry_watcher_bound",
+      "failed_contract_scope",
+      "generic_reasoning_substitution_allowed",
+      "global_terminal_authority",
+      "global_terminal_reducer",
+      "host_terminal_authority",
+      "league",
+      "market_probability_substitution_allowed",
+      "model_invoked",
+      "probability_package_present",
+      "probability_publishable",
+      "rank_eligible",
+      "recoverable_hold",
+      "requester_host_identity",
+      "retry_required",
+      "retry_trigger",
+      "retry_watcher_cadence_minutes",
+      "retry_watcher_mode",
+      "retry_watcher_workflow",
+      "sport",
+      "sport_parity_contract",
+      "universal_governance_preflight",
+      "universal_governance_profile"
+    ],
+    "event_decision": "MODEL_INPUTS_INSUFFICIENT",
+    "event_key": "NBA:401909452",
+    "internal_ceiling": "MODEL_INPUTS_INSUFFICIENT",
+    "objective_lane": "OUTRIGHT_WIN_PROBABILITY",
+    "probability_gate": "BLOCKED",
+    "probability_publishable": false,
+    "sporting_probability_status": "NOT_COMPLETED",
+    "terminal_status": "HELD"
+  },
+  "score_http": 200,
+  "score_row_summary": {
+    "blockers": [
+      "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+    ],
+    "can_execute": false,
+    "code": "MODEL_INPUTS_INSUFFICIENT",
+    "event_decision": "MODEL_INPUTS_INSUFFICIENT",
+    "probability_publishable": false,
+    "terminal_status": "HELD"
+  },
+  "score_top": {
+    "can_execute": false,
+    "rows": [
+      {
+        "audit_result": "BLOCKED",
+        "blockers": [
+          "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+        ],
+        "calibrated_lower_bound": null,
+        "calibrated_probability": null,
+        "calibrated_upper_bound": null,
+        "can_execute": false,
+        "card_admission_blockers": [
+          "CARD_ADMISSION:TERMINAL_NOT_COMPLETED",
+          "CARD_ADMISSION:RANK_INELIGIBLE",
+          "CARD_ADMISSION:PROBABILITY_NOT_PUBLISHABLE",
+          "CARD_ADMISSION:PREDICTION_ID_MISSING",
+          "CARD_ADMISSION:SELECTION_MISSING"
+        ],
+        "card_admission_eligible": false,
+        "card_admission_receipt": null,
+        "code": "MODEL_INPUTS_INSUFFICIENT",
+        "detail": {
+          "backend_route_status": "SPORT_SPECIFIC_TEAM_EVENT_BRIDGE_BLOCKED",
+          "blockers": [
+            "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+          ],
+          "can_execute": false,
+          "candidate_family": "TEAM_EVENT",
+          "candidate_removed": false,
+          "candidate_state": "HELD_PENDING_MODEL_INPUTS",
+          "canonical_hydration_required": true,
+          "code": "MODEL_INPUTS_INSUFFICIENT",
+          "controlling_engine_identity": "LLP_TEAM_BETTING_ENGINE",
+          "durable_retry_watcher_bound": true,
+          "failed_contract_scope": [
+            "CONTROLLING_SPECIALIST"
+          ],
+          "generic_reasoning_substitution_allowed": false,
+          "global_terminal_authority": "V17_TERMINAL_REDUCER",
+          "global_terminal_reducer": "V17_TERMINAL_REDUCER",
+          "host_terminal_authority": false,
+          "league": "NBA",
+          "market_probability_substitution_allowed": false,
+          "model_invoked": false,
+          "probability_package_present": false,
+          "probability_publishable": false,
+          "rank_eligible": false,
+          "recoverable_hold": true,
+          "requester_host_identity": "WOW_BETTING_ENGINE",
+          "retry_required": true,
+          "retry_trigger": "REQUIRED_MODEL_INPUTS_AVAILABLE",
+          "retry_watcher_cadence_minutes": 60,
+          "retry_watcher_mode": "HOURLY_CANONICAL_FULL_SLATE_REFRESH",
+          "retry_watcher_workflow": "wow-v17-team-event-recoverable-refresh.yml",
+          "sport": "NBA",
+          "sport_parity_contract": {
+            "bridge_registered": true,
+            "calibration_dependency_satisfied": false,
+            "calibration_mode": "UNAVAILABLE",
+            "can_execute": false,
+            "canonical_identity_required": true,
+            "cataloged": true,
+            "certification_identity_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+            "certification_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+            "contract_version": "V17_TEAM_EVENT_SPORT_PARITY_V1",
+            "development_status": "CANDIDATE_PIPELINE_PRESENT",
+            "discovery_required": true,
+            "generic_reasoning_substitution_allowed": false,
+            "global_terminal_authority": "V17_TERMINAL_REDUCER",
+            "governance_profile_installed": true,
+            "hydration_dependency_satisfied": false,
+            "hydration_owner": "MODEL_DEVELOPMENT_LANE",
+            "market_probability_substitution_allowed": false,
+            "model_capability_ready": false,
+            "operational_certification_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+            "operational_readiness_status": "REGISTERED_NOT_READY",
+            "publication_is_row_scoped": true,
+            "rank_metric": "GOVERNED_CALIBRATED_LOWER_BOUND_WHERE_LANE_CONTRACT_REQUIRES",
+            "readiness_blockers": [
+              "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+              "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+            ],
+            "readiness_contract_version": "V17_TEAM_EVENT_OPERATIONAL_READINESS_V1",
+            "request_evidence_injection_supported": true,
+            "request_scoring_path_ready": false,
+            "required_input_contract": [
+              "official_event_id",
+              "home_team",
+              "away_team",
+              "injury_report",
+              "expected_starters_rotation",
+              "rest_back_to_back",
+              "settlement_basis"
+            ],
+            "runtime_artifact_certification_status": "NOT_APPLICABLE",
+            "scorer_resolvable": true,
+            "sport": "NBA"
+          },
+          "universal_governance_preflight": {
+            "code": "PASS",
+            "sport": "NBA",
+            "status": "PASS"
+          },
+          "universal_governance_profile": {
+            "can_execute": false,
+            "evidence_families": [
+              "official_event_id",
+              "home_team",
+              "away_team",
+              "injury_report",
+              "expected_starters_rotation",
+              "rest_back_to_back",
+              "settlement_basis"
+            ],
+            "outcome_space": "HOME_AWAY",
+            "probability_market_independent": true,
+            "requires_participant_role_for_upset": true,
+            "settlement_contract": "FULL_GAME_INCLUDING_OVERTIME",
+            "sport": "NBA",
+            "terminal_authority": "V17_TERMINAL_REDUCER"
+          }
+        },
+        "event_decision": "MODEL_INPUTS_INSUFFICIENT",
+        "event_key": "NBA:401909452",
+        "internal_ceiling": "MODEL_INPUTS_INSUFFICIENT",
+        "market_edge_status": "NOT_EVALUATED",
+        "market_gate": "NOT_EVALUATED",
+        "objective_lane": "OUTRIGHT_WIN_PROBABILITY",
+        "probability_gate": "BLOCKED",
+        "probability_publishable": false,
+        "rank_eligible": false,
+        "research_run_id": "v17-acceptance-nba-dryrun-20261205",
+        "sporting_probability_status": "NOT_COMPLETED",
+        "terminal_status": "HELD"
+      }
+    ]
+  },
+  "team_event_certification_replay": {
+    "automatic_certification": false,
+    "automatic_promotion": false,
+    "can_execute": false,
+    "error": null,
+    "http_status": 200,
+    "keys": [
+      "automatic_certification",
+      "automatic_promotion",
+      "can_execute",
+      "candidate_lanes",
+      "nba_team_event_replay",
+      "probability_publishable",
+      "sports",
+      "status",
+      "summary"
+    ],
+    "nba_replay": {
+      "blockers": [
+        "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE",
+        "SOURCE_PROVENANCE_NOT_CERTIFIED"
+      ],
+      "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+      "can_execute": false,
+      "capability_status": null,
+      "exact_bundle_match": false,
+      "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+      "next_gate": "PERSIST_ARTIFACT_CORPUS_AND_TRAINING_CODE_BINDING; PERSIST_CALIBRATOR_CHECKSUM_AND_WALK_FORWARD_FIT_EVIDENCE; ADD_EVENT_START_AND_OFFICIAL_SETTLEMENT_ATTESTATION; THEN_INDEPENDENT_SIRT_REVIEW",
+      "numerical_replay_status": "PASS",
+      "probability_publishable": false,
+      "reason_code": null,
+      "status": "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE"
+    },
+    "probability_publishable": false,
+    "status": "CERTIFICATION_REPLAY_COMPLETE",
+    "summary": {
+      "blocked_candidate_lanes": 19,
+      "candidate_bound_evidence_pass_lanes": 0,
+      "candidate_lanes": 19,
+      "cataloged_sports": 13,
+      "nba_team_event_exact_bundle_match": false,
+      "nba_team_event_numerical_replay_status": "PASS",
+      "nba_team_event_replay_status": "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE",
+      "production_model_present": 2,
+      "research_pass_candidate_lanes": 13,
+      "sports_with_replay_pass_lane": 0
+    }
+  }
+}

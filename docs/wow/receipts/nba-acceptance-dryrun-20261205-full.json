@@ -1,0 +1,1492 @@
+{
+  "base_url": "https://wow-governed-probability-engine.onrender.com",
+  "calls": {
+    "basketball_team_event_certification_replay": {
+      "body": {
+        "automatic_certification": false,
+        "automatic_promotion": false,
+        "can_execute": false,
+        "probability_publishable": false,
+        "sports": [
+          {
+            "artifact_checksum": "90023e9e95c9ea3e2c7f029fe57fc0711c8b285fca6568184c0dc4397f89f450",
+            "artifact_id": "edbadf70-15af-41a1-a4f1-e9ed64fc0527",
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "INDEPENDENT_CERTIFICATION_REVIEW_REQUIRED"
+            ],
+            "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+            "can_execute": false,
+            "certification_status": "SHADOW",
+            "challenger": {
+              "artifact_checksum": "e5d8ae69418b36fe260fac5ea7bac2b1f28bb2f05ec98b922569b5b6a2cca4be",
+              "automatic_promotion": false,
+              "blockers": [],
+              "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261204T212909Z",
+              "can_execute": false,
+              "created_at": "2026-12-04T21:29:12.585581+00:00",
+              "evaluated_separately": true,
+              "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261204T212909Z",
+              "probability_publishable": false,
+              "registered": false,
+              "status": "CHALLENGER_EVIDENCE_COMPLETE"
+            },
+            "holdout_brier": 0.228574121417443,
+            "holdout_rows": 1805,
+            "independent_review_bound": false,
+            "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "promotion_state": "INERT",
+            "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+            "registered_model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+            "sport": "NBA",
+            "status": "INDEPENDENT_REVIEW_REQUIRED",
+            "training_rows": 7200
+          },
+          {
+            "artifact_checksum": "718e115248e7794c5a11612e733f81badd4e18cf9a6d75f6e71da8e1623c6bfc",
+            "artifact_id": "50648bec-453e-4241-9a18-7d232f29b543",
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "INDEPENDENT_CERTIFICATION_REVIEW_REQUIRED"
+            ],
+            "calibrator_version": "WNBA_TEAM_EVENT_PLATT_V1_20261204T212921Z",
+            "can_execute": false,
+            "certification_status": "SHADOW",
+            "challenger": {
+              "artifact_checksum": "d535de565a43d2830c0e0c4d9535e119ddc966b9a2c4199298590fc3e27a06c1",
+              "automatic_promotion": false,
+              "blockers": [],
+              "calibrator_version": "WNBA_TEAM_EVENT_PLATT_V1_20261204T133402Z",
+              "can_execute": false,
+              "created_at": "2026-12-04T13:34:03.888336+00:00",
+              "evaluated_separately": true,
+              "model_artifact_version": "WNBA_TEAM_EVENT_LOGISTIC_V1_20261204T133402Z",
+              "probability_publishable": false,
+              "registered": false,
+              "status": "CHALLENGER_EVIDENCE_COMPLETE"
+            },
+            "holdout_brier": 0.224529147245485,
+            "holdout_rows": 432,
+            "independent_review_bound": false,
+            "model_artifact_version": "WNBA_TEAM_EVENT_LOGISTIC_V1_20261204T212921Z",
+            "next_gate": "PREGAME_FEATURE_REPLAY_THEN_CERTIFICATION",
+            "probability_publishable": false,
+            "promotion_state": "INERT",
+            "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+            "registered_model_artifact_version": "WNBA_TEAM_EVENT_LOGISTIC_V1_20261204T212921Z",
+            "sport": "WNBA",
+            "status": "INDEPENDENT_REVIEW_REQUIRED",
+            "training_rows": 1712
+          }
+        ],
+        "status": "BASKETBALL_CERTIFICATION_REPLAY_COMPLETE",
+        "summary": {
+          "already_certified": 0,
+          "artifacts_present": 2,
+          "blocked": 0,
+          "calibrators_bound": 2,
+          "challengers_unregistered": 2,
+          "independent_review_required": 2,
+          "registered_artifact_missing": 0,
+          "registered_bindings": 2,
+          "replay_pass": 0,
+          "sports": 2
+        }
+      },
+      "error": null,
+      "http_status": 200
+    },
+    "score_team_event_request": {
+      "body": {
+        "can_execute": false,
+        "card_pool_status": "NONE_QUALIFIED",
+        "ok": false,
+        "reconciliation_pass": true,
+        "rows": [
+          {
+            "audit_result": "BLOCKED",
+            "blockers": [
+              "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+            ],
+            "calibrated_lower_bound": null,
+            "calibrated_probability": null,
+            "calibrated_upper_bound": null,
+            "can_execute": false,
+            "card_admission_blockers": [
+              "CARD_ADMISSION:TERMINAL_NOT_COMPLETED",
+              "CARD_ADMISSION:RANK_INELIGIBLE",
+              "CARD_ADMISSION:PROBABILITY_NOT_PUBLISHABLE",
+              "CARD_ADMISSION:PREDICTION_ID_MISSING",
+              "CARD_ADMISSION:SELECTION_MISSING"
+            ],
+            "card_admission_eligible": false,
+            "card_admission_receipt": null,
+            "code": "MODEL_INPUTS_INSUFFICIENT",
+            "detail": {
+              "backend_route_status": "SPORT_SPECIFIC_TEAM_EVENT_BRIDGE_BLOCKED",
+              "blockers": [
+                "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+              ],
+              "can_execute": false,
+              "candidate_family": "TEAM_EVENT",
+              "candidate_removed": false,
+              "candidate_state": "HELD_PENDING_MODEL_INPUTS",
+              "canonical_hydration_required": true,
+              "code": "MODEL_INPUTS_INSUFFICIENT",
+              "controlling_engine_identity": "LLP_TEAM_BETTING_ENGINE",
+              "durable_retry_watcher_bound": true,
+              "failed_contract_scope": [
+                "CONTROLLING_SPECIALIST"
+              ],
+              "generic_reasoning_substitution_allowed": false,
+              "global_terminal_authority": "V17_TERMINAL_REDUCER",
+              "global_terminal_reducer": "V17_TERMINAL_REDUCER",
+              "host_terminal_authority": false,
+              "league": "NBA",
+              "market_probability_substitution_allowed": false,
+              "model_invoked": false,
+              "probability_package_present": false,
+              "probability_publishable": false,
+              "rank_eligible": false,
+              "recoverable_hold": true,
+              "requester_host_identity": "WOW_BETTING_ENGINE",
+              "retry_required": true,
+              "retry_trigger": "REQUIRED_MODEL_INPUTS_AVAILABLE",
+              "retry_watcher_cadence_minutes": 60,
+              "retry_watcher_mode": "HOURLY_CANONICAL_FULL_SLATE_REFRESH",
+              "retry_watcher_workflow": "wow-v17-team-event-recoverable-refresh.yml",
+              "sport": "NBA",
+              "sport_parity_contract": {
+                "bridge_registered": true,
+                "calibration_dependency_satisfied": false,
+                "calibration_mode": "UNAVAILABLE",
+                "can_execute": false,
+                "canonical_identity_required": true,
+                "cataloged": true,
+                "certification_identity_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+                "certification_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+                "contract_version": "V17_TEAM_EVENT_SPORT_PARITY_V1",
+                "development_status": "CANDIDATE_PIPELINE_PRESENT",
+                "discovery_required": true,
+                "generic_reasoning_substitution_allowed": false,
+                "global_terminal_authority": "V17_TERMINAL_REDUCER",
+                "governance_profile_installed": true,
+                "hydration_dependency_satisfied": false,
+                "hydration_owner": "MODEL_DEVELOPMENT_LANE",
+                "market_probability_substitution_allowed": false,
+                "model_capability_ready": false,
+                "operational_certification_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+                "operational_readiness_status": "REGISTERED_NOT_READY",
+                "publication_is_row_scoped": true,
+                "rank_metric": "GOVERNED_CALIBRATED_LOWER_BOUND_WHERE_LANE_CONTRACT_REQUIRES",
+                "readiness_blockers": [
+                  "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+                  "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+                ],
+                "readiness_contract_version": "V17_TEAM_EVENT_OPERATIONAL_READINESS_V1",
+                "request_evidence_injection_supported": true,
+                "request_scoring_path_ready": false,
+                "required_input_contract": [
+                  "official_event_id",
+                  "home_team",
+                  "away_team",
+                  "injury_report",
+                  "expected_starters_rotation",
+                  "rest_back_to_back",
+                  "settlement_basis"
+                ],
+                "runtime_artifact_certification_status": "NOT_APPLICABLE",
+                "scorer_resolvable": true,
+                "sport": "NBA"
+              },
+              "universal_governance_preflight": {
+                "code": "PASS",
+                "sport": "NBA",
+                "status": "PASS"
+              },
+              "universal_governance_profile": {
+                "can_execute": false,
+                "evidence_families": [
+                  "official_event_id",
+                  "home_team",
+                  "away_team",
+                  "injury_report",
+                  "expected_starters_rotation",
+                  "rest_back_to_back",
+                  "settlement_basis"
+                ],
+                "outcome_space": "HOME_AWAY",
+                "probability_market_independent": true,
+                "requires_participant_role_for_upset": true,
+                "settlement_contract": "FULL_GAME_INCLUDING_OVERTIME",
+                "sport": "NBA",
+                "terminal_authority": "V17_TERMINAL_REDUCER"
+              }
+            },
+            "event_decision": "MODEL_INPUTS_INSUFFICIENT",
+            "event_key": "NBA:401909452",
+            "internal_ceiling": "MODEL_INPUTS_INSUFFICIENT",
+            "market_edge_status": "NOT_EVALUATED",
+            "market_gate": "NOT_EVALUATED",
+            "objective_lane": "OUTRIGHT_WIN_PROBABILITY",
+            "probability_gate": "BLOCKED",
+            "probability_publishable": false,
+            "rank_eligible": false,
+            "research_run_id": "v17-acceptance-nba-dryrun-20261205",
+            "sporting_probability_status": "NOT_COMPLETED",
+            "terminal_status": "HELD"
+          }
+        ],
+        "rows_card_admissible": 0,
+        "rows_completed": 0,
+        "rows_held": 1,
+        "rows_in": 1,
+        "run_status": "BLOCKED"
+      },
+      "error": null,
+      "http_status": 200
+    },
+    "team_event_certification_replay": {
+      "body": {
+        "automatic_certification": false,
+        "automatic_promotion": false,
+        "can_execute": false,
+        "candidate_lanes": [
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "9c3d365c-1347-42e0-ad1e-811554a7cd1d",
+            "lane_id": "NBA:NBA:NBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "league": "NBA",
+            "model_artifact_version": "NBA_DYNAMIC_TEAM_STATE_LOGIT_V2_341a4e89c06df0ff_4d5eedd375f7",
+            "model_family": "NBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "NBA",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "425d1f86-3976-4489-bf88-be751d37bae1",
+            "lane_id": "WNBA:WNBA:WNBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "league": "WNBA",
+            "model_artifact_version": "WNBA_DYNAMIC_TEAM_STATE_LOGIT_V2_db50f9149058ce3e_4d5eedd375f7",
+            "model_family": "WNBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "next_gate": "PREGAME_FEATURE_REPLAY_THEN_CERTIFICATION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "WNBA",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "591d5478-4df1-436f-8d9c-f63f940c3354",
+            "lane_id": "NCAAF:NCAAF:NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "league": "NCAAF",
+            "model_artifact_version": "NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2_1f1807aa00909181_773b613d5421",
+            "model_family": "NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "next_gate": "FITTED_ARTIFACT_AND_CALIBRATOR_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "NCAAF",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "b1220de9-f61a-44c1-b58c-3a1476e71751",
+            "lane_id": "NCAAF:NCAAF:NCAAF_RESULT_FORM_LOGIT_V1",
+            "league": "NCAAF",
+            "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_40eda0f53846852e_4d5eedd375f7",
+            "model_family": "NCAAF_RESULT_FORM_LOGIT_V1",
+            "next_gate": "FITTED_ARTIFACT_AND_CALIBRATOR_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "RECONSTRUCTED_PRIOR_RESULTS_PROVENANCE_READY",
+            "sport": "NCAAF",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "646c13c3-7353-41d5-9640-4bdbaa90e970",
+            "lane_id": "NCAAB:NCAAB:NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "league": "NCAAB",
+            "model_artifact_version": "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2_34b04575f768c743_4d5eedd375f7",
+            "model_family": "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "NCAAB",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "5170a9d4-4e71-48b3-a9d0-3869f740c5c4",
+            "lane_id": "NCAAB:NCAAB:NCAAB_RESULT_FORM_LOGIT_V1",
+            "league": "NCAAB",
+            "model_artifact_version": "NCAAB_RESULT_FORM_LOGIT_V1_c5e99b10dbb4b676_ccc9b628a531",
+            "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "CC_BY_4_0_PROVENANCE_READY",
+            "sport": "NCAAB",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "eabaf59b-0b3a-4d80-aad9-ec697253d368",
+            "lane_id": "NHL:NHL:NHL_REGULAR_SEASON_LOGISTIC_V1",
+            "league": "NHL",
+            "model_artifact_version": "NHL_RS_LOGISTIC_V1-5528ab8891df79fd-2864b371395f",
+            "model_family": "NHL_REGULAR_SEASON_LOGISTIC_V1",
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "NHL",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "b2b0a354-9108-4ef2-8d79-493e618074f9",
+            "lane_id": "SOCCER:BUNDESLIGA:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_BUNDESLIGA",
+            "league": "BUNDESLIGA",
+            "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_BUNDESLIGA_d12ac0881ca7dec8_ccc9b628a531",
+            "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_BUNDESLIGA",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+            "sport": "SOCCER",
+            "status": "RESEARCH_SCREEN_FAILED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "29b9efd3-66b5-480e-9d25-967a9d182f37",
+            "lane_id": "SOCCER:BUNDESLIGA:SOCCER_BUNDESLIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+            "league": "BUNDESLIGA",
+            "model_artifact_version": "SOCCER_BUNDESLIGA_DYNAMIC_TEAM_STATE_1X2_V2_a5634885eca9bc32_4d5eedd375f7",
+            "model_family": "SOCCER_BUNDESLIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "REQUIRED",
+            "sport": "SOCCER",
+            "status": "RESEARCH_SCREEN_FAILED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "23ca8074-8955-4bb2-ba16-b5ec472343b7",
+            "lane_id": "SOCCER:EPL:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+            "league": "EPL",
+            "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL_db7af501d4270481_ccc9b628a531",
+            "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "e0b794f7-822e-4e5c-9f52-3a9d55a51ade",
+            "lane_id": "SOCCER:EPL:SOCCER_EPL_DYNAMIC_TEAM_STATE_1X2_V2",
+            "league": "EPL",
+            "model_artifact_version": "SOCCER_EPL_DYNAMIC_TEAM_STATE_1X2_V2_7bfaff6e35a13d3c_4d5eedd375f7",
+            "model_family": "SOCCER_EPL_DYNAMIC_TEAM_STATE_1X2_V2",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "250eefc9-ec8d-4d6a-bcbf-94f865475e5c",
+            "lane_id": "SOCCER:LALIGA:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA",
+            "league": "LALIGA",
+            "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA_bfa7f29bf268bec2_ccc9b628a531",
+            "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "96557186-e424-4c58-afff-3a19a9487297",
+            "lane_id": "SOCCER:LALIGA:SOCCER_LALIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+            "league": "LALIGA",
+            "model_artifact_version": "SOCCER_LALIGA_DYNAMIC_TEAM_STATE_1X2_V2_184ab9b54fdf02e8_4d5eedd375f7",
+            "model_family": "SOCCER_LALIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "3fef1909-5b6d-4c3a-aa56-31ae46a456b5",
+            "lane_id": "SOCCER:LIGUE_1:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1",
+            "league": "LIGUE_1",
+            "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1_1e82515d5b583800_ccc9b628a531",
+            "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "c4c3a553-040d-4599-b000-be71f70faadd",
+            "lane_id": "SOCCER:LIGUE_1:SOCCER_LIGUE_1_DYNAMIC_TEAM_STATE_1X2_V2",
+            "league": "LIGUE_1",
+            "model_artifact_version": "SOCCER_LIGUE_1_DYNAMIC_TEAM_STATE_1X2_V2_c01c0d0538be25ec_4d5eedd375f7",
+            "model_family": "SOCCER_LIGUE_1_DYNAMIC_TEAM_STATE_1X2_V2",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "REQUIRED",
+            "sport": "SOCCER",
+            "status": "RESEARCH_SCREEN_FAILED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "946cb943-a2b1-4398-85a1-22eccf9f5f8f",
+            "lane_id": "SOCCER:SERIE_A:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_SERIE_A",
+            "league": "SERIE_A",
+            "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_SERIE_A_f4d82aad809ea35b_ccc9b628a531",
+            "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_SERIE_A",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+            "sport": "SOCCER",
+            "status": "RESEARCH_SCREEN_FAILED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "40c25b8b-2a72-4390-a07e-575f600aaba3",
+            "lane_id": "SOCCER:SERIE_A:SOCCER_SERIE_A_DYNAMIC_TEAM_STATE_1X2_V2",
+            "league": "SERIE_A",
+            "model_artifact_version": "SOCCER_SERIE_A_DYNAMIC_TEAM_STATE_1X2_V2_dc06f870734d3de0_4d5eedd375f7",
+            "model_family": "SOCCER_SERIE_A_DYNAMIC_TEAM_STATE_1X2_V2",
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": true,
+            "source_review_status": "REQUIRED",
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "8edc2ac2-6e2d-4a18-b99c-aee2555a0546",
+            "lane_id": "TENNIS:ATP:TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
+            "league": "ATP",
+            "model_artifact_version": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP_4cb0f26eda5a7747_ccc9b628a531",
+            "model_family": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
+            "next_gate": "RETIREMENT_AWARE_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "CC_BY_4_0_PROVENANCE_READY",
+            "sport": "TENNIS",
+            "status": "RESEARCH_SCREEN_FAILED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED",
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "0e918b2c-9bdc-4bf6-8604-2c187abe1644",
+            "lane_id": "TENNIS:WTA:TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA",
+            "league": "WTA",
+            "model_artifact_version": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA_56f7da070969d824_ccc9b628a531",
+            "model_family": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA",
+            "next_gate": "RETIREMENT_AWARE_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "CC_BY_4_0_PROVENANCE_READY",
+            "sport": "TENNIS",
+            "status": "RESEARCH_SCREEN_FAILED"
+          }
+        ],
+        "nba_team_event_replay": {
+          "artifact_checksum": "90023e9e95c9ea3e2c7f029fe57fc0711c8b285fca6568184c0dc4397f89f450",
+          "artifact_integrity_valid": true,
+          "artifact_ready": false,
+          "automatic_certification": false,
+          "automatic_promotion": false,
+          "blockers": [
+            "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE",
+            "SOURCE_PROVENANCE_NOT_CERTIFIED"
+          ],
+          "calibrated_holdout_metrics": {
+            "calibrated_brier": 0.2286150078838546,
+            "calibrated_log_loss": 0.6486607098876953,
+            "calibration_bias": -0.0027021706353809673,
+            "can_execute": false,
+            "holdout_end_date": "2026-11-23",
+            "holdout_rows": 1805,
+            "holdout_start_date": "2025-03-28",
+            "mean_calibrated_probability": 0.5435582171762534,
+            "observed_home_win_rate": 0.5462603878116343,
+            "publication_authorized": false
+          },
+          "calibration_metrics": {
+            "brier": 0.232067902425832,
+            "calibration_bias": -0.0400046910886648,
+            "ece": 0.0455455226931084,
+            "log_loss": 0.656105447538252
+          },
+          "calibration_row_count": 7043,
+          "calibrator_checksum_persisted": true,
+          "calibrator_fit_cohort_metadata_valid": true,
+          "calibrator_fit_evidence_ready": true,
+          "calibrator_fit_replay_metrics": {
+            "brier": 0.23206790242583206,
+            "calibration_bias": -0.04000469108866478,
+            "ece": 0.045545522693108416,
+            "log_loss": 0.6561054475382517
+          },
+          "calibrator_fit_replay_sha256": "2e2d1ac318a5bf4a74a5db58ab01f0237248496c97e8a926cbfaa29eb6ccfdb5",
+          "calibrator_fit_replay_status": "PASS",
+          "calibrator_id": "6530f513-75f5-4bdd-afda-6a44778596eb",
+          "calibrator_model_artifact_version_match": true,
+          "calibrator_ready": true,
+          "calibrator_sha256_observed": "604bcf421c14c04f2e2f2b93593dccc98b2105920d91d1f0ce742e349c6320d8",
+          "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+          "can_execute": false,
+          "certification_binding_valid": true,
+          "certification_summary_reason": "CERTIFICATION_REPLAY_REQUIRED",
+          "certification_summary_status": "SHADOW",
+          "exact_bundle_match": false,
+          "forward_shadow_audit": {
+            "can_execute": false,
+            "capture_rows_with_ordered_timestamps": 172,
+            "certification_authority": false,
+            "distinct_shadow_events": 93,
+            "independent_grading_acceptance": false,
+            "official_start_attestation_verified": false,
+            "official_verified_grade_capture_matches": 75,
+            "official_verified_grade_rows": 75,
+            "probability_publishable": false,
+            "rank_eligible": false,
+            "shadow_capture_rows": 172,
+            "shadow_publishable_claims": 0,
+            "status": "FORWARD_GRADES_PRESENT_REVIEW_REQUIRED"
+          },
+          "immutable_certification_record_present": false,
+          "immutable_replay_receipt_persisted": false,
+          "model_artifact_id": "edbadf70-15af-41a1-a4f1-e9ed64fc0527",
+          "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+          "model_family": "BASKETBALL_TEAM_EVENT_LOGISTIC_V1",
+          "next_gate": "PERSIST_ARTIFACT_CORPUS_AND_TRAINING_CODE_BINDING; PERSIST_CALIBRATOR_CHECKSUM_AND_WALK_FORWARD_FIT_EVIDENCE; ADD_EVENT_START_AND_OFFICIAL_SETTLEMENT_ATTESTATION; THEN_INDEPENDENT_SIRT_REVIEW",
+          "numerical_replay_metrics_match": true,
+          "numerical_replay_status": "PASS",
+          "post_original_holdout_feature_rows": 53,
+          "pregame_corpus": {
+            "artifact_corpus_hash_bound": false,
+            "artifact_training_code_sha_present": false,
+            "calibrator_checksum_persisted": true,
+            "calibrator_fit_cohort_metadata_valid": true,
+            "calibrator_fit_corpus_hash_persisted": false,
+            "calibrator_fit_replay_sha256": "2e2d1ac318a5bf4a74a5db58ab01f0237248496c97e8a926cbfaa29eb6ccfdb5",
+            "calibrator_fit_replay_status": "PASS",
+            "can_execute": false,
+            "date_bound_feature_rows": 9058,
+            "distinct_settled_game_ids": 9230,
+            "event_start_independently_attested": false,
+            "event_start_timestamp_missing_rows": 9073,
+            "event_start_timestamp_persisted": false,
+            "event_start_timestamp_rows": 157,
+            "feature_payload_hashes_valid": true,
+            "feature_reconstruction_status": "PASS",
+            "feature_rows_without_settled_games": 0,
+            "observed_corpus_manifest_sha256": "241e5a896a20e3ca93bd3e7e2b3862cf2ff52ef53178607ab8c8f92c5c80e6b6",
+            "official_settlement_attestation_persisted": false,
+            "persisted_feature_rows": 9058,
+            "pregame_corpus_ready": false,
+            "regenerated_feature_rows": 9058,
+            "settled_game_rows": 9230,
+            "settled_games_without_features": 172,
+            "source_endpoints": [
+              "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2023.csv",
+              "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2024.csv",
+              "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2025.csv",
+              "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+              "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2027.csv",
+              "https://raw.githubusercontent.com/sportsdataverse/hoopR-data/main/nba_schedule_master.csv"
+            ],
+            "source_payload_hash_independently_recomputable": false,
+            "source_payload_raw_bytes_persisted": false,
+            "source_provenance_fields_valid": true,
+            "source_providers": [
+              "SPORTSDATAVERSE_ESPN"
+            ]
+          },
+          "pregame_corpus_ready": false,
+          "probability_publishable": false,
+          "rank_eligible": false,
+          "raw_holdout_metrics": {
+            "accuracy": 0.6155124653739612,
+            "brier": 0.22857412141744374,
+            "log_loss": 0.6485676892582198
+          },
+          "replay_evidence_sha256": "319501d83e6412e6f6892aea263b862d2f6197cda89aadbf6ed0a7d97447e300",
+          "sport": "NBA",
+          "status": "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE",
+          "training_code_sha": null,
+          "training_dataset_hash": null
+        },
+        "probability_publishable": false,
+        "sports": [
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "3f340f7a-5ac3-424f-8ebb-5290f261b40c",
+            "lane_id": "MLB:MLB:MLB_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "league": "MLB",
+            "model_artifact_version": "MLB_DYNAMIC_TEAM_STATE_LOGIT_V2_1ff1ae0a2b1797bd_4d5eedd375f7",
+            "model_family": "MLB_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "next_gate": "LIVE_GOVERNANCE_ACCEPTANCE",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "REQUIRED",
+            "sport": "MLB",
+            "status": "PRODUCTION_MODEL_PRESENT"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": "de199406-e72d-4305-9765-9729ead68322",
+            "lane_id": "NFL:NFL:NFL_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "league": "NFL",
+            "model_artifact_version": "NFL_DYNAMIC_TEAM_STATE_LOGIT_V2_d60811780e80fe26_ccc9b628a531",
+            "model_family": "NFL_DYNAMIC_TEAM_STATE_LOGIT_V2",
+            "next_gate": "LIVE_GOVERNANCE_ACCEPTANCE",
+            "probability_publishable": false,
+            "research_screen_pass": false,
+            "source_review_status": "REQUIRED",
+            "sport": "NFL",
+            "status": "PRODUCTION_MODEL_PRESENT"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 1,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "9c3d365c-1347-42e0-ad1e-811554a7cd1d",
+                "lane_id": "NBA:NBA:NBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "league": "NBA",
+                "model_artifact_version": "NBA_DYNAMIC_TEAM_STATE_LOGIT_V2_341a4e89c06df0ff_4d5eedd375f7",
+                "model_family": "NBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "NBA",
+                "status": "SOURCE_REVIEW_PENDING"
+              }
+            ],
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 1,
+            "sport": "NBA",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 1,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "425d1f86-3976-4489-bf88-be751d37bae1",
+                "lane_id": "WNBA:WNBA:WNBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "league": "WNBA",
+                "model_artifact_version": "WNBA_DYNAMIC_TEAM_STATE_LOGIT_V2_db50f9149058ce3e_4d5eedd375f7",
+                "model_family": "WNBA_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "next_gate": "PREGAME_FEATURE_REPLAY_THEN_CERTIFICATION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "WNBA",
+                "status": "SOURCE_REVIEW_PENDING"
+              }
+            ],
+            "next_gate": "PREGAME_FEATURE_REPLAY_THEN_CERTIFICATION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 1,
+            "sport": "WNBA",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 2,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "591d5478-4df1-436f-8d9c-f63f940c3354",
+                "lane_id": "NCAAF:NCAAF:NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "league": "NCAAF",
+                "model_artifact_version": "NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2_1f1807aa00909181_773b613d5421",
+                "model_family": "NCAAF_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "next_gate": "FITTED_ARTIFACT_AND_CALIBRATOR_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "NCAAF",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "b1220de9-f61a-44c1-b58c-3a1476e71751",
+                "lane_id": "NCAAF:NCAAF:NCAAF_RESULT_FORM_LOGIT_V1",
+                "league": "NCAAF",
+                "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_40eda0f53846852e_4d5eedd375f7",
+                "model_family": "NCAAF_RESULT_FORM_LOGIT_V1",
+                "next_gate": "FITTED_ARTIFACT_AND_CALIBRATOR_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "RECONSTRUCTED_PRIOR_RESULTS_PROVENANCE_READY",
+                "sport": "NCAAF",
+                "status": "SOURCE_REVIEW_PENDING"
+              }
+            ],
+            "next_gate": "FITTED_ARTIFACT_AND_CALIBRATOR_PROMOTION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 2,
+            "sport": "NCAAF",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 2,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "646c13c3-7353-41d5-9640-4bdbaa90e970",
+                "lane_id": "NCAAB:NCAAB:NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "league": "NCAAB",
+                "model_artifact_version": "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2_34b04575f768c743_4d5eedd375f7",
+                "model_family": "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2",
+                "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "NCAAB",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "5170a9d4-4e71-48b3-a9d0-3869f740c5c4",
+                "lane_id": "NCAAB:NCAAB:NCAAB_RESULT_FORM_LOGIT_V1",
+                "league": "NCAAB",
+                "model_artifact_version": "NCAAB_RESULT_FORM_LOGIT_V1_c5e99b10dbb4b676_ccc9b628a531",
+                "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
+                "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "CC_BY_4_0_PROVENANCE_READY",
+                "sport": "NCAAB",
+                "status": "SOURCE_REVIEW_PENDING"
+              }
+            ],
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 2,
+            "sport": "NCAAB",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 1,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "eabaf59b-0b3a-4d80-aad9-ec697253d368",
+                "lane_id": "NHL:NHL:NHL_REGULAR_SEASON_LOGISTIC_V1",
+                "league": "NHL",
+                "model_artifact_version": "NHL_RS_LOGISTIC_V1-5528ab8891df79fd-2864b371395f",
+                "model_family": "NHL_REGULAR_SEASON_LOGISTIC_V1",
+                "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "NHL",
+                "status": "SOURCE_REVIEW_PENDING"
+              }
+            ],
+            "next_gate": "CERTIFICATION_REPLAY_AND_PROMOTION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 1,
+            "sport": "NHL",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 10,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "RESEARCH_SCREEN_FAILED",
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "b2b0a354-9108-4ef2-8d79-493e618074f9",
+                "lane_id": "SOCCER:BUNDESLIGA:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_BUNDESLIGA",
+                "league": "BUNDESLIGA",
+                "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_BUNDESLIGA_d12ac0881ca7dec8_ccc9b628a531",
+                "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_BUNDESLIGA",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": false,
+                "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+                "sport": "SOCCER",
+                "status": "RESEARCH_SCREEN_FAILED"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "RESEARCH_SCREEN_FAILED",
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "29b9efd3-66b5-480e-9d25-967a9d182f37",
+                "lane_id": "SOCCER:BUNDESLIGA:SOCCER_BUNDESLIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+                "league": "BUNDESLIGA",
+                "model_artifact_version": "SOCCER_BUNDESLIGA_DYNAMIC_TEAM_STATE_1X2_V2_a5634885eca9bc32_4d5eedd375f7",
+                "model_family": "SOCCER_BUNDESLIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": false,
+                "source_review_status": "REQUIRED",
+                "sport": "SOCCER",
+                "status": "RESEARCH_SCREEN_FAILED"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "23ca8074-8955-4bb2-ba16-b5ec472343b7",
+                "lane_id": "SOCCER:EPL:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+                "league": "EPL",
+                "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL_db7af501d4270481_ccc9b628a531",
+                "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+                "sport": "SOCCER",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "e0b794f7-822e-4e5c-9f52-3a9d55a51ade",
+                "lane_id": "SOCCER:EPL:SOCCER_EPL_DYNAMIC_TEAM_STATE_1X2_V2",
+                "league": "EPL",
+                "model_artifact_version": "SOCCER_EPL_DYNAMIC_TEAM_STATE_1X2_V2_7bfaff6e35a13d3c_4d5eedd375f7",
+                "model_family": "SOCCER_EPL_DYNAMIC_TEAM_STATE_1X2_V2",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "SOCCER",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "250eefc9-ec8d-4d6a-bcbf-94f865475e5c",
+                "lane_id": "SOCCER:LALIGA:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA",
+                "league": "LALIGA",
+                "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA_bfa7f29bf268bec2_ccc9b628a531",
+                "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LALIGA",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+                "sport": "SOCCER",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "96557186-e424-4c58-afff-3a19a9487297",
+                "lane_id": "SOCCER:LALIGA:SOCCER_LALIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+                "league": "LALIGA",
+                "model_artifact_version": "SOCCER_LALIGA_DYNAMIC_TEAM_STATE_1X2_V2_184ab9b54fdf02e8_4d5eedd375f7",
+                "model_family": "SOCCER_LALIGA_DYNAMIC_TEAM_STATE_1X2_V2",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "SOCCER",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "3fef1909-5b6d-4c3a-aa56-31ae46a456b5",
+                "lane_id": "SOCCER:LIGUE_1:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1",
+                "league": "LIGUE_1",
+                "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1_1e82515d5b583800_ccc9b628a531",
+                "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_LIGUE_1",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+                "sport": "SOCCER",
+                "status": "SOURCE_REVIEW_PENDING"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "RESEARCH_SCREEN_FAILED",
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "c4c3a553-040d-4599-b000-be71f70faadd",
+                "lane_id": "SOCCER:LIGUE_1:SOCCER_LIGUE_1_DYNAMIC_TEAM_STATE_1X2_V2",
+                "league": "LIGUE_1",
+                "model_artifact_version": "SOCCER_LIGUE_1_DYNAMIC_TEAM_STATE_1X2_V2_c01c0d0538be25ec_4d5eedd375f7",
+                "model_family": "SOCCER_LIGUE_1_DYNAMIC_TEAM_STATE_1X2_V2",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": false,
+                "source_review_status": "REQUIRED",
+                "sport": "SOCCER",
+                "status": "RESEARCH_SCREEN_FAILED"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "RESEARCH_SCREEN_FAILED",
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "946cb943-a2b1-4398-85a1-22eccf9f5f8f",
+                "lane_id": "SOCCER:SERIE_A:SOCCER_1X2_MULTINOMIAL_LOGIT_V1_SERIE_A",
+                "league": "SERIE_A",
+                "model_artifact_version": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_SERIE_A_f4d82aad809ea35b_ccc9b628a531",
+                "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_SERIE_A",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": false,
+                "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY",
+                "sport": "SOCCER",
+                "status": "RESEARCH_SCREEN_FAILED"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "40c25b8b-2a72-4390-a07e-575f600aaba3",
+                "lane_id": "SOCCER:SERIE_A:SOCCER_SERIE_A_DYNAMIC_TEAM_STATE_1X2_V2",
+                "league": "SERIE_A",
+                "model_artifact_version": "SOCCER_SERIE_A_DYNAMIC_TEAM_STATE_1X2_V2_dc06f870734d3de0_4d5eedd375f7",
+                "model_family": "SOCCER_SERIE_A_DYNAMIC_TEAM_STATE_1X2_V2",
+                "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": true,
+                "source_review_status": "REQUIRED",
+                "sport": "SOCCER",
+                "status": "SOURCE_REVIEW_PENDING"
+              }
+            ],
+            "next_gate": "THREE_WAY_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 6,
+            "sport": "SOCCER",
+            "status": "SOURCE_REVIEW_PENDING"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED",
+              "RESEARCH_SCREEN_FAILED",
+              "SOURCE_REVIEW_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass_lane_count": 0,
+            "lane_count": 2,
+            "lanes": [
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "RESEARCH_SCREEN_FAILED",
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "8edc2ac2-6e2d-4a18-b99c-aee2555a0546",
+                "lane_id": "TENNIS:ATP:TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
+                "league": "ATP",
+                "model_artifact_version": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP_4cb0f26eda5a7747_ccc9b628a531",
+                "model_family": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
+                "next_gate": "RETIREMENT_AWARE_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": false,
+                "source_review_status": "CC_BY_4_0_PROVENANCE_READY",
+                "sport": "TENNIS",
+                "status": "RESEARCH_SCREEN_FAILED"
+              },
+              {
+                "automatic_certification": false,
+                "automatic_promotion": false,
+                "blockers": [
+                  "RESEARCH_SCREEN_FAILED",
+                  "SOURCE_REVIEW_REQUIRED",
+                  "PROSPECTIVE_OR_CERTIFICATION_REPLAY_EVIDENCE_REQUIRED"
+                ],
+                "can_execute": false,
+                "candidate_bound_evidence_pass": false,
+                "candidate_id": "0e918b2c-9bdc-4bf6-8604-2c187abe1644",
+                "lane_id": "TENNIS:WTA:TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA",
+                "league": "WTA",
+                "model_artifact_version": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA_56f7da070969d824_ccc9b628a531",
+                "model_family": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA",
+                "next_gate": "RETIREMENT_AWARE_CERTIFICATION_AND_PROMOTION",
+                "probability_publishable": false,
+                "research_screen_pass": false,
+                "source_review_status": "CC_BY_4_0_PROVENANCE_READY",
+                "sport": "TENNIS",
+                "status": "RESEARCH_SCREEN_FAILED"
+              }
+            ],
+            "next_gate": "RETIREMENT_AWARE_CERTIFICATION_AND_PROMOTION",
+            "probability_publishable": false,
+            "replay_pass_lane_count": 0,
+            "research_pass_lane_count": 0,
+            "sport": "TENNIS",
+            "status": "RESEARCH_SCREEN_FAILED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "FITTED_CANDIDATE_PIPELINE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": null,
+            "lane_id": null,
+            "league": null,
+            "model_artifact_version": null,
+            "model_family": null,
+            "next_gate": "HISTORICAL_FIELD_DATA_AND_CALIBRATED_FIELD_MODEL",
+            "probability_publishable": false,
+            "research_screen_pass": null,
+            "source_review_status": null,
+            "sport": "PGA",
+            "status": "BUILD_REQUIRED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "FITTED_CANDIDATE_PIPELINE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": null,
+            "lane_id": null,
+            "league": null,
+            "model_artifact_version": null,
+            "model_family": null,
+            "next_gate": "HISTORICAL_FIGHT_DATA_AND_CALIBRATED_WIN_MODEL",
+            "probability_publishable": false,
+            "research_screen_pass": null,
+            "source_review_status": null,
+            "sport": "MMA",
+            "status": "BUILD_REQUIRED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "FITTED_CANDIDATE_PIPELINE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": null,
+            "lane_id": null,
+            "league": null,
+            "model_artifact_version": null,
+            "model_family": null,
+            "next_gate": "HISTORICAL_FIGHT_DATA_AND_CALIBRATED_WIN_MODEL",
+            "probability_publishable": false,
+            "research_screen_pass": null,
+            "source_review_status": null,
+            "sport": "BOXING",
+            "status": "BUILD_REQUIRED"
+          },
+          {
+            "automatic_certification": false,
+            "automatic_promotion": false,
+            "blockers": [
+              "FITTED_CANDIDATE_PIPELINE_REQUIRED"
+            ],
+            "can_execute": false,
+            "candidate_bound_evidence_pass": false,
+            "candidate_id": null,
+            "lane_id": null,
+            "league": null,
+            "model_artifact_version": null,
+            "model_family": null,
+            "next_gate": "T20_HISTORICAL_MATCH_DATA_HYDRATOR_FITTED_WIN_MODEL_AND_CALIBRATION",
+            "probability_publishable": false,
+            "research_screen_pass": null,
+            "source_review_status": null,
+            "sport": "CRICKET",
+            "status": "BUILD_REQUIRED"
+          }
+        ],
+        "status": "CERTIFICATION_REPLAY_COMPLETE",
+        "summary": {
+          "blocked_candidate_lanes": 19,
+          "candidate_bound_evidence_pass_lanes": 0,
+          "candidate_lanes": 19,
+          "cataloged_sports": 13,
+          "nba_team_event_exact_bundle_match": false,
+          "nba_team_event_numerical_replay_status": "PASS",
+          "nba_team_event_replay_status": "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE",
+          "production_model_present": 2,
+          "research_pass_candidate_lanes": 13,
+          "sports_with_replay_pass_lane": 0
+        }
+      },
+      "error": null,
+      "http_status": 200
+    }
+  },
+  "can_execute": false,
+  "event": {
+    "away_team": "BOS",
+    "event_date": "2026-12-05",
+    "event_key": "NBA:401909452",
+    "event_start_time_utc": "2026-12-06T00:30:00Z",
+    "home_team": "DET"
+  },
+  "presence": {
+    "WOW_ACTION_API_KEY": true
+  },
+  "score_can_execute": false,
+  "score_row_summary": {
+    "blockers": [
+      "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+    ],
+    "can_execute": false,
+    "code": "MODEL_INPUTS_INSUFFICIENT",
+    "event_decision": "MODEL_INPUTS_INSUFFICIENT",
+    "probability_publishable": false,
+    "terminal_status": "HELD"
+  }
+}

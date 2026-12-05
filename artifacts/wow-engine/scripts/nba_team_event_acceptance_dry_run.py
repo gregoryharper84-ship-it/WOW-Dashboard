@@ -27,7 +27,7 @@ NBA_ROW = {
     "objective_lane": "OUTRIGHT_WIN_PROBABILITY",
     "sport": "NBA",
     "league": "NBA",
-    "event_key": "NBA:401909452",
+    "event_key": "NBA:espn-401909452",
     "event_state": "PREGAME",
     "event_date": "2026-12-05",
     "timezone": "America/New_York",
