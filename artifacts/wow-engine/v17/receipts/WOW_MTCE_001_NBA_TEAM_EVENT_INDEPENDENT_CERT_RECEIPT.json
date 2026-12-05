@@ -1,0 +1,148 @@
+{
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "certification_receipt_sha256": "8beddfe49867ee1a190f77ce257164e5aedf19615770a5d39900db7204dd1668",
+  "champion_challenger": {
+    "automatic_promotion": false,
+    "can_execute": false,
+    "cohorts": {
+      "HISTORICAL_REPLAY": {
+        "base_rate": 0.5,
+        "brier": {
+          "challenger": 0.09000000000000002,
+          "incumbent": 0.16000000000000006,
+          "paired_diff": {
+            "ci_high": -0.07000000000000002,
+            "ci_low": -0.07000000000000003,
+            "mean": -0.07000000000000003,
+            "sd": 2.013601091727134e-17
+          }
+        },
+        "calibration": {
+          "challenger": {
+            "bias": 0.0,
+            "ece": 0.3
+          },
+          "incumbent": {
+            "bias": 0.0,
+            "ece": 0.4000000000000001
+          }
+        },
+        "harm": {
+          "flipped_to_wrong": 0,
+          "flipped_to_wrong_rate": 0.0,
+          "harmed_row_ids": [],
+          "incumbent_correct_rows": 20,
+          "worse_log_loss_on_correct_rows": 0,
+          "wrong_rows_fixed": 0
+        },
+        "log_loss": {
+          "challenger": 0.35667494393873245,
+          "incumbent": 0.5108256237659907,
+          "paired_diff": {
+            "ci_high": -0.15415067982725822,
+            "ci_low": -0.15415067982725822,
+            "mean": -0.15415067982725822,
+            "sd": 5.695323946259567e-17
+          }
+        },
+        "lower_bound": {
+          "challenger": {
+            "n": 0,
+            "status": "NO_LOWER_BOUNDS"
+          },
+          "incumbent": {
+            "n": 0,
+            "status": "NO_LOWER_BOUNDS"
+          }
+        },
+        "n": 20
+      },
+      "PROSPECTIVE_HOLDOUT": {
+        "base_rate": 0.5,
+        "brier": {
+          "challenger": 0.09000000000000002,
+          "incumbent": 0.16000000000000006,
+          "paired_diff": {
+            "ci_high": -0.07000000000000002,
+            "ci_low": -0.07000000000000003,
+            "mean": -0.07000000000000003,
+            "sd": 2.013601091727134e-17
+          }
+        },
+        "calibration": {
+          "challenger": {
+            "bias": 0.0,
+            "ece": 0.3
+          },
+          "incumbent": {
+            "bias": 0.0,
+            "ece": 0.4000000000000001
+          }
+        },
+        "harm": {
+          "flipped_to_wrong": 0,
+          "flipped_to_wrong_rate": 0.0,
+          "harmed_row_ids": [],
+          "incumbent_correct_rows": 20,
+          "worse_log_loss_on_correct_rows": 0,
+          "wrong_rows_fixed": 0
+        },
+        "log_loss": {
+          "challenger": 0.35667494393873245,
+          "incumbent": 0.5108256237659907,
+          "paired_diff": {
+            "ci_high": -0.15415067982725822,
+            "ci_low": -0.15415067982725822,
+            "mean": -0.15415067982725822,
+            "sd": 5.695323946259567e-17
+          }
+        },
+        "lower_bound": {
+          "challenger": {
+            "n": 0,
+            "status": "NO_LOWER_BOUNDS"
+          },
+          "incumbent": {
+            "n": 0,
+            "status": "NO_LOWER_BOUNDS"
+          }
+        },
+        "n": 20
+      }
+    },
+    "evaluator_version": "V17_CHALLENGER_EVALUATOR_V1",
+    "input_hash": "4e1a057afb4f63836ff3833a228aa5cf9da9b2510b0f54dcd2d53e043ba99ef8",
+    "market_family": "NBA_WINNER",
+    "method": {
+      "bins": 10,
+      "bootstrap_resamples": 2000,
+      "ci_level": 0.95,
+      "seed": 17
+    },
+    "policy": {
+      "status": "NONE"
+    },
+    "probability_publishable": false,
+    "promotion_attempted": false,
+    "recommendation": "SHADOW_ONLY_NO_APPROVED_POLICY"
+  },
+  "checks": {
+    "note": "Research/certification evidence only; not production promotion",
+    "sections": {
+      "candidate_receipt": "CANDIDATE_RECEIPT_VERIFIED",
+      "comparison": "COMPARISON_COMPLETE",
+      "leakage": null
+    }
+  },
+  "code": null,
+  "probability_publishable": false,
+  "production_acceptance_status": "NOT_PERFORMED",
+  "replay": {
+    "status": "NOT_RUN"
+  },
+  "runner_version": "V17_INDEPENDENT_CERTIFICATION_RUNNER_V1",
+  "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+  "terminal_authority": "V17_TERMINAL_REDUCER"
+}
