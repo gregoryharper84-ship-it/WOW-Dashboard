@@ -9,7 +9,10 @@ terminal_authority = V17_TERMINAL_REDUCER
 baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
+working_head = e296503c7e2a4a09db2d3f2c172a980de3e00727
+empirical_trainer_commit = e9db7e3e87a954251bdf5fb4956334730eacef08
 critical_evidence = issue #433 comment 7444686798 (follow-up to 7444615544)
+local_pytest = 20 passed (universal_inhouse_trainer + independent_certification_runner)
 ```
 
 | Deliverable | Owner | Status | Proof | Next action |
