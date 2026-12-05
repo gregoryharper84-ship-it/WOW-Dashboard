@@ -47,9 +47,9 @@
     "log_loss": 0.6441182375768977,
     "n": 780
   },
-  "receipt_sha256": "45faffe1f96e48d75e6319d790e9d55a98128d6950fbd58b4c5c8e0cb2ffd4e4",
+  "receipt_sha256": "f79e10969eed7027dc68bb4152d7bda9eb19648cdbc33952c8fc2f16bc253290",
   "selected_for_research_comparator": "IDENTITY_RAW",
   "selection_without_final_holdout": true,
   "source_comment_id": 7444839062,
-  "source_head_sha": "7203e07ac01639406924669f81bd1c03dcce9f23"
+  "source_head_sha": "9517a06d89c9c147e457e440bffcc2d6fa3f2f4e"
 }

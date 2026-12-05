@@ -10,6 +10,7 @@ baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 prior_verified_head = 7203e07ac01639406924669f81bd1c03dcce9f23
+phase2_tip = 9517a06d89c9c147e457e440bffcc2d6fa3f2f4e
 prior_exact_head_ci = GREEN (8 workflow families / 27 pass / 2 skip / 0 fail on 7203e07)
 phase2_local_pytest = 37 passed (trainer + cert + identity + POINTS capture)
 console_origin_tip_pre_phase2 = 3711f63916a32cc04863e433e75b9149483db43a

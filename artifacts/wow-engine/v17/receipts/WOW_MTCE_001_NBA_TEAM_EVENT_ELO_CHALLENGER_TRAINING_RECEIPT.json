@@ -96,7 +96,7 @@
   "production_acceptance_status": "NOT_PERFORMED",
   "prospective_certification_eligible": false,
   "rank_eligible": false,
-  "receipt_sha256": "bc948c8e3135ef5b21d0cdf61dc56f7a931f368e58d15d146f06d38e0444ca7a",
+  "receipt_sha256": "09b4b9da168923b432b6d3296193e2dd8f75304097a2f903feab3633526bd0a0",
   "route": {
     "market": "WINNER",
     "period": "GAME",
@@ -105,7 +105,7 @@
     "surface": "TEAM_EVENT"
   },
   "route_key": "NBA.TEAM_EVENT.WINNER",
-  "source_head_sha": "7203e07ac01639406924669f81bd1c03dcce9f23",
+  "source_head_sha": "9517a06d89c9c147e457e440bffcc2d6fa3f2f4e",
   "status": "ELO_CHALLENGER_TRAINED",
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1",

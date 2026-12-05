@@ -5,7 +5,7 @@
   "automatic_promotion": false,
   "can_execute": false,
   "capture_attempt": {
-    "attempted_at_utc": "2026-12-05T20:44:10.307036+00:00",
+    "attempted_at_utc": "2026-12-05T20:45:01.018806+00:00",
     "authentic_book_lines_invented": false,
     "candidate_model_artifact_version": "NBA_POINTS_JOINT_RESIDUAL_CANDIDATE_V1_ee0620690bcd",
     "discovery_half_point_lines_are_not_authentic_offers": true,
@@ -51,8 +51,8 @@
   "probability_publishable": false,
   "prop_evidence_snapshots_nba": 0,
   "prospective_certification_eligible": false,
-  "receipt_sha256": "1693bf962aba21463104b7f4104f5d3ca9e2965f4e7d31f34f0b1dcc736b87f7",
-  "source_head_sha": "7203e07ac01639406924669f81bd1c03dcce9f23",
+  "receipt_sha256": "15ffdd223ed12f6fc3520654aefbc093c76ab817aa3e879862d76e08183fe658",
+  "source_head_sha": "9517a06d89c9c147e457e440bffcc2d6fa3f2f4e",
   "stat": "POINTS",
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "typed_blockers": [
