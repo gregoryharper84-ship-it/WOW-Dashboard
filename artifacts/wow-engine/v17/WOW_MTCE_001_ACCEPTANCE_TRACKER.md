@@ -12,8 +12,9 @@ baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 |---|---|---|---|---|
 | Automation 404 / admission | AMRT | FIXED_AND_VERIFIED (admission) | `WOW_MTCE_001_ADMISSION_RECEIPT.md` — env id ≠ automation UUID; Cursor cloud agent admitted | Keep #1021 for unattended controller; do not block offline work |
 | Capability inventory | AMRT | COMPLETE | `WOW_MTCE_001_FOUNDATION_INVENTORY.json` + `inventory_adapters()` | Refresh when new routes land |
-| Unified in-house trainer | AMRT | IMPLEMENTED_RESEARCH | `v17/universal_inhouse_trainer.py` + tests | Protected CI on PR |
+| Unified in-house trainer | AMRT | IMPLEMENTED_RESEARCH | `v17/universal_inhouse_trainer.py` + tests @ `9429313678720393ae1b0906b51026d637815eb8` | Owner open PR (token lacks createPullRequest) |
 | Sport-specific adapters | AMRT | PARTIAL | NBA TEAM_EVENT + NBA PROP (POINTS/REBOUNDS/ASSISTS/THREE_POINTERS/PRA) research; NFL/MLB regression holds; NHL factory; NCAAF/NCAAB/WNBA evidence-gated | Unlock evidence-gated sports when cohort pins admit |
+| GitHub PR | AMRT | BLOCKED_WITH_EXACT_REASON | Branch pushed; `gh`/API return `Resource not accessible by integration` on createPullRequest | Owner opens PR from compare URL |
 | Historical replay engine | AMRT | REUSED | Existing NBA/basketball/team_event replay modules wired optionally | DB-backed NBA replay under existing gates |
 | Calibration engine | AMRT | REUSED | `binary_candidate_lifecycle` + prop calibrator modules | No new calibrator authority |
 | Independent certification runner | AMRT | IMPLEMENTED_RESEARCH | `v17/independent_certification_runner.py` + prop identity/metrics checks | Protected CI on PR |
