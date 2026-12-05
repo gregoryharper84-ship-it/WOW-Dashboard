@@ -229,6 +229,21 @@ def probe_sport(sport: str) -> CapabilityProbe:
     )
 
 
+def fitted_artifact_backed(probe: CapabilityProbe) -> bool:
+    """The single definition of fitted-artifact support for this capability.
+
+    A declared fitted module is not an artifact: the claim also requires its
+    declared artifact resolver, which is what actually loads a promoted model.
+    Scorer resolvability is a separate axis and never substitutes for artifact
+    presence, so neither a new module name nor a registered bridge can promote
+    this field on its own.
+
+    Both the audit table (``fitted_artifact_backed``) and runtime health
+    (``model_artifact_present``) report this one answer.
+    """
+    return bool(probe.fitted_module and probe.model_artifact_loader)
+
+
 def resolve_state(
     sport: str,
     *,
@@ -276,7 +291,7 @@ def audit_table(
                 "registered_capability": registered,
                 "certification_status": certification,
                 "certification_id": certification_id,
-                "fitted_artifact_backed": bool(probe.fitted_module and probe.model_artifact_loader),
+                "fitted_artifact_backed": fitted_artifact_backed(probe),
                 "safe_to_register": bool(probe.scorer_resolvable),
                 "reason_if_not_registered": None if registered else probe.notes,
                 "probability_publishable": False,
@@ -294,6 +309,7 @@ __all__ = [
     "CERTIFIED",
     "NOT_CERTIFIED",
     "certification_state",
+    "fitted_artifact_backed",
     "CapabilityProbe",
     "DISABLED",
     "MODEL_ARTIFACT_MISSING",
