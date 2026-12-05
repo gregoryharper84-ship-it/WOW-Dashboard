@@ -33,8 +33,8 @@ NBA_ROW = {
     "timezone": "America/New_York",
     "price_required_for_objective": False,
     "event_start_time_utc": "2026-12-06T00:30:00Z",
-    "home_team": "DET",
-    "away_team": "BOS",
+    "home_team": "espn-8",
+    "away_team": "espn-2",
 }
 
 ENDPOINTS = (
