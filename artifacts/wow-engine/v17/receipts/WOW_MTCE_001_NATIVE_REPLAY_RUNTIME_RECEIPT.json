@@ -65,7 +65,8 @@
     "uses_existing_final_certification": false
   },
   "note": "Invoked real nba_team_event_certification_replay against live registry identity NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z; corpus empty in this agent (anon RLS + no service role). Empirical candidate binding intentionally mismatches registered pair \u2192 fail-closed.",
-  "receipt_sha256": "8328de991cdccfa69da671af1e3aa0febee2fc33f84b9beeb78fdcd66c178727",
+  "pinned_tip_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
+  "receipt_sha256": "10a95a66f75bab5be1be93ed4678359718fb32da7b62eeb4cb84df5948ef04d2",
   "replay_bind": {
     "blockers": [
       "CERT_NUMERICAL_REPLAY_BLOCKED"
@@ -90,6 +91,6 @@
   },
   "research_pass_is_not_eligibility": true,
   "seed_mode": "REGISTRY_SEEDED_EMPTY_CORPUS",
-  "source_head_sha": "6e128ed036e061bbfa22a0092afc7cd04cd3dcc8",
+  "source_head_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
   "sport": "NBA"
 }

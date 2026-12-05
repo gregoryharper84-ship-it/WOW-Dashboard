@@ -33,7 +33,7 @@
     },
     "status": "NOT_CERTIFICATION_ELIGIBLE"
   },
-  "certification_receipt_sha256": "038514f615cf065f5686e3e1daacde2ada15503f1f5112d1d352f9a37ca9305e",
+  "certification_receipt_sha256": "434eaa30759e9707bbf1b97c5570a71a8dda22b9a43974f500fe9c2b61fc5db1",
   "challenger_runtime": {
     "input_hash": "d7a879b8fba182b9c2b3535c02d1e878a869f5ac4f0ce8ba7a701e12c4c1f89f",
     "receipt_sha256": "d6369e2a70f0f1505f0bedacc7a662846eb1b1983c00e8ae678ba70eb1b6ad83",
@@ -215,6 +215,7 @@
     "normalized_status": "NUMERICAL_REPLAY_BLOCKED",
     "receipt_sha256": "8328de991cdccfa69da671af1e3aa0febee2fc33f84b9beeb78fdcd66c178727"
   },
+  "pinned_tip_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
   "probability_publishable": false,
   "production_acceptance_status": "NOT_PERFORMED",
   "prospective_certification_eligible": false,
@@ -263,7 +264,7 @@
     "uses_existing_final_certification": false
   },
   "runner_version": "V17_INDEPENDENT_CERTIFICATION_RUNNER_V2",
-  "source_head_sha": "6e128ed036e061bbfa22a0092afc7cd04cd3dcc8",
+  "source_head_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
   "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
   "terminal_authority": "V17_TERMINAL_REDUCER"
 }

@@ -72,11 +72,12 @@
   "market_family": "NBA_TEAM_EVENT_WINNER",
   "note": "Shadow-only; no approved promotion policy; research \u2260 certification",
   "paired_row_count": 80,
+  "pinned_tip_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
   "probability_publishable": false,
   "prospective_label_is_retrospective_slice": true,
   "prospective_pregame_attestation": false,
-  "receipt_sha256": "d6369e2a70f0f1505f0bedacc7a662846eb1b1983c00e8ae678ba70eb1b6ad83",
+  "receipt_sha256": "4ba712508b1532099fe6671fab08aa67d8b1e946ab2631f38f2b437ad65b56ea",
   "runner_invocation": "challenger_evaluator.evaluate",
-  "source_head_sha": "6e128ed036e061bbfa22a0092afc7cd04cd3dcc8",
+  "source_head_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
   "status": "CHALLENGER_RUNTIME_EVIDENCE_RECORDED"
 }
