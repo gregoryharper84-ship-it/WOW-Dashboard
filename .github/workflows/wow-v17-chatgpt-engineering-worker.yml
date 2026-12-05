@@ -796,6 +796,10 @@ jobs:
           AMRT_SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
           AMRT_LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
           AMRT_WORKER_ID: ${{ steps.safety.outputs.worker_id }}
+          # Public App identities, used to pin the QA/Release check evidence the
+          # AMRT loop consumes to the roles that are allowed to publish it.
+          WOW_QA_APP_ID: ${{ vars.WOW_QA_APP_ID }}
+          WOW_RELEASE_APP_ID: ${{ vars.WOW_RELEASE_APP_ID }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           WOW_CAN_EXECUTE: "false"
@@ -832,8 +836,11 @@ jobs:
             If artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json exists (read it from the
             trusted parent handoff path during a repair), it states the governed AMRT stage,
             action and missing evidence for this incident. Proceed only when its action is
-            DISPATCH_IMPLEMENTATION; otherwise report its stated blocking reason and required
-            evidence instead of writing code.
+            DISPATCH_IMPLEMENTATION, or one of REPAIR_CI_FAILURE and REWORK_EXACT_HEAD while a
+            repair target is bound (${{ steps.repair_target.outputs.bound }}). For every other
+            action, including COLLECT_STAGE_EVIDENCE and ADOPT_EXISTING_SOURCE_PR, report its
+            stated blocking reason and required evidence instead of writing code: an unread
+            exact head, check run or review decision is never a repair authorization.
             If this is a targeted PR repair, your working directory is .wow-repair-target,
             a separate untrusted PR worktree; protected workflow actions remain on main.
             Read skills and evidence ONLY from the trusted parent ../.agents/skills/

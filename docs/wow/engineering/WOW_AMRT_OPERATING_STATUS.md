@@ -49,6 +49,9 @@ schedule; it just never had an AMRT-owned gateway incident to claim.
 | `artifacts/wow-engine/v17/amrt_team_registry.json` | Records the operating loop as `WIRED_INTO_EXISTING_PROTECTED_WORKER_PENDING_LIVE_RUN`. Top-level status stays `SOURCE_CANDIDATE_NOT_DEPLOYED`. |
 | `.github/workflows/wow-v17-{chatgpt,claude}-engineering-worker.yml` | New read-only `Resolve AMRT repair target` step before the existing bind step; `repair_target` now falls back to its outputs (`inputs.repair_pr \|\| steps.amrt_target.outputs.repair_pr`). The implementation prompt reads `amrt-cycle.json` and proceeds only when the action is `DISPATCH_IMPLEMENTATION`. No new workflow, job, scheduler or writer. |
 | `artifacts/wow-engine/v17/engineering_resident_supervisor.py` | `pending_pr_for_issue` internals factored into `_iter_open_prs`; new `bindable_repair_binding` and `get_pull_request_files`. An AMRT incident now dispatches when exactly one PR is bindable (or none references it) and holds otherwise. Read faults hold. |
+| `artifacts/wow-engine/v17/amrt_repair_target_evidence.py` | New. Reads the bound repair target's exact `head.sha`, its ruleset-required check state at that head and a standing review decision, and returns loop evidence. CI classification is delegated to `required_checks_deploy.required_checks_state`, so the loop and the deploy gate agree on "green" (three ruleset checks, App `15368`, latest run at that exact SHA). A review decision is only ever negative: a standing `CHANGES_REQUESTED` from the newest submitted review per reviewer; `APPROVED` is never derived here. An unread inventory is reported unread, never passed. |
+| `artifacts/wow-engine/v17/amrt_protected_worker_adoption.py` | When exactly one source PR is bindable, binds its stage evidence into the cycle packet before deciding. A failed read is published as `stage_evidence_hold` with a typed `AMRT_REPAIR_TARGET_EVIDENCE_HELD` line; it never falls through to an adoption. Four bounded reads added to the existing allowlist: the pull, its reviews, the required checks at that head, `main`'s head. |
+| `.github/workflows/wow-v17-{chatgpt,claude}-engineering-worker.yml` | The implementation prompt now proceeds on `DISPATCH_IMPLEMENTATION`, or on `REPAIR_CI_FAILURE` or `REWORK_EXACT_HEAD` while a repair target is bound. `COLLECT_STAGE_EVIDENCE` and `ADOPT_EXISTING_SOURCE_PR` are explicitly non-dispatching, and every other action still holds with its stated reason. No gate, lease fence, diff guard or bind step was changed. |
 | `artifacts/wow-engine/test_v17_amrt_operating_loop.py`, `..._cycle_binding.py`, `test_v17_amrt_repair_binding.py` | 100 tests, including the parametrized two-incident acceptance walk, every binding refusal, the trust-root policy resolving from an explicit repo root, and the `render.yaml`-only refusal. |
 
 ### The loop's precedence
@@ -122,21 +125,29 @@ Proven in CI-equivalent local runs:
 - an unchanged blocker escalates on the third repetition or after six hours;
 - closure still requires the complete SHA chain, three distinct actors, one
   production run identity and every production readback;
-- both edited workflows parse, and all 130 supervisor tests still pass.
+- both edited workflows parse, and all 130 supervisor tests still pass;
+- a bound repair target's head, required-check state and standing review
+decision enter the same evidence packet, so a second run can tell `AWAIT_EXACT_HEAD_CI`
+from `REPAIR_CI_FAILURE`, `REWORK_EXACT_HEAD`, `REFRESH_STALE_BRANCH` and
+`REQUEST_INDEPENDENT_QA` instead of restating adoption;
+- an unreadable check, review or pull read publishes a non-dispatching
+`COLLECT_STAGE_EVIDENCE` hold (`AMRT_BOUND_TARGET_EVIDENCE_UNREAD` plus the typed
+code) and never reports green; an unread `main` is not a current base; approval
+is never derived from a REST review list;
 
-Not proven: any of the above against live GitHub, Render or Supabase state.
+Not proven: any of the above against live GitHub, Render or Supabase state. No
+live read of an App-authored PR was performed from this environment.
 
-One wiring limit is deliberate and stated rather than hidden. The worker now
-reads the issue, the open-PR inventory (with its bindability verdict) and the
-canonical ledger,
-so admission, writer authority, source-PR selection, QA, Release and production
-evidence can all be reconstructed across runs, and the stall counter operates on
-real rows. What it still cannot read is a bound repair branch's head and its
-required checks. The live loop therefore stops at source-PR adoption or owner
-selection; binding a repair target's `head_sha`, `ci_state` and review decision
-into the same evidence packet is the next call site, not a new control plane.
-Until then a live repeat is also bounded by the resident supervisor's existing
-attempt cap (`ATTEMPT_KEY_PREFIX`, 3).
+The worker now reads the issue, the open-PR inventory (with its bindability
+verdict), the bound target's stage evidence and the canonical ledger, so
+admission, writer authority, source-PR selection, exact-head CI, review state,
+QA, Release and production evidence can all be reconstructed across runs, and
+the stall counter operates on real rows. Two limits remain deliberate. The
+review decision is a negative signal only, so a green bound PR that nobody has
+asked to change still reaches `REQUEST_INDEPENDENT_QA` and waits for the durable
+QA receipt. And a repaired head resets the evidence chain: the new head needs
+its own checks and its own QA signature. A live repeat is also bounded by the
+resident supervisor's existing attempt cap (`ATTEMPT_KEY_PREFIX`, 3).
 
 ---
 
@@ -172,8 +183,17 @@ planes.
 
 Step 3 is the current live blocker, and it is an evidence problem rather than a
 missing capability. Step 6 repeats it unattended. Everything after step 3 is
-wired and tested. The `ADOPT_EXISTING_SOURCE_PR` the loop prints is advisory:
-the worker's resolver is the authority, and it holds rather than duplicating.
+wired and tested. Once a single bindable PR exists, its exact head is bound into
+the packet in the same run, so the worker no longer stalls on
+`ADOPT_EXISTING_SOURCE_PR`: it dispatches the repair when checks are red or
+review asks for rework, waits on `AWAIT_EXACT_HEAD_CI` while they run, refreshes
+a branch behind `main`, and hands a green head to independent QA.
+When the target's stage evidence cannot be read, the cycle publishes
+`COLLECT_STAGE_EVIDENCE` with the typed code and
+`AMRT_BOUND_TARGET_EVIDENCE_UNREAD`; no dispatching action is published for that
+head, and a hold that repeats escalates to the accountable owner. An evidence
+hold is never an authorization, and `ADOPT_EXISTING_SOURCE_PR` is no longer a
+dispatching action anywhere in the worker.
 
 ### Durable evidence contract
 
@@ -229,6 +249,51 @@ own QA verdict denies. A candidate closure receipt with no independent QA block
 can never certify, and the reviewed, CI and review SHAs must each equal the
 head QA signed — an internally consistent chain over a different commit is
 still refused.
+
+### Who publishes those blocks
+
+Until now nothing did: `cycle_evidence_from_ledger()` had no producer, so the
+loop could name `REQUEST_INDEPENDENT_QA` or `AWAIT_AUTHORIZED_RELEASE` but never
+leave them. `amrt_evidence_producer.py` is the producer for the QA and Release
+blocks, and it decides nothing. On every run the worker republishes what the
+existing check path already decided at the bound head:
+
+- `qa` — the independent QA App's own successful check run for
+  `WOW Independent QA exact-head` at that exact head, with every ruleset
+  required regression green at the same head. The App identity is pinned from
+  the public `vars.WOW_QA_APP_ID`; a same-named check published by any other
+  integration is refused, never read as this role's verdict.
+- `release` — an actual merge of that same head into protected `main`, after
+  that head's Release Authority check passed. `merge_sha` is the real merge
+  commit. The Release check publishes `merge_or_release_authorized: false` by
+  design, so its pass is never republished as release authority: an unmerged
+  head, a head merged without independent QA at that head, a merge whose base
+  is not `main`, or a Release App configured as the same App as QA (authority
+  confirming its own QA is not independent) produces no Release block at all.
+
+Each block is written once per head, as its own append-only row under its own
+role; a block already durable at that head is not rewritten. Nothing that is
+not a pass is published. The refusal is a typed code (`AMRT_QA_EVIDENCE_*`,
+`AMRT_RELEASE_EVIDENCE_*`, `AMRT_RELEASE_NOT_MERGED`) printed as
+`AMRT_EVIDENCE_HELD:<code>`, so absence stays absence — which the loop already
+reads as "not yet signed". The QA and Release check workflows themselves are
+unchanged and receive no credential; the producer runs where the existing AMRT
+worker already holds the ledger writer.
+
+A merge also closes the source PR, so it leaves the open-PR inventory. The
+worker therefore resumes the delivered head from the row it published at that
+head (`pr_number` + `head_sha`), read through the loop's own extraction rule so
+only a block published under the QA role can resume it, and binds that same
+typed delivery target to the cycle as `merged`. Without that, a merged repair
+re-dispatches instead of proving release and production. The resumed head must
+equal the merged PR's immutable head; a moved head is a typed hold.
+
+The `production` block is still unpublished by anything. The producer advances
+the loop to `COMPLETE_PRODUCTION_PROOF`; reaching
+`CLOSE_WITH_INDEPENDENT_PROOF` additionally needs the post-deploy reads
+(deployed SHA, Action acceptance, persistence readback, reconciliation)
+published under `RELEASE_VERIFICATION`. That is a separate producer and is not
+claimed here.
 
 Both inventory reads are bounded and refuse rather than truncate: the open-PR
 inventory is paged up to ten pages and raises
