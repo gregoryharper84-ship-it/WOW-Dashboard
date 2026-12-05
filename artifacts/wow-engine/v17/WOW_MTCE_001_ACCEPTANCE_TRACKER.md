@@ -59,7 +59,7 @@ authentic_nba_prop_snapshot = false
 |---|---|---|---|---|
 | AUTH-001 | REST draft PATCH 403; GraphQL ready worked | GitHub App / human merge | Ready done; governed merge pending | **DISSOLVED** |
 | AUTH-002 | PROVIDER_WORKER_INVENTORY_UNVERIFIED | #1021 | Restore provider inventory/leases | BLOCKED |
-| AUTH-003 | Tip QA HOLD  | independent-qa App | Re-run after capture fix | HOLD |
+| AUTH-003 | Tip QA HOLD QA_REVIEW_EXECUTION_FAILED:capture | independent-qa App | Re-run after capture fix | HOLD |
 | DB-001 | No SUPABASE_* on agent VM | env secrets | Bind service role to agent runtime | BLOCKED |
 | DB-002 | App DB = wow-engine-validation | production_release_admission | Use iczfhsmjrrafhvcpmqhr | VERIFIED |
 | DB-003 | MCP read OK; agent write absent | MCP/Render | Persist via authorized service | READ_OK |
