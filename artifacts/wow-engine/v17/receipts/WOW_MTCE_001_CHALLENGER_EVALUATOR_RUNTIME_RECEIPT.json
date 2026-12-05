@@ -1,83 +1,83 @@
 {
-  "artifact_checksum": "3cedab6f878d78f9529a2e45b825cbebf0b2fee83fb2296844b22ff5811a99a8",
-  "automatic_certification": false,
-  "automatic_promotion": false,
-  "baseline_home_rate": 0.5468258956631049,
-  "can_execute": false,
+  "evidence_version": "V17_MTCE_CHALLENGER_RUNTIME_EVIDENCE_V1",
+  "source_head_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "invoked_at_utc": "2026-12-05T22:42:47.615433+00:00",
+  "runner_invocation": "challenger_evaluator.evaluate",
+  "market_family": "NBA_TEAM_EVENT_WINNER",
   "challenger_artifact_version": "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+  "incumbent_artifact_version": "HOME_RATE_BASELINE_V1",
+  "identical_cutoffs": true,
   "cutoff": "2026-01-06",
+  "baseline_home_rate": 0.5468258956631049,
+  "holdout_n": 780,
+  "paired_row_count": 80,
+  "prospective_label_is_retrospective_slice": true,
+  "prospective_pregame_attestation": false,
+  "artifact_checksum": "3cedab6f878d78f9529a2e45b825cbebf0b2fee83fb2296844b22ff5811a99a8",
   "evaluator_packet": {
-    "automatic_promotion": false,
-    "can_execute": false,
-    "cohorts": {
-      "HISTORICAL_REPLAY": {
-        "brier": {
-          "challenger": 0.2203371303974885,
-          "incumbent": 0.242827485372031,
-          "paired_diff": {
-            "ci_high": 0.022693204469412673,
-            "ci_low": -0.06576220386648439,
-            "mean": -0.02249035497454251,
-            "sd": 0.13898335380568685
-          }
-        },
-        "log_loss": {
-          "challenger": 0.6283416771335648,
-          "incumbent": 0.6787664464346296,
-          "paired_diff": {
-            "ci_high": 0.04646778725930629,
-            "ci_low": -0.14208177375248626,
-            "mean": -0.050424769301064806,
-            "sd": 0.29817388220028224
-          }
-        },
-        "n": 40
-      },
-      "PROSPECTIVE_HOLDOUT": {
-        "brier": {
-          "challenger": 0.2454205181450612,
-          "incumbent": 0.252192664504652,
-          "paired_diff": {
-            "ci_high": 0.03983753308908155,
-            "ci_low": -0.048607325588835334,
-            "mean": -0.006772146359590796,
-            "sd": 0.14893617147188
-          }
-        },
-        "log_loss": {
-          "challenger": 0.6874919443356255,
-          "incumbent": 0.6975518538709975,
-          "paired_diff": {
-            "ci_high": 0.09010648854261334,
-            "ci_low": -0.1012212018789321,
-            "mean": -0.010059909535371983,
-            "sd": 0.3230581342497236
-          }
-        },
-        "n": 40
-      }
-    },
     "evaluator_version": "V17_CHALLENGER_EVALUATOR_V1",
     "input_hash": "d7a879b8fba182b9c2b3535c02d1e878a869f5ac4f0ce8ba7a701e12c4c1f89f",
+    "recommendation": "SHADOW_ONLY_NO_APPROVED_POLICY",
     "policy": {
       "status": "NONE"
     },
-    "recommendation": "SHADOW_ONLY_NO_APPROVED_POLICY"
+    "cohorts": {
+      "HISTORICAL_REPLAY": {
+        "n": 40,
+        "brier": {
+          "incumbent": 0.242827485372031,
+          "challenger": 0.2203371303974885,
+          "paired_diff": {
+            "mean": -0.02249035497454251,
+            "sd": 0.13898335380568685,
+            "ci_low": -0.06576220386648439,
+            "ci_high": 0.022693204469412673
+          }
+        },
+        "log_loss": {
+          "incumbent": 0.6787664464346296,
+          "challenger": 0.6283416771335648,
+          "paired_diff": {
+            "mean": -0.050424769301064806,
+            "sd": 0.29817388220028224,
+            "ci_low": -0.14208177375248626,
+            "ci_high": 0.04646778725930629
+          }
+        }
+      },
+      "PROSPECTIVE_HOLDOUT": {
+        "n": 40,
+        "brier": {
+          "incumbent": 0.252192664504652,
+          "challenger": 0.2454205181450612,
+          "paired_diff": {
+            "mean": -0.006772146359590796,
+            "sd": 0.14893617147188,
+            "ci_low": -0.048607325588835334,
+            "ci_high": 0.03983753308908155
+          }
+        },
+        "log_loss": {
+          "incumbent": 0.6975518538709975,
+          "challenger": 0.6874919443356255,
+          "paired_diff": {
+            "mean": -0.010059909535371983,
+            "sd": 0.3230581342497236,
+            "ci_low": -0.1012212018789321,
+            "ci_high": 0.09010648854261334
+          }
+        }
+      }
+    },
+    "can_execute": false,
+    "automatic_promotion": false
   },
-  "evidence_version": "V17_MTCE_CHALLENGER_RUNTIME_EVIDENCE_V1",
-  "holdout_n": 780,
-  "identical_cutoffs": true,
-  "incumbent_artifact_version": "HOME_RATE_BASELINE_V1",
-  "invoked_at_utc": "2026-12-05T21:39:05.959221+00:00",
-  "market_family": "NBA_TEAM_EVENT_WINNER",
+  "status": "CHALLENGER_RUNTIME_EVIDENCE_RECORDED",
   "note": "Shadow-only; no approved promotion policy; research \u2260 certification",
-  "paired_row_count": 80,
-  "pinned_tip_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
+  "automatic_certification": false,
+  "automatic_promotion": false,
   "probability_publishable": false,
-  "prospective_label_is_retrospective_slice": true,
-  "prospective_pregame_attestation": false,
-  "receipt_sha256": "4ba712508b1532099fe6671fab08aa67d8b1e946ab2631f38f2b437ad65b56ea",
-  "runner_invocation": "challenger_evaluator.evaluate",
-  "source_head_sha": "4c71f866a80bb8160f823ecf097843c9a3a4d9f8",
-  "status": "CHALLENGER_RUNTIME_EVIDENCE_RECORDED"
+  "can_execute": false,
+  "receipt_sha256": "2552ee0941698ed9e97b49f681a47e927d8f63bcae494cd5ad4c4d21da896c65",
+  "mtce_phase": "MTCE-002"
 }

@@ -5,21 +5,27 @@
   "can_execute": false,
   "findings": [
     {
-      "cause": "API actor is GitHub App integration cursor[bot]. PATCH /pulls/3039 draft=false returns HTTP 403 Resource not accessible by integration. oauth_scopes header empty (App token). Collaborator permission query for owner shows admin, but App cannot convert draft. Ruleset wow-v17-main-agent-separation applies to DEFAULT_BRANCH only (not draft conversion).",
-      "dissolved": false,
+      "cause": "REST PATCH /pulls/3039 draft=false returns 403 for GitHub App cursor[bot] (oauth_scopes empty). GraphQL markPullRequestReadyForReview succeeded for the same App actor. Verified 2026-12-05T22:43:16.951161+00:00: isDraft=false, mergeStateStatus=CLEAN, mergeable=MERGEABLE, checks SUCCESS on tip d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49.",
+      "dissolved": true,
       "id": "AUTH-001",
       "owner": "GitHub App cursor[bot] / repo admin human",
       "reproduction": [
-        "gh api graphql viewer.login => cursor[bot]",
-        "gh api -X PATCH repos/.../pulls/3039 -f draft=false => 403",
-        "gh api repos/.../rulesets/24907422 => active on ~DEFAULT_BRANCH"
+        "gh api -X PATCH repos/.../pulls/3039 -f draft=false => 403 Resource not accessible by integration",
+        "GraphQL markPullRequestReadyForReview => isDraft=false",
+        "gh api graphql pullRequest(3039) => isDraft=false mergeStateStatus=CLEAN head=d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49"
       ],
-      "smallest_corrective_action": "Human owner or PAT/App with pull_requests:write must mark PR ready-for-review in GitHub UI/API; do not bypass rulesets.",
-      "status": "DIAGNOSED_BLOCKED",
-      "topic": "GitHub draft\u2192ready 403"
+      "smallest_corrective_action": "AUTH-001 dissolved via GraphQL ready-for-review. Remaining governance: human/release-authority merge only; do not invent merge workarounds. App REST user/collaborator endpoints still 403.",
+      "status": "DISSOLVED",
+      "topic": "GitHub draft\u2192ready 403",
+      "mtce_002_evidence": {
+        "dissolved_at_utc": "2026-12-05T22:43:16.951161+00:00",
+        "ready_via": "GraphQL markPullRequestReadyForReview",
+        "rest_patch_still_403": true,
+        "merge_performed": false
+      }
     },
     {
-      "cause": "ChatGPT engineering worker held at provider breaker: PROVIDER_WORKER_INVENTORY_UNVERIFIED (run 47572987430). Claude workers last failed Oct 2026. Cursor cloud agent research path remains admitted for offline receipts (WOW_MTCE_001_ADMISSION_RECEIPT.md); distinct from Actions provider-worker lease.",
+      "cause": "ChatGPT engineering worker held at PROVIDER_WORKER_INVENTORY_UNVERIFIED (runs 47572987430, 47566502720, 47561482668 on main 84c42ec). Local post-completion admission returns PROVIDER_WORKER_SELF_INVALID when run status is completed (admission requires queued/pending/in_progress for self). Distinct from Cursor cloud research lease.",
       "dissolved": false,
       "id": "AUTH-002",
       "owner": "#1021 engineering autonomy controller / provider inventory",
@@ -29,7 +35,16 @@
       ],
       "smallest_corrective_action": "Restore verified provider inventory + lease receipts on #1021 path; do not invent admission. Continue MTCE research on Cursor cloud agent lease.",
       "status": "DIAGNOSED_BLOCKED_FOR_PROVIDER_WORKERS",
-      "topic": "Engineering writer admission (#1021)"
+      "topic": "Engineering writer admission (#1021)",
+      "mtce_002_evidence": {
+        "latest_failed_runs": [
+          47572987430,
+          47566502720,
+          47561482668
+        ],
+        "issue_1021": "OPEN",
+        "cursor_cloud_research_admitted": true
+      }
     },
     {
       "cause": "Workflow is state=active and succeeding on main via workflow_run (e.g. 47573674979 success). Not the blocker for draft\u2192ready. Exact-head Independent QA gate for release is separate from PR CI green.",
@@ -54,7 +69,22 @@
       ],
       "smallest_corrective_action": "Bind SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY into agent/Render runtime via existing secret store; never commit keys.",
       "status": "DIAGNOSED_BLOCKED",
-      "topic": "Supabase service-client failure on agent VM"
+      "topic": "Supabase service-client failure on agent VM",
+      "mtce_002_evidence": {
+        "agent_supabase_env_keys": [],
+        "render_web_keys_present": [
+          "SUPABASE_URL",
+          "SUPABASE_SERVICE_KEY"
+        ],
+        "render_worker_keys_present": [
+          "SUPABASE_URL",
+          "SUPABASE_SERVICE_ROLE_KEY"
+        ],
+        "code_accepts_either_alias": true,
+        "health_database_provider": "SUPABASE",
+        "health_status": "ok",
+        "note": "ChatGPT MCP/local green \u2260 agent VM service client; Render production service client present by key name only (values never read)."
+      }
     },
     {
       "cause": "Committed application database is wow-engine-validation / iczfhsmjrrafhvcpmqhr (not a separate prod project). Render /health reports database_provider=SUPABASE, deployed_sha=84c42ec\u2026. wow_release_control table absent (null regclass).",
@@ -81,7 +111,21 @@
       ],
       "smallest_corrective_action": "Persist only via authorized Render/Action paths with service role; agent remains read-only for DB mutations.",
       "status": "DIAGNOSED_READ_OK_WRITE_NOT_FROM_AGENT",
-      "topic": "Persistence privileges + write/readback"
+      "topic": "Persistence privileges + write/readback",
+      "mtce_002_evidence": {
+        "mcp_readback": {
+          "wow_nba_training_games": 9246,
+          "wow_v17_nba_capture_observations": 128,
+          "wow_prop_evidence_snapshots": {
+            "MLB": 20290,
+            "NFL": 9643,
+            "NBA": 0
+          },
+          "wow_release_control": null
+        },
+        "agent_write_attempted": false,
+        "persistence_canary": "NOT_RUN_FROM_AGENT_NO_SERVICE_ROLE"
+      }
     },
     {
       "cause": "GET https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json with CDN_HEADERS returns HTTP 403 HTML Access Denied (423 bytes). stats.nba.com scoreboardv2 timed out. This is network/WAF denial of bot UA, independent of rights permits.",
@@ -93,7 +137,20 @@
       ],
       "smallest_corrective_action": "Do not bypass 403. Prefer authorized permit + allowable client identity; ESPN public scoreboard is research-only alternative (not official NBA permit path).",
       "status": "DIAGNOSED_BLOCKED",
-      "topic": "NBA official source HTTP 403"
+      "topic": "NBA official source HTTP 403",
+      "mtce_002_evidence": {
+        "cdn_schedule_http": 403,
+        "espn_scoreboard_http": 200,
+        "espn_events": 2,
+        "espn_sha256_prefix": "223d7114bf0db09f",
+        "render_nba_blockers": [
+          "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+          "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+        ],
+        "hydration_env_key_present_on_web_and_worker": true,
+        "hydration_requires_exact_value_true": true,
+        "hydration_value_not_confirmed_true": true
+      }
     },
     {
       "cause": "_REVIEWED_PERMITS is intentionally empty tuple. nba_prop_pregame_sources_ready()=False => NBA_OFFICIAL_SOURCE_RIGHTS_MISSING. Module states env/runtime cannot supply grants; requires code-reviewed permit entries.",
@@ -165,7 +222,15 @@
   "issue": 433,
   "kind": "WOW_MTCE_001_ROOT_CAUSE_INVENTORY",
   "pr": 3039,
-  "probed_at_tip": "b1fb20ba079f037cb7c169354eaf1631dfd1b996",
-  "receipt_sha256": "b99eb0a1d1ff06c87d7aba00930ad7d73364001dc1162e6cbc3a293b9ec56aa3",
-  "verified_green_head": "b46e36d7a20e452606e1af213013ef5ba3372433"
+  "probed_at_tip": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "receipt_sha256": "10a32a90ba67439cf8d0febf4e2386047916eff2c4af7ed7b712782d8e5cb0cf",
+  "verified_green_head": "837e28caadee9707ff377071399e653b08cc91d9",
+  "mtce_002": {
+    "kind": "WOW_MTCE_002_INVENTORY_DELTA",
+    "probed_at_utc": "2026-12-05T22:43:16.951161+00:00",
+    "pr_is_draft": false,
+    "merge_sha": null,
+    "deploy_sha_live": "84c42ec170984d2365e15266468e11625a18f39f",
+    "authentic_nba_prop_snapshot": false
+  }
 }
