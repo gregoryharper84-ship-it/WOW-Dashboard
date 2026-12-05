@@ -11,6 +11,7 @@ from v17.universal_inhouse_trainer import (
     DEFAULT_SEED,
     RouteIdentity,
     TrainRequest,
+    build_nba_prop_research_fixture,
     build_nba_team_event_research_fixture,
     inventory_adapters,
     run_training,
@@ -101,15 +102,47 @@ def test_nfl_and_mlb_remain_regression_protection_holds():
         assert receipt["code"] == "TRAINER_REGRESSION_PROTECTION_ONLY"
 
 
-def test_nba_prop_points_requires_admissible_observations():
+def test_nba_prop_routes_train_research_candidates():
+    for market in ("POINTS", "REBOUNDS", "ASSISTS", "THREE_POINTERS", "PRA"):
+        receipt = run_training(
+            TrainRequest(
+                route=RouteIdentity("NBA", "PROP", market),
+                source_head_sha=SHA,
+                seed=DEFAULT_SEED,
+                seasons=(2024, 2025, 2026),
+            )
+        )
+        assert receipt["status"] == "RESEARCH_CANDIDATE_TRAINED", market
+        assert receipt["evidence"]["stat"] == market
+        assert receipt["evidence"]["lane"] == "WOW_PROP_LANE"
+        assert receipt["evidence"]["authentic_historical_offer"] is False
+        assert receipt["evidence"]["immutable_pregame_receipt"] is False
+        assert receipt["certification_status"] == "NOT_CERTIFIED"
+        assert receipt["automatic_promotion"] is False
+        assert receipt["can_execute"] is False
+        assert len(receipt["artifact"]["artifact_sha256"]) == 64
+        assert receipt["artifact"]["metrics"]["test_n"] >= 50
+
+
+def test_nba_prop_non_research_mode_requires_observations():
     receipt = run_training(
         TrainRequest(
             route=RouteIdentity("NBA", "PROP", "POINTS"),
             source_head_sha=SHA,
+            mode="PRODUCTION_SCORING",
         )
     )
     assert receipt["status"] == "HOLD"
     assert receipt["code"] == "TRAINER_PROP_OBSERVATIONS_REQUIRED"
+
+
+def test_nba_prop_fixture_is_deterministic_and_leakage_free():
+    a = build_nba_prop_research_fixture(stat="POINTS", n=300, seed=DEFAULT_SEED)
+    b = build_nba_prop_research_fixture(stat="POINTS", n=300, seed=DEFAULT_SEED)
+    assert a == b
+    assert a[0]["feature_as_of"] < a[0]["event_start_time"]
+    assert a[0]["stat"] == "POINTS"
+    assert "line" in a[0]["features"]
 
 
 def test_dataset_pin_mismatch_holds():

@@ -112,6 +112,32 @@ def verify_candidate_receipt(candidate: Mapping[str, Any]) -> dict[str, Any]:
     checks["pregame_claim_absent"] = evidence.get("pregame_claim") is not True
     checks["historic_not_labeled_pregame"] = evidence.get("historic_reconstruction_as_pregame") is not True
 
+    route = candidate.get("route") or {}
+    surface = str(route.get("surface") or "").upper()
+    if surface == "PROP":
+        # Prop routes must keep WOW_PROP_LANE identity and never claim authentic offers.
+        checks["prop_lane_declared"] = evidence.get("lane") == "WOW_PROP_LANE"
+        checks["prop_offers_not_authentic"] = evidence.get("authentic_historical_offer") is not True
+        checks["prop_not_immutable_pregame"] = evidence.get("immutable_pregame_receipt") is not True
+        checks["prop_stat_present"] = bool(str(evidence.get("stat") or "").strip())
+    else:
+        checks["prop_lane_declared"] = True
+        checks["prop_offers_not_authentic"] = True
+        checks["prop_not_immutable_pregame"] = True
+        checks["prop_stat_present"] = True
+
+    metrics = artifact.get("metrics") or {}
+    if candidate.get("status") == "RESEARCH_CANDIDATE_TRAINED":
+        checks["holdout_sample_present"] = int(metrics.get("test_n") or 0) >= 50
+        checks["brier_present"] = metrics.get("calibrated_brier") is not None
+        checks["log_loss_or_brier_baseline"] = (
+            metrics.get("baseline_brier") is not None or metrics.get("log_loss") is not None
+        )
+    else:
+        checks["holdout_sample_present"] = True
+        checks["brier_present"] = True
+        checks["log_loss_or_brier_baseline"] = True
+
     failed = [
         name
         for name, ok in checks.items()

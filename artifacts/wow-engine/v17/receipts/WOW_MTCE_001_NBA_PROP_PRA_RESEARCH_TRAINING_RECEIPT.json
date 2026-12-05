@@ -1,0 +1,134 @@
+{
+  "adapter_status": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+  "artifact": {
+    "artifact_payload": {
+      "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
+      "calibration_end_index": 288,
+      "calibrator_selection_version": "FORWARD_CALIBRATION_SELECTION_V2",
+      "coefficients": [
+        4.530646286860463,
+        1.2158014587413475,
+        -0.06965742300279021,
+        0.0
+      ],
+      "feature_names": [
+        "rolling_mean",
+        "matchup_residual",
+        "projected_minutes",
+        "line"
+      ],
+      "intercept": -0.14266102166181255,
+      "model_family": "NBA_PROP_PRA_UNIVERSAL_ADAPTER_LOGISTIC_V1",
+      "scaler_mean": [
+        35.501620370370375,
+        0.0,
+        33.5,
+        35.5
+      ],
+      "scaler_scale": [
+        1.7187715424513534,
+        0.5163977794943218,
+        3.452052529534663,
+        1.0
+      ],
+      "split_policy": "CHRONOLOGICAL_60_20_20",
+      "train_end_index": 216
+    },
+    "artifact_sha256": "3c54a682b248ecb823a9a13c36390c217b3b64a58bf3b271bf2ca27624b63d76",
+    "automatic_certification": false,
+    "automatic_promotion": false,
+    "calibration_end_event": "2024-10-17T17:00:00Z",
+    "calibration_start_event": "2024-07-20T23:00:00Z",
+    "calibrator_payload": {
+      "bins": [],
+      "method": "IDENTITY_RAW_PROBABILITY_V1",
+      "selection": {
+        "decision": "IDENTITY",
+        "empirical_brier": 0.04452690166975882,
+        "empirical_log_loss": 0.21237494553007935,
+        "evaluation_n": 22,
+        "fit_n": 50,
+        "identity_brier": 0.03241158295094296,
+        "identity_log_loss": 0.11357978317630155,
+        "reason": "FORWARD_PROPER_SCORE_COMPARISON",
+        "test_block_used_for_selection": false
+      },
+      "selection_version": "FORWARD_CALIBRATION_SELECTION_V2",
+      "training_n": 72
+    },
+    "can_execute": false,
+    "dataset_hash": "667c0542f71124b953f984fdbf5da399f7545a5f89188202fae93c1a14354674",
+    "feature_names": [
+      "rolling_mean",
+      "matchup_residual",
+      "projected_minutes",
+      "line"
+    ],
+    "metrics": {
+      "baseline_brier": 0.25008573388203026,
+      "baseline_log_loss": 0.6933186777319232,
+      "calibrated_brier": 0.03310861380734977,
+      "calibrated_log_loss": 0.12340577240322512,
+      "calibration_n": 72,
+      "ece": 0.04636317475157819,
+      "raw_brier": 0.03310861380734977,
+      "raw_log_loss": 0.12340577240322512,
+      "test_n": 72,
+      "train_n": 216
+    },
+    "model_family": "NBA_PROP_PRA_UNIVERSAL_ADAPTER_LOGISTIC_V1",
+    "probability_publishable": false,
+    "research_screen_pass": true,
+    "test_end_event": "2025-01-15T17:00:00Z",
+    "test_start_event": "2024-10-18T23:00:00Z"
+  },
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "certification_status": "NOT_CERTIFIED",
+  "code": null,
+  "evidence": {
+    "authentic_historical_offer": false,
+    "chronological_split": "60/20/20",
+    "code_pin_sha256": null,
+    "dataset_pin_sha256": "667c0542f71124b953f984fdbf5da399f7545a5f89188202fae93c1a14354674",
+    "feature_names": [
+      "rolling_mean",
+      "matchup_residual",
+      "projected_minutes",
+      "line"
+    ],
+    "historic_reconstruction_as_pregame": false,
+    "immutable_pregame_receipt": false,
+    "lane": "WOW_PROP_LANE",
+    "pregame_claim": false,
+    "production_acceptance_status": "NOT_PERFORMED",
+    "row_count": 360,
+    "scalar_bridge_model_family": "NBA_PLAYER_PROP_EMPIRICAL_RESIDUAL_JOINT_V1",
+    "season_window_declared": [
+      2024,
+      2025,
+      2026
+    ],
+    "seed": 17,
+    "stat": "PRA"
+  },
+  "independent_review_status": "NOT_PERFORMED",
+  "mode": "CANDIDATE_RESEARCH_ONLY",
+  "probability_publishable": false,
+  "production_acceptance_status": "NOT_PERFORMED",
+  "rank_eligible": false,
+  "receipt_sha256": "153fdf6e49ef1830becc84f82fdd5081370990da5d46a9ae6610fad19f14560c",
+  "route": {
+    "market": "PRA",
+    "period": "GAME",
+    "settlement": "OFFICIAL_FINAL",
+    "sport": "NBA",
+    "surface": "PROP"
+  },
+  "route_key": "NBA.PROP.PRA",
+  "source_head_sha": "69ec1043633c642b20cec9969aedc985d55bff50",
+  "status": "RESEARCH_CANDIDATE_TRAINED",
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "trainer_version": "V17_UNIVERSAL_INHOUSE_TRAINER_V1"
+}

@@ -37,24 +37,34 @@ SUPPORTED_ROUTES: frozenset[tuple[str, str, str]] = frozenset(
     {
         ("NBA", "TEAM_EVENT", "WINNER"),
         ("NBA", "PROP", "POINTS"),
+        ("NBA", "PROP", "REBOUNDS"),
+        ("NBA", "PROP", "ASSISTS"),
+        ("NBA", "PROP", "THREE_POINTERS"),
+        ("NBA", "PROP", "PRA"),
         ("NFL", "TEAM_EVENT", "WINNER"),
         ("MLB", "TEAM_EVENT", "WINNER"),
         ("NHL", "TEAM_EVENT", "WINNER"),
         ("NCAAF", "TEAM_EVENT", "WINNER"),
         ("NCAAB", "TEAM_EVENT", "WINNER"),
         ("WNBA", "TEAM_EVENT", "WINNER"),
+        ("WNBA", "PROP", "POINTS"),
     }
 )
 
 ADAPTER_STATUS: dict[str, str] = {
     "NBA.TEAM_EVENT.WINNER": "OFFLINE_BINARY_LIFECYCLE_OR_NATIVE_FACTORY",
-    "NBA.PROP.POINTS": "SCALAR_CANDIDATE_BRIDGE_ONLY",
+    "NBA.PROP.POINTS": "RESEARCH_BINARY_OVER_UNDER_OR_SCALAR_BRIDGE",
+    "NBA.PROP.REBOUNDS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NBA.PROP.ASSISTS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NBA.PROP.THREE_POINTERS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NBA.PROP.PRA": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
     "NFL.TEAM_EVENT.WINNER": "REGRESSION_PROTECTION_INVENTORIED",
     "MLB.TEAM_EVENT.WINNER": "REGRESSION_PROTECTION_INVENTORIED",
     "NHL.TEAM_EVENT.WINNER": "NATIVE_FACTORY_RECIPE",
     "NCAAF.TEAM_EVENT.WINNER": "INVENTORIED_EVIDENCE_GATED",
     "NCAAB.TEAM_EVENT.WINNER": "INVENTORIED_EVIDENCE_GATED",
     "WNBA.TEAM_EVENT.WINNER": "INVENTORIED_REPLAY_EXISTING",
+    "WNBA.PROP.POINTS": "EXISTING_WNBA_PROP_REPLAY_INVENTORIED",
 }
 
 
@@ -390,40 +400,152 @@ def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str,
     )
 
 
-def _train_nba_prop_points(request: TrainRequest) -> dict[str, Any]:
-    # Exact prop route: reuse scalar candidate identity helpers without inventing lines.
-    from v17.nba_scalar_fitted_candidate import MODEL_FAMILY, canonical_stat
+def build_nba_prop_research_fixture(
+    *,
+    stat: str,
+    n: int = 360,
+    seed: int = DEFAULT_SEED,
+    line: float | None = None,
+) -> list[dict[str, Any]]:
+    """Deterministic over/under research fixture for one NBA prop route.
 
-    stat = canonical_stat(request.route.market)
-    if stat != "POINTS":
+    Explicitly NOT an authentic historical offer or immutable pregame receipt.
+    Used only to exercise the shared binary lifecycle for the prop adapter.
+    """
+    from v17.nba_scalar_fitted_candidate import STAT_ALIASES
+
+    # THREE_POINTERS is an exact MTCE prop route; joint residual bridge does not own it yet.
+    local_aliases = {**STAT_ALIASES, "THREE_POINTERS": "THREE_POINTERS", "THREES": "THREE_POINTERS", "3PM": "THREE_POINTERS"}
+    canon = local_aliases.get(str(stat or "").strip().upper())
+    defaults = {
+        "POINTS": 22.5,
+        "REBOUNDS": 7.5,
+        "ASSISTS": 5.5,
+        "THREE_POINTERS": 2.5,
+        "PRA": 35.5,
+    }
+    if canon not in defaults:
+        raise ValueError(f"unsupported prop fixture stat: {stat}")
+    if n < 300:
+        raise ValueError("fixture requires n>=300")
+    offer_line = float(defaults[canon] if line is None else line)
+    start = datetime(2023, 10, 24, 23, 0, tzinfo=timezone.utc)
+    manifest = _sha256(
+        {
+            "kind": "NBA_PROP_RESEARCH_FIXTURE",
+            "stat": canon,
+            "n": n,
+            "seed": seed,
+            "line": offer_line,
+            "authentic_historical_offer": False,
+            "immutable_pregame_receipt": False,
+        }
+    )
+    rows: list[dict[str, Any]] = []
+    for i in range(n):
+        tip = start + timedelta(hours=30 * i)
+        as_of = tip - timedelta(hours=6)
+        # Player rolling mean + matchup residual produces a learnable over/under.
+        rolling = offer_line + (((i * 11 + seed) % 17) - 8) * 0.35
+        matchup = (((i * 5 + seed * 2) % 9) - 4) * 0.2
+        minutes = 28.0 + ((i + seed) % 12)
+        actual = rolling + matchup + (((i * 3) % 5) - 2) * 0.15
+        positive = actual > offer_line
+        rows.append(
+            {
+                "event_id": f"nba-prop-{canon.lower()}-{i:04d}",
+                "event_start_time": tip.isoformat().replace("+00:00", "Z"),
+                "feature_as_of": as_of.isoformat().replace("+00:00", "Z"),
+                "positive_outcome": positive,
+                "features": {
+                    "rolling_mean": float(rolling),
+                    "matchup_residual": float(matchup),
+                    "projected_minutes": float(minutes),
+                    "line": offer_line,
+                },
+                "source_manifest_sha256": manifest,
+                "line": offer_line,
+                "stat": canon,
+            }
+        )
+    return rows
+
+
+def _train_nba_prop(request: TrainRequest) -> dict[str, Any]:
+    """NBA prop adapter: research binary over/under via shared lifecycle.
+
+    Does not invent authentic book lines. Fixture rows are labeled research-only.
+    Native scalar candidate bridging remains available when a source artifact is supplied
+    out-of-band; this adapter never auto-promotes.
+    """
+    from v17.nba_scalar_fitted_candidate import MODEL_FAMILY, STAT_ALIASES
+
+    local_aliases = {
+        **STAT_ALIASES,
+        "THREE_POINTERS": "THREE_POINTERS",
+        "THREES": "THREE_POINTERS",
+        "3PM": "THREE_POINTERS",
+    }
+    stat = local_aliases.get(str(request.route.market or "").strip().upper())
+    if stat is None:
         return _receipt(
             status="HOLD",
             route=request.route,
             source_head_sha=request.source_head_sha,
             code="TRAINER_PROP_ROUTE_UNSUPPORTED",
         )
-    if not request.rows:
+
+    rows = list(request.rows) if request.rows else None
+    if rows is None and request.mode.upper() in {"OFFLINE_RESEARCH", "RESEARCH_FIXTURE"}:
+        rows = build_nba_prop_research_fixture(stat=stat, seed=request.seed)
+    if not rows:
         return _receipt(
             status="HOLD",
             route=request.route,
             source_head_sha=request.source_head_sha,
             code="TRAINER_PROP_OBSERVATIONS_REQUIRED",
             evidence={
-                "reason": "exact NBA prop pilot requires admissible observations; do not invent lines",
+                "reason": "exact NBA prop pilot requires admissible observations or explicit research fixture mode",
                 "model_family": MODEL_FAMILY,
+                "stat": stat,
             },
         )
-    return _receipt(
-        status="HOLD",
-        route=request.route,
-        source_head_sha=request.source_head_sha,
-        code="TRAINER_PROP_PILOT_AWAITING_ADMISSIBLE_EVIDENCE",
-        evidence={
-            "model_family": MODEL_FAMILY,
-            "observation_count": len(request.rows),
-            "next_action": "Supply immutable pregame observations or run native hydration under existing gates",
-        },
+
+    receipt = _train_offline_binary(
+        TrainRequest(
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            seed=request.seed,
+            dataset_pin_sha256=request.dataset_pin_sha256,
+            code_pin_sha256=request.code_pin_sha256,
+            seasons=request.seasons or (2024, 2025, 2026),
+            rows=rows,
+            mode=request.mode,
+        ),
+        model_family=f"NBA_PROP_{stat}_UNIVERSAL_ADAPTER_LOGISTIC_V1",
+        feature_names=("rolling_mean", "matchup_residual", "projected_minutes", "line"),
+        rows=rows,
     )
+    if receipt.get("status") == "RESEARCH_CANDIDATE_TRAINED":
+        evidence = dict(receipt.get("evidence") or {})
+        evidence.update(
+            {
+                "stat": stat,
+                "lane": "WOW_PROP_LANE",
+                "authentic_historical_offer": False,
+                "immutable_pregame_receipt": False,
+                "scalar_bridge_model_family": MODEL_FAMILY,
+                "production_acceptance_status": "NOT_PERFORMED",
+            }
+        )
+        return _receipt(
+            status="RESEARCH_CANDIDATE_TRAINED",
+            route=request.route,
+            source_head_sha=request.source_head_sha,
+            evidence=evidence,
+            artifact=receipt.get("artifact") or {},
+        )
+    return receipt
 
 
 def _regression_protection_hold(request: TrainRequest) -> dict[str, Any]:
@@ -441,13 +563,18 @@ def _regression_protection_hold(request: TrainRequest) -> dict[str, Any]:
 
 _ADAPTERS: dict[str, Callable[..., dict[str, Any]]] = {
     "NBA.TEAM_EVENT.WINNER": lambda request, db=None: _train_nba_team_event(request, db=db),
-    "NBA.PROP.POINTS": lambda request, db=None: _train_nba_prop_points(request),
+    "NBA.PROP.POINTS": lambda request, db=None: _train_nba_prop(request),
+    "NBA.PROP.REBOUNDS": lambda request, db=None: _train_nba_prop(request),
+    "NBA.PROP.ASSISTS": lambda request, db=None: _train_nba_prop(request),
+    "NBA.PROP.THREE_POINTERS": lambda request, db=None: _train_nba_prop(request),
+    "NBA.PROP.PRA": lambda request, db=None: _train_nba_prop(request),
     "NFL.TEAM_EVENT.WINNER": lambda request, db=None: _regression_protection_hold(request),
     "MLB.TEAM_EVENT.WINNER": lambda request, db=None: _regression_protection_hold(request),
     "NHL.TEAM_EVENT.WINNER": lambda request, db=None: _train_via_factory(request, db=db, sport="NHL"),
     "NCAAF.TEAM_EVENT.WINNER": lambda request, db=None: _evidence_gated_hold(request),
     "NCAAB.TEAM_EVENT.WINNER": lambda request, db=None: _evidence_gated_hold(request),
     "WNBA.TEAM_EVENT.WINNER": lambda request, db=None: _evidence_gated_hold(request),
+    "WNBA.PROP.POINTS": lambda request, db=None: _evidence_gated_hold(request),
 }
 
 
@@ -511,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--seasons", default="", help="comma-separated ascending unique years")
     parser.add_argument("--rows-json", default="", help="optional training rows JSON path")
+    parser.add_argument("--mode", default="OFFLINE_RESEARCH", help="training mode (default OFFLINE_RESEARCH)")
     parser.add_argument("--out", default="", help="optional receipt output path")
     parser.add_argument("--inventory", action="store_true", help="print adapter inventory and exit")
     args = parser.parse_args(argv)
@@ -533,6 +661,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=int(args.seed),
         seasons=seasons,
         rows=rows,
+        mode=str(args.mode or "OFFLINE_RESEARCH"),
     )
     receipt = run_training(request)
     text = json.dumps(receipt, indent=2, sort_keys=True)

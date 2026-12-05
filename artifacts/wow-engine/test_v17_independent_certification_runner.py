@@ -122,3 +122,18 @@ def test_no_inputs_holds():
     result = run_independent_certification()
     assert result["status"] == "HOLD"
     assert result["code"] == "CERT_NO_INPUTS"
+
+
+def test_nba_prop_candidate_receipt_verified():
+    candidate = run_training(
+        TrainRequest(
+            route=RouteIdentity("NBA", "PROP", "POINTS"),
+            source_head_sha=SHA,
+        )
+    )
+    result = verify_candidate_receipt(candidate)
+    assert result["status"] == "CANDIDATE_RECEIPT_VERIFIED"
+    assert result["checks"]["prop_lane_declared"] is True
+    assert result["checks"]["prop_offers_not_authentic"] is True
+    assert result["checks"]["holdout_sample_present"] is True
+    assert result["can_execute"] is False
