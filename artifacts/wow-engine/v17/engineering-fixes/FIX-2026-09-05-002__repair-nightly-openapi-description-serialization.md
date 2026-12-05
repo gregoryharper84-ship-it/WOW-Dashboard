@@ -44,7 +44,7 @@ Quote the affected Daily 200 response description and add a regression that vali
 
 ## Deployment
 
-No manual deployment is authorized or required. Render remains configured for `checksPass`; any resulting deployment must follow protected CI automatically.
+No manual deployment was authorized or required. At the time of this record Render was configured for `checksPass` (retired 2026-11-25); any resulting deployment had to follow protected CI automatically.
 
 ## Rollback
 
