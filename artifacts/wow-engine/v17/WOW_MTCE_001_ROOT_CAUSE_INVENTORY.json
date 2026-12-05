@@ -47,16 +47,24 @@
       }
     },
     {
-      "cause": "Workflow is state=active and succeeding on main via workflow_run (e.g. 47573674979 success). Not the blocker for draft\u2192ready. Exact-head Independent QA gate for release is separate from PR CI green.",
-      "dissolved": true,
+      "cause": "wow-v17-independent-qa-check remains available on main historically, but tip 6387c40605a5aa33052c05eddfa149f85ff2b876 received App wow-independent-qa check-run failure: HOLD QA_REVIEW_EXECUTION_FAILED:capture (check-run 145859245998). Actions CI still 27 pass. Exact-head QA is fail-closed; not a bypassable Actions green.",
+      "dissolved": false,
       "id": "AUTH-003",
       "owner": "wow-v17-independent-qa-check workflow",
       "reproduction": [
-        "gh run list --workflow=wow-v17-independent-qa-check.yml --limit 5 => completed success"
+        "check-run 145859245998 on 6387c40605a5 => failure QA_REVIEW_EXECUTION_FAILED:capture",
+        "gh pr checks => WOW Independent QA exact-head fail; Actions shards pass"
       ],
-      "smallest_corrective_action": "None for availability; invoke exact-head QA only when release authority requests.",
-      "status": "DIAGNOSED_AVAILABLE",
-      "topic": "Independent QA execution"
+      "smallest_corrective_action": "Owner/Release: re-run Independent QA exact-head after capture pathology is fixed; do not merge while QA HOLD stands if ruleset requires it.",
+      "status": "INVOKED_HOLD_ON_TIP",
+      "topic": "Independent QA execution",
+      "mtce_002_evidence": {
+        "check_run_id": 145859245998,
+        "app": "wow-independent-qa",
+        "conclusion": "failure",
+        "finding": "QA_REVIEW_EXECUTION_FAILED:capture",
+        "actions_ci": "27 pass / 3 skipping"
+      }
     },
     {
       "cause": "Agent process has zero SUPABASE_* / DATABASE_URL env keys. supabase.create_client imports successfully (2.24+), but cannot authenticate without service role. Anon REST against wow-engine-validation returns empty rows (RLS). Distinct from ChatGPT Supabase MCP connector which uses service SQL.",
@@ -222,8 +230,8 @@
   "issue": 433,
   "kind": "WOW_MTCE_001_ROOT_CAUSE_INVENTORY",
   "pr": 3039,
-  "probed_at_tip": "ddb980cf5164c8095e0ef7b0c1e7fac54c05d016",
-  "receipt_sha256": "05ffe414e8b517f657d594beeda81c8f44a6d219638eefdc308c7d51a066692e",
+  "probed_at_tip": "6387c40605a5aa33052c05eddfa149f85ff2b876",
+  "receipt_sha256": "87e64c5b2f28ec4d447f696101befb3bb874f0a1ed58e1ab659aa1cad1c43518",
   "verified_green_head": "837e28caadee9707ff377071399e653b08cc91d9",
   "mtce_002": {
     "kind": "WOW_MTCE_002_INVENTORY_DELTA",

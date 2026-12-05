@@ -12,14 +12,14 @@ branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 overall = WORKING_NOT_COMPLETE
 exact_head_verified_green = 837e28caadee9707ff377071399e653b08cc91d9
-current_tip = ddb980cf5164c8095e0ef7b0c1e7fac54c05d016
-ci_tip_rollup = SUCCESS (27 pass / 2 skipping / 0 fail)
+current_tip = 6387c40605a5aa33052c05eddfa149f85ff2b876
+ci_tip_rollup = Actions 27 pass / 3 skipping; Independent QA exact-head FAIL capture
 ci_skips = Mergify Merge Queue; WOW live deployed-SHA ancestry (observation)
 prior_verified_green = 837e28caadee9707ff377071399e653b08cc91d9
 draft = false
 draft_to_ready = DISSOLVED (GraphQL markPullRequestReadyForReview; REST PATCH still 403)
 mergeable = MERGEABLE
-mergeStateStatus = CLEAN
+mergeStateStatus = UNSTABLE (Independent QA HOLD)
 merge_sha = null
 console_origin_tip = b07c62d657cf700492ebdfce95c155eb9ca7a5df
 console_live_url = https://wow-mtce-console.apps.grok.bot
@@ -59,7 +59,7 @@ authentic_nba_prop_snapshot = false
 |---|---|---|---|---|
 | AUTH-001 | REST draft PATCH 403; GraphQL ready worked | GitHub App / human merge | Ready done; governed merge pending | **DISSOLVED** |
 | AUTH-002 | PROVIDER_WORKER_INVENTORY_UNVERIFIED | #1021 | Restore provider inventory/leases | BLOCKED |
-| AUTH-003 | QA workflow succeeding on main | independent-qa-check | None for availability | AVAILABLE |
+| AUTH-003 | Tip QA HOLD  | independent-qa App | Re-run after capture fix | HOLD |
 | DB-001 | No SUPABASE_* on agent VM | env secrets | Bind service role to agent runtime | BLOCKED |
 | DB-002 | App DB = wow-engine-validation | production_release_admission | Use iczfhsmjrrafhvcpmqhr | VERIFIED |
 | DB-003 | MCP read OK; agent write absent | MCP/Render | Persist via authorized service | READ_OK |
@@ -90,6 +90,7 @@ Inventory file: `artifacts/wow-engine/v17/WOW_MTCE_001_ROOT_CAUSE_INVENTORY.json
 
 ```text
 PROVIDER_WORKER_INVENTORY_UNVERIFIED
+QA_REVIEW_EXECUTION_FAILED:capture
 SUPABASE_SERVICE_CLIENT_UNAVAILABLE_ON_AGENT
 CERT_NUMERICAL_REPLAY_BLOCKED
 CERT_COMPARISON_NO_APPROVED_POLICY
