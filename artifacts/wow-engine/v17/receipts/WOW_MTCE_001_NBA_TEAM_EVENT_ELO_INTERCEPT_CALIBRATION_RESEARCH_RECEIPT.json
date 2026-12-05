@@ -35,7 +35,7 @@
   "lower_bound_claimed": false,
   "not_production_adoption": true,
   "prospective_certification_eligible": false,
-  "receipt_sha256": "58b44a3db65e194759dce89cc4fa801f1107c953c4d55c74d970e58fa28cf48b",
+  "receipt_sha256": "d47ac33772326c1bfe00ef21565d1ec446c11663d20405ad42610c64f76a5f71",
   "selection": {
     "chosen": "INTERCEPT_ONLY",
     "identity_ll": 0.61972177,
@@ -45,6 +45,6 @@
     "slope": 1.0
   },
   "source_comment_id": 7445318366,
-  "source_head_sha": "b1ea04a61709545dac0055e8dba5e2075a294624",
+  "source_head_sha": "ddf98322812c150cc530d40f191fab1cac316cb0",
   "synthetic_fixture": false
 }

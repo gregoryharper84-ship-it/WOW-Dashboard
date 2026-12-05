@@ -9,6 +9,7 @@ terminal_authority = V17_TERMINAL_REDUCER
 baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
+phase3_tip = ddf98322812c150cc530d40f191fab1cac316cb0
 phase2_verified_head = b1ea04a61709545dac0055e8dba5e2075a294624
 phase3_local_pytest = 58 passed (cert stress 24 + trainer + identity + POINTS)
 console_origin_tip = 451a235

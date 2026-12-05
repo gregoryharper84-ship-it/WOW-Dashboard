@@ -39,10 +39,10 @@
     "wow_v17_source_capture_attestations_nba": 60
   },
   "prospective_certification_eligible": false,
-  "receipt_sha256": "7e5319ea6cb5e39ab6f9d810e77fab6edd2572df2baa2ea0ed5ddccc7ac36d2b",
+  "receipt_sha256": "74f675ac6a6836b028a611723447951de89e23c4531e42bd0ad9eca097466f44",
   "rights_or_403_bypassed": false,
   "shadow_scoring_receipt": false,
-  "source_head_sha": "b1ea04a61709545dac0055e8dba5e2075a294624",
+  "source_head_sha": "ddf98322812c150cc530d40f191fab1cac316cb0",
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "typed_blockers": [
     "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",

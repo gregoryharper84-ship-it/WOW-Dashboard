@@ -3,7 +3,7 @@
   "dataset_path": "/agent/repos/WOW-Dashboard/artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
   "kind": "WOW_MTCE_001_NBA_TEAM_EVENT_IDENTITY_MAPPING_RECEIPT",
   "prospective_certification_eligible": false,
-  "receipt_sha256": "8fc01176fb3058b38b1c9118d39e2003a65ddb27ddfceda7c333eb304eccd683",
+  "receipt_sha256": "c276cdf0459ad3cb63c4891f600c183f3361eb9decdf3684bcf1579b56fa69eb",
   "report": {
     "alias_provenance": {
       "observed_at_utc": "2026-12-05T20:00:00+00:00",
@@ -47,5 +47,5 @@
     ],
     "unresolved_id_sample": []
   },
-  "source_head_sha": "b1ea04a61709545dac0055e8dba5e2075a294624"
+  "source_head_sha": "ddf98322812c150cc530d40f191fab1cac316cb0"
 }
