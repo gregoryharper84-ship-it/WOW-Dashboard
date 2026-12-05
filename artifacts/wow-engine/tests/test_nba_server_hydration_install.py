@@ -30,23 +30,20 @@ HTTP_DATE = "Tue, 01 Dec 2026 22:00:00 GMT"
 
 @pytest.fixture(autouse=True)
 def _reset_nba_hydration_install_state():
-    install_mod._INSTALL_STATE.update(
-        {
-            "installed": False,
-            "personnel_authorized": False,
-            "reason": "NBA_SERVER_HYDRATION_NOT_INSTALLED",
-            "can_execute": False,
-        }
-    )
+    def _clear():
+        install_mod._INSTALL_STATE.update(
+            {
+                "installed": False,
+                "personnel_authorized": False,
+                "reason": "NBA_SERVER_HYDRATION_NOT_INSTALLED",
+                "can_execute": False,
+            }
+        )
+        install_mod._BOUND_EVENT_API = None
+
+    _clear()
     yield
-    install_mod._INSTALL_STATE.update(
-        {
-            "installed": False,
-            "personnel_authorized": False,
-            "reason": "NBA_SERVER_HYDRATION_NOT_INSTALLED",
-            "can_execute": False,
-        }
-    )
+    _clear()
 
 
 def _body() -> bytes:
@@ -174,6 +171,64 @@ def test_install_never_overwrites_an_existing_producer(monkeypatch):
     api = SimpleNamespace(hydrate_nba_features=existing)
     assert install_mod.install_nba_server_hydration(api, db_client_fn=lambda: None)["installed"] is False
     assert api.hydrate_nba_features is existing
+
+
+def test_process_local_install_flag_does_not_accept_foreign_producer_on_second_api(monkeypatch):
+    """PR #3036 regression: installed=True must not bless an unrelated callable."""
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.setattr(
+        install_mod,
+        "hydrate_nba_features",
+        lambda *a, **k: {"status": "owned"},
+    )
+    api_one = SimpleNamespace()
+    first = install_mod.install_nba_server_hydration(api_one, db_client_fn=lambda: object())
+    assert first["installed"] is True
+    assert install_mod.nba_server_hydration_installed() is True
+    assert getattr(api_one.hydrate_nba_features, install_mod._PRODUCER_MARK, False) is True
+
+    foreign = lambda req: "foreign"
+    api_two = SimpleNamespace(hydrate_nba_features=foreign)
+    second = install_mod.install_nba_server_hydration(api_two, db_client_fn=lambda: object())
+    assert second == {
+        "installed": False,
+        "reason": "NBA_HYDRATION_PRODUCER_IDENTITY_MISMATCH",
+        "can_execute": False,
+    }
+    assert api_two.hydrate_nba_features is foreign
+    # Original binding remains the process-owned producer.
+    assert install_mod.nba_server_hydration_installed() is True
+    assert api_one.hydrate_nba_features is not foreign
+
+
+def test_same_api_reentry_and_grant_revocation_keep_identity(monkeypatch):
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    seen = {}
+
+    def fake_hydrate(db, req, *, source_authorized, load_capture):
+        seen["source_authorized"] = source_authorized
+        return "hydrated"
+
+    monkeypatch.setattr(install_mod, "hydrate_nba_features", fake_hydrate)
+    api = SimpleNamespace()
+    first = install_mod.install_nba_server_hydration(api, db_client_fn=lambda: object())
+    assert first["installed"] is True
+    owned = api.hydrate_nba_features
+
+    reentry = install_mod.install_nba_server_hydration(api, db_client_fn=lambda: object())
+    assert reentry["installed"] is True
+    assert reentry["reason"] == "NBA_HYDRATION_PRODUCER_ALREADY_INSTALLED"
+    assert api.hydrate_nba_features is owned
+
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "false")
+    api.hydrate_nba_features(SimpleNamespace())
+    assert seen["source_authorized"] is False
+    # Replacing the stamped callable drops install identity for health.
+    api.hydrate_nba_features = lambda req: "replaced"
+    assert install_mod.nba_server_hydration_installed() is False
+    assert install_mod.nba_server_hydration_install_state()["reason"] == (
+        "NBA_HYDRATION_PRODUCER_IDENTITY_LOST"
+    )
 
 
 def _fake_app():
