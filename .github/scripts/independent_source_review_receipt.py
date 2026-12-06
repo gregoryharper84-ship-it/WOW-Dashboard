@@ -30,11 +30,18 @@ MAX_DIFF_BYTES = 512 * 1024
 MAX_DIFF_LINES = 100_000
 MAX_REVIEW_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_ARTIFACT_INVENTORY = 2000
-# Bound prior-producer discovery: head-scoped workflow runs only, then exact-name
-# policy and source-review artifact lookups. Never repo-wide inventory crawls.
-MAX_PRIOR_QA_RUN_PAGES = 3
-MAX_PRIOR_QA_RUNS_SCANNED = 30
-PRIOR_QA_RUN_START_MARGIN = timedelta(hours=1)
+# Bound prior-producer discovery: completed QA runs on protected main across a
+# conservative lookback, every attempt, then exact-name policy and source-review
+# artifact lookups. Never repo-wide inventory crawls.
+MAX_PRIOR_QA_RUN_PAGES = 5
+MAX_PRIOR_QA_RUNS_SCANNED = 500
+MAX_PRIOR_QA_RUN_ATTEMPTS = 10
+# A live review artifact is at most MAX_REVIEW_AGE old and the QA job timeout is
+# 15 minutes; runs can queue behind the per-PR AUTO concurrency group, so this
+# conservative margin keeps a long-queued or re-run producer of still-live
+# evidence inside the bounded listing.
+PRIOR_QA_RUN_START_MARGIN = timedelta(hours=6)
+INVENTORY_INCOMPLETE = "QA_WORKFLOW_INVENTORY_INCOMPLETE"
 QA_POLICY_ARTIFACT_NAME = "wow-v17-qa-review-policy.json"
 SOURCE_REVIEW_ARTIFACT_NAME = "wow-v17-independent-source-review.json"
 TRUST_ROOT_VERSION = 1
@@ -1567,10 +1574,14 @@ def discover_same_evidence_source_review(
 ) -> dict[str, Any]:
     """Bounded same-evidence prior-producer discovery before inference.
 
-    Discovers authenticated QA workflow runs at the exact head, verifies each
-    candidate's policy receipt by exact name, then verifies the source-review
-    artifact by exact name. Current QA decision producer stays distinct from the
-    semantic producer. Legacy base_ref-only receipts are never reused.
+    Lists completed QA workflow runs on protected main across a conservative
+    lookback (QA producers head main, never the PR head), reconciles the listing
+    against total_count or returns a typed HOLD, and traverses every attempt
+    within a fixed bound. Each candidate is bound to this PR/head by the
+    exact-name source-review artifact, then its policy receipt and artifact are
+    verified by exact name. Current QA decision producer stays distinct from the
+    semantic producer. Legacy base_ref-only receipts are never reused. An
+    incomplete, malformed or duplicated inventory is never reported as absence.
     """
     identity = exact_evidence_identity(
         repository=repository,
@@ -1598,43 +1609,90 @@ def discover_same_evidence_source_review(
         ">=" + (clock - MAX_REVIEW_AGE - PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
         safe="",
     )
-    runs: list[Mapping[str, Any]] = []
+    def _hold(reason: str) -> dict[str, Any]:
+        return {
+            "disposition": "hold",
+            "reason": reason,
+            "evidence_identity": identity,
+            "matches": [],
+        }
+
+    # Complete, reconciled inventory or a typed HOLD: a partial, gapped, malformed
+    # or duplicated listing can never prove that no prior review/veto exists.
+    fetched: list[Mapping[str, Any]] = []
+    total_count: int | None = None
     for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
         response = json_fetch(
             f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
             f"&status=completed&created={created_filter}"
             f"&per_page=100&page={page}"
         )
-        _require(isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list),
-                 "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
+            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        reported = response.get("total_count")
+        if not isinstance(reported, int) or isinstance(reported, bool) or reported < 0:
+            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        if total_count is None:
+            total_count = reported
+        elif reported != total_count:
+            return _hold(INVENTORY_INCOMPLETE)
         page_runs = response["workflow_runs"]
-        runs.extend(row for row in page_runs if isinstance(row, Mapping))
-        if len(runs) >= MAX_PRIOR_QA_RUNS_SCANNED or len(page_runs) < 100:
+        if not all(isinstance(row, Mapping) for row in page_runs):
+            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        fetched.extend(page_runs)
+        if len(fetched) >= total_count or len(page_runs) < 100:
             break
-    runs = runs[:MAX_PRIOR_QA_RUNS_SCANNED]
+    if total_count is None or len(fetched) != total_count or total_count > MAX_PRIOR_QA_RUNS_SCANNED:
+        return _hold(INVENTORY_INCOMPLETE)
+    row_ids = [row.get("id") for row in fetched]
+    if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in row_ids):
+        return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+    if len(set(row_ids)) != len(row_ids):
+        return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE")
+
+    def _is_prior_producer(candidate: Mapping[str, Any]) -> bool:
+        return bool(
+            _is_qa_workflow_run(candidate)
+            and candidate.get("event") in {"workflow_run", "workflow_dispatch"}
+            and candidate.get("head_branch") == "main"
+            and candidate.get("head_sha")
+            and (candidate.get("repository") or {}).get("full_name") == repository
+            and (candidate.get("head_repository") or {}).get("full_name") == repository
+            and candidate.get("status") == "completed"
+            and candidate.get("conclusion") in {"success", "failure"}
+        )
+
+    # Every attempt of every candidate run can own a still-live review artifact
+    # (artifact names carry the attempt), so earlier attempts are traversed too.
+    runs: list[Mapping[str, Any]] = []
+    for run in fetched:
+        run_id = run["id"]
+        latest = run.get("run_attempt")
+        if not isinstance(latest, int) or isinstance(latest, bool) or latest <= 0:
+            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        if current_run_id is not None and run_id == current_run_id:
+            continue
+        if latest > MAX_PRIOR_QA_RUN_ATTEMPTS:
+            return _hold(INVENTORY_INCOMPLETE)
+        for number in range(1, latest + 1):
+            if number == latest:
+                attempt_run: Any = run
+            else:
+                attempt_run = json_fetch(f"/actions/runs/{run_id}/attempts/{number}")
+                if not (
+                    isinstance(attempt_run, Mapping)
+                    and attempt_run.get("id") == run_id
+                    and attempt_run.get("run_attempt") == number
+                ):
+                    return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+            if _is_prior_producer(attempt_run):
+                runs.append(attempt_run)
 
     verified: list[dict[str, Any]] = []
     hold_reason: str | None = None
     for run in runs:
-        run_id = run.get("id")
-        attempt = run.get("run_attempt")
-        if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
-            continue
-        if current_run_id is not None and run_id == current_run_id:
-            continue
-        if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt <= 0:
-            continue
-        if not (
-            _is_qa_workflow_run(run)
-            and run.get("event") in {"workflow_run", "workflow_dispatch"}
-            and run.get("head_branch") == "main"
-            and run.get("head_sha")
-            and (run.get("repository") or {}).get("full_name") == repository
-            and (run.get("head_repository") or {}).get("full_name") == repository
-            and run.get("status") == "completed"
-            and run.get("conclusion") in {"success", "failure"}
-        ):
-            continue
+        run_id = run["id"]
+        attempt = run["run_attempt"]
 
         source_name = (
             f"wow-v17-independent-source-review-{pr_number}-{head_sha}-{run_id}-{attempt}"
@@ -1657,8 +1715,8 @@ def discover_same_evidence_source_review(
         except SourceReviewError as exc:
             hold_reason = str(exc)
             break
-        if len(policy_matches) == 0:
-            continue
+        # A live source-review artifact without exactly one live policy is
+        # incomplete authentication, not unrelated evidence.
         if len(policy_matches) != 1:
             hold_reason = "QA_POLICY_ARTIFACT_DUPLICATE_OR_MISSING"
             break
@@ -1683,10 +1741,7 @@ def discover_same_evidence_source_review(
                 now=clock,
             )
         except SourceReviewError as exc:
-            reason = str(exc)
-            if reason in {"QA_POLICY_EXPIRED_OR_FUTURE", "QA_POLICY_ARTIFACT_STALE_OR_FUTURE"}:
-                continue
-            hold_reason = reason
+            hold_reason = str(exc)
             break
         policy_target = policy.get("target") if isinstance(policy.get("target"), Mapping) else {}
         if (

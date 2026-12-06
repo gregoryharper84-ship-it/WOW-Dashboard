@@ -353,6 +353,16 @@ Emitted by `artifacts/wow-engine/v17/independent_release_checks.py` and the `wow
 | `TARGET_PR_IDENTITY_MISMATCH` | check targeting | The fresh canonical PR does not match the workflow_run PR number/head, canonical head repository, or main base repository/ref. | N/A |
 | `TARGET_SWEEP_UNREADABLE` | check targeting | Open-PR sweep listing could not be read; suffixed with HTTP status. | N/A |
 
+## Exact-target prior-producer discovery inventory codes (PR #3038)
+
+Emitted by prior-producer discovery in `.github/scripts/independent_source_review_receipt.py` before inference. These are completeness/identity HOLDs over the authenticated QA workflow-run and attempt inventory; they are never treated as verified absence of a prior review or REJECT and have no effect on sporting probability, rank or `can_execute=false`.
+
+| Code | Owning lane/stage | Exact condition | Rank eligible? |
+|---|---|---|---:|
+| `QA_WORKFLOW_INVENTORY_INCOMPLETE` | independent QA / prior-producer discovery | The authenticated QA workflow-run inventory on protected main could not be proven complete (reported total_count not reconciled, listing beyond the bounded scan, or a run with more attempts than the bounded traversal). Never treated as verified absence of a prior review or REJECT. | N/A |
+| `SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID` | independent QA / prior-producer discovery | A workflow-run listing or attempt record was malformed (non-list inventory, missing/invalid total_count, non-mapping row, missing id/run_attempt, or an attempt record that does not match its run). Fail closed; never absent. | N/A |
+| `SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE` | independent QA / prior-producer discovery | The workflow-run inventory repeated a run id. Fail closed; never absent. | N/A |
+
 ## Exact-target bootstrap and Claude structured-output codes (PR #1531)
 
 Engineering control plane only. None affects sporting probability, rank or `can_execute=false`, and none is a provider outage eligible for failover except where the provider classifier independently says so.

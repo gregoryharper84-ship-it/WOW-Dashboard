@@ -1667,6 +1667,10 @@ def test_forty_nine_path_stale_head_wrong_digest_and_false_pass_rejected():
 
 
 
+def _runs_response(rows):
+    return {"workflow_runs": list(rows), "total_count": len(rows)}
+
+
 def _prior_runs_path(page: int = 1) -> str:
     """Route key for QA producers, which run on protected main (not the PR head)."""
     created = quote(
@@ -1739,9 +1743,7 @@ def test_same_evidence_reuse_historical_producer_shape_and_duplicate_callback():
     source_name = f"wow-v17-independent-source-review-1822-{head}-{producer_run_id}-1"
     policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
     routes = {
-        _prior_runs_path(): {
-            "workflow_runs": [producer, duplicate],
-        },
+        _prior_runs_path(): _runs_response([producer, duplicate]),
         f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
             "artifacts": [{
                 "id": policy_artifact_id, "name": policy_name, "expired": False,
@@ -1833,9 +1835,7 @@ def test_same_evidence_reject_is_reused_and_legacy_base_ref_not_reused():
     source_name = f"wow-v17-independent-source-review-1822-{HEAD}-{producer_run_id}-1"
     policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
     routes = {
-        _prior_runs_path(): {
-            "workflow_runs": [producer],
-        },
+        _prior_runs_path(): _runs_response([producer]),
         f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
             "artifacts": [{"id": 11, "name": policy_name, "expired": False, "created_at": NOW.isoformat()}],
         },
@@ -1963,9 +1963,7 @@ def test_same_evidence_reuse_decision_contract_permutations(mutation, reason):
     if mutation == "conflict":
         runs = [producer, other]
     routes = {
-        _prior_runs_path(): {
-            "workflow_runs": runs if mutation != "changed_head" else [],
-        },
+        _prior_runs_path(): _runs_response(runs if mutation != "changed_head" else []),
         f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
             "artifacts": [{"id": 11, "name": policy_name, "expired": False, "created_at": created.isoformat()}],
         },
@@ -2034,7 +2032,7 @@ def test_prior_run_discovery_queries_main_not_pr_head_and_skips_unrelated_runs()
         "conclusion": "success",
     }
     routes = {
-        _prior_runs_path(): {"workflow_runs": [unrelated]},
+        _prior_runs_path(): _runs_response([unrelated]),
         f"/actions/artifacts?name=wow-v17-independent-source-review-1822-{head}-9101-1&per_page=100&page=1": {
             "artifacts": [],
         },
@@ -2063,3 +2061,202 @@ def test_prior_run_discovery_queries_main_not_pr_head_and_skips_unrelated_runs()
     assert discovered["reason"] == "SOURCE_REVIEW_ARTIFACT_MISSING"
     assert not any("head_sha=" in path for path in requested)
     assert not any("wow-v17-qa-policy-" in path for path in requested)
+
+
+def _reject_scenario(*, run_id=3001, attempt=1, policy="live", extra_routes=None):
+    """One authenticated same-evidence REJECT producer plus its exact-name routes."""
+    digest = review.canonical_diff(DIFF, expected_count=1)[1]
+    producer_run = {**PRODUCER_RUN, "id": run_id, "run_attempt": attempt, "event": "workflow_run"}
+    rejected = review.build_artifact(
+        repository=review.CANONICAL_REPOSITORY, pr=pr(), files=DIFF, commit=COMMIT_METADATA,
+        review_result={
+            **RESULT, "decision": "REJECT", "summary": "Blocking defect.",
+            "assessment": {
+                "source_review": "FAIL", "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{"severity": "high", "file": "src/fix.py",
+                          "detail": "Unsafe change.", "evidence": "Diff evidence."}],
+        },
+        run=producer_run, now=NOW,
+    )
+    built = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY, pr_number=1822, head_sha=HEAD,
+        head_ref="copilot/fix", mode="provider_advisory", run=producer_run, now=NOW,
+    )
+    source_name = f"wow-v17-independent-source-review-1822-{HEAD}-{run_id}-{attempt}"
+    policy_name = f"wow-v17-qa-policy-{run_id}-{attempt}"
+    policy_created = NOW - timedelta(minutes=31) if policy == "stale" else NOW
+    routes = {
+        f"/actions/artifacts?name={source_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 22, "name": source_name, "expired": False, "created_at": NOW.isoformat()}],
+        },
+        "/actions/artifacts/22": {
+            "id": 22, "name": source_name, "expired": False, "workflow_run": {"id": run_id},
+        },
+        f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
+            "artifacts": [] if policy == "missing" else [{
+                "id": 11, "name": policy_name, "expired": False, "created_at": policy_created.isoformat(),
+            }],
+        },
+        "/actions/artifacts/11": {
+            "id": 11, "name": policy_name, "expired": False, "workflow_run": {"id": run_id},
+        },
+    }
+    routes.update(extra_routes or {})
+    archives = {
+        11: _zip_named(review.QA_POLICY_ARTIFACT_NAME, built),
+        22: _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, rejected),
+    }
+    return digest, routes, archives
+
+
+def _discover(routes, archives, digest):
+    return review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY, pr_number=1822, head_sha=HEAD,
+        head_ref="copilot/fix", base_sha=MAIN, diff_sha256=digest,
+        policy_mode="provider_advisory", token="read-only", current_run_id=9999, now=NOW,
+        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+    )
+
+
+def _unrelated_runs(count, start=5000):
+    return [
+        {**CONSUMER_RUN, "id": start + i, "run_attempt": 1, "event": "workflow_run"}
+        for i in range(count)
+    ]
+
+
+def _unrelated_routes(runs, head=HEAD):
+    return {
+        f"/actions/artifacts?name=wow-v17-independent-source-review-1822-{head}-{run['id']}-1&per_page=100&page=1": {
+            "artifacts": [],
+        }
+        for run in runs
+    }
+
+
+def test_live_reject_at_index_31_is_found_not_truncated():
+    producer = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    others = _unrelated_runs(30)
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    routes[_prior_runs_path()] = _runs_response(others + [producer])
+    routes.update(_unrelated_routes(others))
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "reuse"
+    assert discovered["decision"] == "REJECT"
+
+
+def test_inventory_beyond_scan_bound_is_typed_hold_never_absent():
+    others = _unrelated_runs(review.MAX_PRIOR_QA_RUNS_SCANNED + 1)
+    digest, routes, archives = _reject_scenario()
+    routes[_prior_runs_path()] = {"workflow_runs": others[:100], "total_count": len(others)}
+    for page in range(2, review.MAX_PRIOR_QA_RUN_PAGES + 1):
+        lo = (page - 1) * 100
+        routes[_prior_runs_path(page)] = {"workflow_runs": others[lo:lo + 100], "total_count": len(others)}
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "hold"
+    assert discovered["reason"] == "QA_WORKFLOW_INVENTORY_INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [
+        ("total_count_gap", "QA_WORKFLOW_INVENTORY_INCOMPLETE"),
+        ("total_count_missing", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("non_mapping_row", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("missing_id", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("missing_attempt", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("duplicate_id", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE"),
+        ("not_a_list", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+    ],
+)
+def test_malformed_gapped_or_duplicate_run_inventory_holds(mutate, reason):
+    producer = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    response = _runs_response([producer])
+    if mutate == "total_count_gap":
+        response = {"workflow_runs": [producer], "total_count": 2}
+    elif mutate == "total_count_missing":
+        response = {"workflow_runs": [producer]}
+    elif mutate == "non_mapping_row":
+        response = {"workflow_runs": [producer, "junk"], "total_count": 2}
+    elif mutate == "missing_id":
+        response = _runs_response([{**producer, "id": None}])
+    elif mutate == "missing_attempt":
+        response = _runs_response([{k: v for k, v in producer.items() if k != "run_attempt"}])
+    elif mutate == "duplicate_id":
+        response = _runs_response([producer, producer])
+    elif mutate == "not_a_list":
+        response = {"workflow_runs": {"0": producer}, "total_count": 1}
+    routes[_prior_runs_path()] = response
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "hold"
+    assert discovered["reason"] == reason
+
+
+@pytest.mark.parametrize("policy", ["missing", "stale"])
+def test_live_source_with_missing_or_stale_policy_holds_until_authenticated(policy):
+    producer = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    digest, routes, archives = _reject_scenario(run_id=3001, policy=policy)
+    routes[_prior_runs_path()] = _runs_response([producer])
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "hold"
+    assert discovered["reason"] in {
+        "QA_POLICY_ARTIFACT_DUPLICATE_OR_MISSING",
+        "QA_POLICY_EXPIRED_OR_FUTURE",
+        "QA_POLICY_ARTIFACT_STALE_OR_FUTURE",
+    }
+
+
+def test_live_evidence_from_an_earlier_attempt_is_discovered():
+    latest = {**CONSUMER_RUN, "id": 3001, "run_attempt": 2, "event": "workflow_run"}
+    earlier = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    digest, routes, archives = _reject_scenario(run_id=3001, attempt=1)
+    routes[_prior_runs_path()] = _runs_response([latest])
+    routes["/actions/runs/3001/attempts/1"] = earlier
+    routes[
+        f"/actions/artifacts?name=wow-v17-independent-source-review-1822-{HEAD}-3001-2&per_page=100&page=1"
+    ] = {"artifacts": []}
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "reuse"
+    assert discovered["decision"] == "REJECT"
+    assert discovered["semantic_producer"]["run_attempt"] == 1
+
+
+def test_earlier_attempt_with_foreign_identity_holds():
+    latest = {**CONSUMER_RUN, "id": 3001, "run_attempt": 2, "event": "workflow_run"}
+    digest, routes, archives = _reject_scenario(run_id=3001, attempt=1)
+    routes[_prior_runs_path()] = _runs_response([latest])
+    routes["/actions/runs/3001/attempts/1"] = {**latest, "id": 777, "run_attempt": 1}
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "hold"
+    assert discovered["reason"] == "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"
+
+
+def test_older_created_run_with_fresh_review_is_inside_the_lookback_window():
+    # created_at is the original run creation: a re-run or long-queued producer of a
+    # still-live review is far older than the 30-minute review lifetime.
+    path = _prior_runs_path()
+    window_start = NOW - review.MAX_REVIEW_AGE - review.PRIOR_QA_RUN_START_MARGIN
+    assert quote(">=" + window_start.strftime("%Y-%m-%dT%H:%M:%SZ"), safe="") in path
+    assert review.PRIOR_QA_RUN_START_MARGIN >= timedelta(hours=6)
+    producer = {
+        **CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run",
+        "created_at": (NOW - timedelta(hours=5)).isoformat(),
+    }
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    routes[path] = _runs_response([producer])
+    assert _discover(routes, archives, digest)["decision"] == "REJECT"
+
+
+def test_attempt_count_beyond_bound_is_typed_hold():
+    latest = {
+        **CONSUMER_RUN, "id": 3001, "event": "workflow_run",
+        "run_attempt": review.MAX_PRIOR_QA_RUN_ATTEMPTS + 1,
+    }
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    routes[_prior_runs_path()] = _runs_response([latest])
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "hold"
+    assert discovered["reason"] == "QA_WORKFLOW_INVENTORY_INCOMPLETE"
