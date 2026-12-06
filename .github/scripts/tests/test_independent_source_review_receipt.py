@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 import importlib.util
 import json
 from pathlib import Path
@@ -1665,6 +1666,18 @@ def test_forty_nine_path_stale_head_wrong_digest_and_false_pass_rejected():
         )
 
 
+
+def _prior_runs_path(page: int = 1) -> str:
+    """Route key for QA producers, which run on protected main (not the PR head)."""
+    created = quote(
+        ">=" + (NOW - review.MAX_REVIEW_AGE - review.PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        safe="",
+    )
+    return (
+        f"/actions/workflows/{review.WORKFLOW_ID}/runs?branch=main&status=completed"
+        f"&created={created}&per_page=100&page={page}"
+    )
+
 def _zip_named(payload_name, payload, checksum=None):
     archive = BytesIO()
     body = payload if isinstance(payload, (bytes, bytearray)) else (
@@ -1726,7 +1739,7 @@ def test_same_evidence_reuse_historical_producer_shape_and_duplicate_callback():
     source_name = f"wow-v17-independent-source-review-1822-{head}-{producer_run_id}-1"
     policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
     routes = {
-        f"/actions/workflows/{review.WORKFLOW_ID}/runs?head_sha={head}&status=completed&per_page=100&page=1": {
+        _prior_runs_path(): {
             "workflow_runs": [producer, duplicate],
         },
         f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
@@ -1820,7 +1833,7 @@ def test_same_evidence_reject_is_reused_and_legacy_base_ref_not_reused():
     source_name = f"wow-v17-independent-source-review-1822-{HEAD}-{producer_run_id}-1"
     policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
     routes = {
-        f"/actions/workflows/{review.WORKFLOW_ID}/runs?head_sha={HEAD}&status=completed&per_page=100&page=1": {
+        _prior_runs_path(): {
             "workflow_runs": [producer],
         },
         f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
@@ -1950,7 +1963,7 @@ def test_same_evidence_reuse_decision_contract_permutations(mutation, reason):
     if mutation == "conflict":
         runs = [producer, other]
     routes = {
-        f"/actions/workflows/{review.WORKFLOW_ID}/runs?head_sha={head_query}&status=completed&per_page=100&page=1": {
+        _prior_runs_path(): {
             "workflow_runs": runs if mutation != "changed_head" else [],
         },
         f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
@@ -2007,3 +2020,46 @@ def test_workflow_retains_four_completion_triggers_and_reuse_gate():
     assert "Discover verified same-evidence prior source-review receipt" in text
     assert "steps.reuse.outputs.disposition == 'absent'" in text
     assert "SOURCE_REVIEW_RECEIPT_REUSED" in text
+
+
+def test_prior_run_discovery_queries_main_not_pr_head_and_skips_unrelated_runs():
+    head = "e" * 40
+    requested: list[str] = []
+    unrelated = {
+        **CONSUMER_RUN,
+        "id": 9101,
+        "run_attempt": 1,
+        "event": "workflow_run",
+        "head_sha": MAIN,
+        "conclusion": "success",
+    }
+    routes = {
+        _prior_runs_path(): {"workflow_runs": [unrelated]},
+        f"/actions/artifacts?name=wow-v17-independent-source-review-1822-{head}-9101-1&per_page=100&page=1": {
+            "artifacts": [],
+        },
+    }
+
+    def get_json(path):
+        requested.append(path)
+        return routes[path]
+
+    discovered = review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822,
+        head_sha=head,
+        head_ref="copilot/fix",
+        base_sha="b" * 40,
+        diff_sha256="d" * 64,
+        policy_mode="provider_advisory",
+        token="read-only",
+        now=NOW,
+        get_json=get_json,
+        download_artifact=lambda _artifact_id: pytest.fail("unrelated run must not be downloaded"),
+    )
+    # Another PR's producer on main is skipped by exact source-artifact name before
+    # its policy is touched: it can neither HOLD nor be reused for this PR.
+    assert discovered["disposition"] == "absent"
+    assert discovered["reason"] == "SOURCE_REVIEW_ARTIFACT_MISSING"
+    assert not any("head_sha=" in path for path in requested)
+    assert not any("wow-v17-qa-policy-" in path for path in requested)

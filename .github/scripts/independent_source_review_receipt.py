@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from zipfile import BadZipFile, ZipFile
 
@@ -34,6 +34,7 @@ MAX_ARTIFACT_INVENTORY = 2000
 # policy and source-review artifact lookups. Never repo-wide inventory crawls.
 MAX_PRIOR_QA_RUN_PAGES = 3
 MAX_PRIOR_QA_RUNS_SCANNED = 30
+PRIOR_QA_RUN_START_MARGIN = timedelta(hours=1)
 QA_POLICY_ARTIFACT_NAME = "wow-v17-qa-review-policy.json"
 SOURCE_REVIEW_ARTIFACT_NAME = "wow-v17-independent-source-review.json"
 TRUST_ROOT_VERSION = 1
@@ -1590,11 +1591,19 @@ def discover_same_evidence_source_review(
     clock = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     _require(clock.tzinfo is not None, "SOURCE_REVIEW_CLOCK_INVALID")
 
+    # QA producers execute on protected main, so their head_sha is the main
+    # commit, never the PR head. Exact PR/head binding is enforced by the
+    # exact-name source artifact, the policy target and verify_artifact below.
+    created_filter = quote(
+        ">=" + (clock - MAX_REVIEW_AGE - PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        safe="",
+    )
     runs: list[Mapping[str, Any]] = []
     for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
         response = json_fetch(
-            f"/actions/workflows/{WORKFLOW_ID}/runs?head_sha={head_sha}"
-            f"&status=completed&per_page=100&page={page}"
+            f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
+            f"&status=completed&created={created_filter}"
+            f"&per_page=100&page={page}"
         )
         _require(isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list),
                  "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
@@ -1627,6 +1636,21 @@ def discover_same_evidence_source_review(
         ):
             continue
 
+        source_name = (
+            f"wow-v17-independent-source-review-{pr_number}-{head_sha}-{run_id}-{attempt}"
+        )
+        try:
+            source_matches = _exact_name_artifacts(name=source_name, json_fetch=json_fetch, now=clock)
+        except SourceReviewError as exc:
+            hold_reason = str(exc)
+            break
+        if len(source_matches) == 0:
+            continue
+        if len(source_matches) != 1:
+            hold_reason = "SOURCE_REVIEW_ARTIFACT_DUPLICATE"
+            break
+        source_meta = source_matches[0]
+        source_artifact_id = _positive_int(source_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
         policy_name = f"wow-v17-qa-policy-{run_id}-{attempt}"
         try:
             policy_matches = _exact_name_artifacts(name=policy_name, json_fetch=json_fetch, now=clock)
@@ -1672,21 +1696,6 @@ def discover_same_evidence_source_review(
         ):
             continue
 
-        source_name = (
-            f"wow-v17-independent-source-review-{pr_number}-{head_sha}-{run_id}-{attempt}"
-        )
-        try:
-            source_matches = _exact_name_artifacts(name=source_name, json_fetch=json_fetch, now=clock)
-        except SourceReviewError as exc:
-            hold_reason = str(exc)
-            break
-        if len(source_matches) == 0:
-            continue
-        if len(source_matches) != 1:
-            hold_reason = "SOURCE_REVIEW_ARTIFACT_DUPLICATE"
-            break
-        source_meta = source_matches[0]
-        source_artifact_id = _positive_int(source_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
         try:
             artifact, _ = _download_named_json_artifact(
                 artifact_id=source_artifact_id,
