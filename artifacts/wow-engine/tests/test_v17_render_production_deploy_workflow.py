@@ -247,7 +247,7 @@ def test_render_deploy_receipt_is_durable_and_pointer_reconciler_is_governed():
     assert 'body["workflow_run_attempt"]' in text
     assert "Reconcile exact Render receipt to durable deployment pointer" in text
     assert "python artifacts/wow-engine/v17/render_deployment_pointer.py" in text
-    assert "actions/checkout@v4" in text
+    assert "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0" in text
     assert "ref: main" in text
 
 
