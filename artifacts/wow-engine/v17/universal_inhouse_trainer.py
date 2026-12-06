@@ -197,7 +197,10 @@ def _receipt(
 
 
 def nba_team_event_empirical_corpus_path() -> Path:
-    return Path(__file__).resolve().parent / NBA_TEAM_EVENT_EMPIRICAL_CORPUS_REL
+    """Return a local path to the pinned corpus, retrieving the durable pin if needed."""
+    from v17.nba_team_event_empirical_corpus_retrieve import ensure_corpus
+
+    return ensure_corpus()
 
 
 def file_sha256(path: Path) -> str:
@@ -210,13 +213,24 @@ def file_sha256(path: Path) -> str:
 
 def load_nba_team_event_empirical_corpus(path: Path | None = None) -> dict[str, Any]:
     """Load the pinned settled-game corpus for the owner-approved fixed window."""
-    corpus_path = path or nba_team_event_empirical_corpus_path()
-    if not corpus_path.is_file():
-        raise FileNotFoundError(f"NBA empirical corpus missing: {corpus_path}")
+    if path is None:
+        from v17.nba_team_event_empirical_corpus_retrieve import ensure_corpus
+
+        corpus_path = ensure_corpus()
+    else:
+        corpus_path = path
+        if not corpus_path.is_file():
+            raise FileNotFoundError(f"NBA empirical corpus missing: {corpus_path}")
     payload = json.loads(corpus_path.read_text(encoding="utf-8"))
     rows = payload.get("rows")
     if not isinstance(rows, list) or not rows:
         raise ValueError("NBA empirical corpus rows missing")
+    expected = "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e"
+    observed = file_sha256(corpus_path)
+    if observed != expected:
+        raise ValueError(
+            f"NBA empirical corpus checksum mismatch observed={observed} expected={expected}"
+        )
     return payload
 
 

@@ -1,15 +1,75 @@
 {
-  "can_execute": false,
-  "code_hash_specialist": "37cca9f78d88f7f8a84af09767af65823679ed5cbd2dfd182acb6f5b742d54eb",
-  "dataset_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
-  "issue_comment_id": 7444686798,
   "kind": "NBA_TEAM_EVENT_EMPIRICAL_FIXED_WINDOW_CORPUS_MANIFEST",
-  "path": "artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+  "can_execute": false,
+  "dataset_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
   "row_count": 3970,
-  "seasons": [
-    2024,
-    2025,
-    2026
-  ],
-  "source": "wow-engine-validation.public.wow_nba_training_games"
+  "seasons": [2024, 2025, 2026],
+  "settled_only": true,
+  "schema": {
+    "envelope_fields": [
+      "kind",
+      "source",
+      "seasons",
+      "settled_only",
+      "row_count",
+      "issue_comment_id",
+      "rows"
+    ],
+    "row_fields": [
+      "game_id",
+      "season",
+      "game_date",
+      "home_team_id",
+      "away_team_id",
+      "home_score",
+      "away_score",
+      "source_provider",
+      "source_payload_sha256"
+    ],
+    "notes": "Single-line JSON envelope; rows are settled franchise/non-franchise games for the owner-approved fixed window. scheduled_start_utc is intentionally unpopulated in this export."
+  },
+  "provenance": {
+    "objective_issue": 433,
+    "issue_comment_id": 7444686798,
+    "source": "wow-engine-validation.public.wow_nba_training_games",
+    "code_hash_specialist": "37cca9f78d88f7f8a84af09767af65823679ed5cbd2dfd182acb6f5b742d54eb",
+    "supporting_incidents": [
+      "WOW-MTCE-001 empirical fixed-window offline training",
+      "WOW-MTCE-002 SOURCE_DIFF_PATCH_MISSING remediation"
+    ]
+  },
+  "logical_path": "artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+  "durable_storage": {
+    "authorized_locations": [
+      {
+        "kind": "GIT_DATA_BRANCH",
+        "ref": "data/nba-team-event-fixed-window-2024-2026",
+        "commit": "82e236b4ff885413ceeec2a2476aaa80dc12898b",
+        "path": "artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+        "raw_url": "https://raw.githubusercontent.com/gregoryharper84-ship-it/WOW-Dashboard/data/nba-team-event-fixed-window-2024-2026/artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json"
+      },
+      {
+        "kind": "GIT_TAG",
+        "ref": "corpus/nba-team-event-fixed-window-2024-2026-b4b104bf",
+        "path": "artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+        "raw_url": "https://raw.githubusercontent.com/gregoryharper84-ship-it/WOW-Dashboard/corpus/nba-team-event-fixed-window-2024-2026-b4b104bf/artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json"
+      },
+      {
+        "kind": "VALIDATION_DB_SOURCE",
+        "source": "wow-engine-validation.public.wow_nba_training_games",
+        "note": "Authoritative rebuild source for the export; retrieved JSON must still match dataset_sha256 before training replay."
+      }
+    ],
+    "local_cache_paths": [
+      "artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+      "datasets/nba_team_event_fixed_window_2024_2026_settled.json"
+    ],
+    "retrieval_instructions": [
+      "1. Prefer python -m v17.nba_team_event_empirical_corpus_retrieve (verifies SHA-256).",
+      "2. Or: curl -fsSL <raw_url> -o artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+      "3. Verify: sha256sum equals b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+      "4. Do not commit the raw settled JSON into PR tips; Independent QA fails closed on SOURCE_DIFF_PATCH_MISSING for this 1.1MB single-line file.",
+      "5. Do not delete data/nba-team-event-fixed-window-2024-2026 or the corpus tag; they are the durable lossless pin."
+    ]
+  }
 }
