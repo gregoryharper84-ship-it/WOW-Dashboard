@@ -1,0 +1,51 @@
+{
+  "can_execute": false,
+  "dataset_path": "/agent/repos/WOW-Dashboard/artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+  "kind": "WOW_MTCE_001_NBA_TEAM_EVENT_IDENTITY_MAPPING_RECEIPT",
+  "prospective_certification_eligible": false,
+  "receipt_sha256": "c276cdf0459ad3cb63c4891f600c183f3361eb9decdf3684bcf1579b56fa69eb",
+  "report": {
+    "alias_provenance": {
+      "observed_at_utc": "2026-12-05T20:00:00+00:00",
+      "pair_count": 31,
+      "rule": "same_provider_numeric_prefix_when_both_forms_observed",
+      "source_project": "wow-engine-validation",
+      "source_table": "wow_nba_training_games"
+    },
+    "authoritative_alias_bound": false,
+    "authoritative_alias_pair_count": 31,
+    "bare_id_count": 0,
+    "blanket_normalization_authorized": false,
+    "can_execute": false,
+    "db_observation": {
+      "approved_window_scheduled_start_utc": 0,
+      "season_2027_scheduled_start_utc_outside_window": 173,
+      "training_table_bare_vs_prefixed": "seasons 2020-2023 bare-dominant; 2024+ prefixed"
+    },
+    "naive_prefix_collision_count": 0,
+    "naive_prefix_collision_sample": [],
+    "note": "31 overlapping bare/prefixed forms are research alias hypotheses pending verified provider franchise crosswalk; preserve originals",
+    "prefixed_id_count": 39,
+    "research_alias_hypothesis": true,
+    "research_hypothesis": "same-provider numeric-prefix normalization only; preserve originals/provenance",
+    "scheduled_start_utc_populated_rows": 0,
+    "scheduled_start_utc_total_rows": 3970,
+    "season_counts": {
+      "2024": {
+        "prefixed": 2640
+      },
+      "2025": {
+        "prefixed": 2648
+      },
+      "2026": {
+        "prefixed": 2652
+      }
+    },
+    "typed_blockers": [
+      "SCHEDULED_START_UTC_UNPOPULATED_IN_APPROVED_WINDOW",
+      "ESPN_FRANCHISE_CROSSWALK_UNVERIFIED"
+    ],
+    "unresolved_id_sample": []
+  },
+  "source_head_sha": "ddf98322812c150cc530d40f191fab1cac316cb0"
+}
