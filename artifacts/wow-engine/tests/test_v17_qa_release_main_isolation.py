@@ -30,8 +30,8 @@ ADVISORY_OR_AUTO = (
     "github.event_name == 'workflow_run' }}"
 )
 GUARD = "!contains(steps.*.outcome, 'failure')"
-EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "review_credential", "preflight",
-              "capture", "review", "recheck", "source_review", "source_review_artifact",
+EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "reuse", "review_credential",
+              "preflight", "capture", "review", "recheck", "source_review", "source_review_artifact",
               "reviewer_app", "reviewer_attest", "reviewer_verify", "decide")
 HARD_EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "decide")
 ADVISORY_OPTIONAL = tuple(sid for sid in EVALUATION if sid not in HARD_EVALUATION)
@@ -74,9 +74,10 @@ def test_terminal_decision_reads_pre_isolation_outcomes_and_still_holds():
     terminal = next(s for s in _steps(QA, "qa") if s.get("id") == "terminal_decision")
     assert terminal["if"].startswith("always()")
     env = terminal["env"]
-    for key in ("POLICY_OUTCOME", "REVIEW_CREDENTIAL_OUTCOME", "PREFLIGHT_OUTCOME", "CAPTURE_OUTCOME",
-                "REVIEW_OUTCOME", "RECHECK_OUTCOME", "SOURCE_REVIEW_OUTCOME", "REVIEWER_APP_OUTCOME",
-                "REVIEWER_ATTEST_OUTCOME", "REVIEWER_VERIFY_OUTCOME", "DECIDE_OUTCOME"):
+    for key in ("POLICY_OUTCOME", "REUSE_OUTCOME", "REVIEW_CREDENTIAL_OUTCOME", "PREFLIGHT_OUTCOME",
+                "CAPTURE_OUTCOME", "REVIEW_OUTCOME", "RECHECK_OUTCOME", "SOURCE_REVIEW_OUTCOME",
+                "REVIEWER_APP_OUTCOME", "REVIEWER_ATTEST_OUTCOME", "REVIEWER_VERIFY_OUTCOME",
+                "DECIDE_OUTCOME"):
         assert env[key].endswith(".outcome }}"), key  # .conclusion would read the isolated success
     assert "QA_REVIEW_EXECUTION_FAILED" in terminal["run"]
     loop = next(line for line in terminal["run"].splitlines() if line.strip().startswith("for step in"))
