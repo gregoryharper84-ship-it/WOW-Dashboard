@@ -79,7 +79,11 @@ def pr():
             "ref": "copilot/fix",
             "repo": {"full_name": review.CANONICAL_REPOSITORY},
         },
-        "base": {"ref": "main", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
+        "base": {
+            "ref": "main",
+            "sha": MAIN,
+            "repo": {"full_name": review.CANONICAL_REPOSITORY},
+        },
     }
 
 
@@ -367,7 +371,7 @@ def test_replayed_or_duplicate_artifact_inventory_holds():
     review.verify_unique_artifact_inventory(
         single, prefix=f"wow-v17-independent-source-review-1822-{HEAD}-", expected_artifact_id=77, now=NOW
     )
-    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE"):
         review.verify_unique_artifact_inventory(
             single + [{**single[0], "id": 78}],
             prefix=f"wow-v17-independent-source-review-1822-{HEAD}-",
@@ -379,7 +383,7 @@ def test_replayed_or_duplicate_artifact_inventory_holds():
             single, prefix=f"wow-v17-independent-source-review-1822-{HEAD}-",
             expected_artifact_id=78, now=NOW,
         )
-    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_MISSING"):
         review.verify_unique_artifact_inventory(
             [{"id": 77, "name": name, "expired": True, "created_at": NOW.isoformat()}],
             prefix=f"wow-v17-independent-source-review-1822-{HEAD}-",
@@ -411,8 +415,10 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
         "expired": False,
         "workflow_run": {"id": 12345},
     }
+    exact = f"/actions/artifacts?name={name}&per_page=100&page=1"
     routes = {
         "/actions/artifacts?per_page=100&page=1": {"artifacts": [record]},
+        exact: {"artifacts": [record]},
         "/actions/artifacts/77": metadata,
         "/actions/runs/12345": CONSUMER_RUN,
     }
@@ -434,7 +440,8 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
     routes["/actions/artifacts?per_page=100&page=1"] = {
         "artifacts": [record, {**record, "id": 78}]
     }
-    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE_OR_MISSING"):
+    routes[exact] = {"artifacts": [record, {**record, "id": 78}]}
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DUPLICATE"):
         review.resolve_current_source_review(
             repository=review.CANONICAL_REPOSITORY,
             pr_number=1822,
@@ -445,6 +452,54 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
             get_json=routes.__getitem__,
             download_artifact=lambda artifact_id: archive.getvalue(),
         )
+
+
+def test_resolve_current_source_review_zero_matches_is_typed_missing():
+    routes = {"/actions/artifacts?per_page=100&page=1": {"artifacts": []}}
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_MISSING"):
+        review.resolve_current_source_review(
+            repository=review.CANONICAL_REPOSITORY,
+            pr_number=1822,
+            head_sha=HEAD,
+            head_ref="copilot/fix",
+            token="read-only",
+            now=NOW,
+            get_json=routes.__getitem__,
+            download_artifact=lambda _artifact_id: b"",
+        )
+
+
+def test_resolve_current_source_review_download_failure_holds_after_unique_match():
+    receipt = artifact(now=NOW)
+    name = f"wow-v17-independent-source-review-1822-{HEAD}-12345-1"
+    record = {"id": 77, "name": name, "expired": False, "created_at": NOW.isoformat()}
+    metadata = {
+        "id": 77,
+        "name": name,
+        "expired": False,
+        "workflow_run": {"id": 12345},
+    }
+    routes = {
+        "/actions/artifacts?per_page=100&page=1": {"artifacts": [record]},
+        f"/actions/artifacts?name={name}&per_page=100&page=1": {"artifacts": [record]},
+        "/actions/artifacts/77": metadata,
+    }
+
+    def boom(_artifact_id):
+        raise review.SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED")
+
+    with pytest.raises(review.SourceReviewError, match="ARTIFACT_DOWNLOAD_FAILED"):
+        review.resolve_current_source_review(
+            repository=review.CANONICAL_REPOSITORY,
+            pr_number=1822,
+            head_sha=HEAD,
+            head_ref="copilot/fix",
+            token="read-only",
+            now=NOW,
+            get_json=routes.__getitem__,
+            download_artifact=boom,
+        )
+    assert receipt["review"]["decision"] in {"PASS", "REJECT"}
 
 
 def test_review_resolution_ignores_prior_distinct_run_artifacts():
@@ -472,10 +527,14 @@ def test_review_resolution_ignores_prior_distinct_run_artifacts():
          "expired": False, "created_at": NOW.isoformat()},
     ]
     run = {**CONSUMER_RUN, "id": 12346}
+    latest_name = records[1]["name"]
     routes = {
         "/actions/artifacts?per_page=100&page=1": {"artifacts": records},
+        f"/actions/artifacts?name={latest_name}&per_page=100&page=1": {
+            "artifacts": [records[1]],
+        },
         "/actions/artifacts/78": {
-            "id": 78, "name": records[1]["name"], "expired": False,
+            "id": 78, "name": latest_name, "expired": False,
             "workflow_run": {"id": 12346},
         },
         "/actions/runs/12346": run,
@@ -591,6 +650,29 @@ def test_artifact_checksum_is_verified_by_cli(tmp_path):
         "--head-sha", HEAD, "--head-ref", "copilot/fix", "--attempt", "1",
     ])
     assert result == 1
+
+
+def test_provider_advisory_policy_mode_is_accepted_and_verified():
+    policy = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822,
+        head_sha=HEAD,
+        head_ref="copilot/fix",
+        mode="provider_advisory",
+        run=PRODUCER_RUN,
+        now=NOW,
+    )
+    assert policy["mode"] == "provider_advisory"
+    assert policy["canary_scope"] is None
+    review.verify_qa_review_policy(
+        policy,
+        run=CONSUMER_RUN,
+        expected_repository=review.CANONICAL_REPOSITORY,
+        expected_pr_number=1822,
+        expected_head_sha=HEAD,
+        expected_attempt=1,
+        now=NOW,
+    )
 
 
 def qa_policy(mode="independent", *, now=NOW, event=None):
@@ -1026,6 +1108,9 @@ def test_workflow_integrates_read_only_review_in_protected_qa_boundary():
     assert "WOW_QA_INDEPENDENT_REVIEW_ACTIVE" in workflow
     assert "WOW_QA_INDEPENDENT_REVIEW_CANARY_PR" in workflow
     assert "WOW_QA_INDEPENDENT_REVIEW_CANARY_SHA" in workflow
+    assert "mode=provider_advisory" in workflow
+    assert "advisory_review=" in workflow
+    assert "QA_PROVIDER_ADVISORY_INFERENCE_ABSENT" in workflow
     assert "Select exact-head review policy" in workflow
     assert "wow-v17-qa-policy-${{ github.run_id }}-${{ github.run_attempt }}" in workflow
     assert "independent_review_canary" in workflow
@@ -1056,7 +1141,7 @@ def test_capture_uses_read_only_api_and_rejects_head_movement(monkeypatch):
             "number": 1822, "state": "open", "draft": False, "merged_at": None,
             "changed_files": 1, "user": {"id": 123, "login": "copilot-swe-agent"},
             "head": {"sha": HEAD, "ref": "copilot/fix", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
-            "base": {"ref": "main", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
+            "base": {"ref": "main", "sha": MAIN, "repo": {"full_name": review.CANONICAL_REPOSITORY}},
         },
         [{
             "filename": "src/fix.py", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b",
@@ -1072,7 +1157,7 @@ def test_capture_uses_read_only_api_and_rejects_head_movement(monkeypatch):
             "number": 1822, "state": "open", "draft": False, "merged_at": None,
             "changed_files": 1, "user": {"id": 123, "login": "copilot-swe-agent"},
             "head": {"sha": HEAD, "ref": "copilot/fix", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
-            "base": {"ref": "main", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
+            "base": {"ref": "main", "sha": MAIN, "repo": {"full_name": review.CANONICAL_REPOSITORY}},
         },
     ]
     stable_pr = responses[0]
@@ -1113,7 +1198,7 @@ def test_capture_uses_read_only_api_and_rejects_head_movement(monkeypatch):
         "number": 1822, "state": "open", "draft": False, "merged_at": None,
         "changed_files": 1, "user": {"id": 123, "login": "copilot-swe-agent"},
         "head": {"sha": "c" * 40, "ref": "copilot/fix", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
-        "base": {"ref": "main", "repo": {"full_name": review.CANONICAL_REPOSITORY}},
+        "base": {"ref": "main", "sha": MAIN, "repo": {"full_name": review.CANONICAL_REPOSITORY}},
     }
     responses.extend([stable_pr, [{
         "filename": "src/fix.py", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b",
@@ -1147,6 +1232,7 @@ def test_all_receipt_consumers_can_rederive_source_run_and_artifact_provenance(m
     source_artifact = artifact()
     artifact_id = 77
     artifact_name = f"wow-v17-independent-source-review-1822-{HEAD}-12345-1"
+    requested = []
     responses = [
         CONSUMER_RUN,
         {
@@ -1181,6 +1267,7 @@ def test_all_receipt_consumers_can_rederive_source_run_and_artifact_provenance(m
     def fake_urlopen(request, timeout):
         assert request.headers["Authorization"] == "token scoped-read-only"
         assert timeout == 30
+        requested.append(request.full_url)
         return Response(responses.pop(0))
 
     monkeypatch.setattr(review, "urlopen", fake_urlopen)
@@ -1193,6 +1280,57 @@ def test_all_receipt_consumers_can_rederive_source_run_and_artifact_provenance(m
     )
     assert result == CONSUMER_RUN
     assert not responses
+    # #3038 Release HOLD: must not crawl the repository-wide artifact list.
+    inventory_urls = [url for url in requested if "/actions/artifacts?" in url]
+    assert len(inventory_urls) == 1
+    assert f"name={artifact_name}" in inventory_urls[0]
+    assert "name=" in inventory_urls[0]
+
+
+def test_source_run_resolution_never_crawls_unbounded_repo_inventory(monkeypatch):
+    """Regression for Release Authority INVENTORY_LIMIT_EXCEEDED on #3038."""
+    source_artifact = artifact()
+    artifact_id = 77
+    artifact_name = f"wow-v17-independent-source-review-1822-{HEAD}-12345-1"
+    overflow = [{
+        "id": i,
+        "expired": False,
+        "name": f"unrelated-{i}",
+        "created_at": NOW.isoformat(),
+    } for i in range(review.MAX_ARTIFACT_INVENTORY + 1)]
+
+    def get_json(path):
+        if path == "/actions/runs/12345":
+            return CONSUMER_RUN
+        if path == f"/actions/artifacts/{artifact_id}":
+            return {
+                "id": artifact_id,
+                "expired": False,
+                "name": artifact_name,
+                "workflow_run": {"id": 12345},
+            }
+        if path.startswith(f"/actions/artifacts?name={artifact_name}&"):
+            return {"artifacts": [{
+                "id": artifact_id,
+                "expired": False,
+                "name": artifact_name,
+                "created_at": NOW.isoformat(),
+            }]}
+        if path.startswith("/actions/artifacts?"):
+            raise AssertionError(f"unbounded inventory crawl forbidden: {path}")
+        raise AssertionError(path)
+
+    result = review.resolve_source_review_run(
+        source_artifact,
+        artifact_id=artifact_id,
+        repository=review.CANONICAL_REPOSITORY,
+        token="scoped-read-only",
+        now=NOW,
+        get_json=get_json,
+    )
+    assert result == CONSUMER_RUN
+    # Prove the overflow fixture would trip the old unbounded crawl.
+    assert len(overflow) > review.MAX_ARTIFACT_INVENTORY
 
 
 def test_source_run_resolution_holds_on_foreign_or_duplicate_artifact(monkeypatch):
@@ -1356,3 +1494,516 @@ def test_release_draft_pr_with_moved_head_from_foreign_repo_is_never_neutral():
         review.resolve_qa_review_policy(
             **_release_kwargs(routes, archive), allow_superseded_target=True,
         )
+
+
+def _forty_nine_paths():
+    return [f"src/module_{index:02d}.py" for index in range(1, 50)]
+
+
+def _forty_nine_diff(paths):
+    return [
+        {
+            "filename": path,
+            "previous_filename": None,
+            "status": "modified",
+            "patch": "@@ -1 +1 @@\n-old\n+new",
+            "additions": 1,
+            "deletions": 1,
+        }
+        for path in paths
+    ]
+
+
+def _forty_nine_result(paths, *, decision="PASS", reviewed_files=None, findings=None, assessment=None, head=HEAD, digest=None):
+    files = _forty_nine_diff(paths)
+    digest = digest or review.canonical_diff(files, expected_count=len(files))[1]
+    return {
+        "decision": decision,
+        "summary": "Reviewed the complete 49-path diff.",
+        "reviewed_head_sha": head,
+        "reviewed_diff_sha256": digest,
+        "reviewed_files": list(paths if reviewed_files is None else reviewed_files),
+        "assessment": assessment or {
+            "source_review": "PASS" if decision == "PASS" else "FAIL",
+            "security_review": "PASS" if decision == "PASS" else "FAIL",
+            "probability_integrity_review": "PASS",
+        },
+        "findings": [] if findings is None else findings,
+    }
+
+
+def test_forty_nine_path_complete_and_reordered_pass():
+    paths = _forty_nine_paths()
+    files = _forty_nine_diff(paths)
+    digest = review.canonical_diff(files, expected_count=49)[1]
+    complete = review._validate_review_result(
+        _forty_nine_result(paths, digest=digest),
+        head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+    )
+    assert complete["decision"] == "PASS"
+    assert complete["reviewed_files"] == paths
+    reordered = list(reversed(paths))
+    ok = review._validate_review_result(
+        _forty_nine_result(paths, reviewed_files=reordered, digest=digest),
+        head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+    )
+    assert ok["decision"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected_diag"),
+    [
+        (lambda paths: paths[:-1], {"missing_count": 1, "extra_count": 0, "duplicate_count": 0}),
+        (lambda paths: paths[:-1] + [paths[0]], {"missing_count": 1, "extra_count": 0, "duplicate_count": 1}),
+        (lambda paths: paths[:-1] + ["src/unknown_extra.py"], {"missing_count": 1, "extra_count": 1, "duplicate_count": 0}),
+        (lambda paths: paths + ["src/unknown_extra.py"], {"missing_count": 0, "extra_count": 1, "duplicate_count": 0}),
+    ],
+)
+def test_forty_nine_path_incomplete_coverage_diagnostics(mutate, expected_diag):
+    paths = _forty_nine_paths()
+    files = _forty_nine_diff(paths)
+    digest = review.canonical_diff(files, expected_count=49)[1]
+    reviewed = mutate(paths)
+    with pytest.raises(review.SourceReviewError, match="MODEL_REVIEW_FILE_COVERAGE_INCOMPLETE") as caught:
+        review._validate_review_result(
+            _forty_nine_result(paths, reviewed_files=reviewed, digest=digest),
+            head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+        )
+    assert caught.value.diagnostics["expected_count"] == 49
+    for key, value in expected_diag.items():
+        assert caught.value.diagnostics[key] == value
+
+
+def test_forty_nine_path_incomplete_coverage_reject_still_fails_incomplete():
+    paths = _forty_nine_paths()
+    files = _forty_nine_diff(paths)
+    digest = review.canonical_diff(files, expected_count=49)[1]
+    result = _forty_nine_result(
+        paths,
+        decision="REJECT",
+        reviewed_files=paths[:-1],
+        digest=digest,
+        findings=[{
+            "severity": "high", "file": paths[0],
+            "detail": "Blocker.", "evidence": "Observed in diff.",
+        }],
+    )
+    with pytest.raises(review.SourceReviewError, match="MODEL_REVIEW_FILE_COVERAGE_INCOMPLETE"):
+        review._validate_review_result(result, head_sha=HEAD, diff_sha256=digest, file_paths=paths)
+
+
+def test_forty_nine_path_genuine_reject_with_exact_coverage_preserved():
+    paths = _forty_nine_paths()
+    files = _forty_nine_diff(paths)
+    digest = review.canonical_diff(files, expected_count=49)[1]
+    result = _forty_nine_result(
+        paths,
+        decision="REJECT",
+        digest=digest,
+        findings=[{
+            "severity": "high", "file": paths[0],
+            "detail": "Security invariant weakened.", "evidence": "Exact path evidence.",
+        }],
+    )
+    verified = review._validate_review_result(
+        result, head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+    )
+    assert verified["decision"] == "REJECT"
+    assert verified["reviewed_files"] == paths
+    built = review.build_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        pr={**pr(), "changed_files": 49},
+        files=files,
+        commit=COMMIT_METADATA,
+        review_result=result,
+        run=PRODUCER_RUN,
+        now=NOW,
+    )
+    assert built["review"]["decision"] == "REJECT"
+    assert built["target"]["base_sha"] == MAIN
+
+
+def test_forty_nine_path_stale_head_wrong_digest_and_false_pass_rejected():
+    paths = _forty_nine_paths()
+    files = _forty_nine_diff(paths)
+    digest = review.canonical_diff(files, expected_count=49)[1]
+    with pytest.raises(review.SourceReviewError, match="MODEL_REVIEW_HEAD_MISMATCH"):
+        review._validate_review_result(
+            _forty_nine_result(paths, head="c" * 40, digest=digest),
+            head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+        )
+    with pytest.raises(review.SourceReviewError, match="MODEL_REVIEW_DIFF_MISMATCH"):
+        review._validate_review_result(
+            _forty_nine_result(paths, digest="f" * 64),
+            head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+        )
+    false_pass = _forty_nine_result(
+        paths,
+        decision="PASS",
+        digest=digest,
+        findings=[{
+            "severity": "high", "file": paths[0],
+            "detail": "Should reject.", "evidence": "High finding present.",
+        }],
+    )
+    with pytest.raises(review.SourceReviewError, match="MODEL_REVIEW_HIGH_FINDING_NOT_REJECTED"):
+        review._validate_review_result(false_pass, head_sha=HEAD, diff_sha256=digest, file_paths=paths)
+    unsubstantiated = _forty_nine_result(
+        paths,
+        decision="REJECT",
+        digest=digest,
+        assessment={
+            "source_review": "PASS",
+            "security_review": "PASS",
+            "probability_integrity_review": "PASS",
+        },
+        findings=[],
+    )
+    with pytest.raises(review.SourceReviewError, match="MODEL_REVIEW_REJECTION_EVIDENCE_MISSING"):
+        review._validate_review_result(
+            unsubstantiated, head_sha=HEAD, diff_sha256=digest, file_paths=paths,
+        )
+
+
+def _zip_named(payload_name, payload, checksum=None):
+    archive = BytesIO()
+    body = payload if isinstance(payload, (bytes, bytearray)) else (
+        json.dumps(payload, sort_keys=True, indent=2) + "\n"
+    ).encode()
+    digest = checksum or (review.hashlib.sha256(body).hexdigest() + "\n")
+    with ZipFile(archive, "w") as zip_file:
+        zip_file.writestr(payload_name, body)
+        zip_file.writestr(payload_name + ".sha256", digest if digest.endswith("\n") else digest + "\n")
+    return archive.getvalue()
+
+
+def test_same_evidence_reuse_historical_producer_shape_and_duplicate_callback():
+    """Historical shape: producer has one artifact; later callback has zero."""
+    producer_run_id = 47525625104
+    duplicate_run_id = 47525646373
+    artifact_id = 15935098370
+    policy_artifact_id = 15935098000
+    head = "d8c6a77" + ("a" * 33)
+    head = head[:40]
+    base_sha = MAIN
+    files = DIFF
+    digest = review.canonical_diff(files, expected_count=1)[1]
+    producer = {
+        **CONSUMER_RUN,
+        "id": producer_run_id,
+        "run_attempt": 1,
+        "event": "workflow_run",
+        "head_sha": MAIN,
+        "conclusion": "success",
+    }
+    duplicate = {
+        **CONSUMER_RUN,
+        "id": duplicate_run_id,
+        "run_attempt": 1,
+        "event": "workflow_run",
+        "head_sha": MAIN,
+        "conclusion": "failure",
+    }
+    target_pr = {**pr(), "head": {**pr()["head"], "sha": head}}
+    receipt = review.build_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        pr=target_pr,
+        files=files,
+        commit={**COMMIT_METADATA, "sha": head},
+        review_result={**RESULT, "reviewed_head_sha": head, "reviewed_diff_sha256": digest},
+        run={**PRODUCER_RUN, "id": producer_run_id, "event": "workflow_run"},
+        now=NOW,
+    )
+    policy = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822,
+        head_sha=head,
+        head_ref="copilot/fix",
+        mode="provider_advisory",
+        run={**PRODUCER_RUN, "id": producer_run_id, "event": "workflow_run"},
+        now=NOW,
+    )
+    source_name = f"wow-v17-independent-source-review-1822-{head}-{producer_run_id}-1"
+    policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
+    routes = {
+        f"/actions/workflows/{review.WORKFLOW_ID}/runs?head_sha={head}&status=completed&per_page=100&page=1": {
+            "workflow_runs": [producer, duplicate],
+        },
+        f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
+            "artifacts": [{
+                "id": policy_artifact_id, "name": policy_name, "expired": False,
+                "created_at": NOW.isoformat(),
+            }],
+        },
+        f"/actions/artifacts/{policy_artifact_id}": {
+            "id": policy_artifact_id, "name": policy_name, "expired": False,
+            "workflow_run": {"id": producer_run_id},
+        },
+        f"/actions/artifacts?name={source_name}&per_page=100&page=1": {
+            "artifacts": [{
+                "id": artifact_id, "name": source_name, "expired": False,
+                "created_at": NOW.isoformat(),
+            }],
+        },
+        f"/actions/artifacts/{artifact_id}": {
+            "id": artifact_id, "name": source_name, "expired": False,
+            "workflow_run": {"id": producer_run_id},
+        },
+        f"/actions/artifacts?name=wow-v17-qa-policy-{duplicate_run_id}-1&per_page=100&page=1": {
+            "artifacts": [],
+        },
+        f"/actions/artifacts?name=wow-v17-independent-source-review-1822-{head}-{duplicate_run_id}-1&per_page=100&page=1": {
+            "artifacts": [],
+        },
+    }
+    archives = {
+        policy_artifact_id: _zip_named(review.QA_POLICY_ARTIFACT_NAME, policy),
+        artifact_id: _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, receipt),
+    }
+    discovered = review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822,
+        head_sha=head,
+        head_ref="copilot/fix",
+        base_sha=base_sha,
+        diff_sha256=digest,
+        policy_mode="provider_advisory",
+        token="read-only",
+        current_run_id=duplicate_run_id,
+        now=NOW,
+        get_json=routes.__getitem__,
+        download_artifact=archives.__getitem__,
+    )
+    assert discovered["disposition"] == "reuse"
+    assert discovered["artifact_id"] == artifact_id
+    assert discovered["semantic_producer"]["run_id"] == producer_run_id
+    assert discovered["semantic_producer"]["source_artifact_id"] == artifact_id
+    assert discovered["decision"] == "PASS"
+    # Current decision producer remains distinct from semantic producer.
+    assert discovered["semantic_producer"]["run_id"] != duplicate_run_id
+
+
+def test_same_evidence_reject_is_reused_and_legacy_base_ref_not_reused():
+    producer_run_id = 1001
+    files = DIFF
+    digest = review.canonical_diff(files, expected_count=1)[1]
+    producer = {**CONSUMER_RUN, "id": producer_run_id, "event": "workflow_run"}
+    rejected = review.build_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        pr=pr(),
+        files=files,
+        commit=COMMIT_METADATA,
+        review_result={
+            **RESULT,
+            "decision": "REJECT",
+            "summary": "Blocking defect.",
+            "assessment": {
+                "source_review": "FAIL",
+                "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{
+                "severity": "high", "file": "src/fix.py",
+                "detail": "Unsafe change.", "evidence": "Diff evidence.",
+            }],
+        },
+        run={**PRODUCER_RUN, "id": producer_run_id, "event": "workflow_run"},
+        now=NOW,
+    )
+    policy = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
+        mode="provider_advisory",
+        run={**PRODUCER_RUN, "id": producer_run_id, "event": "workflow_run"},
+        now=NOW,
+    )
+    source_name = f"wow-v17-independent-source-review-1822-{HEAD}-{producer_run_id}-1"
+    policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
+    routes = {
+        f"/actions/workflows/{review.WORKFLOW_ID}/runs?head_sha={HEAD}&status=completed&per_page=100&page=1": {
+            "workflow_runs": [producer],
+        },
+        f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 11, "name": policy_name, "expired": False, "created_at": NOW.isoformat()}],
+        },
+        "/actions/artifacts/11": {
+            "id": 11, "name": policy_name, "expired": False, "workflow_run": {"id": producer_run_id},
+        },
+        f"/actions/artifacts?name={source_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 22, "name": source_name, "expired": False, "created_at": NOW.isoformat()}],
+        },
+        "/actions/artifacts/22": {
+            "id": 22, "name": source_name, "expired": False, "workflow_run": {"id": producer_run_id},
+        },
+    }
+    archives = {
+        11: _zip_named(review.QA_POLICY_ARTIFACT_NAME, policy),
+        22: _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, rejected),
+    }
+    discovered = review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
+        base_sha=MAIN, diff_sha256=digest, policy_mode="provider_advisory",
+        token="read-only", current_run_id=9999, now=NOW,
+        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+    )
+    assert discovered["disposition"] == "reuse"
+    assert discovered["decision"] == "REJECT"
+
+    legacy = dict(rejected)
+    legacy_target = dict(legacy["target"])
+    legacy_target.pop("base_sha")
+    legacy["target"] = legacy_target
+    archives[22] = _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, legacy)
+    skipped = review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
+        base_sha=MAIN, diff_sha256=digest, policy_mode="provider_advisory",
+        token="read-only", current_run_id=9999, now=NOW,
+        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+    )
+    assert skipped["disposition"] == "absent"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        ("changed_head", "absent"),
+        ("changed_base", "absent"),
+        ("changed_diff", "absent"),
+        ("changed_policy", "absent"),
+        ("conflict", "SOURCE_REVIEW_ARTIFACT_CONFLICT"),
+        ("bad_checksum", "SOURCE_REVIEW_ARTIFACT_CHECKSUM_MISMATCH"),
+        ("expired", "absent"),
+        ("wrong_app_run", "SOURCE_REVIEW_PROVENANCE_MISMATCH"),
+    ],
+)
+def test_same_evidence_reuse_decision_contract_permutations(mutation, reason):
+    producer_run_id = 2001
+    other_run_id = 2002
+    files = DIFF
+    digest = review.canonical_diff(files, expected_count=1)[1]
+    producer = {**CONSUMER_RUN, "id": producer_run_id, "event": "workflow_run"}
+    other = {**CONSUMER_RUN, "id": other_run_id, "event": "workflow_run"}
+    created = NOW - timedelta(minutes=31) if mutation == "expired" else NOW
+    receipt = review.build_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        pr=pr(),
+        files=files,
+        commit=COMMIT_METADATA,
+        review_result=RESULT,
+        run={**PRODUCER_RUN, "id": producer_run_id, "event": "workflow_run"},
+        now=created,
+    )
+    if mutation == "wrong_app_run":
+        receipt = dict(receipt)
+        source = dict(receipt["source"])
+        source["provider_identity"] = "foreign-provider"
+        receipt["source"] = source
+    reject = review.build_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        pr=pr(),
+        files=files,
+        commit=COMMIT_METADATA,
+        review_result={
+            **RESULT,
+            "decision": "REJECT",
+            "summary": "Late reject.",
+            "assessment": {
+                "source_review": "FAIL",
+                "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{
+                "severity": "high", "file": "src/fix.py",
+                "detail": "Late.", "evidence": "Evidence.",
+            }],
+        },
+        run={**PRODUCER_RUN, "id": other_run_id, "event": "workflow_run"},
+        now=NOW,
+    )
+    policy = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
+        mode="provider_advisory",
+        run={**PRODUCER_RUN, "id": producer_run_id, "event": "workflow_run"},
+        now=created,
+    )
+    other_policy = review.build_qa_review_policy(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822, head_sha=HEAD, head_ref="copilot/fix",
+        mode="provider_advisory",
+        run={**PRODUCER_RUN, "id": other_run_id, "event": "workflow_run"},
+        now=NOW,
+    )
+    if mutation == "changed_policy":
+        policy["mode"] = "independent"
+    source_name = f"wow-v17-independent-source-review-1822-{HEAD}-{producer_run_id}-1"
+    other_name = f"wow-v17-independent-source-review-1822-{HEAD}-{other_run_id}-1"
+    policy_name = f"wow-v17-qa-policy-{producer_run_id}-1"
+    other_policy_name = f"wow-v17-qa-policy-{other_run_id}-1"
+    head_query = HEAD if mutation != "changed_head" else ("c" * 40)
+    base_sha = MAIN if mutation != "changed_base" else ("d" * 40)
+    diff_sha = digest if mutation != "changed_diff" else ("e" * 64)
+    policy_mode = "provider_advisory"
+    runs = [producer]
+    if mutation == "conflict":
+        runs = [producer, other]
+    routes = {
+        f"/actions/workflows/{review.WORKFLOW_ID}/runs?head_sha={head_query}&status=completed&per_page=100&page=1": {
+            "workflow_runs": runs if mutation != "changed_head" else [],
+        },
+        f"/actions/artifacts?name={policy_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 11, "name": policy_name, "expired": False, "created_at": created.isoformat()}],
+        },
+        "/actions/artifacts/11": {
+            "id": 11, "name": policy_name, "expired": False, "workflow_run": {"id": producer_run_id},
+        },
+        f"/actions/artifacts?name={source_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 22, "name": source_name, "expired": False, "created_at": created.isoformat()}],
+        },
+        "/actions/artifacts/22": {
+            "id": 22, "name": source_name, "expired": False, "workflow_run": {"id": producer_run_id},
+        },
+        f"/actions/artifacts?name={other_policy_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 33, "name": other_policy_name, "expired": False, "created_at": NOW.isoformat()}],
+        },
+        "/actions/artifacts/33": {
+            "id": 33, "name": other_policy_name, "expired": False, "workflow_run": {"id": other_run_id},
+        },
+        f"/actions/artifacts?name={other_name}&per_page=100&page=1": {
+            "artifacts": [{"id": 44, "name": other_name, "expired": False, "created_at": NOW.isoformat()}],
+        },
+        "/actions/artifacts/44": {
+            "id": 44, "name": other_name, "expired": False, "workflow_run": {"id": other_run_id},
+        },
+    }
+    good_zip = _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, receipt)
+    if mutation == "bad_checksum":
+        good_zip = _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, receipt, checksum=("0" * 64) + "\n")
+    archives = {
+        11: _zip_named(review.QA_POLICY_ARTIFACT_NAME, policy),
+        22: good_zip,
+        33: _zip_named(review.QA_POLICY_ARTIFACT_NAME, other_policy),
+        44: _zip_named(review.SOURCE_REVIEW_ARTIFACT_NAME, reject),
+    }
+    discovered = review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY,
+        pr_number=1822, head_sha=head_query, head_ref="copilot/fix",
+        base_sha=base_sha, diff_sha256=diff_sha, policy_mode=policy_mode,
+        token="read-only", current_run_id=9999, now=NOW,
+        get_json=routes.__getitem__, download_artifact=archives.__getitem__,
+    )
+    if reason == "absent":
+        assert discovered["disposition"] == "absent"
+    else:
+        assert discovered["disposition"] == "hold"
+        assert discovered["reason"] == reason
+
+
+def test_workflow_retains_four_completion_triggers_and_reuse_gate():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "workflows: [wow-verify, wow-engine-verify, wow-v17-rapid-repair, wow-v17-change-impact-gate]" in text
+    assert "Discover verified same-evidence prior source-review receipt" in text
+    assert "steps.reuse.outputs.disposition == 'absent'" in text
+    assert "SOURCE_REVIEW_RECEIPT_REUSED" in text

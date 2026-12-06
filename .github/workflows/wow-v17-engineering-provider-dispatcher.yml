@@ -544,7 +544,11 @@ jobs:
                 lease_group=$(jq -r '.lease_group' <<<"$gemini_result")
                 route_existing_provider "$gemini_code"
               elif [ "$gemini_status" = "VERIFIED_TESTED_CANDIDATE" ]; then
+                # #2136 provider-advisory: a tested engineering candidate still needs
+                # protected exact-head acceptance, but external Gemini QA reviewer
+                # availability is not a hard gate for further provider dispatch.
                 reason=GEMINI_TESTED_CANDIDATE_REQUIRES_INDEPENDENT_REVIEW
+                echo "::notice::PROVIDER_ADVISORY_REVIEWER_NOT_DISPATCH_GATE:$reason"
               else
                 action=SURVIVAL
                 provider=deterministic

@@ -23,10 +23,18 @@ ROOT = Path(__file__).resolve().parents[3]
 QA = ROOT / ".github/workflows/wow-v17-independent-qa-check.yml"
 REL = ROOT / ".github/workflows/wow-v17-release-authority-check.yml"
 AUTO = "${{ github.event_name == 'workflow_run' }}"
+# Optional provider_advisory inference may fail without failing Decide; still
+# keep workflow_run isolation for protected-main commit health.
+ADVISORY_OR_AUTO = (
+    "${{ steps.policy.outputs.advisory_review == 'true' || "
+    "github.event_name == 'workflow_run' }}"
+)
 GUARD = "!contains(steps.*.outcome, 'failure')"
-EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "review_credential", "preflight",
-              "capture", "review", "recheck", "source_review", "source_review_artifact",
+EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "reuse", "review_credential",
+              "preflight", "capture", "review", "recheck", "source_review", "source_review_artifact",
               "reviewer_app", "reviewer_attest", "reviewer_verify", "decide")
+HARD_EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "decide")
+ADVISORY_OPTIONAL = tuple(sid for sid in EVALUATION if sid not in HARD_EVALUATION)
 
 
 def _steps(path: Path, job: str) -> list[dict]:
@@ -37,8 +45,10 @@ def test_only_automatic_qa_runs_are_isolated_and_only_at_step_level():
     workflow = yaml.load(QA.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert "continue-on-error" not in workflow["jobs"]["qa"]
     by_id = {s["id"]: s for s in workflow["jobs"]["qa"]["steps"] if "id" in s}
-    for sid in ("target", *EVALUATION):
+    for sid in ("target", *HARD_EVALUATION):
         assert by_id[sid].get("continue-on-error") == AUTO, sid
+    for sid in ADVISORY_OPTIONAL:
+        assert by_id[sid].get("continue-on-error") == ADVISORY_OR_AUTO, sid
 
 
 def test_every_later_non_always_qa_step_keeps_fail_fast():
@@ -64,9 +74,10 @@ def test_terminal_decision_reads_pre_isolation_outcomes_and_still_holds():
     terminal = next(s for s in _steps(QA, "qa") if s.get("id") == "terminal_decision")
     assert terminal["if"].startswith("always()")
     env = terminal["env"]
-    for key in ("POLICY_OUTCOME", "REVIEW_CREDENTIAL_OUTCOME", "PREFLIGHT_OUTCOME", "CAPTURE_OUTCOME",
-                "REVIEW_OUTCOME", "RECHECK_OUTCOME", "SOURCE_REVIEW_OUTCOME", "REVIEWER_APP_OUTCOME",
-                "REVIEWER_ATTEST_OUTCOME", "REVIEWER_VERIFY_OUTCOME", "DECIDE_OUTCOME"):
+    for key in ("POLICY_OUTCOME", "REUSE_OUTCOME", "REVIEW_CREDENTIAL_OUTCOME", "PREFLIGHT_OUTCOME",
+                "CAPTURE_OUTCOME", "REVIEW_OUTCOME", "RECHECK_OUTCOME", "SOURCE_REVIEW_OUTCOME",
+                "REVIEWER_APP_OUTCOME", "REVIEWER_ATTEST_OUTCOME", "REVIEWER_VERIFY_OUTCOME",
+                "DECIDE_OUTCOME"):
         assert env[key].endswith(".outcome }}"), key  # .conclusion would read the isolated success
     assert "QA_REVIEW_EXECUTION_FAILED" in terminal["run"]
     loop = next(line for line in terminal["run"].splitlines() if line.strip().startswith("for step in"))

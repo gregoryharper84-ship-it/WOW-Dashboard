@@ -30,13 +30,38 @@ MAX_DIFF_BYTES = 512 * 1024
 MAX_DIFF_LINES = 100_000
 MAX_REVIEW_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_ARTIFACT_INVENTORY = 2000
+# Bound prior-producer discovery: head-scoped workflow runs only, then exact-name
+# policy and source-review artifact lookups. Never repo-wide inventory crawls.
+MAX_PRIOR_QA_RUN_PAGES = 3
+MAX_PRIOR_QA_RUNS_SCANNED = 30
 QA_POLICY_ARTIFACT_NAME = "wow-v17-qa-review-policy.json"
+SOURCE_REVIEW_ARTIFACT_NAME = "wow-v17-independent-source-review.json"
+TRUST_ROOT_VERSION = 1
 SHA = re.compile(r"^[a-f0-9]{40}$")
 DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
 
 class SourceReviewError(ValueError):
     """Raised when independent exact-head review evidence is incomplete."""
+
+    def __init__(self, reason: str, *, diagnostics: dict[str, Any] | None = None):
+        super().__init__(reason)
+        self.diagnostics = diagnostics
+
+
+def _require_unique_matching_artifacts(matching: list[Any]) -> Mapping[str, Any]:
+    """Distinguish verified absence from conflicting live inventory.
+
+    Zero live matches is typed absence. Two or more live matches is a duplicate
+    conflict and must never be collapsed into absence.
+    """
+    if len(matching) == 0:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_MISSING")
+    if len(matching) != 1:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE")
+    record = matching[0]
+    _require(isinstance(record, Mapping), "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+    return record
 
 
 def verify_unique_artifact_inventory(
@@ -67,8 +92,8 @@ def verify_unique_artifact_inventory(
             _require(created <= clock, "SOURCE_REVIEW_ARTIFACT_TIME_INVALID")
             if clock < created + MAX_REVIEW_AGE:
                 matching.append(record)
-    _require(len(matching) == 1, "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
-    _require(matching[0]["id"] == expected_artifact_id, "SOURCE_REVIEW_ARTIFACT_REPLAYED")
+    unique = _require_unique_matching_artifacts(matching)
+    _require(unique["id"] == expected_artifact_id, "SOURCE_REVIEW_ARTIFACT_REPLAYED")
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -260,8 +285,7 @@ def resolve_current_source_review(
             _require(name_match is not None, "SOURCE_REVIEW_ARTIFACT_NAME_INVALID")
             suffix = f"-{name_match.group(1)}-{name_match.group(2)}"
             matching = [record for record in matching if str(record.get("name", "")).endswith(suffix)]
-    _require(len(matching) == 1, "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
-    artifact_meta = matching[0]
+    artifact_meta = _require_unique_matching_artifacts(matching)
     artifact_id = _positive_int(artifact_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
     artifact_name = artifact_meta.get("name")
     name_match = re.fullmatch(
@@ -500,6 +524,32 @@ def canonical_diff(files: object, *, expected_count: object) -> tuple[list[dict[
     return normalized, hashlib.sha256(canonical).hexdigest()
 
 
+def file_coverage_diagnostics(reviewed_files: object, file_paths: list[str]) -> dict[str, int]:
+    """Secret-free counts for failed coverage validation. Never echoes provider text."""
+    expected = [path for path in file_paths if isinstance(path, str)]
+    expected_set = set(expected)
+    returned = reviewed_files if isinstance(reviewed_files, list) else []
+    returned_paths = [path for path in returned if isinstance(path, str)]
+    seen: set[str] = set()
+    unique: list[str] = []
+    duplicates = 0
+    for path in returned_paths:
+        if path in seen:
+            duplicates += 1
+        else:
+            seen.add(path)
+            unique.append(path)
+    returned_set = set(unique)
+    return {
+        "expected_count": len(expected),
+        "returned_count": len(returned_paths),
+        "returned_unique_count": len(returned_set),
+        "missing_count": len(expected_set - returned_set),
+        "extra_count": len(returned_set - expected_set),
+        "duplicate_count": duplicates,
+    }
+
+
 def _validate_review_result(
     result: object, *, head_sha: str, diff_sha256: str, file_paths: list[str]
 ) -> dict[str, Any]:
@@ -521,13 +571,17 @@ def _validate_review_result(
     _require(result.get("reviewed_head_sha") == head_sha, "MODEL_REVIEW_HEAD_MISMATCH")
     _require(result.get("reviewed_diff_sha256") == diff_sha256, "MODEL_REVIEW_DIFF_MISMATCH")
     reviewed_files = result.get("reviewed_files")
-    _require(
+    coverage_ok = (
         isinstance(reviewed_files, list)
         and all(isinstance(path, str) for path in reviewed_files)
         and sorted(reviewed_files) == file_paths
-        and len(set(reviewed_files)) == len(file_paths),
-        "MODEL_REVIEW_FILE_COVERAGE_INCOMPLETE",
+        and len(set(reviewed_files)) == len(file_paths)
     )
+    if not coverage_ok:
+        raise SourceReviewError(
+            "MODEL_REVIEW_FILE_COVERAGE_INCOMPLETE",
+            diagnostics=file_coverage_diagnostics(reviewed_files, file_paths),
+        )
     assessment = _exact_keys(
         result.get("assessment"),
         {"source_review", "security_review", "probability_integrity_review"},
@@ -595,8 +649,10 @@ def build_artifact(
              "SOURCE_REVIEW_PR_IDENTITY_INVALID")
     head_sha = head.get("sha")
     head_ref = head.get("ref")
+    base_sha = base.get("sha")
     _require(isinstance(head_sha, str) and bool(SHA.fullmatch(head_sha)), "SOURCE_REVIEW_HEAD_INVALID")
     _require(isinstance(head_ref, str) and bool(head_ref), "SOURCE_REVIEW_HEAD_REF_INVALID")
+    _require(isinstance(base_sha, str) and bool(SHA.fullmatch(base_sha)), "SOURCE_REVIEW_BASE_SHA_INVALID")
     _require(
         (head.get("repo") or {}).get("full_name") == repository
         and (base.get("repo") or {}).get("full_name") == repository
@@ -643,6 +699,7 @@ def build_artifact(
             "pr_number": pr["number"],
             "author": {"id": author_id, "login": author_login},
             "base_ref": "main",
+            "base_sha": base_sha,
             "head_ref": head_ref,
             "head_sha": head_sha,
         },
@@ -695,12 +752,15 @@ def capture_pr_evidence(
             and not value.get("merged_at"),
             "SOURCE_REVIEW_PR_NOT_READY",
         )
+        base_sha = base.get("sha")
         _require(
             head.get("sha") == expected_head_sha
             and isinstance(head.get("ref"), str)
             and bool(head.get("ref"))
             and (head.get("repo") or {}).get("full_name") == repository
             and base.get("ref") == "main"
+            and isinstance(base_sha, str)
+            and bool(SHA.fullmatch(base_sha))
             and (base.get("repo") or {}).get("full_name") == repository,
             "SOURCE_REVIEW_PR_IDENTITY_MISMATCH",
         )
@@ -718,6 +778,7 @@ def capture_pr_evidence(
             },
             "base": {
                 "ref": base.get("ref"),
+                "sha": base_sha,
                 "repo": {"full_name": (base.get("repo") or {}).get("full_name")},
             },
         }
@@ -757,6 +818,23 @@ def capture_pr_evidence(
     }
 
 
+def _artifact_target(artifact_target: object, *, require_base_sha: bool = False) -> Mapping[str, Any]:
+    """Accept legacy base_ref-only targets and current base_sha-bound targets.
+
+    Legacy receipts lacking base_sha remain verifiable for their original
+    producer/consumer path, but must not be selected for same-evidence reuse
+    across an unproved base context (require_base_sha=True).
+    """
+    _require(isinstance(artifact_target, Mapping), "SOURCE_REVIEW_TARGET_INVALID")
+    keys = set(artifact_target)
+    legacy = {"pr_number", "author", "base_ref", "head_ref", "head_sha"}
+    current = legacy | {"base_sha"}
+    _require(keys == legacy or keys == current, "SOURCE_REVIEW_TARGET_SCHEMA_INVALID")
+    if require_base_sha:
+        _require(keys == current, "SOURCE_REVIEW_BASE_SHA_UNPROVED")
+    return _exact_keys(artifact_target, keys, "SOURCE_REVIEW_TARGET")
+
+
 def verify_artifact(
     artifact: object,
     *,
@@ -766,6 +844,8 @@ def verify_artifact(
     expected_head_sha: str,
     expected_head_ref: str,
     expected_attempt: int | None = None,
+    expected_base_sha: str | None = None,
+    require_base_sha: bool = False,
     now: datetime | None = None,
     producer_context: bool = False,
 ) -> None:
@@ -777,15 +857,25 @@ def verify_artifact(
     _require(artifact.get("schema_version") == 1, "SOURCE_REVIEW_SCHEMA_VERSION_UNSUPPORTED")
     _require(artifact.get("repository") == expected_repository == CANONICAL_REPOSITORY,
              "SOURCE_REVIEW_REPOSITORY_MISMATCH")
-    target = _exact_keys(
-        artifact.get("target"), {"pr_number", "author", "base_ref", "head_ref", "head_sha"},
-        "SOURCE_REVIEW_TARGET",
+    target = _artifact_target(
+        artifact.get("target"),
+        require_base_sha=require_base_sha or expected_base_sha is not None,
     )
     _require(target.get("pr_number") == expected_pr_number, "SOURCE_REVIEW_PR_NUMBER_MISMATCH")
     _require(target.get("base_ref") == "main", "SOURCE_REVIEW_BASE_MISMATCH")
     _require(target.get("head_sha") == expected_head_sha and bool(SHA.fullmatch(expected_head_sha)),
              "SOURCE_REVIEW_HEAD_MISMATCH")
     _require(target.get("head_ref") == expected_head_ref, "SOURCE_REVIEW_HEAD_REF_MISMATCH")
+    if "base_sha" in target:
+        base_sha = target.get("base_sha")
+        _require(isinstance(base_sha, str) and bool(SHA.fullmatch(base_sha)),
+                 "SOURCE_REVIEW_BASE_SHA_INVALID")
+        if expected_base_sha is not None:
+            _require(
+                isinstance(expected_base_sha, str) and bool(SHA.fullmatch(expected_base_sha))
+                and base_sha == expected_base_sha,
+                "SOURCE_REVIEW_BASE_SHA_MISMATCH",
+            )
     author = _exact_keys(target.get("author"), {"id", "login"}, "SOURCE_REVIEW_AUTHOR")
     _positive_int(author.get("id"), "SOURCE_REVIEW_AUTHOR_ID")
     _require(isinstance(author.get("login"), str) and author["login"].strip(),
@@ -982,9 +1072,14 @@ def resolve_source_review_run(
         "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
     )
 
+    # Exact-name inventory only. A repository-wide artifact crawl overflows the
+    # 2000-row guard on this repo and was the Release Authority HOLD on #3038
+    # (SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED) even after the exact
+    # receipt was already located by id/name.
     records = []
+    listing = f"/actions/artifacts?name={expected_name}&"
     for page in range(1, 21):
-        response = json_fetch(f"/actions/artifacts?per_page=100&page={page}")
+        response = json_fetch(f"{listing}per_page=100&page={page}")
         _require(isinstance(response, Mapping) and isinstance(response.get("artifacts"), list),
                  "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
         page_records = response["artifacts"]
@@ -1034,7 +1129,10 @@ def build_qa_review_policy(
     _positive_int(pr_number, "QA_POLICY_PR_NUMBER")
     _require(bool(SHA.fullmatch(head_sha)), "QA_POLICY_HEAD_INVALID")
     _require(isinstance(head_ref, str) and bool(head_ref), "QA_POLICY_HEAD_REF_INVALID")
-    _require(mode in {"legacy", "independent", "canary", "zero_credit"}, "QA_POLICY_MODE_INVALID")
+    _require(
+        mode in {"legacy", "independent", "canary", "zero_credit", "provider_advisory"},
+        "QA_POLICY_MODE_INVALID",
+    )
     _require(isinstance(run, Mapping), "QA_POLICY_RUN_INVALID")
     _positive_int(run.get("id"), "QA_POLICY_RUN_ID")
     attempt = _positive_int(run.get("run_attempt"), "QA_POLICY_RUN_ATTEMPT")
@@ -1103,7 +1201,10 @@ def verify_qa_review_policy(
     _require(isinstance(target.get("head_ref"), str) and bool(target["head_ref"]),
              "QA_POLICY_HEAD_REF_INVALID")
     policy_mode = artifact.get("mode")
-    _require(policy_mode in {"legacy", "independent", "canary", "zero_credit"}, "QA_POLICY_MODE_INVALID")
+    _require(
+        policy_mode in {"legacy", "independent", "canary", "zero_credit", "provider_advisory"},
+        "QA_POLICY_MODE_INVALID",
+    )
     scope = artifact.get("canary_scope")
     if policy_mode == "canary":
         _require(
@@ -1340,6 +1441,378 @@ def resolve_qa_review_policy(
     return {"artifact_id": artifact_id, "policy": policy, "run": run}
 
 
+def exact_evidence_identity(
+    *,
+    repository: str,
+    pr_number: int,
+    head_sha: str,
+    head_ref: str,
+    base_sha: str,
+    diff_sha256: str,
+    policy_mode: str,
+    reviewer_identity: str = PROVIDER_IDENTITY,
+    trust_root_version: int = TRUST_ROOT_VERSION,
+) -> dict[str, Any]:
+    """Bind reuse to exact repository/PR/head/base/diff/policy/reviewer evidence."""
+    _require(repository == CANONICAL_REPOSITORY, "SOURCE_REVIEW_REPOSITORY_MISMATCH")
+    _positive_int(pr_number, "SOURCE_REVIEW_PR_NUMBER")
+    _require(bool(SHA.fullmatch(head_sha)), "SOURCE_REVIEW_HEAD_INVALID")
+    _require(isinstance(head_ref, str) and bool(head_ref), "SOURCE_REVIEW_HEAD_REF_INVALID")
+    _require(bool(SHA.fullmatch(base_sha)), "SOURCE_REVIEW_BASE_SHA_INVALID")
+    _require(bool(DIGEST.fullmatch(diff_sha256)), "SOURCE_REVIEW_DIFF_DIGEST_INVALID")
+    _require(
+        policy_mode in {"legacy", "independent", "canary", "zero_credit", "provider_advisory"},
+        "QA_POLICY_MODE_INVALID",
+    )
+    _require(reviewer_identity == PROVIDER_IDENTITY, "SOURCE_REVIEW_REVIEWER_IDENTITY_INVALID")
+    _require(trust_root_version == TRUST_ROOT_VERSION, "SOURCE_REVIEW_TRUST_ROOT_VERSION_INVALID")
+    return {
+        "repository": repository,
+        "pr_number": pr_number,
+        "head_sha": head_sha,
+        "head_ref": head_ref,
+        "base_sha": base_sha,
+        "diff_sha256": diff_sha256,
+        "policy_mode": policy_mode,
+        "reviewer_identity": reviewer_identity,
+        "trust_root_version": trust_root_version,
+    }
+
+
+def _download_named_json_artifact(
+    *,
+    artifact_id: int,
+    expected_name: str,
+    expected_json_name: str,
+    expected_run_id: int,
+    json_fetch: Any,
+    artifact_fetch: Any,
+) -> tuple[dict[str, Any], Mapping[str, Any]]:
+    metadata = json_fetch(f"/actions/artifacts/{artifact_id}")
+    _require(
+        isinstance(metadata, Mapping)
+        and metadata.get("id") == artifact_id
+        and metadata.get("name") == expected_name
+        and metadata.get("expired") is False
+        and (metadata.get("workflow_run") or {}).get("id") == expected_run_id,
+        "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
+    )
+    archive = artifact_fetch(artifact_id)
+    _require(isinstance(archive, bytes) and len(archive) <= MAX_REVIEW_ARTIFACT_BYTES,
+             "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED")
+    try:
+        with ZipFile(io.BytesIO(archive)) as archive_file:
+            names = archive_file.namelist()
+            expected_names = [expected_json_name, expected_json_name + ".sha256"]
+            _require(sorted(names) == sorted(expected_names), "SOURCE_REVIEW_ARTIFACT_CONTENT_INVALID")
+            payload = archive_file.read(expected_json_name)
+            checksum = archive_file.read(expected_json_name + ".sha256").decode("ascii").strip()
+        _require(
+            bool(DIGEST.fullmatch(checksum)) and hashlib.sha256(payload).hexdigest() == checksum,
+            "SOURCE_REVIEW_ARTIFACT_CHECKSUM_MISMATCH",
+        )
+        body = json.loads(payload)
+    except (BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_CONTENT_INVALID") from exc
+    _require(isinstance(body, Mapping), "SOURCE_REVIEW_ARTIFACT_CONTENT_INVALID")
+    return dict(body), metadata
+
+
+def _exact_name_artifacts(
+    *,
+    name: str,
+    json_fetch: Any,
+    now: datetime,
+) -> list[Mapping[str, Any]]:
+    records: list[Mapping[str, Any]] = []
+    for page in range(1, 21):
+        response = json_fetch(f"/actions/artifacts?name={name}&per_page=100&page={page}")
+        _require(isinstance(response, Mapping) and isinstance(response.get("artifacts"), list),
+                 "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+        page_records = response["artifacts"]
+        records.extend(row for row in page_records if isinstance(row, Mapping))
+        _require(len(records) <= MAX_ARTIFACT_INVENTORY,
+                 "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED")
+        if len(page_records) < 100:
+            break
+    else:
+        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED")
+    live = []
+    for record in records:
+        _require(isinstance(record.get("expired"), bool), "SOURCE_REVIEW_ARTIFACT_EXPIRY_UNKNOWN")
+        if record["expired"]:
+            continue
+        created = _timestamp(record.get("created_at"), "SOURCE_REVIEW_ARTIFACT_CREATED_AT")
+        if created <= now < created + MAX_REVIEW_AGE:
+            live.append(record)
+    return live
+
+
+def discover_same_evidence_source_review(
+    *,
+    repository: str,
+    pr_number: int,
+    head_sha: str,
+    head_ref: str,
+    base_sha: str,
+    diff_sha256: str,
+    policy_mode: str,
+    token: str,
+    current_run_id: int | None = None,
+    expected_file_paths: list[str] | None = None,
+    now: datetime | None = None,
+    get_json: Any = None,
+    download_artifact: Any = None,
+) -> dict[str, Any]:
+    """Bounded same-evidence prior-producer discovery before inference.
+
+    Discovers authenticated QA workflow runs at the exact head, verifies each
+    candidate's policy receipt by exact name, then verifies the source-review
+    artifact by exact name. Current QA decision producer stays distinct from the
+    semantic producer. Legacy base_ref-only receipts are never reused.
+    """
+    identity = exact_evidence_identity(
+        repository=repository,
+        pr_number=pr_number,
+        head_sha=head_sha,
+        head_ref=head_ref,
+        base_sha=base_sha,
+        diff_sha256=diff_sha256,
+        policy_mode=policy_mode,
+    )
+    _require(bool(token), "SOURCE_REVIEW_GITHUB_TOKEN_MISSING")
+    json_fetch = get_json or (lambda path: _github_get_json(repository=repository, path=path, token=token))
+    artifact_fetch = download_artifact or (
+        lambda artifact_id: _github_download_artifact(
+            repository=repository, artifact_id=artifact_id, token=token
+        )
+    )
+    clock = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    _require(clock.tzinfo is not None, "SOURCE_REVIEW_CLOCK_INVALID")
+
+    runs: list[Mapping[str, Any]] = []
+    for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
+        response = json_fetch(
+            f"/actions/workflows/{WORKFLOW_ID}/runs?head_sha={head_sha}"
+            f"&status=completed&per_page=100&page={page}"
+        )
+        _require(isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list),
+                 "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        page_runs = response["workflow_runs"]
+        runs.extend(row for row in page_runs if isinstance(row, Mapping))
+        if len(runs) >= MAX_PRIOR_QA_RUNS_SCANNED or len(page_runs) < 100:
+            break
+    runs = runs[:MAX_PRIOR_QA_RUNS_SCANNED]
+
+    verified: list[dict[str, Any]] = []
+    hold_reason: str | None = None
+    for run in runs:
+        run_id = run.get("id")
+        attempt = run.get("run_attempt")
+        if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+            continue
+        if current_run_id is not None and run_id == current_run_id:
+            continue
+        if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt <= 0:
+            continue
+        if not (
+            _is_qa_workflow_run(run)
+            and run.get("event") in {"workflow_run", "workflow_dispatch"}
+            and run.get("head_branch") == "main"
+            and run.get("head_sha")
+            and (run.get("repository") or {}).get("full_name") == repository
+            and (run.get("head_repository") or {}).get("full_name") == repository
+            and run.get("status") == "completed"
+            and run.get("conclusion") in {"success", "failure"}
+        ):
+            continue
+
+        policy_name = f"wow-v17-qa-policy-{run_id}-{attempt}"
+        try:
+            policy_matches = _exact_name_artifacts(name=policy_name, json_fetch=json_fetch, now=clock)
+        except SourceReviewError as exc:
+            hold_reason = str(exc)
+            break
+        if len(policy_matches) == 0:
+            continue
+        if len(policy_matches) != 1:
+            hold_reason = "QA_POLICY_ARTIFACT_DUPLICATE_OR_MISSING"
+            break
+        policy_meta = policy_matches[0]
+        policy_artifact_id = _positive_int(policy_meta.get("id"), "QA_POLICY_ARTIFACT_ID")
+        try:
+            policy, _ = _download_named_json_artifact(
+                artifact_id=policy_artifact_id,
+                expected_name=policy_name,
+                expected_json_name=QA_POLICY_ARTIFACT_NAME,
+                expected_run_id=run_id,
+                json_fetch=json_fetch,
+                artifact_fetch=artifact_fetch,
+            )
+            verify_qa_review_policy(
+                policy,
+                run=run,
+                expected_repository=repository,
+                expected_pr_number=pr_number,
+                expected_head_sha=head_sha,
+                expected_attempt=attempt,
+                now=clock,
+            )
+        except SourceReviewError as exc:
+            reason = str(exc)
+            if reason in {"QA_POLICY_EXPIRED_OR_FUTURE", "QA_POLICY_ARTIFACT_STALE_OR_FUTURE"}:
+                continue
+            hold_reason = reason
+            break
+        policy_target = policy.get("target") if isinstance(policy.get("target"), Mapping) else {}
+        if (
+            policy.get("mode") != policy_mode
+            or policy_target.get("head_ref") != head_ref
+            or policy.get("schema_version") != TRUST_ROOT_VERSION
+        ):
+            continue
+
+        source_name = (
+            f"wow-v17-independent-source-review-{pr_number}-{head_sha}-{run_id}-{attempt}"
+        )
+        try:
+            source_matches = _exact_name_artifacts(name=source_name, json_fetch=json_fetch, now=clock)
+        except SourceReviewError as exc:
+            hold_reason = str(exc)
+            break
+        if len(source_matches) == 0:
+            continue
+        if len(source_matches) != 1:
+            hold_reason = "SOURCE_REVIEW_ARTIFACT_DUPLICATE"
+            break
+        source_meta = source_matches[0]
+        source_artifact_id = _positive_int(source_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
+        try:
+            artifact, _ = _download_named_json_artifact(
+                artifact_id=source_artifact_id,
+                expected_name=source_name,
+                expected_json_name=SOURCE_REVIEW_ARTIFACT_NAME,
+                expected_run_id=run_id,
+                json_fetch=json_fetch,
+                artifact_fetch=artifact_fetch,
+            )
+            # Old schema without base_sha cannot prove base context for reuse.
+            verify_artifact(
+                artifact,
+                run=run,
+                expected_repository=repository,
+                expected_pr_number=pr_number,
+                expected_head_sha=head_sha,
+                expected_head_ref=head_ref,
+                expected_attempt=attempt,
+                expected_base_sha=base_sha,
+                require_base_sha=True,
+                now=clock,
+                producer_context=False,
+            )
+        except SourceReviewError as exc:
+            reason = str(exc)
+            # Changed base/head/ref or legacy unproved base context means this
+            # candidate is not same-evidence; keep scanning. Integrity failures
+            # (checksum/provenance/duplicate) still HOLD.
+            if reason in {
+                "SOURCE_REVIEW_EXPIRED_OR_FUTURE",
+                "SOURCE_REVIEW_BASE_SHA_UNPROVED",
+                "SOURCE_REVIEW_BASE_SHA_MISMATCH",
+                "SOURCE_REVIEW_HEAD_MISMATCH",
+                "SOURCE_REVIEW_HEAD_REF_MISMATCH",
+                "SOURCE_REVIEW_PR_NUMBER_MISMATCH",
+            }:
+                continue
+            hold_reason = reason
+            break
+        diff = artifact.get("diff") if isinstance(artifact.get("diff"), Mapping) else {}
+        if diff.get("sha256") != diff_sha256:
+            continue
+        if expected_file_paths is not None and diff.get("file_paths") != sorted(set(expected_file_paths)):
+            hold_reason = "SOURCE_REVIEW_DIFF_INVENTORY_MISMATCH"
+            break
+        review = artifact.get("review") if isinstance(artifact.get("review"), Mapping) else {}
+        if review.get("decision") not in {"PASS", "REJECT"}:
+            hold_reason = "SOURCE_REVIEW_DECISION_INVALID"
+            break
+        verified.append({
+            "artifact_id": source_artifact_id,
+            "artifact": artifact,
+            "run": run,
+            "policy": policy,
+            "policy_artifact_id": policy_artifact_id,
+            "semantic_producer": {
+                "run_id": run_id,
+                "run_attempt": attempt,
+                "policy_artifact_id": policy_artifact_id,
+                "source_artifact_id": source_artifact_id,
+            },
+            "evidence_identity": identity,
+            "decision": review.get("decision"),
+        })
+
+    if hold_reason is not None:
+        return {
+            "disposition": "hold",
+            "reason": hold_reason,
+            "evidence_identity": identity,
+            "matches": [],
+        }
+    if not verified:
+        return {
+            "disposition": "absent",
+            "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
+            "evidence_identity": identity,
+            "matches": [],
+        }
+    decisions = {item["decision"] for item in verified}
+    if len(verified) > 1 and decisions != {"PASS"} and decisions != {"REJECT"}:
+        return {
+            "disposition": "hold",
+            "reason": "SOURCE_REVIEW_ARTIFACT_CONFLICT",
+            "evidence_identity": identity,
+            "matches": [
+                {
+                    "artifact_id": item["artifact_id"],
+                    "decision": item["decision"],
+                    "semantic_producer": item["semantic_producer"],
+                }
+                for item in verified
+            ],
+        }
+    if len(verified) > 1:
+        # Multiple authenticated same-decision receipts for identical evidence:
+        # keep the oldest semantic producer (first successful review) and treat
+        # later callbacks as coalesce candidates, not conflicts.
+        verified.sort(
+            key=lambda item: (
+                _timestamp(item["artifact"].get("created_at_utc"), "SOURCE_REVIEW_CREATED_AT"),
+                item["artifact_id"],
+            )
+        )
+    chosen = verified[0]
+    return {
+        "disposition": "reuse",
+        "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+        "evidence_identity": identity,
+        "artifact_id": chosen["artifact_id"],
+        "artifact": chosen["artifact"],
+        "run": chosen["run"],
+        "policy": chosen["policy"],
+        "semantic_producer": chosen["semantic_producer"],
+        "decision": chosen["decision"],
+        "matches": [
+            {
+                "artifact_id": item["artifact_id"],
+                "decision": item["decision"],
+                "semantic_producer": item["semantic_producer"],
+            }
+            for item in verified
+        ],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -1347,6 +1820,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--build", action="store_true")
     mode.add_argument("--verify", action="store_true")
     mode.add_argument("--write-policy", action="store_true")
+    mode.add_argument("--discover-reuse", action="store_true")
     parser.add_argument("--input", type=Path)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--output", type=Path)
@@ -1357,7 +1831,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head-sha", required=True)
     parser.add_argument("--head-ref")
     parser.add_argument("--attempt", type=int)
-    parser.add_argument("--policy-mode", choices=("legacy", "independent", "canary", "zero_credit"))
+    parser.add_argument("--base-sha")
+    parser.add_argument("--diff-sha256")
+    parser.add_argument("--current-run-id", type=int)
+    parser.add_argument(
+        "--policy-mode",
+        choices=("legacy", "independent", "canary", "zero_credit", "provider_advisory"),
+    )
     args = parser.parse_args(argv)
     try:
         if args.capture:
@@ -1418,6 +1898,52 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "QA_REVIEW_POLICY_RECORDED", "mode": args.policy_mode,
                               "head_sha": args.head_sha}, sort_keys=True))
             return 0
+        if args.discover_reuse:
+            _require(
+                args.output is not None and args.head_ref is not None
+                and args.base_sha is not None and args.diff_sha256 is not None
+                and args.policy_mode is not None,
+                "SOURCE_REVIEW_REUSE_ARGUMENT_MISSING",
+            )
+            discovered = discover_same_evidence_source_review(
+                repository=args.repository,
+                pr_number=args.pr_number,
+                head_sha=args.head_sha,
+                head_ref=args.head_ref,
+                base_sha=args.base_sha,
+                diff_sha256=args.diff_sha256,
+                policy_mode=args.policy_mode,
+                token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", ""),
+                current_run_id=args.current_run_id,
+            )
+            args.output.mkdir(parents=True, exist_ok=True)
+            summary = {
+                "disposition": discovered["disposition"],
+                "reason": discovered.get("reason"),
+                "evidence_identity": discovered.get("evidence_identity"),
+                "decision": discovered.get("decision"),
+                "artifact_id": discovered.get("artifact_id"),
+                "semantic_producer": discovered.get("semantic_producer"),
+                "matches": discovered.get("matches") or [],
+                "can_execute": False,
+            }
+            (args.output / "reuse-summary.json").write_text(
+                json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            if discovered.get("disposition") == "reuse":
+                write_artifact(discovered["artifact"], args.output / SOURCE_REVIEW_ARTIFACT_NAME)
+                (args.output / "source-review-run.json").write_text(
+                    json.dumps(discovered["run"], indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                (args.output / "semantic-producer-policy.json").write_text(
+                    json.dumps(discovered["policy"], indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+            print(json.dumps(summary, sort_keys=True))
+            if discovered.get("disposition") == "hold":
+                return 1
+            return 0
         _require(args.artifact is not None and args.run is not None and args.head_ref is not None,
                  "SOURCE_REVIEW_VERIFY_ARGUMENT_MISSING")
         artifact_bytes = args.artifact.read_bytes()
@@ -1436,7 +1962,10 @@ def main(argv: list[str] | None = None) -> int:
             expected_attempt=args.attempt,
         )
     except SourceReviewError as exc:
-        print(json.dumps({"status": "HOLD", "reason": str(exc)}, sort_keys=True))
+        payload: dict[str, Any] = {"status": "HOLD", "reason": str(exc)}
+        if exc.diagnostics:
+            payload["diagnostics"] = exc.diagnostics
+        print(json.dumps(payload, sort_keys=True))
         return 1
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         print(json.dumps({"status": "HOLD", "reason": "SOURCE_REVIEW_EVIDENCE_IO_INVALID"}, sort_keys=True))
