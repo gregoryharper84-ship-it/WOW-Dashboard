@@ -285,6 +285,7 @@ def gather(
     if status != 200 or not isinstance(pr, dict) or not (pr.get("head") or {}).get("sha"):
         errors.append(f"PULL_REQUEST_UNREADABLE:{status}")
         pr = {}
+    base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
     ev["pr"] = {
         "number": pr.get("number"),
         "body": pr.get("body"),
@@ -292,7 +293,8 @@ def gather(
         "head_sha": (pr.get("head") or {}).get("sha"),
         "head_ref": (pr.get("head") or {}).get("ref"),
         "head_repo": ((pr.get("head") or {}).get("repo") or {}).get("full_name"),
-        "base_ref": (pr.get("base") or {}).get("ref"),
+        "base_ref": base.get("ref"),
+        "base_sha": base.get("sha"),
         "author": (pr.get("user") or {}).get("login"),
         "author_id": (pr.get("user") or {}).get("id"),
         "changed_files": pr.get("changed_files"),
@@ -305,6 +307,7 @@ def gather(
     ev["files"] = []
     ev["source_review_paths"] = []
     ev["zero_credit_disallowed_file_operations"] = []
+    diff_rows: list[dict[str, Any]] = []
     for entry in files:
         if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str) or not entry["filename"]:
             errors.append("FILES_PATH_INVALID")
@@ -319,6 +322,15 @@ def gather(
                 ev["files"].append(origin)
             else:
                 errors.append("FILES_RENAME_ORIGIN_MISSING")
+        if isinstance(entry.get("patch"), str):
+            diff_rows.append({
+                "filename": entry["filename"],
+                "previous_filename": entry.get("previous_filename"),
+                "status": entry.get("status"),
+                "patch": entry.get("patch"),
+                "additions": entry.get("additions"),
+                "deletions": entry.get("deletions"),
+            })
     if isinstance(ev["pr"]["changed_files"], int) and len(files) < ev["pr"]["changed_files"]:
         errors.append("FILES_TRUNCATED")
     head = ev["pr"]["head_sha"] or expected_head
@@ -339,6 +351,8 @@ def gather(
     ev["current_review_active"] = current_review_active
     ev["zero_credit_enabled"] = zero_credit_enabled
     mode = None
+    decision_producer_run_id: int | None = None
+    decision_producer_run_attempt: int | None = None
     if qa_review_policy is not None:
         mode = qa_review_policy.get("mode") if isinstance(qa_review_policy, dict) else None
         if mode not in QA_REVIEW_POLICY_MODES:
@@ -347,12 +361,19 @@ def gather(
             # Mandatory semantic review only for independent/canary. provider_advisory
             # keeps independent_review_active=False so missing inference is not a HOLD.
             independent_review_active = mode in MANDATORY_SOURCE_REVIEW_MODES
+            # Current QA policy authenticates the *decision* producer only.
+            # Do not substitute that run/attempt for the semantic source-review
+            # producer; same-evidence discovery binds those separately.
             source = qa_review_policy.get("source") or {}
             try:
-                source_review_run_id = int(source.get("run_id"))
-                source_review_run_attempt = source.get("run_attempt")
+                decision_producer_run_id = int(source.get("run_id"))
+                decision_producer_run_attempt = int(source.get("run_attempt"))
             except (TypeError, ValueError):
                 errors.append("QA_REVIEW_POLICY_RUN_ID_INVALID")
+    ev["qa_decision_producer"] = {
+        "run_id": decision_producer_run_id,
+        "run_attempt": decision_producer_run_attempt,
+    }
     ev["independent_review_active"] = independent_review_active
     # Attach source-review evidence for mandatory modes and for provider_advisory.
     # provider_advisory is selected from qa_review_policy.mode above; it is not an
@@ -369,17 +390,81 @@ def gather(
         }
         return ev
     try:
-        resolver = source_review_resolver or _source_review_module.resolve_current_source_review
-        ev["source_review"] = resolver(
-            repository=repo,
-            pr_number=pr_number,
-            head_sha=str(ev["pr"]["head_sha"] or ""),
-            head_ref=str(ev["pr"]["head_ref"] or ""),
-            token=os.environ.get("GH_TOKEN", ""),
-            expected_file_paths=ev["source_review_paths"],
-            expected_workflow_run_id=source_review_run_id,
-            expected_workflow_run_attempt=source_review_run_attempt,
-        )
+        if source_review_resolver is not None:
+            ev["source_review"] = source_review_resolver(
+                repository=repo,
+                pr_number=pr_number,
+                head_sha=str(ev["pr"]["head_sha"] or ""),
+                head_ref=str(ev["pr"]["head_ref"] or ""),
+                token=os.environ.get("GH_TOKEN", ""),
+                expected_file_paths=ev["source_review_paths"],
+                expected_workflow_run_id=source_review_run_id,
+                expected_workflow_run_attempt=source_review_run_attempt,
+            )
+        elif source_review_run_id is not None:
+            # Explicit semantic-producer pin (tests / recovery). Never forged
+            # from the current decision-policy run id alone.
+            ev["source_review"] = _source_review_module.resolve_current_source_review(
+                repository=repo,
+                pr_number=pr_number,
+                head_sha=str(ev["pr"]["head_sha"] or ""),
+                head_ref=str(ev["pr"]["head_ref"] or ""),
+                token=os.environ.get("GH_TOKEN", ""),
+                expected_file_paths=ev["source_review_paths"],
+                expected_workflow_run_id=source_review_run_id,
+                expected_workflow_run_attempt=source_review_run_attempt,
+            )
+        else:
+            # Release/remote path: discover authenticated same-evidence prior
+            # semantic producers via QA runs + policy receipts + exact-name
+            # artifact verification. Current decision producer stays separate.
+            base_sha = str(ev["pr"].get("base_sha") or "")
+            head_ref = str(ev["pr"].get("head_ref") or "")
+            if not SHA_RE.match(base_sha):
+                raise _source_review_module.SourceReviewError("SOURCE_REVIEW_BASE_SHA_INVALID")
+            if mode is None:
+                raise _source_review_module.SourceReviewError(
+                    "SOURCE_REVIEW_POLICY_MODE_REQUIRED"
+                )
+            try:
+                _, diff_sha256 = _source_review_module.canonical_diff(
+                    diff_rows, expected_count=ev["pr"].get("changed_files"),
+                )
+            except _source_review_module.SourceReviewError as diff_exc:
+                raise _source_review_module.SourceReviewError(
+                    f"SOURCE_REVIEW_DIFF_UNAVAILABLE:{diff_exc}"
+                ) from diff_exc
+            discovered = _source_review_module.discover_same_evidence_source_review(
+                repository=repo,
+                pr_number=pr_number,
+                head_sha=str(ev["pr"]["head_sha"] or ""),
+                head_ref=head_ref,
+                base_sha=base_sha,
+                diff_sha256=diff_sha256,
+                policy_mode=str(mode),
+                token=os.environ.get("GH_TOKEN", ""),
+                current_run_id=decision_producer_run_id,
+                expected_file_paths=ev["source_review_paths"],
+            )
+            disposition = discovered.get("disposition")
+            if disposition == "reuse":
+                ev["source_review"] = {
+                    "artifact_id": discovered["artifact_id"],
+                    "artifact": discovered["artifact"],
+                    "run": discovered["run"],
+                    "producer_context": False,
+                    "semantic_producer": discovered.get("semantic_producer"),
+                    "evidence_identity": discovered.get("evidence_identity"),
+                    "reused": True,
+                }
+            elif disposition == "absent":
+                raise _source_review_module.SourceReviewError(
+                    str(discovered.get("reason") or "SOURCE_REVIEW_ARTIFACT_MISSING")
+                )
+            else:
+                raise _source_review_module.SourceReviewError(
+                    str(discovered.get("reason") or "SOURCE_REVIEW_ARTIFACT_CONFLICT")
+                )
     except _source_review_module.SourceReviewError as exc:
         ev["source_review"] = None
         reason = str(exc)

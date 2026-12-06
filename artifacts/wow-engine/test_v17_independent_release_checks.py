@@ -83,7 +83,7 @@ def source_review_evidence(
             "changed_files": len(diff),
             "user": {"id": author_id, "login": author},
             "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
-            "base": {"ref": "main", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "sha": OLD, "repo": {"full_name": REPO}},
         },
         files=diff,
         commit={
@@ -1142,21 +1142,32 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
     assert "QA_PROVIDER_ADVISORY_SOURCE_REVIEW_EVIDENCE_INCOMPLETE" in decide_run
     assert "local_receipt_without_artifact_id" in decide_run
     assert "post_inference_receipt_missing" in decide_run
+    assert "SOURCE_REVIEW_RECEIPT_REUSE_HOLD" in decide_run
     assert "GITHUB_RUN_ID" not in decide_run.split("provider_advisory", 1)[1]
     assert "wow-v17-independent-source-review.json" in decide_run
-    # Advisory inference requires successful preflight and capture before Gemini.
+    reuse = steps["Discover verified same-evidence prior source-review receipt"]
+    reuse_if = " ".join(str(reuse["if"]).split())
+    assert "steps.readiness.outputs.ready == 'true'" in reuse_if
+    assert "--discover-reuse" in reuse["run"]
+    assert "SOURCE_REVIEW_RECEIPT_REUSED" in reuse["run"]
+    # Advisory inference requires successful preflight and capture before Gemini,
+    # and only after same-evidence reuse discovery reports absence.
     capture_if = " ".join(str(steps["Capture complete exact-head source evidence"]["if"]).split())
     assert "steps.preflight.outcome == 'success'" in capture_if
+    assert "steps.reuse.outputs.disposition == 'absent'" in capture_if
     review_if = " ".join(str(steps["Run isolated read-only Gemini semantic review"]["if"]).split())
     assert "steps.preflight.outcome == 'success'" in review_if
     assert "steps.capture.outcome == 'success'" in review_if
+    assert "steps.reuse.outputs.disposition == 'absent'" in review_if
     upload_if = " ".join(str(steps["Upload short-lived exact-head review receipt"]["if"]).split())
     assert "steps.source_review.outcome == 'success'" in upload_if
+    assert "steps.reuse.outputs.disposition == 'absent'" in upload_if
     terminal_run = steps["Preserve terminal QA decision for every resolved target"]["run"]
     assert "QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING" in terminal_run
     assert "exit 1" not in terminal_run.split("QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING", 1)[1].split(
         "QA_REVIEW_EXECUTION_FAILED", 1
     )[0]
+    assert "reuse" in terminal_run
     # The original Release classifier already neutralizes a successful QA
     # job whose terminal outcome upload is deliberately skipped.
     assert steps["Upload terminal QA outcome"]["if"].startswith(
@@ -1229,13 +1240,19 @@ def test_sweep_skips_drafts_and_forks_and_is_bounded():
 
 
 def _gather_routes(files=None, runs=None, changed=None):
-    files = files if files is not None else [{"filename": "artifacts/x.py"}]
+    files = files if files is not None else [{
+        "filename": "artifacts/x.py",
+        "status": "modified",
+        "patch": "@@ -1 +1 @@\n-old\n+new",
+        "additions": 1,
+        "deletions": 1,
+    }]
     runs = runs if runs is not None else [{"id": 1, "name": "n", "head_sha": HEAD, "status": "completed",
                                           "conclusion": "success", "app": {"id": GHA}}]
     return {
         f"repos/{REPO}": (200, {"owner": {"login": OWNER}}),
         f"repos/{REPO}/pulls/7": (200, {"number": 7, "body": "Incident: #2136", "state": "open", "draft": False, "merged": False, "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
-                                        "base": {"ref": "main", "repo": {"full_name": REPO}}, "user": {"id": 9001, "login": "bot"},
+                                        "base": {"ref": "main", "sha": OLD, "repo": {"full_name": REPO}}, "user": {"id": 9001, "login": "bot"},
                                         "changed_files": changed if changed is not None else len(files)}),
         f"repos/{REPO}/pulls/7/files?per_page=100&page=1": (200, files),
         f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&page=1": (200, {"total_count": len(runs), "check_runs": runs}),
@@ -1437,6 +1454,57 @@ def test_provider_advisory_duplicate_conflict_holds_through_qa_and_release():
         "RELEASE_QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE"
         in m.release_findings(ev, qa_app_id=QA_APP, release_app_id=REL_APP)
     )
+
+
+
+def test_gather_reuses_prior_semantic_producer_not_current_decision_policy_run():
+    """Release/gather must bind the original semantic producer, not the current QA run."""
+    prior = source_review_evidence(["artifacts/x.py"], author="bot", producer_context=False)
+    prior["run"] = {**prior["run"], "id": 47525625104, "run_attempt": 1}
+    prior["artifact_id"] = 15935098370
+    prior["artifact"]["source"]["run_id"] = "47525625104"
+
+    def discover(**kwargs):
+        assert kwargs.get("current_run_id") == 47525646373
+        assert kwargs.get("base_sha") == OLD
+        return {
+            "disposition": "reuse",
+            "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+            "artifact_id": prior["artifact_id"],
+            "artifact": prior["artifact"],
+            "run": prior["run"],
+            "semantic_producer": {
+                "run_id": 47525625104,
+                "run_attempt": 1,
+                "source_artifact_id": 15935098370,
+            },
+            "evidence_identity": {"base_sha": OLD},
+            "decision": "PASS",
+            "matches": [],
+        }
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "47525646373", "run_attempt": 1},
+    }
+    # Monkeypatch discover onto the gather-loaded module.
+    original = m._source_review_module.discover_same_evidence_source_review
+    m._source_review_module.discover_same_evidence_source_review = discover
+    try:
+        ev = m.gather(
+            REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+            qa_review_policy=qa_policy,
+            independent_review_active=True,
+        )
+    finally:
+        m._source_review_module.discover_same_evidence_source_review = original
+    assert ev["qa_decision_producer"]["run_id"] == 47525646373
+    assert ev["source_review"]["reused"] is True
+    assert ev["source_review"]["artifact_id"] == 15935098370
+    assert ev["source_review"]["semantic_producer"]["run_id"] == 47525625104
+    assert ev["source_review"]["producer_context"] is False
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
 
 
 def test_advisory_absent_reasons_exclude_duplicate_and_download_failures():
@@ -1936,9 +2004,35 @@ def fake_gh(tmp_path):
                     original_exec(target)
                     def _resolve(**kwargs):
                         if os.environ.get("FAKE_SOURCE_REVIEW_MODE") == "missing":
-                            raise target.SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
+                            raise target.SourceReviewError("SOURCE_REVIEW_ARTIFACT_MISSING")
                         return json.loads(os.environ["FAKE_SOURCE_REVIEW"])
                     target.resolve_current_source_review = _resolve
+                    def _discover(**kwargs):
+                        if os.environ.get("FAKE_SOURCE_REVIEW_MODE") == "missing":
+                            return {
+                                "disposition": "absent",
+                                "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
+                                "evidence_identity": {},
+                                "matches": [],
+                            }
+                        source = json.loads(os.environ["FAKE_SOURCE_REVIEW"])
+                        return {
+                            "disposition": "reuse",
+                            "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+                            "artifact_id": source["artifact_id"],
+                            "artifact": source["artifact"],
+                            "run": source["run"],
+                            "policy": (json.loads(os.environ.get("FAKE_QA_POLICY", "{}")) or {}).get("policy"),
+                            "semantic_producer": {
+                                "run_id": (source.get("run") or {}).get("id"),
+                                "run_attempt": (source.get("run") or {}).get("run_attempt", 1),
+                                "source_artifact_id": source["artifact_id"],
+                            },
+                            "evidence_identity": {},
+                            "decision": ((source.get("artifact") or {}).get("review") or {}).get("decision"),
+                            "matches": [],
+                        }
+                    target.discover_same_evidence_source_review = _discover
                     def _resolve_policy(**kwargs):
                         if os.environ.get("FAKE_QA_POLICY_MODE") == "missing":
                             raise target.SourceReviewError("QA_POLICY_ARTIFACT_DUPLICATE_OR_MISSING")
