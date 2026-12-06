@@ -33,8 +33,8 @@ MAX_ARTIFACT_INVENTORY = 2000
 # Bound prior-producer discovery: completed QA runs on protected main across a
 # conservative lookback, every attempt, then exact-name policy and source-review
 # artifact lookups. Never repo-wide inventory crawls.
-MAX_PRIOR_QA_RUN_PAGES = 5
 MAX_PRIOR_QA_RUNS_SCANNED = 500
+MAX_PRIOR_QA_RUN_PAGES = (MAX_PRIOR_QA_RUNS_SCANNED + 99) // 100
 MAX_PRIOR_QA_RUN_ATTEMPTS = 10
 # A live review artifact is at most MAX_REVIEW_AGE old and the QA job timeout is
 # 15 minutes; runs can queue behind the per-PR AUTO concurrency group, so this
@@ -42,6 +42,8 @@ MAX_PRIOR_QA_RUN_ATTEMPTS = 10
 # evidence inside the bounded listing.
 PRIOR_QA_RUN_START_MARGIN = timedelta(hours=6)
 INVENTORY_INCOMPLETE = "QA_WORKFLOW_INVENTORY_INCOMPLETE"
+INVENTORY_INVALID = "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"
+INVENTORY_DUPLICATE = "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE"
 QA_POLICY_ARTIFACT_NAME = "wow-v17-qa-review-policy.json"
 SOURCE_REVIEW_ARTIFACT_NAME = "wow-v17-independent-source-review.json"
 TRUST_ROOT_VERSION = 1
@@ -133,6 +135,21 @@ def _is_qa_workflow_run(run: Mapping[str, Any]) -> bool:
         and workflow_id == WORKFLOW_ID
         and run.get("path") == WORKFLOW_PATH
     )
+
+
+def _repository_full_name(value: object) -> str | None:
+    """Resolve a run row's repository name from an API object or a bare string.
+
+    GitHub run listings carry repository objects; legacy receipts and fixtures
+    carry the bare name. Any other shape is malformed rather than unrelated, so
+    callers HOLD instead of silently skipping a row that may own evidence.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        name = value.get("full_name")
+        return name if isinstance(name, str) else None
+    return None
 
 
 def _timestamp(value: object, name: str) -> datetime:
@@ -1533,18 +1550,32 @@ def _exact_name_artifacts(
     now: datetime,
 ) -> list[Mapping[str, Any]]:
     records: list[Mapping[str, Any]] = []
+    reported_total: int | None = None
     for page in range(1, 21):
         response = json_fetch(f"/actions/artifacts?name={name}&per_page=100&page={page}")
         _require(isinstance(response, Mapping) and isinstance(response.get("artifacts"), list),
                  "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
         page_records = response["artifacts"]
-        records.extend(row for row in page_records if isinstance(row, Mapping))
+        # A malformed row is an incomplete inventory, never a verified absence.
+        _require(all(isinstance(row, Mapping) for row in page_records),
+                 "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+        total = response.get("total_count")
+        if total is not None:
+            _require(isinstance(total, int) and not isinstance(total, bool) and total >= 0,
+                     "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+            if reported_total is None:
+                reported_total = total
+            else:
+                _require(total == reported_total, "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
+        records.extend(page_records)
         _require(len(records) <= MAX_ARTIFACT_INVENTORY,
                  "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED")
         if len(page_records) < 100:
             break
     else:
         raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED")
+    _require(reported_total is None or len(records) == reported_total,
+             "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
     live = []
     for record in records:
         _require(isinstance(record.get("expired"), bool), "SOURCE_REVIEW_ARTIFACT_EXPIRY_UNKNOWN")
@@ -1628,27 +1659,39 @@ def discover_same_evidence_source_review(
             f"&per_page=100&page={page}"
         )
         if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
-            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+            return _hold(INVENTORY_INVALID)
         reported = response.get("total_count")
         if not isinstance(reported, int) or isinstance(reported, bool) or reported < 0:
-            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+            return _hold(INVENTORY_INVALID)
+        # Enforce the bound on the reported total before paginating, so an
+        # oversized listing is a typed HOLD rather than a partial crawl.
+        if reported > MAX_PRIOR_QA_RUNS_SCANNED:
+            return _hold(INVENTORY_INCOMPLETE)
         if total_count is None:
             total_count = reported
         elif reported != total_count:
             return _hold(INVENTORY_INCOMPLETE)
         page_runs = response["workflow_runs"]
         if not all(isinstance(row, Mapping) for row in page_runs):
-            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+            return _hold(INVENTORY_INVALID)
         fetched.extend(page_runs)
         if len(fetched) >= total_count or len(page_runs) < 100:
             break
-    if total_count is None or len(fetched) != total_count or total_count > MAX_PRIOR_QA_RUNS_SCANNED:
+    if total_count is None or len(fetched) != total_count:
         return _hold(INVENTORY_INCOMPLETE)
     row_ids = [row.get("id") for row in fetched]
     if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in row_ids):
-        return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+        return _hold(INVENTORY_INVALID)
     if len(set(row_ids)) != len(row_ids):
-        return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE")
+        return _hold(INVENTORY_DUPLICATE)
+    # A row whose identity fields cannot be parsed cannot prove it is unrelated:
+    # fail closed with a typed HOLD instead of skipping it into false absence.
+    for row in fetched:
+        if (
+            _repository_full_name(row.get("repository")) is None
+            or _repository_full_name(row.get("head_repository")) is None
+        ):
+            return _hold(INVENTORY_INVALID)
 
     def _is_prior_producer(candidate: Mapping[str, Any]) -> bool:
         return bool(
@@ -1656,8 +1699,8 @@ def discover_same_evidence_source_review(
             and candidate.get("event") in {"workflow_run", "workflow_dispatch"}
             and candidate.get("head_branch") == "main"
             and candidate.get("head_sha")
-            and (candidate.get("repository") or {}).get("full_name") == repository
-            and (candidate.get("head_repository") or {}).get("full_name") == repository
+            and _repository_full_name(candidate.get("repository")) == repository
+            and _repository_full_name(candidate.get("head_repository")) == repository
             and candidate.get("status") == "completed"
             and candidate.get("conclusion") in {"success", "failure"}
         )
@@ -1669,7 +1712,7 @@ def discover_same_evidence_source_review(
         run_id = run["id"]
         latest = run.get("run_attempt")
         if not isinstance(latest, int) or isinstance(latest, bool) or latest <= 0:
-            return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+            return _hold(INVENTORY_INVALID)
         if current_run_id is not None and run_id == current_run_id:
             continue
         if latest > MAX_PRIOR_QA_RUN_ATTEMPTS:
@@ -1684,7 +1727,12 @@ def discover_same_evidence_source_review(
                     and attempt_run.get("id") == run_id
                     and attempt_run.get("run_attempt") == number
                 ):
-                    return _hold("SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+                    return _hold(INVENTORY_INVALID)
+                if (
+                    _repository_full_name(attempt_run.get("repository")) is None
+                    or _repository_full_name(attempt_run.get("head_repository")) is None
+                ):
+                    return _hold(INVENTORY_INVALID)
             if _is_prior_producer(attempt_run):
                 runs.append(attempt_run)
 
@@ -1817,12 +1865,7 @@ def discover_same_evidence_source_review(
         })
 
     if hold_reason is not None:
-        return {
-            "disposition": "hold",
-            "reason": hold_reason,
-            "evidence_identity": identity,
-            "matches": [],
-        }
+        return _hold(hold_reason)
     if not verified:
         return {
             "disposition": "absent",

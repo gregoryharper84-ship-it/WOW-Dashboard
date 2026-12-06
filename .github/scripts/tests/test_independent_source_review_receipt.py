@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 import importlib.util
 import json
 from pathlib import Path
@@ -2148,12 +2148,11 @@ def test_live_reject_at_index_31_is_found_not_truncated():
 
 
 def test_inventory_beyond_scan_bound_is_typed_hold_never_absent():
+    # The bound is enforced on the reported total from the first page, so no
+    # later page is routed: paginating past the bound would raise KeyError here.
     others = _unrelated_runs(review.MAX_PRIOR_QA_RUNS_SCANNED + 1)
     digest, routes, archives = _reject_scenario()
     routes[_prior_runs_path()] = {"workflow_runs": others[:100], "total_count": len(others)}
-    for page in range(2, review.MAX_PRIOR_QA_RUN_PAGES + 1):
-        lo = (page - 1) * 100
-        routes[_prior_runs_path(page)] = {"workflow_runs": others[lo:lo + 100], "total_count": len(others)}
     discovered = _discover(routes, archives, digest)
     assert discovered["disposition"] == "hold"
     assert discovered["reason"] == "QA_WORKFLOW_INVENTORY_INCOMPLETE"
@@ -2169,6 +2168,9 @@ def test_inventory_beyond_scan_bound_is_typed_hold_never_absent():
         ("missing_attempt", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
         ("duplicate_id", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE"),
         ("not_a_list", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("repository_wrong_type", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("head_repository_wrong_type", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
+        ("repository_without_full_name", "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID"),
     ],
 )
 def test_malformed_gapped_or_duplicate_run_inventory_holds(mutate, reason):
@@ -2189,6 +2191,12 @@ def test_malformed_gapped_or_duplicate_run_inventory_holds(mutate, reason):
         response = _runs_response([producer, producer])
     elif mutate == "not_a_list":
         response = {"workflow_runs": {"0": producer}, "total_count": 1}
+    elif mutate == "repository_wrong_type":
+        response = _runs_response([{**producer, "repository": 42}])
+    elif mutate == "head_repository_wrong_type":
+        response = _runs_response([{**producer, "head_repository": ["WRONG"]}])
+    elif mutate == "repository_without_full_name":
+        response = _runs_response([{**producer, "repository": {}}])
     routes[_prior_runs_path()] = response
     discovered = _discover(routes, archives, digest)
     assert discovered["disposition"] == "hold"
@@ -2238,16 +2246,34 @@ def test_older_created_run_with_fresh_review_is_inside_the_lookback_window():
     # created_at is the original run creation: a re-run or long-queued producer of a
     # still-live review is far older than the 30-minute review lifetime.
     path = _prior_runs_path()
-    window_start = NOW - review.MAX_REVIEW_AGE - review.PRIOR_QA_RUN_START_MARGIN
-    assert quote(">=" + window_start.strftime("%Y-%m-%dT%H:%M:%SZ"), safe="") in path
-    assert review.PRIOR_QA_RUN_START_MARGIN >= timedelta(hours=6)
+    created_at = NOW - timedelta(hours=5)
     producer = {
         **CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run",
-        "created_at": (NOW - timedelta(hours=5)).isoformat(),
+        "created_at": created_at.isoformat(),
     }
     digest, routes, archives = _reject_scenario(run_id=3001)
     routes[path] = _runs_response([producer])
-    assert _discover(routes, archives, digest)["decision"] == "REJECT"
+
+    def get_json(requested):
+        if requested == path:
+            window_start = datetime.fromisoformat(
+                parse_qs(requested.split("?", 1)[1])["created"][0]
+                .removeprefix(">=")
+                .replace("Z", "+00:00")
+            )
+            # The listing window must reach back past the original run creation,
+            # not merely the review receipt lifetime.
+            assert window_start <= created_at
+        return routes[requested]
+
+    discovered = review.discover_same_evidence_source_review(
+        repository=review.CANONICAL_REPOSITORY, pr_number=1822, head_sha=HEAD,
+        head_ref="copilot/fix", base_sha=MAIN, diff_sha256=digest,
+        policy_mode="provider_advisory", token="read-only", current_run_id=9999, now=NOW,
+        get_json=get_json, download_artifact=archives.__getitem__,
+    )
+    assert discovered["disposition"] == "reuse"
+    assert discovered["decision"] == "REJECT"
 
 
 def test_attempt_count_beyond_bound_is_typed_hold():
@@ -2260,3 +2286,45 @@ def test_attempt_count_beyond_bound_is_typed_hold():
     discovered = _discover(routes, archives, digest)
     assert discovered["disposition"] == "hold"
     assert discovered["reason"] == "QA_WORKFLOW_INVENTORY_INCOMPLETE"
+
+
+def test_cancelled_latest_attempt_still_finds_earlier_live_reject():
+    # A cancelled re-run must not hide a still-live review from an earlier attempt.
+    latest = {
+        **CONSUMER_RUN, "id": 3001, "run_attempt": 2, "event": "workflow_run",
+        "status": "completed", "conclusion": "cancelled",
+    }
+    earlier = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    digest, routes, archives = _reject_scenario(run_id=3001, attempt=1)
+    routes[_prior_runs_path()] = _runs_response([latest])
+    routes["/actions/runs/3001/attempts/1"] = earlier
+    routes[
+        f"/actions/artifacts?name=wow-v17-independent-source-review-1822-{HEAD}-3001-2&per_page=100&page=1"
+    ] = {"artifacts": []}
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "reuse"
+    assert discovered["decision"] == "REJECT"
+    assert discovered["semantic_producer"]["run_attempt"] == 1
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"artifacts": [
+            {"id": 22, "name": "wow-v17-independent-source-review.json", "expired": False,
+             "created_at": NOW.isoformat()},
+            "junk",
+        ]},
+        {"artifacts": [], "total_count": 1},
+    ],
+    ids=["malformed_row", "count_mismatch"],
+)
+def test_malformed_exact_name_artifact_inventory_holds(listing):
+    producer = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    routes[_prior_runs_path()] = _runs_response([producer])
+    source_name = f"wow-v17-independent-source-review-1822-{HEAD}-3001-1"
+    routes[f"/actions/artifacts?name={source_name}&per_page=100&page=1"] = listing
+    discovered = _discover(routes, archives, digest)
+    assert discovered["disposition"] == "hold"
+    assert discovered["reason"] == "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID"
