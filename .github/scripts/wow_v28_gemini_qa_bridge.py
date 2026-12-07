@@ -162,6 +162,24 @@ def require_current_capture(captured, token):
         raise GeminiHold("GEMINI_APP_PR_IDENTITY_OR_DIFF_MOVED")
 
 
+def pinned_to_other_head(review, head):
+    """True only for a bridge attestation whose body names a different head.
+
+    GitHub can list a review under a later commit than the one it attested
+    (PR #2857: review 6214875192, body HEAD=84ef5fc0, commit_id 009dc8d2 after
+    main was merged in). That review attests the old head, so it is neither a
+    verdict nor a conflict here. Any other bot body stays in scope and fails
+    closed in review_state().
+    """
+    body = review.get("body")
+    if not isinstance(body, str) or not body.startswith(PREFIX + " "):
+        return False
+    fields = dict(part.split("=", 1) for part in body.split()[1:] if "=" in part)
+    named = fields.get("HEAD")
+    return bool(isinstance(named, str) and re.fullmatch(r"[0-9a-f]{40}", named)
+                and named != head)
+
+
 def review_state(existing, verdict, body):
     if verdict == "PASS" and any(r.get("state") == "CHANGES_REQUESTED" for r in existing):
         raise GeminiHold("GEMINI_APP_STICKY_REJECT_SAME_SHA")
@@ -192,7 +210,8 @@ def attest(captured, artifact, *, verify_only):
         raise GeminiHold("GEMINI_GITHUB_READ_TOKEN_MISSING")
     require_current_capture(captured, token)
     existing = [r for r in read_reviews(number, token) if isinstance(r, dict)
-                and (r.get("user") or {}).get("login") == BOT and r.get("commit_id") == head]
+                and (r.get("user") or {}).get("login") == BOT and r.get("commit_id") == head
+                and not pinned_to_other_head(r, head)]
     # A new commit or changed base during review inventory must not inherit
     # approval for the previous head. Verify immediately before the write.
     require_current_capture(captured, token)
