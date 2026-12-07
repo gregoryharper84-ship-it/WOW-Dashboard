@@ -12,7 +12,7 @@ import json
 import re
 import sys
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -48,6 +48,13 @@ SUPPORTED_ROUTES: frozenset[tuple[str, str, str]] = frozenset(
         ("NCAAB", "TEAM_EVENT", "WINNER"),
         ("WNBA", "TEAM_EVENT", "WINNER"),
         ("WNBA", "PROP", "POINTS"),
+        # Moneyline coverage for every V17 team-event sport (#433 inventory).
+        ("SOCCER", "TEAM_EVENT", "WINNER"),
+        ("TENNIS", "TEAM_EVENT", "WINNER"),
+        ("PGA", "TEAM_EVENT", "WINNER"),
+        ("MMA", "TEAM_EVENT", "WINNER"),
+        ("BOXING", "TEAM_EVENT", "WINNER"),
+        ("CRICKET", "TEAM_EVENT", "WINNER"),
     }
 )
 
@@ -65,6 +72,30 @@ ADAPTER_STATUS: dict[str, str] = {
     "NCAAB.TEAM_EVENT.WINNER": "INVENTORIED_EVIDENCE_GATED",
     "WNBA.TEAM_EVENT.WINNER": "INVENTORIED_REPLAY_EXISTING",
     "WNBA.PROP.POINTS": "EXISTING_WNBA_PROP_REPLAY_INVENTORIED",
+    "SOCCER.TEAM_EVENT.WINNER": "EXISTING_MAINTENANCE_LANE",
+    "TENNIS.TEAM_EVENT.WINNER": "EXISTING_MAINTENANCE_LANE",
+    "PGA.TEAM_EVENT.WINNER": "NO_FITTED_LANE",
+    "MMA.TEAM_EVENT.WINNER": "NO_FITTED_LANE",
+    "BOXING.TEAM_EVENT.WINNER": "NO_FITTED_LANE",
+    "CRICKET.TEAM_EVENT.WINNER": "NO_FITTED_LANE",
+}
+
+# Sports whose in-house moneyline candidate is already trained by a daily
+# maintenance lane. The universal trainer records the owner instead of
+# training a second copy, so candidate identity stays single-sourced.
+MAINTENANCE_LANES: dict[str, dict[str, str]] = {
+    "SOCCER.TEAM_EVENT.WINNER": {
+        "lane_route": "/internal/v17/soccer-model-maintenance",
+        "candidate_module": "v17.soccer_openfootball_candidate",
+        "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1",
+        "outcome_space": "THREE_WAY_1X2",
+    },
+    "TENNIS.TEAM_EVENT.WINNER": {
+        "lane_route": "/internal/v17/tennis-model-maintenance",
+        "candidate_module": "v17.tennis_valuebet_candidate",
+        "model_family": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1",
+        "outcome_space": "BINARY_PARTICIPANT",
+    },
 }
 
 # Issue #433 comment 7444686798 fixed-window offline experiment (research-only).
@@ -1114,7 +1145,121 @@ _ADAPTERS: dict[str, Callable[..., dict[str, Any]]] = {
     "NCAAB.TEAM_EVENT.WINNER": lambda request, db=None: _evidence_gated_hold(request),
     "WNBA.TEAM_EVENT.WINNER": lambda request, db=None: _evidence_gated_hold(request),
     "WNBA.PROP.POINTS": lambda request, db=None: _evidence_gated_hold(request),
+    "SOCCER.TEAM_EVENT.WINNER": lambda request, db=None: _maintenance_lane_hold(request),
+    "TENNIS.TEAM_EVENT.WINNER": lambda request, db=None: _maintenance_lane_hold(request),
+    "PGA.TEAM_EVENT.WINNER": lambda request, db=None: _no_fitted_lane_hold(request),
+    "MMA.TEAM_EVENT.WINNER": lambda request, db=None: _no_fitted_lane_hold(request),
+    "BOXING.TEAM_EVENT.WINNER": lambda request, db=None: _no_fitted_lane_hold(request),
+    "CRICKET.TEAM_EVENT.WINNER": lambda request, db=None: _no_fitted_lane_hold(request),
 }
+
+
+def _maintenance_lane_hold(request: TrainRequest) -> dict[str, Any]:
+    lane = MAINTENANCE_LANES[request.route.key()]
+    return _receipt(
+        status="HOLD",
+        route=request.route,
+        source_head_sha=request.source_head_sha,
+        code="TRAINER_ROUTE_OWNED_BY_MAINTENANCE_LANE",
+        evidence={"adapter_status": ADAPTER_STATUS.get(request.route.key()), **lane},
+    )
+
+
+def _no_fitted_lane_hold(request: TrainRequest) -> dict[str, Any]:
+    return _receipt(
+        status="HOLD",
+        route=request.route,
+        source_head_sha=request.source_head_sha,
+        code="TRAINER_SPORT_LANE_NOT_BUILT",
+        evidence={"adapter_status": ADAPTER_STATUS.get(request.route.key())},
+    )
+
+
+MONEYLINE_SURFACE = "TEAM_EVENT"
+MONEYLINE_MARKET = "WINNER"
+# The season registry names golf by sport; the V17 manifest names it by tour.
+_SEASON_REGISTRY_KEY = {"PGA": "GOLF"}
+_IN_SEASON_PHASES = frozenset(
+    {"OPENING_RAMP", "REGULAR_SEASON", "STRETCH_RUN", "POSTSEASON_PREP", "POSTSEASON", "CHAMPIONSHIP"}
+)
+_PRIORITY_TIERS = ("IN_SEASON", "COMPETITION_CALENDAR", "PRESEASON", "OUT_OF_SEASON")
+
+
+def _priority_tier(phase: str) -> int:
+    if phase in _IN_SEASON_PHASES:
+        return 0
+    if phase == "COMPETITION_DRIVEN":
+        return 1
+    if phase == "PRESEASON":
+        return 2
+    return 3
+
+
+def moneyline_build_plan(on_date: date, registry: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Rank every V17 moneyline route by season, in-season sports first.
+
+    In-season sports come first, the one whose season ends soonest leading,
+    because it has the least time left to accrue forward evidence. Then
+    competition-driven sports (their calendar adapter decides), preseason,
+    and out-of-season or unverified calendars. Engineering metadata only:
+    no training, scoring, certification or publication happens here.
+    """
+    from v17 import season_readiness as seasons
+    from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
+
+    if registry is None:
+        registry = seasons.load_json(seasons._default_registry_path())
+    registry_errors = seasons.validate_registry(dict(registry)) if isinstance(registry, Mapping) else ["invalid"]
+    specs = registry.get("sports") if not registry_errors else {}
+    rows: list[dict[str, Any]] = []
+    for manifest_index, sport in enumerate(EXPECTED_TEAM_EVENT_SPORTS):
+        key = f"{sport}.{MONEYLINE_SURFACE}.{MONEYLINE_MARKET}"
+        spec = specs.get(_SEASON_REGISTRY_KEY.get(sport, sport)) if isinstance(specs, Mapping) else None
+        phase, season_end = "CALENDAR_UNVERIFIED", None
+        if isinstance(spec, Mapping):
+            try:
+                phase = seasons.phase_for(dict(spec), on_date)
+                if spec.get("calendar_kind") == "bounded":
+                    season_end = seasons._parse_date(
+                        spec.get("postseason_end") or spec.get("calendar_valid_through")
+                        or spec.get("regular_season_end")
+                    )
+            except (AssertionError, KeyError, TypeError, ValueError):
+                phase, season_end = "CALENDAR_UNVERIFIED", None
+        tier = _priority_tier(phase)
+        days_left = (season_end - on_date).days if tier == 0 and season_end is not None else None
+        rows.append(
+            {
+                "route_key": key,
+                "sport": sport,
+                "season_phase": phase,
+                "in_season": tier == 0,
+                "priority_tier": _PRIORITY_TIERS[tier],
+                "days_to_season_end": days_left,
+                "route_supported": (sport, MONEYLINE_SURFACE, MONEYLINE_MARKET) in SUPPORTED_ROUTES,
+                "adapter_status": ADAPTER_STATUS.get(key, "UNSUPPORTED"),
+                "_order": (tier, days_left if days_left is not None else 10**6, manifest_index),
+                "can_execute": False,
+            }
+        )
+    rows.sort(key=lambda row: row.pop("_order"))
+    for rank, row in enumerate(rows, start=1):
+        row["priority_rank"] = rank
+    payload = {
+        "trainer_version": TRAINER_VERSION,
+        "plan_kind": "MONEYLINE_BUILD_SEASON_PRIORITY",
+        "as_of_date": on_date.isoformat(),
+        "ordering": "IN_SEASON_BY_DAYS_TO_SEASON_END_THEN_COMPETITION_CALENDAR_THEN_PRESEASON_THEN_OUT_OF_SEASON",
+        "calendar_registry_errors": registry_errors,
+        "routes": rows,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+    payload["plan_sha256"] = _sha256(payload)
+    return payload
 
 
 def _evidence_gated_hold(request: TrainRequest) -> dict[str, Any]:
@@ -1189,10 +1334,10 @@ def attach_continuous_learning_hooks(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="WOW V17 universal in-house trainer adapter")
-    parser.add_argument("--sport", required=True)
-    parser.add_argument("--surface", required=True)
-    parser.add_argument("--market", required=True)
-    parser.add_argument("--source-head-sha", required=True)
+    parser.add_argument("--sport")
+    parser.add_argument("--surface")
+    parser.add_argument("--market")
+    parser.add_argument("--source-head-sha")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--seasons", default="", help="comma-separated ascending unique years")
     parser.add_argument("--rows-json", default="", help="optional training rows JSON path")
@@ -1204,6 +1349,12 @@ def main(argv: list[str] | None = None) -> int:
         help="persist inert empirical/Elo candidates via existing SUPABASE_* service client",
     )
     parser.add_argument("--inventory", action="store_true", help="print adapter inventory and exit")
+    parser.add_argument(
+        "--moneyline-plan",
+        action="store_true",
+        help="print every moneyline route ranked by season (in-season first) and exit",
+    )
+    parser.add_argument("--date", default="", help="plan date YYYY-MM-DD (default: today UTC)")
     args = parser.parse_args(argv)
 
     if args.inventory:
@@ -1211,6 +1362,14 @@ def main(argv: list[str] | None = None) -> int:
         text = json.dumps(payload, indent=2, sort_keys=True)
         print(text)
         return 0
+    if args.moneyline_plan:
+        on_date = date.fromisoformat(args.date) if args.date else datetime.now(timezone.utc).date()
+        print(json.dumps(moneyline_build_plan(on_date), indent=2, sort_keys=True))
+        return 0
+    missing = [name for name in ("sport", "surface", "market", "source_head_sha") if not getattr(args, name)]
+    if missing:
+        parser.error("the following arguments are required: " + ", ".join(
+            "--" + name.replace("_", "-") for name in missing))
 
     seasons: tuple[int, ...] | None = None
     if args.seasons.strip():
