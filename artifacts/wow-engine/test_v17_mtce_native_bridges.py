@@ -177,18 +177,227 @@ def test_registry_seeded_native_replay_invokes_real_path_fail_closed():
         )
     )
     bound = run_bound_native_replay(db, candidate=candidate, sport="NBA")
-    assert bound["native_invocation"] == "nba_team_event_certification_replay"
+    # Empirical candidate must invoke the candidate-bound path, not the bare
+    # registered incumbent call.
+    assert bound["native_invocation"] == "nba_team_event_certification_replay_CANDIDATE_BOUND"
+    assert bound["candidate_binding"]["model_artifact_version"] == (
+        "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1"
+    )
     assert bound["can_execute"] is False
     assert bound["automatic_certification"] is False
     assert bound["receipt_sha256"]
-    # Empty corpus → not READY eligibility; research invocation still recorded.
+    # Candidate artifact absent from registry → fail closed; never silent incumbent swap.
     assert bound["replay_bind"]["ok"] is False
+    assert bound["native_replay"]["model_artifact_version"] in {
+        None,
+        "",
+        "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+    }
+    assert bound["native_replay"]["model_artifact_version"] != (
+        "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"
+    )
     assert bound["normalized_replay"]["status"] in {REPLAY_BLOCKED, REPLAY_INCOMPLETE}
-    # Candidate under evaluation is the empirical research model, not registry pair.
     assert (
         bound["normalized_replay"]["candidate_under_evaluation"]
         == "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1"
     )
+
+
+def test_candidate_bound_replay_selects_candidate_not_registered_incumbent():
+    """MTCE-CERT-REPLAY-001: explicit candidate must not resolve to registry tip."""
+    incumbent_version = "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"
+    candidate_version = "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1"
+    candidate_checksum = "a" * 64
+    calibrator_version = "NBA_TEAM_EVENT_PLATT_FIXED_WINDOW_V1"
+    incumbent_artifact = {
+        "artifact_id": "11111111-1111-1111-1111-111111111111",
+        "sport": "NBA",
+        "model_family": "BASKETBALL_TEAM_EVENT_LOGISTIC_V1",
+        "model_artifact_version": incumbent_version,
+        "feature_schema_version": "BASKETBALL_TEAM_EVENT_FEATURES_V2",
+        "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
+        "artifact_payload": {
+            "sport": "NBA",
+            "model_family": "BASKETBALL_TEAM_EVENT_LOGISTIC_V1",
+            "model_artifact_version": incumbent_version,
+            "feature_schema_version": "BASKETBALL_TEAM_EVENT_FEATURES_V2",
+            "feature_names": list(range(8)),
+            "intercept": 0.0,
+            "coefficients": [0.0] * 8,
+            "means": [0.0] * 8,
+            "scales": [1.0] * 8,
+            "artifact_checksum": "b" * 64,
+            "training_row_count": 10,
+            "holdout_row_count": 2,
+            "holdout_brier": 0.25,
+            "holdout_log_loss": 0.7,
+            "holdout_accuracy": 0.5,
+            "train_start_date": "2024-01-01",
+            "train_end_date": "2025-01-01",
+        },
+        "artifact_checksum": "b" * 64,
+        "training_row_count": 10,
+        "train_start_date": "2024-01-01",
+        "train_end_date": "2025-01-01",
+        "holdout_row_count": 2,
+        "holdout_brier": 0.25,
+        "holdout_log_loss": 0.7,
+        "holdout_accuracy": 0.5,
+        "promoted": False,
+        "active": False,
+        "certified_at": None,
+        "created_at": "2026-11-24T13:34:06.846548+00:00",
+    }
+    # Minimal invalid payload keeps artifact_ready false; identity selection is the contract.
+    candidate_artifact = dict(incumbent_artifact)
+    candidate_artifact.update(
+        {
+            "artifact_id": "22222222-2222-2222-2222-222222222222",
+            "model_artifact_version": candidate_version,
+            "artifact_checksum": candidate_checksum,
+            "artifact_payload": {
+                **incumbent_artifact["artifact_payload"],
+                "model_artifact_version": candidate_version,
+                "artifact_checksum": candidate_checksum,
+                "feature_names": [
+                    "home_win_rate_prior",
+                    "away_win_rate_prior",
+                    "home_point_diff_prior",
+                    "away_point_diff_prior",
+                    "home_rest_days_capped",
+                    "away_rest_days_capped",
+                    "home_back_to_back",
+                    "away_back_to_back",
+                ],
+            },
+            "created_at": "2026-12-07T00:00:00+00:00",
+        }
+    )
+    db = RegistrySeededReplayDB(
+        {
+            "wow_basketball_team_event_model_artifacts": [incumbent_artifact, candidate_artifact],
+            "wow_basketball_team_event_calibrators": [
+                {
+                    "calibrator_id": "33333333-3333-3333-3333-333333333333",
+                    "sport": "NBA",
+                    "calibrator_version": calibrator_version,
+                    "model_artifact_version": candidate_version,
+                    "calibration_method": "PLATT_TIME_SPLIT_V1",
+                    "coefficients": {"a": 0.0, "b": 1.0},
+                    "calibration_row_count": 10,
+                    "brier": 0.25,
+                    "log_loss": 0.7,
+                    "ece": 0.05,
+                    "calibration_bias": 0.0,
+                    "promoted": False,
+                    "active": False,
+                    "created_at": "2026-12-07T00:00:01+00:00",
+                    "calibration_artifact_payload": {"sport": "NBA"},
+                    "calibration_artifact_sha256": "c" * 64,
+                }
+            ],
+            "wow_basketball_team_event_certification": [
+                {
+                    "sport": "NBA",
+                    "capability_status": "SHADOW",
+                    "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+                    "model_artifact_version": incumbent_version,
+                    "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+                    "corpus_rows": 1,
+                    "settled_rows": 1,
+                    "certification_notes": {},
+                    "updated_at": "2026-11-24T13:34:07.186019+00:00",
+                }
+            ],
+            "wow_nba_training_games": [],
+            "wow_nba_pregame_feature_rows": [],
+            "wow_nba_candidate_forward_shadow": [],
+            "wow_nba_candidate_forward_verified_grades": [],
+            "wow_team_event_specialist_certifications": [],
+        }
+    )
+    candidate = {
+        "route": {"sport": "NBA", "surface": "TEAM_EVENT", "market": "WINNER"},
+        "artifact": {
+            "model_artifact_version": candidate_version,
+            "artifact_checksum": candidate_checksum,
+            "calibrator_version": calibrator_version,
+        },
+        "evidence": {"evidence_kind": "EMPIRICAL"},
+    }
+    bound = run_bound_native_replay(db, candidate=candidate, sport="NBA")
+    assert bound["native_invocation"] == "nba_team_event_certification_replay_CANDIDATE_BOUND"
+    assert bound["native_replay"]["model_artifact_version"] == candidate_version
+    assert bound["native_replay"]["model_artifact_version"] != incumbent_version
+    assert bound["native_replay"]["replay_scope"] == "CANDIDATE_BOUND"
+    assert bound["native_replay"]["candidate_scoped_replay"] is True
+    assert bound["can_execute"] is False
+    # No registry mutation: certification row still names the incumbent.
+    cert_rows = db.table("wow_basketball_team_event_certification").execute().data
+    assert cert_rows[0]["model_artifact_version"] == incumbent_version
+
+
+def test_wrong_candidate_checksum_fails_closed_without_incumbent_fallback():
+    from v17.nba_team_event_certification_replay import run_nba_team_event_certification_replay
+
+    version = "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1"
+    db = RegistrySeededReplayDB(
+        {
+            "wow_basketball_team_event_model_artifacts": [
+                {
+                    "artifact_id": "22222222-2222-2222-2222-222222222222",
+                    "sport": "NBA",
+                    "model_family": "BASKETBALL_TEAM_EVENT_LOGISTIC_V1",
+                    "model_artifact_version": version,
+                    "feature_schema_version": "BASKETBALL_TEAM_EVENT_FEATURES_V2",
+                    "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
+                    "artifact_payload": {"model_artifact_version": version},
+                    "artifact_checksum": "a" * 64,
+                    "training_row_count": 1,
+                    "train_start_date": "2024-01-01",
+                    "train_end_date": "2025-01-01",
+                    "holdout_row_count": 1,
+                    "holdout_brier": 0.25,
+                    "holdout_log_loss": 0.7,
+                    "holdout_accuracy": 0.5,
+                    "promoted": False,
+                    "active": False,
+                    "certified_at": None,
+                    "created_at": "2026-12-07T00:00:00+00:00",
+                }
+            ],
+            "wow_basketball_team_event_calibrators": [],
+            "wow_basketball_team_event_certification": [
+                {
+                    "sport": "NBA",
+                    "capability_status": "SHADOW",
+                    "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+                    "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+                    "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+                    "corpus_rows": 0,
+                    "settled_rows": 0,
+                    "certification_notes": {},
+                    "updated_at": "2026-11-24T13:34:07.186019+00:00",
+                }
+            ],
+            "wow_nba_training_games": [],
+            "wow_nba_pregame_feature_rows": [],
+            "wow_nba_candidate_forward_shadow": [],
+            "wow_nba_candidate_forward_verified_grades": [],
+            "wow_team_event_specialist_certifications": [],
+        }
+    )
+    report = run_nba_team_event_certification_replay(
+        db,
+        candidate_binding={
+            "model_artifact_version": version,
+            "artifact_checksum": "f" * 64,
+        },
+    )
+    assert report["status"] == "CANDIDATE_ARTIFACT_CHECKSUM_MISMATCH"
+    assert report["candidate_scoped_replay"] is True
+    assert report["exact_bundle_match"] is False
+    assert report["can_execute"] is False
 
 
 def test_independent_runner_uses_native_bridge_when_db_present():

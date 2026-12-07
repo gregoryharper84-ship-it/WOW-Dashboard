@@ -637,7 +637,77 @@ def test_historical_training_tipoff_coverage_is_observed_not_inferred():
     assert corpus["event_start_timestamp_missing_rows"] == len(training) - 1
     assert corpus["event_start_timestamp_persisted"] is False
     assert corpus["event_start_independently_attested"] is False
+    assert corpus["official_settlement_attestation_persisted"] is False
     assert corpus["pregame_corpus_ready"] is False
+    assert report["can_execute"] is False
+    assert report["replay_scope"] == "REGISTERED_INCUMBENT"
+
+
+def test_attestation_flags_require_verified_persisted_evidence_not_hardcoded_true():
+    """MTCE-CERT-REPLAY-001: do not flip booleans; verify authentic proofs."""
+    from v17.nba_team_event_certification_replay import (
+        _event_start_independently_attested,
+        _official_settlement_attested,
+    )
+
+    bare_tipoff = {
+        "scheduled_start_utc": "2025-03-01T20:00:00+00:00",
+        "settled": True,
+        "home_score": 100,
+        "away_score": 90,
+    }
+    assert _event_start_independently_attested(bare_tipoff) is False
+    assert _official_settlement_attested(bare_tipoff) is False
+
+    complete_tipoff = {
+        **bare_tipoff,
+        "event_start_attestation_source": "official-nba-tipoff",
+        "event_start_attestation_retrieved_at": "2025-03-01T19:00:00+00:00",
+        "event_start_attestation_sha256": "a" * 64,
+    }
+    assert _event_start_independently_attested(complete_tipoff) is True
+    post_tipoff = dict(complete_tipoff)
+    post_tipoff["event_start_attestation_retrieved_at"] = "2025-03-01T21:00:00+00:00"
+    assert _event_start_independently_attested(post_tipoff) is False
+
+    complete_settlement = {
+        **bare_tipoff,
+        "settlement_receipt_id": "nba-final-1",
+        "settlement_source": "official-nba-boxscore",
+        "official_settlement_at": "2025-03-01T22:30:00+00:00",
+        "settlement_payload_sha256": "b" * 64,
+    }
+    assert _official_settlement_attested(complete_settlement) is True
+    incomplete = dict(complete_settlement)
+    del incomplete["settlement_receipt_id"]
+    assert _official_settlement_attested(incomplete) is False
+
+
+def test_corpus_attestation_passes_only_when_every_row_has_proofs():
+    tables = _fixture()
+    training = tables["wow_nba_training_games"]
+    for index, row in enumerate(training):
+        day = str(row["game_date"])[:10]
+        tip = f"{day}T20:00:00+00:00"
+        row.update(
+            {
+                "scheduled_start_utc": tip,
+                "settled": True,
+                "event_start_attestation_source": "official-nba-tipoff",
+                "event_start_attestation_retrieved_at": f"{day}T19:00:00+00:00",
+                "event_start_attestation_sha256": f"{index:064x}",
+                "settlement_receipt_id": f"nba-final-{row['game_id']}",
+                "settlement_source": "official-nba-boxscore",
+                "official_settlement_at": f"{day}T23:00:00+00:00",
+                "settlement_payload_sha256": f"{index + 1:064x}",
+            }
+        )
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    corpus = report["pregame_corpus"]
+    assert corpus["event_start_timestamp_persisted"] is True
+    assert corpus["event_start_independently_attested"] is True
+    assert corpus["official_settlement_attestation_persisted"] is True
+    # Other readiness gates (payload recompute / hash bind) may still block.
     assert report["can_execute"] is False
 
 

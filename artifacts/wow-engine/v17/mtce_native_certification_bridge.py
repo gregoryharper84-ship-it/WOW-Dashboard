@@ -21,7 +21,7 @@ REPLAY_BLOCKED = "NUMERICAL_REPLAY_BLOCKED"
 
 CAN_EXECUTE = False
 ROUTE_KEY_DEFAULT = "NBA.TEAM_EVENT.WINNER"
-BRIDGE_VERSION = "V17_MTCE_NATIVE_CERT_BRIDGE_V1"
+BRIDGE_VERSION = "V17_MTCE_NATIVE_CERT_BRIDGE_V2"
 NATIVE_STATUS_MAP = {
     "REPLAY_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW": REPLAY_READY,
     "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE": REPLAY_INCOMPLETE,
@@ -62,6 +62,57 @@ def _candidate_version(candidate: Mapping[str, Any] | None) -> str:
         or evidence.get("model_artifact_version")
         or ""
     ).strip()
+
+
+def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, str]:
+    """Immutable candidate identity for candidate-scoped native replay.
+
+    Empty binding preserves the incumbent registered replay path.
+    """
+    if not isinstance(candidate, Mapping):
+        return {}
+    artifact = dict(candidate.get("artifact") or {})
+    evidence = dict(candidate.get("evidence") or {})
+    payload = dict(artifact.get("artifact_payload") or {})
+    version = _candidate_version(candidate)
+    if not version:
+        return {}
+    binding = {
+        "model_artifact_version": version,
+        "artifact_checksum": str(
+            artifact.get("artifact_sha256")
+            or artifact.get("artifact_checksum")
+            or payload.get("artifact_checksum")
+            or ""
+        ).strip().lower(),
+        "calibrator_version": str(
+            artifact.get("calibrator_version")
+            or evidence.get("calibrator_version")
+            or payload.get("calibrator_version")
+            or ""
+        ).strip(),
+        "calibrator_digest": str(
+            artifact.get("calibrator_digest")
+            or artifact.get("calibrator_sha256")
+            or evidence.get("calibrator_digest")
+            or evidence.get("calibrator_sha256")
+            or ""
+        ).strip().lower(),
+        "dataset_hash": str(
+            artifact.get("dataset_hash")
+            or evidence.get("dataset_hash")
+            or payload.get("training_dataset_hash")
+            or ""
+        ).strip().lower(),
+        "code_hash": str(
+            artifact.get("code_hash")
+            or evidence.get("code_hash")
+            or evidence.get("code_pin_sha256")
+            or payload.get("training_code_sha")
+            or ""
+        ).strip().lower(),
+    }
+    return {key: value for key, value in binding.items() if value}
 
 
 def normalize_native_replay_for_cert(
@@ -172,8 +223,31 @@ def normalize_native_replay_for_cert(
         "rank_eligible": False,
         "can_execute": False,
     }
-    # Never let candidate attestation flags substitute for native fields.
-    normalized["candidate_binding_attested"] = False
+    # Binding is attested only when native replay was candidate-scoped and the
+    # returned identity matches the candidate under evaluation. Candidate-supplied
+    # boolean flags alone never satisfy this check.
+    cand_version = _candidate_version(candidate)
+    native_version = str(normalized.get("model_artifact_version") or "").strip()
+    cand_checksum = ""
+    if isinstance(candidate, Mapping):
+        artifact = dict(candidate.get("artifact") or {})
+        cand_checksum = str(
+            artifact.get("artifact_sha256")
+            or artifact.get("artifact_checksum")
+            or (artifact.get("artifact_payload") or {}).get("artifact_checksum")
+            or ""
+        ).strip().lower()
+    native_checksum = str(normalized.get("artifact_checksum") or "").strip().lower()
+    normalized["candidate_scoped_replay"] = native.get("candidate_scoped_replay") is True
+    normalized["replay_scope"] = str(native.get("replay_scope") or "").strip() or None
+    normalized["candidate_binding_attested"] = bool(
+        native.get("candidate_scoped_replay") is True
+        and cand_version
+        and native_version
+        and cand_version == native_version
+        and (not cand_checksum or cand_checksum == native_checksum)
+        and native.get("candidate_binding_attested") is True
+    )
     return normalized
 
 
@@ -206,9 +280,19 @@ def run_bound_native_replay(
 
     from v17.nba_team_event_certification_replay import run_nba_team_event_certification_replay
 
+    binding = extract_candidate_binding(candidate)
     try:
-        native = dict(run_nba_team_event_certification_replay(db))
-        invocation = "nba_team_event_certification_replay"
+        if binding:
+            native = dict(
+                run_nba_team_event_certification_replay(
+                    db,
+                    candidate_binding=binding,
+                )
+            )
+            invocation = "nba_team_event_certification_replay_CANDIDATE_BOUND"
+        else:
+            native = dict(run_nba_team_event_certification_replay(db))
+            invocation = "nba_team_event_certification_replay"
         code = None
     except Exception as exc:  # noqa: BLE001 - preserve typed failure, no secrets
         native = {
@@ -229,6 +313,7 @@ def run_bound_native_replay(
         "sport": sport,
         "native_invocation": invocation,
         "code": code,
+        "candidate_binding": binding or None,
         "native_replay": {
             "status": native.get("status"),
             "numerical_replay_status": native.get("numerical_replay_status"),
@@ -236,6 +321,9 @@ def run_bound_native_replay(
             "model_artifact_version": native.get("model_artifact_version"),
             "artifact_checksum": native.get("artifact_checksum"),
             "calibrator_version": native.get("calibrator_version"),
+            "candidate_scoped_replay": native.get("candidate_scoped_replay"),
+            "replay_scope": native.get("replay_scope"),
+            "candidate_binding_attested": native.get("candidate_binding_attested"),
             "blockers": list(native.get("blockers") or []),
             "replay_evidence_sha256": native.get("replay_evidence_sha256"),
             "can_execute": native.get("can_execute"),
@@ -312,6 +400,7 @@ __all__ = [
     "BRIDGE_VERSION",
     "CAN_EXECUTE",
     "RegistrySeededReplayDB",
+    "extract_candidate_binding",
     "normalize_native_replay_for_cert",
     "run_bound_native_replay",
 ]
