@@ -2673,3 +2673,41 @@ def test_real_gather_includes_pr_body_for_required_incident_gate():
     routes[f"repos/{REPO}/pulls/7"][1]["body"] = "Parent: #1688"
     bad = m.gather(REPO, 7, HEAD, fetch=Fake(routes), source_review_resolver=_source_review_resolver)
     assert "QA_CANONICAL_INCIDENT_MISSING_OR_AMBIGUOUS" in m.qa_findings(bad)
+
+
+def test_typed_refusal_reaches_the_published_qa_hold():
+    out = m.decision(
+        "qa",
+        ["QA_REVIEW_PROVIDER_REFUSED:PROVIDER_QUOTA_EXHAUSTED:WOW06",
+         "QA_REVIEW_EXECUTION_FAILED:review"],
+        evidence(),
+        detail={"refusal_code": "PROVIDER_QUOTA_EXHAUSTED", "ledger_errcode": "WOW06",
+                "provider": "gemini-generative-api", "kind": "inference",
+                "endpoint": "GEMINI_API:POST:GENERATE_CONTENT",
+                "window_key": "gemini-generative-api|wow-v28-gemini-qa-bridge:inference|2026-12-04"},
+    )
+    assert out["conclusion"] == "failure"
+    assert out["can_execute"] is False and out["merge_or_release_authorized"] is False
+    assert "QA_REVIEW_PROVIDER_REFUSED:PROVIDER_QUOTA_EXHAUSTED:WOW06" in out["summary"]
+    assert "ledger_errcode=WOW06" in out["summary"]
+    assert "window_key=gemini-generative-api|wow-v28-gemini-qa-bridge:inference|2026-12-04" in out["summary"]
+
+
+def test_refusal_evidence_can_only_annotate_a_hold():
+    out = m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:review"], evidence(),
+                     detail={"refusal_code": "PROVIDER_QUOTA_EXHAUSTED"})
+    assert out["conclusion"] == "failure" and out["can_execute"] is False
+    assert m.decision("qa", [], evidence())["conclusion"] == "success"
+    assert "Refusal evidence" not in m.decision(
+        "qa", ["QA_REVIEW_EXECUTION_FAILED:review"], evidence())["summary"]
+    hostile = m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:review"], evidence(),
+                         detail={"window_key": "x|`BACKTICK` - injected"})
+    assert "`BACKTICK`" not in hostile["summary"]
+    assert "window_key=x|BACKTICK-injected" in hostile["summary"]
+
+
+def test_qa_workflow_wires_the_refusal_into_the_decision():
+    text = QA_WF.read_text(encoding="utf-8")
+    assert "--refusal-output" in text and "gemini-review-refusal.json" in text
+    assert "QA_REVIEW_PROVIDER_REFUSED:" in text
+    assert "detail=detail" in text

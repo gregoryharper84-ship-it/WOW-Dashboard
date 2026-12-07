@@ -70,7 +70,24 @@ _REFUSALS = {
 
 
 class MeterRefused(Exception):
-    """Typed admission refusal. Raised before any provider byte is sent."""
+    """Typed admission refusal. Raised before any provider byte is sent.
+
+    The message stays the only thing a caller must read. The optional evidence
+    says which gate refused (ledger errcode, provider, scope kind, window key)
+    so a published HOLD can name the real reason instead of a generic review
+    failure. Evidence is non-secret and bounded; empty fields are omitted.
+    """
+
+    def __init__(self, *args, provider: str = "", kind: str = "",
+                 window_key: str = "", ledger_errcode: str = ""):
+        super().__init__(*args)
+        self.provider, self.kind = provider, kind
+        self.window_key, self.ledger_errcode = window_key, ledger_errcode
+
+    def evidence(self) -> dict[str, str]:
+        pairs = {"provider": self.provider, "kind": self.kind,
+                 "window_key": self.window_key, "ledger_errcode": self.ledger_errcode}
+        return {key: str(value) for key, value in pairs.items() if value}
 
 
 @dataclass(frozen=True)
@@ -289,13 +306,15 @@ def admit(call, data):
     if identity is None:
         raise MeterRefused("PROVIDER_QUOTA_CONTEXT_UNBOUND")
     mod, conn = _open_ledger()
+    window_key = ""
     try:
         ledger = mod.ReviewerProviderQuotaLedger(conn)
         scope = identity.reviewer + ":" + call.kind
         _sweep(mod, conn, ledger, call.provider, scope)
         window_key = _active_window(conn, call.provider, scope)
         if window_key is None:
-            raise MeterRefused("PROVIDER_QUOTA_WINDOW_UNAVAILABLE")
+            raise MeterRefused("PROVIDER_QUOTA_WINDOW_UNAVAILABLE",
+                               provider=call.provider, kind=call.kind)
         reservation = ledger.reserve(
             repo=REPO, pr=identity.pr, head_sha=identity.head_sha, base_sha=identity.base_sha,
             diff_digest=identity.diff_digest, reviewer=identity.reviewer, provider=call.provider,
@@ -314,7 +333,9 @@ def admit(call, data):
         raise
     except mod.QuotaLedgerError as exc:
         _quiet(conn.close)
-        raise MeterRefused(_REFUSALS.get(exc.errcode, "PROVIDER_QUOTA_REFUSED")) from None
+        raise MeterRefused(_REFUSALS.get(exc.errcode, "PROVIDER_QUOTA_REFUSED"),
+                           provider=call.provider, kind=call.kind,
+                           window_key=window_key, ledger_errcode=exc.errcode) from None
     except Exception:
         _quiet(conn.close)
         raise MeterRefused("PROVIDER_QUOTA_LEDGER_UNAVAILABLE") from None

@@ -258,7 +258,14 @@ def request_json(url, *, token=None, data=None, headers=None, method=None):
     except PROVIDER_METER.MeterRefused as exc:
         print("REVIEW_PROVIDER_QUOTA_HOLD:" + str(exc) + ":" + safe_label(url, data is not None, method),
               file=sys.stderr)
-        raise ProviderUnavailable(str(exc)) from None
+        # Carry the typed gate out of the refusal (ledger errcode, provider,
+        # window key) so the QA HOLD can name it instead of reporting only
+        # that the review did not finish. Non-secret, bounded attribution.
+        refusal = {"code": str(exc), "endpoint": safe_label(url, data is not None, method)}
+        refusal.update(exc.evidence())
+        error = ProviderUnavailable(str(exc))
+        error.refusal = refusal
+        raise error from None
     try:
         result = _request_json_unmetered(url, token=token, data=data, headers=headers, method=method)
     except Hold as exc:

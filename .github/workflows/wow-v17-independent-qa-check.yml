@@ -366,7 +366,8 @@ jobs:
           set -euo pipefail
           python .github/scripts/wow_v28_gemini_qa_bridge.py review \
             --input "$RUNNER_TEMP/source-review-input.json" \
-            --output "$RUNNER_TEMP/gemini-review-result.json"
+            --output "$RUNNER_TEMP/gemini-review-result.json" \
+            --refusal-output "$RUNNER_TEMP/gemini-review-refusal.json"
           echo "structured_output=$(jq -c . "$RUNNER_TEMP/gemini-review-result.json")" >> "$GITHUB_OUTPUT"
 
       - name: Recheck PR head and diff after review
@@ -585,13 +586,41 @@ jobs:
             fi
             echo "::error::QA_REVIEW_EXECUTION_FAILED:$failed_step"
             mkdir -p "$RUNNER_TEMP/decisions"
-            PYTHONPATH=artifacts/wow-engine/v17 python - "$HEAD_SHA" "$failed_step" > "$decision" <<'PY'
+            PYTHONPATH=artifacts/wow-engine/v17 python - "$HEAD_SHA" "$failed_step" \
+              "$RUNNER_TEMP/gemini-review-refusal.json" > "$decision" <<'PY'
           import json
+          import re
           import sys
+          from pathlib import Path
           import independent_release_checks as checks
+
+          head, failed_step, refusal_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          findings = [f"QA_REVIEW_EXECUTION_FAILED:{failed_step}"]
+          detail = None
+          try:
+              evidence = json.loads(Path(refusal_path).read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              evidence = {}
+          if not isinstance(evidence, dict):
+              evidence = {}
+          code = str(evidence.get("code") or "")
+          errcode = str(evidence.get("ledger_errcode") or "")
+          # Only a strictly typed provider refusal is promoted to its own
+          # finding; anything else keeps the generic execution finding. The
+          # decision is a HOLD either way, so this can add detail, never pass.
+          if re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", code):
+              suffix = ":" + errcode if re.fullmatch(r"[A-Z0-9]{2,12}", errcode) else ""
+              findings.insert(0, "QA_REVIEW_PROVIDER_REFUSED:" + code + suffix)
+              detail = {
+                  "refusal_code": code,
+                  "ledger_errcode": errcode,
+                  "provider": str(evidence.get("provider") or ""),
+                  "kind": str(evidence.get("kind") or ""),
+                  "endpoint": str(evidence.get("endpoint") or ""),
+                  "window_key": str(evidence.get("window_key") or ""),
+              }
           print(json.dumps(checks.decision(
-              "qa", [f"QA_REVIEW_EXECUTION_FAILED:{sys.argv[2]}"],
-              {"expected_head_sha": sys.argv[1]},
+              "qa", findings, {"expected_head_sha": head}, detail=detail,
           )))
           PY
           fi

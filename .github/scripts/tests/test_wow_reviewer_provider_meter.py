@@ -436,5 +436,56 @@ class EntrypointBindingTests(unittest.TestCase):
                          ("wow-v17-simple-security-review", "preflight", "e" * 40))
 
 
+class RefusalEvidenceTests(unittest.TestCase):
+    """A refusal must name the gate that refused, not just that it refused."""
+
+    def setUp(self):
+        FakeLedger.reserve_error = None
+        FakeLedger.begin_error = None
+        self.events = []
+        self.conn = FakeConn(self.events, window="gemini-generative-api|scope:x|2026-12-04")
+        self._open = patch.object(meter, "_open_ledger", side_effect=lambda: (FakeModule, self.conn))
+        self._open.start()
+        self.addCleanup(self._open.stop)
+        meter.bind(reviewer="wow-v17-simple-security-review", policy="review-contract-v2", pr=2915,
+                   head_sha="h" * 40, base_sha="b" * 40, diff_digest="d" * 64)
+        self.addCleanup(meter.unbind)
+
+    def _send(self, url, *, data=None, headers=None):
+        def opener(*args, **kwargs):
+            self.events.append(("network",))
+            return _Response(b'{"ok": true}')
+        with patch.object(m.HTTP_CLIENT, "open", side_effect=opener):
+            return m.request_json(url, data=data, headers=headers)
+
+    def names(self):
+        return [e[0] for e in self.events]
+
+    def test_exhausted_window_carries_errcode_window_and_endpoint_but_no_secret(self):
+        FakeLedger.reserve_error = ledger_lib.QuotaExhaustedError("x")
+        with self.assertRaises(m.ProviderUnavailable) as cm:
+            self._send(GEMINI_GEN, data=GEN_BODY, headers={"x-goog-api-key": SECRET_KEY})
+        refusal = cm.exception.refusal
+        self.assertEqual(refusal["code"], "PROVIDER_QUOTA_EXHAUSTED")
+        self.assertEqual(refusal["ledger_errcode"], "WOW06")
+        self.assertEqual(refusal["provider"], "gemini-generative-api")
+        self.assertEqual(refusal["kind"], meter.INFERENCE)
+        self.assertEqual(refusal["window_key"], "gemini-generative-api|scope:x|2026-12-04")
+        self.assertEqual(refusal["endpoint"], "GEMINI_API:POST:GENERATE_CONTENT")
+        self.assertNotIn(SECRET_KEY, json.dumps(refusal))
+        self.assertNotIn("network", self.names())
+
+    def test_unreachable_ledger_refusal_names_no_window_it_never_read(self):
+        with patch.object(meter, "_open_ledger",
+                          side_effect=meter.MeterRefused("PROVIDER_QUOTA_LEDGER_UNAVAILABLE")):
+            with self.assertRaises(m.ProviderUnavailable) as cm:
+                self._send(GEMINI_GEN, data=GEN_BODY)
+        refusal = cm.exception.refusal
+        self.assertEqual(refusal["code"], "PROVIDER_QUOTA_LEDGER_UNAVAILABLE")
+        self.assertNotIn("window_key", refusal)
+        self.assertNotIn("ledger_errcode", refusal)
+        self.assertNotIn("network", self.names())
+
+
 if __name__ == "__main__":
     unittest.main()
