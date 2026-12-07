@@ -283,8 +283,12 @@ def _pending_settlements(db: Any, adapter: SportAdapter, registration: Mapping[s
 # the NFL moneyline forward gate (v17.nfl_forward_shadow.calibration_health)
 # with a 50-game graded minimum instead of 100. Evidence for independent
 # certification only: it never publishes, promotes or certifies.
+# Owner decision 2026-12-07 ~23:45 UTC (Greg, #433 moneyline build): NCAAB
+# uses the same gate with a 200-game graded minimum (one graded row per game:
+# the graded view keeps the latest pregame capture per event).
 FORWARD_GATE_POLICIES: dict[str, dict[str, Any]] = {
     "NHL": {"policy_id": "NHL_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 50},
+    "NCAAB": {"policy_id": "NCAAB_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 200},
 }
 FORWARD_GATE_SCHEMA_VERSION = "V17_FORWARD_CERTIFICATION_GATE_V1"
 
