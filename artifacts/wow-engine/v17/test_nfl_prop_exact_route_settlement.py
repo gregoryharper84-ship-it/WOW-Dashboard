@@ -279,3 +279,166 @@ def test_non_canonical_event_id_does_not_disable_queue_order():
     assert ordered[0]["prediction_id"] == "present"
     assert ordered[-1]["prediction_id"] == "absent"
     assert seasons_fetched == ["2026.csv"]
+
+
+# --- #487 option b (owner decision 12-07): void a missing player row only on
+# positive not-active evidence from the official nflverse weekly roster.
+
+def _roster(*rows):
+    header = "season,team,position,status,full_name,week,game_type,gsis_id\n"
+    body = "".join(
+        f"2026,{team},WR,{status},{name},{week},REG,00-{i:07d}\n"
+        for i, (name, team, status, week) in enumerate(rows)
+    )
+    return header + body
+
+
+def _get_with_roster(roster_text, *, calls=None, stats_player="Different Player", roster_status=200):
+    base = _get_factory(csv_text=_csv(player=stats_player), calls=calls)
+
+    def get(url, **kwargs):
+        if "roster_weekly_" in url:
+            if calls is not None:
+                calls.append(url)
+            if roster_status != 200:
+                return _Response(text="", status_code=roster_status)
+            return _Response(text=roster_text)
+        return base(url, **kwargs)
+    return get
+
+
+def _settle(get, stat_type="RECEIVING_YARDS", line=0.5):
+    return nfl_overlay.settle_nfl_scalar(
+        _prediction(stat_type, line=line), _snapshot(), http_get=get, now=NOW
+    )
+
+
+def test_not_active_roster_status_voids_missing_player_row_as_dnp():
+    for status in ("INA", "RES", "DEV", "CUT"):
+        result = _settle(_get_with_roster(_roster(("Test Player", "SF", status, 4))))
+        assert result["status"] == "SETTLED_VOID_DNP", status
+        outcome = result["outcome"]
+        assert outcome["void"] is True
+        assert outcome["hit"] is None and outcome["actual_stat"] is None
+        assert outcome["push"] is False
+        assert outcome["official_result"] == "VOID_PLAYER_DNP"
+        assert outcome["failure_category"] == "PLAYER_DNP"
+        source = outcome["settlement_source"]
+        assert f"game_id={CANONICAL_GAME_ID}" in source
+        assert "roster_weekly_2026.csv#sha256=" in source
+        assert f"week=4;team=SF;status={status}" in source
+        assert result["roster_status"] == status
+        assert result["can_execute"] is False
+
+
+def test_active_or_unknown_roster_status_keeps_the_hold():
+    # An active player with no stat row may have played and recorded zero.
+    for status in ("ACT", "SUS", "PUP", ""):
+        result = _settle(_get_with_roster(_roster(("Test Player", "ARI", status, 4))))
+        assert result["status"] == "OFFICIAL_PLAYER_STAT_ROW_MISSING", status
+        assert result["blocker"] == "NFL_CANONICAL_PLAYER_GAME_ROW_REQUIRED"
+        assert result["roster_check"] == "NOT_PROVEN_INACTIVE"
+        assert result["roster_status"] == (status or "BLANK")
+        assert "outcome" not in result
+        assert result["can_execute"] is False
+
+
+def test_roster_row_must_be_same_week_and_a_game_team():
+    cases = {
+        "other team": _roster(("Test Player", "KC", "INA", 4)),
+        "other week": _roster(("Test Player", "SF", "INA", 5)),
+        "other player": _roster(("Someone Else", "SF", "INA", 4)),
+    }
+    for label, roster in cases.items():
+        result = _settle(_get_with_roster(roster))
+        assert result["status"] == "OFFICIAL_PLAYER_STAT_ROW_MISSING", label
+        assert result["roster_check"] == "NOT_ON_GAME_TEAM_ROSTER", label
+        assert "outcome" not in result
+
+
+def test_ambiguous_roster_identity_keeps_the_hold():
+    roster = _roster(("Test Player", "SF", "INA", 4), ("Test Player", "ARI", "ACT", 4))
+    result = _settle(_get_with_roster(roster))
+    assert result["status"] == "OFFICIAL_PLAYER_STAT_ROW_MISSING"
+    assert result["roster_check"] == "ROSTER_IDENTITY_AMBIGUOUS"
+    assert result["roster_match_n"] == 2
+    assert "outcome" not in result
+
+
+def test_unreadable_roster_keeps_the_hold():
+    result = _settle(_get_with_roster("", roster_status=503))
+    assert result["status"] == "OFFICIAL_PLAYER_STAT_ROW_MISSING"
+    assert result["roster_check"] == "ROSTER_SOURCE_UNAVAILABLE"
+    assert "outcome" not in result
+    assert result["can_execute"] is False
+
+
+def test_stat_row_settles_and_roster_is_never_consulted():
+    # A not-active roster row can never override an official stat row.
+    calls = []
+    get = _get_with_roster(_roster(("Test Player", "SF", "INA", 4)), calls=calls, stats_player="Test Player")
+    result = _settle(get, line=60.5)
+    assert result["status"] == "SETTLED"
+    assert result["outcome"]["actual_stat"] == 64.0
+    assert result["outcome"]["void"] is False
+    assert not any("roster_weekly_" in url for url in calls)
+
+
+def test_roster_check_runs_only_after_final_and_game_rows_exist():
+    calls = []
+    get = _get_with_roster(_roster(("Test Player", "SF", "INA", 4)), calls=calls)
+    not_final = nfl_overlay.settle_nfl_scalar(
+        _prediction("RECEIVING_YARDS"), _snapshot(),
+        http_get=lambda url, **kw: (_Response(payload=_scoreboard(final=False)) if "scoreboard" in url else get(url, **kw)),
+        now=NOW,
+    )
+    assert not_final["status"] == "NOT_FINAL"
+    missing_game = nfl_overlay.settle_nfl_scalar(
+        _prediction("RECEIVING_YARDS"), _snapshot(),
+        http_get=lambda url, **kw: (_Response(text=_csv(game_id="2026_04_OTHER_GAME")) if "stats_player_week_" in url else get(url, **kw)),
+        now=NOW,
+    )
+    assert missing_game["status"] == "OFFICIAL_STAT_SOURCE_NOT_YET_UPDATED"
+    assert not any("roster_weekly_" in url for url in calls)
+
+
+def test_batch_persists_not_active_void_and_keeps_active_hold(monkeypatch):
+    rows = [
+        dict(_prediction("RECEIVING_YARDS"), prediction_id="inactive", player="Inactive Player"),
+        dict(_prediction("RECEIVING_YARDS"), prediction_id="active", player="Active Backup"),
+    ]
+    snapshots = {}
+    for row in rows:
+        snap = _snapshot()
+        snap["role_status"] = dict(snap["role_status"], player=row["player"])
+        snapshots[row["prediction_id"]] = snap
+        row["source_snapshot_id"] = row["prediction_id"]
+    persisted = []
+    monkeypatch.setattr(nfl_overlay.scope_guard, "_eligible_forward_predictions",
+                        lambda *_a, **_k: [dict(r) for r in rows])
+    monkeypatch.setattr(settlement, "_existing_outcomes", lambda *_a, **_k: set())
+    monkeypatch.setattr(settlement, "_snapshots", lambda _db, ids: {i: snapshots[i] for i in ids})
+    monkeypatch.setattr(settlement, "_persist_outcome", lambda _db, outcome: persisted.append(outcome))
+    roster = _roster(("Inactive Player", "SF", "INA", 4), ("Active Backup", "ARI", "ACT", 4))
+
+    out = nfl_overlay.run_exact_route_settlement(
+        settlement.ExactRouteSettlementRequest(routes=["NFL:RECEIVING_YARDS"], limit=10),
+        db=object(), http_get=_get_with_roster(roster), now=NOW,
+    )
+
+    by_id = {r["prediction_id"]: r for r in out["results"]}
+    assert by_id["inactive"]["status"] == "SETTLED_VOID_DNP"
+    assert by_id["active"]["status"] == "OFFICIAL_PLAYER_STAT_ROW_MISSING"
+    assert out["settled_or_voided"] == 1 and out["held"] == 1
+    assert [o["prediction_id"] for o in persisted] == ["inactive"]
+    assert persisted[0]["void"] is True
+    assert out["can_execute"] is False
+
+
+def test_roster_lookup_rejects_non_canonical_or_cross_season_game_ids():
+    get = _get_with_roster(_roster(("Test Player", "SF", "INA", 4)))
+    for game_id in ("2025_04_ARI_SF", "401872947", "SYNTHETIC-NFL-PROBE"):
+        check = nfl_overlay._roster_not_active(
+            canonical_game_id=game_id, season=2026, player_name="Test Player", http_get=get, now=NOW,
+        )
+        assert check == {"roster_check": "GAME_ID_NOT_CANONICAL"}, game_id

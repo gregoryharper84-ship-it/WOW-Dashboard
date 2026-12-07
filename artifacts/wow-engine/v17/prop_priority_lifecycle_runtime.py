@@ -501,7 +501,8 @@ def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12
         if not status.startswith("SETTLED") and len(samples) < sample_limit:
             samples.append({k: row.get(k) for k in ("prediction_id", "route", "status", "blocker",
                                                     "error_type", "provider_event_id", "match_n",
-                                                    "canonical_game_id", "official_state")
+                                                    "canonical_game_id", "official_state",
+                                                    "roster_check", "roster_status")
                             if row.get(k) is not None})
     return {"by_route_status_blocker": dict(sorted(counts.items())), "held_samples": samples}
 

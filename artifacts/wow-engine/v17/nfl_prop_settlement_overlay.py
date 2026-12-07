@@ -8,16 +8,24 @@ have fitted specialists. It reuses the existing NFL evidence contract:
   pipeline supplies the exact postgame stat value.
 
 Settlement remains restricted to immutable forward-evidence predictions. Missing
-or late canonical rows stay typed holds; they are never converted to zero, DNP,
-HIT, or MISS. The overlay never changes model math, calibration, certification,
-publication, ranking, promotion, registration, or execution authority.
+or late canonical rows stay typed holds; they are never converted to zero, HIT,
+or MISS. A missing player row is voided as DNP only on positive evidence: the
+official nflverse weekly roster lists the player, on one of the two game teams,
+that week, with a not-active status (owner decision 12-07, #487 option b). An
+active, unknown, ambiguous or unreadable roster status keeps the hold. The
+overlay never changes model math, calibration, certification, publication,
+ranking, promotion, registration, or execution authority.
 ``can_execute`` is always false.
 """
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timedelta, timezone
+import hashlib
+import io
 import re
 import sys
+import threading
 from typing import Any, Callable, Mapping
 
 import httpx
@@ -35,6 +43,17 @@ NFL_SUPPORTED = frozenset({
     ("NFL", "ANYTIME_TD"),
 })
 NFL_SETTLEMENT_SOURCE = "NFL_CANONICAL_NFLVERSE_PLAYER_STATS"
+NFLVERSE_ROSTER_URL = (
+    "https://github.com/nflverse/nflverse-data/releases/download/"
+    "weekly_rosters/roster_weekly_{season}.csv"
+)
+# Weekly roster statuses that prove the player could not take a snap in that
+# week's game: game-day inactive, reserve list, practice squad, released.
+# Every other value (ACT, unknown, blank) keeps the row held.
+NFL_NOT_ACTIVE_ROSTER_STATUSES = frozenset({"INA", "RES", "DEV", "CUT"})
+_ROSTER_CACHE: dict[int, tuple[float, dict[tuple[int, str], list[tuple[str, str]]], str]] = {}
+_ROSTER_LOCK = threading.Lock()
+_CANONICAL_WEEK = re.compile(r"^(\d{4})_(\d{2})_([A-Z]{2,3})_([A-Z]{2,3})$")
 _PATCH_MARKER = "_wow_nfl_exact_prop_settlement_overlay"
 _ORIGINAL_ROUTE_STATUS = settlement._route_status
 
@@ -186,6 +205,85 @@ def _nfl_stat_value(
     return None, None
 
 
+def _roster_index(content: bytes) -> dict[tuple[int, str], list[tuple[str, str]]]:
+    """(week, name key) -> [(team, status)], keeping only the columns used."""
+    index: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    for row in csv.DictReader(io.StringIO(content.decode("utf-8-sig"))):
+        try:
+            week = int(str(row.get("week") or "").strip())
+        except ValueError:
+            continue
+        name = nfl_hydration._name_key(row.get("full_name"))
+        if not name:
+            continue
+        index.setdefault((week, name), []).append((
+            str(row.get("team") or "").strip().upper(),
+            str(row.get("status") or "").strip().upper(),
+        ))
+    return index
+
+
+def _cached_roster_index(
+    season: int,
+    *,
+    http_get: Callable[..., Any],
+    now_ts: float,
+) -> tuple[dict[tuple[int, str], list[tuple[str, str]]], str]:
+    url = NFLVERSE_ROSTER_URL.format(season=season)
+    if http_get is not httpx.get:
+        content = nfl_hydration._request(url, http_get=http_get, json_expected=False)
+        return _roster_index(content), hashlib.sha256(content).hexdigest()
+    with _ROSTER_LOCK:
+        cached = _ROSTER_CACHE.get(season)
+        if cached and now_ts - cached[0] < nfl_hydration.CACHE_TTL_SECONDS:
+            return cached[1], cached[2]
+        content = nfl_hydration._request(url, http_get=http_get, json_expected=False)
+        index, digest = _roster_index(content), hashlib.sha256(content).hexdigest()
+        _ROSTER_CACHE[season] = (now_ts, index, digest)
+        return index, digest
+
+
+def _roster_not_active(
+    *,
+    canonical_game_id: str,
+    season: int,
+    player_name: str,
+    http_get: Callable[..., Any],
+    now: datetime,
+) -> dict[str, Any]:
+    """Positive not-active evidence for a player with no stat row, or why not.
+
+    Void only when the player has exactly one row on one of the two game teams
+    for that week and its status is in NFL_NOT_ACTIVE_ROSTER_STATUSES.
+    """
+    match = _CANONICAL_WEEK.match(canonical_game_id)
+    if not match or int(match.group(1)) != season:
+        return {"roster_check": "GAME_ID_NOT_CANONICAL"}
+    week = int(match.group(2))
+    teams = {match.group(3), match.group(4)}
+    try:
+        index, digest = _cached_roster_index(season, http_get=http_get, now_ts=now.timestamp())
+    except Exception as exc:  # noqa: BLE001 - unreadable roster keeps the hold
+        return {"roster_check": "ROSTER_SOURCE_UNAVAILABLE", "roster_error_type": type(exc).__name__}
+    entries = [
+        entry for entry in index.get((week, nfl_hydration._name_key(player_name)), [])
+        if entry[0] in teams
+    ]
+    if not entries:
+        return {"roster_check": "NOT_ON_GAME_TEAM_ROSTER"}
+    if len(entries) != 1:
+        return {"roster_check": "ROSTER_IDENTITY_AMBIGUOUS", "roster_match_n": len(entries)}
+    team, status = entries[0]
+    if status not in NFL_NOT_ACTIVE_ROSTER_STATUSES:
+        return {"roster_check": "NOT_PROVEN_INACTIVE", "roster_status": status or "BLANK"}
+    source = NFLVERSE_ROSTER_URL.format(season=season)
+    return {
+        "roster_check": "NOT_ACTIVE",
+        "roster_status": status,
+        "roster_source": f"{source}#sha256={digest};week={week};team={team};status={status}",
+    }
+
+
 def settle_nfl_scalar(
     prediction: Mapping[str, Any],
     snapshot: Mapping[str, Any],
@@ -253,12 +351,34 @@ def settle_nfl_scalar(
         if nfl_hydration._name_key(_nfl_row_name(row)) == expected_name
     ]
     if not matches:
+        roster = _roster_not_active(
+            canonical_game_id=canonical_game_id,
+            season=season,
+            player_name=player_name,
+            http_get=http_get,
+            now=now,
+        )
+        if roster.get("roster_check") == "NOT_ACTIVE":
+            return {
+                "status": "SETTLED_VOID_DNP",
+                "outcome": settlement._settlement_result(
+                    prediction=prediction,
+                    actual_stat=None,
+                    source=f"{source}|{roster['roster_source']}",
+                    now=now,
+                    void_reason="PLAYER_DNP",
+                ),
+                "canonical_game_id": canonical_game_id,
+                "roster_status": roster["roster_status"],
+                "can_execute": False,
+            }
         return {
             "status": "OFFICIAL_PLAYER_STAT_ROW_MISSING",
             "blocker": "NFL_CANONICAL_PLAYER_GAME_ROW_REQUIRED",
             "canonical_game_id": canonical_game_id,
             "player": player_name,
             "settlement_source": source,
+            **roster,
             "can_execute": False,
         }
     if len(matches) != 1:
