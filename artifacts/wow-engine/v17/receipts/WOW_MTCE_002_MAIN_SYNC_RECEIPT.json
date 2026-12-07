@@ -29,7 +29,9 @@
     "merge_commit_sha": "e216299d36810577df9a92f72650a772bf1d8b4e",
     "merged_main_sha": "e8e9158f921aa9c5647db3cab23eaae339a021e2",
     "conflict": false,
-    "workflow_overlap_resolved": "auto_ort_preserves_corpus_retrieve_step_and_main_checksPass_assertions"
+    "workflow_overlap_resolved": "auto_ort_preserves_corpus_retrieve_step_and_main_checksPass_assertions",
+    "evidence_commit_sha": "31e0550052940fa6bea5f6a43a8818c517c0ae5b",
+    "tracker_tip_sha": "3db6b5389d8604b295bc0b93f2eebc5f830dcb28"
   },
   "local_exact_head_verification": {
     "pytest": {
@@ -81,5 +83,5 @@
     "Owner Class C acceptance and authorized merge of #3039 only",
     "Post-merge Render web+worker deploy verification; empirical certification remains separate"
   ],
-  "receipt_sha256": "aa09c8b9622eb326d70761124c4c73fa3d06129fc0fae62f0d1a2500ec4d7b48"
+  "receipt_sha256": "4c98add57d2bdd49f9a022f4647a8d90a6501ce84706fa140d0b562abceb568f"
 }
