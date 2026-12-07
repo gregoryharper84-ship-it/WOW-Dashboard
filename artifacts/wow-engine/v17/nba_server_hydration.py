@@ -142,7 +142,8 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
                        clock=lambda: datetime.now(timezone.utc),
                        required_attestation_policy=None,
                        personnel_authorized=False,
-                       load_personnel=None):
+                       load_personnel=None,
+                       observe_lineups=None):
     """Compose trusted server dependencies; no source = no usable package.
 
     Production composition must bind build_features to the existing canonical
@@ -167,6 +168,13 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
             personnel_capture = load_personnel(package)
         except Exception:
             personnel_capture = None
+    if personnel_authorized is True and callable(observe_lineups):
+        # Observe-only (#1950): logs a structural summary of the PropLine lineup
+        # feed. Its result never reaches lineup_evidence or any gate.
+        try:
+            observe_lineups(package)
+        except Exception:
+            pass
     freeze = _time(clock())
     manifest, replay = replay_scoreboard(capture['body'], expected_sha256=capture['sha256'],
                                          package=package, source_http_date=capture['source_http_date'],
@@ -253,7 +261,13 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture,
                               attest_features=_attest_nba_observation,
                               required_attestation_policy=NBA_OBSERVATION_POLICY,
                               personnel_authorized=personnel_authorized,
-                              load_personnel=load_personnel)
+                              load_personnel=load_personnel,
+                              observe_lineups=_observe_propline_lineups)
+
+
+def _observe_propline_lineups(package):
+    from v17.nba_propline_lineup_probe import observe_nba_propline_lineups
+    observe_nba_propline_lineups(package)
 
 
 def _attest_nba_observation(db, package, *, now=None):
