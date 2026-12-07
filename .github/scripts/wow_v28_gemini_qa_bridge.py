@@ -15,10 +15,13 @@ import independent_source_review_receipt as source
 import wow_simple_security_review as semantic
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
-MODEL = "gemini-3.8-flash"
+MODEL = "gemini-3.5-flash"  # free tier; must be in semantic.FREE_TIER_GEMINI_MODELS
 APP_ID = "5765620"
 BOT = "wow-independent-reviewer[bot]"
 PREFIX = "WOW_V28_GEMINI_QA_V1"
+# Explicit output bound (#2136 B2); thinking counts as output. Truncation is
+# still a HOLD (finishReason must be STOP). <= meter OUTPUT_TOKEN_CEILING.
+MAX_OUTPUT_TOKENS = 16384
 
 
 class GeminiHold(ValueError):
@@ -55,6 +58,11 @@ def model_review(captured):
         raise GeminiHold("GEMINI_CONFIG_INVALID")
     if os.environ.get("WOW_QA_GEMINI_FREE_TIER_CONFIRMED") != "true":
         raise GeminiHold("GEMINI_FREE_TIER_UNVERIFIED")
+    # Same shared quota meter as the security reviewer (#2136 B1): every
+    # catalog and inference request below is admitted under this identity.
+    semantic.PROVIDER_METER.bind(
+        reviewer="wow-v28-gemini-qa-bridge", policy=PREFIX, pr=number, head_sha=head,
+        base_sha=((captured.get("pr") or {}).get("base") or {}).get("sha", ""), diff_digest=digest)
     allowed = semantic.review_models("gemini-generative-api", key, strict=True)
     if model not in allowed:
         raise GeminiHold("GEMINI_MODEL_NOT_AVAILABLE_FOR_CREDENTIAL")
@@ -84,7 +92,8 @@ def model_review(captured):
         headers={"x-goog-api-key": key},
         data={"systemInstruction": {"parts": [{"text": semantic.SYSTEM_ROLE}]},
               "contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"responseMimeType": "application/json"}},
+              "generationConfig": {"responseMimeType": "application/json",
+                                   "maxOutputTokens": MAX_OUTPUT_TOKENS}},
     )
     if not isinstance(response, dict) or not isinstance(response.get("candidates"), list) or len(response["candidates"]) != 1:
         raise GeminiHold("GEMINI_RESPONSE_INVALID")
@@ -153,6 +162,24 @@ def require_current_capture(captured, token):
         raise GeminiHold("GEMINI_APP_PR_IDENTITY_OR_DIFF_MOVED")
 
 
+def pinned_to_other_head(review, head):
+    """True only for a bridge attestation whose body names a different head.
+
+    GitHub can list a review under a later commit than the one it attested
+    (PR #2857: review 6214875192, body HEAD=84ef5fc0, commit_id 009dc8d2 after
+    main was merged in). That review attests the old head, so it is neither a
+    verdict nor a conflict here. Any other bot body stays in scope and fails
+    closed in review_state().
+    """
+    body = review.get("body")
+    if not isinstance(body, str) or not body.startswith(PREFIX + " "):
+        return False
+    fields = dict(part.split("=", 1) for part in body.split()[1:] if "=" in part)
+    named = fields.get("HEAD")
+    return bool(isinstance(named, str) and re.fullmatch(r"[0-9a-f]{40}", named)
+                and named != head)
+
+
 def review_state(existing, verdict, body):
     if verdict == "PASS" and any(r.get("state") == "CHANGES_REQUESTED" for r in existing):
         raise GeminiHold("GEMINI_APP_STICKY_REJECT_SAME_SHA")
@@ -183,7 +210,8 @@ def attest(captured, artifact, *, verify_only):
         raise GeminiHold("GEMINI_GITHUB_READ_TOKEN_MISSING")
     require_current_capture(captured, token)
     existing = [r for r in read_reviews(number, token) if isinstance(r, dict)
-                and (r.get("user") or {}).get("login") == BOT and r.get("commit_id") == head]
+                and (r.get("user") or {}).get("login") == BOT and r.get("commit_id") == head
+                and not pinned_to_other_head(r, head)]
     # A new commit or changed base during review inventory must not inherit
     # approval for the previous head. Verify immediately before the write.
     require_current_capture(captured, token)

@@ -1,0 +1,159 @@
+# Isolated PostgreSQL proof only; never connects to production Supabase or
+# Render. Incident #2136 — reviewer provider quota/reservation ledger
+# candidate. This is a NEW isolated capability, not a patch to any existing
+# production ledger, and it is not wired into the live reviewer dispatcher.
+name: wow-v17-reviewer-quota-ledger-postgres-proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml'
+      - 'artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py'
+      - 'artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql'
+      - 'artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql'
+      - 'artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql'
+      - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py'
+      - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py'
+      - '.github/scripts/wow_reviewer_provider_meter.py'
+      - 'artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py'
+# This lane produces checksummed evidence (sha256sum over source files and
+# the test/evidence outputs), not a cryptographically signed attestation --
+# there is no actions/attest step and no OIDC usage, so id-token/
+# attestations/artifact-metadata permissions would be unused grants. If a
+# signed attestation is wanted later, add the actions/attest step first and
+# grant id-token: write / attestations: write together with it, not before.
+permissions:
+  contents: read
+concurrency:
+  group: wow-v17-reviewer-quota-ledger-pg-proof-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  isolated-postgres-ledger-proof:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_DB: wow_reviewer_quota_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local-ci-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wow_reviewer_quota_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGDATABASE: wow_reviewer_quota_test
+      PGUSER: postgres
+      PGPASSWORD: local-ci-test-only
+      WOW_REVIEWER_QUOTA_TEST_DSN: postgresql://postgres:local-ci-test-only@127.0.0.1:5432/wow_reviewer_quota_test
+      WOW_REVIEWER_QUOTA_CONTROLLER_DSN: postgresql://wow_quota_controller:CI_LEDGER_CONTROLLER_EPHEMERAL_ONLY@127.0.0.1:5432/wow_reviewer_quota_test
+      WOW_REVIEWER_QUOTA_AUDITOR_DSN: postgresql://wow_quota_auditor:CI_LEDGER_AUDITOR_EPHEMERAL_ONLY@127.0.0.1:5432/wow_reviewer_quota_test
+      PYTHONPATH: artifacts/wow-engine
+    steps:
+      - name: Checkout exact same-repo pull-request head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Establish exact-head chain of custody
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mkdir -p release-evidence
+          printf 'repository=%s\nsource_sha=%s\nrun_id=%s\nrun_attempt=%s\nevent=%s\n' \
+            "${{ github.repository }}" \
+            "${{ github.event.pull_request.head.sha }}" \
+            "${{ github.run_id }}" \
+            "${{ github.run_attempt }}" \
+            "${{ github.event_name }}" > release-evidence/source-identity.txt
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install pinned test dependencies
+        run: python -m pip install 'psycopg[binary]==3.2.10' 'pytest==8.4.2'
+      - name: Prepare ephemeral local PostgreSQL deployer (Supabase-faithful)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Mirror Supabase (#2136 B1): pgcrypto lives in an `extensions`
+          # schema, and the migration is applied by a NON-superuser role with
+          # CREATEROLE that creates the ledger roles itself. A superuser
+          # deployer hid three privilege failures that broke the real target.
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE SCHEMA extensions; CREATE EXTENSION pgcrypto SCHEMA extensions;"
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE wow_ci_deployer LOGIN CREATEROLE PASSWORD 'CI_DEPLOYER_EPHEMERAL_ONLY';"
+          psql -X -v ON_ERROR_STOP=1 -c "GRANT CREATE ON DATABASE wow_reviewer_quota_test TO wow_ci_deployer;"
+      - name: Apply review schema ONLY to isolated local PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGDATABASE" = wow_reviewer_quota_test
+          test "$PGHOST" = localhost
+          PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
+            -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+          # B2 token-usage delta, by the same deployer, in order.
+          PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
+            -f artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql
+          # 2026-12-04 accounting fix: reserved_count becomes "outstanding" and
+          # admission judges outstanding + spent. Applied in order, same deployer.
+          PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
+            -f artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql
+          # Isolated CI only: both application-facing roles get a *real
+          # authenticated PostgreSQL login* so tests exercise genuine
+          # server-side privilege enforcement under their own sessions,
+          # never a superuser standing in for them. Never reuse these
+          # passwords or grants in production.
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_auditor LOGIN PASSWORD 'CI_LEDGER_AUDITOR_EPHEMERAL_ONLY';"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_controller LOGIN PASSWORD 'CI_LEDGER_CONTROLLER_EPHEMERAL_ONLY';"
+      - name: Run real two-connection PostgreSQL ledger regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q --confcutdir=artifacts/wow-engine/tests \
+            artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py \
+            --junitxml=release-evidence/junit.xml \
+            2>&1 | tee release-evidence/pytest.log
+      - name: Fail if any mandatory test was skipped
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -Eq '[1-9][0-9]* skipped' release-evidence/pytest.log; then
+            echo "::error::Mandatory PostgreSQL ledger regressions were skipped; WOW_REVIEWER_QUOTA_TEST_DSN must be set in this job." >&2
+            exit 1
+          fi
+      - name: Persist hashed non-secret evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p release-evidence
+          sha256sum \
+            .github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml \
+            artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py \
+            artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql \
+            artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql \
+            artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql \
+            artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py \
+            .github/scripts/wow_reviewer_provider_meter.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
+            > release-evidence/source-hashes.txt
+          (cd release-evidence && sha256sum source-identity.txt source-hashes.txt junit.xml pytest.log 2>/dev/null || true) \
+            > release-evidence/evidence-hashes.txt
+      - name: Upload test evidence (not production authorization)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wow-reviewer-quota-ledger-postgres-proof-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}
+          path: |
+            release-evidence/
+          if-no-files-found: warn
+          retention-days: 30

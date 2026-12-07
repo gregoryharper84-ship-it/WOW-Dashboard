@@ -62,8 +62,9 @@ jobs:
         # Automatic QA callbacks are checks on protected main, not authority
         # over the target PR. A refused admission publishes no Release check
         # (applicable=false is written first, so the release job is skipped)
-        # and must not fail main (Render checksPass). Manual dispatch still
-        # fails hard. Carried forward from #2630.
+        # and must not fail main (Render's checksPass trigger, retired 2026-11-25,
+        # no longer reads it). Manual dispatch still fails hard. Carried forward
+        # from #2630.
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
@@ -112,8 +113,8 @@ jobs:
             # the existing fail-closed policy resolution.
             # A draft source cannot be merged, so it can never be a
             # Release target; neutralizing it stops a PR-scoped callback
-            # from failing the unrelated protected-main commit that
-            # Render's checksPass trigger is evaluating.
+            # from failing the unrelated protected-main commit that Render's checksPass
+            # trigger used to evaluate before it was retired on 2026-11-25.
             args+=(--neutral-if-superseded --neutral-if-draft-target)
           fi
           # A refusal is a typed admission decision, not an opaque shell
@@ -273,7 +274,8 @@ jobs:
             # superseded historical workflow_run, never a manual release.
             # A draft source cannot be merged, so it can never be a Release
             # target: neutralizing it keeps a PR-scoped callback from failing
-            # the unrelated main commit Render's checksPass trigger evaluates.
+            # the unrelated main commit Render's checksPass trigger used to evaluate
+            # before it was retired on 2026-11-25.
             policy_args+=(--neutral-if-superseded --neutral-if-draft-target)
           fi
           policy_bundle=$(python "$tool" "${policy_args[@]}")

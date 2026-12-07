@@ -801,7 +801,8 @@ def test_qa_source_superseded_is_neutral_only_for_verified_workflow_run(state, c
 
 def test_qa_draft_at_exact_event_head_is_neutral_only_for_verified_workflow_run():
     """Mirrors Release --neutral-if-draft-target (2026-11-20: draft #2738 caused
-    21 of 27 failing qa jobs on main e9d7b057, blocking Render checksPass)."""
+    21 of 27 failing qa jobs on main e9d7b057, which then blocked Render's
+    native checksPass auto-deploy, itself retired 2026-11-25)."""
     event_pr = [{"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}}]
     live = {"number": 7, "state": "open", "draft": True, "merged_at": None,
             "head": {"sha": HEAD, "ref": "draft/x", "repo": {"full_name": REPO}},
@@ -813,7 +814,11 @@ def test_qa_draft_at_exact_event_head_is_neutral_only_for_verified_workflow_run(
     # Without the automatic-callback flag the draft is still evaluated (QA_PR_DRAFT HOLD).
     strict = m.targets(REPO, workflow_run_prs=event_pr, fetch=routes)
     assert strict["targets"] == [{"pr": 7, "head": HEAD, "head_ref": "draft/x"}]
-    # Manual dispatch never neutralizes a draft.
+    # Manual dispatch is state-gated once the caller opts in.
+    assert m.targets(REPO, pr="7", neutral_superseded=True, fetch=routes) == {
+        "targets": [], "errors": [], "disposition": "neutral", "reason": "QA_SOURCE_PR_DRAFT",
+    }
+    # The strict library default is unchanged.
     assert m.targets(REPO, pr="7", fetch=routes)["targets"] == [
         {"pr": 7, "head": HEAD, "head_ref": "draft/x"}]
     # Multi-PR events stay strict.
@@ -822,6 +827,155 @@ def test_qa_draft_at_exact_event_head_is_neutral_only_for_verified_workflow_run(
                       fetch=Fake({f"repos/{REPO}/pulls/7": (200, live),
                                   f"repos/{REPO}/pulls/8": (404, {})}))
     assert multi.get("disposition") != "neutral"
+
+
+@pytest.mark.parametrize("merged_at", [None, "2026-11-22T22:46:39Z"])
+def test_closed_dispatch_target_is_neutral_and_never_a_dead_head_check(merged_at):
+    """#2535: a closed/merged exact head can never pass, so the dispatch path must
+    resolve it as a neutral non-target (no check published), exactly as the
+    automatic callback does. QA_PR_NOT_OPEN remains the decision-time finding for
+    a PR that closes after resolution."""
+    live = {"number": 7, "state": "closed", "draft": False, "merged_at": merged_at,
+            "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    routes = Fake({f"repos/{REPO}/pulls/7": (200, live)})
+    assert m.targets(REPO, pr="7", neutral_superseded=True, fetch=routes) == {
+        "targets": [], "errors": [], "disposition": "neutral", "reason": "QA_SOURCE_PR_CLOSED",
+    }
+    # The strict default still resolves the same PR, and decision-time evidence
+    # for a close after resolution is untouched.
+    assert m.targets(REPO, pr="7", fetch=routes)["targets"] == [
+        {"pr": 7, "head": HEAD, "head_ref": "fix/issue-1830"}]
+    assert "QA_PR_NOT_OPEN" in m.qa_findings(evidence(state="closed"))
+
+
+@pytest.mark.parametrize("change", [
+    {"head": {"sha": HEAD, "repo": {"full_name": "foreign/WOW-Dashboard"}}},
+    {"base": {"ref": "release", "repo": {"full_name": REPO}}},
+])
+def test_dispatch_state_gate_never_masks_foreign_or_off_base_identity(change):
+    live = {"number": 7, "state": "closed", "draft": True, "merged_at": None,
+            "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}, **change}
+    out = m.targets(REPO, pr="7", neutral_superseded=True,
+                    fetch=Fake({f"repos/{REPO}/pulls/7": (200, live)}))
+    assert out.get("disposition") != "neutral"
+    assert out["errors"] == ["TARGET_PR_IDENTITY_MISMATCH"]
+
+
+def _gate_live(*, state="open", draft=False, merged_at=None, sha=HEAD,
+               repo_full_name=REPO, base_ref="main", number=7):
+    return {"number": number, "state": state, "draft": draft, "merged_at": merged_at,
+            "head": {"sha": sha, "ref": "fix/qa-state-gate", "repo": {"full_name": repo_full_name}},
+            "base": {"ref": base_ref, "repo": {"full_name": REPO}}}
+
+
+@pytest.mark.parametrize(("live", "reason"), [
+    # Merged during the review window (#2837 at 02:31:01, published at 02:32:34).
+    (_gate_live(state="closed", merged_at="2026-12-04T02:31:01Z"), "QA_SOURCE_PR_CLOSED"),
+    (_gate_live(state="closed"), "QA_SOURCE_PR_CLOSED"),
+    (_gate_live(draft=True), "QA_SOURCE_PR_DRAFT"),
+    (_gate_live(sha=OLD), "QA_SOURCE_PR_HEAD_SUPERSEDED"),
+])
+def test_publish_gate_neutralizes_a_target_that_stopped_being_live(live, reason):
+    """A target resolved while open can stop being a live head before the POST.
+    The pre-POST gate resolves neutral so no HOLD (and no
+    QA_REVIEW_EXECUTION_FAILED:recheck) is stamped on the dead head."""
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=live)
+    assert out == {"disposition": "neutral", "reason": reason}
+
+
+def test_publish_gate_publishes_for_the_live_exact_head():
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=_gate_live())
+    assert out == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize("change", [
+    {"repo_full_name": "foreign/WOW-Dashboard"},
+    {"base_ref": "release"},
+    {"number": 8},
+])
+def test_publish_gate_never_neutralizes_unproved_identity(change):
+    """Foreign, off-base or renumbered identity is never a neutral shortcut: the
+    fail-closed decision is still published."""
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=_gate_live(**change))
+    assert out == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize("live", [
+    None,
+    ["unexpected"],
+    {"number": 7},
+    {"number": 7, "state": "closed", "head": {"sha": "malformed"}},
+])
+def test_publish_gate_publishes_when_live_state_is_unproved(live):
+    """Unreadable or unprovable state must never withhold the fail-closed HOLD."""
+    assert m.publish_gate(REPO, pr=7, head=HEAD, live=live) == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize(("pr", "head"), [(0, HEAD), (-1, HEAD), (7, "abc"), (7, "Z" * 40)])
+def test_publish_gate_ignores_malformed_input(pr, head):
+    # A closed same-origin PR would neutralize, so this also pins validation order.
+    live = _gate_live(state="closed")
+    assert m.publish_gate(REPO, pr=pr, head=head, live=live) == {"disposition": "publish"}
+
+
+def test_publish_step_withholds_the_check_when_the_pr_merged_during_review(fake_gh):
+    """#2837 end to end: resolved open at 02:30:08, merged at 02:31:01, recheck
+    relabelled as QA_REVIEW_EXECUTION_FAILED:recheck at 02:32:33. The publish
+    step must re-prove live state, resolve neutral and post nothing."""
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "closed", "draft": False,
+            "merged_at": "2026-12-04T02:31:01Z",
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(json.dumps(
+        m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "::notice::QA_SOURCE_PR_CLOSED: no QA check published." in proc.stdout
+    assert not (fake_gh / "gh.log").exists()
+    reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
+    assert [read["path"] for read in reads] == [f"repos/{REPO}/pulls/7"]
+    assert reads[0]["token"] == "workflow-read-token"  # never the checks-only App token
+
+
+def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
+    """The control for the gate above: nothing about an open exact head changes."""
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "open", "draft": False, "merged_at": None,
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(json.dumps(
+        m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
+    assert len(posted) == 1
+    assert posted[0]["payload"]["conclusion"] == "failure"
+    reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
+    assert reads[0]["path"] == f"repos/{REPO}/pulls/7"
+    assert reads[0]["token"] == "workflow-read-token"
 
 
 @pytest.mark.parametrize("change", [
@@ -886,6 +1040,21 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
 
 
 
+def test_qa_dispatch_is_state_gated_before_any_check_publish():
+    workflow = yaml.load(QA_WF.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    steps = {step["name"]: step for step in workflow["jobs"]["qa"]["steps"]}
+    run = steps["Resolve one exact-head QA target"]["run"]
+    # One state-gated resolution serves both events, so no event path can
+    # reach the tool without the gate.
+    calls = [line for line in run.splitlines() if "targets --repo" in line]
+    assert len(calls) == 1 and "--neutral-superseded" in calls[0]
+    assert "${selector[@]}" in calls[0]
+    # The neutral exit is event-independent and precedes the pinned-head match.
+    assert 'if [ "$EVENT" = "workflow_run" ] && [ "$(jq -r' not in run
+    assert run.index("disposition // empty") < run.index("QA_INPUT_HEAD_SHA_STALE")
+    assert "QA_SOURCE_PR_CLOSED" in run
+
+
 @pytest.mark.parametrize(("status", "body", "suffix"), [
     (403, {"message": "You have exceeded a secondary rate limit"}, "403:SECONDARY_RATE_LIMIT"),
     (403, {"message": "API rate limit exceeded"}, "403:RATE_LIMIT"),
@@ -904,6 +1073,17 @@ def test_qa_pr_unreadable_fails_closed_with_safe_http_classification(status, bod
     assert "private-value" not in str(out)
     dispatch = m.targets(REPO, pr="7", fetch=routes)
     assert dispatch == {"targets": [], "errors": [f"TARGET_PR_UNREADABLE:{suffix}"]}
+
+
+def test_non_object_pr_read_fails_closed_instead_of_raising():
+    """The read guard now precedes head/base extraction, so a 200 with a
+    non-object body is unreadable rather than an AttributeError, and the state
+    gate does not swallow that failure as a neutral non-target."""
+    event_pr = [{"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}}]
+    routes = Fake({f"repos/{REPO}/pulls/7": (200, ["unexpected"])})
+    assert m.targets(REPO, workflow_run_prs=event_pr, neutral_superseded=True,
+                     fetch=routes) == {
+        "targets": [], "errors": ["TARGET_PR_UNREADABLE:7:200"]}
 
 
 def test_dispatch_target_is_validated_and_resolved():
@@ -1437,7 +1617,13 @@ if "--method" in args:
 path = args[-1]
 routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
 status, body = routes.get(path, [404, {"message": "Not Found"}])
-print(f"HTTP/2.0 {status} OK\r\n\r\n" + json.dumps(body))
+if os.environ.get("FAKE_GH_GET_LOG"):
+    with open(os.environ["FAKE_GH_GET_LOG"], "a") as fh:
+        fh.write(json.dumps({"path": path, "token": os.environ.get("GH_TOKEN")}) + "\n")
+if os.environ.get("FAKE_GH_JSON_ONLY") == "1":
+    print(json.dumps(body))
+else:
+    print(f"HTTP/2.0 {status} OK\r\n\r\n" + json.dumps(body))
 '''
 
 

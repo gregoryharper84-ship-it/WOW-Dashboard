@@ -28,7 +28,7 @@ GOOD = {"decision": "PASS", "summary": "reviewed all changed code and safeguards
 
 class TestGeminiQaBridge(unittest.TestCase):
     def test_verified_model_pin_and_no_silent_substitution(self):
-        self.assertEqual(bridge.MODEL, "gemini-3.8-flash")
+        self.assertEqual(bridge.MODEL, "gemini-3.5-flash")
         env = {"WOW_QA_REVIEW_GEMINI_API_KEY": "fake",
                "WOW_QA_GEMINI_MODEL": "gemini-3.7-flash",
                "WOW_QA_GEMINI_FREE_TIER_CONFIRMED": "true"}
@@ -144,6 +144,50 @@ class TestGeminiQaBridge(unittest.TestCase):
         rejected_body = bridge.attestation_body(reject)
         self.assertEqual(bridge.review_state(
             [{"state": "APPROVED", "body": first}], "REJECT", rejected_body), 0)
+
+    def _artifact(self):
+        return {
+            "schema_version": 1,
+            "target": {"pr_number": 2667, "head_sha": SHA,
+                       "author": {"login": "repository-author"}},
+            "diff": {"sha256": DIGEST, "file_paths": ["src/fix.py"]},
+            "review": {"decision": "PASS"},
+            "source": {"provider_identity": "gemini-generative-api",
+                       "credential_scope": "WOW_QA_REVIEW_GEMINI_API_KEY",
+                       "run_id": "123", "run_attempt": 1},
+        }
+
+    def _attest_with(self, existing):
+        artifact = self._artifact()
+        body = bridge.attestation_body(artifact)
+        posted = {"commit_id": SHA, "user": {"login": bridge.BOT}, "body": body}
+        with patch.dict(os.environ, {"WOW_REVIEWER_APP_ID": bridge.APP_ID,
+                                      "GITHUB_TOKEN": "read", "REVIEWER_APP_TOKEN": "reviewer"}), \
+             patch.object(bridge.source, "capture_pr_evidence", return_value=CAPTURED), \
+             patch.object(bridge, "read_reviews", return_value=existing), \
+             patch.object(bridge.semantic, "request_json", return_value=posted) as submission:
+            bridge.attest(CAPTURED, artifact, verify_only=False)
+        return submission
+
+    def test_review_pinned_to_previous_head_is_not_a_same_sha_conflict(self):
+        # PR #2857: GitHub reported review 6214875192 (body HEAD=84ef5fc0) under
+        # commit_id 009dc8d2 after main was merged in, and every exact-head run
+        # held on GEMINI_APP_CONFLICTING_SAME_SHA.
+        old = "c" * 40
+        stale = {"user": {"login": bridge.BOT}, "commit_id": SHA, "state": "APPROVED",
+                 "body": f"{bridge.PREFIX} PR=2667 HEAD={old} DIFF_SHA256={'d' * 64} VERDICT=PASS"}
+        submission = self._attest_with([stale])
+        submission.assert_called_once()
+        self.assertEqual(submission.call_args.kwargs["data"]["commit_id"], SHA)
+
+    def test_unpinned_or_unparseable_bot_review_still_conflicts(self):
+        for body in ("free-form approval", f"{bridge.PREFIX} PR=2667 VERDICT=PASS",
+                     f"{bridge.PREFIX} PR=2667 HEAD=not-a-sha VERDICT=PASS"):
+            review = {"user": {"login": bridge.BOT}, "commit_id": SHA,
+                      "state": "APPROVED", "body": body}
+            with self.subTest(body=body), \
+                    self.assertRaisesRegex(bridge.GeminiHold, "CONFLICTING_SAME_SHA"):
+                self._attest_with([review])
 
     def test_wrong_provider_artifact_cannot_attest(self):
         artifact = {"schema_version": 1, "target": {"pr_number": 2667, "head_sha": SHA},

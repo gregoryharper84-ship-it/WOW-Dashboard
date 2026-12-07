@@ -281,7 +281,7 @@ def main() -> int:
     except Exception as exc:  # every failure leaves a typed, credential-free receipt
         if not wrote["post"] and not isinstance(exc, DeployHold):
             # A transient read failure before any write must not become one more
-            # failing check on the main commit that checksPass is evaluating.
+            # failing check on the main commit the deploy gate acts on.
             outcome = {"status": "PRE_WRITE_SOURCE_UNAVAILABLE_NO_DEPLOY", "target_sha": target,
                        "production_verified": False, "can_execute": False}
             code = 0

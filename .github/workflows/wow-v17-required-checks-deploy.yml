@@ -11,7 +11,9 @@ name: wow-v17-required-checks-deploy
 # Sanctioned Render writer (v17.github_release_journal.SANCTIONED_RENDER_WRITERS):
 # method "POST" to https://api.render.com/v1/services/<id>/deploys only.
 # Non-advancing outcomes (incl. a transient read failure before any write)
-# end green so this job never blocks checksPass. Redirects are refused.
+# end green so they never add a red check to the protected-main tip; the
+# checksPass trigger that such a red check would once have blocked was
+# retired 2026-11-25. Redirects are refused.
 # wow-release: same environment the scheduled lean readback uses with
 # RENDER_API_KEY (run 44665491538, 2026-11-20, no approval wait).
 # Never touches env vars, plans or services. can_execute=false.

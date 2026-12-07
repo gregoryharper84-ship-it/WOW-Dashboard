@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -26,7 +26,7 @@ from .fetcher import FetchBlocked, FetchResult, NativeFetcher
 from .learning import order_strategies, source_reliability
 from .rights import assess_source_rights, storage_status, training_permitted
 from .store import StoreError
-from .verify import cross_check, results_freshness
+from .verify import cross_check, results_freshness, season_evidence
 
 RUN_SCHEMA = "WOW_NRE_RUN_RECEIPT_V1"
 SWARM_SCHEMA = "WOW_NRE_SWARM_RECEIPT_V1"
@@ -340,9 +340,12 @@ def _credit_strategies(work: Work) -> None:
 
 
 FEED_QUERIES = {
-    "INJURY_REPORT_FEED": ("{sport} injury report data", "{sport} injuries dataset csv"),
-    "GOALIE_CONFIRMATION_FEED": ("nhl starting goalies data", "nhl goalie confirmations"),
-    "LINEUP_FEED": ("{sport} starting lineups data", "{sport} lineups dataset"),
+    "INJURY_REPORT_FEED": ("{sport} injury report data", "{sport} injury report {season}",
+                           "{sport} injuries dataset csv"),
+    "GOALIE_CONFIRMATION_FEED": ("nhl starting goalies data", "nhl starting goalies {season}",
+                                 "nhl goalie confirmations"),
+    "LINEUP_FEED": ("{sport} starting lineups data", "{sport} confirmed starting lineups {season}",
+                    "{sport} lineups dataset"),
 }
 
 
@@ -372,7 +375,10 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
             work.strategies.append({"strategy": strategy, "candidates": len(known), "verified": 0})
         elif strategy == "GITHUB_DATASET_DISCOVERY":
             since = (now - _td(days=30)).date().isoformat()
-            queries = [q.format(sport=task.sport.lower()) + f" pushed:>{since}"
+            # Keep one broad query and add a current-season one: a source that does
+            # not cover the season being hydrated cannot clear the blocker.
+            queries = [" ".join(f"{q.format(sport=task.sport.lower(), season=task.season or '')} "
+                                f"pushed:>{since}".split())
                        for q in FEED_QUERIES.get(task.required_source_type, ())]
             found, error = safe_search(github_dataset_search, fetcher, queries)
             entry = {"strategy": strategy, "candidates": len(found), "verified": 0, "queries": queries}
@@ -382,7 +388,7 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
             for cand in found:
                 candidates.setdefault(cand.source_id, cand)
             work.strategies.append(entry)
-    outcomes = ["CANDIDATE_FOUND_UNVERIFIED" for f in work.findings]
+    outcomes = ["CANDIDATE_FOUND_UNVERIFIED" for f in work.findings if f["finding_type"] == "CANDIDATE_SOURCE"]
     for cand in rank_candidates(list(candidates.values()), source_reliability(prior))[:MAX_CANDIDATES]:
         try:
             branch = cand.default_branch
@@ -401,6 +407,16 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
         except FetchBlocked as exc:
             work.errors.append(exc.code)
             continue
+        season = season_evidence(readme.text(), task.season)
+        if season["status"] == "PRIOR_SEASON_ONLY":
+            # A previous-season source is not current-season evidence. Reject it
+            # before rights assessment or hydration, and never record it as a
+            # candidate that could be handed to the model factory.
+            work.findings.append(_finding(
+                task, attempt_id, source_id=cand.source_id, finding_type="NEGATIVE_RESULT",
+                outcome="NO_SOURCE_FOUND", freshness="STALE", conflict_status=None,
+                verification={"rejected": "PRIOR_SEASON_ONLY", "season_evidence": season}))
+            continue
         rights = assess_source_rights(cand.source_id, software_spdx=None if spdx in (None, "NOASSERTION") else spdx,
                                       terms_text=readme.text(), terms_url=f"https://github.com/{cand.locator}",
                                       robots_permitted=True, assessed_at=now)
@@ -415,6 +431,7 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
                                       conflict_status="NOT_CHECKED",
                                       verification={"discovered_via": cand.discovered_via, "pushed_at": pushed,
                                                     "branch": branch, "verifier": "NOT_IMPLEMENTED_FOR_SOURCE_TYPE",
+                                                    "season_evidence": season["status"],
                                                     "claim_status": "REPORTED_UNVERIFIED"
                                                     if cand.discovered_via == "EXTERNAL_EVIDENCE_INTAKE"
                                                     else "DISCOVERED"},
@@ -427,9 +444,11 @@ def _research_feed_sources(task: ResearchTask, fetcher: NativeFetcher, store: An
         work.outcome = "ACQUISITION_FAILED"
     else:
         work.outcome = "NO_SOURCE_FOUND"
-        work.findings.append(_finding(task, attempt_id, source_id="search:github", finding_type="NEGATIVE_RESULT",
-                                      outcome="NO_SOURCE_FOUND", freshness=None, conflict_status=None,
-                                      verification={"candidates": 0}))
+        if not any(f["finding_type"] == "NEGATIVE_RESULT" for f in work.findings):
+            work.findings.append(_finding(task, attempt_id, source_id="search:github",
+                                          finding_type="NEGATIVE_RESULT", outcome="NO_SOURCE_FOUND",
+                                          freshness=None, conflict_status=None,
+                                          verification={"candidates": 0}))
     return work
 
 
@@ -655,11 +674,112 @@ def soccer_results_research_after_forward(db: Any, forward: Mapping[str, Any], *
         try:
             subs = fetch_submissions(fetcher, intake_issues)
             intake = {"accepted": len(subs["accepted"]), "rejected": subs["rejected"][:50]}
-            blockers.extend(blockers_from_submissions(subs["accepted"]))
+            # The dedicated NBA maintenance hook owns these two stable task identities.
+            blockers.extend(blockers_from_submissions([
+                item for item in subs["accepted"]
+                if not _nba_personnel_submission(item["submission"])
+            ]))
         except FetchBlocked as exc:
             intake = {"accepted": 0, "rejected": [], "code": exc.code}
     if not blockers:
         return {"status": "NO_RESEARCHABLE_BLOCKERS", "tasks": [], "intake": intake, "spend_usd": 0, **INERT}
     receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now, fetcher=fetcher)
     receipt["intake"] = intake
+    return receipt
+
+
+# The NBA team-event scorer reads injury and rotation evidence only from this
+# server producer (nba_current_pregame_scorer.score_nba_team_event_request).
+NBA_LINEUP_PRODUCER = "event_api.hydrate_nba_features"
+NBA_LINEUP_BLOCKERS = ("NBA_INJURY_REPORT_UNAVAILABLE", "NBA_LINEUP_EVIDENCE_SOURCE_MISSING")
+# A producer may be bound before any lineup source is authorized (for example a
+# features-only producer, or one that returns a typed unavailability). The
+# scorer still fails closed then, so research must continue. Only an explicit
+# declaration by the bound producer stops it.
+NBA_LINEUP_SOURCE_AUTHORIZED_ATTR = "nba_lineup_source_authorized"
+
+
+def nba_lineup_producer_present(event_api: Any) -> bool:
+    """True when a server-owned NBA feature/lineup producer is bound."""
+    return callable(getattr(event_api, "hydrate_nba_features", None))
+
+
+def nba_lineup_source_bound(event_api: Any) -> bool:
+    """True only when the bound producer declares an authorized lineup source."""
+    return nba_lineup_producer_present(event_api) and \
+        getattr(event_api, NBA_LINEUP_SOURCE_AUTHORIZED_ATTR, False) is True
+
+
+def _nba_personnel_submission(sub: Mapping[str, Any]) -> bool:
+    """Recognize the existing canonical NBA personnel lane, never a new task."""
+    return (str(sub.get("sport", "")).strip().upper() == "NBA"
+            and not sub.get("league") and not sub.get("candidate_id")
+            and sub.get("market_route") == "NBA:TEAM_EVENT:OUTRIGHT_WINNER"
+            and sub.get("specialist_id") == "NBA_GAME_WIN_PROBABILITY_EXPERT_V1"
+            and sub.get("blocker_code") in NBA_LINEUP_BLOCKERS)
+
+
+def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now: datetime | None = None,
+                                          fetcher: NativeFetcher | None = None,
+                                          intake_issues: Sequence[int] | None = None) -> dict[str, Any]:
+    """Maintenance hook: until the NBA producer declares an authorized lineup
+    source, research free, rights-usable sources for the two pieces of evidence
+    it must supply (a current injury report and a confirmed starting rotation).
+
+    Evidence only. Task identity and fingerprints are stable, so a daily call
+    re-researches a blocker only on new evidence (including a producer being
+    bound) or its freshness trigger.
+    """
+    producer_present = nba_lineup_producer_present(event_api)
+    if nba_lineup_source_bound(event_api):
+        return {"status": "NO_RESEARCHABLE_BLOCKERS", "producer": NBA_LINEUP_PRODUCER,
+                "producer_present": True, "lineup_source_authorized": True, "tasks": [],
+                "spend_usd": 0, **INERT}
+    from .store import SupabaseResearchStore
+
+    now = _now(now)
+    year = now.year if now.month >= 7 else now.year - 1
+    season = f"{year}-{(year + 1) % 100:02d}"
+    blockers = [BlockerInput(
+        sport="NBA", season=season, market_route="NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+        specialist_id="NBA_GAME_WIN_PROBABILITY_EXPERT_V1", blocker_code=code,
+        context={"producer": NBA_LINEUP_PRODUCER, "producer_present": producer_present,
+                 "hydration_blocker": "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"})
+        for code in NBA_LINEUP_BLOCKERS]
+    from .intake import DEFAULT_INTAKE_ISSUES, fetch_submissions
+
+    fetcher = fetcher or NativeFetcher(deadline_s=60)
+    if intake_issues is None:
+        intake_issues = DEFAULT_INTAKE_ISSUES
+    intake: dict[str, Any] = {"accepted": 0, "rejected": []}
+    if intake_issues:
+        try:
+            subs = fetch_submissions(fetcher, intake_issues)
+            accepted = [item for item in subs["accepted"]
+                        if _nba_personnel_submission(item["submission"])
+                        and item["submission"].get("season") == season]
+            intake = {"accepted": len(accepted), "rejected": subs["rejected"][:50]}
+            leads: dict[str, dict[str, SourceCandidate]] = {}
+            for item in accepted:
+                sub = item["submission"]
+                by_id = leads.setdefault(sub["blocker_code"], {})
+                for lead in sub["leads"]:
+                    by_id.setdefault(lead.source_id, lead)
+            # Preserve the canonical producer context and task identity; only
+            # distinct reported sources change the existing evidence fingerprint.
+            blockers = [replace(b, leads=tuple(
+                lead for _, lead in sorted(leads.get(b.blocker_code, {}).items())))
+                for b in blockers]
+        except FetchBlocked as exc:
+            # An unavailable intake is not evidence that previously seen leads vanished.
+            # Preserve the existing tasks and their evidence fingerprints until recovery.
+            return {"status": "FAILED", "producer": NBA_LINEUP_PRODUCER,
+                    "producer_present": producer_present, "lineup_source_authorized": False,
+                    "tasks": [], "intake": {"accepted": 0, "rejected": [], "code": exc.code},
+                    "spend_usd": 0, **INERT}
+    receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now, fetcher=fetcher)
+    receipt["intake"] = intake
+    receipt["producer"] = NBA_LINEUP_PRODUCER
+    receipt["producer_present"] = producer_present
+    receipt["lineup_source_authorized"] = False
     return receipt

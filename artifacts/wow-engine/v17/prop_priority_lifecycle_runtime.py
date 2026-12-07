@@ -15,6 +15,8 @@ sporting probabilities. ``can_execute`` is false unconditionally.
 from __future__ import annotations
 
 from collections import defaultdict
+import json
+import logging
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -277,15 +279,22 @@ def _settlement_inventory_result(tokens: list[str]) -> dict[str, Any]:
 
 def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
                                          ) -> frozenset[tuple[str, str, str, str]]:
-    """Upcoming theses already captured in both directions by the route's active artifact."""
-    active = db.table("wow_prop_fitted_model_artifacts").select("model_artifact_version") \
+    """Upcoming theses already captured in both directions by the route's active
+    artifact under its current calibrator.
+
+    The identity is (model_artifact_version, calibrator_version): a governed
+    calibrator change on the same artifact yields distinct immutable rows, so
+    theses captured before the change are scored once more under it.
+    """
+    active = db.table("wow_prop_fitted_model_artifacts").select("model_artifact_version,calibrator_version") \
         .eq("sport", sport).eq("stat_type", stat_type).eq("active", True).execute().data or []
-    versions = {str(row["model_artifact_version"]) for row in active if row.get("model_artifact_version")}
-    if not versions:
+    identities = {(str(row["model_artifact_version"]), str(row.get("calibrator_version") or ""))
+                  for row in active if row.get("model_artifact_version")}
+    if not identities:
         return frozenset()
     rows = _paginate(
         lambda: db.table("wow_predictions")
-        .select("event_id,player,stat_type,line,direction,model_artifact_version")
+        .select("event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
@@ -295,7 +304,8 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
     directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
     for row in rows:
         key = _thesis_key(row)
-        if key is not None and str(row.get("model_artifact_version")) in versions:
+        identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
+        if key is not None and identity in identities:
             directions[key].add(str(row.get("direction") or "").upper())
     return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
 
@@ -469,6 +479,33 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
     return result
 
 
+_log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
+SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
+
+
+def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12) -> dict[str, Any]:
+    """Count settlement rows by route, status and blocker (observability only).
+
+    Reads the endpoint's own per-row results; changes no row, hold or outcome.
+    Samples carry ids and typed codes only, never player data or provider bodies.
+    """
+    counts: dict[str, int] = defaultdict(int)
+    samples: list[dict[str, Any]] = []
+    for row in result.get("results") or []:
+        if not isinstance(row, Mapping):
+            counts["ROW_NOT_OBJECT"] += 1
+            continue
+        status = str(row.get("status") or "UNKNOWN")
+        key = "|".join((str(row.get("route") or ""), status, str(row.get("blocker") or "")))
+        counts[key] += 1
+        if not status.startswith("SETTLED") and len(samples) < sample_limit:
+            samples.append({k: row.get(k) for k in ("prediction_id", "route", "status", "blocker",
+                                                    "error_type", "provider_event_id", "match_n",
+                                                    "canonical_game_id", "official_state")
+                            if row.get(k) is not None})
+    return {"by_route_status_blocker": dict(sorted(counts.items())), "held_samples": samples}
+
+
 def install_priority_prop_lifecycle_runtime(
     app: FastAPI,
     *,
@@ -492,6 +529,15 @@ def install_priority_prop_lifecycle_runtime(
             result["automatic_certification"] = False
             result["automatic_promotion"] = False
             result["can_execute"] = False
+            try:
+                summary = settlement_held_summary(result)
+                result["held_by_status"] = summary["by_route_status_blocker"]
+                _log.warning("%s %s", SETTLEMENT_SUMMARY_LOG_PREFIX, json.dumps(
+                    {"held": result.get("held"), "settled_or_voided": result.get("settled_or_voided"),
+                     "considered": result.get("pending_predictions_considered"), **summary,
+                     "can_execute": False}, sort_keys=True, default=str))
+            except Exception:  # noqa: BLE001 - observability never changes the settlement response
+                pass
             return result
 
     if not any(getattr(route, "path", None) == "/v17/prop-priority-durable-audit-run" for route in app.router.routes):
