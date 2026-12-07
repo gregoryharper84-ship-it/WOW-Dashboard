@@ -229,6 +229,7 @@ def _fetch_slate(key: str, fetch: Fetch, clock: Callable[[], datetime]) -> dict[
         lower = {str(k).lower(): v for k, v in headers.items()}
         return {"status": int(status), "body": body if isinstance(body, bytes) else b"",
                 "rate": {h: _clean(lower[h], 24) for h in _RATE_HEADERS if h in lower},
+                "source_http_date": str(lower["date"])[:64] if lower.get("date") else None,  # not logged
                 "fetched_at": clock().astimezone(timezone.utc).isoformat()}
 
     return _positive_cached_call(CACHE_NAMESPACE, "basketball_nba", load,
