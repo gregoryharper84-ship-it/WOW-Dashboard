@@ -173,6 +173,23 @@ def test_capture_gaps_return_none(kwargs):
     assert _capture(fetch, **kwargs) is None
 
 
+@pytest.mark.parametrize(("tip", "eligible"), [
+    (TIP.isoformat(), True),
+    ((TIP + timedelta(days=1)).isoformat(), True),
+    ((TIP + timedelta(days=2)).isoformat(), False),
+    ((TIP + timedelta(days=6)).isoformat(), False),
+    ((CAPTURE - timedelta(seconds=1)).isoformat(), False),
+    (CAPTURE.isoformat(), False),
+    (TIP.replace(tzinfo=None).isoformat(), False),
+])
+def test_capture_window_checked_before_provider_fetch(tip, eligible):
+    calls = []
+    package = {**PACKAGE, "event_start_time_utc": tip}
+    result = _capture(_fetcher(_body(_game()), calls=calls), package=package)
+    assert len(calls) == int(eligible)
+    assert (result is not None) is eligible
+
+
 def test_capture_respects_quota_floor_and_shares_the_probe_call():
     calls = []
     fetch = _fetcher(_body(_game()), calls=calls)

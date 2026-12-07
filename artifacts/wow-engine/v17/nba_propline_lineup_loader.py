@@ -58,6 +58,9 @@ def load_propline_lineups_capture(
         if not key or not _probe._quota_allows():
             return None
         tip = _utc(package["event_start_time_utc"])
+        current = _utc(clock())
+        if tip <= current or (_probe._eastern_date(tip) - _probe._eastern_date(current)).days > _probe.FEED_WINDOW_DAYS:
+            return None
         slate = _probe._fetch_slate(key, fetch, clock)
         body = slate.get("body")
         if slate.get("status") != 200 or not isinstance(body, bytes) or not 0 < len(body) <= _probe.MAX_BYTES:
