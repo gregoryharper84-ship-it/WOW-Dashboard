@@ -68,16 +68,32 @@ TRAINING_FIELDS = (
     "game_id,season,game_date,status,home_team_id,away_team_id,home_score,away_score,home_win,"
     "source_provider,source_endpoint,source_retrieved_at,source_payload_sha256,settled,scheduled_start_utc"
 )
-# Independent tipoff/settlement proofs live in a dedicated receipt table.
-# Self-asserted optional columns on training rows are never attestation.
+# Independent tipoff/settlement proofs. Dedicated receipt table is optional;
+# self-asserted training-row columns are never attestation. Existing trusted
+# capture attestations may supply EVENT_START only when genuinely matched.
 ATTESTATION_RECEIPT_TABLE = "wow_nba_training_attestation_receipts"
 ATTESTATION_RECEIPT_FIELDS = (
     "receipt_id,kind,game_id,producer,retrieved_at,attested_at,payload,payload_sha256"
 )
-TRUSTED_EVENT_START_PRODUCERS = frozenset({"SPORTSDATAVERSE_ESPN_EVENT_START_V1"})
+SOURCE_CAPTURE_ATTESTATION_TABLE = "wow_v17_source_capture_attestations"
+SOURCE_CAPTURE_ATTESTATION_FIELDS = (
+    "attestation_id,received_at,sport,official_event_id,event_start_time_utc,"
+    "source_snapshot_id,source_raw_sha256,feature_payload_sha256,attestation_policy,"
+    "can_execute"
+)
+TRUSTED_EVENT_START_PRODUCERS = frozenset(
+    {
+        "SPORTSDATAVERSE_ESPN_EVENT_START_V1",
+        "SUPABASE_SERVER_CLOCK_RECEIPT_V1",
+    }
+)
 TRUSTED_SETTLEMENT_PRODUCERS = frozenset(
     {"SPORTSDATAVERSE_ESPN_OFFICIAL_SETTLEMENT_V1"}
 )
+ATTESTATION_INVENTORY_ABSENT = "ATTESTATION_RECEIPT_TABLE_ABSENT"
+ATTESTATION_INVENTORY_READ_ERROR = "ATTESTATION_RECEIPT_READ_ERROR"
+ATTESTATION_INVENTORY_EMPTY = "ATTESTATION_RECEIPTS_EMPTY"
+ATTESTATION_INVENTORY_READY = "ATTESTATION_RECEIPTS_LOADED"
 REQUIRED_CANDIDATE_BINDING_KEYS = (
     "model_artifact_id",
     "model_artifact_version",
@@ -361,17 +377,132 @@ def _index_attestation_receipts(
     return by_key, reused
 
 
-def _read_attestation_receipts(db: Any) -> list[dict[str, Any]]:
-    """Load independent attestation receipts; missing table → empty (HOLD)."""
+def _is_undefined_relation(exc: BaseException) -> bool:
+    text = f"{getattr(exc, 'code', '')} {exc}".lower()
+    return (
+        "undefined_table" in text
+        or "does not exist" in text
+        or "42p01" in text
+        or "could not find the table" in text
+    )
+
+
+def _read_dedicated_attestation_receipts(
+    db: Any,
+) -> tuple[list[dict[str, Any]], str]:
+    """Load dedicated tipoff/settlement receipts with typed inventory status."""
     try:
-        return _read_all(
+        rows = _read_all(
             db,
             ATTESTATION_RECEIPT_TABLE,
             ATTESTATION_RECEIPT_FIELDS,
             order_by=("game_id", "receipt_id"),
         )
-    except Exception:  # noqa: BLE001 - absent producer table keeps typed HOLD
-        return []
+    except Exception as exc:  # noqa: BLE001 - classify absence vs transport failure
+        if _is_undefined_relation(exc):
+            return [], ATTESTATION_INVENTORY_ABSENT
+        return [], ATTESTATION_INVENTORY_READ_ERROR
+    if not rows:
+        return [], ATTESTATION_INVENTORY_EMPTY
+    return rows, ATTESTATION_INVENTORY_READY
+
+
+def _source_capture_event_start_receipts(
+    db: Any,
+) -> tuple[list[dict[str, Any]], str]:
+    """Map genuine NBA source-capture rows to EVENT_START receipts only.
+
+    This store has no settlement payload/scores; settlement remains HOLD unless
+    an independent settlement receipt exists. Historical rows that do not match
+    a training game tipoff identity are not reconstructed or backdated.
+    """
+    try:
+        rows = _read_all(
+            db,
+            SOURCE_CAPTURE_ATTESTATION_TABLE,
+            SOURCE_CAPTURE_ATTESTATION_FIELDS,
+            order_by=("official_event_id", "attestation_id"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        if _is_undefined_relation(exc):
+            return [], "SOURCE_CAPTURE_ATTESTATION_TABLE_ABSENT"
+        return [], "SOURCE_CAPTURE_ATTESTATION_READ_ERROR"
+    receipts: list[dict[str, Any]] = []
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            continue
+        if str(raw.get("sport") or "").strip().upper() != SPORT:
+            continue
+        if raw.get("can_execute") is True:
+            continue
+        game_id = str(raw.get("official_event_id") or "").strip()
+        tip = str(raw.get("event_start_time_utc") or "").strip()
+        received = str(raw.get("received_at") or "").strip()
+        policy = str(raw.get("attestation_policy") or "").strip()
+        raw_sha = str(raw.get("source_raw_sha256") or "").strip().lower()
+        if not game_id or not tip or not received or not _is_sha256(raw_sha):
+            continue
+        if policy not in TRUSTED_EVENT_START_PRODUCERS:
+            continue
+        tipoff = _aware_timestamp(tip)
+        retrieved = _aware_timestamp(received)
+        if tipoff is None or retrieved is None or retrieved >= tipoff:
+            continue
+        # Capture store has tipoff + hashes but no team/settlement fields.
+        # Keep metadata only; corpus adaptation rebuilds the EVENT_START payload
+        # against the matching training row tip/teams, or leaves HOLD.
+        receipts.append(
+            {
+                "receipt_id": str(raw.get("attestation_id") or "").strip(),
+                "kind": "EVENT_START",
+                "game_id": game_id,
+                "producer": policy,
+                "retrieved_at": retrieved.isoformat(),
+                "attested_at": retrieved.isoformat(),
+                "source_raw_sha256": raw_sha,
+                "event_start_time_utc": tipoff.isoformat(),
+            }
+        )
+    if not receipts:
+        return [], "SOURCE_CAPTURE_ATTESTATIONS_EMPTY_OR_UNMATCHED"
+    return receipts, "SOURCE_CAPTURE_ATTESTATIONS_LOADED"
+
+
+def _adapt_source_capture_receipt_to_row(
+    row: Mapping[str, Any],
+    capture_receipt: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Rebuild EVENT_START payload against the training-row tip/teams when tip matches."""
+    tip = _aware_timestamp(row.get("scheduled_start_utc"))
+    capture_tip = _aware_timestamp(capture_receipt.get("event_start_time_utc"))
+    if tip is None or capture_tip is None or tip != capture_tip:
+        return None
+    if str(row.get("game_id") or "").strip() != str(
+        capture_receipt.get("game_id") or ""
+    ).strip():
+        return None
+    payload = _event_start_identity_payload(row)
+    adapted = dict(capture_receipt)
+    adapted["payload"] = payload
+    adapted["payload_sha256"] = _canonical_payload_sha256(payload)
+    return adapted
+
+
+def _read_attestation_inventory(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Load attestation receipts with typed producer statuses (never swallow)."""
+    dedicated, dedicated_status = _read_dedicated_attestation_receipts(db)
+    capture, capture_status = _source_capture_event_start_receipts(db)
+    return (
+        dedicated,
+        capture,
+        {
+            "dedicated_attestation_inventory_status": dedicated_status,
+            "source_capture_attestation_inventory_status": capture_status,
+            "source_capture_attestation_receipt_count": str(len(capture)),
+        },
+    )
 
 
 def _read_training_games(db: Any) -> list[dict[str, Any]]:
@@ -588,6 +719,8 @@ def _corpus_replay(
     features_raw: list[dict[str, Any]],
     artifact: LogisticArtifact,
     attestation_receipts: list[Mapping[str, Any]] | None = None,
+    source_capture_receipts: list[Mapping[str, Any]] | None = None,
+    attestation_inventory: Mapping[str, str] | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
     blockers: list[str] = []
     games_by_id: dict[str, dict[str, Any]] = {}
@@ -596,8 +729,22 @@ def _corpus_replay(
     endpoints: set[str] = set()
     source_provenance_fields_valid = True
     observed_event_start_rows = 0
+    adapted_capture: list[Mapping[str, Any]] = []
+    capture_by_game = {
+        str(raw.get("game_id") or "").strip(): dict(raw)
+        for raw in (source_capture_receipts or [])
+        if isinstance(raw, Mapping) and str(raw.get("game_id") or "").strip()
+    }
+    for raw in games_raw:
+        game_id = str(raw.get("game_id") or "").strip()
+        capture = capture_by_game.get(game_id)
+        if capture is None:
+            continue
+        adapted = _adapt_source_capture_receipt_to_row(raw, capture)
+        if adapted is not None:
+            adapted_capture.append(adapted)
     receipts_by_key, reused_receipt_ids = _index_attestation_receipts(
-        list(attestation_receipts or [])
+        list(attestation_receipts or []) + adapted_capture
     )
 
     for raw in games_raw:
@@ -834,6 +981,8 @@ def _corpus_replay(
         "event_start_independently_attested": event_start_independently_attested,
         "official_settlement_attestation_rows": settlement_attested_rows,
         "official_settlement_attestation_persisted": official_settlement_attested,
+        "attestation_inventory": dict(attestation_inventory or {}),
+        "source_capture_event_start_adapted_rows": len(adapted_capture),
         "pregame_corpus_ready": False,
         "can_execute": False,
     }
@@ -1344,14 +1493,16 @@ def run_nba_team_event_certification_replay(
     except Exception as exc:  # noqa: BLE001
         return _read_failure("PREGAME_CORPUS", exc)
 
-    attestation_receipts = _read_attestation_receipts(db)
+    dedicated_receipts, capture_receipts, attestation_inventory = _read_attestation_inventory(db)
 
     try:
         replay_rows, corpus_summary, corpus_integrity_valid = _corpus_replay(
             games,
             features,
             artifact,
-            attestation_receipts=attestation_receipts,
+            attestation_receipts=dedicated_receipts,
+            source_capture_receipts=capture_receipts,
+            attestation_inventory=attestation_inventory,
         )
     except Exception as exc:  # noqa: BLE001 - isolate NBA replay failure from the D1 replay route
         return {
@@ -1672,16 +1823,23 @@ def run_nba_team_event_certification_replay(
 
 
 __all__ = [
+    "ATTESTATION_INVENTORY_ABSENT",
+    "ATTESTATION_INVENTORY_EMPTY",
+    "ATTESTATION_INVENTORY_READ_ERROR",
+    "ATTESTATION_INVENTORY_READY",
     "ATTESTATION_RECEIPT_TABLE",
     "CAN_EXECUTE",
     "REQUIRED_CANDIDATE_BINDING_KEYS",
+    "SOURCE_CAPTURE_ATTESTATION_TABLE",
     "TRUSTED_EVENT_START_PRODUCERS",
     "TRUSTED_SETTLEMENT_PRODUCERS",
+    "_adapt_source_capture_receipt_to_row",
     "_calibrator_binding_digests_match",
     "_canonical_payload_sha256",
     "_event_start_identity_payload",
     "_event_start_independently_attested",
     "_official_settlement_attested",
+    "_read_attestation_inventory",
     "_resolve_candidate_replay_evidence",
     "_settlement_identity_payload",
     "candidate_binding_complete",

@@ -689,6 +689,119 @@ def _make_settlement_receipt(row, *, receipt_id=None, producer=None, attested_at
     }
 
 
+def test_attestation_inventory_types_absent_read_error_and_empty():
+    from v17.nba_team_event_certification_replay import (
+        ATTESTATION_INVENTORY_ABSENT,
+        ATTESTATION_INVENTORY_EMPTY,
+        ATTESTATION_INVENTORY_READ_ERROR,
+        ATTESTATION_RECEIPT_TABLE,
+        SOURCE_CAPTURE_ATTESTATION_TABLE,
+        _read_attestation_inventory,
+    )
+
+    class _AbsentDB:
+        def table(self, name):
+            class _Q:
+                def select(self, *_a, **_k):
+                    return self
+
+                def eq(self, *_a, **_k):
+                    return self
+
+                def order(self, *_a, **_k):
+                    return self
+
+                def range(self, *_a, **_k):
+                    return self
+
+                def execute(self):
+                    raise RuntimeError(f'relation "{name}" does not exist')
+
+            return _Q()
+
+    dedicated, capture, status = _read_attestation_inventory(_AbsentDB())
+    assert dedicated == []
+    assert capture == []
+    assert status["dedicated_attestation_inventory_status"] == ATTESTATION_INVENTORY_ABSENT
+    assert status["source_capture_attestation_inventory_status"] == (
+        "SOURCE_CAPTURE_ATTESTATION_TABLE_ABSENT"
+    )
+
+    class _ReadErrorDB:
+        def table(self, name):
+            class _Q:
+                def select(self, *_a, **_k):
+                    return self
+
+                def eq(self, *_a, **_k):
+                    return self
+
+                def order(self, *_a, **_k):
+                    return self
+
+                def range(self, *_a, **_k):
+                    return self
+
+                def execute(self):
+                    raise RuntimeError(f"timeout reading {name}")
+
+            return _Q()
+
+    _, _, status = _read_attestation_inventory(_ReadErrorDB())
+    assert status["dedicated_attestation_inventory_status"] == ATTESTATION_INVENTORY_READ_ERROR
+    assert status["source_capture_attestation_inventory_status"] == (
+        "SOURCE_CAPTURE_ATTESTATION_READ_ERROR"
+    )
+
+    empty = _DB(
+        {
+            ATTESTATION_RECEIPT_TABLE: [],
+            SOURCE_CAPTURE_ATTESTATION_TABLE: [],
+        }
+    )
+    _, _, status = _read_attestation_inventory(empty)
+    assert status["dedicated_attestation_inventory_status"] == ATTESTATION_INVENTORY_EMPTY
+    assert status["source_capture_attestation_inventory_status"] == (
+        "SOURCE_CAPTURE_ATTESTATIONS_EMPTY_OR_UNMATCHED"
+    )
+
+
+def test_source_capture_attestation_adapts_only_when_tip_matches_training_row():
+    from v17.nba_team_event_certification_replay import (
+        TRUSTED_EVENT_START_PRODUCERS,
+        _adapt_source_capture_receipt_to_row,
+        _event_start_independently_attested,
+    )
+
+    row = {
+        "game_id": "espn-401584903",
+        "scheduled_start_utc": "2025-03-01T20:00:00+00:00",
+        "home_team_id": "A",
+        "away_team_id": "B",
+        "settled": True,
+        "home_score": 100,
+        "away_score": 90,
+        "home_win": True,
+    }
+    capture = {
+        "receipt_id": "att-1",
+        "kind": "EVENT_START",
+        "game_id": "espn-401584903",
+        "producer": next(iter(TRUSTED_EVENT_START_PRODUCERS - {"SPORTSDATAVERSE_ESPN_EVENT_START_V1"}) or TRUSTED_EVENT_START_PRODUCERS),
+        "retrieved_at": "2025-03-01T19:00:00+00:00",
+        "attested_at": "2025-03-01T19:00:00+00:00",
+        "event_start_time_utc": "2025-03-01T20:00:00+00:00",
+        "source_raw_sha256": "a" * 64,
+    }
+    # Prefer the server-clock producer explicitly.
+    capture["producer"] = "SUPABASE_SERVER_CLOCK_RECEIPT_V1"
+    adapted = _adapt_source_capture_receipt_to_row(row, capture)
+    assert adapted is not None
+    assert _event_start_independently_attested(row, adapted) is True
+    mismatch = dict(row, scheduled_start_utc="2025-03-01T21:00:00+00:00")
+    assert _adapt_source_capture_receipt_to_row(mismatch, capture) is None
+
+
 def test_calibrator_binding_digest_accepts_persisted_artifact_sha_not_only_row_digest():
     """TestDriver major: row digest must not mask calibration_artifact_sha256."""
     from v17.nba_team_event_certification_replay import _calibrator_binding_digests_match
