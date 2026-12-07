@@ -7,27 +7,30 @@ MTCE-002 package: `artifacts/wow-engine/v17/receipts/WOW_MTCE_002_PRODUCTION_RES
 ```text
 can_execute = false
 terminal_authority = V17_TERMINAL_REDUCER
-baseline_main_sha = 84c42ec170984d2365e15266468e11625a18f39f
+baseline_main_sha = e8e9158f921aa9c5647db3cab23eaae339a021e2
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 overall = WORKING_NOT_COMPLETE
-exact_head_verified_green = 837e28caadee9707ff377071399e653b08cc91d9
-current_tip = ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59
-ci_tip_rollup = Actions 27 pass / 3 skipping; Independent QA exact-head FAIL capture
+exact_head_verified_green = 3c370e7b03827b97af4e0d2972de5fa1c1b7e934
+current_tip = e216299d36810577df9a92f72650a772bf1d8b4e
+ci_tip_rollup = pre-sync tip green (Independent QA PASS + Release Authority PASS); post-sync CI pending push
 ci_skips = Mergify Merge Queue; WOW live deployed-SHA ancestry (observation)
-prior_verified_green = 837e28caadee9707ff377071399e653b08cc91d9
+prior_verified_green = 3c370e7b03827b97af4e0d2972de5fa1c1b7e934
+local_mtce_pytest = 66 passed on sync tip
+corpus_retrieve = OK sha256=b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e
 draft = false
 draft_to_ready = DISSOLVED (GraphQL markPullRequestReadyForReview; REST PATCH still 403)
-mergeable = MERGEABLE
-mergeStateStatus = UNSTABLE (Independent QA HOLD)
+mergeable = MERGEABLE_AFTER_SYNC_PUSH
+mergeStateStatus = WAS_BEHIND; synchronized onto main e8e9158f via merge commit
 merge_sha = null
 console_origin_tip = b07c62d657cf700492ebdfce95c155eb9ca7a5df
 console_live_url = https://wow-mtce-console.apps.grok.bot
 console_note = Parent publish-app required after MTCE-002 console tip push
-render_web = srv-da7sa9gu01pc73brt80g live @ 84c42ec (main)
-render_worker = srv-dapkbc0473hc73c1978g live @ 84c42ec (main)
+render_web = srv-da7sa9gu01pc73brt80g live @ e8e9158f (main)
+render_worker = srv-dapkbc0473hc73c1978g live @ e8e9158f (main)
 application_db = wow-engine-validation / iczfhsmjrrafhvcpmqhr
 authentic_nba_prop_snapshot = false
+sync_receipt = receipts/WOW_MTCE_002_MAIN_SYNC_RECEIPT.json
 ```
 
 ## Master checklist (evidence-only)
@@ -40,8 +43,8 @@ authentic_nba_prop_snapshot = false
 | 4 | Supabase prod service client verified | **PARTIAL** | Render `/health` `database_provider=SUPABASE` `status=ok`; agent VM service-client env absent (DB-001); MCP readback OK |
 | 5 | Authorized NBA evidence sources established | **NO** | `_REVIEWED_PERMITS=()`; CDN 403; hydration env not exact `true` |
 | 6 | Native trainer+cert integration verified | **PARTIAL** | Native/challenger runtime receipts; not CERTIFICATION_ELIGIBLE |
-| 7 | PR #3039 governed integration completed | **NO** | Ready but not merged; framework≠cert |
-| 8 | Render web+worker deploy verified | **YES** | Live deploys @ `84c42ec` web+worker parity; `/health` HTTP 200 `can_execute=false` |
+| 7 | PR #3039 governed integration completed | **NO** | Synchronized onto main `e8e9158f`; Class C owner merge still required; framework≠cert |
+| 8 | Render web+worker deploy verified | **YES** | Live deploys @ `e8e9158f` web+worker parity; MTCE branch not yet deployed |
 | 9 | First authentic NBA prop snapshot persisted | **NO** | `wow_prop_evidence_snapshots` NBA=0 (MLB=20290, NFL=9643) |
 | 10 | Eligible NBA fitted scoring exercised | **NO** | Not certification-eligible; no prop scoring |
 | 11 | Independent certification evidence established | **PARTIAL** | Research independent cert receipts; eligibility=false |
@@ -59,7 +62,7 @@ authentic_nba_prop_snapshot = false
 |---|---|---|---|---|
 | AUTH-001 | REST draft PATCH 403; GraphQL ready worked | GitHub App / human merge | Ready done; governed merge pending | **DISSOLVED** |
 | AUTH-002 | PROVIDER_WORKER_INVENTORY_UNVERIFIED | #1021 | Restore provider inventory/leases | BLOCKED |
-| AUTH-003 | Tip QA HOLD QA_REVIEW_EXECUTION_FAILED:capture | independent-qa App | Re-run after capture fix | HOLD |
+| AUTH-003 | Tip QA HOLD QA_REVIEW_EXECUTION_FAILED:capture | independent-qa App | Superseded 2026-12-07: Independent QA + Release Authority PASS on `3c370e7b`; revalidate after sync tip | **SUPERSEDED_PASS_PRE_SYNC** |
 | DB-001 | No SUPABASE_* on agent VM | env secrets | Bind service role to agent runtime | BLOCKED |
 | DB-002 | App DB = wow-engine-validation | production_release_admission | Use iczfhsmjrrafhvcpmqhr | VERIFIED |
 | DB-003 | MCP read OK; agent write absent | MCP/Render | Persist via authorized service | READ_OK |
@@ -80,7 +83,7 @@ Inventory file: `artifacts/wow-engine/v17/WOW_MTCE_001_ROOT_CAUSE_INVENTORY.json
 | 2 DB | PARTIAL_RENDER_OK | Agent service-role; release_control |
 | 3 DATA | BLOCKED_WITH_EXACT_REASON | Rights + CDN 403 + book + hydration `true` |
 | 4 MTCE native | PARTIAL_RUNTIME_RECEIPTS | Numerical replay + approved policy + GPT Action |
-| 5 Deploy | NOT_PERFORMED | Merge + Render tip deploy |
+| 5 Deploy | SYNCED_AWAITING_MERGE | Push sync tip → revalidate CI/QA/Release → Class C merge → Render tip deploy |
 | 6 NBA ML | BLOCKED_DEPENDS_WS3_WS4_WS5 | Hydration + cert active |
 | 7 NBA props | BLOCKED_WITH_EXACT_REASON | Snapshots=0 |
 | 8 CL | AUDITED_NO_PROMOTION | No approved promotion policy |
@@ -90,12 +93,12 @@ Inventory file: `artifacts/wow-engine/v17/WOW_MTCE_001_ROOT_CAUSE_INVENTORY.json
 
 ```text
 PROVIDER_WORKER_INVENTORY_UNVERIFIED
-QA_REVIEW_EXECUTION_FAILED:capture
 SUPABASE_SERVICE_CLIENT_UNAVAILABLE_ON_AGENT
 CERT_NUMERICAL_REPLAY_BLOCKED
 CERT_COMPARISON_NO_APPROVED_POLICY
 CERT_CALIBRATION_EVIDENCE_REQUIRED
 CERT_LOWER_BOUND_EVIDENCE_REQUIRED
+CHALLENGER_EVALUATION_LEDGER_EMPTY
 NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
 NBA_CDN_SCHEDULE_HTTP_403
 NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE
@@ -105,15 +108,16 @@ NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT
 NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS
 LIVE_GPT_EDITOR_SYNC_NOT_ATTESTED
 PR_NOT_MERGED_GOVERNED_ONLY
+EXACT_HEAD_CI_REQUIRES_REVALIDATION_AFTER_SYNC
 CONSOLE_REPUBLISH_PARENT_PUBLISH_APP
 ```
 
 ## States separation
 
 ```text
-BACKEND_RUNTIME = RENDER_LIVE_MAIN_84c42ec_UNCHANGED_BY_MTCE_BRANCH
+BACKEND_RUNTIME = RENDER_LIVE_MAIN_e8e9158f_UNCHANGED_BY_MTCE_BRANCH
 MODEL_CAPABILITY = RESEARCH_ADAPTER_ONLY_NO_PROMOTION
-REPOSITORY_GOVERNANCE = PR_3039_READY_NOT_MERGED_GOVERNED_MERGE_REQUIRED
+REPOSITORY_GOVERNANCE = PR_3039_SYNCED_TO_MAIN_AWAITING_CLASS_C_MERGE
 LIVE_GPT_EDITOR_SYNC = NOT_ATTESTED
 prospective_certification_eligible = false
 automatic_certification = false
