@@ -98,7 +98,7 @@ from a clean checkout with no locally built receipt:
 
 ```bash
 cd artifacts/wow-engine
-python -c 'import json,sys; from v17.sirt_assurance import assess_class_a_closure; print(json.dumps(assess_class_a_closure(json.load(sys.stdin)), indent=2, sort_keys=True))' \
+python3 -c 'import json,sys; from v17.sirt_assurance import assess_class_a_closure; print(json.dumps(assess_class_a_closure(json.load(sys.stdin)), indent=2, sort_keys=True))' \
   < ../../docs/wow/engineering/evidence/WOW_SIRT_CLOSURE_RECEIPT_db5e6b7c_20261108.json
 ```
 
@@ -111,8 +111,8 @@ independent-verification evidence ref, sets `independent_verifier` to
 `independent_verification_status` to `NOT_PERFORMED`. Those empty independent
 fields are what produce the five blockers, so the replay cannot report a pass
 until an independent party supplies them; populating them from this packet
-would be the self-certification it refuses. Substitute `python3` if `python`
-is not on the reviewer's host.
+would be the self-certification it refuses. Use `python` in place of `python3`
+only where that name already resolves to Python 3.
 
 ## Signatures required before this becomes acceptance
 
