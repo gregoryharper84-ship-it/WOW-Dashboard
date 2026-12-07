@@ -340,3 +340,17 @@ def test_unmatched_slate_logs_sanitized_shape_without_player_data():
 
 def test_matched_game_does_not_log_slate_shape():
     assert "slate_shape" not in _observe(_fetcher(_payload(_game(), _game("LAL", "BOS"))))
+
+
+def test_game_beyond_feed_window_is_classified_without_a_call():
+    calls = []
+    far = {**PACKAGE, "event_start_time_utc": (TIP + timedelta(days=6)).isoformat()}
+    out = _observe(_fetcher(_payload(_game()), calls=calls), pkg=far)
+    assert out["status"] == "OUTSIDE_FEED_WINDOW" and calls == []
+
+
+def test_tomorrows_game_is_inside_feed_window():
+    calls = []
+    nxt = {**PACKAGE, "event_start_time_utc": (TIP + timedelta(days=1)).isoformat()}
+    out = _observe(_fetcher(_payload(_game(game_date="2026-12-08")), calls=calls), pkg=nxt)
+    assert out["status"] == "MATCHED" and len(calls) == 1

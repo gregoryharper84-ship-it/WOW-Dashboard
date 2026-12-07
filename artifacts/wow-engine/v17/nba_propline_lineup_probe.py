@@ -43,6 +43,7 @@ MAX_BYTES = 2_000_000
 LOG_PREFIX = "WOW_NBA_PROPLINE_LINEUP_OBSERVATION"
 CACHE_NAMESPACE = "propline_nba_lineups_probe"
 DAILY_REMAINING_FLOOR = 200
+FEED_WINDOW_DAYS = 1  # today and tomorrow, Eastern dates (observed 12-07: 11-game slate)
 _RATE_HEADERS = ("x-daily-limit", "x-daily-used", "x-daily-remaining", "x-daily-reset")
 _EASTERN = ZoneInfo("America/New_York")
 _SAFE = re.compile(r"[^A-Za-z0-9 _.:+\-/]")
@@ -252,12 +253,17 @@ def observe_nba_propline_lineups(
         if not key:
             out["status"] = "KEY_MISSING"
             return out
-        if not _quota_allows():
-            out["status"] = "QUOTA_FLOOR_REACHED"
-            return out
         tip = datetime.fromisoformat(str(package["event_start_time_utc"]).replace("Z", "+00:00"))
         if tip.utcoffset() is None:
             out["status"] = "TIP_TIME_NOT_TZ_AWARE"
+            return out
+        # The feed lists today's and tomorrow's slate (Eastern dates). A later game
+        # cannot be listed yet; classify it without spending a call.
+        if (_eastern_date(tip) - _eastern_date(clock())).days > FEED_WINDOW_DAYS:
+            out["status"] = "OUTSIDE_FEED_WINDOW"
+            return out
+        if not _quota_allows():
+            out["status"] = "QUOTA_FLOOR_REACHED"
             return out
         slate = _fetch_slate(key, fetch, clock)
         fetched_at = datetime.fromisoformat(slate["fetched_at"])
