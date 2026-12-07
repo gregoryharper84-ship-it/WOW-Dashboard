@@ -956,6 +956,32 @@ def _calibrator_digest(row: Mapping[str, Any]) -> str:
     return _sha256_json(payload)
 
 
+def _calibrator_binding_digests_match(
+    expected: str,
+    *,
+    row_digest: str,
+    artifact_sha256: str,
+) -> bool:
+    """Accept either the row content digest or persisted calibration artifact SHA.
+
+    ``_calibrator_digest`` is always a non-empty hex string, so a boolean-or
+    fallback to ``calibration_artifact_sha256`` is dead code and would reject
+    binders that correctly supply the persisted artifact hash.
+    """
+    token = str(expected or "").strip().lower()
+    if not _is_sha256(token):
+        return False
+    accepted = {
+        digest
+        for digest in (
+            str(row_digest or "").strip().lower(),
+            str(artifact_sha256 or "").strip().lower(),
+        )
+        if _is_sha256(digest)
+    }
+    return token in accepted
+
+
 
 def _replay_calibrator_fit(
     training_rows: list[FeatureRow],
@@ -1473,10 +1499,8 @@ def run_nba_team_event_certification_replay(
         expected_calibrator_id = str(binding.get("calibrator_id") or "").strip()
         observed_calibrator_id = str(calibrator_row.get("calibrator_id") or "").strip()
         expected_calibrator_digest = str(binding.get("calibrator_digest") or "").strip().lower()
-        observed_calibrator_digest = str(
-            calibrator_checksum
-            or calibrator_row.get("calibration_artifact_sha256")
-            or ""
+        declared_calibrator_artifact_sha = str(
+            calibrator_row.get("calibration_artifact_sha256") or ""
         ).strip().lower()
         expected_dataset = str(binding.get("dataset_hash") or "").strip().lower()
         expected_code = str(binding.get("code_hash") or "").strip().lower()
@@ -1492,8 +1516,11 @@ def run_nba_team_event_certification_replay(
             and observed_schema == bound_schema
             and expected_calibrator_id == observed_calibrator_id
             and expected_calibrator == observed_calibrator
-            and _is_sha256(expected_calibrator_digest)
-            and expected_calibrator_digest == observed_calibrator_digest
+            and _calibrator_binding_digests_match(
+                expected_calibrator_digest,
+                row_digest=calibrator_checksum,
+                artifact_sha256=declared_calibrator_artifact_sha,
+            )
             and _is_sha256(expected_dataset)
             and expected_dataset == observed_dataset
             and _is_sha256(expected_code)
@@ -1650,6 +1677,7 @@ __all__ = [
     "REQUIRED_CANDIDATE_BINDING_KEYS",
     "TRUSTED_EVENT_START_PRODUCERS",
     "TRUSTED_SETTLEMENT_PRODUCERS",
+    "_calibrator_binding_digests_match",
     "_canonical_payload_sha256",
     "_event_start_identity_payload",
     "_event_start_independently_attested",

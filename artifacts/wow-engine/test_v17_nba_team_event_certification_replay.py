@@ -689,6 +689,27 @@ def _make_settlement_receipt(row, *, receipt_id=None, producer=None, attested_at
     }
 
 
+def test_calibrator_binding_digest_accepts_persisted_artifact_sha_not_only_row_digest():
+    """TestDriver major: row digest must not mask calibration_artifact_sha256."""
+    from v17.nba_team_event_certification_replay import _calibrator_binding_digests_match
+
+    row_digest = "a" * 64
+    artifact_sha = "b" * 64
+    assert _calibrator_binding_digests_match(
+        artifact_sha, row_digest=row_digest, artifact_sha256=artifact_sha
+    ) is True
+    assert _calibrator_binding_digests_match(
+        row_digest, row_digest=row_digest, artifact_sha256=artifact_sha
+    ) is True
+    assert _calibrator_binding_digests_match(
+        "c" * 64, row_digest=row_digest, artifact_sha256=artifact_sha
+    ) is False
+    # Boolean-or masking would have rejected binders that supply artifact SHA.
+    assert _calibrator_binding_digests_match(
+        artifact_sha, row_digest=row_digest, artifact_sha256=""
+    ) is False
+
+
 def test_attestation_flags_require_verified_persisted_evidence_not_hardcoded_true():
     """MTCE-CERT-REPLAY-001: self-asserted row metadata never attests."""
     from v17.nba_team_event_certification_replay import (
