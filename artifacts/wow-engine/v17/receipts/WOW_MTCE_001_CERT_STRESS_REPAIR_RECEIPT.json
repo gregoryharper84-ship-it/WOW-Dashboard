@@ -1,0 +1,14 @@
+{
+  "can_execute": false,
+  "cases_total": 24,
+  "expected_rejects_preserved": 9,
+  "kind": "WOW_MTCE_001_CERT_STRESS_REPAIR_RECEIPT",
+  "positive_fully_bound_replay_path": true,
+  "receipt_sha256": "efd0cd5d9f3b17eef7f38662d8dda3dc1fd60c5977fcded7de720030b89e7380",
+  "research_workflows_preserved": true,
+  "source_comment_id": 7445378168,
+  "source_head_sha": "ddf98322812c150cc530d40f191fab1cac316cb0",
+  "synthetic_fixtures_labeled": true,
+  "uncaught_exceptions_remaining": 0,
+  "unexpected_permissive_fixed": 15
+}
