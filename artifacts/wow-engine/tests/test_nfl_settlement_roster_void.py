@@ -132,14 +132,25 @@ def test_queue_prioritizes_stat_then_positive_dnp_without_reclassifying_holds():
     assert sum("weekly_rosters" in url for url in calls) == 1
 
 
-def test_queue_roster_failure_is_bounded_and_preserves_existing_order():
+@pytest.mark.parametrize("roster_status", [404, 503])
+def test_queue_roster_failure_is_bounded_and_preserves_existing_order(monkeypatch, roster_status):
     rows = [_priority_row("Active Player"), _priority_row("Inactive"),
             _priority_row("Unknown", event_id="401872947")]
     calls = []
+    roster_loads = []
+    original_loader = nfl_overlay._cached_weekly_roster
+
+    def counted_loader(season, **kwargs):
+        roster_loads.append(season)
+        return original_loader(season, **kwargs)
+
+    monkeypatch.setattr(nfl_overlay, "_cached_weekly_roster", counted_loader)
     ordered = nfl_overlay._settleable_first(rows, http_get=_get(
-        roster_status=404, calls=calls), now=NOW)
+        roster_status=roster_status, calls=calls), now=NOW)
     assert [row["player"] for row in ordered] == ["Unknown", "Active Player", "Inactive"]
-    assert sum("weekly_rosters" in url for url in calls) == 1
+    assert roster_loads == [2026]
+    assert nfl_overlay.nfl_hydration.HTTP_ATTEMPTS == 2
+    assert sum("weekly_rosters" in url for url in calls) == 2
 
 
 def test_queue_stat_only_never_fetches_roster():
