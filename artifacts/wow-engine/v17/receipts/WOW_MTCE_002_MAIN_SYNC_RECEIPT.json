@@ -27,11 +27,12 @@
       "auto_merge"
     ],
     "merge_commit_sha": "e216299d36810577df9a92f72650a772bf1d8b4e",
-    "merged_main_sha": "e8e9158f921aa9c5647db3cab23eaae339a021e2",
+    "merged_main_sha": "2adc2b3ca1b7253beb1e1878596b697855b49389",
     "conflict": false,
     "workflow_overlap_resolved": "auto_ort_preserves_corpus_retrieve_step_and_main_checksPass_assertions",
     "evidence_commit_sha": "31e0550052940fa6bea5f6a43a8818c517c0ae5b",
-    "tracker_tip_sha": "3db6b5389d8604b295bc0b93f2eebc5f830dcb28"
+    "tracker_tip_sha": "3db6b5389d8604b295bc0b93f2eebc5f830dcb28",
+    "final_merge_commit_sha": "ff5b50482ac4770b29c2b528dbadba57303fe8b6"
   },
   "local_exact_head_verification": {
     "pytest": {
@@ -83,5 +84,14 @@
     "Owner Class C acceptance and authorized merge of #3039 only",
     "Post-merge Render web+worker deploy verification; empirical certification remains separate"
   ],
-  "receipt_sha256": "4c98add57d2bdd49f9a022f4647a8d90a6501ce84706fa140d0b562abceb568f"
+  "re_sync": {
+    "reason": "main advanced with #3055 during first sync push",
+    "merged_main_sha": "2adc2b3ca1b7253beb1e1878596b697855b49389",
+    "merge_commit_sha": "ff5b50482ac4770b29c2b528dbadba57303fe8b6",
+    "conflict": false,
+    "behind_by_after": 0,
+    "ahead_by_after": 33,
+    "at_utc": "2026-12-07T16:24:23.162971+00:00"
+  },
+  "receipt_sha256": "03ec3483163ac887ff852007e815e241d212de57650dfb1ccd84656d58c88162"
 }

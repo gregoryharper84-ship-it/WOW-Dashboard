@@ -7,12 +7,12 @@ MTCE-002 package: `artifacts/wow-engine/v17/receipts/WOW_MTCE_002_PRODUCTION_RES
 ```text
 can_execute = false
 terminal_authority = V17_TERMINAL_REDUCER
-baseline_main_sha = e8e9158f921aa9c5647db3cab23eaae339a021e2
+baseline_main_sha = 2adc2b3ca1b7253beb1e1878596b697855b49389
 branch = cursor/wow-mtce-001-universal-trainer-e77f
 pr = 3039
 overall = WORKING_NOT_COMPLETE
 exact_head_verified_green = 3c370e7b03827b97af4e0d2972de5fa1c1b7e934
-current_tip = 31e0550052940fa6bea5f6a43a8818c517c0ae5b
+current_tip = ff5b50482ac4770b29c2b528dbadba57303fe8b6
 ci_tip_rollup = pre-sync tip green (Independent QA PASS + Release Authority PASS); post-sync CI pending push
 ci_skips = Mergify Merge Queue; WOW live deployed-SHA ancestry (observation)
 prior_verified_green = 3c370e7b03827b97af4e0d2972de5fa1c1b7e934
@@ -21,7 +21,7 @@ corpus_retrieve = OK sha256=b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247ca
 draft = false
 draft_to_ready = DISSOLVED (GraphQL markPullRequestReadyForReview; REST PATCH still 403)
 mergeable = MERGEABLE_AFTER_SYNC_PUSH
-mergeStateStatus = WAS_BEHIND; synchronized onto main e8e9158f via merge commit
+mergeStateStatus = synchronized onto main 2adc2b3ca (#3055 re-sync); behind_by=0
 merge_sha = null
 console_origin_tip = b07c62d657cf700492ebdfce95c155eb9ca7a5df
 console_live_url = https://wow-mtce-console.apps.grok.bot
