@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import sys
+from importlib.util import find_spec
 from pathlib import Path
 
+import pytest
 import yaml
 
 from v17.engineering_langgraph_runtime import langgraph_runtime_status
@@ -21,6 +24,15 @@ def _clear_runtime_env(monkeypatch):
         "WOW_DRY_RUN_ONLY",
     ):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_lean_runtime_fixture_does_not_import_the_web_stack():
+    if find_spec("fastapi") is not None:
+        pytest.skip("requires the dependency set of the lean control-plane workflow")
+
+    assert "api_prod_market_acceptance" not in sys.modules
+    assert "v17.team_event_bridge_runtime" not in sys.modules
+    assert "v17.multisport_team_event_bridges" not in sys.modules
 
 
 def test_langgraph_worker_runtime_is_disabled_and_non_executable_by_default(monkeypatch):
@@ -108,7 +120,7 @@ def test_render_worker_declares_fail_closed_langgraph_activation_contract():
 
     # Workers must follow the same protected-main CI admission as the web service.
     # Automatic deployment is not a substitute for an approved/verified release.
-    assert worker["autoDeployTrigger"] == "checksPass"
+    assert worker["autoDeployTrigger"] == "off"  # deployed only by wow-v17-required-checks-deploy
     web = next(service for service in manifest["services"] if service.get("name") == "wow-governed-probability-engine")
     assert web["autoDeployTrigger"] == worker["autoDeployTrigger"]
     assert worker["rootDir"] == web["rootDir"] == "artifacts/wow-engine"
@@ -124,4 +136,22 @@ def test_worker_requirements_pin_langgraph_and_postgres_checkpoint_ranges():
     text = REQUIREMENTS.read_text()
     assert "langgraph>=1.2.12,<2.0.0" in text
     assert "langgraph-checkpoint-postgres>=3.1.2,<4.0.0" in text
-    assert "opentelemetry-api>=1.45.0,<2.0.0" in text
+    assert "opentelemetry-api>=1.45.0,<1.46.0" in text
+
+
+def test_fastapi_native_telemetry_compatible_with_installed_opentelemetry():
+    if find_spec("fastapi") is None:
+        pytest.skip("requires web stack")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    probe = FastAPI()
+
+    @probe.get("/ping")
+    def _ping():
+        return {"ok": True}
+
+    with TestClient(probe) as client:
+        resp = client.get("/ping")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}

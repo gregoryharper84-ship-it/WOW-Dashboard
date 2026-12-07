@@ -16,6 +16,7 @@ publication, ranking, promotion, registration, or execution authority.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import re
 import sys
 from typing import Any, Callable, Mapping
 
@@ -307,6 +308,58 @@ def settle_nfl_scalar(
     return result
 
 
+# nflverse canonical game id, e.g. 2026_12_PHI_DAL. Other event ids (ESPN
+# numbers, probes) never select a season file.
+_CANONICAL_GAME_ID = re.compile(r"^(\d{4})_\d{2}_[A-Z]{2,3}_[A-Z]{2,3}$")
+
+
+def _settleable_first(
+    rows: list[dict[str, Any]],
+    *,
+    http_get: Callable[..., Any],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Order a bounded settlement batch so held rows cannot starve it.
+
+    Queue order only: a row whose player already has an official stat row for
+    its game goes ahead of rows that will hold. Holds are unchanged (a missing
+    player row still holds; never zero or void). Only canonical nflverse game
+    ids select a season file; rows of a season whose stats cannot be read keep
+    their kickoff order.
+    """
+    seasons: set[int] = set()
+    for row in rows:
+        if route_key(row.get("sport"), row.get("stat_type")) not in NFL_SUPPORTED:
+            continue
+        match = _CANONICAL_GAME_ID.match(str(row.get("event_id") or "").strip())
+        if match:
+            seasons.add(int(match.group(1)))
+    present: set[tuple[str, str]] = set()
+    games: set[str] = set()
+    for season in sorted(seasons):
+        try:
+            stats, _digest = nfl_hydration._cached_nflverse_rows(
+                season, http_get=http_get, now_ts=now.timestamp()
+            )
+        except Exception:  # noqa: BLE001 - an unreadable season only loses its own priority
+            continue
+        for stat in stats:
+            game_id = str(stat.get("game_id") or "").strip()
+            games.add(game_id)
+            present.add((game_id, nfl_hydration._name_key(_nfl_row_name(stat))))
+
+    def rank(row: Mapping[str, Any]) -> int:
+        if route_key(row.get("sport"), row.get("stat_type")) not in NFL_SUPPORTED:
+            return 1
+        game_id = str(row.get("event_id") or "").strip()
+        if game_id not in games:
+            return 1
+        name = nfl_hydration._name_key(str(row.get("player") or ""))
+        return 0 if (game_id, name) in present else 2
+
+    return sorted(rows, key=rank)
+
+
 def run_exact_route_settlement(
     req: settlement.ExactRouteSettlementRequest,
     *,
@@ -318,17 +371,24 @@ def run_exact_route_settlement(
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     requested_routes = settlement._parse_routes(req.routes)
     supported_requested = set(requested_routes) & set(settlement.SUPPORTED_SETTLEMENT_ROUTES)
+    # Do not import the NBA overlay here: importing it also installs it. Use
+    # the already-installed overlay, which owns the NBA-specific safeguards.
+    nba_overlay = sys.modules.get("v17.nba_prop_settlement_overlay")
+    nba_supported = getattr(settlement, "NBA_SUPPORTED", frozenset())
+    if nba_overlay is None or not nba_overlay.nba_final_boxscore_ready():
+        supported_requested.difference_update(nba_supported)
     predictions = scope_guard._eligible_forward_predictions(
         db,
         requested_routes=supported_requested,
         now=now,
-    )
+    ) if supported_requested else []
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
     existing = settlement._existing_outcomes(db, ids) if ids else set()
-    pending = [
-        row for row in predictions
-        if str(row.get("prediction_id")) not in existing
-    ][: req.limit]
+    pending = _settleable_first(
+        [row for row in predictions if str(row.get("prediction_id")) not in existing],
+        http_get=http_get,
+        now=now,
+    )[: req.limit]
     snapshot_ids = [
         str(row["source_snapshot_id"])
         for row in pending
@@ -364,6 +424,12 @@ def run_exact_route_settlement(
             result = settle_nfl_scalar(
                 prediction, snapshot, http_get=http_get, now=now
             )
+        elif nba_overlay is not None and key in nba_supported and callable(
+            getattr(settlement, "settle_nba_scalar", None)
+        ):
+            result = settlement.settle_nba_scalar(
+                prediction, snapshot, http_get=http_get, now=now
+            )
         else:
             result = {
                 "status": "EXACT_ROUTE_SETTLEMENT_ADAPTER_REQUIRED",
@@ -372,7 +438,14 @@ def run_exact_route_settlement(
 
         outcome = result.get("outcome") if isinstance(result.get("outcome"), dict) else None
         if outcome is not None:
-            settlement._persist_outcome(db, outcome)
+            if (
+                nba_overlay is not None
+                and key in nba_supported
+                and not nba_overlay.nba_final_boxscore_outcome_allowed(snapshot, outcome)
+            ):
+                result = nba_overlay.nba_final_boxscore_rights_hold()
+            else:
+                settlement._persist_outcome(db, outcome)
         results.append({
             "prediction_id": prediction_id,
             "route": route_token(*key),
