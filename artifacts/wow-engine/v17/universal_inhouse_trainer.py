@@ -878,9 +878,15 @@ def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str,
             training_mode=mode,
         )
     if mode in ELO_CHALLENGER_MODES:
-        return train_nba_team_event_elo_challenger(request)
+        receipt = train_nba_team_event_elo_challenger(request)
+        from v17.mtce_empirical_artifact_persist import attach_persistence_to_training_receipt
+
+        return attach_persistence_to_training_receipt(receipt, db=db)
     if mode in EMPIRICAL_MODES:
-        return train_nba_team_event_empirical_fixed_window(request)
+        receipt = train_nba_team_event_empirical_fixed_window(request)
+        from v17.mtce_empirical_artifact_persist import attach_persistence_to_training_receipt
+
+        return attach_persistence_to_training_receipt(receipt, db=db)
     if db is not None:
         from v17.certified_model_factory import prepare_candidate_evidence
 
@@ -1192,6 +1198,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rows-json", default="", help="optional training rows JSON path")
     parser.add_argument("--mode", default="OFFLINE_RESEARCH", help="training mode (default OFFLINE_RESEARCH)")
     parser.add_argument("--out", default="", help="optional receipt output path")
+    parser.add_argument(
+        "--persist",
+        action="store_true",
+        help="persist inert empirical/Elo candidates via existing SUPABASE_* service client",
+    )
     parser.add_argument("--inventory", action="store_true", help="print adapter inventory and exit")
     args = parser.parse_args(argv)
 
@@ -1215,11 +1226,35 @@ def main(argv: list[str] | None = None) -> int:
         rows=rows,
         mode=str(args.mode or "OFFLINE_RESEARCH"),
     )
-    receipt = run_training(request)
+    db = None
+    if args.persist:
+        from v17.mtce_empirical_artifact_persist import (
+            EmpiricalPersistError,
+            optional_service_role_db,
+        )
+
+        try:
+            db = optional_service_role_db()
+        except EmpiricalPersistError as exc:
+            hold = _receipt(
+                status="HOLD",
+                route=request.route,
+                source_head_sha=request.source_head_sha,
+                code=exc.code,
+                evidence={"persist_requested": True},
+            )
+            text = json.dumps(hold, indent=2, sort_keys=True)
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            print(text)
+            return 2
+    receipt = run_training(request, db=db)
     text = json.dumps(receipt, indent=2, sort_keys=True)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     print(text)
+    if args.persist and str((receipt.get("persistence") or {}).get("status") or "").startswith("HOLD"):
+        return 2
     return 0 if receipt.get("status") in {
         "RESEARCH_CANDIDATE_TRAINED",
         "EMPIRICAL_CANDIDATE_TRAINED",
