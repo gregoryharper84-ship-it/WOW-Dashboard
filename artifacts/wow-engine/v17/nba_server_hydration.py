@@ -5,6 +5,7 @@ No HTTP collector, source grant, scoring, or publication authority is added.
 The loader must return the original permitted scoreboard response bytes and
 capture metadata, not a projection or a request-supplied manifest.
 """
+from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -137,12 +138,46 @@ def _replay_optional_personnel(personnel_capture, *, package, freeze_time):
         return _default_unavailable_lineup_evidence()
 
 
+def _merge_confirmed_rotation(lineup_evidence, lineups_capture, *, package, freeze_time):
+    """Add PropLine confirmed starters (#1950) only on top of a CURRENT injury report.
+
+    Never downgrades or replaces an ESPN-confirmed rotation, never touches the
+    injury report, and moves the material-update timestamp only forward to the
+    verified capture time (which is <= the freeze by construction).
+    """
+    injury = lineup_evidence.get('injury_report') if isinstance(lineup_evidence, Mapping) else None
+    if (not isinstance(lineups_capture, Mapping)
+            or not isinstance(injury, Mapping) or injury.get('status') != 'CURRENT'
+            or str(lineup_evidence.get('expected_starters_rotation') or '').upper() == 'CONFIRMED'):
+        return lineup_evidence
+    required = {'body', 'sha256', 'source_http_date', 'capture_time'}
+    if not required <= lineups_capture.keys():
+        return lineup_evidence
+    from v17.nba_propline_lineup_loader import replay_propline_rotation
+    replay = replay_propline_rotation(
+        lineups_capture['body'], expected_sha256=lineups_capture['sha256'], package=package,
+        source_http_date=lineups_capture['source_http_date'],
+        capture_time=lineups_capture['capture_time'], freeze_time=freeze_time)
+    merged = {**lineup_evidence, 'rotation_receipt': replay.get('rotation_receipt')}
+    if replay.get('expected_starters_rotation') != 'CONFIRMED':
+        return merged
+    try:
+        latest = max(_time(lineup_evidence.get('latest_material_update_timestamp')),
+                     _time(replay['latest_material_update_timestamp']))
+    except (TypeError, ValueError, OverflowError, KeyError):
+        return lineup_evidence
+    return {**merged, 'expected_starters_rotation': 'CONFIRMED',
+            'latest_material_update_timestamp': latest.isoformat()}
+
+
 def assemble_hydration(db, req, *, source_authorized, load_capture,
                        build_features, bind_features, attest_features,
                        clock=lambda: datetime.now(timezone.utc),
                        required_attestation_policy=None,
                        personnel_authorized=False,
-                       load_personnel=None):
+                       load_personnel=None,
+                       observe_lineups=None,
+                       load_lineups=None):
     """Compose trusted server dependencies; no source = no usable package.
 
     Production composition must bind build_features to the existing canonical
@@ -167,6 +202,12 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
             personnel_capture = load_personnel(package)
         except Exception:
             personnel_capture = None
+    lineups_capture = None
+    if personnel_authorized is True and personnel_capture is not None and callable(load_lineups):
+        try:
+            lineups_capture = load_lineups(package)
+        except Exception:
+            lineups_capture = None
     freeze = _time(clock())
     manifest, replay = replay_scoreboard(capture['body'], expected_sha256=capture['sha256'],
                                          package=package, source_http_date=capture['source_http_date'],
@@ -216,8 +257,18 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
         if personnel_authorized is True and personnel_capture is not None
         else _default_unavailable_lineup_evidence()
     )
+    lineup_evidence = _merge_confirmed_rotation(lineup_evidence, lineups_capture,
+                                                package=package, freeze_time=freeze)
     result = {**attested, 'feature_audit':{**audit,'server_owned':True},
               'probability_publishable':False,'rank_eligible':False,'can_execute':False}
+    if personnel_authorized is True and callable(observe_lineups):
+        # Observe-only (#1950), after the freeze and every evidence check, on a
+        # deep copy: the probe cannot shift chronology, mutate the package or
+        # reach lineup_evidence. Production runs it off the request thread.
+        try:
+            observe_lineups(deepcopy(dict(package)))
+        except Exception:
+            pass
     return {'feature_package':result,'source_snapshot_id':result['source_snapshot_id'],
             'lineup_evidence':lineup_evidence}
 
@@ -253,7 +304,21 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture,
                               attest_features=_attest_nba_observation,
                               required_attestation_policy=NBA_OBSERVATION_POLICY,
                               personnel_authorized=personnel_authorized,
-                              load_personnel=load_personnel)
+                              load_personnel=load_personnel,
+                              observe_lineups=_observe_propline_lineups,
+                              load_lineups=_load_propline_lineups)
+
+
+def _load_propline_lineups(package):
+    from v17.nba_propline_lineup_loader import load_propline_lineups_capture
+    return load_propline_lineups_capture(package)
+
+
+def _observe_propline_lineups(package):
+    from threading import Thread
+    from v17.nba_propline_lineup_probe import observe_nba_propline_lineups
+    Thread(target=observe_nba_propline_lineups, args=(package,),
+           name="wow-nba-propline-lineup-probe", daemon=True).start()
 
 
 def _attest_nba_observation(db, package, *, now=None):

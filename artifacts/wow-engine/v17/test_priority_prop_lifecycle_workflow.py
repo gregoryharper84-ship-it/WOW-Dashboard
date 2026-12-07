@@ -100,3 +100,17 @@ def test_source_heavy_prop_workflows_share_one_production_concurrency_group():
         assert expected in text, path
         assert "cancel-in-progress: false" in text, path
 
+
+
+def test_settlement_summary_reads_the_endpoint_result_keys():
+    # The endpoint returns run_exact_route_settlement() output; the summary
+    # printed null for every run while it read `considered` / `settled`.
+    repo_root = Path(__file__).resolve().parents[3]
+    text = (repo_root / ".github" / "workflows" / "wow-v17-priority-prop-lifecycle.yml").read_text()
+    source = (Path(__file__).resolve().parent / "prop_exact_route_settlement.py").read_text()
+
+    for key in ("pending_predictions_considered", "settled_or_voided", "held"):
+        assert f'"{key}":' in source
+        assert f"payload.get('{key}')" in text
+    assert "payload.get('considered')" not in text
+    assert "payload.get('settled')" not in text

@@ -48,6 +48,23 @@ GITHUB_ACTIONS_APP_ID = 15368  # only source trusted for workflow evidence check
 CHANGE_IMPACT_CHECK = "WOW V17 change impact gate"
 TRUSTED_GOVERNANCE_CHECK = "Trusted exact-head engineering governance"
 QA_EVIDENCE_CHECKS = (*REQUIRED_REGRESSION_CHECKS, CHANGE_IMPACT_CHECK)
+# Permanent provider-advisory path: external Gemini/inference is optional evidence.
+# Deterministic exact-head verification may PASS without a review artifact; a
+# genuine semantic REJECT still HOLDs. Do not collapse this into zero_credit.
+QA_REVIEW_POLICY_MODES = frozenset({
+    "legacy", "independent", "canary", "zero_credit", "provider_advisory",
+})
+MANDATORY_SOURCE_REVIEW_MODES = frozenset({"independent", "canary"})
+# provider_advisory may omit inference entirely. Only verified zero-result
+# inventory (or authenticated transport/token unavailability before a review
+# exists) may collapse to advisory absence. Duplicate inventory, download
+# failures against a known receipt, inventory-cap errors, provenance/digest
+# failures, and any other SourceReviewError remain blocking evidence errors.
+ADVISORY_ABSENT_SOURCE_REVIEW_REASONS = frozenset({
+    "SOURCE_REVIEW_ARTIFACT_MISSING",
+    "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
+    "SOURCE_REVIEW_GITHUB_TOKEN_MISSING",
+})
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_PAGES = 10
 PER_PAGE = 100
@@ -268,6 +285,7 @@ def gather(
     if status != 200 or not isinstance(pr, dict) or not (pr.get("head") or {}).get("sha"):
         errors.append(f"PULL_REQUEST_UNREADABLE:{status}")
         pr = {}
+    base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
     ev["pr"] = {
         "number": pr.get("number"),
         "body": pr.get("body"),
@@ -275,7 +293,8 @@ def gather(
         "head_sha": (pr.get("head") or {}).get("sha"),
         "head_ref": (pr.get("head") or {}).get("ref"),
         "head_repo": ((pr.get("head") or {}).get("repo") or {}).get("full_name"),
-        "base_ref": (pr.get("base") or {}).get("ref"),
+        "base_ref": base.get("ref"),
+        "base_sha": base.get("sha"),
         "author": (pr.get("user") or {}).get("login"),
         "author_id": (pr.get("user") or {}).get("id"),
         "changed_files": pr.get("changed_files"),
@@ -288,6 +307,7 @@ def gather(
     ev["files"] = []
     ev["source_review_paths"] = []
     ev["zero_credit_disallowed_file_operations"] = []
+    diff_rows: list[dict[str, Any]] = []
     for entry in files:
         if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str) or not entry["filename"]:
             errors.append("FILES_PATH_INVALID")
@@ -302,6 +322,15 @@ def gather(
                 ev["files"].append(origin)
             else:
                 errors.append("FILES_RENAME_ORIGIN_MISSING")
+        if isinstance(entry.get("patch"), str):
+            diff_rows.append({
+                "filename": entry["filename"],
+                "previous_filename": entry.get("previous_filename"),
+                "status": entry.get("status"),
+                "patch": entry.get("patch"),
+                "additions": entry.get("additions"),
+                "deletions": entry.get("deletions"),
+            })
     if isinstance(ev["pr"]["changed_files"], int) and len(files) < ev["pr"]["changed_files"]:
         errors.append("FILES_TRUNCATED")
     head = ev["pr"]["head_sha"] or expected_head
@@ -321,43 +350,129 @@ def gather(
     ev["qa_review_policy"] = qa_review_policy
     ev["current_review_active"] = current_review_active
     ev["zero_credit_enabled"] = zero_credit_enabled
+    mode = None
+    decision_producer_run_id: int | None = None
+    decision_producer_run_attempt: int | None = None
     if qa_review_policy is not None:
         mode = qa_review_policy.get("mode") if isinstance(qa_review_policy, dict) else None
-        if mode not in {"legacy", "independent", "canary", "zero_credit"}:
+        if mode not in QA_REVIEW_POLICY_MODES:
             errors.append("QA_REVIEW_POLICY_MODE_INVALID")
         else:
-            independent_review_active = mode in {"independent", "canary"}
+            # Mandatory semantic review only for independent/canary. provider_advisory
+            # keeps independent_review_active=False so missing inference is not a HOLD.
+            independent_review_active = mode in MANDATORY_SOURCE_REVIEW_MODES
+            # Current QA policy authenticates the *decision* producer only.
+            # Do not substitute that run/attempt for the semantic source-review
+            # producer; same-evidence discovery binds those separately.
             source = qa_review_policy.get("source") or {}
             try:
-                source_review_run_id = int(source.get("run_id"))
-                source_review_run_attempt = source.get("run_attempt")
+                decision_producer_run_id = int(source.get("run_id"))
+                decision_producer_run_attempt = int(source.get("run_attempt"))
             except (TypeError, ValueError):
                 errors.append("QA_REVIEW_POLICY_RUN_ID_INVALID")
+    ev["qa_decision_producer"] = {
+        "run_id": decision_producer_run_id,
+        "run_attempt": decision_producer_run_attempt,
+    }
     ev["independent_review_active"] = independent_review_active
-    if independent_review_active:
-        if source_review_data is not None:
-            ev["source_review"] = {
-                **source_review_data,
-                "producer_context": source_review_producer_context,
-            }
-        else:
-            try:
-                resolver = source_review_resolver or _source_review_module.resolve_current_source_review
-                ev["source_review"] = resolver(
-                    repository=repo,
-                    pr_number=pr_number,
-                    head_sha=str(ev["pr"]["head_sha"] or ""),
-                    head_ref=str(ev["pr"]["head_ref"] or ""),
-                    token=os.environ.get("GH_TOKEN", ""),
-                    expected_file_paths=ev["source_review_paths"],
-                    expected_workflow_run_id=source_review_run_id,
-                    expected_workflow_run_attempt=source_review_run_attempt,
-                )
-            except _source_review_module.SourceReviewError as exc:
-                ev["source_review"] = None
-                errors.append(f"SOURCE_REVIEW_UNAVAILABLE:{exc}")
-    else:
+    # Attach source-review evidence for mandatory modes and for provider_advisory.
+    # provider_advisory is selected from qa_review_policy.mode above; it is not an
+    # elif of `qa_review_policy is not None` and remains reachable whenever that
+    # policy mode is present. Absence is tolerated only in advisory mode.
+    attach_source_review = independent_review_active or mode == "provider_advisory"
+    if not attach_source_review:
         ev["source_review"] = None
+        return ev
+    if source_review_data is not None:
+        ev["source_review"] = {
+            **source_review_data,
+            "producer_context": source_review_producer_context,
+        }
+        return ev
+    try:
+        if source_review_resolver is not None:
+            ev["source_review"] = source_review_resolver(
+                repository=repo,
+                pr_number=pr_number,
+                head_sha=str(ev["pr"]["head_sha"] or ""),
+                head_ref=str(ev["pr"]["head_ref"] or ""),
+                token=os.environ.get("GH_TOKEN", ""),
+                expected_file_paths=ev["source_review_paths"],
+                expected_workflow_run_id=source_review_run_id,
+                expected_workflow_run_attempt=source_review_run_attempt,
+            )
+        elif source_review_run_id is not None:
+            # Explicit semantic-producer pin (tests / recovery). Never forged
+            # from the current decision-policy run id alone.
+            ev["source_review"] = _source_review_module.resolve_current_source_review(
+                repository=repo,
+                pr_number=pr_number,
+                head_sha=str(ev["pr"]["head_sha"] or ""),
+                head_ref=str(ev["pr"]["head_ref"] or ""),
+                token=os.environ.get("GH_TOKEN", ""),
+                expected_file_paths=ev["source_review_paths"],
+                expected_workflow_run_id=source_review_run_id,
+                expected_workflow_run_attempt=source_review_run_attempt,
+            )
+        else:
+            # Release/remote path: discover authenticated same-evidence prior
+            # semantic producers via QA runs + policy receipts + exact-name
+            # artifact verification. Current decision producer stays separate.
+            base_sha = str(ev["pr"].get("base_sha") or "")
+            head_ref = str(ev["pr"].get("head_ref") or "")
+            if not SHA_RE.match(base_sha):
+                raise _source_review_module.SourceReviewError("SOURCE_REVIEW_BASE_SHA_INVALID")
+            if mode is None:
+                raise _source_review_module.SourceReviewError(
+                    "SOURCE_REVIEW_POLICY_MODE_REQUIRED"
+                )
+            try:
+                _, diff_sha256 = _source_review_module.canonical_diff(
+                    diff_rows, expected_count=ev["pr"].get("changed_files"),
+                )
+            except _source_review_module.SourceReviewError as diff_exc:
+                raise _source_review_module.SourceReviewError(
+                    f"SOURCE_REVIEW_DIFF_UNAVAILABLE:{diff_exc}"
+                ) from diff_exc
+            discovered = _source_review_module.discover_same_evidence_source_review(
+                repository=repo,
+                pr_number=pr_number,
+                head_sha=str(ev["pr"]["head_sha"] or ""),
+                head_ref=head_ref,
+                base_sha=base_sha,
+                diff_sha256=diff_sha256,
+                policy_mode=str(mode),
+                token=os.environ.get("GH_TOKEN", ""),
+                current_run_id=decision_producer_run_id,
+                expected_file_paths=ev["source_review_paths"],
+            )
+            disposition = discovered.get("disposition")
+            if disposition == "reuse":
+                ev["source_review"] = {
+                    "artifact_id": discovered["artifact_id"],
+                    "artifact": discovered["artifact"],
+                    "run": discovered["run"],
+                    "producer_context": False,
+                    "semantic_producer": discovered.get("semantic_producer"),
+                    "evidence_identity": discovered.get("evidence_identity"),
+                    "reused": True,
+                }
+            elif disposition == "absent":
+                raise _source_review_module.SourceReviewError(
+                    str(discovered.get("reason") or "SOURCE_REVIEW_ARTIFACT_MISSING")
+                )
+            else:
+                raise _source_review_module.SourceReviewError(
+                    str(discovered.get("reason") or "SOURCE_REVIEW_ARTIFACT_CONFLICT")
+                )
+    except _source_review_module.SourceReviewError as exc:
+        ev["source_review"] = None
+        reason = str(exc)
+        if independent_review_active or reason not in ADVISORY_ABSENT_SOURCE_REVIEW_REASONS:
+            # Mandatory modes always record unavailability. Advisory mode also
+            # records invalid checksum/provenance/diff inventory — only true
+            # absence collapses to a silent omit.
+            errors.append(f"SOURCE_REVIEW_UNAVAILABLE:{exc}")
     return ev
 
 
@@ -784,9 +899,17 @@ def qa_findings(ev: dict, *, governance_files: frozenset[str] | None = None) -> 
     if not isinstance(review_active, bool):
         findings.append("QA_REVIEW_POLICY_INVALID")
     source_review = ev.get("source_review")
-    if review_active and not isinstance(source_review, dict):
+    policy = ev.get("qa_review_policy")
+    policy_mode = policy.get("mode") if isinstance(policy, dict) else None
+    # Mandatory modes require a review artifact. provider_advisory may omit it,
+    # but when an artifact is present it is still validated and REJECT still HOLDs.
+    require_source_review = review_active is True
+    validate_source_review = require_source_review or (
+        policy_mode == "provider_advisory" and isinstance(source_review, dict)
+    )
+    if require_source_review and not isinstance(source_review, dict):
         findings.append("QA_INDEPENDENT_SOURCE_REVIEW_MISSING")
-    elif review_active and isinstance(source_review, dict):
+    elif validate_source_review and isinstance(source_review, dict):
         try:
             if not isinstance(source_review.get("artifact_id"), int) or isinstance(
                 source_review.get("artifact_id"), bool
@@ -823,12 +946,11 @@ def qa_findings(ev: dict, *, governance_files: frozenset[str] | None = None) -> 
     files = ev.get("files") or []
     if not files:
         findings.append("QA_FILES_EMPTY")
-    policy = ev.get("qa_review_policy")
     if policy is not None:
         mode = policy.get("mode") if isinstance(policy, dict) else None
         target = policy.get("target") if isinstance(policy, dict) else None
         scope = policy.get("canary_scope") if isinstance(policy, dict) else None
-        if mode not in {"legacy", "independent", "canary", "zero_credit"}:
+        if mode not in QA_REVIEW_POLICY_MODES:
             findings.append("QA_REVIEW_POLICY_MODE_INVALID")
         elif mode == "zero_credit":
             # The protected-main certifier owns the narrow R-class allowlist.
@@ -855,6 +977,16 @@ def qa_findings(ev: dict, *, governance_files: frozenset[str] | None = None) -> 
                 findings.append("QA_REVIEW_POLICY_MODE_CONFLICT")
             if ev.get("current_review_active") is True:
                 findings.append("QA_REVIEW_POLICY_LEGACY_AFTER_ACTIVATION")
+        elif mode == "provider_advisory":
+            # External inference is advisory: mandatory review flag must stay false.
+            if ev.get("independent_review_active") is not False:
+                findings.append("QA_REVIEW_POLICY_MODE_CONFLICT")
+            if not isinstance(target, dict) or (
+                target.get("pr_number") != ev.get("pr_number")
+                or target.get("head_sha") != head
+                or target.get("head_ref") != (pr.get("head_ref") or "")
+            ):
+                findings.append("QA_REVIEW_POLICY_TARGET_MISMATCH")
         else:
             if ev.get("independent_review_active") is not True:
                 findings.append("QA_REVIEW_POLICY_MODE_CONFLICT")
@@ -905,7 +1037,7 @@ def release_findings(ev: dict, *, qa_app_id: str, release_app_id: str,
     policy = ev.get("qa_review_policy")
     if not isinstance(policy, dict):
         findings.append("RELEASE_QA_REVIEW_POLICY_MISSING")
-    elif policy.get("mode") not in {"legacy", "independent", "canary", "zero_credit"}:
+    elif policy.get("mode") not in QA_REVIEW_POLICY_MODES:
         findings.append("RELEASE_QA_REVIEW_POLICY_INVALID")
     head = str((ev.get("pr") or {}).get("head_sha") or "")
     runs = ev.get("check_runs") or []
@@ -919,21 +1051,48 @@ def release_findings(ev: dict, *, qa_app_id: str, release_app_id: str,
     return sorted(set(findings))
 
 
+def _pass_summary(ev: dict) -> str:
+    """Honest PASS text: never claim semantic review when the artifact is absent."""
+    mode = (ev.get("qa_review_policy") or {}).get("mode")
+    if mode == "zero_credit":
+        return (
+            "ZERO-CREDIT DETERMINISTIC QA ONLY; no semantic/adversarial source review "
+            "performed. Exact-head evidence satisfied. No merge/deploy authority. "
+            "can_execute=false."
+        )
+    if mode == "provider_advisory":
+        source_review = ev.get("source_review")
+        artifact = source_review.get("artifact") if isinstance(source_review, dict) else None
+        review = artifact.get("review") if isinstance(artifact, dict) else None
+        if isinstance(review, dict) and review.get("decision") == "PASS":
+            return (
+                "PROVIDER-ADVISORY QA: deterministic exact-head evidence satisfied; "
+                "advisory source-review PASS present (not merge/deploy authority; "
+                "not an independent semantic-review authority). can_execute=false."
+            )
+        return (
+            "PROVIDER-ADVISORY DETERMINISTIC QA; external inference advisory/absent; "
+            "no semantic review claimed. Exact-head evidence satisfied. "
+            "No merge/deploy authority. can_execute=false."
+        )
+    return (
+        "All exact-head conditions satisfied. Evidence only: not merge, deployment or "
+        "probability authority. can_execute=false."
+    )
+
+
 def decision(kind: str, findings: list[str], ev: dict) -> dict[str, Any]:
     # Always published at the SHA that was evaluated. A stale trigger therefore marks
     # only the superseded commit and can never overwrite the current head's check.
     head = ev.get("expected_head_sha")
     passed = not findings
-    no_api = (ev.get("qa_review_policy") or {}).get("mode") == "zero_credit"
     return {
         "check_name": QA_CHECK if kind == "qa" else RELEASE_CHECK,
         "head_sha": head,
         "conclusion": "success" if passed else "failure",
         "findings": findings,
         "title": ("PASS" if passed else f"HOLD: {len(findings)} finding(s)") + f" at {str(head)[:12]}",
-        "summary": (("ZERO-CREDIT DETERMINISTIC QA ONLY; no semantic/adversarial source review performed. Exact-head evidence satisfied. No merge/deploy authority. can_execute=false." if no_api else
-                     "All exact-head conditions satisfied. Evidence only: not merge, deployment or "
-                     "probability authority. can_execute=false.") if passed else
+        "summary": (_pass_summary(ev) if passed else
                     "Typed findings:\n" + "\n".join(f"- `{f}`" for f in findings) +
                     "\n\nFail-closed. can_execute=false."),
         "merge_or_release_authorized": False,

@@ -316,8 +316,8 @@ jobs:
           if payload.get('automatic_certification') is not False: raise SystemExit(f'{sport}: settlement automatic certification must remain disabled')
           if payload.get('automatic_promotion') is not False: raise SystemExit(f'{sport}: settlement automatic promotion must remain disabled')
           print(json.dumps({
-              'sport':sport,'settlement_considered':payload.get('considered'),
-              'settled':payload.get('settled'),'held':payload.get('held'),'can_execute':False,
+              'sport':sport,'settlement_considered':payload.get('pending_predictions_considered'),
+              'settled':payload.get('settled_or_voided'),'held':payload.get('held'),'can_execute':False,
           }, sort_keys=True))
           PY
           fi
