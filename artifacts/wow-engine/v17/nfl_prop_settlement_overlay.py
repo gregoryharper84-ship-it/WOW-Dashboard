@@ -243,6 +243,7 @@ def _roster_dnp_decision(
     player_name: str,
     http_get: Callable[..., Any],
     now: datetime,
+    roster_loader: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Classify a missing stat row by the official weekly roster. Never raises."""
     parts = _CANONICAL_GAME_PARTS.match(canonical_game_id)
@@ -250,7 +251,8 @@ def _roster_dnp_decision(
         return {"roster_decision": "HOLD", "roster_blocker": "NFL_ROSTER_GAME_IDENTITY_UNPARSEABLE"}
     week, teams = int(parts.group(2)), (parts.group(3), parts.group(4))
     try:
-        index, digest = _cached_weekly_roster(season, http_get=http_get, now_ts=now.timestamp())
+        index, digest = (roster_loader or _cached_weekly_roster)(
+            season, http_get=http_get, now_ts=now.timestamp())
     except Exception as exc:  # noqa: BLE001 - a roster failure only keeps the hold
         return {"roster_decision": "HOLD", "roster_blocker": "NFL_WEEKLY_ROSTER_SOURCE_UNAVAILABLE",
                 "roster_error_type": type(exc).__name__}
@@ -422,10 +424,10 @@ def _settleable_first(
     """Order a bounded settlement batch so held rows cannot starve it.
 
     Queue order only: a row whose player already has an official stat row for
-    its game goes ahead of rows that will hold. Holds are unchanged (a missing
-    player row still holds; never zero or void). Only canonical nflverse game
-    ids select a season file; rows of a season whose stats cannot be read keep
-    their kickoff order.
+    its game goes first; a row with positive inactive roster evidence goes next.
+    Unknown/non-NFL rows retain their relative kickoff order; known missing-stat
+    rows without positive roster evidence go last. Ranking never settles a row;
+    exact finality, snapshot identity and DNP rules still run before persistence.
     """
     seasons: set[int] = set()
     for row in rows:
@@ -448,14 +450,39 @@ def _settleable_first(
             games.add(game_id)
             present.add((game_id, nfl_hydration._name_key(_nfl_row_name(stat))))
 
+    # Bound roster reads to one attempt per season, including source failures.
+    roster_reads: dict[int, Any] = {}
+
+    def load_roster_once(season: int, **kwargs: Any):
+        if season not in roster_reads:
+            try:
+                roster_reads[season] = _cached_weekly_roster(season, **kwargs)
+            except Exception:
+                roster_reads[season] = None
+        data = roster_reads[season]
+        if data is None:
+            raise ValueError("NFL_WEEKLY_ROSTER_SOURCE_UNAVAILABLE")
+        return data
+
     def rank(row: Mapping[str, Any]) -> int:
         if route_key(row.get("sport"), row.get("stat_type")) not in NFL_SUPPORTED:
-            return 1
+            return 2
         game_id = str(row.get("event_id") or "").strip()
         if game_id not in games:
-            return 1
+            return 2
         name = nfl_hydration._name_key(str(row.get("player") or ""))
-        return 0 if (game_id, name) in present else 2
+        if (game_id, name) in present:
+            return 0
+        match = _CANONICAL_GAME_ID.fullmatch(game_id)
+        if match and name:
+            roster = _roster_dnp_decision(
+                canonical_game_id=game_id, season=int(match.group(1)),
+                player_name=str(row.get("player") or ""), http_get=http_get,
+                now=now, roster_loader=load_roster_once,
+            )
+            if roster.get("roster_decision") == "VOID":
+                return 1
+        return 3
 
     return sorted(rows, key=rank)
 

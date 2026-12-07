@@ -108,3 +108,71 @@ def test_void_counts_as_settled_or_voided_in_the_batch(monkeypatch):
         db=object(), http_get=_get(roster_text=_roster(("SF", "INA", "Test Player", 4))), now=NOW)
     assert result["settled_or_voided"] == 1 and result["held"] == 0
     assert len(written) == 1 and written[0]["void"] is True
+
+
+def _priority_row(name, **overrides):
+    return {**_prediction("RECEIVING_YARDS"), "prediction_id": name,
+            "player": name, **overrides}
+
+
+def test_queue_prioritizes_stat_then_positive_dnp_without_reclassifying_holds():
+    rows = [_priority_row("Active Player"), _priority_row("Unknown", event_id="401872947"),
+            _priority_row("Ambiguous"), _priority_row("Absent"), _priority_row("Wrong Week"),
+            _priority_row("Wrong Team"), _priority_row("Inactive"), _priority_row("Stat Player")]
+    roster = _roster(("SF", "ACT", "Active Player", 4),
+                     ("SF", "INA", "Ambiguous", 4), ("ARI", "ACT", "Ambiguous", 4),
+                     ("SF", "INA", "Wrong Week", 3), ("KC", "INA", "Wrong Team", 4),
+                     ("SF", "INA", "Inactive", 4))
+    calls = []
+    ordered = nfl_overlay._settleable_first(rows, http_get=_get(
+        roster_text=roster, stats_player="Stat Player", calls=calls), now=NOW)
+    assert [row["player"] for row in ordered] == [
+        "Stat Player", "Inactive", "Unknown", "Active Player", "Ambiguous",
+        "Absent", "Wrong Week", "Wrong Team"]
+    assert sum("weekly_rosters" in url for url in calls) == 1
+
+
+def test_queue_roster_failure_is_bounded_and_preserves_existing_order():
+    rows = [_priority_row("Active Player"), _priority_row("Inactive"),
+            _priority_row("Unknown", event_id="401872947")]
+    calls = []
+    ordered = nfl_overlay._settleable_first(rows, http_get=_get(
+        roster_status=404, calls=calls), now=NOW)
+    assert [row["player"] for row in ordered] == ["Unknown", "Active Player", "Inactive"]
+    assert sum("weekly_rosters" in url for url in calls) == 1
+
+
+def test_queue_stat_only_never_fetches_roster():
+    calls = []
+    rows = [_priority_row("Stat Player")]
+    assert nfl_overlay._settleable_first(rows, http_get=_get(
+        stats_player="Stat Player", calls=calls), now=NOW) == rows
+    assert not any("weekly_rosters" in url for url in calls)
+
+
+def test_positive_dnp_no_longer_starved_by_earlier_holds(monkeypatch):
+    import v17.prop_exact_route_settlement as settlement
+    import v17.prop_exact_route_settlement_scope_guard as scope_guard
+
+    rows = [_priority_row("Active Player"), _priority_row("Unknown", event_id="401872947"),
+            _priority_row("Inactive")]
+    snapshots = {}
+    for row in rows:
+        row["source_snapshot_id"] = row["prediction_id"]
+        snap = _snapshot()
+        snap["role_status"] = dict(snap["role_status"], player=row["player"])
+        snapshots[row["prediction_id"]] = snap
+    written = []
+    monkeypatch.setattr(scope_guard, "_eligible_forward_predictions", lambda db, **kw: rows)
+    monkeypatch.setattr(settlement, "_existing_outcomes", lambda db, ids: set())
+    monkeypatch.setattr(settlement, "_snapshots", lambda db, ids: {i: snapshots[i] for i in ids})
+    monkeypatch.setattr(settlement, "_persist_outcome", lambda db, outcome: written.append(outcome))
+    result = nfl_overlay.run_exact_route_settlement(
+        settlement.ExactRouteSettlementRequest(routes=["NFL:RECEIVING_YARDS"], limit=1),
+        db=object(), http_get=_get(roster_text=_roster(
+            ("SF", "ACT", "Active Player", 4), ("SF", "INA", "Inactive", 4))), now=NOW)
+    assert result["pending_predictions_considered"] == 1
+    assert result["settled_or_voided"] == 1 and result["held"] == 0
+    assert result["results"][0]["prediction_id"] == "Inactive"
+    assert len(written) == 1 and written[0]["void"] is True
+    assert result["can_execute"] is False
