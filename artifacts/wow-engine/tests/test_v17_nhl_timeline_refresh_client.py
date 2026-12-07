@@ -19,6 +19,7 @@ def test_declared_daily_protected_main_refresh_uses_existing_workflow():
     wf = yaml.safe_load(WF.read_text())
     content = WF.read_text()
     assert '15 11 * * *' in content
+    assert '30 22 * * *' in content
     job = wf["jobs"]["refresh-timeline"]
     assert "github.ref == 'refs/heads/main'" in str(job["if"])
     assert job["permissions"]["id-token"] == "write"
