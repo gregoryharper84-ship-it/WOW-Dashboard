@@ -1,0 +1,603 @@
+"""Persist and surface the NBA candidate's immutable corpus identity.
+
+The hardened certification bridge refuses any candidate whose binding is
+incomplete, and a candidate-scoped replay can only bind when the *expected*
+ordered-corpus fingerprint equals the corpus the replay observes. Two fields of
+that identity had no producer anywhere in the repository, so every real NBA
+candidate resolved to ``CANDIDATE_BINDING_INCOMPLETE`` even after the bridge and
+replay defects were fixed:
+
+    ordered_corpus_manifest_sha256   expected ordered-corpus fingerprint
+    calibrator_id                    calibrator row the artifact was fit with
+
+This module is that producer. It reads the governed corpus with the replay's own
+reader and recomputes the fingerprint with the replay's own function, so an
+expectation produced here is reproducible by the replay by construction. It
+refuses to write anything it cannot prove and refuses to surface a partial
+identity: an incomplete binding is reported as a typed HOLD, never filled in.
+
+Scope limits, deliberately:
+
+* Only writes ``calibrator_id`` and ``ordered_corpus_manifest_sha256``. It does
+  not invent a training dataset hash or a code hash — those remain separate
+  blockers (``CANDIDATE_DATASET_HASH_MISSING`` / ``CANDIDATE_CODE_HASH_MISSING``)
+  because their canonical definition is a provenance decision, not plumbing.
+* No probability, calibration, promotion, ranking or publication behaviour is
+  touched. ``can_execute`` stays false.
+
+NBA only, which is the only lane with a candidate-bound certification replay.
+"""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+from typing import Any, Mapping
+
+from v17.nba_team_event_certification_replay import (
+    CALIBRATOR_FIELDS,
+    CALIBRATOR_TABLE,
+    CAN_EXECUTE as REPLAY_CAN_EXECUTE,
+    REQUIRED_CANDIDATE_BINDING_KEYS,
+    candidate_binding_complete,
+    load_governed_corpus,
+    ordered_corpus_manifest_sha256,
+)
+
+CAN_EXECUTE = False
+PRODUCER_VERSION = "V17_NBA_CANDIDATE_BINDING_PRODUCER_V1"
+SUPPORTED_SPORT = "NBA"
+ROUTE_KEY = "NBA.TEAM_EVENT.WINNER"
+ROUTE = {"sport": "NBA", "surface": "TEAM_EVENT", "market": "WINNER"}
+
+ARTIFACT_TABLE = "wow_basketball_team_event_model_artifacts"
+# The two producer-owned columns are appended to the replay's own artifact field
+# list so both paths read the same row shape.
+ARTIFACT_FIELDS = (
+    "artifact_id,sport,model_family,model_artifact_version,feature_schema_version,"
+    "artifact_format,artifact_payload,artifact_checksum,training_row_count,train_start_date,"
+    "train_end_date,holdout_row_count,holdout_brier,holdout_log_loss,holdout_accuracy,"
+    "promoted,active,certified_at,created_at,"
+    "calibrator_id,ordered_corpus_manifest_sha256"
+)
+
+# Fail closed if the replay ever stops being the authority for these.
+assert REPLAY_CAN_EXECUTE is False
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _is_sha256(value: Any) -> bool:
+    """Same acceptance rule the replay applies to identity digests."""
+    token = _text(value).lower()
+    return len(token) == 64 and all(char in "0123456789abcdef" for char in token)
+
+
+def _sha256_sorted(payload: Mapping[str, Any]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _select(
+    db: Any,
+    table: str,
+    fields: str,
+    filters: Mapping[str, Any],
+    *,
+    order_by: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    query = db.table(table).select(fields)
+    for field, value in filters.items():
+        query = query.eq(field, value)
+    if order_by:
+        query = query.order(order_by, desc=True)
+    if limit is not None:
+        query = query.limit(limit)
+    result = query.execute()
+    rows = getattr(result, "data", None)
+    if not isinstance(rows, list):
+        raise ValueError("NBA_CANDIDATE_BINDING_RESPONSE_INVALID:" + table)
+    if any(not isinstance(row, Mapping) for row in rows):
+        raise ValueError("NBA_CANDIDATE_BINDING_ROW_INVALID:" + table)
+    return [dict(row) for row in rows]
+
+
+def calibrator_digest(calibrator_row: Mapping[str, Any]) -> str:
+    """Content digest of a calibrator row — identical to the replay's own rule.
+
+    The replay compares the candidate's expected ``calibrator_digest`` against
+    the digest it computes from this same row, so the producer must hash exactly
+    the same field set.
+    """
+    return _sha256_sorted(
+        {
+            key: calibrator_row.get(key)
+            for key in (
+                "calibrator_id",
+                "sport",
+                "calibrator_version",
+                "model_artifact_version",
+                "calibration_method",
+                "coefficients",
+                "calibration_row_count",
+                "brier",
+                "log_loss",
+                "ece",
+                "calibration_bias",
+            )
+        }
+    )
+
+
+def _corpus_blockers(
+    games: list[dict[str, Any]],
+    features: list[dict[str, Any]],
+) -> list[str]:
+    """Refuse any corpus the replay could not fingerprint unambiguously."""
+    blockers: list[str] = []
+    game_ids = [_text(row.get("game_id")) for row in games]
+    feature_ids = [_text(row.get("game_id")) for row in features]
+    if not game_ids:
+        blockers.append("CANDIDATE_CORPUS_EMPTY")
+    if not feature_ids:
+        blockers.append("CANDIDATE_CORPUS_FEATURES_EMPTY")
+    if "" in game_ids or "" in feature_ids:
+        blockers.append("CANDIDATE_CORPUS_GAME_ID_MISSING")
+    if len(set(game_ids)) != len(game_ids):
+        blockers.append("CANDIDATE_CORPUS_DUPLICATE_GAME_IDS")
+    if len(set(feature_ids)) != len(feature_ids):
+        blockers.append("CANDIDATE_CORPUS_DUPLICATE_FEATURE_IDS")
+    if set(feature_ids) - set(game_ids):
+        blockers.append("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    return blockers
+
+
+def _resolve(
+    db: Any,
+    model_artifact_version: str,
+    sport: str,
+) -> dict[str, Any]:
+    """Read everything needed to bind, without writing anything."""
+    resolved: dict[str, Any] = {
+        "blockers": [],
+        "artifact_row": None,
+        "calibrator_row": None,
+        "games": [],
+        "features": [],
+        "observed_manifest": "",
+        "stored_manifest": "",
+        "stored_calibrator_id": "",
+        "manifest_matches": False,
+    }
+    version = _text(model_artifact_version)
+    if not version:
+        resolved["blockers"].append("CANDIDATE_ARTIFACT_VERSION_MISSING")
+        return resolved
+
+    try:
+        artifacts = _select(
+            db,
+            ARTIFACT_TABLE,
+            ARTIFACT_FIELDS,
+            {"sport": sport, "model_artifact_version": version},
+            order_by="created_at",
+            limit=1,
+        )
+    except Exception as exc:  # noqa: BLE001 - unreadable registry fails closed
+        resolved["blockers"].append("CANDIDATE_BINDING_SCHEMA_UNAVAILABLE")
+        resolved["read_error"] = type(exc).__name__
+        return resolved
+    if not artifacts:
+        resolved["blockers"].append("CANDIDATE_ARTIFACT_NOT_FOUND")
+        return resolved
+    artifact_row = artifacts[0]
+    resolved["artifact_row"] = artifact_row
+    resolved["stored_manifest"] = _text(
+        artifact_row.get("ordered_corpus_manifest_sha256")
+    ).lower()
+    resolved["stored_calibrator_id"] = _text(artifact_row.get("calibrator_id"))
+
+    try:
+        calibrators = _select(
+            db,
+            CALIBRATOR_TABLE,
+            CALIBRATOR_FIELDS,
+            {"sport": sport, "model_artifact_version": version},
+            order_by="created_at",
+            limit=2,
+        )
+    except Exception as exc:  # noqa: BLE001 - unreadable registry fails closed
+        resolved["blockers"].append("CANDIDATE_BINDING_SCHEMA_UNAVAILABLE")
+        resolved["read_error"] = type(exc).__name__
+        return resolved
+    if not calibrators:
+        resolved["blockers"].append("CANDIDATE_CALIBRATOR_NOT_FOUND")
+    elif len(calibrators) > 1:
+        # Two calibrators for one artifact version cannot both be the identity.
+        resolved["blockers"].append("CANDIDATE_CALIBRATOR_AMBIGUOUS")
+    else:
+        resolved["calibrator_row"] = calibrators[0]
+
+    try:
+        games, features = load_governed_corpus(db)
+    except Exception as exc:  # noqa: BLE001 - unreadable corpus fails closed
+        resolved["blockers"].append("CANDIDATE_CORPUS_UNREADABLE")
+        resolved["read_error"] = type(exc).__name__
+        return resolved
+    resolved["games"] = games
+    resolved["features"] = features
+    resolved["blockers"].extend(_corpus_blockers(games, features))
+    if resolved["blockers"]:
+        return resolved
+
+    observed = ordered_corpus_manifest_sha256(games, features)
+    resolved["observed_manifest"] = observed
+    resolved["manifest_matches"] = bool(
+        resolved["stored_manifest"] and resolved["stored_manifest"] == observed
+    )
+    if resolved["stored_manifest"] and not _is_sha256(resolved["stored_manifest"]):
+        resolved["blockers"].append("ARTIFACT_ORDERED_CORPUS_MANIFEST_MALFORMED")
+    elif resolved["stored_manifest"] and not resolved["manifest_matches"]:
+        # Immutable conflict: the stored expectation no longer describes this corpus.
+        resolved["blockers"].append("CANDIDATE_CORPUS_MANIFEST_IMMUTABLE_CONFLICT")
+    stored_calibrator = resolved["stored_calibrator_id"]
+    if stored_calibrator and stored_calibrator != _text(
+        (resolved["calibrator_row"] or {}).get("calibrator_id")
+    ):
+        resolved["blockers"].append("CANDIDATE_CALIBRATOR_BINDING_IMMUTABLE_CONFLICT")
+    return resolved
+
+
+def _receipt(
+    *,
+    status: str,
+    code: str | None,
+    resolved: Mapping[str, Any],
+    **extra: Any,
+) -> dict[str, Any]:
+    return {
+        "producer_version": PRODUCER_VERSION,
+        "status": status,
+        "code": code,
+        "sport": SUPPORTED_SPORT,
+        "model_artifact_version": (
+            (resolved.get("artifact_row") or {}).get("model_artifact_version")
+        ),
+        "corpus_rows": len(resolved.get("games") or []),
+        "feature_rows": len(resolved.get("features") or []),
+        "observed_corpus_manifest_sha256": resolved.get("observed_manifest") or None,
+        "persisted_corpus_manifest_sha256": resolved.get("stored_manifest") or None,
+        "calibrator_id": (
+            (resolved.get("calibrator_row") or {}).get("calibrator_id")
+        ),
+        "blockers": list(resolved.get("blockers") or []),
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        **extra,
+    }
+
+
+def persist_candidate_corpus_binding(
+    db: Any,
+    model_artifact_version: str,
+    *,
+    sport: str = SUPPORTED_SPORT,
+) -> dict[str, Any]:
+    """Persist the expected corpus fingerprint and calibrator identity once.
+
+    One-way binding: a different value for the same artifact is a governance
+    conflict, not an update, and is refused without writing.
+    """
+    if _text(sport).upper() != SUPPORTED_SPORT:
+        return {
+            "producer_version": PRODUCER_VERSION,
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_SPORT_UNSUPPORTED",
+            "sport": _text(sport).upper(),
+            "persisted": False,
+            "blockers": ["CANDIDATE_BINDING_SPORT_UNSUPPORTED"],
+            "can_execute": False,
+        }
+
+    resolved = _resolve(db, model_artifact_version, SUPPORTED_SPORT)
+    if resolved["blockers"]:
+        return _receipt(
+            status="HOLD",
+            code=str(resolved["blockers"][0]),
+            resolved=resolved,
+            persisted=False,
+            written=[],
+        )
+
+    artifact_row = resolved["artifact_row"] or {}
+    calibrator_row = resolved["calibrator_row"] or {}
+    artifact_id = _text(artifact_row.get("artifact_id"))
+    calibrator_id = _text(calibrator_row.get("calibrator_id"))
+    observed = resolved["observed_manifest"]
+    stored = resolved["stored_manifest"]
+
+    if not artifact_id:
+        return _receipt(
+            status="HOLD",
+            code="CANDIDATE_ARTIFACT_ID_MISSING",
+            resolved=resolved,
+            persisted=False,
+            written=[],
+        )
+    if not calibrator_id:
+        return _receipt(
+            status="HOLD",
+            code="CANDIDATE_CALIBRATOR_ID_MISSING",
+            resolved=resolved,
+            persisted=False,
+            written=[],
+        )
+    if stored and stored != observed:
+        return _receipt(
+            status="HOLD",
+            code="CANDIDATE_CORPUS_MANIFEST_IMMUTABLE_CONFLICT",
+            resolved=resolved,
+            persisted=False,
+            written=[],
+        )
+
+    if stored == observed and resolved["stored_calibrator_id"] == calibrator_id:
+        return _receipt(
+            status="BINDING_ALREADY_PERSISTED",
+            code=None,
+            resolved=resolved,
+            persisted=False,
+            written=[],
+        )
+
+    values = {
+        "ordered_corpus_manifest_sha256": observed,
+        "calibrator_id": calibrator_id,
+    }
+    db.table(ARTIFACT_TABLE).update(values).eq(
+        "artifact_id", artifact_id
+    ).eq("sport", SUPPORTED_SPORT).execute()
+
+    # Confirm the write landed rather than trusting the transport.
+    verify = _resolve(db, model_artifact_version, SUPPORTED_SPORT)
+    landed = bool(
+        verify.get("stored_manifest") == observed
+        and verify.get("stored_calibrator_id") == calibrator_id
+    )
+    if not landed:
+        return _receipt(
+            status="HOLD",
+            code="CANDIDATE_BINDING_PERSIST_VERIFY_FAILED",
+            resolved=resolved,
+            persisted=False,
+            written=[],
+        )
+    return _receipt(
+        status="BINDING_PERSISTED",
+        code=None,
+        resolved=resolved,
+        persisted=True,
+        written=sorted(values),
+        corpus_manifest_schema_version="NBA_ORDERED_CORPUS_MANIFEST_V1",
+    )
+
+
+def build_candidate_binding_payload(
+    db: Any,
+    model_artifact_version: str,
+    *,
+    sport: str = SUPPORTED_SPORT,
+) -> dict[str, Any]:
+    """Surface the complete candidate identity for the certification runner.
+
+    Returns ``candidate=None`` unless every required identity field is present,
+    valid, and reproducible. Never returns a partially bound candidate.
+    """
+    if _text(sport).upper() != SUPPORTED_SPORT:
+        return {
+            "producer_version": PRODUCER_VERSION,
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_SPORT_UNSUPPORTED",
+            "sport": _text(sport).upper(),
+            "candidate": None,
+            "binding": {},
+            "bindings_complete": False,
+            "blockers": ["CANDIDATE_BINDING_SPORT_UNSUPPORTED"],
+            "can_execute": False,
+        }
+
+    resolved = _resolve(db, model_artifact_version, SUPPORTED_SPORT)
+    blockers: list[str] = list(resolved["blockers"])
+    artifact_row = resolved["artifact_row"] or {}
+    calibrator_row = resolved["calibrator_row"] or {}
+    payload = (
+        artifact_row.get("artifact_payload")
+        if isinstance(artifact_row.get("artifact_payload"), Mapping)
+        else {}
+    )
+
+    if not blockers:
+        if not resolved["stored_manifest"]:
+            blockers.append("CANDIDATE_CORPUS_MANIFEST_NOT_PERSISTED")
+        elif not resolved["manifest_matches"]:
+            blockers.append("CANDIDATE_CORPUS_MANIFEST_MISMATCH")
+        if not _text(artifact_row.get("calibrator_id")):
+            blockers.append("CANDIDATE_CALIBRATOR_NOT_PERSISTED")
+
+    dataset_hash = _text(
+        artifact_row.get("training_dataset_hash")
+        or payload.get("training_dataset_hash")
+        or payload.get("dataset_hash")
+    ).lower()
+    code_hash = _text(
+        artifact_row.get("training_code_sha")
+        or payload.get("training_code_sha")
+        or payload.get("code_hash")
+    ).lower()
+
+    binding = {
+        "model_artifact_id": _text(artifact_row.get("artifact_id")),
+        "model_artifact_version": _text(artifact_row.get("model_artifact_version")),
+        "artifact_checksum": _text(artifact_row.get("artifact_checksum")).lower(),
+        "calibrator_id": _text(calibrator_row.get("calibrator_id")),
+        "calibrator_version": _text(calibrator_row.get("calibrator_version")),
+        "calibrator_digest": _text(calibrator_digest(calibrator_row)).lower()
+        if calibrator_row
+        else "",
+        "feature_schema_version": _text(artifact_row.get("feature_schema_version")),
+        "dataset_hash": dataset_hash,
+        "code_hash": code_hash,
+        "ordered_corpus_manifest_sha256": _text(
+            artifact_row.get("ordered_corpus_manifest_sha256")
+        ).lower(),
+    }
+
+    for key in REQUIRED_CANDIDATE_BINDING_KEYS:
+        if _text(binding.get(key)):
+            continue
+        if key == "dataset_hash":
+            blockers.append("CANDIDATE_DATASET_HASH_MISSING")
+        elif key == "code_hash":
+            blockers.append("CANDIDATE_CODE_HASH_MISSING")
+        else:
+            blockers.append("CANDIDATE_BINDING_FIELD_MISSING_" + key.upper())
+    for key in (
+        "artifact_checksum",
+        "calibrator_digest",
+        "dataset_hash",
+        "code_hash",
+        "ordered_corpus_manifest_sha256",
+    ):
+        value = _text(binding.get(key))
+        if value and not _is_sha256(value):
+            blockers.append("CANDIDATE_BINDING_DIGEST_MALFORMED_" + key.upper())
+
+    seen: set[str] = set()
+    unique_blockers = [code for code in blockers if not (code in seen or seen.add(code))]
+
+    candidate: dict[str, Any] | None = None
+    if not unique_blockers:
+        candidate = {
+            "route": dict(ROUTE),
+            "route_key": ROUTE_KEY,
+            "artifact": {
+                "artifact_id": binding["model_artifact_id"],
+                "model_artifact_id": binding["model_artifact_id"],
+                "model_artifact_version": binding["model_artifact_version"],
+                "artifact_sha256": binding["artifact_checksum"],
+                "artifact_checksum": binding["artifact_checksum"],
+                "calibrator_id": binding["calibrator_id"],
+                "calibrator_version": binding["calibrator_version"],
+                "calibrator_digest": binding["calibrator_digest"],
+                "feature_schema_version": binding["feature_schema_version"],
+                "dataset_hash": binding["dataset_hash"],
+                "code_hash": binding["code_hash"],
+                "ordered_corpus_manifest_sha256": binding[
+                    "ordered_corpus_manifest_sha256"
+                ],
+            },
+            "evidence": {
+                "model_artifact_version": binding["model_artifact_version"],
+                "calibrator_version": binding["calibrator_version"],
+                "calibrator_id": binding["calibrator_id"],
+                "ordered_corpus_manifest_sha256": binding[
+                    "ordered_corpus_manifest_sha256"
+                ],
+            },
+        }
+        # Postcondition: the bridge must extract exactly what we surfaced.
+        from v17.mtce_native_certification_bridge import extract_candidate_binding
+
+        if extract_candidate_binding(candidate) != binding:
+            unique_blockers.append("CANDIDATE_BINDING_SURFACE_MISMATCH")
+            candidate = None
+
+    complete = bool(candidate is not None and candidate_binding_complete(binding))
+    if candidate is not None and not complete:
+        unique_blockers.append("CANDIDATE_BINDING_INCOMPLETE")
+        candidate = None
+
+    return {
+        "producer_version": PRODUCER_VERSION,
+        "status": "BINDING_COMPLETE" if complete else "HOLD",
+        "code": None if complete else str(unique_blockers[0]),
+        "sport": SUPPORTED_SPORT,
+        "model_artifact_version": binding["model_artifact_version"] or None,
+        "route_key": ROUTE_KEY,
+        "candidate": candidate,
+        "binding": binding,
+        "bindings_complete": complete,
+        "blockers": unique_blockers,
+        "corpus_rows": len(resolved.get("games") or []),
+        "feature_rows": len(resolved.get("features") or []),
+        "observed_corpus_manifest_sha256": resolved.get("observed_manifest") or None,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "rank_eligible": False,
+        "can_execute": False,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Bind and/or emit the candidate JSON the certification runner consumes."""
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(
+        description="WOW V17 NBA candidate binding producer"
+    )
+    parser.add_argument("--model-artifact-version", required=True)
+    parser.add_argument(
+        "--bind",
+        action="store_true",
+        help="persist the corpus fingerprint and calibrator id before surfacing",
+    )
+    parser.add_argument("--out", default="")
+    args = parser.parse_args(argv)
+
+    from basketball_specialist_pipeline import _client
+
+    db = _client()
+    document: dict[str, Any] = {
+        "producer_version": PRODUCER_VERSION,
+        "model_artifact_version": args.model_artifact_version,
+        "persist": None,
+        "surface": build_candidate_binding_payload(
+            db, args.model_artifact_version
+        ),
+    }
+    if args.bind:
+        document["persist"] = persist_candidate_corpus_binding(
+            db, args.model_artifact_version
+        )
+        document["surface"] = build_candidate_binding_payload(
+            db, args.model_artifact_version
+        )
+    text = json.dumps(document, indent=2, sort_keys=True)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+    print(text)
+    return 0 if document["surface"].get("bindings_complete") else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "ARTIFACT_FIELDS",
+    "ARTIFACT_TABLE",
+    "CAN_EXECUTE",
+    "PRODUCER_VERSION",
+    "ROUTE_KEY",
+    "SUPPORTED_SPORT",
+    "build_candidate_binding_payload",
+    "calibrator_digest",
+    "persist_candidate_corpus_binding",
+]

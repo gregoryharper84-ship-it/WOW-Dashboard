@@ -16,7 +16,7 @@ import json
 import math
 from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from basketball_specialist_pipeline import _walk_forward_raw, evaluate_untouched_calibrated_holdout
 from calibration import phase_b_platt
@@ -297,6 +297,114 @@ def _read_attestation_receipts(db: Any) -> list[dict[str, Any]]:
 def _read_training_games(db: Any) -> list[dict[str, Any]]:
     """Settled training corpus only; attestation proofs are not row metadata."""
     return _read_all(db, TRAINING_TABLE, TRAINING_FIELDS, settled_only=True)
+
+
+def load_governed_corpus(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read exactly the rows this module fingerprints.
+
+    Settled training games plus persisted pregame feature rows, using the same
+    governed-table reads the replay performs. A producer that fingerprints its
+    own reconstruction instead of these rows could bind a candidate to a corpus
+    the replay can never reproduce, so both paths share this reader.
+    """
+    return (
+        _read_training_games(db),
+        _read_all(db, FEATURE_TABLE, FEATURE_FIELDS),
+    )
+
+
+CORPUS_MANIFEST_SCHEMA_VERSION = "NBA_ORDERED_CORPUS_MANIFEST_V1"
+
+
+def _manifest_rows_by_game_id(
+    rows: Iterable[Mapping[str, Any]],
+) -> dict[str, Mapping[str, Any]]:
+    """First occurrence per non-empty game_id — the rule the replay always used."""
+    by_id: dict[str, Mapping[str, Any]] = {}
+    for raw in rows or ():
+        if not isinstance(raw, Mapping):
+            continue
+        game_id = str(raw.get("game_id") or "").strip()
+        if not game_id or game_id in by_id:
+            continue
+        by_id[game_id] = raw
+    return by_id
+
+
+def ordered_corpus_manifest_sha256(
+    game_rows: Iterable[Mapping[str, Any]],
+    feature_rows: Iterable[Mapping[str, Any]],
+) -> str:
+    """Canonical ordered-corpus fingerprint, shared by replay and its producer.
+
+    Emits exactly the byte sequence this module has always digested: settled
+    training games sorted by game_id as ``G|`` lines, then persisted pregame
+    feature rows sorted by game_id as ``F|`` lines. One implementation matters
+    because the producer persists an *expected* fingerprint and the replay
+    reports an *observed* one; a second implementation could drift and make a
+    correctly bound candidate look mismatched forever.
+    """
+    games_by_id = _manifest_rows_by_game_id(game_rows)
+    persisted_by_id = _manifest_rows_by_game_id(feature_rows)
+    digest = hashlib.sha256()
+    for game_id in sorted(games_by_id):
+        raw = games_by_id[game_id]
+        digest.update((
+            "G|" + "|".join((
+                game_id,
+                _manifest_token(raw, "season"),
+                _manifest_token(raw, "game_date"),
+                _manifest_token(raw, "scheduled_start_utc"),
+                _manifest_token(raw, "home_team_id"),
+                _manifest_token(raw, "away_team_id"),
+                _manifest_token(raw, "home_score"),
+                _manifest_token(raw, "away_score"),
+                _manifest_token(raw, "source_provider"),
+                _manifest_token(raw, "source_endpoint"),
+                _manifest_token(raw, "source_retrieved_at"),
+                _manifest_token(raw, "source_payload_sha256"),
+                str(raw.get("home_win")),
+            )) + "\n"
+        ).encode("utf-8"))
+    for game_id in sorted(persisted_by_id):
+        raw = persisted_by_id[game_id]
+        digest.update((
+            "F|" + "|".join((
+                game_id,
+                _manifest_token(raw, "as_of"),
+                _manifest_token(raw, "feature_schema_version"),
+                _manifest_token(raw, "home_games_prior"),
+                _manifest_token(raw, "away_games_prior"),
+                _manifest_token(raw, "feature_payload_sha256"),
+            )) + "\n"
+        ).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _persisted_corpus_manifest_binding(
+    artifact_row: Mapping[str, Any],
+    game_rows: list[dict[str, Any]],
+    feature_rows: list[dict[str, Any]],
+) -> tuple[str, bool, list[str]]:
+    """Compare the candidate's persisted expectation with the observed corpus.
+
+    Returns ``(persisted_sha256, matches_observed, blockers)``. Absence is not an
+    error here: the candidate-binding gate already fails closed when the expected
+    fingerprint is missing. A persisted value that disagrees with the governed
+    corpus is a provenance conflict and gets its own typed blocker.
+    """
+    blockers: list[str] = []
+    persisted = str(artifact_row.get("ordered_corpus_manifest_sha256") or "").strip().lower()
+    if not persisted:
+        return "", False, blockers
+    if not _is_sha256(persisted):
+        return "", False, ["ARTIFACT_ORDERED_CORPUS_MANIFEST_MALFORMED"]
+    observed = ordered_corpus_manifest_sha256(game_rows, feature_rows)
+    if persisted != observed:
+        return persisted, False, ["ARTIFACT_ORDERED_CORPUS_MANIFEST_MISMATCH"]
+    return persisted, True, blockers
 
 
 def _sha256_json(payload: Mapping[str, Any]) -> str:
@@ -665,38 +773,13 @@ def _corpus_replay(
             continue
         replay_rows.append(expected)
 
-    digest = hashlib.sha256()
-    for game_id in sorted(games_by_id):
-        raw = games_by_id[game_id]
-        digest.update((
-            "G|" + "|".join((
-                game_id,
-                _manifest_token(raw, "season"),
-                _manifest_token(raw, "game_date"),
-                _manifest_token(raw, "scheduled_start_utc"),
-                _manifest_token(raw, "home_team_id"),
-                _manifest_token(raw, "away_team_id"),
-                _manifest_token(raw, "home_score"),
-                _manifest_token(raw, "away_score"),
-                _manifest_token(raw, "source_provider"),
-                _manifest_token(raw, "source_endpoint"),
-                _manifest_token(raw, "source_retrieved_at"),
-                _manifest_token(raw, "source_payload_sha256"),
-                str(raw.get("home_win")),
-            )) + "\n"
-        ).encode("utf-8"))
-    for game_id in sorted(persisted_by_id):
-        raw = persisted_by_id[game_id]
-        digest.update((
-            "F|" + "|".join((
-                game_id,
-                _manifest_token(raw, "as_of"),
-                _manifest_token(raw, "feature_schema_version"),
-                _manifest_token(raw, "home_games_prior"),
-                _manifest_token(raw, "away_games_prior"),
-                _manifest_token(raw, "feature_payload_sha256"),
-            )) + "\n"
-        ).encode("utf-8"))
+    # One shared implementation: the producer persists this exact fingerprint as
+    # the candidate's *expected* corpus identity, so replay must observe it with
+    # the same code path rather than a parallel copy.
+    digest_hex = ordered_corpus_manifest_sha256(
+        list(games_by_id.values()),
+        list(persisted_by_id.values()),
+    )
 
     # A midnight UTC date boundary cannot prove observed_at < actual tipoff.
     # Independent tipoff/settlement attestation requires verified receipts from
@@ -746,7 +829,7 @@ def _corpus_replay(
         "source_payload_hash_independently_recomputable": False,
         "feature_payload_hashes_valid": feature_hashes_valid,
         "feature_reconstruction_status": "PASS" if corpus_integrity_valid else "BLOCKED",
-        "observed_corpus_manifest_sha256": digest.hexdigest(),
+        "observed_corpus_manifest_sha256": digest_hex,
         "event_start_timestamp_rows": observed_event_start_rows,
         "event_start_timestamp_missing_rows": len(games_raw) - observed_event_start_rows,
         "event_start_timestamp_persisted": event_start_present,
@@ -1235,6 +1318,10 @@ def run_nba_team_event_certification_replay(
 
     attestation_receipts = _read_attestation_receipts(db)
 
+    persisted_manifest_sha256, persisted_manifest_matches, persisted_manifest_blockers = (
+        _persisted_corpus_manifest_binding(artifact_row, games, features)
+    )
+
     try:
         replay_rows, corpus_summary, corpus_integrity_valid = _corpus_replay(
             games,
@@ -1427,6 +1514,8 @@ def run_nba_team_event_certification_replay(
     # Preserve corpus-computed attestation verification; never hardcode False here.
     corpus_summary.update({
         "artifact_corpus_hash_bound": _is_sha256(dataset_hash) and str(dataset_hash).lower() == corpus_summary["observed_corpus_manifest_sha256"],
+        "artifact_ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
+        "artifact_ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
         "artifact_training_code_sha_present": bool(str(training_code_sha or "").strip()),
         "calibrator_checksum_persisted": calibrator_checksum_persisted,
         "calibrator_fit_corpus_hash_persisted": False,
@@ -1434,6 +1523,14 @@ def run_nba_team_event_certification_replay(
         "calibrator_fit_replay_status": calibrator_fit_replay_status,
         "calibrator_fit_replay_sha256": calibrator_fit_replay_sha256,
     })
+    if persisted_manifest_blockers:
+        corpus_summary["artifact_ordered_corpus_manifest_blockers"] = list(
+            persisted_manifest_blockers
+        )
+        if candidate_scoped:
+            for code in persisted_manifest_blockers:
+                if code not in blockers:
+                    blockers.append(code)
     pregame_corpus_ready = bool(
         corpus_integrity_valid
         and corpus_summary.get("artifact_corpus_hash_bound")
@@ -1480,6 +1577,8 @@ def run_nba_team_event_certification_replay(
         "calibrator_fit_replay_status": calibrator_fit_replay_status,
         "calibrator_fit_replay_sha256": calibrator_fit_replay_sha256,
         "observed_corpus_manifest_sha256": corpus_summary.get("observed_corpus_manifest_sha256"),
+        "artifact_ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
+        "artifact_ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
         "feature_reconstruction_status": corpus_summary.get("feature_reconstruction_status"),
         "artifact_ready": artifact_ready,
         "calibrator_ready": calibrator_ready,
@@ -1504,6 +1603,8 @@ def run_nba_team_event_certification_replay(
         "artifact_ready": artifact_ready,
         "training_dataset_hash": dataset_hash,
         "training_code_sha": training_code_sha,
+        "ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
+        "ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
         "calibrator_id": calibrator_row.get("calibrator_id"),
         "calibrator_version": calibrator_row.get("calibrator_version"),
         "calibrator_sha256_observed": calibrator_checksum,
@@ -1558,6 +1659,7 @@ def run_nba_team_event_certification_replay(
 __all__ = [
     "ATTESTATION_RECEIPT_TABLE",
     "CAN_EXECUTE",
+    "CORPUS_MANIFEST_SCHEMA_VERSION",
     "REQUIRED_CANDIDATE_BINDING_KEYS",
     "TRUSTED_EVENT_START_PRODUCERS",
     "TRUSTED_SETTLEMENT_PRODUCERS",
@@ -1567,5 +1669,7 @@ __all__ = [
     "_official_settlement_attested",
     "_settlement_identity_payload",
     "candidate_binding_complete",
+    "load_governed_corpus",
+    "ordered_corpus_manifest_sha256",
     "run_nba_team_event_certification_replay",
 ]

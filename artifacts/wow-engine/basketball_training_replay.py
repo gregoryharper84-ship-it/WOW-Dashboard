@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timezone
 import hashlib
 import json
-from typing import Any
+from typing import Any, Mapping
 
 from basketball_specialist_pipeline import _client, fit_and_persist, load_games
 from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, build_pregame_features
@@ -221,6 +221,40 @@ def persist_feature_replay(client: Any, sport: str) -> dict[str, Any]:
     }
 
 
+def _persist_candidate_binding(
+    client: Any,
+    fit: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Persist the candidate's expected ordered-corpus identity after a fit.
+
+    NBA-only: it is the only lane with a candidate-bound certification replay.
+    A failure here is durable evidence rather than a fit failure — the candidate
+    simply stays unbound, which the certification bridge already fails closed on.
+    """
+    if str(fit.get("sport") or "").upper() != "NBA":
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_SPORT_UNSUPPORTED",
+            "persisted": False,
+            "can_execute": False,
+        }
+    from v17.nba_candidate_binding_producer import persist_candidate_corpus_binding
+
+    try:
+        return persist_candidate_corpus_binding(
+            client,
+            str(fit.get("model_artifact_version") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - keep typed evidence, never fail the fit
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_PRODUCER_EXCEPTION",
+            "error_type": type(exc).__name__,
+            "persisted": False,
+            "can_execute": False,
+        }
+
+
 def run_training_replay(sport: str, client: Any | None = None) -> dict[str, Any]:
     sport = sport.upper().strip()
     if sport not in TRAIN_TABLES:
@@ -237,6 +271,9 @@ def run_training_replay(sport: str, client: Any | None = None) -> dict[str, Any]
     fit["provenance_preflight"] = provenance
     fit["freshness_preflight"] = freshness
     fit["feature_replay"] = feature_replay
+    # Bind the candidate's expected corpus fingerprint from the rows just
+    # persisted, so certification replay can compare like with like.
+    fit["candidate_corpus_binding"] = _persist_candidate_binding(client, fit)
     fit["promotion_attempted"] = False
     fit["can_execute"] = False
     return fit
