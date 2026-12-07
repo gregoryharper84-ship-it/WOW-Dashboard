@@ -200,3 +200,185 @@ def test_attach_persistence_holds_on_collision_without_mutating_certification():
     assert attached["persistence"]["code"] == "EMPIRICAL_PERSIST_VERSION_COLLISION"
     assert attached["persistence"]["certification_mutated"] is False
     assert attached["can_execute"] is False
+
+
+def _minimal_empirical_receipt(**overrides: Any) -> dict[str, Any]:
+    receipt = {
+        "status": "EMPIRICAL_CANDIDATE_TRAINED",
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "prospective_certification_eligible": False,
+        "artifact": {
+            "model_family": "NBA_TEAM_EVENT_LOGISTIC_V1",
+            "model_artifact_version": EMPIRICAL_VERSION,
+            "feature_schema_version": "NBA_TEAM_EVENT_FEATURES_V1",
+            "artifact_payload": {
+                "model_family": "NBA_TEAM_EVENT_LOGISTIC_V1",
+                "feature_schema_version": "NBA_TEAM_EVENT_FEATURES_V1",
+                "train_start_date": "2024-10-22",
+                "train_end_date": "2025-12-31",
+            },
+            "artifact_sha256": "a" * 64,
+            "metrics": {"train_n": 10, "test_n": 5, "raw_brier": 0.2, "log_loss": 0.5, "accuracy": 0.6},
+        },
+        "evidence": {
+            "train_start_date": "2024-10-22",
+            "train_end_date": "2025-12-31",
+            "train_n": 10,
+            "holdout_n": 5,
+        },
+    }
+    receipt.update(overrides)
+    return receipt
+
+
+def _minimal_elo_receipt(**overrides: Any) -> dict[str, Any]:
+    receipt = {
+        "status": "ELO_CHALLENGER_TRAINED",
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "prospective_certification_eligible": False,
+        "source_head_sha": SHA,
+        "artifact": {
+            "model_family": "NBA_TEAM_EVENT_ELO_CHALLENGER_V1",
+            "model_artifact_version": "NBA_TEAM_EVENT_ELO_CHALLENGER_FIXED_WINDOW_V1",
+            "feature_schema_version": "NBA_TEAM_EVENT_ELO_FEATURES_V1",
+            "dataset_hash": "b" * 64,
+            "artifact_sha256": "c" * 64,
+            "research_screen_pass": True,
+            "metrics": {"train_n": 100, "test_n": 20},
+        },
+        "evidence": {
+            "dataset_hash": "b" * 64,
+            "code_hash": "d" * 64,
+            "train_n": 100,
+            "holdout_n": 20,
+        },
+    }
+    receipt.update(overrides)
+    return receipt
+
+
+@pytest.mark.parametrize(
+    ("mutate", "code"),
+    [
+        (lambda r: r.__setitem__("probability_publishable", True), "EMPIRICAL_PERSIST_PUBLICATION_FORBIDDEN"),
+        (lambda r: r.__setitem__("automatic_certification", True), "EMPIRICAL_PERSIST_AUTO_GOVERNANCE_FORBIDDEN"),
+        (lambda r: r.__setitem__("prospective_certification_eligible", True), "EMPIRICAL_PERSIST_PROSPECTIVE_SELF_GRANT_FORBIDDEN"),
+        (lambda r: r.__setitem__("status", "HOLD"), "EMPIRICAL_PERSIST_STATUS_INVALID"),
+        (lambda r: r.__setitem__("artifact", None), "EMPIRICAL_PERSIST_RECEIPT_INCOMPLETE"),
+        (
+            lambda r: r["artifact"].__setitem__("model_artifact_version", "OTHER_V1"),
+            "EMPIRICAL_PERSIST_VERSION_MISMATCH",
+        ),
+        (lambda r: r["artifact"].__setitem__("artifact_payload", {}), "EMPIRICAL_PERSIST_PAYLOAD_MISSING"),
+        (lambda r: r["artifact"].__setitem__("artifact_sha256", "deadbeef"), "EMPIRICAL_PERSIST_CHECKSUM_INVALID"),
+        (
+            lambda r: (
+                r["evidence"].__setitem__("train_start_date", None),
+                r["artifact"]["artifact_payload"].__setitem__("train_start_date", None),
+            ),
+            "EMPIRICAL_PERSIST_TRAIN_WINDOW_MISSING",
+        ),
+        (
+            lambda r: (
+                r["artifact"].__setitem__("model_family", ""),
+                r["artifact"]["artifact_payload"].__setitem__("model_family", ""),
+            ),
+            "EMPIRICAL_PERSIST_IDENTITY_INCOMPLETE",
+        ),
+        (
+            lambda r: (
+                r["artifact"]["metrics"].__setitem__("train_n", 0),
+                r["evidence"].__setitem__("train_n", 0),
+            ),
+            "EMPIRICAL_PERSIST_ROW_COUNTS_INVALID",
+        ),
+    ],
+)
+def test_empirical_persist_fail_closed_guards(mutate, code):
+    receipt = _minimal_empirical_receipt()
+    mutate(receipt)
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(_FakeDb(), receipt)
+    assert exc.value.code == code
+
+
+def test_empirical_persist_rejects_existing_promoted_row():
+    receipt = _minimal_empirical_receipt()
+    db = _FakeDb()
+    db.rows["wow_basketball_team_event_model_artifacts"] = [
+        {
+            "artifact_id": "existing",
+            "sport": "NBA",
+            "model_artifact_version": EMPIRICAL_VERSION,
+            "artifact_checksum": "a" * 64,
+            "promoted": True,
+            "active": False,
+        }
+    ]
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(db, receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_EXISTING_NOT_INERT"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "code"),
+    [
+        (lambda r: r.__setitem__("status", "HOLD"), "ELO_PERSIST_STATUS_INVALID"),
+        (lambda r: r.__setitem__("evidence", "bad"), "ELO_PERSIST_RECEIPT_INCOMPLETE"),
+        (
+            lambda r: (
+                r["evidence"].__setitem__("dataset_hash", ""),
+                r["artifact"].__setitem__("dataset_hash", "short"),
+            ),
+            "ELO_PERSIST_DATASET_HASH_REQUIRED",
+        ),
+        (
+            lambda r: (
+                r["evidence"].__setitem__("code_hash", ""),
+                r.__setitem__("source_head_sha", ""),
+            ),
+            "ELO_PERSIST_CODE_SHA_REQUIRED",
+        ),
+    ],
+)
+def test_elo_persist_fail_closed_guards(mutate, code):
+    receipt = _minimal_elo_receipt()
+    mutate(receipt)
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_elo_challenger_candidate(_FakeDb(), receipt)
+    assert exc.value.code == code
+
+
+def test_elo_persist_wraps_d1_registry_errors(monkeypatch):
+    from v17.d1_candidate_registry import D1RegistryError
+    import v17.d1_candidate_registry as d1
+
+    receipt = _minimal_elo_receipt()
+
+    def _boom(_db, _candidate):
+        raise D1RegistryError("D1_CANDIDATE_IDENTITY_INVALID", "boom")
+
+    monkeypatch.setattr(d1, "persist_candidate", _boom)
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_elo_challenger_candidate(_FakeDb(), receipt)
+    assert exc.value.code == "D1_CANDIDATE_IDENTITY_INVALID"
+
+
+def test_attach_persistence_skips_non_empirical_status_and_wires_elo():
+    skipped = attach_persistence_to_training_receipt(
+        {"status": "RESEARCH_CANDIDATE_TRAINED", "can_execute": False},
+        db=_FakeDb(),
+    )
+    assert skipped["persistence"]["status"] == "SKIPPED_STATUS"
+    assert skipped["persistence"]["training_status"] == "RESEARCH_CANDIDATE_TRAINED"
+
+    elo = attach_persistence_to_training_receipt(_minimal_elo_receipt(), db=_FakeDb())
+    assert elo["persistence"]["status"] == "CANDIDATE_REGISTERED"
+    assert elo["persistence"]["calibrator_persisted"] is False
+    assert elo["can_execute"] is False
