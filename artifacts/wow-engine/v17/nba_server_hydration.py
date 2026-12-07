@@ -5,6 +5,7 @@ No HTTP collector, source grant, scoring, or publication authority is added.
 The loader must return the original permitted scoreboard response bytes and
 capture metadata, not a projection or a request-supplied manifest.
 """
+from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -142,7 +143,8 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
                        clock=lambda: datetime.now(timezone.utc),
                        required_attestation_policy=None,
                        personnel_authorized=False,
-                       load_personnel=None):
+                       load_personnel=None,
+                       observe_lineups=None):
     """Compose trusted server dependencies; no source = no usable package.
 
     Production composition must bind build_features to the existing canonical
@@ -218,6 +220,14 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
     )
     result = {**attested, 'feature_audit':{**audit,'server_owned':True},
               'probability_publishable':False,'rank_eligible':False,'can_execute':False}
+    if personnel_authorized is True and callable(observe_lineups):
+        # Observe-only (#1950), after the freeze and every evidence check, on a
+        # deep copy: the probe cannot shift chronology, mutate the package or
+        # reach lineup_evidence. Production runs it off the request thread.
+        try:
+            observe_lineups(deepcopy(dict(package)))
+        except Exception:
+            pass
     return {'feature_package':result,'source_snapshot_id':result['source_snapshot_id'],
             'lineup_evidence':lineup_evidence}
 
@@ -253,7 +263,15 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture,
                               attest_features=_attest_nba_observation,
                               required_attestation_policy=NBA_OBSERVATION_POLICY,
                               personnel_authorized=personnel_authorized,
-                              load_personnel=load_personnel)
+                              load_personnel=load_personnel,
+                              observe_lineups=_observe_propline_lineups)
+
+
+def _observe_propline_lineups(package):
+    from threading import Thread
+    from v17.nba_propline_lineup_probe import observe_nba_propline_lineups
+    Thread(target=observe_nba_propline_lineups, args=(package,),
+           name="wow-nba-propline-lineup-probe", daemon=True).start()
 
 
 def _attest_nba_observation(db, package, *, now=None):
