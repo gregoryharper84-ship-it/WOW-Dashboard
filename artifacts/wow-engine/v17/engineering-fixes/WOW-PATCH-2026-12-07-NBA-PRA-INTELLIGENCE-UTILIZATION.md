@@ -2,6 +2,7 @@
 
 ```yaml
 change_id: WOW-PATCH-2026-12-07-NBA-PRA-INTELLIGENCE-UTILIZATION
+canonical_incident: 433
 objective: Complete research-only NBA PRA intelligence utilization so board Top-N cannot be presented from market discrepancy alone.
 current_problem: Prior PRA Top-10 relied on PrizePicks-to-sportsbook discrepancies without completing player, matchup, personnel, capper, market-consensus, and mathematical intelligence layers; fitted-model scoring remained 0/N while model blockers were treated as permission to skip supporting research.
 binding_authority: CLAUDE.md V17 invariants; prop_capability_manifest NBA PRA CANDIDATE_ONLY; can_execute=false
