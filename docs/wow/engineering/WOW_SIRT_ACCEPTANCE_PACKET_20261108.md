@@ -38,7 +38,7 @@ terminal_authority            = V17_TERMINAL_REDUCER
 | Deployment-truth job `128640154104` | `BOTH_SERVICES_LIVE_SHA_CONTAINED_IN_MAIN`; observed web+worker at `12d8e65e`, lag 4; `production_verified: false`, `can_execute: false` |
 | Orchestrator run `42542393564` | readback `success`; spread-forward, spread-certification, priority-props and golden-full-slate `skipped` as already accepted for the same SHA and deploy IDs; receipt reconciliation `success` |
 | Readback workflow `42451502788` (job `128641501478`) | `success`; receipt below |
-| Closure evaluator input | `docs/wow/engineering/evidence/WOW_SIRT_CLOSURE_RECEIPT_db5e6b7c_20261108.json`, checked in and replayable |
+| Closure evaluator input | `docs/wow/engineering/evidence/WOW_SIRT_CLOSURE_RECEIPT_db5e6b7c_20261108.json`, checked in, URL refs, replayable |
 | Web service `srv-da7sa9gu01pc73brt80g` | live `db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c`, deploy `dep-dbo0k97avr4c73aubphg` |
 | Worker service `srv-dapkbc0473hc73c1978g` | live `db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c`, deploy `dep-dbo0k97avr4c73aubr90` |
 | Public health | `/health/live` HTTP 200; `/health` and `/governance` return `deployed_sha: db5e6b7c…` |
@@ -102,17 +102,45 @@ python3 -c 'import json,sys; from v17.sirt_assurance import assess_class_a_closu
   < ../../docs/wow/engineering/evidence/WOW_SIRT_CLOSURE_RECEIPT_db5e6b7c_20261108.json
 ```
 
-The checked-in receipt binds `db5e6b7c` to itself for head, base, merge and
-deployed revision, and carries real refs for diagnosis, tests, review,
-certification, merge and deployment. It holds no production-acceptance or
-independent-verification evidence ref, sets `independent_verifier` to
-`NOT_ASSIGNED`, `production_acceptance_status` to
+The checked-in receipt records the certified head `f3115b9f`, base `12d8e65e`
+and merge/deployed revision `db5e6b7c`, with URL refs for diagnosis, tests,
+review, certification, merge and deployment resolved in the table below. It
+holds no production-acceptance or independent-verification evidence ref, sets
+`independent_verifier` to `NOT_ASSIGNED`, `production_acceptance_status` to
 `ENGINEERING_LANES_PASSED_NOT_INDEPENDENT` and
 `independent_verification_status` to `NOT_PERFORMED`. Those empty independent
 fields are what produce the five blockers, so the replay cannot report a pass
 until an independent party supplies them; populating them from this packet
 would be the self-certification it refuses. Use `python` in place of `python3`
 only where that name already resolves to Python 3.
+
+## Evidence ref resolution
+
+Every evaluator ref is a URL, not a label. Each was re-read on 2026-12-07:
+
+| Receipt field | Ref | Observable at that URL |
+| --- | --- | --- |
+| `diagnosis_evidence_ref` | https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/2422 | Open P0 incident on the `checksPass` deploy gate; the incident identity the admission required |
+| `tests_evidence_ref` | https://github.com/gregoryharper84-ship-it/WOW-Dashboard/actions/runs/42451048249 | `wow-engine-verify` on push to `main` at `db5e6b7c`, `success`, 05:30:40Z–05:33:33Z |
+| `review_evidence_ref` | https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/2523 | The source PR, head `f3115b9f`, merged as `db5e6b7c` |
+| `certification_evidence_ref` | https://github.com/gregoryharper84-ship-it/WOW-Dashboard/runs/128639870107 | `WOW Release Authority exact-head` (App 5245853) on `f3115b9f`, `success` at 05:29:13Z, title `PASS at f3115b9f9188` |
+| `merge_evidence_ref` | https://github.com/gregoryharper84-ship-it/WOW-Dashboard/commit/db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c | Merge commit, parents `12d8e65e` + `f3115b9f` |
+| `deployment_evidence_ref` | https://github.com/gregoryharper84-ship-it/WOW-Dashboard/actions/runs/42451502788 | `wow-v17-lean-production-readback` on `db5e6b7c`, `success` at 05:37:26Z; emits the receipt above |
+
+Two consequences the receipt now states explicitly:
+
+- The certified head is `f3115b9f`, the exact head the App-pinned checks passed
+  on, not the merge commit. The merge commit `db5e6b7c` carries the same tree,
+  `b754e4bc17766ac3e6b78a7117c7b594cd1ffb0c`, so the deployed tree is the
+  certified tree; the receipt therefore sets `candidate_head_sha =
+  certified_head_sha = f3115b9f` and `merge_commit_sha = deployed_commit_sha =
+  db5e6b7c`.
+- Certification was not a single green tick. Check run `128639268701` at
+  05:26:04Z was a `HOLD` (`RELEASE_QA_CANONICAL_INCIDENT_MISSING_OR_AMBIGUOUS`,
+  `RELEASE_QA_FAILED`); the incident identity was corrected and rerun
+  `128639870107` passed at 05:29:13Z. Independent QA also passed on `f3115b9f`
+  (check run `128639776777`, 05:28:42Z). Neither check confers production or
+  SIRT acceptance.
 
 ## Signatures required before this becomes acceptance
 
