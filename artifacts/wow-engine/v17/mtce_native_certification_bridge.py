@@ -64,20 +64,34 @@ def _candidate_version(candidate: Mapping[str, Any] | None) -> str:
     ).strip()
 
 
+def _candidate_intent(candidate: Mapping[str, Any] | None) -> bool:
+    """True when a candidate object is present and must not fall back to incumbent."""
+    return isinstance(candidate, Mapping) and bool(candidate)
+
+
 def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, str]:
     """Immutable candidate identity for candidate-scoped native replay.
 
-    Empty binding preserves the incumbent registered replay path.
+    Empty binding is returned only when no candidate intent exists (incumbent
+    path). When a candidate is present, every required identity field is
+    extracted — including empty strings for missing values — so incomplete
+    bindings fail closed instead of silently selecting the registered pair.
     """
-    if not isinstance(candidate, Mapping):
+    if not _candidate_intent(candidate):
         return {}
+    assert isinstance(candidate, Mapping)
     artifact = dict(candidate.get("artifact") or {})
     evidence = dict(candidate.get("evidence") or {})
     payload = dict(artifact.get("artifact_payload") or {})
     version = _candidate_version(candidate)
-    if not version:
-        return {}
-    binding = {
+    return {
+        "model_artifact_id": str(
+            artifact.get("artifact_id")
+            or artifact.get("model_artifact_id")
+            or evidence.get("model_artifact_id")
+            or payload.get("artifact_id")
+            or ""
+        ).strip(),
         "model_artifact_version": version,
         "artifact_checksum": str(
             artifact.get("artifact_sha256")
@@ -85,6 +99,12 @@ def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, 
             or payload.get("artifact_checksum")
             or ""
         ).strip().lower(),
+        "calibrator_id": str(
+            artifact.get("calibrator_id")
+            or evidence.get("calibrator_id")
+            or payload.get("calibrator_id")
+            or ""
+        ).strip(),
         "calibrator_version": str(
             artifact.get("calibrator_version")
             or evidence.get("calibrator_version")
@@ -98,6 +118,12 @@ def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, 
             or evidence.get("calibrator_sha256")
             or ""
         ).strip().lower(),
+        "feature_schema_version": str(
+            artifact.get("feature_schema_version")
+            or evidence.get("feature_schema_version")
+            or payload.get("feature_schema_version")
+            or ""
+        ).strip(),
         "dataset_hash": str(
             artifact.get("dataset_hash")
             or evidence.get("dataset_hash")
@@ -111,8 +137,14 @@ def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, 
             or payload.get("training_code_sha")
             or ""
         ).strip().lower(),
+        "ordered_corpus_manifest_sha256": str(
+            artifact.get("ordered_corpus_manifest_sha256")
+            or evidence.get("ordered_corpus_manifest_sha256")
+            or evidence.get("corpus_manifest_sha256")
+            or payload.get("ordered_corpus_manifest_sha256")
+            or ""
+        ).strip().lower(),
     }
-    return {key: value for key, value in binding.items() if value}
 
 
 def normalize_native_replay_for_cert(
@@ -240,12 +272,17 @@ def normalize_native_replay_for_cert(
     native_checksum = str(normalized.get("artifact_checksum") or "").strip().lower()
     normalized["candidate_scoped_replay"] = native.get("candidate_scoped_replay") is True
     normalized["replay_scope"] = str(native.get("replay_scope") or "").strip() or None
+    binding = extract_candidate_binding(candidate) if _candidate_intent(candidate) else {}
+    from v17.nba_team_event_certification_replay import candidate_binding_complete
+
     normalized["candidate_binding_attested"] = bool(
         native.get("candidate_scoped_replay") is True
+        and candidate_binding_complete(binding)
         and cand_version
         and native_version
         and cand_version == native_version
-        and (not cand_checksum or cand_checksum == native_checksum)
+        and cand_checksum
+        and cand_checksum == native_checksum
         and native.get("candidate_binding_attested") is True
     )
     return normalized
@@ -260,6 +297,10 @@ def run_bound_native_replay(
     """Invoke native NBA team-event certification replay and bind to candidate."""
     now = datetime.now(timezone.utc).isoformat()
     from v17.independent_certification_runner import bind_independent_replay
+    from v17.nba_team_event_certification_replay import (
+        candidate_binding_complete,
+        run_nba_team_event_certification_replay,
+    )
 
     if db is None:
         normalized = normalize_native_replay_for_cert(None, candidate=candidate)
@@ -278,18 +319,21 @@ def run_bound_native_replay(
             "receipt_sha256": None,
         }
 
-    from v17.nba_team_event_certification_replay import run_nba_team_event_certification_replay
-
     binding = extract_candidate_binding(candidate)
     try:
-        if binding:
+        if _candidate_intent(candidate):
+            # Incomplete identity must not select the registered incumbent.
             native = dict(
                 run_nba_team_event_certification_replay(
                     db,
                     candidate_binding=binding,
                 )
             )
-            invocation = "nba_team_event_certification_replay_CANDIDATE_BOUND"
+            invocation = (
+                "nba_team_event_certification_replay_CANDIDATE_BOUND"
+                if candidate_binding_complete(binding)
+                else "nba_team_event_certification_replay_CANDIDATE_BINDING_INCOMPLETE"
+            )
         else:
             native = dict(run_nba_team_event_certification_replay(db))
             invocation = "nba_team_event_certification_replay"
