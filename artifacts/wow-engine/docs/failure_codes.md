@@ -299,6 +299,8 @@ Emitted by `artifacts/wow-engine/v17/independent_release_checks.py` and the `wow
 | `QA_DECISION_INVARIANT_VIOLATED` | independent QA | A QA decision file claimed merge/release or execution authority; nothing published. | N/A |
 | `QA_CHECK_PUBLISH_FAILED` | independent QA | Creating the QA check run with the QA App token failed. | N/A |
 | `QA_REVIEW_EXECUTION_FAILED` | independent QA | Review capture, provider, receipt, or decision execution failed after an exact target was resolved; the QA App publishes a failure and a run-scoped outcome artifact is retained. Suffixed with the failed step. | N/A |
+| `QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING` | independent QA | provider_advisory mode reached a successful Decide step but no decision file was produced; fail-closed because deterministic Decide is still mandatory when inference is advisory. | N/A |
+| `QA_PROVIDER_ADVISORY_SOURCE_REVIEW_EVIDENCE_INCOMPLETE` | independent QA | provider_advisory produced a post-inference review result but Decide lacks a verified GitHub artifact id (local receipt without upload, or raw inference without a built receipt). Preserves REJECT/PASS evidence integrity — never collapses to advisory absence and never substitutes the workflow run id for an artifact id. | N/A |
 | `QA_EVIDENCE_INCOMPLETE` | independent QA | An evidence input was unreadable, truncated, or malformed (repo, PR, files, check runs, reviews); suffixed with the input. For changed files, both rename destination and `previous_filename` (source) are evaluated; a missing/invalid rename origin emits `QA_EVIDENCE_INCOMPLETE:FILES_RENAME_ORIGIN_MISSING`, invalid names emit `...:FILES_PATH_INVALID`, and rename origins cannot mask `...:FILES_TRUNCATED`. | N/A |
 | `QA_HEAD_INVALID` | independent QA | Expected or current head is not a 40-hex SHA. | N/A |
 | `QA_HEAD_STALE` | independent QA | The PR head moved after the trigger; the check is published only on the superseded SHA. | N/A |
@@ -350,6 +352,16 @@ Emitted by `artifacts/wow-engine/v17/independent_release_checks.py` and the `wow
 | `TARGET_PR_UNREADABLE` | check targeting / independent QA admission | Current canonical PR could not be read or has no head SHA; never accept the event as a substitute. Suffixed with HTTP status, and for a known 403/429 failure a safe discriminator `SECONDARY_RATE_LIMIT`, `RATE_LIMIT`, `APP_PERMISSION_DENIED`, or `CREDENTIAL_REJECTED`. Unknown messages remain numeric and untrusted API messages are never printed. **Recovery:** identify the actual response class; only a proven transient rate limit permits one bounded identical retry, permission failures need installation/token repair. No QA or Release PASS on unreadable PR. | N/A |
 | `TARGET_PR_IDENTITY_MISMATCH` | check targeting | The fresh canonical PR does not match the workflow_run PR number/head, canonical head repository, or main base repository/ref. | N/A |
 | `TARGET_SWEEP_UNREADABLE` | check targeting | Open-PR sweep listing could not be read; suffixed with HTTP status. | N/A |
+
+## Exact-target prior-producer discovery inventory codes (PR #3038)
+
+Emitted by prior-producer discovery in `.github/scripts/independent_source_review_receipt.py` before inference. These are completeness/identity HOLDs over the authenticated QA workflow-run and attempt inventory; they are never treated as verified absence of a prior review or REJECT and have no effect on sporting probability, rank or `can_execute=false`.
+
+| Code | Owning lane/stage | Exact condition | Rank eligible? |
+|---|---|---|---:|
+| `QA_WORKFLOW_INVENTORY_INCOMPLETE` | independent QA / prior-producer discovery | The authenticated QA workflow-run inventory on protected main could not be proven complete (reported total_count not reconciled, listing beyond the bounded scan, or a run with more attempts than the bounded traversal). Never treated as verified absence of a prior review or REJECT. | N/A |
+| `SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID` | independent QA / prior-producer discovery | A workflow-run listing or attempt record was malformed (non-list inventory, missing/invalid total_count, non-mapping row, missing id/run_attempt, or an attempt record that does not match its run). Fail closed; never absent. | N/A |
+| `SOURCE_REVIEW_PRIOR_RUN_INVENTORY_DUPLICATE` | independent QA / prior-producer discovery | The workflow-run inventory repeated a run id. Fail closed; never absent. | N/A |
 
 ## Exact-target bootstrap and Claude structured-output codes (PR #1531)
 

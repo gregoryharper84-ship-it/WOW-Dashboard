@@ -55,7 +55,11 @@ class TestReviewerPreflightWiring(unittest.TestCase):
         self.assertEqual(workflow.count(gate), 1)
         self.assertLess(workflow.index(gate), workflow.index(review))
         step = workflow.split(gate, 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("if: steps.policy.outputs.review_active == 'true'", step)
+        # Mandatory independent/canary and optional provider_advisory both preflight
+        # before Gemini; absence of inference must never skip the gate when a review
+        # attempt is actually scheduled.
+        self.assertIn("steps.policy.outputs.review_active == 'true'", step)
+        self.assertIn("steps.policy.outputs.advisory_review == 'true'", step)
         self.assertIn("python .github/scripts/wow_v28_reviewer_app_preflight.py", step)
         self.assertIn("WOW_REVIEWER_APP_PRIVATE_KEY: ${{ secrets.WOW_REVIEWER_APP_PRIVATE_KEY }}", step)
         self.assertIn("WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}", step)
