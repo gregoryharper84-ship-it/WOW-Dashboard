@@ -241,9 +241,11 @@ def build_usage_and_minutes_layers(
             ),
         }
 
-    usage_rows = [g["usage_rate"] for g in normalized if g.get("usage_rate") is not None]
     l5 = _window(normalized, 5)
     l10 = _window(normalized, 10) if len(normalized) >= 10 else l5
+    # Window first, then collect usage from that exact window only.
+    l5_usage = [float(g["usage_rate"]) for g in l5 if g.get("usage_rate") is not None]
+    l10_usage = [float(g["usage_rate"]) for g in l10 if g.get("usage_rate") is not None]
     projected_minutes = mean(float(g["minutes"]) for g in l5)
     workload = {
         "l5_minutes_mean": projected_minutes,
@@ -252,27 +254,41 @@ def build_usage_and_minutes_layers(
         "projected_minutes": projected_minutes,
     }
 
-    if usage_rows:
+    if len(l5_usage) == 5:
         usage_evidence = {
-            "usage_rate_mean": mean(float(u) for u in usage_rows),
-            "usage_rate_l5": mean(float(u) for u in usage_rows[:5]) if len(usage_rows) >= 5 else mean(float(u) for u in usage_rows),
+            "usage_rate_mean": mean(l10_usage) if l10_usage else mean(l5_usage),
+            "usage_rate_l5": mean(l5_usage),
             "usage_redistribution_delta": _f(teammate_out_usage_delta),
-            "usage_samples": len(usage_rows),
+            "usage_samples_l5": len(l5_usage),
+            "usage_samples_l10": len(l10_usage),
         }
         usage_status = STATUS_COMPLETE if teammate_out_usage_delta is not None else STATUS_PARTIAL
         usage_notes = None if teammate_out_usage_delta is not None else "Usage present; redistribution delta not supplied."
+    elif l5_usage:
+        usage_evidence = {
+            "usage_rate_mean": mean(l10_usage) if l10_usage else mean(l5_usage),
+            "usage_rate_l5": mean(l5_usage),
+            "usage_redistribution_delta": _f(teammate_out_usage_delta),
+            "usage_samples_l5": len(l5_usage),
+            "usage_samples_l10": len(l10_usage),
+            "l5_window_games": 5,
+        }
+        usage_status = STATUS_PARTIAL
+        usage_notes = "L5 window incomplete for usage_rate; older games outside L5 are excluded."
     else:
         # Derive a minutes-share proxy only as research evidence, never as probability.
         total_min = sum(float(g["minutes"]) for g in l10)
         usage_evidence = {
             "usage_rate_mean": None,
+            "usage_rate_l5": None,
             "minutes_share_proxy_research_only": True,
             "l10_minutes_total": total_min,
             "usage_redistribution_delta": _f(teammate_out_usage_delta),
-            "usage_samples": 0,
+            "usage_samples_l5": 0,
+            "usage_samples_l10": len(l10_usage),
         }
-        usage_status = STATUS_PARTIAL
-        usage_notes = "Explicit usage_rate absent; minutes workload recorded without fabricating usage."
+        usage_status = STATUS_NOT_VERIFIED if not l10_usage else STATUS_PARTIAL
+        usage_notes = "Explicit usage_rate absent in L5 window; minutes workload recorded without fabricating usage."
 
     return {
         "usage_rate_and_usage_redistribution": _layer(

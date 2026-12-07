@@ -171,7 +171,8 @@ def test_external_pack_retrieves_all_authorized_sources_and_weights_verified_cap
                 "current_line": 32.5,
                 "sportsbook_lines": [
                     {"book": "A", "line": 32.5, "more_american": -115, "less_american": -105},
-                    {"book": "B", "line": 33.0, "more_american": -110, "less_american": -110},
+                    {"book": "B", "line": 32.5, "more_american": -110, "less_american": -110},
+                    {"book": "C", "line": 33.0, "more_american": -120, "less_american": +100},
                 ],
             },
             "feeds": feeds,
@@ -180,16 +181,60 @@ def test_external_pack_retrieves_all_authorized_sources_and_weights_verified_cap
     )
     assert pack["layer_count"] == len(AUTHORIZED_EXTERNAL_SOURCES)
     assert pack["layers"]["prizepicks_board_intelligence"]["status"] == "COMPLETE"
-    assert pack["layers"]["sportsbook_consensus_and_no_vig_probabilities"]["status"] == "COMPLETE"
+    consensus = pack["layers"]["sportsbook_consensus_and_no_vig_probabilities"]
+    assert consensus["status"] == "COMPLETE"
+    assert consensus["evidence"]["exact_line"] == 32.5
+    assert consensus["evidence"]["books"] == 2
+    assert consensus["evidence"]["excluded_mismatched_line_quotes"] == 1
     assert pack["layers"]["wow_scout"]["status"] == "COMPLETE"
     assert pack["layers"]["elite"]["status"] == "COMPLETE"
     assert pack["layers"]["elite"]["historical_weight"] is not None
     assert pack["layers"]["suave"]["status"] == "NOT_VERIFIED"
     assert pack["layers"]["suave"]["historical_weight"] is None
-    assert pack["layers"]["sportsbook_consensus_and_no_vig_probabilities"]["evidence"][
-        "market_evidence_not_governed_probability"
-    ] is True
+    assert consensus["evidence"]["market_evidence_not_governed_probability"] is True
     assert pack["can_execute"] is False
+
+
+def test_no_vig_consensus_does_not_blend_mismatched_lines():
+    pack = build_external_intelligence_pack(
+        {
+            "market": {
+                "prizepicks_line": 31.5,
+                "sportsbook_lines": [
+                    {"book": "A", "line": 31.5, "more_american": -300, "less_american": +240},
+                    {"book": "B", "line": 40.5, "more_american": +300, "less_american": -400},
+                ],
+            },
+            "feeds": {},
+        }
+    )
+    consensus = pack["layers"]["sportsbook_consensus_and_no_vig_probabilities"]
+    assert consensus["status"] == "PARTIAL"
+    assert consensus["blocker"] == "PRA_NO_VIG_CONSENSUS_SINGLE_BOOK"
+    assert consensus["evidence"]["exact_line"] == 31.5
+    assert consensus["evidence"]["books"] == 1
+    assert consensus["evidence"]["excluded_mismatched_line_quotes"] == 1
+
+
+def test_usage_l5_excludes_older_games_outside_window():
+    games = _games(10)
+    for i, game in enumerate(games):
+        # First five recent games lack usage; only older games 6-10 have it.
+        game["usage_rate"] = None if i < 5 else 0.30
+    pack = build_sporting_intelligence_pack(
+        {
+            "exact_line": 32.5,
+            "direction": "MORE",
+            "prior_games": games,
+            "teammate_out_usage_delta": 0.04,
+        }
+    )
+    usage = pack["layers"]["usage_rate_and_usage_redistribution"]
+    assert usage["status"] == "PARTIAL"
+    assert usage["evidence"]["usage_samples_l5"] == 0
+    assert usage["evidence"]["usage_rate_l5"] is None
+    assert usage["evidence"]["usage_samples_l10"] == 5
+    assert "absent in L5 window" in (usage.get("notes") or "")
 
 
 def test_external_pack_records_not_retrieved_when_feeds_absent():
@@ -236,6 +281,8 @@ def test_model_pack_scores_candidates_but_keeps_calibration_blocked():
         assert score["tail_risk_gap_to_line"] is not None
     assert pack["layers"]["nba_pra_fitted_specialist"]["status"] == STATUS_BLOCKED
     assert pack["layers"]["nba_pra_fitted_specialist"]["evidence"]["fitted_model_candidates_scored"] == 2
+    assert pack["layers"]["opponent_adjusted_statistical_projections"]["status"] == "NOT_COMPLETED"
+    assert pack["layers"]["opponent_adjusted_statistical_projections"]["blocker"] == "PRA_OPPONENT_ADJUSTMENT_MISSING"
     assert pack["layers"]["individual_pra_probability_distribution"]["status"] in {"COMPLETE", "PARTIAL"}
     assert pack["layers"]["quantified_failure_path_modeling"]["status"] in {"COMPLETE", "PARTIAL"}
     assert pack["layers"]["tail_risk_modeling"]["status"] in {"COMPLETE", "PARTIAL"}
@@ -244,6 +291,25 @@ def test_model_pack_scores_candidates_but_keeps_calibration_blocked():
     assert pack["layers"]["governed_model_qualification"]["status"] == STATUS_BLOCKED
     assert pack["high_confidence_props_qualified"] == 0
     assert pack["can_execute"] is False
+
+
+def test_model_pack_completes_opponent_adjusted_only_with_adjustment_evidence():
+    pack = build_model_intelligence_pack(
+        {
+            "candidates": [{"player": "Test Player", "direction": "MORE", "line": 31.5}],
+            "candidate_payload": _candidate_payload(),
+            "simulation_count": MIN_STANDARD_SIMULATIONS,
+            "opponent_adjustment": {
+                "opponent_allowed_pra": 34.0,
+                "baseline_pra": 32.0,
+            },
+        }
+    )
+    layer = pack["layers"]["opponent_adjusted_statistical_projections"]
+    assert layer["status"] in {"COMPLETE", "PARTIAL"}
+    assert layer["blocker"] is None
+    assert layer["evidence"]["projections"][0]["opponent_adjusted"] is True
+    assert layer["evidence"]["opponent_adjustment"]["adjustment_basis"] == "OPPONENT_ALLOWED_PRA_VS_BASELINE"
 
 
 def test_model_pack_reports_blocked_specialist_without_artifact():
@@ -319,6 +385,9 @@ def test_orchestrator_completes_supporting_research_even_when_calibration_blocke
                 "upcoming_rest_days": 2.0,
                 "upcoming_back_to_back": False,
                 "opponent_allowed_pra": 33.0,
+                "baseline_pra": 31.0,
+                "opponent_defensive_rating": 112.0,
+                "league_average_defensive_rating": 110.0,
                 "blowout_risk_score": 0.25,
                 "game_script_dependency_score": 0.35,
                 "injury_report": {"confirmed": True, "outs": []},

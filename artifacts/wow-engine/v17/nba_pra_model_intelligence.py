@@ -265,7 +265,37 @@ def score_all_directional_candidates(
     }
 
 
-def build_distribution_and_risk_layers(batch: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def _opponent_adjustment_factor(adjustment: Mapping[str, Any] | None) -> tuple[float | None, dict[str, Any]]:
+    """Deterministic research-only opponent factor; never a probability claim."""
+    if not isinstance(adjustment, Mapping):
+        return None, {}
+    allowed = _f(adjustment.get("opponent_allowed_pra"))
+    baseline = _f(adjustment.get("baseline_pra"))
+    opp_def = _f(adjustment.get("opponent_defensive_rating"))
+    league_def = _f(adjustment.get("league_average_defensive_rating"))
+    evidence = {
+        "opponent_allowed_pra": allowed,
+        "baseline_pra": baseline,
+        "opponent_defensive_rating": opp_def,
+        "league_average_defensive_rating": league_def,
+    }
+    if allowed is not None and baseline is not None and baseline > 0:
+        factor = allowed / baseline
+        evidence["adjustment_basis"] = "OPPONENT_ALLOWED_PRA_VS_BASELINE"
+        return factor, evidence
+    if opp_def is not None and league_def is not None and league_def > 0:
+        # Higher opponent defensive rating (points allowed) => higher PRA opportunity.
+        factor = opp_def / league_def
+        evidence["adjustment_basis"] = "OPPONENT_DEFENSIVE_RATING_VS_LEAGUE"
+        return factor, evidence
+    return None, evidence
+
+
+def build_distribution_and_risk_layers(
+    batch: Mapping[str, Any],
+    *,
+    opponent_adjustment: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
     scores = batch.get("scores") if isinstance(batch.get("scores"), list) else []
     if not scores:
         return {
@@ -296,22 +326,34 @@ def build_distribution_and_risk_layers(batch: Mapping[str, Any]) -> dict[str, di
             ),
         }
 
-    projections = []
+    unadjusted_projections = []
+    adjusted_projections = []
     distributions = []
     failure_paths = []
     tails = []
+    factor, adj_evidence = _opponent_adjustment_factor(opponent_adjustment)
     for row in scores:
         if not isinstance(row, Mapping):
             continue
-        projections.append(
-            {
-                "player": row.get("player"),
-                "direction": row.get("direction"),
-                "exact_line": row.get("exact_line"),
-                "simulated_mean": row.get("simulated_mean"),
-                "component_means": row.get("component_means"),
-            }
-        )
+        mean_v = _f(row.get("simulated_mean"))
+        unadjusted = {
+            "player": row.get("player"),
+            "direction": row.get("direction"),
+            "exact_line": row.get("exact_line"),
+            "simulated_mean": mean_v,
+            "component_means": row.get("component_means"),
+            "opponent_adjusted": False,
+        }
+        unadjusted_projections.append(unadjusted)
+        if factor is not None and mean_v is not None:
+            adjusted_projections.append(
+                {
+                    **unadjusted,
+                    "simulated_mean": mean_v * factor,
+                    "opponent_adjustment_factor": factor,
+                    "opponent_adjusted": True,
+                }
+            )
         distributions.append(
             {
                 "player": row.get("player"),
@@ -345,13 +387,33 @@ def build_distribution_and_risk_layers(batch: Mapping[str, Any]) -> dict[str, di
         disagreement = max(raw_probs) - min(raw_probs)
 
     status = STATUS_COMPLETE if batch.get("status") == STATUS_COMPLETE else STATUS_PARTIAL
-    return {
-        "opponent_adjusted_statistical_projections": _layer(
+    if factor is not None and adjusted_projections:
+        opponent_layer = _layer(
             "Opponent-adjusted statistical projections",
             status,
-            evidence={"projections": projections, "research_only_raw_simulation": True},
-            notes="Joint residual means are research projections; opponent adjustment enters via sporting pack evidence.",
-        ),
+            evidence={
+                "projections": adjusted_projections,
+                "unadjusted_projections": unadjusted_projections,
+                "opponent_adjustment": adj_evidence,
+                "research_only_not_probability": True,
+            },
+            notes="Opponent-adjusted research projections; never calibrated or publishable probability.",
+        )
+    else:
+        opponent_layer = _layer(
+            "Opponent-adjusted statistical projections",
+            STATUS_NOT_COMPLETED,
+            evidence={
+                "unadjusted_projections": unadjusted_projections,
+                "opponent_adjustment": adj_evidence,
+                "research_only_raw_simulation": True,
+            },
+            blocker="PRA_OPPONENT_ADJUSTMENT_MISSING",
+            notes="Raw joint residual means are unadjusted; opponent-adjusted layer stays incomplete until adjustment evidence is supplied.",
+        )
+
+    return {
+        "opponent_adjusted_statistical_projections": opponent_layer,
         "individual_pra_probability_distribution": _layer(
             "Individual PRA probability distribution",
             status,
@@ -503,7 +565,17 @@ def build_model_intelligence_pack(bundle: Mapping[str, Any]) -> dict[str, Any]:
             blocker=str(batch.get("blocker") or "NBA_SCALAR_CANDIDATE_ARTIFACT_NOT_FOUND"),
         )
 
-    layers.update(build_distribution_and_risk_layers(batch))
+    opponent_adjustment = (
+        bundle.get("opponent_adjustment")
+        if isinstance(bundle.get("opponent_adjustment"), Mapping)
+        else None
+    )
+    layers.update(
+        build_distribution_and_risk_layers(
+            batch,
+            opponent_adjustment=opponent_adjustment,
+        )
+    )
     layers.update(_blocked_calibration_layers())
     layers.update(
         build_reliability_and_refresh_layers(

@@ -89,7 +89,18 @@ def assess_pra_intelligence_utilization(bundle: Mapping[str, Any]) -> dict[str, 
 
     sporting = build_sporting_intelligence_pack(sporting_in)
     external = build_external_intelligence_pack(external_in)
-    model = build_model_intelligence_pack(model_in)
+
+    # Pass sporting opponent evidence into the model pack so opponent-adjusted
+    # projections cannot claim COMPLETE from unadjusted residual means alone.
+    model_payload = dict(model_in)
+    if "opponent_adjustment" not in model_payload:
+        model_payload["opponent_adjustment"] = {
+            "opponent_allowed_pra": sporting_in.get("opponent_allowed_pra"),
+            "baseline_pra": sporting_in.get("baseline_pra"),
+            "opponent_defensive_rating": sporting_in.get("opponent_defensive_rating"),
+            "league_average_defensive_rating": sporting_in.get("league_average_defensive_rating"),
+        }
+    model = build_model_intelligence_pack(model_payload)
 
     flat = _flatten_layers(sporting, external, model)
     incomplete = [
