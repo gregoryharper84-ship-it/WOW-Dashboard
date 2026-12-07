@@ -322,3 +322,21 @@ def test_production_wrapper_returns_before_a_blocked_probe(monkeypatch):
     assert time.monotonic() - t0 < 0.5
     assert started.wait(2)
     gate.set()
+
+
+def test_unmatched_slate_logs_sanitized_shape_without_player_data():
+    odd = _game("IND", "MIA")
+    odd["teams"][0]["home"] = "Y\nFORGED"
+    lines = []
+    out = _observe(_fetcher(_payload(odd, _game("LAL", "BOS"))), lines=lines)
+    assert out["status"] == "GAME_NOT_LISTED"
+    shape = out["slate_shape"]
+    assert len(shape) == 2 and shape[0]["game_date"] == "2026-12-07"
+    assert shape[0]["teams"][0]["home"] == "str:YFORGED" and shape[0]["teams"][1]["home"] == "bool:false"
+    assert shape[1]["teams"][0]["team_abbr"] == "LAL" and "players" in shape[1]["teams"][0]["team_keys"]
+    _no_secret_or_names(out, lines)
+    assert "H0" not in lines[0] and "A0" not in lines[0]
+
+
+def test_matched_game_does_not_log_slate_shape():
+    assert "slate_shape" not in _observe(_fetcher(_payload(_game(), _game("LAL", "BOS"))))

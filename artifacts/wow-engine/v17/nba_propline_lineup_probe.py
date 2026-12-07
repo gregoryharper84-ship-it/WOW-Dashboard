@@ -171,6 +171,36 @@ def _team_summary(team: Mapping[str, Any]) -> dict[str, Any]:
             "player_keys": sorted({_clean(k, 32) or "" for k in keys})[:20]}
 
 
+def _home_token(value: Any) -> str:
+    if isinstance(value, bool):
+        return "bool:" + ("true" if value else "false")
+    if value is None:
+        return "missing"
+    return f"{type(value).__name__}:" + (_clean(value, 12) or "")
+
+
+def _slate_shape(games: list[Any], limit: int = 12) -> list[dict[str, Any]]:
+    """Sanitized shape of every listed game when the canonical game is not matched.
+
+    Team codes, dates and field names are public schedule structure; player names,
+    ids and bodies are never included.
+    """
+    shape = []
+    for game in games[:limit]:
+        if not isinstance(game, Mapping):
+            shape.append({"type": type(game).__name__})
+            continue
+        teams = game.get("teams") if isinstance(game.get("teams"), list) else []
+        shape.append({"game_date": _clean(game.get("game_date"), 24),
+                      "game_keys": sorted(_clean(k, 32) or "" for k in game.keys())[:20],
+                      "teams": [{"team_abbr": _clean(t.get("team_abbr"), 8), "team": _clean(t.get("team"), 32),
+                                 "home": _home_token(t.get("home")),
+                                 "team_keys": sorted(_clean(k, 32) or "" for k in t.keys())[:20]}
+                                if isinstance(t, Mapping) else {"type": type(t).__name__}
+                                for t in teams[:4]]})
+    return shape
+
+
 def _quota_allows() -> bool:
     with _QUOTA_LOCK:
         remaining, observed = _QUOTA["remaining"], _QUOTA["observed_at"]
@@ -252,6 +282,8 @@ def observe_nba_propline_lineups(
         match, game = _match_game(games, _team_id(package.get("home_team_id")),
                                   _team_id(package.get("away_team_id")), tip)
         out["status"] = match
+        if game is None:
+            out["slate_shape"] = _slate_shape(games)
         if game is not None:
             out["game"] = {"event_id": _clean(game.get("event_id"), 24), "game_date": _clean(game.get("game_date"), 24),
                            "source_game_id": _clean(game.get("source_game_id"), 24),
