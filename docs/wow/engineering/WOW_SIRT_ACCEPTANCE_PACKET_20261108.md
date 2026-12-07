@@ -38,6 +38,7 @@ terminal_authority            = V17_TERMINAL_REDUCER
 | Deployment-truth job `128640154104` | `BOTH_SERVICES_LIVE_SHA_CONTAINED_IN_MAIN`; observed web+worker at `12d8e65e`, lag 4; `production_verified: false`, `can_execute: false` |
 | Orchestrator run `42542393564` | readback `success`; spread-forward, spread-certification, priority-props and golden-full-slate `skipped` as already accepted for the same SHA and deploy IDs; receipt reconciliation `success` |
 | Readback workflow `42451502788` (job `128641501478`) | `success`; receipt below |
+| Closure evaluator input | `docs/wow/engineering/evidence/WOW_SIRT_CLOSURE_RECEIPT_db5e6b7c_20261108.json`, checked in and replayable |
 | Web service `srv-da7sa9gu01pc73brt80g` | live `db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c`, deploy `dep-dbo0k97avr4c73aubphg` |
 | Worker service `srv-dapkbc0473hc73c1978g` | live `db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c`, deploy `dep-dbo0k97avr4c73aubr90` |
 | Public health | `/health/live` HTTP 200; `/health` and `/governance` return `deployed_sha: db5e6b7c…` |
@@ -92,12 +93,26 @@ pending-terminal pass:
 }
 ```
 
-Reproduce with:
+The evaluator input is checked in, so the blockers above can be regenerated
+from a clean checkout with no locally built receipt:
 
 ```bash
 cd artifacts/wow-engine
-python -c 'import json,sys; from v17.sirt_assurance import assess_class_a_closure; print(json.dumps(assess_class_a_closure(json.load(sys.stdin)), indent=2, sort_keys=True))' < receipt.json
+python -c 'import json,sys; from v17.sirt_assurance import assess_class_a_closure; print(json.dumps(assess_class_a_closure(json.load(sys.stdin)), indent=2, sort_keys=True))' \
+  < ../../docs/wow/engineering/evidence/WOW_SIRT_CLOSURE_RECEIPT_db5e6b7c_20261108.json
 ```
+
+The checked-in receipt binds `db5e6b7c` to itself for head, base, merge and
+deployed revision, and carries real refs for diagnosis, tests, review,
+certification, merge and deployment. It holds no production-acceptance or
+independent-verification evidence ref, sets `independent_verifier` to
+`NOT_ASSIGNED`, `production_acceptance_status` to
+`ENGINEERING_LANES_PASSED_NOT_INDEPENDENT` and
+`independent_verification_status` to `NOT_PERFORMED`. Those empty independent
+fields are what produce the five blockers, so the replay cannot report a pass
+until an independent party supplies them; populating them from this packet
+would be the self-certification it refuses. Substitute `python3` if `python`
+is not on the reviewer's host.
 
 ## Signatures required before this becomes acceptance
 

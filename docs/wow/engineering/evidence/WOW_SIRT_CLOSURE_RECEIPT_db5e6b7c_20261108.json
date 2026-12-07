@@ -1,0 +1,23 @@
+{
+  "candidate_head_sha": "db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "certified_head_sha": "db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "current_base_sha": "12d8e65e3f5acc178074209ebaab689c2c073e2b",
+  "certified_base_sha": "12d8e65e3f5acc178074209ebaab689c2c073e2b",
+  "merge_commit_sha": "db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "deployed_commit_sha": "db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "diagnosis_evidence_ref": "incident:#2422",
+  "tests_evidence_ref": "actions:wow-engine-verify@db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "review_evidence_ref": "pr:#2523:review",
+  "certification_evidence_ref": "actions:wow-v17-release-authority-check@db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "merge_evidence_ref": "pr:#2523:merge:db5e6b7c8e97079dc52ede0e36cc2b0e6e5bbc8c",
+  "deployment_evidence_ref": "actions:run:42451502788",
+  "production_acceptance_evidence_ref": null,
+  "independent_verification_evidence_ref": null,
+  "independent_verifier": "NOT_ASSIGNED",
+  "implementation_owner": "WOW_ENGINEERING_IMPLEMENTATION",
+  "verification_owner": "PENDING_SIRT_REVIEWER",
+  "production_acceptance_status": "ENGINEERING_LANES_PASSED_NOT_INDEPENDENT",
+  "independent_verification_status": "NOT_PERFORMED",
+  "can_execute": false,
+  "terminal_authority": "V17_TERMINAL_REDUCER"
+}
