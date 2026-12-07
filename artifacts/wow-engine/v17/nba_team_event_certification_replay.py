@@ -723,11 +723,28 @@ def _read_failure(stage: str, exc: Exception) -> dict[str, Any]:
 
 
 def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
-    """Recompute the NBA persisted artifact's chronological holdout, read-only."""
+    """Recompute the registered NBA pair's chronological holdout, read-only."""
+    try:
+        certification_row = _read_one(
+            db, CERTIFICATION_TABLE, CERTIFICATION_FIELDS,
+            filters={"sport": SPORT}, order_by=None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _read_failure("CERTIFICATION_REGISTRY", exc)
+
+    # Forward evidence belongs to the frozen registered pair, not the most
+    # recent inactive maintenance challenger. Never substitute another fit
+    # when the registry names a missing artifact or calibrator.
+    artifact_filters = {"sport": SPORT}
+    registered_version = (
+        certification_row.get("model_artifact_version") if certification_row else None
+    )
+    if registered_version:
+        artifact_filters["model_artifact_version"] = registered_version
     try:
         artifact_row = _read_one(
             db, ARTIFACT_TABLE, ARTIFACT_FIELDS,
-            filters={"sport": SPORT}, order_by="created_at",
+            filters=artifact_filters, order_by="created_at",
         )
     except Exception as exc:  # noqa: BLE001 - preserve registry read failure as a read failure
         return _read_failure("ARTIFACT_REGISTRY", exc)
@@ -768,10 +785,16 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
         }
 
     version = artifact.model_artifact_version
+    calibrator_filters = {"sport": SPORT, "model_artifact_version": version}
+    registered_calibrator = (
+        certification_row.get("calibrator_version") if certification_row else None
+    )
+    if registered_calibrator:
+        calibrator_filters["calibrator_version"] = registered_calibrator
     try:
         calibrator_row = _read_one(
             db, CALIBRATOR_TABLE, CALIBRATOR_FIELDS,
-            filters={"sport": SPORT, "model_artifact_version": version},
+            filters=calibrator_filters,
             order_by="created_at",
         )
     except Exception as exc:  # noqa: BLE001
@@ -858,10 +881,6 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
             calibrator_checksum_persisted = False
 
     try:
-        certification_row = _read_one(
-            db, CERTIFICATION_TABLE, CERTIFICATION_FIELDS,
-            filters={"sport": SPORT}, order_by=None,
-        )
         immutable_certification = _read_one(
             db, IMMUTABLE_CERTIFICATION_TABLE, IMMUTABLE_CERTIFICATION_FIELDS,
             filters={

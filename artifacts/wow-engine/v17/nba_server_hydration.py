@@ -98,16 +98,59 @@ def replay_scoreboard(body, *, expected_sha256, package, source_http_date,
     return manifest, receipt
 
 
+def _default_unavailable_lineup_evidence():
+    return {
+        'injury_report': {'status': 'UNAVAILABLE'},
+        'expected_starters_rotation': 'UNAVAILABLE',
+    }
+
+
+def _replay_optional_personnel(personnel_capture, *, package, freeze_time):
+    if not isinstance(personnel_capture, Mapping):
+        return _default_unavailable_lineup_evidence()
+    summary = personnel_capture.get('summary')
+    injuries = personnel_capture.get('injuries')
+    required = {'body', 'sha256', 'source_http_date', 'capture_time'}
+    if (
+        not isinstance(summary, Mapping)
+        or not isinstance(injuries, Mapping)
+        or not required <= summary.keys()
+        or not required <= injuries.keys()
+    ):
+        return _default_unavailable_lineup_evidence()
+    from v17.nba_personnel_hydration_loader import replay_personnel
+
+    try:
+        return replay_personnel(
+            summary['body'],
+            injuries['body'],
+            expected_summary_sha256=summary['sha256'],
+            expected_injuries_sha256=injuries['sha256'],
+            package=package,
+            summary_source_http_date=summary['source_http_date'],
+            summary_capture_time=summary['capture_time'],
+            injuries_source_http_date=injuries['source_http_date'],
+            injuries_capture_time=injuries['capture_time'],
+            freeze_time=freeze_time,
+        )
+    except Exception:
+        return _default_unavailable_lineup_evidence()
+
+
 def assemble_hydration(db, req, *, source_authorized, load_capture,
                        build_features, bind_features, attest_features,
-                       clock=lambda: datetime.now(timezone.utc)):
+                       clock=lambda: datetime.now(timezone.utc),
+                       required_attestation_policy=None,
+                       personnel_authorized=False,
+                       load_personnel=None):
     """Compose trusted server dependencies; no source = no usable package.
 
     Production composition must bind build_features to the existing canonical
     NBA builder, bind_features to bind_nba_frozen_source_to_features and
     attest_features to attest_bound_source_features. These are deliberately
     injectable for isolated tests; they must never be exposed as request fields.
-    No lineup source is enabled in this candidate.
+    Personnel/lineup evidence stays UNAVAILABLE unless personnel_authorized is
+    explicitly True and a server-owned load_personnel capture verifies replay.
     """
     if source_authorized is not True or not callable(load_capture):
         return None
@@ -118,20 +161,32 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
     capture = load_capture(package)
     if not isinstance(capture, Mapping) or not {'body', 'sha256', 'source_http_date', 'capture_time'} <= capture.keys():
         return None
+    personnel_capture = None
+    if personnel_authorized is True and callable(load_personnel):
+        try:
+            personnel_capture = load_personnel(package)
+        except Exception:
+            personnel_capture = None
     freeze = _time(clock())
     manifest, replay = replay_scoreboard(capture['body'], expected_sha256=capture['sha256'],
                                          package=package, source_http_date=capture['source_http_date'],
                                          capture_time=capture['capture_time'], freeze_time=freeze)
     bound = bind_features(package, capture_manifest=manifest, replay_receipt=replay,
                           feature_freeze_timestamp=freeze.isoformat())
+    bound = {**bound, 'feature_audit': {
+        **bound['feature_audit'], 'source_capture_timestamp': manifest['capture_host_clock_utc'],
+    }}
     # Freeze the exact bound feature payload and event identity before the
     # attester runs, including protection against in-place mutation.
     identity_fields = ("sport", "official_event_id", "event_start_time_utc",
                        "home_team_id", "away_team_id", "feature_schema_version",
                        "source_snapshot_id", "source_snapshot_timestamp")
     def signature(value):
+        audit = value.get("feature_audit")
+        lineage = ({key: audit.get(key) for key in ("source_capture_timestamp",
+                    "feature_timestamp", "dataset_id")} if isinstance(audit, Mapping) else None)
         return json.dumps({"identity": {k: value.get(k) for k in identity_fields},
-                           "features": value.get("features")},
+                           "features": value.get("features"), "lineage": lineage},
                           sort_keys=True, separators=(",", ":"), allow_nan=False)
     bound_signature = signature(bound)
     attested = attest_features(db, bound)
@@ -142,24 +197,33 @@ def assemble_hydration(db, req, *, source_authorized, load_capture,
         return None
     if audit.get('timestamp_attestation') != 'VERIFIED' or not audit.get('timestamp_attestation_id') or audit.get('source_replay_status') != replay['status'] or attested.get('source_snapshot_id') != 'sha256:'+manifest['raw_sha256']:
         return None
-    # The trusted attester reads back the exact event/raw/feature hashes. An
-    # identical retry reuses the original database receipt, not the new freeze.
-    # It must still prove existence at or after this capture and before tipoff.
-    # Keep the original as_of; never manufacture a newer database timestamp.
+    # A retry of the exact frozen observation retains its original DB receipt.
+    # Never use an old receipt to attest a new freeze or manufacture a timestamp.
     try:
         as_of = _time(audit.get('as_of'))
+        if required_attestation_policy is not None and (
+            audit.get('timestamp_attestation_policy') != required_attestation_policy
+            or _time(audit.get('feature_timestamp')) != freeze
+            or as_of < freeze
+        ):
+            return None
     except (TypeError, ValueError, OverflowError):
         return None
     if not _time(capture['capture_time']) <= as_of < _time(package['event_start_time_utc']):
         return None
+    lineup_evidence = (
+        _replay_optional_personnel(personnel_capture, package=package, freeze_time=freeze)
+        if personnel_authorized is True and personnel_capture is not None
+        else _default_unavailable_lineup_evidence()
+    )
     result = {**attested, 'feature_audit':{**audit,'server_owned':True},
               'probability_publishable':False,'rank_eligible':False,'can_execute':False}
     return {'feature_package':result,'source_snapshot_id':result['source_snapshot_id'],
-            'lineup_evidence':{'injury_report':{'status':'UNAVAILABLE'},
-                               'expected_starters_rotation':'UNAVAILABLE'}}
+            'lineup_evidence':lineup_evidence}
 
 
-def hydrate_nba_features(db, req, *, source_authorized, load_capture):
+def hydrate_nba_features(db, req, *, source_authorized, load_capture,
+                         personnel_authorized=False, load_personnel=None):
     """Candidate entry point for a future server-owned event_api registration.
 
     Do not register until the existing approved capture loader and writer
@@ -170,7 +234,8 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture):
     from v17.basketball_team_event_forward_features import (
         hydrate_current_basketball_features, bind_nba_frozen_source_to_features,
     )
-    from v17.source_capture_attestation import attest_bound_source_features
+
+    from v17.source_capture_attestation import NBA_OBSERVATION_POLICY
 
     def build(db, req):
         home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
@@ -185,4 +250,12 @@ def hydrate_nba_features(db, req, *, source_authorized, load_capture):
     return assemble_hydration(db, req, source_authorized=source_authorized,
                               load_capture=load_capture, build_features=build,
                               bind_features=bind_nba_frozen_source_to_features,
-                              attest_features=attest_bound_source_features)
+                              attest_features=_attest_nba_observation,
+                              required_attestation_policy=NBA_OBSERVATION_POLICY,
+                              personnel_authorized=personnel_authorized,
+                              load_personnel=load_personnel)
+
+
+def _attest_nba_observation(db, package, *, now=None):
+    from v17.source_capture_attestation import attest_bound_source_features
+    return attest_bound_source_features(db, package, now=now, use_nba_observation=True)
