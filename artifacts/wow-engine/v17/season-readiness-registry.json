@@ -118,6 +118,26 @@
         {"url": "https://www.ncaa.com/news/football/article/2026-08-04/2026-27-college-football-playoff-schedule-dates-tv-channel-sites", "verified_at": "2026-09-22"}
       ]
     },
+    "NCAAB": {
+      "engine": "LLP_TEAM_EVENT_ENGINE+WOW_PROP_ENGINE",
+      "season": "2026-27",
+      "calendar_kind": "bounded",
+      "regular_season_start": "2026-11-01",
+      "regular_season_end": "2027-03-14",
+      "postseason_start": "2027-03-16",
+      "championship_start": "2027-04-05",
+      "postseason_end": "2027-04-05",
+      "calendar_valid_through": "2027-04-05",
+      "preseason_days": 30,
+      "opening_ramp_days": 14,
+      "stretch_run_days": 28,
+      "postseason_prep_days": 21,
+      "readiness_milestones_days": [90, 60, 30, 14, 7, 3, 1],
+      "calendar_sources": [
+        {"url": "https://www.ncaa.com/news/basketball-men/article/2026-08-28/when-does-2026-27-college-basketball-season-start", "verified_at": "2026-12-07"},
+        {"url": "https://www.ncaa.com/mens-final-four/future-info", "verified_at": "2026-12-07"}
+      ]
+    },
     "SOCCER": {
       "engine": "LLP_TEAM_EVENT_ENGINE+WOW_PROP_ENGINE",
       "season": "competition-specific",

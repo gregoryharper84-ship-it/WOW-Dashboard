@@ -34,7 +34,7 @@ def test_inventory_lists_supported_routes_without_execution():
 def test_unsupported_route_holds():
     receipt = run_training(
         TrainRequest(
-            route=RouteIdentity("SOCCER", "TEAM_EVENT", "WINNER"),
+            route=RouteIdentity("SOCCER", "PROP", "GOALS"),
             source_head_sha=SHA,
         )
     )
@@ -264,3 +264,118 @@ def test_metrics_are_finite():
     metrics = receipt["artifact"]["metrics"]
     for key in ("raw_brier", "calibrated_brier", "baseline_brier", "ece"):
         assert math.isfinite(float(metrics[key]))
+
+
+# --- Moneyline coverage for every V17 sport, ranked by season -------------
+
+import json
+from datetime import date
+
+import pytest
+
+from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
+from v17.universal_inhouse_trainer import (
+    ADAPTER_STATUS,
+    SUPPORTED_ROUTES,
+    _ADAPTERS,
+    main,
+    moneyline_build_plan,
+)
+
+
+def test_every_v17_sport_has_a_typed_moneyline_route():
+    for sport in EXPECTED_TEAM_EVENT_SPORTS:
+        assert (sport, "TEAM_EVENT", "WINNER") in SUPPORTED_ROUTES, sport
+    keys = {".".join(route) for route in SUPPORTED_ROUTES}
+    assert keys == set(ADAPTER_STATUS) == set(_ADAPTERS)
+
+
+@pytest.mark.parametrize(
+    "sport,code",
+    [
+        ("SOCCER", "TRAINER_ROUTE_OWNED_BY_MAINTENANCE_LANE"),
+        ("TENNIS", "TRAINER_ROUTE_OWNED_BY_MAINTENANCE_LANE"),
+        ("PGA", "TRAINER_SPORT_LANE_NOT_BUILT"),
+        ("MMA", "TRAINER_SPORT_LANE_NOT_BUILT"),
+        ("BOXING", "TRAINER_SPORT_LANE_NOT_BUILT"),
+        ("CRICKET", "TRAINER_SPORT_LANE_NOT_BUILT"),
+    ],
+)
+def test_added_moneyline_routes_hold_without_training(sport, code):
+    receipt = run_training(TrainRequest(route=RouteIdentity(sport, "TEAM_EVENT", "WINNER"), source_head_sha=SHA))
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == code
+    assert receipt["artifact"] == {}
+    assert receipt["probability_publishable"] is False
+    assert receipt["automatic_promotion"] is False
+    assert receipt["can_execute"] is False
+    if code == "TRAINER_ROUTE_OWNED_BY_MAINTENANCE_LANE":
+        assert receipt["evidence"]["lane_route"].startswith("/internal/v17/")
+
+
+def test_moneyline_plan_ranks_in_season_sports_first_on_2026_12_07():
+    plan = moneyline_build_plan(date(2026, 12, 7))
+    rows = plan["routes"]
+    assert plan["calendar_registry_errors"] == []
+    assert sorted(row["sport"] for row in rows) == sorted(EXPECTED_TEAM_EVENT_SPORTS)
+    assert [row["priority_rank"] for row in rows] == list(range(1, len(rows) + 1))
+    in_season = [row["sport"] for row in rows if row["in_season"]]
+    # Season clock: the season that ends soonest leads.
+    assert in_season == ["NCAAF", "NFL", "NCAAB", "NHL", "NBA"]
+    assert [row["sport"] for row in rows[: len(in_season)]] == in_season
+    days = [row["days_to_season_end"] for row in rows[: len(in_season)]]
+    assert days == sorted(days)
+    by_sport = {row["sport"]: row for row in rows}
+    assert by_sport["SOCCER"]["priority_tier"] == "COMPETITION_CALENDAR"
+    assert by_sport["MLB"]["priority_tier"] == "OUT_OF_SEASON"
+    assert by_sport["WNBA"]["priority_tier"] == "OUT_OF_SEASON"
+    assert all(row["route_supported"] for row in rows)
+    assert plan["can_execute"] is False and plan["probability_publishable"] is False
+    assert len(plan["plan_sha256"]) == 64
+
+
+def _bounded(start, end):
+    return {
+        "engine": "TEST",
+        "calendar_kind": "bounded",
+        "regular_season_start": start,
+        "regular_season_end": end,
+        "calendar_valid_through": end,
+        "calendar_sources": [{"url": "https://example.test/", "verified_at": "2026-01-01"}],
+    }
+
+
+def test_moneyline_plan_follows_the_calendar_not_a_fixed_list():
+    registry = {
+        "version": "1.0",
+        "sports": {
+            "MLB": _bounded("2027-03-25", "2027-09-26"),
+            "WNBA": _bounded("2027-05-15", "2027-09-12"),
+            "NFL": _bounded("2026-09-10", "2027-01-10"),
+        },
+    }
+    rows = moneyline_build_plan(date(2027, 7, 1), registry)["routes"]
+    # Both summer leagues are in season; WNBA ends first so it leads.
+    assert [row["sport"] for row in rows[:2]] == ["WNBA", "MLB"]
+    by_sport = {row["sport"]: row for row in rows}
+    assert by_sport["NFL"]["in_season"] is False
+    assert by_sport["NBA"]["season_phase"] == "CALENDAR_UNVERIFIED"
+    assert by_sport["NBA"]["priority_tier"] == "OUT_OF_SEASON"
+
+
+def test_moneyline_plan_fails_closed_on_an_invalid_calendar():
+    # NBA's own entry is well formed, but the registry as a whole is not trusted.
+    registry = {"version": "0", "sports": {"NBA": _bounded("2026-10-20", "2027-04-11")}}
+    plan = moneyline_build_plan(date(2026, 12, 7), registry)
+    assert plan["calendar_registry_errors"]
+    assert {row["season_phase"] for row in plan["routes"]} == {"CALENDAR_UNVERIFIED"}
+    assert not any(row["in_season"] for row in plan["routes"])
+
+
+def test_cli_prints_the_moneyline_plan_and_still_requires_route_args(capsys):
+    assert main(["--moneyline-plan", "--date", "2026-12-07"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["routes"][0]["sport"] == "NCAAF"
+    with pytest.raises(SystemExit) as exc:
+        main(["--sport", "NBA"])
+    assert exc.value.code == 2
