@@ -69,13 +69,15 @@ def _candidate_intent(candidate: Mapping[str, Any] | None) -> bool:
     return isinstance(candidate, Mapping) and bool(candidate)
 
 
-def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, str]:
+def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, Any]:
     """Immutable candidate identity for candidate-scoped native replay.
 
     Empty binding is returned only when no candidate intent exists (incumbent
     path). When a candidate is present, every required identity field is
     extracted — including empty strings for missing values — so incomplete
     bindings fail closed instead of silently selecting the registered pair.
+    Optional nested ``certification_notes`` / holdout evidence travel with the
+    candidate so replay never borrows the sport-wide incumbent notes.
     """
     if not _candidate_intent(candidate):
         return {}
@@ -84,7 +86,7 @@ def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, 
     evidence = dict(candidate.get("evidence") or {})
     payload = dict(artifact.get("artifact_payload") or {})
     version = _candidate_version(candidate)
-    return {
+    binding: dict[str, Any] = {
         "model_artifact_id": str(
             artifact.get("artifact_id")
             or artifact.get("model_artifact_id")
@@ -145,6 +147,38 @@ def extract_candidate_binding(candidate: Mapping[str, Any] | None) -> dict[str, 
             or ""
         ).strip().lower(),
     }
+    notes = (
+        candidate.get("certification_notes")
+        if isinstance(candidate.get("certification_notes"), Mapping)
+        else evidence.get("certification_notes")
+        if isinstance(evidence.get("certification_notes"), Mapping)
+        else artifact.get("certification_notes")
+        if isinstance(artifact.get("certification_notes"), Mapping)
+        else payload.get("certification_notes")
+        if isinstance(payload.get("certification_notes"), Mapping)
+        else None
+    )
+    if isinstance(notes, Mapping):
+        binding["certification_notes"] = dict(notes)
+    holdout = (
+        candidate.get("untouched_holdout_evidence")
+        if isinstance(candidate.get("untouched_holdout_evidence"), Mapping)
+        else evidence.get("untouched_holdout_evidence")
+        if isinstance(evidence.get("untouched_holdout_evidence"), Mapping)
+        else None
+    )
+    if isinstance(holdout, Mapping):
+        binding["untouched_holdout_evidence"] = dict(holdout)
+        for key in (
+            "calibration_training_cutoff",
+            "calibration_training_rows",
+            "calibration_holdout_overlap_rows",
+        ):
+            if key in candidate:
+                binding[key] = candidate.get(key)
+            elif key in evidence:
+                binding[key] = evidence.get(key)
+    return binding
 
 
 def normalize_native_replay_for_cert(

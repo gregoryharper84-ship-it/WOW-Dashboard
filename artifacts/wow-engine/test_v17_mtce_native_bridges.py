@@ -551,6 +551,149 @@ def test_wrong_expected_dataset_or_schema_fails_candidate_binding():
     assert report["can_execute"] is False
 
 
+def test_candidate_replay_does_not_borrow_incumbent_certification_notes():
+    """Codex P1: challenger holdout/calibration evidence must be candidate-bound."""
+    import hashlib
+    import json
+    import math
+
+    from basketball_team_event_specialist import (
+        FEATURE_NAMES,
+        FEATURE_SCHEMA_VERSION,
+        MODEL_FAMILY,
+    )
+    from v17.nba_team_event_certification_replay import run_nba_team_event_certification_replay
+
+    def _sha(payload):
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    incumbent_version = "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"
+    candidate_version = "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1"
+    core = {
+        "sport": "NBA",
+        "model_family": MODEL_FAMILY,
+        "model_artifact_version": candidate_version,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_names": list(FEATURE_NAMES),
+        "intercept": 0.0,
+        "coefficients": [0.0] * len(FEATURE_NAMES),
+        "means": [0.0] * len(FEATURE_NAMES),
+        "scales": [1.0] * len(FEATURE_NAMES),
+    }
+    checksum = _sha(core)
+    binding = _complete_binding(
+        artifact_checksum=checksum,
+        feature_schema_version=FEATURE_SCHEMA_VERSION,
+    )
+    # Incumbent notes deliberately name a different cutoff/holdout than the
+    # candidate artifact. Borrowing them would silently mis-partition replay.
+    incumbent_notes = {
+        "calibration_training_cutoff": "2025-01-01",
+        "calibration_training_rows": 999,
+        "calibration_holdout_overlap_rows": 0,
+        "untouched_holdout_evidence": {
+            "holdout_rows": 999,
+            "holdout_start_date": "2025-01-02",
+            "holdout_end_date": "2025-06-01",
+            "calibrated_brier": 0.11,
+            "calibrated_log_loss": 0.22,
+            "calibration_bias": 0.0,
+            "publication_authorized": False,
+            "can_execute": False,
+        },
+    }
+    db = RegistrySeededReplayDB(
+        {
+            "wow_basketball_team_event_model_artifacts": [
+                {
+                    "artifact_id": binding["model_artifact_id"],
+                    "sport": "NBA",
+                    "model_family": MODEL_FAMILY,
+                    "model_artifact_version": candidate_version,
+                    "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                    "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
+                    "artifact_payload": {
+                        **core,
+                        "training_row_count": 2,
+                        "holdout_row_count": 1,
+                        "holdout_brier": 0.25,
+                        "holdout_log_loss": math.log(2.0),
+                        "holdout_accuracy": 1.0,
+                        "train_start_date": "2025-03-06",
+                        "train_end_date": "2025-03-07",
+                        "artifact_checksum": checksum,
+                        "training_dataset_hash": binding["dataset_hash"],
+                        "training_code_sha": binding["code_hash"],
+                    },
+                    "artifact_checksum": checksum,
+                    "training_row_count": 2,
+                    "train_start_date": "2025-03-06",
+                    "train_end_date": "2025-03-07",
+                    "holdout_row_count": 1,
+                    "holdout_brier": 0.25,
+                    "holdout_log_loss": math.log(2.0),
+                    "holdout_accuracy": 1.0,
+                    "promoted": False,
+                    "active": False,
+                    "certified_at": None,
+                    "created_at": "2026-12-07T00:00:00+00:00",
+                }
+            ],
+            "wow_basketball_team_event_calibrators": [
+                {
+                    "calibrator_id": binding["calibrator_id"],
+                    "sport": "NBA",
+                    "calibrator_version": binding["calibrator_version"],
+                    "model_artifact_version": candidate_version,
+                    "calibration_method": "PLATT_TIME_SPLIT_V1",
+                    "coefficients": {"a": 0.0, "b": 1.0},
+                    "calibration_row_count": 2,
+                    "brier": 0.25,
+                    "log_loss": math.log(2.0),
+                    "ece": 0.0,
+                    "calibration_bias": 0.0,
+                    "promoted": False,
+                    "active": False,
+                    "created_at": "2026-12-07T00:00:01+00:00",
+                    "calibration_artifact_payload": {"sport": "NBA"},
+                    "calibration_artifact_sha256": binding["calibrator_digest"],
+                }
+            ],
+            "wow_basketball_team_event_certification": [
+                {
+                    "sport": "NBA",
+                    "capability_status": "SHADOW",
+                    "reason_code": "CERTIFICATION_REPLAY_REQUIRED",
+                    "model_artifact_version": incumbent_version,
+                    "calibrator_version": "NBA_TEAM_EVENT_PLATT_V1_20261124T133404Z",
+                    "corpus_rows": 1,
+                    "settled_rows": 1,
+                    "certification_notes": incumbent_notes,
+                    "updated_at": "2026-11-24T13:34:07.186019+00:00",
+                }
+            ],
+            "wow_nba_training_games": [],
+            "wow_nba_pregame_feature_rows": [],
+            "wow_nba_candidate_forward_shadow": [],
+            "wow_nba_candidate_forward_verified_grades": [],
+            "wow_team_event_specialist_certifications": [],
+        }
+    )
+    without_evidence = run_nba_team_event_certification_replay(db, candidate_binding=binding)
+    assert without_evidence["candidate_scoped_replay"] is True
+    assert "CANDIDATE_HOLDOUT_EVIDENCE_MISSING" in without_evidence["blockers"]
+    # Never PASS against borrowed incumbent certification_notes.
+    assert without_evidence["numerical_replay_status"] != "PASS"
+    assert without_evidence["exact_bundle_match"] is False
+    assert without_evidence["can_execute"] is False
+    # Registry remains the incumbent; notes were not mutated or adopted.
+    cert = db.table("wow_basketball_team_event_certification").execute().data[0]
+    assert cert["model_artifact_version"] == incumbent_version
+    assert cert["certification_notes"]["calibration_training_rows"] == 999
+
+
 def test_independent_runner_uses_native_bridge_when_db_present():
     db = RegistrySeededReplayDB(
         {

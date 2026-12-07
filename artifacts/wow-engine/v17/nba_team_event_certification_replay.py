@@ -140,6 +140,86 @@ def candidate_binding_complete(binding: Mapping[str, Any] | None) -> bool:
     return True
 
 
+def _resolve_candidate_replay_evidence(
+    *,
+    candidate_scoped: bool,
+    binding: Mapping[str, Any],
+    certification_row: Mapping[str, Any] | None,
+    artifact_row: Mapping[str, Any],
+) -> tuple[dict[str, Any], bool]:
+    """Return holdout/calibration notes bound to the selected replay subject.
+
+    Candidate-scoped replay must never borrow the sport-wide incumbent
+    ``certification_notes``. Evidence travels with the candidate binding or the
+    candidate artifact payload only; missing evidence fails closed.
+    """
+    if not candidate_scoped:
+        notes = (
+            certification_row.get("certification_notes")
+            if isinstance(certification_row, Mapping)
+            else {}
+        )
+        notes = dict(notes) if isinstance(notes, Mapping) else {}
+        return notes, True
+
+    notes = binding.get("certification_notes")
+    if isinstance(notes, Mapping) and notes:
+        return dict(notes), True
+
+    holdout = binding.get("untouched_holdout_evidence")
+    if isinstance(holdout, Mapping) and holdout:
+        return {
+            "calibration_training_cutoff": binding.get("calibration_training_cutoff"),
+            "calibration_training_rows": binding.get("calibration_training_rows"),
+            "calibration_holdout_overlap_rows": binding.get(
+                "calibration_holdout_overlap_rows"
+            ),
+            "untouched_holdout_evidence": dict(holdout),
+        }, True
+
+    payload = artifact_row.get("artifact_payload")
+    if isinstance(payload, Mapping):
+        embedded_notes = payload.get("certification_notes")
+        if isinstance(embedded_notes, Mapping) and embedded_notes:
+            # Only accept embedded notes that name this exact artifact version.
+            embedded_version = str(
+                embedded_notes.get("model_artifact_version")
+                or (embedded_notes.get("untouched_holdout_evidence") or {}).get(
+                    "model_artifact_version"
+                )
+                or payload.get("model_artifact_version")
+                or ""
+            ).strip()
+            artifact_version = str(
+                artifact_row.get("model_artifact_version") or ""
+            ).strip()
+            if embedded_version and embedded_version == artifact_version:
+                return dict(embedded_notes), True
+        embedded_holdout = payload.get("untouched_holdout_evidence")
+        if isinstance(embedded_holdout, Mapping) and embedded_holdout:
+            embedded_version = str(
+                embedded_holdout.get("model_artifact_version")
+                or payload.get("model_artifact_version")
+                or ""
+            ).strip()
+            artifact_version = str(
+                artifact_row.get("model_artifact_version") or ""
+            ).strip()
+            if embedded_version and embedded_version == artifact_version:
+                return {
+                    "calibration_training_cutoff": payload.get(
+                        "calibration_training_cutoff"
+                    ),
+                    "calibration_training_rows": payload.get("calibration_training_rows"),
+                    "calibration_holdout_overlap_rows": payload.get(
+                        "calibration_holdout_overlap_rows"
+                    ),
+                    "untouched_holdout_evidence": dict(embedded_holdout),
+                    "model_artifact_version": artifact_version,
+                }, True
+    return {}, False
+
+
 def _event_start_identity_payload(row: Mapping[str, Any]) -> dict[str, str]:
     return {
         "kind": "EVENT_START",
@@ -1200,17 +1280,19 @@ def run_nba_team_event_certification_replay(
     except Exception as exc:  # noqa: BLE001
         return _read_failure("CERTIFICATION_REGISTRY", exc)
 
-    certification_notes = (
-        certification_row.get("certification_notes")
-        if isinstance(certification_row, Mapping) else {}
+    certification_notes, candidate_evidence_bound = _resolve_candidate_replay_evidence(
+        candidate_scoped=candidate_scoped,
+        binding=binding,
+        certification_row=certification_row,
+        artifact_row=artifact_row,
     )
-    certification_notes = certification_notes if isinstance(certification_notes, Mapping) else {}
     stored_holdout_evidence = certification_notes.get("untouched_holdout_evidence")
     stored_holdout_evidence = stored_holdout_evidence if isinstance(stored_holdout_evidence, Mapping) else {}
     calibration_training_rows = certification_notes.get("calibration_training_rows")
     calibration_holdout_overlap_rows = certification_notes.get("calibration_holdout_overlap_rows")
     calibrator_fit_cohort_metadata_valid = bool(
-        type(calibration_training_rows) is int
+        candidate_evidence_bound
+        and type(calibration_training_rows) is int
         and calibration_training_rows == artifact.training_row_count
         and str(certification_notes.get("calibration_training_cutoff") or "") == artifact.train_end_date
         and type(calibration_holdout_overlap_rows) is int
@@ -1262,6 +1344,8 @@ def run_nba_team_event_certification_replay(
             "can_execute": False,
         }
     blockers = list(artifact_blockers)
+    if candidate_scoped and not candidate_evidence_bound:
+        blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
     if not corpus_integrity_valid or not corpus_summary.get("pregame_corpus_ready"):
@@ -1273,7 +1357,7 @@ def run_nba_team_event_certification_replay(
     numerical_replay_status = "NOT_RUN"
     replay_metrics_match = False
     post_original_holdout_feature_rows = 0
-    if replay_rows:
+    if replay_rows and candidate_evidence_bound:
         cutoff = date.fromisoformat(artifact.train_end_date)
         # An artifact's original untouched holdout must not grow each time
         # new settled games are ingested. The persisted cohort end date is
@@ -1334,10 +1418,9 @@ def run_nba_team_event_certification_replay(
                     holdout_rows,
                     SimpleNamespace(a=float(coefficients["a"]), b=float(coefficients["b"])),
                 )
-                notes = certification_row.get("certification_notes") if isinstance(certification_row, Mapping) else {}
-                notes = notes if isinstance(notes, Mapping) else {}
-                stored_calibrated = notes.get("untouched_holdout_evidence")
-                stored_calibrated = stored_calibrated if isinstance(stored_calibrated, Mapping) else {}
+                # Compare against the selected subject's evidence only — never the
+                # sport-wide incumbent certification_notes during candidate replay.
+                stored_calibrated = stored_holdout_evidence
                 replay_metrics_match = (
                     _matches(raw_metrics["brier"], artifact_row.get("holdout_brier"))
                     and _matches(raw_metrics["log_loss"], artifact_row.get("holdout_log_loss"))
@@ -1357,6 +1440,9 @@ def run_nba_team_event_certification_replay(
         else:
             numerical_replay_status = "CALIBRATOR_IDENTITY_INVALID"
             calibrator_fit_replay_status = "CALIBRATOR_IDENTITY_INVALID"
+    elif replay_rows and candidate_scoped and not candidate_evidence_bound:
+        numerical_replay_status = "CANDIDATE_HOLDOUT_EVIDENCE_MISSING"
+        blockers.append("CANDIDATE_PARTITION_METRICS_MISMATCH")
 
     if numerical_replay_status != "PASS":
         blockers.append("CANDIDATE_PARTITION_METRICS_MISMATCH")
@@ -1565,6 +1651,7 @@ __all__ = [
     "_event_start_identity_payload",
     "_event_start_independently_attested",
     "_official_settlement_attested",
+    "_resolve_candidate_replay_evidence",
     "_settlement_identity_payload",
     "candidate_binding_complete",
     "run_nba_team_event_certification_replay",
