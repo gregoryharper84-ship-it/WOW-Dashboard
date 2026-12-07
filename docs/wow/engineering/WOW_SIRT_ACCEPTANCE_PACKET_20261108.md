@@ -141,6 +141,12 @@ Two consequences the receipt now states explicitly:
   `128639870107` passed at 05:29:13Z. Independent QA also passed on `f3115b9f`
   (check run `128639776777`, 05:28:42Z). Neither check confers production or
   SIRT acceptance.
+- The certified base is contained, not merely named. `12d8e65e` is the second
+  parent of `f3115b9f`; `git merge-base --is-ancestor 12d8e65e f3115b9f` exits
+  0, `git rev-list --count f3115b9f..12d8e65e` is 0, and that merge landed at
+  05:19:45Z, before the 05:26–05:29Z checks. Had it not been contained, the
+  checks would have certified a tree that never held the base; the receipt
+  would then have to record the real base and narrow certification to it.
 
 ## Signatures required before this becomes acceptance
 
