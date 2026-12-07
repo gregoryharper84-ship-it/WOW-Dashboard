@@ -5,6 +5,8 @@ NBA_POINTS_JOINT_RESIDUAL_CANDIDATE_V1_ee0620690bcd. Does not invent sportsbook
 lines. Discovery half-point lines are not authentic offers.
 
 Preserves exact failure codes when provider/hydration/rights are blocked.
+All pregame source rights are required before the governed schedule request;
+there is no raw-request fallback.
 can_execute=false; no certification or promotion.
 """
 from __future__ import annotations
@@ -37,6 +39,7 @@ def attempt_nba_points_forward_capture(
     """Run a live capture probe and return an immutable status receipt body."""
     now = datetime.now(timezone.utc).isoformat()
     typed_blockers: list[str] = []
+    alternatives_tried: list[str] = []
     probe: dict[str, Any] = {
         "attempted_at_utc": now,
         "candidate_model_artifact_version": CANDIDATE_VERSION,
@@ -68,12 +71,17 @@ def attempt_nba_points_forward_capture(
             )
             import httpx
 
-            sources_ready = bool(nba_prop_pregame_sources_ready())
+            alternatives_tried.append("nba_prop_pregame_sources_ready")
+            sources_ready = nba_prop_pregame_sources_ready() is True
             rights_code = NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
             probe["nba_prop_pregame_sources_ready"] = sources_ready
-            if not sources_ready:
-                typed_blockers.append(rights_code)
             try:
+                if not sources_ready:
+                    raise NBAPropHydrationError(
+                        rights_code,
+                        "NBA pregame prop evidence requires all three official source entitlements",
+                    )
+                alternatives_tried.append("NBA CDN schedule via nba_prop_auto_hydration._request_json")
                 _request_json(
                     NBA_SCHEDULE_URL,
                     purpose=PREGAME_SCHEDULE,
@@ -81,7 +89,7 @@ def attempt_nba_points_forward_capture(
                     headers=CDN_HEADERS,
                     error_code="NBA_SCHEDULE_UNAVAILABLE",
                 )
-                schedule_probe = {"status": "UNEXPECTED_SUCCESS"}
+                schedule_probe = {"status": "REQUEST_SUCCEEDED"}
             except NBAPropHydrationError as exc:
                 schedule_probe = {
                     "status": "BLOCKED",
@@ -90,13 +98,6 @@ def attempt_nba_points_forward_capture(
                 }
                 if exc.code not in typed_blockers:
                     typed_blockers.append(exc.code)
-            # Independent raw CDN observation (not an authorized capture).
-            raw = httpx.get(
-                NBA_SCHEDULE_URL, headers=dict(CDN_HEADERS), timeout=12.0, follow_redirects=False
-            )
-            probe["raw_cdn_schedule_http_status"] = int(raw.status_code)
-            if int(raw.status_code) != 200:
-                typed_blockers.append(f"NBA_CDN_SCHEDULE_HTTP_{int(raw.status_code)}")
         except Exception as exc:  # pragma: no cover - environment dependent
             schedule_probe = {
                 "status": "PROBE_EXCEPTION",
@@ -131,7 +132,7 @@ def attempt_nba_points_forward_capture(
         "kind": "WOW_MTCE_001_NBA_PROP_POINTS_FORWARD_EVIDENCE_STATUS",
         "status": "BLOCKED_WITH_EXACT_REASON",
         "evidence_kind": "EMPIRICAL_CAPTURE_ATTEMPT",
-        "attempt_class": "LIVE_GOVERNED_PATH_PROBE",
+        "attempt_class": "LIVE_GOVERNED_PATH_PROBE" if live_probe else "OFFLINE_STATUS_ONLY",
         "stat": "POINTS",
         "lane": "WOW_PROP_LANE",
         "validation_project": VALIDATION_PROJECT,
@@ -149,11 +150,7 @@ def attempt_nba_points_forward_capture(
         "prop_evidence_snapshots_nba": int(prop_evidence_snapshots_nba),
         "forward_evidence_captures_nba": int(forward_evidence_captures_nba),
         "capture_attempt": probe,
-        "authorized_alternatives_tried": [
-            "nba_prop_pregame_sources_ready",
-            "NBA CDN schedule via nba_prop_auto_hydration._request_json",
-            "raw CDN schedule GET",
-        ],
+        "authorized_alternatives_tried": alternatives_tried,
         "nba_capture_observations_note": (
             "wow_v17_nba_capture_observations are team-event rows, not prop offers"
         ),
