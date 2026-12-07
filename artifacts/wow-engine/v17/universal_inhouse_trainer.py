@@ -878,9 +878,15 @@ def _train_nba_team_event(request: TrainRequest, *, db: Any | None) -> dict[str,
             training_mode=mode,
         )
     if mode in ELO_CHALLENGER_MODES:
-        return train_nba_team_event_elo_challenger(request)
+        receipt = train_nba_team_event_elo_challenger(request)
+        from v17.mtce_empirical_artifact_persist import attach_persistence_to_training_receipt
+
+        return attach_persistence_to_training_receipt(receipt, db=db)
     if mode in EMPIRICAL_MODES:
-        return train_nba_team_event_empirical_fixed_window(request)
+        receipt = train_nba_team_event_empirical_fixed_window(request)
+        from v17.mtce_empirical_artifact_persist import attach_persistence_to_training_receipt
+
+        return attach_persistence_to_training_receipt(receipt, db=db)
     if db is not None:
         from v17.certified_model_factory import prepare_candidate_evidence
 
