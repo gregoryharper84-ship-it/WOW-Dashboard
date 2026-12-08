@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pytest
 
 import basketball_training_replay as training
 from v17 import nba_candidate_binding_producer as producer
