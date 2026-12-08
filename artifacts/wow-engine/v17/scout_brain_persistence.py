@@ -191,28 +191,20 @@ def _persist_source_provenance(cur: Any, candidate_id: str, row: dict[str, Any])
                or wow_scout.source_snapshots.can_execute is distinct from false
         """, (snapshot_id,provider,sport,source_class,observed_at,snapshot_id,source_status,source_code,source_http_status,payload,payload_hash))
         snapshots += 1
-        provider_entities = {
-            "official_event_id": row.get("official_event_id"),
-            "canonical_event_id": row.get("canonical_event_id"),
-            "home_team": row.get("home_team"),
-            "away_team": row.get("away_team"),
-            "bookmaker": evidence.get("bookmaker"),
-            "market_key": evidence.get("market_key"),
-        }
         cur.execute("""
             insert into wow_scout.candidate_source_links
             (candidate_id,snapshot_id,link_status,link_reason,provider_entities,prediction_authority,can_execute)
-            values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE',%s::jsonb,false,false)
+            values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE','{}'::jsonb,false,false)
             on conflict (candidate_id,snapshot_id) do update set
               link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE',
-              provider_entities=excluded.provider_entities,
+              provider_entities='{}'::jsonb,
               prediction_authority=false, can_execute=false, linked_at=now()
             where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status
                or wow_scout.candidate_source_links.link_reason is distinct from excluded.link_reason
-               or wow_scout.candidate_source_links.provider_entities is distinct from excluded.provider_entities
+               or wow_scout.candidate_source_links.provider_entities is distinct from '{}'::jsonb
                or wow_scout.candidate_source_links.prediction_authority is distinct from false
                or wow_scout.candidate_source_links.can_execute is distinct from false
-        """, (candidate_id,snapshot_id,json.dumps(provider_entities)))
+        """, (candidate_id,snapshot_id))
         links += 1
     return snapshots, links
 
