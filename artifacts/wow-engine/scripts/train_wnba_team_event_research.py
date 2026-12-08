@@ -38,6 +38,8 @@ CALIBRATION_VERSION = "WOW_WNBA_TEAM_EVENT_PLATT_V1_20261207_SHADOW"
 SCHEDULE_RELEASE = "espn_wnba_schedules"
 SCHEDULE_LICENSE = "CC-BY-4.0"
 ATTRIBUTION = "SportsDataverse; ESPN WNBA schedule data; CC BY 4.0"
+HOLDOUT_BOOTSTRAP_REPLICATES = 5000
+HOLDOUT_BOOTSTRAP_SEED = 20261207
 
 # GitHub release asset IDs pin the individual public assets. SHA-256 is
 # published for all years except 2023; that asset is pinned by asset ID + size
@@ -524,6 +526,109 @@ def _accuracy(probabilities: list[float], outcomes: list[int]) -> float:
     return sum(int((p >= 0.5) == bool(y)) for p, y in zip(probabilities, outcomes)) / len(outcomes)
 
 
+def _paired_bootstrap_metric_differences(
+    calibrated: Iterable[float],
+    raw: Iterable[float],
+    baseline: Iterable[float],
+    outcomes: Iterable[int],
+    *,
+    replicates: int = HOLDOUT_BOOTSTRAP_REPLICATES,
+    seed: int = HOLDOUT_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """Paired game-level bootstrap for descriptive holdout metric differences.
+
+    The same sampled games are used for each model pair. This quantifies
+    finite-sample uncertainty in aggregate metrics; it is not a predictive
+    lower bound and does not account for repeated-team clustering.
+    """
+    calibrated_values = np.asarray(list(calibrated), dtype=float)
+    raw_values = np.asarray(list(raw), dtype=float)
+    baseline_values = np.asarray(list(baseline), dtype=float)
+    labels = np.asarray(list(outcomes), dtype=float)
+    n = int(labels.size)
+    if n < 2:
+        raise ResearchInputError("BOOTSTRAP_COHORT_TOO_SMALL")
+    if any(values.shape != (n,) for values in (calibrated_values, raw_values, baseline_values)):
+        raise ResearchInputError("BOOTSTRAP_VECTOR_LENGTH_MISMATCH")
+    if int(replicates) < 100:
+        raise ResearchInputError("BOOTSTRAP_REPLICATES_INVALID")
+    if not np.isfinite(labels).all() or not np.isin(labels, [0.0, 1.0]).all():
+        raise ResearchInputError("BOOTSTRAP_OUTCOME_INVALID")
+    for values in (calibrated_values, raw_values, baseline_values):
+        if not np.isfinite(values).all() or (values < 0.0).any() or (values > 1.0).any():
+            raise ResearchInputError("BOOTSTRAP_PROBABILITY_INVALID")
+
+    rng = np.random.default_rng(int(seed))
+    sample_indices = rng.integers(0, n, size=(int(replicates), n))
+    sampled_labels = labels[sample_indices]
+
+    def compare(left: np.ndarray, right: np.ndarray) -> dict[str, Any]:
+        left_samples = left[sample_indices]
+        right_samples = right[sample_indices]
+        left_brier = np.mean(np.square(left_samples - sampled_labels), axis=1)
+        right_brier = np.mean(np.square(right_samples - sampled_labels), axis=1)
+        clipped_left = np.clip(left_samples, 1e-15, 1.0 - 1e-15)
+        clipped_right = np.clip(right_samples, 1e-15, 1.0 - 1e-15)
+        left_log_loss = np.mean(
+            -(sampled_labels * np.log(clipped_left)
+              + (1.0 - sampled_labels) * np.log1p(-clipped_left)),
+            axis=1,
+        )
+        right_log_loss = np.mean(
+            -(sampled_labels * np.log(clipped_right)
+              + (1.0 - sampled_labels) * np.log1p(-clipped_right)),
+            axis=1,
+        )
+        left_accuracy = np.mean((left_samples >= 0.5) == sampled_labels, axis=1)
+        right_accuracy = np.mean((right_samples >= 0.5) == sampled_labels, axis=1)
+
+        def interval(values: np.ndarray) -> list[float]:
+            low, high = np.quantile(values, [0.025, 0.975])
+            return [float(low), float(high)]
+
+        brier_delta = left_brier - right_brier
+        log_loss_delta = left_log_loss - right_log_loss
+        accuracy_delta = left_accuracy - right_accuracy
+        brier_ci = interval(brier_delta)
+        log_loss_ci = interval(log_loss_delta)
+        accuracy_ci = interval(accuracy_delta)
+        return {
+            "brier_delta": float(np.mean(np.square(left - labels)) - np.mean(np.square(right - labels))),
+            "brier_delta_ci95": brier_ci,
+            "brier_interval_excludes_zero": bool(brier_ci[0] > 0.0 or brier_ci[1] < 0.0),
+            "log_loss_delta": float(np.mean(
+                -(labels * np.log(np.clip(left, 1e-15, 1.0 - 1e-15))
+                  + (1.0 - labels) * np.log1p(-np.clip(left, 1e-15, 1.0 - 1e-15)))
+            ) - np.mean(
+                -(labels * np.log(np.clip(right, 1e-15, 1.0 - 1e-15))
+                  + (1.0 - labels) * np.log1p(-np.clip(right, 1e-15, 1.0 - 1e-15)))
+            )),
+            "log_loss_delta_ci95": log_loss_ci,
+            "log_loss_interval_excludes_zero": bool(log_loss_ci[0] > 0.0 or log_loss_ci[1] < 0.0),
+            "accuracy_delta": float(np.mean((left >= 0.5) == labels) - np.mean((right >= 0.5) == labels)),
+            "accuracy_delta_ci95": accuracy_ci,
+            "accuracy_interval_excludes_zero": bool(accuracy_ci[0] > 0.0 or accuracy_ci[1] < 0.0),
+        }
+
+    return {
+        "method": "PAIRED_GAME_BOOTSTRAP_PERCENTILE_95",
+        "resampling_unit": "GAME",
+        "n_games": n,
+        "replicates": int(replicates),
+        "seed": int(seed),
+        "delta_convention": "left_minus_right; negative Brier/log_loss and positive accuracy favor left",
+        "dependence_caveat": (
+            "Repeated-team clustering is not modeled; intervals are descriptive only, "
+            "not certification evidence or predictive lower bounds."
+        ),
+        "comparisons": {
+            "calibrated_minus_raw": compare(calibrated_values, raw_values),
+            "calibrated_minus_training_home_rate_baseline": compare(calibrated_values, baseline_values),
+            "raw_minus_training_home_rate_baseline": compare(raw_values, baseline_values),
+        },
+    }
+
+
 def _dataset_hash(games: Iterable[TrainingGame]) -> str:
     lines = [
         "|".join([
@@ -631,6 +736,12 @@ def run_research(schedule_dir: Path, output_dir: Path) -> dict[str, Any]:
     holdout_metrics["accuracy"] = _accuracy(holdout_calibrated, holdout_outcomes)
     raw_holdout_metrics["accuracy"] = _accuracy(holdout_raw, holdout_outcomes)
     baseline_metrics["accuracy"] = _accuracy(baseline_probabilities, holdout_outcomes)
+    holdout_bootstrap = _paired_bootstrap_metric_differences(
+        holdout_calibrated,
+        holdout_raw,
+        baseline_probabilities,
+        holdout_outcomes,
+    )
 
     train_games = [g for g in all_games if 2018 <= g.season <= 2024]
     calibration_games = [g for g in all_games if g.season == 2025]
@@ -727,6 +838,7 @@ def run_research(schedule_dir: Path, output_dir: Path) -> dict[str, Any]:
             "raw_metrics": raw_holdout_metrics,
             "calibrated_metrics": holdout_metrics,
             "constant_training_home_rate_baseline": baseline_metrics,
+            "paired_bootstrap_metric_differences": holdout_bootstrap,
             "dataset_sha256": holdout_hash,
             "independent_settlement": settlement_audit,
             "event_start_time_coverage": len(holdout_start_times),
