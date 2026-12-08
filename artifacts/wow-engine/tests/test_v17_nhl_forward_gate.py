@@ -33,7 +33,7 @@ def _gate(rows, n=50):
 
 def test_policy_is_the_owner_decision_50_games():
     assert FORWARD_GATE_POLICIES["NHL"] == {"policy_id": "NHL_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 50}
-    assert set(FORWARD_GATE_POLICIES) == {"NHL", "NCAAB"}
+    assert set(FORWARD_GATE_POLICIES) == {"NHL", "NCAAB", "NCAAF"}
 
 
 def test_minimum_is_50_not_100():
@@ -121,5 +121,6 @@ def test_scorecard_attaches_gate_for_nhl_only():
     assert gate["graded_n"] == 12 and gate["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
     assert gate["blockers"] == ["FORWARD_GRADED_N_12_LT_50"]
     assert card["brier"] == pytest.approx(gate["brier"])
-    for sport in ("NCAAF", "SOCCER", None):
+    # NCAAB and NCAAF have their own 200-game gates (their own test files).
+    for sport in ("NFL", "SOCCER", None):
         assert "certification_gate" not in scorecard(_DB(rows), {"registration_id": "r", "sport": sport})

@@ -362,6 +362,8 @@ def _pending_settlements(db: Any, adapter: SportAdapter, registration: Mapping[s
 FORWARD_GATE_POLICIES: dict[str, dict[str, Any]] = {
     "NHL": {"policy_id": "NHL_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 50},
     "NCAAB": {"policy_id": "NCAAB_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 200},
+    # Greg 2026-12-08 19:43 UTC: "Let's do 200 games" (same thresholds as NFL/NHL/NCAAB).
+    "NCAAF": {"policy_id": "NCAAF_FORWARD_GATE_V1_OWNER_2026_12_08", "min_forward": 200},
 }
 FORWARD_GATE_SCHEMA_VERSION = "V17_FORWARD_CERTIFICATION_GATE_V1"
 
