@@ -586,6 +586,10 @@ class NHLRegularSeasonAdapter:
     # registered bins hash to this reviewed digest; probabilities are unchanged.
     bound_calibrator_id = "NHL_SELECTED_WILSON_LB_V1"
     bound_calibrator_sha256 = "1ba772ac819223737305cd3292b4e04d81addca924538ff6b18336bb05da63f7"
+    # Owner-directed replay, exact original November 7 corpus recovered (#1952 / #3100).
+    # Evidence only: the live check and protected certification remain separate.
+    holdout_replay_id = "NHL_HOLDOUT_REPLAY_V1"
+    holdout_replay_sha256 = "7ac7eabc8fedb7357fcdbfa68b512cea6d042565bbd0628860f5b93019b6d991"
     source = "NHL_PUBLIC_WEB_API"
 
     def __init__(self, fetch_club_schedule: Any = None):
