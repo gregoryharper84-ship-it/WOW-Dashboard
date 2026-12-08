@@ -39,6 +39,7 @@ from v17.nba_team_event_certification_replay import (
     CALIBRATOR_TABLE,
     CAN_EXECUTE as REPLAY_CAN_EXECUTE,
     REQUIRED_CANDIDATE_BINDING_KEYS,
+    _artifact_from_row,
     candidate_binding_complete,
     load_governed_corpus,
     ordered_corpus_manifest_sha256,
@@ -195,6 +196,15 @@ def _resolve(
         return resolved
     artifact_row = artifacts[0]
     resolved["artifact_row"] = artifact_row
+    # Validate the immutable fitted payload with the replay's own parser before
+    # writing one-way corpus/calibrator bindings. Integrity is required here;
+    # dataset/code provenance remain separate blockers and are not fabricated.
+    _, artifact_blockers, artifact_integrity_valid, _ = _artifact_from_row(artifact_row)
+    if not artifact_integrity_valid:
+        resolved["blockers"].extend(
+            artifact_blockers or ["CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"]
+        )
+        return resolved
     resolved["stored_manifest"] = _text(
         artifact_row.get("ordered_corpus_manifest_sha256")
     ).lower()
