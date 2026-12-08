@@ -199,7 +199,10 @@ def test_candidate_scoped_replay_does_not_read_incumbent_registry(monkeypatch):
             registry_reads.append(table)
             raise AssertionError("candidate-scoped replay must not read incumbent registry")
         assert table == replay.ARTIFACT_TABLE
-        assert filters == {"artifact_id": candidate["model_artifact_id"]}
+        assert filters["artifact_id"] == candidate["model_artifact_id"]
+        assert filters["model_artifact_version"] == candidate["model_artifact_version"]
+        assert filters["artifact_checksum"] == candidate["artifact_checksum"]
+        assert filters["feature_schema_version"] == candidate["feature_schema_version"]
         return None
 
     monkeypatch.setattr(replay, "_read_one", read_one)
