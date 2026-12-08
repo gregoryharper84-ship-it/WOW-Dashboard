@@ -287,10 +287,11 @@ def _run_candidate_bound_replay(
         )
 
         binding_receipt = build_candidate_binding_payload(client, version)
-    except Exception as exc:  # noqa: BLE001 - preserve the binding read failure
+    except Exception as exc:  # noqa: BLE001 - preserve a typed binding failure
+        native_code = str(getattr(exc, "code", "") or "").strip()
         return {
             "status": "HOLD",
-            "code": "CANDIDATE_BINDING_READ_FAILED",
+            "code": native_code or "CANDIDATE_BINDING_READ_FAILED",
             "error_type": type(exc).__name__,
             "candidate_scoped_replay": True,
             "replay_scope": "CANDIDATE_BOUND",
@@ -344,9 +345,10 @@ def _run_candidate_bound_replay(
             candidate_binding=candidate,
         )
     except Exception as exc:  # noqa: BLE001 - no incumbent fallback on replay failure
+        native_code = str(getattr(exc, "code", "") or "").strip()
         return {
             "status": "HOLD",
-            "code": "CANDIDATE_BOUND_REPLAY_FAILED",
+            "code": native_code or "CANDIDATE_BOUND_REPLAY_FAILED",
             "error_type": type(exc).__name__,
             "candidate_binding_complete": True,
             "candidate_scoped_replay": True,
