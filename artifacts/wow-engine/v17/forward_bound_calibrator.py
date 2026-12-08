@@ -30,7 +30,10 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from v17 import binary_candidate_lifecycle as binary
-from v17.forward_evidence import HOLDOUT_REPLAY_DECISION, bound_bins_sha256, bound_lower_bound, holdout_rows_sha256
+from v17.forward_evidence import (
+    HOLDOUT_REPLAY_DECISION, NHL_HOLDOUT_REPLAY_DECISION, NHL_HOLDOUT_REPLAY_ID,
+    bound_bins_sha256, bound_lower_bound, holdout_rows_sha256,
+)
 
 CAN_EXECUTE = False
 METHOD = "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1"
@@ -276,10 +279,6 @@ def build_holdout_replay(replay_id: str, registration: Mapping[str, Any], candid
         "can_execute": False,
     }
     return document
-
-
-NHL_HOLDOUT_REPLAY_ID = "NHL_HOLDOUT_REPLAY_V1"
-NHL_HOLDOUT_REPLAY_DECISION = "OWNER_2026_12_08_NHL_HOLDOUT_CONDITIONAL_PROVENANCE"
 
 
 def build_nhl_holdout_replay(registration: Mapping[str, Any], candidate: Mapping[str, Any],
