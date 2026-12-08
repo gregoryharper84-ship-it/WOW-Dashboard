@@ -356,6 +356,30 @@ def test_persist_writes_manifest_and_calibrator_id():
     assert row["calibrator_id"] == CALIBRATOR_ID
 
 
+def test_persist_refuses_tampered_artifact_before_binding():
+    db = _db()
+    db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["coefficients"][0] = 0.987654
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"
+    assert db.updates == []
+
+
+def test_training_dataset_hash_and_ordered_corpus_manifest_remain_distinct():
+    db = _db()
+    original_dataset_hash = db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_dataset_hash"]
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "BINDING_PERSISTED"
+    row = db.tables[ARTIFACT_TABLE][0]
+    assert row["artifact_payload"]["training_dataset_hash"] == original_dataset_hash
+    assert row["ordered_corpus_manifest_sha256"] == _reference_manifest(GAME_ROWS, FEATURE_ROWS)
+    assert row["ordered_corpus_manifest_sha256"] != original_dataset_hash
+
+
 def test_persist_is_idempotent_and_never_rewrites():
     db = _db()
     assert persist_candidate_corpus_binding(db, VERSION)["status"] == "BINDING_PERSISTED"
