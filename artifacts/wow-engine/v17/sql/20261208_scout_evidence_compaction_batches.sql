@@ -75,7 +75,7 @@ BEGIN
         );
     END IF;
 
-    IF v_progress.status = 'COMPLETE' THEN
+    IF v_progress.status IN ('COMPLETE', 'COMPLETE_WITH_UNMATCHED') THEN
         RETURN jsonb_build_object(
             'status', 'COMPLETE',
             'dry_run', p_dry_run,
@@ -223,7 +223,14 @@ BEGIN
             links_matched = links_matched + v_link_matched,
             links_compacted = links_compacted + v_link_compacted,
             links_unmatched = links_unmatched + (v_link_scanned - v_link_matched),
-            status = CASE WHEN v_done THEN 'COMPLETE' ELSE 'RUNNING' END,
+            status = CASE
+                WHEN NOT v_done THEN 'RUNNING'
+                WHEN (
+                    v_progress.observations_unmatched + (v_obs_scanned - v_obs_matched)
+                    + v_progress.links_unmatched + (v_link_scanned - v_link_matched)
+                ) > 0 THEN 'COMPLETE_WITH_UNMATCHED'
+                ELSE 'COMPLETE'
+            END,
             started_at = COALESCE(started_at, now()),
             updated_at = now(),
             completed_at = CASE WHEN v_done THEN now() ELSE NULL END
@@ -234,8 +241,7 @@ BEGIN
     RETURN jsonb_build_object(
         'status', CASE
             WHEN p_dry_run THEN 'DRY_RUN'
-            WHEN v_done THEN 'COMPLETE'
-            ELSE 'RUNNING'
+            ELSE v_progress.status
         END,
         'dry_run', p_dry_run,
         'batch_size', p_batch_size,
