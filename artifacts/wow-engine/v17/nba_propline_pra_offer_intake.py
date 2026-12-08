@@ -312,10 +312,74 @@ def _recent_games(payload: Any, player: str, team_abbr: str, tip: datetime) -> l
     return rows[:MIN_PRIOR_GAMES]
 
 
-def _already_frozen(db: Any, event_id: str, player: str, line: float) -> bool:
-    result = (db.table(SNAPSHOT_TABLE).select("source_snapshot_id").eq("event_id", event_id)
-              .eq("stat_type", STAT_TYPE).eq("player", player).eq("line", line).limit(1).execute())
-    return bool(getattr(result, "data", None))
+def _already_frozen(
+    db: Any, event_id: str, player: str, line: float, *,
+    book: str, team: str, person_id: str, lineup_status: str,
+    lineup_fetched_at: datetime | None, lineup_since: datetime | None,
+) -> bool:
+    """Deduplicate normally, but allow one newer, source-confirmed successor.
+
+    A provisional snapshot must not permanently suppress the exact same
+    offer when the starter is subsequently confirmed. Never edit or clear
+    the old row; require the same offer and participant, a strictly newer
+    retrieval and status transition, and leave all unrelated holds intact.
+    """
+    result = (db.table(SNAPSHOT_TABLE)
+              .select("source_snapshot_id,captured_at,role_status,blockers,opportunity_ledger,hydration_status,can_execute")
+              .eq("event_id", event_id).eq("stat_type", STAT_TYPE)
+              .eq("player", player).eq("line", line)
+              .order("captured_at", desc=True).limit(2).execute())
+    rows = getattr(result, "data", None)
+    if not isinstance(rows, list):
+        raise _Hold("SNAPSHOT_DEDUP_READBACK_INVALID")
+    if not rows:
+        return False
+    if lineup_status not in {"confirmed", "official"}:
+        return True
+    prior = rows[0]
+    if not isinstance(prior, Mapping):
+        return True
+    prior_at = _utc(prior.get("captured_at"))
+    # Same-time competitors, malformed rows and other holds fail closed.
+    if len(rows) > 1 and (
+        not isinstance(rows[1], Mapping) or
+        _utc(rows[1].get("captured_at")) is None or
+        _utc(rows[1].get("captured_at")) == prior_at
+    ):
+        return True
+    role = prior.get("role_status")
+    role = role if isinstance(role, Mapping) else {}
+    availability = role.get("availability")
+    availability = availability if isinstance(availability, Mapping) else {}
+    ledger = prior.get("opportunity_ledger")
+    ledger = ledger if isinstance(ledger, Mapping) else {}
+    quote = ledger.get("quoted_offer")
+    quote = quote if isinstance(quote, Mapping) else {}
+    previous_lineup_at = _utc(availability.get("captured_at"))
+    previous_since = _utc(availability.get("lineup_since"))
+    can_refresh = (
+        prior.get("hydration_status") == "PASS"
+        and prior.get("can_execute") is False
+        and prior.get("blockers") == ["PLAYER_AVAILABILITY_RECHECK_REQUIRED"]
+        and availability.get("basis") == "PROBABLE_STARTER"
+        and availability.get("source") == "PROPLINE_NBA_LINEUPS_V1"
+        and str(availability.get("athlete_id") or "") == person_id
+        and str(availability.get("event_id") or "") == event_id.removeprefix("NBA:")
+        and str(availability.get("team") or "").upper() == team.upper()
+        and quote.get("provider") == "PROPLINE"
+        and quote.get("book") == book
+        and quote.get("market_key") == MARKET_KEY
+        and quote.get("side") == "OVER"
+        and _count(quote.get("line")) == line
+        and prior_at is not None
+        and previous_lineup_at is not None
+        and lineup_fetched_at is not None
+        and lineup_since is not None
+        and previous_lineup_at <= prior_at < lineup_fetched_at
+        and previous_lineup_at < lineup_since <= lineup_fetched_at
+        and (previous_since is None or previous_since < lineup_since)
+    )
+    return not can_refresh
 
 
 def _price(outcome: Mapping[str, Any]) -> dict[str, Any]:
@@ -396,14 +460,21 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
     snapshot_id, fingerprint, snapshot = _snapshot_payload(row, normalized)
     db.table(SNAPSHOT_TABLE).upsert(snapshot, on_conflict="source_snapshot_id").execute()
     back = (db.table(SNAPSHOT_TABLE)
-            .select("source_snapshot_id,event_id,event_start_time,player,stat_type,line,captured_at,blockers,opportunity_ledger")
+            .select("source_snapshot_id,event_id,event_start_time,player,stat_type,line,captured_at,blockers,opportunity_ledger,role_status,hydration_status,can_execute")
             .eq("source_snapshot_id", snapshot_id).limit(1).execute())
     rows = getattr(back, "data", None) or []
     stored = rows[0] if rows and isinstance(rows[0], Mapping) else {}
     stored_offer = (stored.get("opportunity_ledger") or {}).get("quoted_offer") if isinstance(stored.get("opportunity_ledger"), Mapping) else None
     matches = (
-        stored.get("event_id") == canonical_event_id and stored.get("player") == offer["player"]
+        stored.get("source_snapshot_id") == snapshot_id
+        and stored.get("event_id") == canonical_event_id and stored.get("player") == offer["player"]
         and stored.get("stat_type") == STAT_TYPE and _count(stored.get("line")) == float(offer["line"])
+        and _utc(stored.get("captured_at")) == _utc(snapshot.get("captured_at"))
+        and _utc(stored.get("event_start_time")) == _utc(snapshot.get("event_start_time"))
+        and stored.get("role_status") == snapshot.get("role_status")
+        and stored.get("blockers") == snapshot.get("blockers")
+        and stored.get("hydration_status") == "PASS"
+        and stored.get("can_execute") is False
         and isinstance(stored_offer, Mapping) and stored_offer.get("book") == offer["book"]
         and stored_offer.get("side") == "OVER" and stored_offer.get("market_last_update") == offer["market_last_update"]
     )
@@ -475,7 +546,13 @@ def capture_nba_pra_offer(
                     break
                 try:
                     team, player, person_id = _lineup_player(game, offer)
-                    if _already_frozen(db, f"NBA:{game['source_game_id']}", offer["player"], float(offer["line"])):
+                    if _already_frozen(
+                        db, f"NBA:{game['source_game_id']}", offer["player"], float(offer["line"]),
+                        book=offer["book"], team=str(team.get("team_abbr") or ""),
+                        person_id=person_id, lineup_status=str(player.get("status") or "").strip().lower(),
+                        lineup_fetched_at=_utc(lineup_receipt["fetched_at"]),
+                        lineup_since=_utc(player.get("since")),
+                    ):
                         continue
                     game_log_calls += 1
                     payload, games_receipt = _get_json(
