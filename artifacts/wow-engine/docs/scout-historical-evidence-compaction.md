@@ -28,10 +28,10 @@ Apply these two SQL files in order through the existing Supabase migration workf
 
 The second migration is the production version. Do not schedule the original 50,000-row batch size.
 
-First inspect a bounded dry run using the production-calibrated 500-row batch:
+First inspect a bounded dry run using the production-calibrated 750-row batch:
 
 ```sql
-SELECT wow_scout.compact_market_evidence_batch(500, true);
+SELECT wow_scout.compact_market_evidence_batch(750, true);
 ```
 
 Expected: observation matches only where both JSON representations equal the full source payload. Link scan, match and rewrite deltas are intentionally zero; legacy link metadata is deferred. Do not proceed on unexpected observation mismatches or poor runtime. Unmatched records are not modified.
@@ -39,7 +39,7 @@ Expected: observation matches only where both JSON representations equal the ful
 Then compact one small batch and verify it:
 
 ```sql
-SELECT wow_scout.compact_market_evidence_batch(500, false);
+SELECT wow_scout.compact_market_evidence_batch(750, false);
 
 SELECT
   count(*) FILTER (WHERE evidence_value = '{}'::jsonb) AS compact_observations,
@@ -60,7 +60,7 @@ The original payload remains retrievable through `candidate_source_links` and `s
 
 ## Optional bounded background execution
 
-Production calibration on Dec 8: 500-row writes completed successfully; a 750-row write also completed but took materially longer, and a 1,000-row write did not return within the connector execution window. The durable progress receipt did not advance for that failed call. Keep the scheduled batch at 500 until measured evidence justifies an increase. The current active cron jobs use minutes 2, 8, 13, 17, 23, 32, 38, 45, 47 and 53; re-check `cron.job` before scheduling because those timings can change. The schedule below avoids those marks and automatically unschedules itself on any terminal compaction status.
+Production calibration on Dec 8: a 500-row write completed successfully, and a 750-row scheduled batch completed in 4.79 seconds with zero unmatched rows. A 1,000-row direct write did not return within the connector execution window and the durable progress receipt did not advance for that attempt. The scheduled batch is therefore 750 rows per available minute; retain the 10,000-row SQL hard ceiling only for future measured use. The current active cron jobs use minutes 2, 8, 13, 17, 23, 32, 38, 45, 47 and 53; re-check `cron.job` before scheduling because those timings can change. The schedule below avoids those marks and automatically unschedules itself on any terminal compaction status.
 
 ```sql
 SELECT cron.schedule(
