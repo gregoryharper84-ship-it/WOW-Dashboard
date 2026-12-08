@@ -27,7 +27,7 @@ def test_root_capper_regressions_in_existing_engine_shard():
     )
     assert run.returncode == 0, run.stdout + run.stderr
     match = re.search(r"Ran (\d+) tests?", run.stderr)
-    assert match and int(match.group(1)) >= 37, "capper regression collection incomplete"
+    assert match and int(match.group(1)) >= 41, "capper regression collection incomplete"
 
 
 def require_disposable_ci():
@@ -327,3 +327,34 @@ def test_disposable_pg_competing_sessions_commit_or_rollback(committed_db, first
         assert admin.execute("select count(*) from capper_research.capture_keys").fetchone()[0] == 1
         assert admin.execute("select count(*) from capper_research.exclusions").fetchone()[0] == (
             1 if first_commits else 0)
+
+
+def test_disposable_pg_snapshot_invalidates_after_committed_revocation(committed_db):
+    import psycopg
+    sys.path.insert(0, str(ROOT / "contracts"))
+    try:
+        from capper_cohort_snapshot import CohortHold, read_snapshot, require_current_snapshot
+    finally:
+        sys.path.pop(0)
+    admin = committed_db
+    with admin.transaction():
+        admin.execute("set local role wow_capper_research_issuer")
+        issue(admin)
+        admin.execute("set local role wow_capper_research_ingest")
+        admit(admin)
+        admin.execute("set local role wow_capper_research_issuer")
+        admin.execute("insert into capper_research.official_finals values"
+                      " (%s,%s,40,32,'2026-12-09T01:00:00Z')", (R, FINAL))
+    with psycopg.connect(CI_DSN, connect_timeout=5) as reader:
+        reader.read_only = True
+        reader.execute("set local role wow_capper_research_reader")
+        snapshot = read_snapshot(reader)
+        assert (snapshot.row_count, snapshot.unique_source_theses, snapshot.unique_events) == (1,1,1)
+        assert require_current_snapshot(reader, snapshot) == snapshot
+        with admin.transaction():
+            admin.execute("set local role wow_capper_research_issuer")
+            admin.execute("insert into capper_research.scope_revocations(scope_digest) values (%s)",
+                          (TRAINING,))
+        with pytest.raises(CohortHold, match="COHORT_CHANGED"):
+            require_current_snapshot(reader, snapshot)
+        assert read_snapshot(reader).row_count == 0
