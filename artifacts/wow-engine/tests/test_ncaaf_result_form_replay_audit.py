@@ -253,7 +253,8 @@ class NCAAFReplayTests(unittest.TestCase):
         self.block("NCAAF_REPLAY_TIMESTAMP_INVALID")
 
 
-    def test_db_adapter_only_reads_candidate_bound_rows(self):
+    def test_db_adapter_only_reads_candidate_bound_rows(self, monkeypatch):
+        monkeypatch.setattr(a, "TRAINING_ROW_PAGE_SIZE", 64)
         calls = []
         candidate, rows = self.c, self.rows
 
@@ -302,7 +303,6 @@ class NCAAFReplayTests(unittest.TestCase):
                 assert name in {"wow_d1_candidate_artifacts", "wow_d1_training_rows"}
                 return Query(name)
 
-        a.TRAINING_ROW_PAGE_SIZE = 64
         output = a.audit_from_db(DB(), candidate["candidate_id"])
         self.assertEqual(output["deterministic_replay_status"], "PASS")
         self.assertEqual(output["source_attestation_status"], "HOLD")
