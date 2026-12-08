@@ -263,12 +263,15 @@ def _resolve(
         and artifact_payload.get("training_event_ids_hash_scope") == TRAINING_EVENT_IDS_HASH_SCOPE
         and artifact_payload.get("training_code_sha_scope") == TRAINING_CODE_HASH_SCOPE
     )
-    resolved["training_code_manifest_matches"] = _training_code_manifest_matches(
-        artifact_payload
+    training_code_sha = _text(artifact_payload.get("training_code_sha")).lower()
+    resolved["training_code_manifest_matches"] = (
+        _training_code_manifest_matches(artifact_payload)
+        if _is_sha256(training_code_sha)
+        else False
     )
     if not resolved["training_hash_scopes_match"]:
         resolved["blockers"].append("CANDIDATE_TRAINING_HASH_SCOPE_MISMATCH")
-    if not resolved["training_code_manifest_matches"]:
+    elif _is_sha256(training_code_sha) and not resolved["training_code_manifest_matches"]:
         resolved["blockers"].append("CANDIDATE_TRAINING_CODE_MANIFEST_MISMATCH")
     if resolved["blockers"]:
         return resolved
