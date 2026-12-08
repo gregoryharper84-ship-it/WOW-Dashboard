@@ -255,64 +255,68 @@ class NCAAFReplayTests(unittest.TestCase):
         self.block("NCAAF_REPLAY_TIMESTAMP_INVALID")
 
 
-    def test_db_adapter_only_reads_candidate_bound_rows(self, monkeypatch):
-        monkeypatch.setattr(a, "TRAINING_ROW_PAGE_SIZE", 64)
-        calls = []
-        candidate, rows = self.c, self.rows
+    def test_db_adapter_only_reads_candidate_bound_rows(self):
+        original_page_size = a.TRAINING_ROW_PAGE_SIZE
+        a.TRAINING_ROW_PAGE_SIZE = 64
+        try:
+            calls = []
+            candidate, rows = self.c, self.rows
 
-        class Query:
-            def __init__(self, table):
-                self.table = table
-                self.eq_filters = {}
-                self.lte_filters = {}
-                self.gt_filters = {}
-                self.order_field = None
-                self.limit_n = 1000
+            class Query:
+                def __init__(self, table):
+                    self.table = table
+                    self.eq_filters = {}
+                    self.lte_filters = {}
+                    self.gt_filters = {}
+                    self.order_field = None
+                    self.limit_n = 1000
 
-            def select(self, *_): return self
-            def eq(self, field, value):
-                self.eq_filters[field] = value
-                return self
-            def lte(self, field, value):
-                self.lte_filters[field] = value
-                return self
-            def gt(self, field, value):
-                self.gt_filters[field] = value
-                return self
-            def order(self, field):
-                self.order_field = field
-                return self
-            def limit(self, value):
-                self.limit_n = value
-                return self
+                def select(self, *_): return self
+                def eq(self, field, value):
+                    self.eq_filters[field] = value
+                    return self
+                def lte(self, field, value):
+                    self.lte_filters[field] = value
+                    return self
+                def gt(self, field, value):
+                    self.gt_filters[field] = value
+                    return self
+                def order(self, field):
+                    self.order_field = field
+                    return self
+                def limit(self, value):
+                    self.limit_n = value
+                    return self
 
-            def execute(self):
-                source = [candidate] if self.table == "wow_d1_candidate_artifacts" else rows
-                data = [
-                    row for row in source
-                    if all(row.get(k) == v for k, v in self.eq_filters.items())
-                    and all(str(row.get(k) or "") <= str(v) for k, v in self.lte_filters.items())
-                    and all(str(row.get(k) or "") > str(v) for k, v in self.gt_filters.items())
-                ]
-                if self.order_field:
-                    data.sort(key=lambda row: str(row.get(self.order_field) or ""))
-                calls.append((self.table, self.limit_n, self.gt_filters.get("training_row_id")))
-                # Simulate a PostgREST cap below the requested 64-row page.
-                return SimpleNamespace(data=data[:min(self.limit_n, 50)])
+                def execute(self):
+                    source = [candidate] if self.table == "wow_d1_candidate_artifacts" else rows
+                    data = [
+                        row for row in source
+                        if all(row.get(k) == v for k, v in self.eq_filters.items())
+                        and all(str(row.get(k) or "") <= str(v) for k, v in self.lte_filters.items())
+                        and all(str(row.get(k) or "") > str(v) for k, v in self.gt_filters.items())
+                    ]
+                    if self.order_field:
+                        data.sort(key=lambda row: str(row.get(self.order_field) or ""))
+                    calls.append((self.table, self.limit_n, self.gt_filters.get("training_row_id")))
+                    # Simulate a PostgREST cap below the requested 64-row page.
+                    return SimpleNamespace(data=data[:min(self.limit_n, 50)])
 
-        class DB:
-            def table(self, name):
-                assert name in {"wow_d1_candidate_artifacts", "wow_d1_training_rows"}
-                return Query(name)
+            class DB:
+                def table(self, name):
+                    assert name in {"wow_d1_candidate_artifacts", "wow_d1_training_rows"}
+                    return Query(name)
 
-        output = a.audit_from_db(DB(), candidate["candidate_id"])
-        self.assertEqual(output["deterministic_replay_status"], "PASS")
-        self.assertEqual(output["source_attestation_status"], "HOLD")
-        self.assertEqual(calls[0], ("wow_d1_candidate_artifacts", 2, None))
-        self.assertEqual(len(calls), 8)  # candidate + six short pages + terminal empty page
-        self.assertTrue(all(call[1] == 64 for call in calls[1:]))
-        self.assertIsNone(calls[1][2])
-        self.assertTrue(all(calls[i][2] is not None for i in range(2, len(calls))))
+            output = a.audit_from_db(DB(), candidate["candidate_id"])
+            self.assertEqual(output["deterministic_replay_status"], "PASS")
+            self.assertEqual(output["source_attestation_status"], "HOLD")
+            self.assertEqual(calls[0], ("wow_d1_candidate_artifacts", 2, None))
+            self.assertEqual(len(calls), 8)  # candidate + six short pages + terminal empty page
+            self.assertTrue(all(call[1] == 64 for call in calls[1:]))
+            self.assertIsNone(calls[1][2])
+            self.assertTrue(all(calls[i][2] is not None for i in range(2, len(calls))))
+        finally:
+            a.TRAINING_ROW_PAGE_SIZE = original_page_size
 
     def test_db_adapter_missing_candidate_typed_not_unavailable_model(self):
         class DB:
