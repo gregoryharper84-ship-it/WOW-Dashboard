@@ -61,13 +61,23 @@ def _canonical_sha256(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def game_id_set_sha256(game_ids: Iterable[str]) -> str:
-    """Domain-separated identity for the exact event-ID set used by training."""
+def game_id_set_sha256(game_ids: Iterable[str], *, sport: str = "NBA") -> str:
+    """Domain-separated identity for the exact sport-specific event-ID set."""
     ids = [str(value or "").strip() for value in game_ids]
-    if not ids or any(not value for value in ids) or len(set(ids)) != len(ids):
+    normalized_sport = str(sport or "").strip().upper()
+    if (
+        not normalized_sport
+        or not ids
+        or any(not value for value in ids)
+        or len(set(ids)) != len(ids)
+    ):
         raise ValueError("BASKETBALL_TRAINING_GAME_ID_SET_INVALID")
     return _canonical_sha256(
-        {"kind": TRAINING_EVENT_IDS_HASH_SCOPE, "game_ids": sorted(ids)}
+        {
+            "kind": TRAINING_EVENT_IDS_HASH_SCOPE,
+            "sport": normalized_sport,
+            "game_ids": sorted(ids),
+        }
     )
 
 
@@ -81,7 +91,7 @@ def _training_dataset_identity(
     ordered_games = sorted(games, key=lambda row: (row.game_date, row.game_id))
     ordered_features = sorted(features, key=lambda row: (row.game_date, row.game_id))
     game_ids = [str(row.game_id) for row in ordered_games]
-    event_ids_sha256 = game_id_set_sha256(game_ids)
+    event_ids_sha256 = game_id_set_sha256(game_ids, sport=sport)
     feature_ids = [str(row.game_id) for row in ordered_features]
     if len(set(feature_ids)) != len(feature_ids) or set(feature_ids) != set(game_ids):
         raise ValueError("BASKETBALL_TRAINING_DATASET_FEATURE_IDENTITY_MISMATCH")
