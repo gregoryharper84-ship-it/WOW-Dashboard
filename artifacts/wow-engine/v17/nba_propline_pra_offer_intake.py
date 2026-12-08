@@ -1,0 +1,504 @@
+"""One exact, quoted, pregame NBA PRA offer -> immutable V17 prop evidence snapshot (#1988).
+
+Forward proof for PRA needs real offers, not discovery lines. This intake takes
+one quoted ``player_points_rebounds_assists`` offer from PropLine and freezes it
+with the evidence the existing V17 snapshot writer already requires:
+
+- offer: book, market key, side, exact line, American price, market
+  ``last_update``; both sides of the same line from the same book must be
+  quoted, otherwise the offer is not used;
+- official identity: NBA game id from the PropLine lineup ``source_game_id``
+  and NBA person id from the namespaced ``nba:`` player id; the odds event,
+  the events list and the lineup must agree on the event id and tip time;
+- availability and role: PropLine lineup starter status. ``confirmed`` or
+  ``official`` maps to ``CONFIRMED_STARTER``; ``expected`` maps to the
+  provisional ``PROBABLE_STARTER`` basis, so the snapshot carries
+  ``PLAYER_AVAILABILITY_RECHECK_REQUIRED`` and is never read as clearance;
+- history: the ten most recent completed games before tip from the PropLine
+  player game log, each with minutes played and PTS/REB/AST.
+
+The writer is the existing ``_validate_evidence`` + ``_snapshot_payload`` +
+upsert, followed by a readback of the persisted row. Source use is default-deny:
+``SOURCE_USE_PERMIT`` is a code-reviewed record of the owner's decision and no
+environment variable or request can supply it. Any gap returns a typed status;
+nothing raises into the caller. The key is sent only to the pinned PropLine
+host and is never logged. Evidence only: no probability, no model call,
+can_execute=false.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import logging
+import math
+import os
+import re
+from typing import Any, Callable, Mapping
+from urllib.parse import quote, urlencode
+
+from v17 import nba_propline_lineup_probe as _probe
+
+CAN_EXECUTE = False
+INTAKE_VERSION = "PROPLINE_NBA_PRA_OFFER_INTAKE_V1"
+LOG_PREFIX = "WOW_NBA_PRA_OFFER_INTAKE"
+SNAPSHOT_TABLE = "wow_prop_evidence_snapshots"
+SPORT = "NBA"
+STAT_TYPE = "PRA"
+MARKET_KEY = "player_points_rebounds_assists"
+COMPONENTS = ("PTS", "REB", "AST")
+MIN_PRIOR_GAMES = 10
+GAME_LOG_LIMIT = 25
+MIN_LEAD = timedelta(minutes=5)
+MAX_LOOKAHEAD = timedelta(hours=18)
+MAX_ODDS_CALLS = 2
+MAX_GAME_LOG_CALLS = 2
+
+_BASE = f"https://{_probe.PROPLINE_HOST}/v1/sports/basketball_nba"
+EVENTS_URL = f"{_BASE}/events"
+ODDS_URL = f"{_BASE}/events/{{event_id}}/odds"
+GAMES_URL = f"{_BASE}/players/{{player}}/games"
+
+REQUIRED_PURPOSES = frozenset({"ODDS_PLAYER_PROPS", "PLAYER_GAME_LOG", "LINEUPS"})
+_STARTER_STATUS_BASIS = {"confirmed": "CONFIRMED_STARTER", "official": "CONFIRMED_STARTER",
+                         "expected": "PROBABLE_STARTER"}
+_FINAL_STATUSES = frozenset({"final", "closed", "complete", "completed", "status_final"})
+_STAT_KEYS = {"PTS": ("points", "pts"), "REB": ("rebounds", "reb", "total_rebounds"),
+              "AST": ("assists", "ast"), "MIN": ("minutes", "min", "minutes_played")}
+_NBA_PLAYER_ID = re.compile(r"nba:([1-9][0-9]{0,9})")
+_NBA_GAME_ID = re.compile(r"[0-9]{10}")
+_EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+_log = logging.getLogger("wow.v17.nba_pra_offer_intake")
+
+
+@dataclass(frozen=True, slots=True)
+class PropLineSourceUsePermit:
+    """The owner's recorded decision that WOW may use PropLine for these purposes."""
+
+    owner_decision_receipt: str
+    decided_at: datetime
+    purposes: frozenset[str]
+    automated_fetch: bool
+    retention: bool
+    derived_modeling: bool
+    republication: bool
+
+
+# Code-reviewed record of the owner's decision (Greg, #1988 comment 7522600338):
+# WOW may use his PropLine key to fetch NBA prop odds, player game logs and
+# lineups automatically, keep them in Supabase and use them to train and feed
+# the model. Nothing is republished (PropLine terms: bulk republication or
+# resale requires an Enterprise license). This authorizes the source only, not
+# any model output. Only a reviewed code change can add, widen or revoke it.
+SOURCE_USE_PERMIT: PropLineSourceUsePermit | None = PropLineSourceUsePermit(
+    owner_decision_receipt="github:gregoryharper84-ship-it/WOW-Dashboard#1988:issuecomment-7522600338",
+    decided_at=datetime(2026, 12, 8, 15, 56, 22, tzinfo=timezone.utc),
+    purposes=frozenset({"ODDS_PLAYER_PROPS", "PLAYER_GAME_LOG", "LINEUPS"}),
+    automated_fetch=True,
+    retention=True,
+    derived_modeling=True,
+    republication=False,
+)
+
+
+class _Hold(Exception):
+    def __init__(self, code: str, **detail: Any) -> None:
+        super().__init__(code)
+        self.code = code
+        self.detail = detail
+
+
+def source_use_authorized(permit: PropLineSourceUsePermit | None) -> bool:
+    return (
+        isinstance(permit, PropLineSourceUsePermit)
+        and bool(str(permit.owner_decision_receipt or "").strip())
+        and isinstance(permit.decided_at, datetime)
+        and permit.decided_at.utcoffset() is not None
+        and REQUIRED_PURPOSES <= set(permit.purposes)
+        and permit.automated_fetch is True
+        and permit.retention is True
+        and permit.derived_modeling is True
+        and permit.republication is False
+    )
+
+
+def _utc(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.utcoffset() is not None else None
+
+
+def _name_key(value: Any) -> str:
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", str(value or "").lower().replace(".", "")).split())
+
+
+def _count(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _keys(value: Any, limit: int = 16) -> list[str]:
+    return sorted(str(k)[:32] for k in value.keys())[:limit] if isinstance(value, Mapping) else []
+
+
+def _get_json(url: str, params: Mapping[str, Any], key: str, fetch: _probe.Fetch,
+              clock: Callable[[], datetime], kind: str) -> tuple[Any, dict[str, Any]]:
+    if not _probe._quota_allows():
+        raise _Hold("QUOTA_FLOOR_REACHED", call=kind)
+    status, headers, body = fetch(f"{url}?{urlencode({**params, 'apiKey': key})}", _probe.TIMEOUT_SECONDS)
+    _probe._record_quota(headers)
+    lower = {str(k).lower(): v for k, v in headers.items()}
+    if int(status) != 200:
+        raise _Hold(f"PROPLINE_{kind}_HTTP_{int(status)}")
+    if not isinstance(body, bytes) or not 0 < len(body) <= _probe.MAX_BYTES:
+        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID")
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise _Hold(f"PROPLINE_{kind}_JSON_INVALID") from None
+    return data, {"sha256": sha256(body).hexdigest(), "bytes": len(body),
+                  "http_date": str(lower.get("date") or "")[:64] or None,
+                  "x_daily_used": str(lower.get("x-daily-used") or "")[:12] or None,
+                  "fetched_at": clock().astimezone(timezone.utc).isoformat()}
+
+
+def _upcoming_events(data: Any, now: datetime) -> list[tuple[datetime, str, Mapping[str, Any]]]:
+    events = data if isinstance(data, list) else (
+        data.get("events") or data.get("data") if isinstance(data, Mapping) else None)
+    if not isinstance(events, list):
+        raise _Hold("PROPLINE_EVENTS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(data))
+    upcoming = []
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        event_id, tip = str(event.get("id") or ""), _utc(event.get("commence_time"))
+        if _EVENT_ID.fullmatch(event_id) and tip is not None and now + MIN_LEAD < tip <= now + MAX_LOOKAHEAD:
+            upcoming.append((tip, event_id, event))
+    return sorted(upcoming, key=lambda item: (item[0], item[1]))
+
+
+def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str, Any]:
+    matches = [g for g in games if isinstance(g, Mapping) and str(g.get("event_id") or "") == event_id]
+    if len(matches) != 1:
+        raise _Hold("LINEUP_EVENT_NOT_LISTED" if not matches else "LINEUP_EVENT_NOT_UNIQUE")
+    game = matches[0]
+    if not _NBA_GAME_ID.fullmatch(str(game.get("source_game_id") or "")):
+        raise _Hold("OFFICIAL_GAME_ID_MISSING", game_keys=_keys(game))
+    if str(game.get("game_date") or "")[:10] != _probe._eastern_date(tip).isoformat():
+        raise _Hold("LINEUP_GAME_DATE_MISMATCH")
+    teams = game.get("teams")
+    if not isinstance(teams, list) or len(teams) != 2 or {t.get("home") for t in teams if isinstance(t, Mapping)} != {True, False}:
+        raise _Hold("LINEUP_TEAMS_INVALID")
+    return game
+
+
+def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datetime) -> list[dict[str, Any]]:
+    if not isinstance(odds, Mapping) or str(odds.get("id") or "") != event_id:
+        raise _Hold("ODDS_EVENT_IDENTITY_CONFLICT")
+    if _utc(odds.get("commence_time")) != tip:
+        raise _Hold("ODDS_EVENT_TIME_CONFLICT")
+    books = odds.get("bookmakers")
+    if not isinstance(books, list):
+        raise _Hold("ODDS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(odds))
+    offers = []
+    for book in sorted((b for b in books if isinstance(b, Mapping)), key=lambda b: str(b.get("key") or "")):
+        book_key = str(book.get("key") or "").strip()
+        for market in book.get("markets") or []:
+            if not isinstance(market, Mapping) or market.get("key") != MARKET_KEY or not book_key:
+                continue
+            updated = _utc(market.get("last_update"))
+            if updated is None or updated > fetched_at or updated >= tip or market.get("suspended_at"):
+                continue
+            sides: dict[tuple[str, float], dict[str, Mapping[str, Any]]] = {}
+            for outcome in market.get("outcomes") or []:
+                if not isinstance(outcome, Mapping):
+                    continue
+                side, point, price = str(outcome.get("name") or "").strip().upper(), outcome.get("point"), outcome.get("price")
+                player = " ".join(str(outcome.get("description") or "").split())
+                if side not in ("OVER", "UNDER") or not player or _count(point) is None or isinstance(price, bool) or not isinstance(price, int):
+                    continue
+                sides.setdefault((player, float(point)), {})[side] = outcome
+            for (player, point), pair in sorted(sides.items()):
+                if set(pair) == {"OVER", "UNDER"}:
+                    offers.append({"book": book_key, "book_title": str(book.get("title") or "")[:48] or None,
+                                   "market_key": MARKET_KEY, "market_last_update": updated.isoformat(),
+                                   "player": player, "line": point, "over": pair["OVER"], "under": pair["UNDER"]})
+    return offers
+
+
+def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any], str]:
+    offer_ids = {str(offer["over"].get("player_id") or ""), str(offer["under"].get("player_id") or "")} - {""}
+    if len(offer_ids) > 1:
+        raise _Hold("OFFER_PLAYER_ID_CONFLICT")
+    hits = []
+    for team in game["teams"]:
+        for player in (team.get("players") or []) if isinstance(team, Mapping) else []:
+            if not isinstance(player, Mapping):
+                continue
+            pid = str(player.get("player_id") or "")
+            same = pid in offer_ids if offer_ids else _name_key(player.get("player_name")) == _name_key(offer["player"])
+            if same:
+                hits.append((team, player, pid))
+    if len(hits) != 1:
+        raise _Hold("PLAYER_NOT_IN_LINEUP" if not hits else "PLAYER_IDENTITY_NOT_UNIQUE")
+    team, player, pid = hits[0]
+    match = _NBA_PLAYER_ID.fullmatch(pid)
+    if match is None:
+        raise _Hold("OFFICIAL_PLAYER_ID_MISSING")
+    if str(player.get("role") or "").strip().lower() != "starter":
+        raise _Hold("PLAYER_ROLE_NOT_STARTER")
+    if str(player.get("status") or "").strip().lower() not in _STARTER_STATUS_BASIS:
+        raise _Hold("PLAYER_LINEUP_STATUS_NOT_PLAYABLE")
+    return team, player, match.group(1)
+
+
+def _stat(stats: Mapping[str, Any], name: str) -> float | None:
+    for key in _STAT_KEYS[name]:
+        if key in stats:
+            return _count(stats[key])
+    return None
+
+
+def _recent_games(payload: Any, player: str, team_abbr: str, tip: datetime) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("games"), list):
+        raise _Hold("PROPLINE_GAME_LOG_SHAPE_UNRECOGNIZED", top_level_keys=_keys(payload))
+    if _name_key(payload.get("player_name")) != _name_key(player):
+        raise _Hold("GAME_LOG_PLAYER_IDENTITY_CONFLICT")
+    rows, seen, stats_keys = [], set(), None
+    for game in payload["games"]:
+        if not isinstance(game, Mapping):
+            continue
+        start, event_id = _utc(game.get("commence_time")), str(game.get("event_id") or "")
+        stats = game.get("stats")
+        if start is None or start >= tip or not event_id or event_id in seen:
+            continue
+        if str(game.get("status") or "").strip().lower() not in _FINAL_STATUSES or not isinstance(stats, Mapping):
+            continue
+        stats_keys = stats_keys or _keys(stats, 24)
+        values = {name: _stat(stats, name) for name in (*COMPONENTS, "MIN")}
+        if any(values[c] is None or not float(values[c]).is_integer() for c in COMPONENTS) or values["MIN"] is None:
+            continue
+        if values["MIN"] <= 0:
+            continue  # did not play: not a prior game for a played-game log
+        seen.add(event_id)
+        rows.append({"date": start.date().isoformat(), "commence_time": start.isoformat(),
+                     "game_id": f"PROPLINE:{event_id}", "team": str(game.get("player_team") or game.get("team_abbr") or ""),
+                     "opponent": str(game.get("opponent") or ""), "season": str(game.get("season") or ""),
+                     "minutes": float(values["MIN"]), "stat": float(sum(values[c] for c in COMPONENTS)),
+                     "components": {c: int(values[c]) for c in COMPONENTS}})
+    rows.sort(key=lambda r: (r["commence_time"], r["game_id"]), reverse=True)
+    if len(rows) < MIN_PRIOR_GAMES:
+        raise _Hold("PROPLINE_RECENT_GAMES_INSUFFICIENT", games_found=len(rows), stats_keys=stats_keys)
+    if rows[0]["team"].upper() != team_abbr.upper():
+        raise _Hold("PLAYER_CURRENT_TEAM_UNVERIFIED")
+    return rows[:MIN_PRIOR_GAMES]
+
+
+def _already_frozen(db: Any, event_id: str, player: str, line: float) -> bool:
+    result = (db.table(SNAPSHOT_TABLE).select("source_snapshot_id").eq("event_id", event_id)
+              .eq("stat_type", STAT_TYPE).eq("player", player).eq("line", line).limit(1).execute())
+    return bool(getattr(result, "data", None))
+
+
+def _price(outcome: Mapping[str, Any]) -> dict[str, Any]:
+    return {"price_american": outcome.get("price"), "player_id": outcome.get("player_id")}
+
+
+def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team: Mapping[str, Any],
+            player: Mapping[str, Any], person_id: str, games: list[dict[str, Any]], tip: datetime,
+            event_id: str, receipts: Mapping[str, Mapping[str, Any]], now: datetime) -> dict[str, Any]:
+    from pick_request_runtime import PickRequestRow, RawPropEvidence, _snapshot_payload, _validate_evidence
+
+    official_game_id = str(game["source_game_id"])
+    canonical_event_id = f"NBA:{official_game_id}"
+    lineup_at = receipts["lineups"]["fetched_at"]
+    status = str(player.get("status") or "").strip().lower()
+    team_abbr = str(team.get("team_abbr") or "").strip().upper()
+    other = next(t for t in game["teams"] if t is not team)
+    opponent = str(other.get("team_abbr") or "").strip().upper() or None
+    since = _utc(player.get("since"))
+    role_ts = since if since is not None and since < tip and since <= now else _utc(lineup_at)
+    captured = now.astimezone(timezone.utc).isoformat()
+    offer_receipt = {
+        "provider": "PROPLINE", "intake_version": INTAKE_VERSION, "propline_event_id": event_id,
+        "book": offer["book"], "book_title": offer["book_title"], "market_key": offer["market_key"],
+        "market_last_update": offer["market_last_update"], "line": offer["line"],
+        "side": "OVER", "direction": "MORE", "over": _price(offer["over"]), "under": _price(offer["under"]),
+        "odds_response": dict(receipts["odds"]), "events_response": dict(receipts["events"]),
+        "settlement": "OFFICIAL_NBA_FULL_GAME_PTS_REB_AST_SUM", "push_rule": "EXACT_LINE_PUSH",
+    }
+    evidence = RawPropEvidence(
+        captured_at=captured,
+        game_log=[g["stat"] for g in games],
+        box_score_log=[{k: g[k] for k in ("date", "game_id", "team", "opponent", "season", "minutes", "components")}
+                       for g in games],
+        role_status={
+            "status": "PROPLINE_LINEUP_" + status.upper() + "_STARTER",
+            "role": str(player.get("position") or "").strip() or "STARTER",
+            "confirmation_strength": "PROPLINE_LINEUP_" + status.upper(),
+            "player_id": person_id, "team": team_abbr, "team_tricode": team_abbr,
+            "opponent": opponent, "opponent_tricode": opponent,
+            "official_game_id": official_game_id, "official_game_start_utc": tip.isoformat(),
+            "propline_event_id": event_id,
+            "availability": {
+                "basis": _STARTER_STATUS_BASIS[status], "source": "PROPLINE_NBA_LINEUPS_V1",
+                "captured_at": lineup_at, "fresh": True, "athlete_id": person_id,
+                "event_id": official_game_id, "team": team_abbr,
+                "lineup_status": status, "lineup_since": since.isoformat() if since else None,
+                "lineup_response": dict(receipts["lineups"]),
+            },
+            "source": "PropLine NBA lineups + player game log + event odds",
+        },
+        role_timestamp=role_ts.isoformat(),
+        opportunity_ledger={
+            "status": "READY", "stat_type": STAT_TYPE, "stat_source_columns": list(COMPONENTS),
+            "composite_method": "EXACT_SAME_GAME_COMPONENT_SUM", "box_score_alignment": "1:1",
+            "l10_minutes": [g["minutes"] for g in games], "game_log_response": dict(receipts["games"]),
+            "quoted_offer": offer_receipt,
+        },
+        source_timestamps={
+            "PROPLINE_EVENTS": receipts["events"]["fetched_at"],
+            "PROPLINE_NBA_LINEUPS": lineup_at,
+            "PROPLINE_EVENT_ODDS": receipts["odds"]["fetched_at"],
+            "PROPLINE_ODDS_MARKET_LAST_UPDATE": offer["market_last_update"],
+            "PROPLINE_PLAYER_GAME_LOG": receipts["games"]["fetched_at"],
+        },
+        evidence_version=INTAKE_VERSION,
+        rate_provenance="PROPLINE_PLAYER_GAME_LOG_L10_PLAYED_GAMES",
+    )
+    row = PickRequestRow(
+        row_key=f"propline:{event_id}:{offer['player']}:{STAT_TYPE}:{offer['line']}",
+        event_id=canonical_event_id, event_start_time=tip.isoformat(), sport=SPORT,
+        player=offer["player"], stat_type=STAT_TYPE, line=float(offer["line"]), direction="MORE",
+        evidence=evidence, source_type="NORMALIZED", platform=f"PROPLINE:{offer['book']}",
+        opponent=opponent, source_capture_timestamp=captured,
+    )
+    normalized = _validate_evidence(row, STAT_TYPE)
+    snapshot_id, fingerprint, snapshot = _snapshot_payload(row, normalized)
+    db.table(SNAPSHOT_TABLE).upsert(snapshot, on_conflict="source_snapshot_id").execute()
+    back = (db.table(SNAPSHOT_TABLE)
+            .select("source_snapshot_id,event_id,event_start_time,player,stat_type,line,captured_at,blockers,opportunity_ledger")
+            .eq("source_snapshot_id", snapshot_id).limit(1).execute())
+    rows = getattr(back, "data", None) or []
+    stored = rows[0] if rows and isinstance(rows[0], Mapping) else {}
+    stored_offer = (stored.get("opportunity_ledger") or {}).get("quoted_offer") if isinstance(stored.get("opportunity_ledger"), Mapping) else None
+    matches = (
+        stored.get("event_id") == canonical_event_id and stored.get("player") == offer["player"]
+        and stored.get("stat_type") == STAT_TYPE and _count(stored.get("line")) == float(offer["line"])
+        and isinstance(stored_offer, Mapping) and stored_offer.get("book") == offer["book"]
+        and stored_offer.get("side") == "OVER" and stored_offer.get("market_last_update") == offer["market_last_update"]
+    )
+    return {
+        "status": "READBACK_VERIFIED" if matches else "READBACK_MISMATCH",
+        "source_snapshot_id": snapshot_id, "fingerprint": fingerprint,
+        "event_id": canonical_event_id, "propline_event_id": event_id, "tip": tip.isoformat(),
+        "player": offer["player"], "nba_person_id": person_id, "team": team_abbr, "opponent": opponent,
+        "book": offer["book"], "side": "OVER", "line": offer["line"],
+        "price_american": offer["over"].get("price"), "market_last_update": offer["market_last_update"],
+        "lineup_status": status, "availability_basis": _STARTER_STATUS_BASIS[status],
+        "snapshot_blockers": list(stored.get("blockers") or snapshot.get("blockers") or []),
+        "prior_games": len(games), "minutes_before_tip": round((tip - now).total_seconds() / 60.0, 1),
+    }
+
+
+def capture_nba_pra_offer(
+    db: Any,
+    *,
+    permit: PropLineSourceUsePermit | None = None,
+    fetch: _probe.Fetch = _probe._http_fetch,
+    environ: Mapping[str, str] = os.environ,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Freeze at most one new exact pregame PRA offer and read it back. Never raises."""
+    out: dict[str, Any] = {"intake": INTAKE_VERSION, "sport": SPORT, "stat_type": STAT_TYPE,
+                           "market_key": MARKET_KEY, "can_execute": False, "holds": []}
+    try:
+        if not source_use_authorized(SOURCE_USE_PERMIT if permit is None else permit):
+            raise _Hold("PROPLINE_NBA_PROP_SOURCE_USE_NOT_AUTHORIZED")
+        key = str(environ.get(_probe.KEY_ENV) or "").strip()
+        if not key:
+            raise _Hold("PROPLINE_KEY_MISSING")
+        now = clock().astimezone(timezone.utc)
+        events, events_receipt = _get_json(EVENTS_URL, {}, key, fetch, clock, "EVENTS")
+        upcoming = _upcoming_events(events, now)
+        out["upcoming_events"] = len(upcoming)
+        if not upcoming:
+            raise _Hold("NO_UPCOMING_NBA_EVENT")
+        slate = _probe._fetch_slate(key, fetch, clock)
+        if slate.get("status") != 200:
+            raise _Hold(f"PROPLINE_LINEUPS_HTTP_{slate.get('status')}")
+        lineups = json.loads(slate["body"])
+        games = lineups.get("games") if isinstance(lineups, Mapping) else None
+        if not isinstance(games, list):
+            raise _Hold("PROPLINE_LINEUPS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(lineups))
+        lineup_receipt = {"sha256": sha256(slate["body"]).hexdigest(), "bytes": len(slate["body"]),
+                          "http_date": slate.get("source_http_date"), "fetched_at": slate["fetched_at"]}
+        odds_calls = game_log_calls = 0
+        for tip, event_id, _event in upcoming:
+            if odds_calls >= MAX_ODDS_CALLS or game_log_calls >= MAX_GAME_LOG_CALLS:
+                break
+            try:
+                game = _lineup_game(games, event_id, tip)
+                odds_calls += 1
+                odds, odds_receipt = _get_json(ODDS_URL.format(event_id=event_id), {"markets": MARKET_KEY},
+                                               key, fetch, clock, "ODDS")
+                offers = _two_sided_offers(odds, event_id, tip, _utc(odds_receipt["fetched_at"]))
+            except _Hold as hold:
+                out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
+                continue
+            if not offers:
+                out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_PRA_OFFER",
+                                     "books": len(odds.get("bookmakers") or [])})
+                continue
+            for offer in offers:
+                if game_log_calls >= MAX_GAME_LOG_CALLS:
+                    break
+                try:
+                    team, player, person_id = _lineup_player(game, offer)
+                    if _already_frozen(db, f"NBA:{game['source_game_id']}", offer["player"], float(offer["line"])):
+                        continue
+                    game_log_calls += 1
+                    payload, games_receipt = _get_json(
+                        GAMES_URL.format(player=quote(offer["player"], safe="")), {"limit": GAME_LOG_LIMIT},
+                        key, fetch, clock, "GAME_LOG")
+                    recent = _recent_games(payload, offer["player"], str(team.get("team_abbr") or ""), tip)
+                    if clock().astimezone(timezone.utc) + MIN_LEAD >= tip:
+                        raise _Hold("EVENT_TOO_CLOSE_TO_TIP")
+                    out["capture"] = _freeze(
+                        db, offer=offer, game=game, team=team, player=player, person_id=person_id,
+                        games=recent, tip=tip, event_id=event_id,
+                        receipts={"events": events_receipt, "lineups": lineup_receipt,
+                                  "odds": odds_receipt, "games": games_receipt},
+                        now=clock().astimezone(timezone.utc))
+                    out["status"] = out["capture"]["status"]
+                    return out
+                except _Hold as hold:
+                    out["holds"].append({"propline_event_id": event_id, "player": offer["player"][:48],
+                                         "code": hold.code, **hold.detail})
+                except ValueError as exc:  # the V17 evidence validator's typed rejection
+                    out["holds"].append({"propline_event_id": event_id, "player": offer["player"][:48],
+                                         "code": f"EVIDENCE_REJECTED:{str(exc)[:80]}"})
+        out["status"] = "NO_OFFER_FROZEN"
+    except _Hold as hold:
+        out["status"] = hold.code
+        out.update(hold.detail)
+    except Exception as exc:  # a source or write failure never reaches the caller
+        out["status"] = f"INTAKE_ERROR_{type(exc).__name__}"
+    finally:
+        out["holds"] = out["holds"][:12]
+        (log or _log.warning)(f"{LOG_PREFIX} {json.dumps(out, sort_keys=True, default=str)}")
+    return out
+
+
+__all__ = ["CAN_EXECUTE", "INTAKE_VERSION", "LOG_PREFIX", "MARKET_KEY", "PropLineSourceUsePermit",
+           "SOURCE_USE_PERMIT", "capture_nba_pra_offer", "source_use_authorized"]
