@@ -29,6 +29,7 @@ from v17.nba_candidate_binding_producer import (
     persist_candidate_corpus_binding,
 )
 from v17.nba_team_event_certification_replay import (
+    _artifact_corpus_hash_bound,
     CALIBRATOR_FIELDS,
     FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
@@ -706,3 +707,15 @@ def test_cli_exit_code_is_nonzero_when_binding_stays_incomplete(monkeypatch, tmp
     assert code == 2
     assert document["surface"]["candidate"] is None
     assert document["surface"]["can_execute"] is False
+
+
+def test_training_dataset_hash_and_ordered_manifest_are_distinct_binding_domains():
+    dataset_hash = "d" * 64
+    observed_manifest = "e" * 64
+
+    # The two hashes intentionally commit to different canonical encodings.
+    assert dataset_hash != observed_manifest
+    assert _artifact_corpus_hash_bound(dataset_hash, True)
+    assert not _artifact_corpus_hash_bound(dataset_hash, False)
+    assert not _artifact_corpus_hash_bound("", True)
+    assert not _artifact_corpus_hash_bound("not-a-sha256", True)

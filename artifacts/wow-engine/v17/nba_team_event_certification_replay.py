@@ -383,6 +383,22 @@ def ordered_corpus_manifest_sha256(
     return digest.hexdigest()
 
 
+def _artifact_corpus_hash_bound(
+    training_dataset_hash: Any,
+    ordered_corpus_manifest_matches: bool,
+) -> bool:
+    """Bind the exact ordered replay corpus without conflating hash domains.
+
+    training_dataset_hash commits to source/feature data using the training
+    pipeline's canonical JSON format. ordered_corpus_manifest_sha256 commits to
+    the replay's ordered G|/F| stream. They are intentionally different hashes;
+    the persisted replay-manifest comparison is the corpus-binding proof.
+    """
+    return _is_sha256(str(training_dataset_hash or "").strip().lower()) and (
+        ordered_corpus_manifest_matches is True
+    )
+
+
 def _persisted_corpus_manifest_binding(
     artifact_row: Mapping[str, Any],
     game_rows: list[dict[str, Any]],
@@ -1515,7 +1531,12 @@ def run_nba_team_event_certification_replay(
 
     # Preserve corpus-computed attestation verification; never hardcode False here.
     corpus_summary.update({
-        "artifact_corpus_hash_bound": _is_sha256(dataset_hash) and str(dataset_hash).lower() == corpus_summary["observed_corpus_manifest_sha256"],
+        "artifact_corpus_hash_bound": _artifact_corpus_hash_bound(
+            dataset_hash, persisted_manifest_matches
+        ),
+        "artifact_training_dataset_hash_valid": _is_sha256(
+            str(dataset_hash or "").strip().lower()
+        ),
         "artifact_ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
         "artifact_ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
         "artifact_training_code_sha_present": bool(str(training_code_sha or "").strip()),
@@ -1671,6 +1692,7 @@ __all__ = [
     "_official_settlement_attested",
     "_settlement_identity_payload",
     "candidate_binding_complete",
+    "_artifact_corpus_hash_bound",
     "load_governed_corpus",
     "ordered_corpus_manifest_sha256",
     "run_nba_team_event_certification_replay",
