@@ -266,6 +266,23 @@ def test_empirical_persist_is_idempotent_on_identical_checksum_and_provenance():
     assert len(db.writes) == 1
 
 
+def test_empirical_persist_rejects_existing_payload_coefficient_tamper():
+    receipt = _minimal_empirical_receipt()
+    db = _FakeDb()
+    persist_nba_empirical_logistic_artifact(db, receipt)
+    db.rows["wow_basketball_team_event_model_artifacts"][0]["artifact_payload"]["coefficients"][0] = 0.987654
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(db, receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_EXISTING_ARTIFACT_CHECKSUM_MISMATCH"
+
+
+def test_empirical_persist_rejects_readback_payload_coefficient_tamper():
+    receipt = _minimal_empirical_receipt()
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(_FakeDb(tamper_readback=True), receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_READBACK_ARTIFACT_CHECKSUM_MISMATCH"
+
+
 def test_empirical_persist_rejects_publication_or_execute_claims():
     receipt = _minimal_empirical_receipt()
     receipt["can_execute"] = True
@@ -391,6 +408,15 @@ def test_verify_training_receipt_rejects_tampered_digest():
     assert exc.value.code == "EMPIRICAL_PERSIST_RECEIPT_DIGEST_MISMATCH"
 
 
+def test_verify_training_receipt_recomputes_coefficient_digest_after_outer_reseal():
+    receipt = _minimal_empirical_receipt()
+    receipt["artifact"]["artifact_payload"]["coefficients"][0] = 0.987654
+    receipt = _seal(receipt)
+    with pytest.raises(EmpiricalPersistError) as exc:
+        verify_training_receipt_integrity(receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_ARTIFACT_CHECKSUM_MISMATCH"
+
+
 @pytest.mark.parametrize(
     ("mutate", "code"),
     [
@@ -423,6 +449,7 @@ def test_verify_training_receipt_rejects_tampered_digest():
             lambda r: (
                 r["artifact"].__setitem__("model_family", ""),
                 r["artifact"]["artifact_payload"].__setitem__("model_family", ""),
+                _reseal_artifact_checksum(r),
             ),
             "EMPIRICAL_PERSIST_IDENTITY_INCOMPLETE",
         ),
