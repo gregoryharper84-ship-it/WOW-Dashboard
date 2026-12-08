@@ -16,9 +16,9 @@ from math import isclose, isfinite
 from typing import Any, Callable, Mapping, Sequence
 
 try:
-    from v17.d1_training_row_pagination import paginate_by_training_row_id
+    from v17.d1_training_row_pagination import D1TrainingRowPaginationError, paginate_by_training_row_id
 except ModuleNotFoundError:  # direct-module test import
-    from d1_training_row_pagination import paginate_by_training_row_id
+    from d1_training_row_pagination import D1TrainingRowPaginationError, paginate_by_training_row_id
 
 CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
@@ -276,6 +276,12 @@ def audit_from_db(db: Any, candidate_id: str) -> dict:
             str(row.get("training_row_id") or ""),
         ))
         return audit_candidate(c, rows)
+    except D1TrainingRowPaginationError as exc:
+        return _fail(
+            exc.code,
+            candidate_id=str(candidate_id),
+            detail={"stage": "training_row_pagination"},
+        )
     except ReplayAuditError as exc:
         return _fail(exc.code, candidate_id=str(candidate_id))
     except Exception as exc:
