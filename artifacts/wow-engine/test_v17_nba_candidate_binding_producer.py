@@ -348,6 +348,9 @@ def test_persist_writes_manifest_and_calibrator_id():
     assert receipt["status"] == "BINDING_PERSISTED"
     assert receipt["persisted"] is True
     assert receipt["can_execute"] is False
+    assert receipt["artifact_integrity_valid"] is True
+    assert receipt["artifact_provenance_ready"] is True
+    assert receipt["artifact_provenance_blockers"] == []
 
     row = db.tables[ARTIFACT_TABLE][0]
     assert row["ordered_corpus_manifest_sha256"] == _reference_manifest(
@@ -365,6 +368,24 @@ def test_persist_refuses_tampered_artifact_before_binding():
     assert receipt["status"] == "HOLD"
     assert receipt["code"] == "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"
     assert db.updates == []
+
+
+def test_manifest_binding_surfaces_separate_missing_training_provenance():
+    db = _db(artifact=_artifact_row(
+        artifact_payload={"training_dataset_hash": "", "training_code_sha": ""}
+    ))
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    # The producer owns only the immutable corpus/calibrator binding. It does
+    # not fabricate the separate training-source or training-code provenance.
+    assert receipt["status"] == "BINDING_PERSISTED"
+    assert receipt["artifact_integrity_valid"] is True
+    assert receipt["artifact_provenance_ready"] is False
+    assert "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" in receipt["artifact_provenance_blockers"]
+    assert db.tables[ARTIFACT_TABLE][0]["ordered_corpus_manifest_sha256"] == _reference_manifest(
+        GAME_ROWS, FEATURE_ROWS
+    )
 
 
 def test_training_dataset_hash_and_ordered_corpus_manifest_remain_distinct():
