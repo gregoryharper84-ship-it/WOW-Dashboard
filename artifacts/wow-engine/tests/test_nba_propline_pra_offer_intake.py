@@ -153,8 +153,15 @@ def _run(db=None, *, permit=PERMIT, logs=None, clock_at=NOW, **kw):
     return db, out
 
 
-def test_default_permit_is_empty_and_denies_without_any_call():
-    assert intake.SOURCE_USE_PERMIT is None
+def test_committed_permit_records_the_owner_decision():
+    permit = intake.SOURCE_USE_PERMIT
+    assert intake.source_use_authorized(permit)
+    assert permit.owner_decision_receipt.endswith("#1988:issuecomment-7522600338")
+    assert permit.republication is False and permit.purposes == intake.REQUIRED_PURPOSES
+
+
+def test_without_a_permit_denies_without_any_call(monkeypatch):
+    monkeypatch.setattr(intake, "SOURCE_USE_PERMIT", None)
     calls, logs = [], []
     db = _DB()
     out = intake.capture_nba_pra_offer(db, fetch=_fetcher(calls=calls), environ={probe.KEY_ENV: KEY},
@@ -373,7 +380,8 @@ def test_daily_pass_wiring_is_isolated(monkeypatch, caplog):
     assert "if req.max_props > 0:\n        _run_nba_pra_offer_intake(db)" in source
 
 
-def test_daily_pass_with_default_permit_touches_nothing():
+def test_daily_pass_without_permit_touches_nothing(monkeypatch):
+    monkeypatch.setattr(intake, "SOURCE_USE_PERMIT", None)
     calls = []
 
     class _NoDB:

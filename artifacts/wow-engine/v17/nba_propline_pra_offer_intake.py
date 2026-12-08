@@ -86,9 +86,21 @@ class PropLineSourceUsePermit:
     republication: bool
 
 
-# Code-reviewed and intentionally empty until the owner records the PropLine
-# source-use decision for NBA prop offers and game logs (#1988).
-SOURCE_USE_PERMIT: PropLineSourceUsePermit | None = None
+# Code-reviewed record of the owner's decision (Greg, #1988 comment 7522600338):
+# WOW may use his PropLine key to fetch NBA prop odds, player game logs and
+# lineups automatically, keep them in Supabase and use them to train and feed
+# the model. Nothing is republished (PropLine terms: bulk republication or
+# resale requires an Enterprise license). This authorizes the source only, not
+# any model output. Only a reviewed code change can add, widen or revoke it.
+SOURCE_USE_PERMIT: PropLineSourceUsePermit | None = PropLineSourceUsePermit(
+    owner_decision_receipt="github:gregoryharper84-ship-it/WOW-Dashboard#1988:issuecomment-7522600338",
+    decided_at=datetime(2026, 12, 8, 15, 56, 22, tzinfo=timezone.utc),
+    purposes=frozenset({"ODDS_PLAYER_PROPS", "PLAYER_GAME_LOG", "LINEUPS"}),
+    automated_fetch=True,
+    retention=True,
+    derived_modeling=True,
+    republication=False,
+)
 
 
 class _Hold(Exception):
