@@ -111,29 +111,24 @@ def _start_time(row: dict[str, str]) -> datetime:
 
 
 def _season_type(row: dict[str, str]) -> int:
-    # ESPN season_type is the authoritative season classification. Its
-    # type_id/type_abbreviation fields describe a separate event type and
-    # must not be merged with season_type.
-    text_types = {
-        "REG": 2, "REGULAR": 2, "REGULAR SEASON": 2, "STD": 2, "STANDARD": 2,
-        "POST": 3, "POSTSEASON": 3, "PLAYOFFS": 3, "PLAYOFF": 3,
-        "PRE": 1, "PRESEASON": 1, "PRE SEASON": 1,
-    }
-    for field in ("season_type", "type_id"):
-        raw = _value(row, field)
-        if not raw:
-            continue
-        try:
-            return _int(raw, field)
-        except ResearchInputError:
-            mapped = text_types.get(raw.strip().upper().replace("_", " "))
-            if mapped is not None:
-                return mapped
-    for field in ("type_abbreviation", "type_name"):
-        token = _value(row, field).upper().replace("_", " ")
-        if token in text_types:
-            return text_types[token]
-    raise ResearchInputError("SCHEDULE_SEASON_TYPE_MISSING")
+    # ESPN season_type is the authoritative season classification.
+    # type_id/type_abbreviation/type_name describe event type and are not
+    # substitutes for a missing season_type field.
+    raw = _value(row, "season_type")
+    if not raw:
+        raise ResearchInputError("SCHEDULE_SEASON_TYPE_MISSING")
+    try:
+        return _int(raw, "season_type")
+    except ResearchInputError:
+        text_types = {
+            "REG": 2, "REGULAR": 2, "REGULAR SEASON": 2, "STD": 2, "STANDARD": 2,
+            "POST": 3, "POSTSEASON": 3, "PLAYOFFS": 3, "PLAYOFF": 3,
+            "PRE": 1, "PRESEASON": 1, "PRE SEASON": 1,
+        }
+        mapped = text_types.get(raw.strip().upper().replace("_", " "))
+        if mapped is not None:
+            return mapped
+        raise ResearchInputError(f"SCHEDULE_SEASON_TYPE_INVALID:{raw!r}")
 
 
 def _completed(row: dict[str, str]) -> bool:
@@ -147,6 +142,16 @@ def _completed(row: dict[str, str]) -> bool:
     if state in {"pre", "in"} or "scheduled" in name:
         return False
     raise ResearchInputError("SCHEDULE_COMPLETION_STATUS_MISSING")
+
+def _score_validity(row: dict[str, str]) -> tuple[bool, str | None, tuple[int, int] | None]:
+    try:
+        home_score = _int(_value(row, "home_score"), "home_score")
+        away_score = _int(_value(row, "away_score"), "away_score")
+    except ResearchInputError:
+        return False, "SCORE_MISSING_OR_INVALID", None
+    if home_score < 0 or away_score < 0 or home_score == away_score:
+        return False, "SCORE_TIED_OR_NEGATIVE", (home_score, away_score)
+    return True, None, (home_score, away_score)
 
 
 def _csv_rows(payload: bytes) -> list[dict[str, str]]:
@@ -189,10 +194,10 @@ def _schedule_game(row: dict[str, str], expected_season: int) -> tuple[TrainingG
     away_id = _team_id(_value(row, "away_id", "away_team_id"))
     if home_id == away_id:
         raise ResearchInputError(f"SCHEDULE_HOME_AWAY_IDENTITY_CONFLICT:{game_id}")
-    home_score = _int(_value(row, "home_score"), "home_score")
-    away_score = _int(_value(row, "away_score"), "away_score")
-    if home_score < 0 or away_score < 0 or home_score == away_score:
-        raise ResearchInputError(f"SCHEDULE_SETTLEMENT_INVALID:{game_id}")
+    score_valid, score_reason, scores = _score_validity(row)
+    if not score_valid or scores is None:
+        raise ResearchInputError(f"SCHEDULE_SETTLEMENT_INVALID:{game_id}:{score_reason}:{scores}")
+    home_score, away_score = scores
     game = TrainingGame(
         game_id=game_id,
         sport=SPORT,
@@ -275,9 +280,9 @@ def _download_schedule_assets(schedule_dir: Path) -> dict[str, Any]:
     return manifest
 
 
-def _load_regular_season_file(path: Path, season: int) -> tuple[list[TrainingGame], dict[str, int], dict[str, str]]:
+def _load_regular_season_file(path: Path, season: int) -> tuple[list[TrainingGame], dict[str, Any], dict[str, str]]:
     rows = _csv_rows(path.read_bytes())
-    counts = {"rows_total": len(rows), "regular_completed": 0, "postseason_excluded": 0, "other_type_excluded": 0, "unsettled_excluded": 0}
+    counts: dict[str, Any] = {"rows_total": len(rows), "regular_completed": 0, "postseason_excluded": 0, "other_type_excluded": 0, "unsettled_excluded": 0, "invalid_settlement_excluded": 0, "invalid_settlement_examples": []}
     games: list[TrainingGame] = []
     start_times: dict[str, str] = {}
     for row in rows:
@@ -293,6 +298,16 @@ def _load_regular_season_file(path: Path, season: int) -> tuple[list[TrainingGam
             continue
         if not _completed(row):
             counts["unsettled_excluded"] += 1
+            continue
+        score_valid, score_reason, scores = _score_validity(row)
+        if not score_valid:
+            counts["invalid_settlement_excluded"] += 1
+            counts["invalid_settlement_examples"].append({
+                "event_id": _value(row, "id", "game_id"),
+                "reason": score_reason,
+                "score": list(scores) if scores is not None else None,
+                "date": _value(row, "game_date", "date")[:10],
+            })
             continue
         game, start = _schedule_game(row, season)
         if game.game_id in start_times:
@@ -371,12 +386,22 @@ def _load_2026_independent_settlement() -> tuple[list[TrainingGame], dict[str, A
     schedule_by_key: dict[tuple[str, str, str], tuple[TrainingGame, datetime]] = {}
     duplicate_schedule_keys = 0
     schedule_regular_final_n = 0
+    invalid_schedule_settlements: list[dict[str, Any]] = []
     for row in schedule_rows:
         season_raw = _value(row, "season")
         if season_raw and _int(season_raw, "season") != 2026:
             continue
         stype = _season_type(row)
         if stype != 2 or not _completed(row):
+            continue
+        score_valid, score_reason, scores = _score_validity(row)
+        if not score_valid:
+            invalid_schedule_settlements.append({
+                "event_id": _value(row, "id", "game_id"),
+                "reason": score_reason,
+                "score": list(scores) if scores is not None else None,
+                "date": _value(row, "game_date", "date")[:10],
+            })
             continue
         game, start = _schedule_game(row, 2026)
         key = (game.game_date.isoformat(), game.home_team_id, game.away_team_id)
@@ -433,6 +458,8 @@ def _load_2026_independent_settlement() -> tuple[list[TrainingGame], dict[str, A
         "nonplayer_box_rows_excluded": nonplayer_box_rows,
         "missing_points_rows_zero_minutes": missing_points_rows,
         "regular_season_final_schedule_rows": schedule_regular_final_n,
+        "invalid_schedule_settlement_rows": len(invalid_schedule_settlements),
+        "invalid_schedule_settlement_examples": invalid_schedule_settlements[:10],
         "verified_score_parity_games": len(verified),
         "unmatched_native_games": len(unmatched),
         "score_mismatch_games": len(mismatches),

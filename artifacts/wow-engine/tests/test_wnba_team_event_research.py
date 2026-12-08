@@ -8,6 +8,7 @@ from scripts.train_wnba_team_event_research import (
     ResearchInputError,
     _assign_time_folds,
     _team_id,
+    _score_validity,
     is_regular_season_completed,
     parse_matchup,
 )
@@ -37,11 +38,12 @@ def test_season_type_precedes_unrelated_event_type_id() -> None:
     })
 
 
-def test_type_id_is_only_a_fallback_when_season_type_is_absent() -> None:
-    assert is_regular_season_completed({
-        "type_id": "2",
-        "status_type_completed": "true",
-    })
+def test_event_type_id_does_not_substitute_for_season_type() -> None:
+    with pytest.raises(ResearchInputError, match="SEASON_TYPE_MISSING"):
+        is_regular_season_completed({
+            "type_id": "2",
+            "status_type_completed": "true",
+        })
 
 
 def test_regular_season_filter_fails_closed_when_type_missing() -> None:
@@ -57,6 +59,18 @@ def test_matchup_home_away_orientation_is_exact() -> None:
 def test_matchup_identity_disagreement_is_rejected() -> None:
     with pytest.raises(ResearchInputError, match="TEAM_DISAGREEMENT"):
         parse_matchup("CON", "NYL vs. CON")
+
+
+def test_invalid_settlements_are_quarantined_not_scored() -> None:
+    assert _score_validity({"home_score": "0", "away_score": "0"}) == (
+        False, "SCORE_TIED_OR_NEGATIVE", (0, 0)
+    )
+    assert _score_validity({"home_score": "84", "away_score": "84"}) == (
+        False, "SCORE_TIED_OR_NEGATIVE", (84, 84)
+    )
+    assert _score_validity({"home_score": "", "away_score": "82"}) == (
+        False, "SCORE_MISSING_OR_INVALID", None
+    )
 
 
 def test_team_ids_are_normalized_without_name_fallback() -> None:
