@@ -1,0 +1,228 @@
+"""Frozen selected-side lower-bound calibrators for forward evidence (Class C).
+
+A research candidate whose selected calibrator is the identity carries no
+calibrated lower bound, so ``forward_evidence.forward_certification_gate``
+fails closed with ``FORWARD_CALIBRATED_LOWER_BOUND_UNAVAILABLE``. This module
+adds a lower bound without changing any candidate probability:
+
+* Fit: ``EMPIRICAL_WILSON_BINS_V1`` (``binary_candidate_lifecycle._fit_calibrator``:
+  10 equal-count bins, 95% Wilson interval) on the selected side of the
+  candidate's own chronological calibration block. The selected side is the
+  forward gate's definition: the higher-probability team, ties HOME. The
+  untouched test block and every forward row stay out of the fit.
+* Freeze: the bins, their sha256 and the fit provenance are committed as JSON.
+  The migration registers the same bins in ``wow_v17_forward_bound_calibrators``,
+  bound to one frozen forward-evidence registration.
+* Map: nearest ``raw_mean`` bin (ties: lowest bin index), the lifecycle's own
+  mapping. At capture the database guard derives ``selected_outcome`` and
+  ``calibrated_lower_bound`` from the registered bins; the caller only names
+  the calibrator.
+
+Evidence only. Nothing here publishes, promotes, certifies or executes.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from v17 import binary_candidate_lifecycle as binary
+from v17.forward_evidence import bound_bins_sha256
+
+CAN_EXECUTE = False
+METHOD = "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1"
+MAPPING = "NEAREST_RAW_MEAN_V1"
+SELECTED_SIDE_RULE = "HIGHER_PROBABILITY_TEAM_TIES_HOME_V1"
+MAX_BINS = 10
+WILSON_Z = 1.959963984540054
+NCAAB_BOUND_CALIBRATOR_ID = "NCAAB_SELECTED_WILSON_LB_V1"
+FROZEN_DIR = Path(__file__).resolve().parents[1] / "data" / "forward_bound_calibrators"
+
+
+class ForwardBoundCalibratorError(RuntimeError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def bins_sha256(bins: Sequence[Mapping[str, Any]]) -> str:
+    """Same digest the forward-evidence run checks against the registered row."""
+    return bound_bins_sha256(bins)
+
+
+def selected_side(probabilities: Mapping[str, Any]) -> tuple[str, float]:
+    home, away = float(probabilities["HOME"]), float(probabilities["AWAY"])
+    if not (0.0 < home < 1.0 and 0.0 < away < 1.0):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_PROBABILITY_DOMAIN_INVALID")
+    return ("HOME", home) if home >= away else ("AWAY", away)
+
+
+def fit_selected_side(home_probabilities: Sequence[float], home_won: Sequence[int],
+                      *, max_bins: int = MAX_BINS) -> list[dict[str, Any]]:
+    """Wilson bins on the selected side of (home probability, home won) pairs."""
+    p = np.asarray(home_probabilities, dtype=float)
+    y = np.asarray(home_won, dtype=int)
+    if p.shape != y.shape or p.ndim != 1:
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_FIT_SHAPE_INVALID")
+    if not np.all((p > 0.0) & (p < 1.0)) or not np.all((y == 0) | (y == 1)):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_FIT_DOMAIN_INVALID")
+    home_side = p >= 1.0 - p  # ties select HOME, as the forward gate does
+    selected_p = np.where(home_side, p, 1.0 - p)
+    selected_hit = np.where(home_side, y, 1 - y)
+    fitted = binary._fit_calibrator(selected_p, selected_hit, max_bins=max_bins)
+    bins = []
+    for index, row in enumerate(fitted["bins"]):
+        lower, upper = binary._wilson(int(row["wins"]), int(row["n"]), WILSON_Z)
+        if not (0.0 < lower < 1.0):
+            raise ForwardBoundCalibratorError("FORWARD_BOUND_WILSON_LOWER_DOMAIN_INVALID")
+        bins.append({"bin_index": index, "raw_min": float(row["raw_min"]), "raw_max": float(row["raw_max"]),
+                     "raw_mean": float(row["raw_mean"]), "n": int(row["n"]), "wins": int(row["wins"]),
+                     "wilson_lower": float(lower), "wilson_upper": float(upper)})
+    return bins
+
+
+def lower_bound(probabilities: Mapping[str, Any], bins: Sequence[Mapping[str, Any]]) -> tuple[str, float, float]:
+    """(selected outcome, selected probability, calibrated lower bound).
+
+    Mirrors the capture guard in the migration: nearest raw_mean, ties to the
+    lowest bin index.
+    """
+    if not bins:
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_EMPTY")
+    side, p = selected_side(probabilities)
+    best = min(bins, key=lambda row: (abs(float(row["raw_mean"]) - p), int(row["bin_index"])))
+    return side, p, float(best["wilson_lower"])
+
+
+def validate_frozen(document: Mapping[str, Any]) -> dict[str, Any]:
+    bins = list(document.get("bins") or [])
+    if (document.get("method") != METHOD or document.get("mapping") != MAPPING
+            or document.get("selected_side_rule") != SELECTED_SIDE_RULE or not bins):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_SCHEMA_INVALID")
+    if [int(row["bin_index"]) for row in bins] != list(range(len(bins))):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_BIN_ORDER_INVALID")
+    for row in bins:
+        if not (0.5 <= float(row["raw_mean"]) < 1.0 and 0.0 < float(row["wilson_lower"]) < 1.0
+                and 0 < int(row["wins"]) <= int(row["n"])):
+            raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_BIN_INVALID")
+    if bins_sha256(bins) != document.get("bins_sha256"):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_DIGEST_MISMATCH")
+    if document.get("can_execute") is not False or document.get("probability_publishable") is not False:
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_NOT_INERT")
+    return dict(document)
+
+
+def load_frozen(calibrator_id: str) -> dict[str, Any]:
+    path = FROZEN_DIR / f"{calibrator_id.lower()}.json"
+    document = json.loads(path.read_text())
+    if document.get("bound_calibrator_id") != calibrator_id:
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_ID_MISMATCH")
+    return validate_frozen(document)
+
+
+def _gap(home_p: np.ndarray, home_won: np.ndarray, bins: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    hits, lowers = [], []
+    for p, y in zip(home_p, home_won):
+        side, _, lb = lower_bound({"HOME": float(p), "AWAY": 1.0 - float(p)}, bins)
+        hits.append(int(y) if side == "HOME" else 1 - int(y))
+        lowers.append(lb)
+    n = len(hits)
+    return {"n": n, "selected_hit_rate": sum(hits) / n, "mean_lower_bound": sum(lowers) / n,
+            "lower_bound_reliability_gap": sum(hits) / n - sum(lowers) / n}
+
+
+def build_ncaab(registration: Mapping[str, Any], candidate: Mapping[str, Any],
+                rows: Sequence[Any], *, fit_dataset_hash: str) -> dict[str, Any]:
+    """Fit the NCAAB bound calibrator from the frozen candidate's calibration block.
+
+    ``rows`` are ``ncaab_sportsdataverse_candidate.build_training_rows`` output
+    (chronological, as ``train_binary_candidate`` requires). Probabilities are
+    the candidate's own captured probability: the standardized logistic
+    artifact passed through the candidate's selected calibrator.
+    """
+    artifact, calibrator = candidate["artifact_payload"], candidate["calibrator_payload"]
+    if candidate.get("artifact_checksum") != registration.get("artifact_checksum"):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_REGISTRATION_ARTIFACT_MISMATCH")
+    if list(rows) != sorted(rows, key=lambda row: row.event_start_time):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_ROWS_NOT_CHRONOLOGICAL")
+    names = tuple(artifact["feature_names"])
+    X, y = binary._matrix(rows, names)
+    z = ((X - np.asarray(artifact["scaler_mean"])) / np.asarray(artifact["scaler_scale"])) @ np.asarray(
+        artifact["coefficients"]) + float(artifact["intercept"])
+    raw = 1.0 / (1.0 + np.exp(-z))
+    p = binary._map_calibrator(raw, calibrator)
+    train_end, cal_end = int(artifact["train_end_index"]), int(artifact["calibration_end_index"])
+    if not (0 < train_end < cal_end < len(rows)):
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_SPLIT_INVALID")
+    test_raw_brier = float(np.mean((raw[cal_end:] - y[cal_end:]) ** 2))
+    # The rebuilt history must reproduce the registered candidate before its
+    # calibration block is reused (the dataset hash also covers per-row source
+    # manifest digests, which change when the publisher re-uploads a file).
+    registered_brier = float((candidate.get("validation_metrics") or {}).get("raw_brier", math.nan))
+    if not abs(test_raw_brier - registered_brier) <= 1e-12:
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_REBUILD_NOT_REPRODUCED")
+    bins = fit_selected_side(p[train_end:cal_end], y[train_end:cal_end])
+    return validate_frozen({
+        "bound_calibrator_id": NCAAB_BOUND_CALIBRATOR_ID,
+        "method": METHOD,
+        "mapping": MAPPING,
+        "selected_side_rule": SELECTED_SIDE_RULE,
+        "max_bins": MAX_BINS,
+        "wilson_z": WILSON_Z,
+        "binding": {
+            "sport": registration["sport"], "league": registration["league"],
+            "market_family": registration["market_family"], "cohort_role": registration["cohort_role"],
+            "registration_id": registration["registration_id"], "candidate_id": registration["candidate_id"],
+            "model_artifact_version": registration["model_artifact_version"],
+            "artifact_checksum": registration["artifact_checksum"],
+            "candidate_calibrator_method": calibrator.get("method"),
+        },
+        "fit": {
+            "block": "CANDIDATE_CHRONOLOGICAL_CALIBRATION_BLOCK",
+            "index_start": train_end, "index_end_exclusive": cal_end, "n": cal_end - train_end,
+            "first_event_start": rows[train_end].event_start_time,
+            "last_event_start": rows[cal_end - 1].event_start_time,
+            "rows_total": len(rows),
+            "fit_dataset_hash": fit_dataset_hash,
+            "registered_training_dataset_hash": registration.get("training_dataset_hash"),
+            "test_block_used": False, "forward_rows_used": False,
+        },
+        "replay_untouched_test_block": {
+            "first_event_start": rows[cal_end].event_start_time,
+            "last_event_start": rows[-1].event_start_time,
+            "raw_brier": test_raw_brier,
+            "registered_raw_brier": registered_brier,
+            **_gap(p[cal_end:], y[cal_end:], bins),
+        },
+        "bins": bins,
+        "bins_sha256": bins_sha256(bins),
+        "probability_publishable": False,
+        "can_execute": False,
+    })
+
+
+def main(argv: Sequence[str]) -> int:  # pragma: no cover - operator rebuild tool
+    """python -m v17.forward_bound_calibrator REGISTRATION_AND_CANDIDATE_JSON OUT_JSON
+
+    The input JSON is {"registration": {...}, "candidate": {...}} read from
+    wow_v17_forward_evidence_registrations and wow_d1_candidate_artifacts.
+    History is re-read from the public SportsDataverse release.
+    """
+    from v17 import ncaab_sportsdataverse_candidate as ncaab
+
+    source = json.loads(Path(argv[0]).read_text())
+    games, _ = ncaab.fetch_games()
+    rows, _ = ncaab.build_training_rows(games)
+    dataset_hash = binary._dataset_hash(rows, tuple(ncaab.FEATURE_NAMES), "NCAAB_RESULT_FORM_LOGIT_V1")
+    document = build_ncaab(source["registration"], source["candidate"], rows, fit_dataset_hash=dataset_hash)
+    Path(argv[1]).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import sys
+
+    raise SystemExit(main(sys.argv[1:]))

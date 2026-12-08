@@ -34,6 +34,7 @@ REGISTRATION_TABLE = "wow_v17_forward_evidence_registrations"
 CAPTURE_TABLE = "wow_v17_forward_evidence_captures"
 SETTLEMENT_TABLE = "wow_v17_forward_evidence_settlements"
 GRADED_VIEW = "wow_v17_forward_evidence_graded"
+BOUND_CALIBRATOR_TABLE = "wow_v17_forward_bound_calibrators"
 CANDIDATE_TABLE = "wow_d1_candidate_artifacts"
 FREEZE_POLICY = "FIRST_ELIGIBLE_CANDIDATE_FROZEN_V1"
 OUTCOME_KEYS = {
@@ -221,8 +222,51 @@ def load_frozen_candidate(db: Any, registration: Mapping[str, Any]) -> Mapping[s
     return candidate
 
 
+def bound_bins_sha256(bins: Sequence[Mapping[str, Any]]) -> str:
+    """Digest of a lower-bound calibrator's bins (the reviewed, frozen identity)."""
+    keys = ("bin_index", "raw_min", "raw_max", "raw_mean", "n", "wins", "wilson_lower", "wilson_upper")
+    canonical = [{key: row[key] for key in keys} for row in bins]
+    return hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def resolve_bound_calibrator(db: Any, adapter: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind the adapter's frozen lower-bound calibrator, or say exactly why not.
+
+    ACTIVE only when the registered row belongs to this registration's frozen
+    artifact and its bins hash to the reviewed digest pinned on the adapter.
+    Any other status captures without a bound, so the gate stays fail-closed.
+    """
+    bound_id = getattr(adapter, "bound_calibrator_id", None)
+    if not bound_id:
+        return {"status": "NOT_CONFIGURED"}
+    out = {"bound_calibrator_id": bound_id}
+    try:
+        rows = _rows(
+            db.table(BOUND_CALIBRATOR_TABLE).select("bound_calibrator_id,registration_id,artifact_checksum,bins")
+            .eq("bound_calibrator_id", bound_id).limit(2).execute()
+        )
+    except Exception as exc:  # noqa: BLE001 - typed status, never raises
+        missing = str(getattr(exc, "code", "") or "") in ("42P01", "PGRST205")
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_SCHEMA_NOT_APPLIED" if missing
+                else "FORWARD_BOUND_CALIBRATOR_READ_FAILED"}
+    if len(rows) != 1:
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_NOT_REGISTERED"}
+    row = rows[0]
+    if (str(row.get("registration_id")) != str(registration.get("registration_id"))
+            or row.get("artifact_checksum") != registration.get("artifact_checksum")):
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_REGISTRATION_MISMATCH"}
+    try:
+        digest = bound_bins_sha256(row["bins"])
+    except (KeyError, TypeError):
+        digest = None
+    if digest is None or digest != getattr(adapter, "bound_calibrator_sha256", None):
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_DIGEST_MISMATCH"}
+    return {**out, "status": "ACTIVE", "bins_sha256": digest}
+
+
 def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], event: EventIdentity,
-                forecast: Forecast, outcome_space: str) -> dict[str, Any]:
+                forecast: Forecast, outcome_space: str, *,
+                bound_calibrator_id: str | None = None) -> dict[str, Any]:
     # The row carries the identity of the artifact that actually scored; the
     # database guard rejects it unless that equals the frozen registration.
     if (candidate.get("artifact_checksum") != registration.get("artifact_checksum")
@@ -235,6 +279,15 @@ def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], e
     features = dict(forecast.features)
     if not features:
         raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_FEATURES_MISSING")
+    hashed: dict[str, Any] = {"features": features, "history": digest}
+    bound: dict[str, Any] = {}
+    if bound_calibrator_id:
+        # The database guard derives selected_outcome and calibrated_lower_bound
+        # from the registered bins; the caller only names the calibrator. The
+        # name is part of the payload digest, so an event captured before the
+        # bound existed gets one new pregame capture that carries it.
+        hashed["bound_calibrator_id"] = bound_calibrator_id
+        bound = {"bound_calibrator_id": bound_calibrator_id}
     return {
         "registration_id": registration["registration_id"],
         "sport": registration["sport"],
@@ -248,8 +301,9 @@ def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], e
         "artifact_checksum": candidate["artifact_checksum"],
         "probabilities": probabilities,
         "features": features,
-        "feature_payload_sha256": _sha256_json({"features": features, "history": digest}),
+        "feature_payload_sha256": _sha256_json(hashed),
         "source_history_digest": digest,
+        **bound,
         "probability_publishable": False,
         "rank_eligible": False,
         "can_execute": False,
@@ -306,6 +360,14 @@ def _selected(row: Mapping[str, Any]) -> tuple[float, int] | None:
         return None
     side, p = ("HOME", home) if home >= away else ("AWAY", away)
     return p, int(row["outcome"] == side)
+
+
+def _selected_outcome(row: Mapping[str, Any]) -> str | None:
+    probs = row.get("probabilities")
+    try:
+        return "HOME" if float(probs["HOME"]) >= float(probs["AWAY"]) else "AWAY"  # type: ignore[index]
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _selected_ece(pairs: Sequence[tuple[float, int]], bins: int = 10) -> float:
@@ -377,9 +439,13 @@ def forward_certification_gate(rows: Sequence[Mapping[str, Any]], *, sport: str,
             "blockers": blockers}
 
 
-def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
+def scorecard(db: Any, registration: Mapping[str, Any], *,
+              bound_calibrator_id: str | None = None) -> dict[str, Any]:
+    columns = "official_event_id,brier,log_loss,outcome_probability,probabilities,outcome"
+    if bound_calibrator_id:
+        columns += ",bound_calibrator_id,selected_outcome,calibrated_lower_bound"
     rows = _rows(
-        db.table(GRADED_VIEW).select("official_event_id,brier,log_loss,outcome_probability,probabilities,outcome")
+        db.table(GRADED_VIEW).select(columns)
         .eq("registration_id", registration["registration_id"]).limit(10000).execute()
     )
     captured = _rows(
@@ -391,8 +457,10 @@ def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
         "graded_n": n,
         "captured_events": len({str(row["official_event_id"]) for row in captured}),
         "capture_rows": len(captured),
-        # Research candidates carry no calibrated lower bound; certification needs one.
-        "lower_bound": "NOT_AVAILABLE_RESEARCH_CANDIDATE",
+        # Research candidates carry no calibrated lower bound; certification needs
+        # one. A frozen bound calibrator supplies it prospectively (see below).
+        "lower_bound": (f"PROSPECTIVE_BOUND_CALIBRATOR:{bound_calibrator_id}" if bound_calibrator_id
+                        else "NOT_AVAILABLE_RESEARCH_CANDIDATE"),
         "can_execute": False,
     }
     if n:
@@ -405,9 +473,25 @@ def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
         card["home_calibration_bias"] = card["mean_home_probability"] - card["observed_home_rate"]
     policy = FORWARD_GATE_POLICIES.get(str(registration.get("sport") or "").upper())
     if policy is not None:
-        card["certification_gate"] = forward_certification_gate(
-            rows, sport=str(registration.get("sport")).upper(),
+        gate_rows: Sequence[Mapping[str, Any]] = rows
+        if bound_calibrator_id:
+            # Prospective cohort: only games whose graded pregame capture carried
+            # the bound at capture time. Earlier grades stay in the card above but
+            # never count toward the gate, so the bound is judged only on games
+            # it had not seen.
+            gate_rows = [row for row in rows if row.get("bound_calibrator_id") == bound_calibrator_id]
+        gate = forward_certification_gate(
+            gate_rows, sport=str(registration.get("sport")).upper(),
             min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+        if bound_calibrator_id:
+            mismatched = sum(1 for row in gate_rows
+                             if (_selected_outcome(row) or "") != row.get("selected_outcome"))
+            gate.update(cohort="PROSPECTIVE_BOUND_CALIBRATOR", bound_calibrator_id=bound_calibrator_id,
+                        excluded_graded_without_bound=len(rows) - len(gate_rows))
+            if mismatched:
+                gate.update(status="FAIL", certification_recommendation="DO_NOT_CERTIFY_YET",
+                            blockers=[*gate.get("blockers", []), f"FORWARD_BOUND_SELECTED_SIDE_MISMATCH_{mismatched}"])
+        card["certification_gate"] = gate
     return card
 
 
@@ -445,6 +529,10 @@ def run_forward_evidence(
         receipt["registration_id"] = registration["registration_id"]
         receipt["frozen_artifact_checksum"] = registration["artifact_checksum"]
         receipt["frozen_model_artifact_version"] = registration["model_artifact_version"]
+        bound = resolve_bound_calibrator(db, adapter, registration)
+        if bound["status"] != "NOT_CONFIGURED":
+            receipt["bound_calibrator"] = bound
+        bound_id = bound.get("bound_calibrator_id") if bound["status"] == "ACTIVE" else None
         if capture:
             candidate = load_frozen_candidate(db, registration)
             try:
@@ -459,7 +547,8 @@ def run_forward_evidence(
                     if not now < event.event_start_time_utc <= now + horizon:
                         raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_EVENT_OUTSIDE_WINDOW")
                     forecast = adapter.score(event, context, candidate, now)
-                    row = capture_row(registration, candidate, event, forecast, adapter.outcome_space)
+                    row = capture_row(registration, candidate, event, forecast, adapter.outcome_space,
+                                      bound_calibrator_id=bound_id)
                 except Exception as exc:  # noqa: BLE001 - isolate each event
                     key = _code(exc, f"FORWARD_EVIDENCE_SCORE_{type(exc).__name__.upper()}")
                     blocked[key] = blocked.get(key, 0) + 1
@@ -488,7 +577,7 @@ def run_forward_evidence(
             except Exception as exc:  # noqa: BLE001
                 key = "FORWARD_EVIDENCE_SETTLEMENT_DUPLICATE" if _is_duplicate(exc) else "FORWARD_EVIDENCE_SETTLEMENT_WRITE_FAILED"
                 settle_blocked[key] = settle_blocked.get(key, 0) + 1
-        receipt["scorecard"] = scorecard(db, registration)
+        receipt["scorecard"] = scorecard(db, registration, bound_calibrator_id=bound_id)
         receipt["status"] = "FORWARD_EVIDENCE_UPDATED"
     except ForwardEvidenceBlocked as exc:
         receipt["status"] = "BLOCKED"
