@@ -27,8 +27,9 @@ def test_root_capper_regressions_in_existing_engine_shard():
 
 @pytest.fixture
 def db():
-    if os.getenv("GITHUB_ACTIONS") != "true":
-        pytest.skip("existing disposable GitHub Actions PostgreSQL service only")
+    if (os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("GITHUB_JOB") != "regression-shards"):
+        pytest.skip("requires the existing regression-shards disposable PostgreSQL service")
     import psycopg
     # Fixed CI-only service credentials, not environment-derived production DSNs.
     with psycopg.connect(

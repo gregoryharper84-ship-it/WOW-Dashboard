@@ -4,7 +4,7 @@ This is a continuation of PR #3093; no production migration or deploy. The
 existing engine shard recursively discovers the new pytest module, which
 runs the 37 original root tests and four real PostgreSQL tests against the
 existing disposable CI service. The PostgreSQL tests use transactions rolled
-back on exit and fixed CI-only credentials; they refuse local/non-CI execution.
+back on exit and fixed CI-only credentials; they refuse execution outside the existing regression-shards CI job.
 A green general CI result is not sufficient: inspect the exact shard log for
 the new module and real database test results.
 
