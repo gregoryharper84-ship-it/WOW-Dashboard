@@ -750,6 +750,14 @@ class NCAABResultFormAdapter:
     league = "NCAAB"
     market_family = "OUTRIGHT_WINNER"
     outcome_space = "BINARY_HOME_AWAY"
+    # Frozen selected-side lower-bound calibrator (Class C, #433; owner direction
+    # 2026-12-08 16:43 UTC). Fitted on the candidate's own pre-forward
+    # calibration block only; bins in
+    # data/forward_bound_calibrators/ncaab_selected_wilson_lb_v1.json and the
+    # 20261208 migration. Capture attaches it only when the registered bins hash
+    # to this reviewed digest; probabilities are unchanged.
+    bound_calibrator_id = "NCAAB_SELECTED_WILSON_LB_V1"
+    bound_calibrator_sha256 = "37eea309af993a1cc34f993515ceea274762f3cb94c468ab07d6490cb13bf227"
     source = "SPORTSDATAVERSE:espn_mens_college_basketball"
     schedule_url = ("https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
                     "espn_mens_college_basketball_schedules/mbb_schedule_{season}.csv")
