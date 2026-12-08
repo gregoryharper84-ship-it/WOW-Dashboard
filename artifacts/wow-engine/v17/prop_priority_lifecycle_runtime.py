@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from github_actions_oidc import scout_route_auth_dependency
@@ -484,6 +485,7 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
 
 _log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
 SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
+SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
 
 
 def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12) -> dict[str, Any]:
@@ -525,10 +527,24 @@ def install_priority_prop_lifecycle_runtime(
             operation_id="runWowV17PriorityPropSettlement",
         )
         def priority_prop_settlement(req: PriorityPropSettlementRequest):
-            result = settlement_runtime.run_exact_route_settlement(
-                settlement_runtime.ExactRouteSettlementRequest(routes=req.routes, limit=req.limit),
-                db=db_client_fn(),
-            )
+            try:
+                result = settlement_runtime.run_exact_route_settlement(
+                    settlement_runtime.ExactRouteSettlementRequest(routes=req.routes, limit=req.limit),
+                    db=db_client_fn(),
+                )
+            except settlement_runtime.SettlementPersistenceError as exc:
+                # Nothing was settled or held: report the failed boundary as a typed 503.
+                failure = {
+                    "status": "SETTLEMENT_PERSISTENCE_FAILED",
+                    "boundary": exc.boundary,
+                    "error_type": exc.error_type,
+                    "error_code": exc.error_code,
+                    "automatic_certification": False,
+                    "automatic_promotion": False,
+                    "can_execute": False,
+                }
+                _log.warning("%s %s", SETTLEMENT_FAILURE_LOG_PREFIX, json.dumps(failure, sort_keys=True))
+                return JSONResponse(status_code=503, content=failure)
             result["automatic_certification"] = False
             result["automatic_promotion"] = False
             result["can_execute"] = False

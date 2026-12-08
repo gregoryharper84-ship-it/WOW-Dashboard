@@ -40,23 +40,31 @@ def _is_temporally_immutable_forward(row: dict[str, Any]) -> bool:
     )
 
 
+CANDIDATE_READ_BOUNDARY = "wow_predictions.select_exact_route_forward_settlement_candidates"
+
+
 def _eligible_forward_predictions(
     db: Any,
     *,
     requested_routes: set[tuple[str, str]],
     now: datetime,
 ) -> list[dict[str, Any]]:
-    rows = paginate_by_prediction_id(
-        lambda: db.table("wow_predictions")
-        .select(
-            "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,locked_at,"
-            "player,sport,stat_type,line,direction,model_family,model_artifact_version,"
-            "model_artifact_checksum,primary_failure_path,evidence_source_kind"
+    try:
+        rows = paginate_by_prediction_id(
+            lambda: db.table("wow_predictions")
+            .select(
+                "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,locked_at,"
+                "player,sport,stat_type,line,direction,model_family,model_artifact_version,"
+                "model_artifact_checksum,primary_failure_path,evidence_source_kind"
+            )
+            .eq("model_provider_identity", runtime.PROVIDER)
+            .lt("event_start_time", now.isoformat()),
+            page_size=runtime.PAGE_SIZE,
         )
-        .eq("model_provider_identity", runtime.PROVIDER)
-        .lt("event_start_time", now.isoformat()),
-        page_size=runtime.PAGE_SIZE,
-    )
+    except ValueError:
+        raise  # keyset cursor integrity failures stay distinct from persistence failures
+    except Exception as exc:
+        raise runtime.SettlementPersistenceError(CANDIDATE_READ_BOUNDARY, exc) from exc
 
     legacy_ids: set[str] = set()
     if LEGACY_STRIKEOUT_ROUTE in requested_routes:
