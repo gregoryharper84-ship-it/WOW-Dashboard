@@ -165,9 +165,6 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
             )
             assert cur.fetchone()[0] == 0
     finally:
-        conn.rollback()
-        with conn.cursor() as cur:
-            cur.execute(f"DROP TABLE IF EXISTS {ARTIFACT_TABLE} CASCADE")
-            cur.execute(f"DROP TABLE IF EXISTS {CALIBRATOR_TABLE} CASCADE")
-            cur.execute(f"DROP FUNCTION IF EXISTS {FUNCTION_NAME} CASCADE")
+        # This test is permitted only against an explicitly disposable CI database.
+        # Closing the connection rolls back any still-open failed migration transaction.
         conn.close()
