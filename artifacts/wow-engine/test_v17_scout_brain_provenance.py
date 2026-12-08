@@ -56,12 +56,12 @@ def test_observation_text_is_compact_and_resolves_to_full_source_snapshot():
     observation = persistence.observation_rows("candidate-1", row)[0]
     snapshot_id, payload, payload_hash = persistence.stable_source_snapshot_id(row, evidence)
     summary = json.loads(observation[6])
-    full_value = json.loads(observation[7])
+    reference = json.loads(observation[7])
 
     assert summary["source_snapshot_id"] == snapshot_id
     assert summary["payload_hash"] == payload_hash
     assert observation[10] == payload_hash
-    assert full_value == {"source_snapshot_id": snapshot_id, "payload_hash": payload_hash}
+    assert reference == {"source_snapshot_id": snapshot_id, "payload_hash": payload_hash}
     assert json.loads(payload) == evidence
     assert "market_evidence" not in summary
     assert len(observation[6]) < len(payload)
