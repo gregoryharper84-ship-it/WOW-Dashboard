@@ -51,7 +51,7 @@ jobs:
         working-directory: artifacts/wow-engine
         env:
           PYTHONPATH: .
-        run: python -m pytest tests/test_wnba_team_event_research.py -q
+        run: python -m pytest --confcutdir=tests tests/test_wnba_team_event_research.py -q
 
       - name: Run offline WNBA team-event research
         working-directory: .
