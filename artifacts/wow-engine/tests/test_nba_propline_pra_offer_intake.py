@@ -204,6 +204,7 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
         "draftkings", "OVER", "MORE", intake.MARKET_KEY)
     assert offer["over"]["price_american"] == -115 and offer["under"]["price_american"] == -105
     assert offer["market_last_update"] == (NOW - timedelta(minutes=5)).isoformat()
+    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 20)
     assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == "0022601229"
     # Expected (not confirmed) starters are provisional and never read as clearance.
     assert row["role_status"]["availability"]["basis"] == "PROBABLE_STARTER"
@@ -340,7 +341,9 @@ def test_official_game_identity_gates(game_change, code):
     assert "ODDS" not in [k for k, _q in calls]
 
 
-@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=4), TIP, TIP + timedelta(minutes=1)])
+# Book scheduled starts can trail the official tip by ~10 minutes, so the lead is 20.
+@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=19), TIP - timedelta(minutes=10), TIP,
+                                      TIP + timedelta(minutes=1)])
 def test_no_capture_at_or_near_tip(clock_at):
     db, out = _run(clock_at=clock_at)
     assert out["status"] == "NO_UPCOMING_NBA_EVENT" and db.snapshots.upserts == 0
