@@ -117,12 +117,37 @@ def compact_history_snapshot(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """Persist a readable evidence summary and keep the full payload in provenance.
+
+    source_snapshots.payload is the authoritative full source record. The
+    observation keeps the same full evidence_value for compatibility, but
+    evidence_text is a compact reference/summary rather than a second copy of
+    the raw JSON. Its checksum remains the canonical source payload hash.
+    """
     items: list[tuple[Any, ...]] = []
     for e in _evidences(row):
-        text = json.dumps(e, sort_keys=True, separators=(",", ":"))
-        checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        items.append((candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK", str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
-                      "MARKET_EVIDENCE", text, json.dumps(e), False, False, checksum))
+        snapshot_id, _payload, payload_hash = stable_source_snapshot_id(row, e)
+        summary = {
+            "provider": str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
+            "market_key": e.get("market_key"),
+            "outcome_name": e.get("outcome_name"),
+            "description": e.get("description"),
+            "point": e.get("point"),
+            "price": e.get("price"),
+            "observed_at": (
+                e.get("market_last_update")
+                or e.get("bookmaker_last_update")
+                or e.get("captured_at")
+            ),
+            "source_snapshot_id": snapshot_id,
+            "payload_hash": payload_hash,
+        }
+        text = json.dumps(summary, sort_keys=True, separators=(",", ":"))
+        items.append((
+            candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK",
+            str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
+            "MARKET_EVIDENCE", text, json.dumps(e), False, False, payload_hash,
+        ))
     return items
 
 
