@@ -29,6 +29,21 @@ def test_regular_season_filter_accepts_explicit_text_type() -> None:
     })
 
 
+def test_season_type_precedes_unrelated_event_type_id() -> None:
+    assert is_regular_season_completed({
+        "season_type": "2",
+        "type_id": "3",
+        "status_type_completed": "true",
+    })
+
+
+def test_type_id_is_only_a_fallback_when_season_type_is_absent() -> None:
+    assert is_regular_season_completed({
+        "type_id": "2",
+        "status_type_completed": "true",
+    })
+
+
 def test_regular_season_filter_fails_closed_when_type_missing() -> None:
     with pytest.raises(ResearchInputError, match="SEASON_TYPE_MISSING"):
         is_regular_season_completed({"status_type_completed": "true"})

@@ -111,7 +111,9 @@ def _start_time(row: dict[str, str]) -> datetime:
 
 
 def _season_type(row: dict[str, str]) -> int:
-    values: set[int] = set()
+    # ESPN season_type is the authoritative season classification. Its
+    # type_id/type_abbreviation fields describe a separate event type and
+    # must not be merged with season_type.
     text_types = {
         "REG": 2, "REGULAR": 2, "REGULAR SEASON": 2, "STD": 2, "STANDARD": 2,
         "POST": 3, "POSTSEASON": 3, "PLAYOFFS": 3, "PLAYOFF": 3,
@@ -122,20 +124,16 @@ def _season_type(row: dict[str, str]) -> int:
         if not raw:
             continue
         try:
-            values.add(_int(raw, field))
+            return _int(raw, field)
         except ResearchInputError:
             mapped = text_types.get(raw.strip().upper().replace("_", " "))
             if mapped is not None:
-                values.add(mapped)
+                return mapped
     for field in ("type_abbreviation", "type_name"):
         token = _value(row, field).upper().replace("_", " ")
         if token in text_types:
-            values.add(text_types[token])
-    if not values:
-        raise ResearchInputError("SCHEDULE_SEASON_TYPE_MISSING")
-    if len(values) != 1:
-        raise ResearchInputError(f"SCHEDULE_SEASON_TYPE_CONFLICT:{sorted(values)}")
-    return next(iter(values))
+            return text_types[token]
+    raise ResearchInputError("SCHEDULE_SEASON_TYPE_MISSING")
 
 
 def _completed(row: dict[str, str]) -> bool:
