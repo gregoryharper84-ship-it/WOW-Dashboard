@@ -55,7 +55,7 @@ def test_observation_text_is_compact_and_resolves_to_full_source_snapshot():
     row["market_evidence"]["raw_quote_payload"] = "x" * 4096
     evidence = row["market_evidence"]
     observation = persistence.observation_rows("candidate-1", row)[0]
-    snapshot_id, payload, payload_hash = persistence.stable_source_snapshot_id(row, evidence)
+    _snapshot_id, payload, payload_hash = persistence.stable_source_snapshot_id(row, evidence)
     summary = json.loads(observation[6])
     reference = json.loads(observation[7])
 
