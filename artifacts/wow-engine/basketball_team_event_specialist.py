@@ -56,6 +56,9 @@ class TrainingGame:
     # Provenance-only. Never a sporting model feature. Required by the
     # current-game identity preflight to detect unjoined provider namespaces.
     source_provider: str = ""
+    source_endpoint: str = ""
+    source_retrieved_at: str = ""
+    source_payload_sha256: str = ""
 
     @property
     def home_win(self) -> int:
