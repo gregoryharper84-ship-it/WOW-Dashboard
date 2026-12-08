@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from basketball_specialist_pipeline import game_id_set_sha256
 from v17.nba_candidate_binding_producer import (
     ARTIFACT_TABLE,
     build_candidate_binding_payload,
@@ -176,6 +177,11 @@ def _artifact_payload(**overrides):
         "holdout_accuracy": 0.55,
         "training_dataset_hash": "7" * 64,
         "training_code_sha": "8" * 64,
+        "training_event_ids_sha256": game_id_set_sha256(
+            [row["game_id"] for row in GAME_ROWS]
+        ),
+        "training_corpus_row_count": len(GAME_ROWS),
+        "training_feature_row_count": len(FEATURE_ROWS),
     }
     payload.update(overrides)
     checksum_body = {field: payload[field] for field in ARTIFACT_CHECKSUM_FIELDS}
@@ -399,6 +405,28 @@ def test_training_dataset_hash_and_ordered_corpus_manifest_remain_distinct():
     assert row["artifact_payload"]["training_dataset_hash"] == original_dataset_hash
     assert row["ordered_corpus_manifest_sha256"] == _reference_manifest(GAME_ROWS, FEATURE_ROWS)
     assert row["ordered_corpus_manifest_sha256"] != original_dataset_hash
+
+
+def test_persist_refuses_training_event_set_mismatch_before_binding():
+    db = _db()
+    db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_event_ids_sha256"] = "f" * 64
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert "CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH" in receipt["blockers"]
+    assert db.updates == []
+
+
+def test_persist_refuses_training_corpus_shape_mismatch_before_binding():
+    db = _db()
+    db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_feature_row_count"] = 99
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert "CANDIDATE_TRAINING_CORPUS_SHAPE_MISMATCH" in receipt["blockers"]
+    assert db.updates == []
 
 
 def test_persist_is_idempotent_and_never_rewrites():
