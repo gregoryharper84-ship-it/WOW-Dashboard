@@ -120,3 +120,118 @@ def test_ncaaf_past_games_count_with_the_frozen_bound():
     # 0.72 maps to the frozen bin with raw_mean 0.7123 (Wilson lower 0.645); hit rate 0.72.
     assert full["status"] == "PASS" and full["blockers"] == []
     assert full["can_execute"] is False and full["probability_publishable"] is False
+
+
+# --- Held-out replay group (owner decision Greg 2026-12-08 19:58 UTC) ---------------------
+
+from v17.forward_evidence_adapters import NCAAFResultFormAdapter  # noqa: E402
+
+REPLAY = fe.load_holdout_replay(fbc.NCAAF_HOLDOUT_REPLAY_ID)
+BINS = fbc.load_frozen(fbc.NCAAF_BOUND_CALIBRATOR_ID)["bins"]
+NCAAF_REGISTRATION = {"registration_id": "c8eab69f-6c3a-468d-98d0-f3688531f9f9", "sport": "NCAAF",
+                      "artifact_checksum": "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b"}
+
+
+def test_holdout_replay_is_the_registered_candidates_untouched_test_block():
+    block = REPLAY["block"]
+    assert REPLAY["binding"]["registration_id"] == NCAAF_REGISTRATION["registration_id"]
+    assert REPLAY["binding"]["artifact_checksum"] == NCAAF_REGISTRATION["artifact_checksum"]
+    assert block["name"] == "CANDIDATE_CHRONOLOGICAL_UNTOUCHED_TEST_BLOCK"
+    assert (block["index_start"], block["index_end_exclusive"], block["n"]) == (3200, 4001, 801)
+    assert block["raw_brier"] == block["registered_raw_brier"]  # exact reproduction of the registration
+    assert block["corpus"]["dataset_hash_matches_registered"] is True
+    assert block["model_fit_used_block"] is False and block["bound_fit_used_block"] is False
+    assert block["captured_before_kickoff"] is False  # it stays labelled as replay
+    # The frozen bound was fit on the block before this one.
+    assert fbc.load_frozen(fbc.NCAAF_BOUND_CALIBRATOR_ID)["fit"]["index_end_exclusive"] == block["index_start"]
+    # Forward NCAAF captures start 2026-11-27, after the block ends.
+    assert block["last_event_start"] < "2026-11-26"
+    assert REPLAY["rows_sha256"] == NCAAFResultFormAdapter.holdout_replay_sha256 == fe.holdout_rows_sha256(REPLAY["rows"])
+    assert REPLAY["can_execute"] is False and REPLAY["probability_publishable"] is False
+
+
+def test_holdout_replay_alone_passes_the_200_game_gate():
+    cohort, overlap = fe._holdout_cohort(REPLAY["rows"], set(), BINS)
+    assert overlap == 0 and len(cohort) == 801
+    gate = _policy_gate(cohort)
+    assert gate["status"] == "PASS" and gate["blockers"] == []
+    assert gate["brier"] == pytest.approx(REPLAY["block"]["raw_brier"])  # identity calibrator
+    assert gate["lower_bound_reliability_gap"] > 0.1
+
+
+def test_scorecard_counts_the_holdout_as_a_labelled_group_and_keeps_the_live_check_separate():
+    card = scorecard(_DB(_good(77)), NCAAF_REGISTRATION, bound_calibrator_id=fbc.NCAAF_BOUND_CALIBRATOR_ID,
+                     bound_bins=BINS, holdout_rows=REPLAY["rows"], holdout_replay_id=fbc.NCAAF_HOLDOUT_REPLAY_ID)
+    gate = card["certification_gate"]
+    assert gate["cohort"] == "HOLDOUT_REPLAY_PLUS_RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"
+    assert (gate["holdout_replay_n"], gate["retrospective_n"], gate["prospective_n"]) == (801, 77, 0)
+    assert gate["graded_n"] == 878 and gate["status"] == "PASS" and gate["blockers"] == []
+    assert gate["holdout_decision"] == fe.HOLDOUT_REPLAY_DECISION
+    assert gate["holdout_replay_check"]["status"] == "PASS"
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert gate["can_execute"] is False and gate["probability_publishable"] is False
+    # The card's own top-line metrics stay forward-only.
+    assert card["graded_n"] == 77
+
+
+def test_a_game_already_captured_forward_is_not_counted_twice():
+    forward = _good(5)
+    forward[0]["official_event_id"] = REPLAY["rows"][0]["official_event_id"]
+    gate = scorecard(_DB(forward), NCAAF_REGISTRATION, bound_calibrator_id=fbc.NCAAF_BOUND_CALIBRATOR_ID,
+                     bound_bins=BINS, holdout_rows=REPLAY["rows"])["certification_gate"]
+    assert (gate["holdout_replay_n"], gate["holdout_replay_overlap_excluded"]) == (800, 1)
+
+
+def test_holdout_needs_the_frozen_bound():
+    no_bound = scorecard(_DB(_good(77)), NCAAF_REGISTRATION, holdout_rows=REPLAY["rows"])["certification_gate"]
+    assert no_bound["graded_n"] == 77 and "holdout_replay_n" not in no_bound
+    no_bins = scorecard(_DB(_good(77)), NCAAF_REGISTRATION, bound_calibrator_id=fbc.NCAAF_BOUND_CALIBRATOR_ID,
+                        holdout_rows=REPLAY["rows"])["certification_gate"]
+    assert "holdout_replay_n" not in no_bins and no_bins["status"] == "FAIL"
+
+
+def test_a_failing_live_check_still_fails_the_gate_with_the_holdout():
+    bad = [dict(row, bound_calibrator_id=fbc.NCAAF_BOUND_CALIBRATOR_ID, selected_outcome="HOME",
+                calibrated_lower_bound=0.85)
+           for row in [_row(i, 0.9, "HOME" if i < 100 else "AWAY") for i in range(200)]]
+    gate = scorecard(_DB(bad), NCAAF_REGISTRATION, bound_calibrator_id=fbc.NCAAF_BOUND_CALIBRATOR_ID,
+                     bound_bins=BINS, holdout_rows=REPLAY["rows"])["certification_gate"]
+    assert gate["live_check"]["status"] == "FAIL"
+    assert gate["status"] == "FAIL" and "FORWARD_PROSPECTIVE_LIVE_CHECK_FAILED" in gate["blockers"]
+
+
+class _Pinned:
+    holdout_replay_id = fbc.NCAAF_HOLDOUT_REPLAY_ID
+    holdout_replay_sha256 = REPLAY["rows_sha256"]
+
+
+def test_resolve_is_active_only_for_the_pinned_replay_of_this_registration():
+    active = fe.resolve_holdout_replay(_Pinned(), NCAAF_REGISTRATION)
+    assert active["status"] == "ACTIVE" and active["n"] == 801 and len(active["_rows"]) == 801
+    assert fe.resolve_holdout_replay(object(), NCAAF_REGISTRATION) == {"status": "NOT_CONFIGURED"}
+    wrong_pin = type("W", (_Pinned,), {"holdout_replay_sha256": "0" * 64})()
+    assert fe.resolve_holdout_replay(wrong_pin, NCAAF_REGISTRATION)["status"] == "FORWARD_HOLDOUT_REPLAY_DIGEST_MISMATCH"
+    other = dict(NCAAF_REGISTRATION, registration_id="86fc62fd-7469-4971-9497-f9391b2efdd9")
+    assert fe.resolve_holdout_replay(_Pinned(), other)["status"] == "FORWARD_HOLDOUT_REPLAY_REGISTRATION_MISMATCH"
+    missing = type("M", (_Pinned,), {"holdout_replay_id": "NO_SUCH_REPLAY"})()
+    assert fe.resolve_holdout_replay(missing, NCAAF_REGISTRATION)["status"] == "FORWARD_HOLDOUT_REPLAY_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("mutate, code", [
+    (lambda d: d["rows"][0]["probabilities"].update(HOME=0.99), "FORWARD_HOLDOUT_REPLAY_ROW_INVALID"),
+    (lambda d: d["rows"][0].update(outcome="AWAY" if d["rows"][0]["outcome"] == "HOME" else "HOME"),
+     "FORWARD_HOLDOUT_REPLAY_DIGEST_MISMATCH"),
+    (lambda d: d.update(can_execute=True), "FORWARD_HOLDOUT_REPLAY_SCHEMA_INVALID"),
+    (lambda d: d["rows"].append(dict(d["rows"][0])), "FORWARD_HOLDOUT_REPLAY_ROW_INVALID"),
+])
+def test_tampered_replay_is_rejected(tmp_path, monkeypatch, mutate, code):
+    import copy
+    import json
+
+    document = copy.deepcopy(REPLAY)
+    mutate(document)
+    (tmp_path / "ncaaf_holdout_replay_v1.json").write_text(json.dumps(document))
+    monkeypatch.setattr(fe, "HOLDOUT_REPLAY_DIR", tmp_path)
+    with pytest.raises(fe.ForwardEvidenceBlocked) as exc:
+        fe.load_holdout_replay(fbc.NCAAF_HOLDOUT_REPLAY_ID)
+    assert exc.value.code == code
