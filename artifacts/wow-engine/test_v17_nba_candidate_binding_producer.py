@@ -178,7 +178,8 @@ def _artifact_payload(**overrides):
         "training_dataset_hash": "7" * 64,
         "training_code_sha": "8" * 64,
         "training_event_ids_sha256": game_id_set_sha256(
-            [row["game_id"] for row in GAME_ROWS]
+            [row["game_id"] for row in GAME_ROWS],
+            sport="NBA",
         ),
         "training_corpus_row_count": len(GAME_ROWS),
         "training_feature_row_count": len(FEATURE_ROWS),
