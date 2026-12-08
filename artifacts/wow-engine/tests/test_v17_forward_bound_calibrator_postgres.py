@@ -25,6 +25,16 @@ BASE = MIGRATIONS / "20261125_v17_forward_evidence_lifecycle.sql"
 VIEW_GRANTS = MIGRATIONS / "20261125_v17_forward_evidence_view_least_privilege.sql"
 MIGRATION = MIGRATIONS / "20261208_v17_forward_evidence_bound_calibrator.sql"
 ROLLBACK = MIGRATIONS / "20261208_v17_forward_evidence_bound_calibrator_rollback.sql"
+SEED = MIGRATIONS / "20261208_v17_forward_bound_calibrators_nhl_ncaaf.sql"
+SEED_ROLLBACK = MIGRATIONS / "20261208_v17_forward_bound_calibrators_nhl_ncaaf_rollback.sql"
+SEEDED = {  # real production registrations (read 2026-12-08)
+    "NCAAF_SELECTED_WILSON_LB_V1": ("c8eab69f-6c3a-468d-98d0-f3688531f9f9", "NCAAF",
+                                    "NCAAF_RESULT_FORM_LOGIT_V1_60df3006e7113030_95b9969e143c",
+                                    "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b"),
+    "NHL_SELECTED_WILSON_LB_V1": ("86fc62fd-7469-4971-9497-f9391b2efdd9", "NHL",
+                                  "NHL_RS_LOGISTIC_V1-5528ab8891df79fd-b465c930454f",
+                                  "f412153941de7ffd1a867cbd5b8290df4154fd525c570d2705b55566a67fb506"),
+}
 REG = "c11c3aff-0b9c-4247-9eff-48746324bec5"
 VER = "NCAAB_RESULT_FORM_LOGIT_V1_c5e99b10dbb4b676_b465c930454f"
 CHK = "c86e11cf76f07deca94b6e3fe539071487d052b2e4587f2a9ce9547805b07801"
@@ -59,7 +69,9 @@ def db():
                          " as $f$ begin raise exception 'IMMUTABLE_ROW'; end $f$")
         conn.execute(BASE.read_text())
         conn.execute(VIEW_GRANTS.read_text())
-        for reg, sport, ver, chk in ((REG, "NCAAB", VER, CHK), (OTHER, "NHL", "NHL_X_V1", "a" * 64)):
+        registrations = [(REG, "NCAAB", VER, CHK), (OTHER, "NFL", "NFL_X_V1", "a" * 64)]
+        registrations += [(reg, sport, ver, chk) for reg, sport, ver, chk in SEEDED.values()]
+        for reg, sport, ver, chk in registrations:
             conn.execute(
                 "insert into public.wow_v17_forward_evidence_registrations (registration_id, sport, league,"
                 " market_family, cohort_role, outcome_space, model_family, candidate_table, candidate_id,"
@@ -69,6 +81,8 @@ def db():
         _capture(conn, "pre-migration", 0.7, bound=None, include_bound_columns=False)
         with conn.transaction():
             conn.execute(MIGRATION.read_text())
+        with conn.transaction():
+            conn.execute(SEED.read_text())
         try:
             yield conn
         finally:
@@ -103,7 +117,8 @@ def _capture(conn, event, home, *, bound="NCAAB_SELECTED_WILSON_LB_V1", reg=REG,
 
 
 def test_seeded_calibrator_is_the_frozen_artifact(db):
-    row = db.execute("select * from public.wow_v17_forward_bound_calibrators").fetchone()
+    row = db.execute("select * from public.wow_v17_forward_bound_calibrators"
+                     " where bound_calibrator_id = 'NCAAB_SELECTED_WILSON_LB_V1'").fetchone()
     assert row["bound_calibrator_id"] == "NCAAB_SELECTED_WILSON_LB_V1" and str(row["registration_id"]) == REG
     assert row["artifact_checksum"] == CHK and row["bins"] == FROZEN["bins"]
     assert row["bins_sha256"] == FROZEN["bins_sha256"] == fbc.bins_sha256(row["bins"])
@@ -132,7 +147,7 @@ def test_caller_supplied_bounds_are_never_trusted(db):
 
 
 @pytest.mark.parametrize("kwargs,code", [
-    ({"reg": OTHER, "ver": "NHL_X_V1", "chk": "a" * 64}, "FORWARD_BOUND_CALIBRATOR_REGISTRATION_MISMATCH"),
+    ({"reg": OTHER, "ver": "NFL_X_V1", "chk": "a" * 64}, "FORWARD_BOUND_CALIBRATOR_REGISTRATION_MISMATCH"),
     ({"bound": "UNKNOWN_V1"}, "FORWARD_BOUND_CALIBRATOR_NOT_FOUND"),
 ])
 def test_bound_binds_to_one_registration(db, kwargs, code):
@@ -178,6 +193,31 @@ def test_graded_view_appends_the_bound_columns(db):
         " and table_name = 'wow_v17_forward_evidence_graded' order by ordinal_position")]
     assert columns[-5:] == ["probability_publishable", "can_execute", "bound_calibrator_id",
                             "selected_outcome", "calibrated_lower_bound"]
+
+
+@pytest.mark.parametrize("calibrator_id", sorted(SEEDED))
+def test_seeded_nhl_and_ncaaf_calibrators_derive_the_python_bound(db, calibrator_id):
+    reg, sport, ver, chk = SEEDED[calibrator_id]
+    frozen = fbc.load_frozen(calibrator_id)
+    row = db.execute("select * from public.wow_v17_forward_bound_calibrators where bound_calibrator_id = %s",
+                     (calibrator_id,)).fetchone()
+    assert str(row["registration_id"]) == reg and row["artifact_checksum"] == chk
+    assert row["bins"] == frozen["bins"] and row["bins_sha256"] == frozen["bins_sha256"] == fbc.bins_sha256(row["bins"])
+    rng = random.Random(1952 if sport == "NHL" else 1951)
+    for i, home in enumerate([0.5, 0.03, 0.97] + [rng.random() * 0.998 + 0.001 for _ in range(100)]):
+        got = _capture(db, f"{sport}-probe-{i}", home, bound=calibrator_id, reg=reg, ver=ver, chk=chk)
+        side, _, lower = fbc.lower_bound({"HOME": home, "AWAY": 1.0 - home}, frozen["bins"])
+        assert (got["selected_outcome"], got["calibrated_lower_bound"]) == (side, lower), home
+    other = next(c for c in SEEDED if c != calibrator_id)
+    with pytest.raises(psycopg.Error, match="FORWARD_BOUND_CALIBRATOR_REGISTRATION_MISMATCH"):
+        _capture(db, f"{sport}-cross", 0.6, bound=other, reg=reg, ver=ver, chk=chk)
+
+
+def test_seed_rollback_refuses_while_captures_reference_the_calibrators(db):
+    with pytest.raises(psycopg.Error, match="FORWARD_BOUND_CALIBRATOR_IN_USE"):
+        with db.transaction():
+            db.execute(SEED_ROLLBACK.read_text())
+    assert db.execute("select count(*) as n from public.wow_v17_forward_bound_calibrators").fetchone()["n"] == 3
 
 
 def test_rollback_restores_the_original_objects_and_migration_reapplies(db):

@@ -129,6 +129,98 @@ def test_rollback_restores_the_original_guard_and_view():
     assert "drop table if exists public.wow_v17_forward_bound_calibrators;" in ROLLBACK
 
 
+# --- NHL and NCAAF (owner direction 2026-12-08 18:38 UTC: every applicable sport) ---
+
+SEED = (ROOT / "migrations" / "20261208_v17_forward_bound_calibrators_nhl_ncaaf.sql").read_text()
+SEED_ROLLBACK = (ROOT / "migrations" / "20261208_v17_forward_bound_calibrators_nhl_ncaaf_rollback.sql").read_text()
+OTHER_SPORTS = {  # production registrations and candidates read 2026-12-08 (read-only SQL)
+    "NCAAF_SELECTED_WILSON_LB_V1": {
+        "adapter": NCAAFResultFormAdapter, "sport": "NCAAF",
+        "registration_id": "c8eab69f-6c3a-468d-98d0-f3688531f9f9", "candidate_id": "d1b3acab-5d69-4b35-9beb-23cc2617a63f",
+        "artifact_checksum": "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b",
+        "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_60df3006e7113030_95b9969e143c",
+        "block": (2400, 3200), "dataset_hash_matches": True},
+    "NHL_SELECTED_WILSON_LB_V1": {
+        "adapter": None, "sport": "NHL",
+        "registration_id": "86fc62fd-7469-4971-9497-f9391b2efdd9", "candidate_id": "d3f732ff-1214-4259-904b-175c33fe6ae6",
+        "artifact_checksum": "f412153941de7ffd1a867cbd5b8290df4154fd525c570d2705b55566a67fb506",
+        "model_artifact_version": "NHL_RS_LOGISTIC_V1-5528ab8891df79fd-b465c930454f",
+        "block": (3676, 4902), "dataset_hash_matches": False},
+}
+
+
+@pytest.mark.parametrize("calibrator_id", sorted(OTHER_SPORTS))
+def test_other_sport_calibrator_is_frozen_on_its_own_pre_forward_block(calibrator_id):
+    from v17.forward_evidence_adapters import NHLRegularSeasonAdapter
+
+    expected = OTHER_SPORTS[calibrator_id]
+    doc = fbc.load_frozen(calibrator_id)
+    binding, fit, test = doc["binding"], doc["fit"], doc["replay_untouched_test_block"]
+    for key in ("registration_id", "candidate_id", "artifact_checksum", "model_artifact_version"):
+        assert binding[key] == expected[key]
+    assert binding["sport"] == expected["sport"] and binding["candidate_calibrator_method"] == "IDENTITY_RAW_PROBABILITY_V1"
+    # Same method as NCAAB: no per-sport tuning.
+    assert (doc["method"], doc["mapping"], doc["max_bins"]) == (FROZEN["method"], FROZEN["mapping"], 10)
+    assert (fit["index_start"], fit["index_end_exclusive"]) == expected["block"]
+    assert fit["test_block_used"] is False and fit["forward_rows_used"] is False
+    assert fit["last_event_start"] < test["first_event_start"] <= test["last_event_start"] <= "2026-11-25T00:00:00+00:00"
+    assert test["raw_brier"] == test["registered_raw_brier"]
+    assert fit["corpus"]["dataset_hash_matches_registered"] is expected["dataset_hash_matches"]
+    if calibrator_id.startswith("NHL"):
+        # The NHL hash differs, but the refit reproduces the registered artifact exactly
+        # and the block boundaries fall between distinct start times.
+        assert fit["corpus"]["refit_reproduces_registered_artifact_exactly"] is True
+        assert fit["corpus"]["block_boundaries_between_distinct_start_times"] is True
+        assert fit["corpus"]["ambiguous_same_instant_versions"] == 0
+    adapter = expected["adapter"] or NHLRegularSeasonAdapter
+    assert adapter.bound_calibrator_id == calibrator_id
+    assert adapter.bound_calibrator_sha256 == doc["bins_sha256"] == fbc.bins_sha256(doc["bins"])
+
+
+@pytest.mark.parametrize("calibrator_id", sorted(OTHER_SPORTS))
+def test_seed_migration_inserts_exactly_the_frozen_bins(calibrator_id):
+    doc = fbc.load_frozen(calibrator_id)
+    start = SEED.index(f"select '{calibrator_id}'")
+    section = SEED[start:SEED.index("raise exception 'FORWARD_BOUND_CALIBRATOR_SEED_FAILED'", start)]
+    assert json.loads(re.search(r"'(\[\{.*?\}\])'::jsonb", section).group(1)) == doc["bins"]
+    expected = OTHER_SPORTS[calibrator_id]
+    assert f"where r.registration_id = '{expected['registration_id']}'\n   and r.artifact_checksum = '{expected['artifact_checksum']}'" in section
+    assert section.count(doc["bins_sha256"]) == 2
+
+
+def test_seed_migration_only_inserts_and_rollback_refuses_while_in_use():
+    code = re.sub(r"--.*", "", SEED).lower()
+    for verb in ("create ", "alter ", "drop ", "grant ", "revoke ", "update ", "delete "):
+        assert verb not in code
+    assert code.count("insert into public.wow_v17_forward_bound_calibrators") == 2
+    assert "raise exception 'FORWARD_BOUND_CALIBRATOR_IN_USE'" in SEED_ROLLBACK
+    rollback = SEED_ROLLBACK.lower()
+    assert rollback.index("forward_bound_calibrator_in_use") < rollback.index("disable trigger")
+    assert rollback.index("delete from") < rollback.index("enable trigger")
+
+
+def test_ncaaf_rows_rebuild_reproduces_the_registered_dataset_hash_offline():
+    # The exported NCAAF games (NCAAF_GAMES_SQL) rebuilt the registered dataset hash exactly.
+    doc = fbc.load_frozen("NCAAF_SELECTED_WILSON_LB_V1")
+    assert doc["fit"]["fit_dataset_hash"] == doc["fit"]["registered_training_dataset_hash"]
+    assert doc["fit"]["corpus"]["training_rows"] == 4001 and doc["fit"]["rows_total"] == 4001
+
+
+def test_nhl_corpus_loader_validates_and_orders_rows():
+    names = ["a", "b"]
+    records = [
+        {"e": "2", "s": "2025-01-02T00:00:00Z", "a": "2025-01-01T23:59:59Z", "y": True, "h": "A" * 64, "f": [1, 2.5]},
+        {"e": "1", "s": "2025-01-02T00:00:00+00:00", "a": "2025-01-01T23:59:59+00:00", "y": False, "h": "b" * 64, "f": [0, -1]},
+    ]
+    rows = fbc.nhl_rows_from_corpus(records, names)
+    assert [r.event_id for r in rows] == ["1", "2"] and rows[1].source_manifest_sha256 == "a" * 64
+    assert rows[0].event_start_time == "2025-01-02T00:00:00+00:00"
+    for bad in ({**records[0], "y": 1}, {**records[0], "f": [True, 1]}, {**records[0], "f": [1]},
+                {**records[0], "f": [float("nan"), 1]}):
+        with pytest.raises(fbc.ForwardBoundCalibratorError):
+            fbc.nhl_rows_from_corpus([bad], names)
+
+
 # --- mapping (mirrors the database guard) -------------------------------------
 
 @pytest.mark.parametrize("home,side", [(0.5, "HOME"), (0.62, "HOME"), (0.38, "AWAY"), (0.5000001, "HOME"),
@@ -219,7 +311,10 @@ def test_bound_is_active_only_for_the_reviewed_registered_bins(db, status):
 
 
 def test_sports_without_a_bound_calibrator_are_untouched():
-    assert fe.resolve_bound_calibrator(None, NCAAFResultFormAdapter(), REGISTERED) == {"status": "NOT_CONFIGURED"}
+    from v17.forward_evidence_adapters import SoccerOpenFootballAdapter
+
+    assert not hasattr(SoccerOpenFootballAdapter, "bound_calibrator_id")  # three-way market; soccer is paused
+    assert fe.resolve_bound_calibrator(None, object(), REGISTERED) == {"status": "NOT_CONFIGURED"}
 
 
 # --- end to end with the NCAAB adapter ------------------------------------------

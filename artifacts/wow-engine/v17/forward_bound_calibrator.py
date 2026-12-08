@@ -39,6 +39,8 @@ SELECTED_SIDE_RULE = "HIGHER_PROBABILITY_TEAM_TIES_HOME_V1"
 MAX_BINS = 10
 WILSON_Z = 1.959963984540054
 NCAAB_BOUND_CALIBRATOR_ID = "NCAAB_SELECTED_WILSON_LB_V1"
+NCAAF_BOUND_CALIBRATOR_ID = "NCAAF_SELECTED_WILSON_LB_V1"
+NHL_BOUND_CALIBRATOR_ID = "NHL_SELECTED_WILSON_LB_V1"
 FROZEN_DIR = Path(__file__).resolve().parents[1] / "data" / "forward_bound_calibrators"
 
 
@@ -138,12 +140,20 @@ def _gap(home_p: np.ndarray, home_won: np.ndarray, bins: Sequence[Mapping[str, A
 
 def build_ncaab(registration: Mapping[str, Any], candidate: Mapping[str, Any],
                 rows: Sequence[Any], *, fit_dataset_hash: str) -> dict[str, Any]:
-    """Fit the NCAAB bound calibrator from the frozen candidate's calibration block.
+    return build_frozen(NCAAB_BOUND_CALIBRATOR_ID, registration, candidate, rows,
+                        fit_dataset_hash=fit_dataset_hash)
 
-    ``rows`` are ``ncaab_sportsdataverse_candidate.build_training_rows`` output
-    (chronological, as ``train_binary_candidate`` requires). Probabilities are
-    the candidate's own captured probability: the standardized logistic
-    artifact passed through the candidate's selected calibrator.
+
+def build_frozen(calibrator_id: str, registration: Mapping[str, Any], candidate: Mapping[str, Any],
+                 rows: Sequence[Any], *, fit_dataset_hash: str,
+                 corpus: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Fit a bound calibrator from the frozen candidate's own calibration block.
+
+    ``rows`` are the candidate's training rows in the chronological order
+    ``train_binary_candidate`` used. Probabilities are the candidate's own
+    captured probability: the standardized logistic artifact passed through
+    its selected calibrator. The same method for every sport (no per-sport
+    tuning): house Wilson bins, 10 equal-count bins, selected side.
     """
     artifact, calibrator = candidate["artifact_payload"], candidate["calibrator_payload"]
     if candidate.get("artifact_checksum") != registration.get("artifact_checksum"):
@@ -168,7 +178,7 @@ def build_ncaab(registration: Mapping[str, Any], candidate: Mapping[str, Any],
         raise ForwardBoundCalibratorError("FORWARD_BOUND_REBUILD_NOT_REPRODUCED")
     bins = fit_selected_side(p[train_end:cal_end], y[train_end:cal_end])
     return validate_frozen({
-        "bound_calibrator_id": NCAAB_BOUND_CALIBRATOR_ID,
+        "bound_calibrator_id": calibrator_id,
         "method": METHOD,
         "mapping": MAPPING,
         "selected_side_rule": SELECTED_SIDE_RULE,
@@ -191,6 +201,7 @@ def build_ncaab(registration: Mapping[str, Any], candidate: Mapping[str, Any],
             "fit_dataset_hash": fit_dataset_hash,
             "registered_training_dataset_hash": registration.get("training_dataset_hash"),
             "test_block_used": False, "forward_rows_used": False,
+            **({"corpus": dict(corpus)} if corpus else {}),
         },
         "replay_untouched_test_block": {
             "first_event_start": rows[cal_end].event_start_time,
@@ -204,6 +215,46 @@ def build_ncaab(registration: Mapping[str, Any], candidate: Mapping[str, Any],
         "probability_publishable": False,
         "can_execute": False,
     })
+
+
+NHL_CORPUS_SQL = (
+    "latest version per official_event_id of wow_d1_training_rows where sport='NHL' and league='NHL' "
+    "and model_family='NHL_REGULAR_SEASON_LOGISTIC_V1' and feature_schema_version='NHL_REGULAR_SEASON_FEATURES_V1' "
+    "and created_at <= candidate.created_at (candidate_certification_evidence._all_rows bound); "
+    "features projected in artifact feature_names order; ordered by (event_start_time UTC, official_event_id)"
+)
+NCAAF_GAMES_SQL = (
+    "wow_ncaaf_training_games where created_at <= candidate.created_at, the columns of "
+    "ncaaf_result_form_candidate._load_games, ordered by (event_start_time, official_event_id)"
+)
+
+
+def _utc_iso(value: Any) -> str:
+    from datetime import datetime, timezone
+
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def nhl_rows_from_corpus(records: Sequence[Mapping[str, Any]], feature_names: Sequence[str]) -> list[Any]:
+    """Training rows from the frozen NHL corpus export (``NHL_CORPUS_SQL``).
+
+    Same normalization as ``nhl_certification_evidence._validated_row``: UTC
+    ISO times, boolean outcome, finite non-boolean numeric features.
+    """
+    rows = []
+    for record in records:
+        outcome, values = record["y"], list(record["f"])
+        if not isinstance(outcome, bool) or len(values) != len(feature_names) or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in values):
+            raise ForwardBoundCalibratorError("FORWARD_BOUND_NHL_CORPUS_ROW_INVALID")
+        rows.append(binary.BinaryTrainingRow(
+            event_id=str(record["e"]), event_start_time=_utc_iso(record["s"]), feature_as_of=_utc_iso(record["a"]),
+            positive_outcome=outcome, features={n: float(v) for n, v in zip(feature_names, values)},
+            source_manifest_sha256=str(record["h"]).lower()))
+    rows.sort(key=lambda row: (row.event_start_time, row.event_id))
+    return rows
 
 
 def main(argv: Sequence[str]) -> int:  # pragma: no cover - operator rebuild tool
