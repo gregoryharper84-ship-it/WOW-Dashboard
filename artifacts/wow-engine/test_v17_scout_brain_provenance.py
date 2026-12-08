@@ -50,6 +50,22 @@ def test_source_snapshot_identity_is_deterministic_and_non_candidate_scoped():
     assert sid3 != sid1
 
 
+def test_observation_text_is_compact_and_resolves_to_full_source_snapshot():
+    row = _row()
+    evidence = row["market_evidence"]
+    observation = persistence.observation_rows("candidate-1", row)[0]
+    snapshot_id, payload, payload_hash = persistence.stable_source_snapshot_id(row, evidence)
+    summary = json.loads(observation[6])
+    full_value = json.loads(observation[7])
+
+    assert summary["source_snapshot_id"] == snapshot_id
+    assert summary["payload_hash"] == payload_hash
+    assert observation[10] == payload_hash
+    assert full_value == evidence
+    assert "market_evidence" not in summary
+    assert len(observation[6]) < len(payload)
+
+
 def test_priority_score_counts_list_evidence_rows():
     row = _row()
     row["market_evidence"] = [dict(row["market_evidence"]), {**row["market_evidence"], "bookmaker": "BetMGM"}]
