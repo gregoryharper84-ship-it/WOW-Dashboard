@@ -262,7 +262,8 @@ def _resolve(
 
     try:
         observed_event_ids = game_id_set_sha256(
-            [row.get("game_id") for row in games]
+            [row.get("game_id") for row in games],
+            sport=sport,
         )
     except Exception as exc:  # noqa: BLE001 - invalid canonical IDs fail closed
         resolved["blockers"].append("CANDIDATE_TRAINING_EVENT_ID_SET_INVALID")
