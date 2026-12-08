@@ -83,7 +83,23 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                 CREATE TABLE {ARTIFACT_TABLE} (
                     artifact_id uuid PRIMARY KEY,
                     sport text NOT NULL,
-                    model_artifact_version text NOT NULL
+                    model_family text,
+                    model_artifact_version text NOT NULL,
+                    feature_schema_version text,
+                    artifact_format text,
+                    artifact_payload jsonb,
+                    artifact_checksum text,
+                    training_row_count integer,
+                    train_start_date date,
+                    train_end_date date,
+                    holdout_row_count integer,
+                    holdout_brier double precision,
+                    holdout_log_loss double precision,
+                    holdout_accuracy double precision,
+                    active boolean NOT NULL DEFAULT false,
+                    promoted boolean NOT NULL DEFAULT false,
+                    certified_at timestamptz,
+                    created_at timestamptz NOT NULL DEFAULT now()
                 )
                 """
             )
@@ -136,6 +152,23 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                 (artifact_id,),
             )
             assert cur.fetchone() == (calibrator_a, digest_a)
+
+            # The original training snapshot and model identity cannot be rewritten.
+            with pytest.raises(errors.RaiseException, match="BASKETBALL_ARTIFACT_IDENTITY_IMMUTABLE"):
+                cur.execute(
+                    f"UPDATE {ARTIFACT_TABLE} SET artifact_payload=%s::jsonb WHERE artifact_id=%s",
+                    ('{"tampered":true}', artifact_id),
+                )
+            with pytest.raises(errors.RaiseException, match="BASKETBALL_ARTIFACT_IDENTITY_IMMUTABLE"):
+                cur.execute(
+                    f"UPDATE {ARTIFACT_TABLE} SET artifact_checksum=%s WHERE artifact_id=%s",
+                    ("f" * 64, artifact_id),
+                )
+            with pytest.raises(errors.RaiseException, match="BASKETBALL_ARTIFACT_IDENTITY_IMMUTABLE"):
+                cur.execute(
+                    f"UPDATE {ARTIFACT_TABLE} SET training_row_count=999 WHERE artifact_id=%s",
+                    (artifact_id,),
+                )
 
             # The storage boundary rejects malformed digest values.
             with pytest.raises(errors.CheckViolation):

@@ -83,6 +83,24 @@ begin
     raise exception 'BASKETBALL_ARTIFACT_CALIBRATOR_BINDING_IMMUTABLE'
       using hint = 'Create a new artifact version instead of re-pointing an existing one.';
   end if;
+  -- Artifact provenance and model identity are immutable from INSERT onward.
+  -- Lifecycle fields (active/promoted/certified_at) remain independently mutable.
+  if row(
+       new.artifact_id, new.sport, new.model_family, new.model_artifact_version,
+       new.feature_schema_version, new.artifact_format, new.artifact_payload,
+       new.artifact_checksum, new.training_row_count, new.train_start_date,
+       new.train_end_date, new.holdout_row_count, new.holdout_brier,
+       new.holdout_log_loss, new.holdout_accuracy, new.created_at
+     ) is distinct from row(
+       old.artifact_id, old.sport, old.model_family, old.model_artifact_version,
+       old.feature_schema_version, old.artifact_format, old.artifact_payload,
+       old.artifact_checksum, old.training_row_count, old.train_start_date,
+       old.train_end_date, old.holdout_row_count, old.holdout_brier,
+       old.holdout_log_loss, old.holdout_accuracy, old.created_at
+     ) then
+    raise exception 'BASKETBALL_ARTIFACT_IDENTITY_IMMUTABLE'
+      using hint = 'Insert a new artifact version; do not rewrite the original training snapshot.';
+  end if;
   return new;
 end;
 $$;
