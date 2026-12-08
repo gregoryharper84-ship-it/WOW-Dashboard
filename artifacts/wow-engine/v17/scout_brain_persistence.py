@@ -125,7 +125,7 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
     """
     items: list[tuple[Any, ...]] = []
     for e in _evidences(row):
-        snapshot_id, _payload, payload_hash = stable_source_snapshot_id(row, e)
+        _snapshot_id, _payload, payload_hash = stable_source_snapshot_id(row, e)
         summary = {
             "provider": str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
             "market_key": e.get("market_key"),
@@ -138,16 +138,12 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
                 or e.get("bookmaker_last_update")
                 or e.get("captured_at")
             ),
-            "source_snapshot_id": snapshot_id,
-            "payload_hash": payload_hash,
         }
         text = json.dumps(summary, sort_keys=True, separators=(",", ":"))
         items.append((
             candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK",
             str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
-            "MARKET_EVIDENCE", text,
-            json.dumps({"source_snapshot_id": snapshot_id, "payload_hash": payload_hash}),
-            False, False, payload_hash,
+            "MARKET_EVIDENCE", text, "{}", False, False, payload_hash,
         ))
     return items
 
