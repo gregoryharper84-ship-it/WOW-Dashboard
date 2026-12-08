@@ -72,6 +72,10 @@ caller.
   the same source payload hash, and `candidate_source_links` maps the candidate
   to the snapshot. This removes two duplicate raw JSON copies from each new
   observation without changing the source evidence or its deterministic identity.
+- **Candidate/source links are relationship rows only.** Their
+  `provider_entities` JSONB is `{}`; event identity is retained on the
+  candidate, and provider/market details remain in the full source snapshot.
+  This avoids another per-link copy of the same entity metadata.
 - **Direct-writer history insertion is replay-guarded.** It uses
   `INSERT ... SELECT ... WHERE NOT EXISTS` on
   `(candidate_id,research_run_id)`, matching the Edge writer's exact-once
