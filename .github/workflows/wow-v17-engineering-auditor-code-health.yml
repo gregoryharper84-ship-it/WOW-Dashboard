@@ -46,11 +46,34 @@ jobs:
       - name: Run engineering-team self-check
         run: python artifacts/wow-engine/v17/engineering_agent_team.py self-check
 
+      - name: Prove PR-read backoff helper contract
+        if: github.event_name == 'pull_request'
+        run: python -m unittest discover -s .github/scripts/tests -p test_github_pr_read_with_backoff.py -q
+
+      - name: Mint least-privilege PR-read App token
+        # github.token shares one installation API allowance with sibling
+        # workflows; exhausted allowance surfaced as LIFECYCLE_PR_READ_FAILED
+        # via HTTP 403 "API rate limit exceeded for installation". Prefer a
+        # dedicated App read identity (contents/pull-requests/checks:read only).
+        # Mint failure falls back to github.token; exhausted retries still fail
+        # closed.
+        if: github.event_name == 'pull_request'
+        id: pr_read
+        continue-on-error: true
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: read
+
       - name: Enforce lifecycle change-class boundary
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.pr_read.outputs.token || github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -61,16 +84,24 @@ jobs:
             [[ "${EXPECTED_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] || {
               echo "::error::LIFECYCLE_PR_IDENTITY_INVALID"; exit 1;
             }
-          live_pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}") || {
+          live_path="$RUNNER_TEMP/lifecycle-live-pr.json"
+          if ! python .github/scripts/github_pr_read_with_backoff.py \
+              --repository "$GITHUB_REPOSITORY" \
+              --pr-number "$PR_NUMBER" \
+              --output "$live_path"; then
+            reason=$(jq -r '.reason // "GITHUB_PR_READ_HTTP_FAILED"' "$live_path")
+            if [ "$reason" = "GITHUB_PR_READ_RATE_LIMITED" ]; then
+              echo "::error::LIFECYCLE_PR_READ_RATE_LIMITED"; exit 1;
+            fi
             echo "::error::LIFECYCLE_PR_READ_FAILED"; exit 1;
-          }
+          fi
           jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$EXPECTED_HEAD_SHA" '
             .state == "open" and .base.ref == "main" and
             .base.repo.full_name == $repo and .head.sha == $sha
-          ' <<<"$live_pr" >/dev/null || {
+          ' "$live_path" >/dev/null || {
             echo "::error::LIFECYCLE_PR_STALE_OR_WRONG_TARGET"; exit 1;
           }
-          jq -r '.body // ""' <<<"$live_pr" > "$RUNNER_TEMP/lifecycle-pr-body.md"
+          jq -r '.body // ""' "$live_path" > "$RUNNER_TEMP/lifecycle-pr-body.md"
           git diff --name-only HEAD^1 HEAD^2 > "$RUNNER_TEMP/lifecycle-changed-paths.txt"
           python artifacts/wow-engine/v17/engineering_agent_team.py lifecycle-classify \
             --pr-body-file "$RUNNER_TEMP/lifecycle-pr-body.md" \
