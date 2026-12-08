@@ -120,9 +120,8 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
     """Persist a readable evidence summary and keep the full payload in provenance.
 
     source_snapshots.payload is the authoritative full source record. The
-    observation keeps the same full evidence_value for compatibility, but
-    evidence_text is a compact reference/summary rather than a second copy of
-    the raw JSON. Its checksum remains the canonical source payload hash.
+    observation keeps a compact reference to the full payload in
+    source_snapshots.payload. Its checksum remains the canonical source hash.
     """
     items: list[tuple[Any, ...]] = []
     for e in _evidences(row):
@@ -146,7 +145,9 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
         items.append((
             candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK",
             str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
-            "MARKET_EVIDENCE", text, json.dumps(e), False, False, payload_hash,
+            "MARKET_EVIDENCE", text,
+            json.dumps({"source_snapshot_id": snapshot_id, "payload_hash": payload_hash}),
+            False, False, payload_hash,
         ))
     return items
 
