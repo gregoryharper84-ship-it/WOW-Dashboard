@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+import hashlib
 from datetime import date, datetime, timezone
 import json
 import os
-from typing import Any
+from pathlib import Path
+from typing import Any, Iterable
 
 import numpy as np
 
 from basketball_team_event_specialist import (
+    FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
     MODEL_FAMILY,
     TrainingGame,
@@ -38,6 +41,142 @@ from v17.basketball_team_event_calibration_artifact import (
 can_execute: bool = False
 
 TRAIN_TABLE = {"NBA": "wow_nba_training_games", "WNBA": "wow_wnba_training_games"}
+
+TRAINING_CODE_FILES = (
+    "basketball_specialist_pipeline.py",
+    "basketball_team_event_specialist.py",
+    "basketball_training_replay.py",
+    "calibration.py",
+    "v17/basketball_team_event_calibration_artifact.py",
+)
+TRAINING_DATASET_HASH_SCOPE = "WOW_BASKETBALL_TRAINING_DATASET_MANIFEST_V1"
+TRAINING_EVENT_IDS_HASH_SCOPE = "WOW_BASKETBALL_GAME_ID_SET_V1"
+TRAINING_CODE_HASH_SCOPE = "WOW_BASKETBALL_TRAINING_CODE_FILE_MANIFEST_V1"
+
+
+def _canonical_sha256(payload: Any) -> str:
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def game_id_set_sha256(game_ids: Iterable[str]) -> str:
+    """Domain-separated identity for the exact event-ID set used by training."""
+    ids = [str(value or "").strip() for value in game_ids]
+    if not ids or any(not value for value in ids) or len(set(ids)) != len(ids):
+        raise ValueError("BASKETBALL_TRAINING_GAME_ID_SET_INVALID")
+    return _canonical_sha256(
+        {"kind": TRAINING_EVENT_IDS_HASH_SCOPE, "game_ids": sorted(ids)}
+    )
+
+
+def _training_dataset_identity(
+    sport: str,
+    games: list[TrainingGame],
+    features: list[Any],
+    *,
+    provenance_complete: bool,
+) -> dict[str, Any]:
+    ordered_games = sorted(games, key=lambda row: (row.game_date, row.game_id))
+    ordered_features = sorted(features, key=lambda row: (row.game_date, row.game_id))
+    game_ids = [str(row.game_id) for row in ordered_games]
+    event_ids_sha256 = game_id_set_sha256(game_ids)
+    feature_ids = [str(row.game_id) for row in ordered_features]
+    if len(set(feature_ids)) != len(feature_ids) or set(feature_ids) != set(game_ids):
+        raise ValueError("BASKETBALL_TRAINING_DATASET_FEATURE_IDENTITY_MISMATCH")
+
+    feature_rows = []
+    for row in ordered_features:
+        values = [float(value) for value in row.values]
+        if len(values) != len(FEATURE_NAMES) or not all(np.isfinite(value) for value in values):
+            raise ValueError("BASKETBALL_TRAINING_DATASET_FEATURES_INVALID")
+        feature_rows.append(
+            {
+                "game_id": str(row.game_id),
+                "game_date": row.game_date.isoformat(),
+                "home_games_prior": int(row.home_games_prior),
+                "away_games_prior": int(row.away_games_prior),
+                "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                "feature_names": list(FEATURE_NAMES),
+                "feature_values": values,
+                "outcome": int(row.outcome),
+            }
+        )
+
+    dataset_hash = None
+    if provenance_complete:
+        game_rows = []
+        for row in ordered_games:
+            provider = str(row.source_provider or "").strip().upper()
+            endpoint = str(row.source_endpoint or "").strip()
+            retrieved_raw = str(row.source_retrieved_at or "").strip()
+            payload_sha = str(row.source_payload_sha256 or "").strip().lower()
+            if (
+                not provider
+                or not endpoint
+                or len(payload_sha) != 64
+                or any(char not in "0123456789abcdef" for char in payload_sha)
+            ):
+                raise ValueError("BASKETBALL_TRAINING_DATASET_PROVENANCE_INVALID")
+            try:
+                retrieved = datetime.fromisoformat(retrieved_raw.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("BASKETBALL_TRAINING_DATASET_PROVENANCE_INVALID") from exc
+            if retrieved.tzinfo is None:
+                raise ValueError("BASKETBALL_TRAINING_DATASET_PROVENANCE_INVALID")
+            game_rows.append(
+                {
+                    "game_id": str(row.game_id),
+                    "sport": sport.upper(),
+                    "season": int(row.season),
+                    "game_date": row.game_date.isoformat(),
+                    "home_team_id": str(row.home_team_id),
+                    "away_team_id": str(row.away_team_id),
+                    "home_score": int(row.home_score),
+                    "away_score": int(row.away_score),
+                    "source_provider": provider,
+                    "source_endpoint": endpoint,
+                    "source_retrieved_at": retrieved.astimezone(timezone.utc).isoformat(),
+                    "source_payload_sha256": payload_sha,
+                }
+            )
+        dataset_hash = _canonical_sha256(
+            {
+                "kind": TRAINING_DATASET_HASH_SCOPE,
+                "sport": sport.upper(),
+                "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                "feature_names": list(FEATURE_NAMES),
+                "game_rows": game_rows,
+                "feature_rows": feature_rows,
+            }
+        )
+
+    return {
+        "training_dataset_hash": dataset_hash,
+        "training_dataset_hash_scope": TRAINING_DATASET_HASH_SCOPE,
+        "training_event_ids_sha256": event_ids_sha256,
+        "training_event_ids_hash_scope": TRAINING_EVENT_IDS_HASH_SCOPE,
+        "training_corpus_row_count": len(ordered_games),
+        "training_feature_row_count": len(ordered_features),
+    }
+
+
+def _training_code_identity() -> tuple[str, list[dict[str, str]]]:
+    root = Path(__file__).resolve().parent
+    files = []
+    for relative_path in TRAINING_CODE_FILES:
+        path = root / relative_path
+        if not path.is_file():
+            raise RuntimeError("BASKETBALL_TRAINING_CODE_IDENTITY_UNAVAILABLE")
+        files.append(
+            {
+                "path": relative_path,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
+    manifest = {"kind": TRAINING_CODE_HASH_SCOPE, "files": files}
+    return _canonical_sha256(manifest), files
 
 
 def _client():
@@ -62,7 +201,7 @@ def load_games(client: Any, sport: str) -> list[TrainingGame]:
     while True:
         result = (
             client.table(table)
-            .select("game_id,season,game_date,home_team_id,away_team_id,home_score,away_score,source_provider")
+            .select("game_id,season,game_date,home_team_id,away_team_id,home_score,away_score,source_provider,source_endpoint,source_retrieved_at,source_payload_sha256")
             .eq("settled", True)
             .order("game_date")
             .order("game_id")
@@ -96,6 +235,9 @@ def load_games(client: Any, sport: str) -> list[TrainingGame]:
             home_team_id=str(r["home_team_id"]), away_team_id=str(r["away_team_id"]),
             home_score=int(r["home_score"]), away_score=int(r["away_score"]),
             source_provider=str(r.get("source_provider") or "").strip().upper(),
+            source_endpoint=str(r.get("source_endpoint") or "").strip(),
+            source_retrieved_at=str(r.get("source_retrieved_at") or "").strip(),
+            source_payload_sha256=str(r.get("source_payload_sha256") or "").strip().lower(),
         )
         for r in rows
     ]
@@ -300,6 +442,27 @@ def fit_and_persist(
         calibration_artifact_block = str(exc)
 
     artifact_payload = asdict(artifact)
+    checksum_fields = (
+        "sport", "model_family", "model_artifact_version", "feature_schema_version",
+        "feature_names", "intercept", "coefficients", "means", "scales",
+    )
+    observed_artifact_checksum = _canonical_sha256(
+        {field: artifact_payload[field] for field in checksum_fields}
+    )
+    if observed_artifact_checksum != artifact.artifact_checksum:
+        raise RuntimeError("BASKETBALL_ARTIFACT_CHECKSUM_MISMATCH")
+    dataset_identity = _training_dataset_identity(
+        sport, games, features, provenance_complete=bool(provenance_complete),
+    )
+    training_code_sha, training_code_manifest = _training_code_identity()
+    artifact_payload.update(dataset_identity)
+    artifact_payload.update(
+        {
+            "training_code_sha": training_code_sha,
+            "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
+            "training_code_manifest": training_code_manifest,
+        }
+    )
     client.table("wow_basketball_team_event_model_artifacts").insert({
         "sport": sport, "model_family": MODEL_FAMILY,
         "model_artifact_version": model_version,
@@ -353,6 +516,11 @@ def fit_and_persist(
                 "calibration_holdout_overlap_rows": 0,
                 "untouched_holdout_evidence": holdout_evidence,
                 "provenance_complete": bool(provenance_complete),
+                "training_dataset_hash": dataset_identity["training_dataset_hash"],
+                "training_dataset_hash_scope": dataset_identity["training_dataset_hash_scope"],
+                "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
+                "training_code_sha": training_code_sha,
+                "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
                 "promotion_attempted": False, "can_execute": False,
             },
             "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -378,6 +546,11 @@ def fit_and_persist(
         "registered_candidate_frozen": frozen_candidate_version is not None,
         "registered_candidate_version": frozen_candidate_version or model_version,
         "provenance_complete": bool(provenance_complete),
+        "training_dataset_hash": dataset_identity["training_dataset_hash"],
+        "training_dataset_hash_scope": dataset_identity["training_dataset_hash_scope"],
+        "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
+        "training_code_sha": training_code_sha,
+        "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
         "promotion_attempted": False,
         "can_execute": False,
     }
