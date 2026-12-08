@@ -85,8 +85,11 @@ def test_scout_compaction_runbook_uses_safe_indexed_batch_size():
     doc = (root / "docs" / "scout-historical-evidence-compaction.md").read_text(
         encoding="utf-8"
     )
-    assert "compact_market_evidence_batch(10000, false)" in doc
+    assert "compact_market_evidence_batch(500, false)" in doc
+    assert "compact_market_evidence_batch(10000, false)" not in doc
     assert "50,000-row attempt exceeded" in doc
     assert "compact_market_evidence_batch(50000, false)" not in doc
     assert r"\n" not in doc
     assert "Legacy `candidate_source_links.provider_entities` is preserved" in doc
+    assert "cron.unschedule('wow-scout-evidence-compaction')" in doc
+    assert "0,1,3-7,9-12,14-16,18-22,24-31,33-37,39-44,46,48-52,54-59 * * * *" in doc
