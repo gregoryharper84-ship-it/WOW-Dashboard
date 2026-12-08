@@ -1,0 +1,72 @@
+name: WOW WNBA Team Event Research (Shadow Only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/wnba-team-event-research.yml"
+      - "artifacts/wow-engine/scripts/train_wnba_team_event_research.py"
+      - "artifacts/wow-engine/tests/test_wnba_team_event_research.py"
+      - "artifacts/wow-engine/v17/wnba_team_identity_aliases.py"
+      - "artifacts/wow-engine/v17/basketball_team_event_calibration_artifact.py"
+      - "artifacts/wow-engine/basketball_team_event_specialist.py"
+      - "artifacts/wow-engine/calibration.py"
+      - "artifacts/wow-engine/wnba_training_source.py"
+      - "artifacts/wow-engine/data/source_snapshots/wnba/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wow-wnba-team-event-research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    if: github.event_name != 'pull_request' || github.event.pull_request.number == 3065
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache pinned schedule assets
+        uses: actions/cache@v4
+        with:
+          path: artifacts/wow-engine/.cache/wnba-schedules
+          key: wow-wnba-schedules-2018-2025-assets-165078579-165078580-165078581-165078582-165078583-165078584-165078585-165078586-v1
+
+      - name: Install minimal research dependencies
+        run: python -m pip install --upgrade pip && python -m pip install numpy scipy pytest
+
+      - name: Run focused tests
+        working-directory: artifacts/wow-engine
+        env:
+          PYTHONPATH: .
+        run: python -m pytest tests/test_wnba_team_event_research.py -q
+
+      - name: Run offline WNBA team-event research
+        working-directory: .
+        env:
+          PYTHONPATH: artifacts/wow-engine
+        run: |
+          python artifacts/wow-engine/scripts/train_wnba_team_event_research.py \
+            --schedule-dir artifacts/wow-engine/.cache/wnba-schedules \
+            --output-dir artifacts/wow-engine/out/wnba-team-event
+
+      - name: Upload research-only receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-wnba-team-event-research
+          path: artifacts/wow-engine/out/wnba-team-event/
+          if-no-files-found: warn
+          retention-days: 30

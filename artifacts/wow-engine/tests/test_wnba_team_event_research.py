@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from scripts.train_wnba_team_event_research import (
+    ResearchInputError,
+    _assign_time_folds,
+    _team_id,
+    is_regular_season_completed,
+    parse_matchup,
+)
+
+
+def test_regular_season_filter_excludes_postseason_and_incomplete() -> None:
+    regular = {"season_type": "2", "status_type_completed": "true"}
+    postseason = {"season_type": "3", "status_type_completed": "true"}
+    scheduled = {"season_type": "2", "status_type_completed": "false"}
+    assert is_regular_season_completed(regular)
+    assert not is_regular_season_completed(postseason)
+    assert not is_regular_season_completed(scheduled)
+
+
+def test_regular_season_filter_accepts_explicit_text_type() -> None:
+    assert is_regular_season_completed({
+        "season_type": "Regular Season",
+        "status_type_completed": "true",
+    })
+
+
+def test_regular_season_filter_fails_closed_when_type_missing() -> None:
+    with pytest.raises(ResearchInputError, match="SEASON_TYPE_MISSING"):
+        is_regular_season_completed({"status_type_completed": "true"})
+
+
+def test_matchup_home_away_orientation_is_exact() -> None:
+    assert parse_matchup("NYL", "NYL vs. CON") == ("NYL", "CON")
+    assert parse_matchup("CON", "CON @ NYL") == ("NYL", "CON")
+
+
+def test_matchup_identity_disagreement_is_rejected() -> None:
+    with pytest.raises(ResearchInputError, match="TEAM_DISAGREEMENT"):
+        parse_matchup("CON", "NYL vs. CON")
+
+
+def test_team_ids_are_normalized_without_name_fallback() -> None:
+    assert _team_id("9") == "espn-9"
+    assert _team_id("espn-9") == "espn-9"
+    assert _team_id("9.0") == "espn-9"
+    with pytest.raises(ResearchInputError, match="INVALID_ESPN_TEAM_ID"):
+        _team_id("New York")
+
+
+def test_calibration_folds_are_chronological_and_same_date_stays_together() -> None:
+    class Row:
+        def __init__(self, day: int):
+            self.game_date = date(2025, 1, day)
+
+    rows = [Row(day) for day in range(1, 31) for _ in range(2)]
+    folds = _assign_time_folds(rows, 6)
+    assert sorted(set(folds)) == list(range(6))
+    for day in range(1, 31):
+        day_folds = {fold for row, fold in zip(rows, folds) if row.game_date.day == day}
+        assert len(day_folds) == 1
