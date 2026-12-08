@@ -61,7 +61,8 @@ def test_observation_text_is_compact_and_resolves_to_full_source_snapshot():
     assert summary["source_snapshot_id"] == snapshot_id
     assert summary["payload_hash"] == payload_hash
     assert observation[10] == payload_hash
-    assert full_value == evidence
+    assert full_value == {"source_snapshot_id": snapshot_id, "payload_hash": payload_hash}
+    assert json.loads(payload) == evidence
     assert "market_evidence" not in summary
     assert len(observation[6]) < len(payload)
 
@@ -155,6 +156,21 @@ def test_persist_handoff_writes_observation_snapshot_and_link(monkeypatch):
     assert "insert into wow_scout.observations" in sql
     assert "insert into wow_scout.source_snapshots" in sql
     assert "insert into wow_scout.candidate_source_links" in sql
+    observation_params = next(
+        params for statement, params in conn.cur.statements
+        if "insert into wow_scout.observations" in statement
+    )
+    source_snapshot_params = next(
+        params for statement, params in conn.cur.statements
+        if "insert into wow_scout.source_snapshots" in statement
+    )
+    observation_reference = json.loads(observation_params[7])
+    assert observation_reference == {
+        "source_snapshot_id": source_snapshot_params[0],
+        "payload_hash": source_snapshot_params[10],
+    }
+    assert observation_params[10] == source_snapshot_params[10]
+    assert json.loads(source_snapshot_params[9]) == _row()["market_evidence"]
     history_sql, history_params = next(
         (statement, params)
         for statement, params in conn.cur.statements
