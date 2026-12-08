@@ -62,7 +62,15 @@ caller.
   hardening migration after those are cleaned, not here.
 - **History does not carry the evidence array.** Evidence is durable in
   `observations`, `source_snapshots` and `candidate_source_links`; history
-  keeps the research snapshot plus `evidence_row_count`.
+  keeps the research snapshot plus `evidence_row_count`. The direct Python
+  fallback uses the same compact snapshot contract and omits both
+  `market_evidence` and transport-only `evidence_slice`.
+- **Direct-writer history insertion is replay-guarded.** It uses
+  `INSERT ... SELECT ... WHERE NOT EXISTS` on
+  `(candidate_id,research_run_id)`, matching the Edge writer's exact-once
+  guard without adding a unique index that would fail against the existing
+  duplicate groups. This is a writer-side prevention; it does not rewrite
+  historical duplicates.
 - **Every JSON column is bound as text and cast in the statement**, including
   `research_runs.source_snapshot` on BEGIN and FINALIZE. With `prepare: false`,
   a `${...}::jsonb` parameter makes Postgres infer the parameter as jsonb and
