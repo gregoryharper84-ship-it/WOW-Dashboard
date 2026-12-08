@@ -1,6 +1,9 @@
 # Exact-head CI requeue after merging #2512 provenance tip.
 from datetime import datetime, timezone
 from pathlib import Path
+from dataclasses import dataclass
+import hashlib
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +12,73 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 import v17.basketball_model_maintenance as maintenance
+
+
+_ARTIFACT_CHECKSUM_FIELDS = (
+    "sport", "model_family", "model_artifact_version", "feature_schema_version",
+    "feature_names", "intercept", "coefficients", "means", "scales",
+)
+
+
+@dataclass
+class _FakeBasketballArtifact:
+    sport: str
+    model_family: str
+    model_artifact_version: str
+    feature_schema_version: str
+    feature_names: tuple[str, ...]
+    intercept: float
+    coefficients: tuple[float, ...]
+    means: tuple[float, ...]
+    scales: tuple[float, ...]
+    training_row_count: int = 300
+    train_start_date: str = "2024-01-01"
+    train_end_date: str = "2025-01-01"
+    holdout_row_count: int = 80
+    holdout_brier: float = 0.23
+    holdout_log_loss: float = 0.65
+    holdout_accuracy: float = 0.60
+    artifact_checksum: str = ""
+
+    def __post_init__(self):
+        body = {field: getattr(self, field) for field in _ARTIFACT_CHECKSUM_FIELDS}
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.artifact_checksum = hashlib.sha256(encoded).hexdigest()
+
+
+def _fake_basketball_artifact(pipeline, sport: str, model_version: str):
+    feature_names = tuple(pipeline.FEATURE_NAMES)
+    return _FakeBasketballArtifact(
+        sport=sport,
+        model_family=pipeline.MODEL_FAMILY,
+        model_artifact_version=model_version,
+        feature_schema_version=pipeline.FEATURE_SCHEMA_VERSION,
+        feature_names=feature_names,
+        intercept=0.1,
+        coefficients=tuple(0.01 for _ in feature_names),
+        means=tuple(0.0 for _ in feature_names),
+        scales=tuple(1.0 for _ in feature_names),
+    )
+
+
+def _patch_fake_training_identity(monkeypatch, pipeline):
+    monkeypatch.setattr(
+        pipeline,
+        "_training_dataset_identity",
+        lambda sport, games, features, *, provenance_complete: {
+            "training_dataset_hash": "7" * 64 if provenance_complete else None,
+            "training_dataset_hash_scope": pipeline.TRAINING_DATASET_HASH_SCOPE,
+            "training_event_ids_sha256": "6" * 64,
+            "training_event_ids_hash_scope": pipeline.TRAINING_EVENT_IDS_HASH_SCOPE,
+            "training_corpus_row_count": len(games),
+            "training_feature_row_count": len(features),
+        },
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_training_code_identity",
+        lambda: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
+    )
 
 
 def test_default_maintenance_live_fetch_persists_but_explicit_replay_cannot_borrow_later_snapshot(monkeypatch):
@@ -576,17 +646,6 @@ def test_failed_calibration_builder_persists_typed_nonpromotable_shadow(monkeypa
     from v17.basketball_team_event_calibration_artifact import BasketballCalibrationArtifactError
 
     @dataclass
-    class FakeArtifact:
-        artifact_checksum: str = "a" * 64
-        training_row_count: int = 300
-        train_start_date: str = "2024-01-01"
-        train_end_date: str = "2025-01-01"
-        holdout_row_count: int = 80
-        holdout_brier: float = 0.23
-        holdout_log_loss: float = 0.65
-        holdout_accuracy: float = 0.60
-
-    @dataclass
     class FakeDecision:
         capability_status: str = "CERTIFIED"
         reason_code: str = "OK"
@@ -616,7 +675,6 @@ def test_failed_calibration_builder_persists_typed_nonpromotable_shadow(monkeypa
         def table(self, name):
             return FakeTable(name)
 
-    artifact = FakeArtifact()
     calibration = SimpleNamespace(
         result=None,
         coefficients=SimpleNamespace(a=0.1, b=0.9),
@@ -624,7 +682,14 @@ def test_failed_calibration_builder_persists_typed_nonpromotable_shadow(monkeypa
     )
     monkeypatch.setattr(pipeline, "load_games", lambda *_args: [object()])
     monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_args: [object()])
-    monkeypatch.setattr(pipeline, "train_specialist", lambda *_args, **_kw: artifact)
+    monkeypatch.setattr(
+        pipeline,
+        "train_specialist",
+        lambda _features, sport, *, model_artifact_version: _fake_basketball_artifact(
+            pipeline, sport, model_artifact_version
+        ),
+    )
+    _patch_fake_training_identity(monkeypatch, pipeline)
     monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout",
                         lambda *_args: ([object()], [object()]))
     monkeypatch.setattr(pipeline, "_walk_forward_raw",
@@ -1217,17 +1282,6 @@ def _run_fit_with_registration(monkeypatch, sport, registered, *, read_error=Fal
     from dataclasses import dataclass
 
     @dataclass
-    class FakeArtifact:
-        artifact_checksum: str = "b" * 64
-        training_row_count: int = 300
-        train_start_date: str = "2024-01-01"
-        train_end_date: str = "2025-01-01"
-        holdout_row_count: int = 80
-        holdout_brier: float = 0.23
-        holdout_log_loss: float = 0.65
-        holdout_accuracy: float = 0.60
-
-    @dataclass
     class FakeDecision:
         capability_status: str = "CERTIFIED"
         reason_code: str = "OK"
@@ -1270,7 +1324,14 @@ def _run_fit_with_registration(monkeypatch, sport, registered, *, read_error=Fal
     )
     monkeypatch.setattr(pipeline, "load_games", lambda *_args: [object()])
     monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_args: [object()])
-    monkeypatch.setattr(pipeline, "train_specialist", lambda *_args, **_kw: FakeArtifact())
+    monkeypatch.setattr(
+        pipeline,
+        "train_specialist",
+        lambda _features, requested_sport, *, model_artifact_version: _fake_basketball_artifact(
+            pipeline, requested_sport, model_artifact_version
+        ),
+    )
+    _patch_fake_training_identity(monkeypatch, pipeline)
     monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout",
                         lambda *_args: ([object()], [object()]))
     monkeypatch.setattr(pipeline, "_walk_forward_raw",
