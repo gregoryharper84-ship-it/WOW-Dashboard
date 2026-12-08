@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-psycopg2 = pytest.importorskip("psycopg2")
-from psycopg2 import errors
+psycopg = pytest.importorskip("psycopg")
+from psycopg import errors
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +48,7 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
 
     migration_sql = MIGRATION.read_text(encoding="utf-8")
     rollback_sql = ROLLBACK.read_text(encoding="utf-8")
-    conn = psycopg2.connect(dsn)
+    conn = psycopg.connect(dsn)
     conn.autocommit = True
     try:
         with conn.cursor() as cur:
@@ -77,7 +77,7 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
             )
 
             # Apply twice to prove ADD COLUMN / constraint / trigger setup is idempotent.
-            cur.execute(migration_sql)
+            cur.execute(migration_sql, prepare=False)
             cur.execute(migration_sql)
             assert _column_exists(cur, "calibrator_id")
             assert _column_exists(cur, MANIFEST_COLUMN)
@@ -134,7 +134,7 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
 
             # Rollback must refuse while any candidate still depends on the binding.
             with pytest.raises(errors.RaiseException, match="BASKETBALL_ARTIFACT_CORPUS_BINDING_ROLLBACK_REFUSED"):
-                cur.execute(rollback_sql)
+                cur.execute(rollback_sql, prepare=False)
             conn.rollback()
             assert _column_exists(cur, "calibrator_id")
             assert _column_exists(cur, MANIFEST_COLUMN)
