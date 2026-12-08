@@ -341,15 +341,10 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
         snapPayload.push(snapshot.payload);
         snapHash.push(snapshot.hash);
 
+        // The candidate and source snapshot already retain all entity data.
+        // This table is the relationship only; avoid another JSON copy per link.
         linkSnapId.push(snapshot.id);
-        linkEntities.push(JSON.stringify({
-          official_event_id: row.official_event_id ?? null,
-          canonical_event_id: row.canonical_event_id ?? null,
-          home_team: row.home_team ?? null,
-          away_team: row.away_team ?? null,
-          bookmaker: e.bookmaker ?? null,
-          market_key: e.market_key ?? null,
-        }));
+        linkEntities.push("{}");
       }
 
       await tx`
