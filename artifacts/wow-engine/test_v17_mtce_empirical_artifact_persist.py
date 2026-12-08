@@ -33,6 +33,25 @@ def _digest(body: MappingLike) -> str:
     return sha256(encoded.encode()).hexdigest()
 
 
+ARTIFACT_CHECKSUM_FIELDS = (
+    "sport", "model_family", "model_artifact_version", "feature_schema_version",
+    "feature_names", "intercept", "coefficients", "means", "scales",
+)
+
+
+def _artifact_checksum(payload: MappingLike) -> str:
+    body = {field: payload[field] for field in ARTIFACT_CHECKSUM_FIELDS}
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return sha256(encoded).hexdigest()
+
+
+def _reseal_artifact_checksum(receipt: dict[str, Any]) -> None:
+    payload = receipt["artifact"]["artifact_payload"]
+    checksum = _artifact_checksum(payload)
+    payload["artifact_checksum"] = checksum
+    receipt["artifact"]["artifact_sha256"] = checksum
+
+
 MappingLike = dict[str, Any]
 
 
@@ -75,6 +94,13 @@ class _FakeQuery:
                 for row in rows
                 if all(row.get(k) == v for k, v in self._filters.items())
             ]
+            if (
+                self._table.tamper_readback
+                and self._name == "wow_basketball_team_event_model_artifacts"
+                and self._table.writes
+                and matched
+            ):
+                matched[0]["artifact_payload"]["coefficients"][0] = 0.987654
             if self._limit is not None:
                 matched = matched[: self._limit]
             return _FakeResult(matched)
@@ -91,10 +117,16 @@ class _FakeQuery:
 
 
 class _FakeDb:
-    def __init__(self, *, suppress_artifact_id: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        suppress_artifact_id: bool = False,
+        tamper_readback: bool = False,
+    ) -> None:
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self.writes: list[tuple[str, dict[str, Any]]] = []
         self.suppress_artifact_id = suppress_artifact_id
+        self.tamper_readback = tamper_readback
 
     def table(self, name: str) -> _FakeQuery:
         return _FakeQuery(self, name)
@@ -166,6 +198,7 @@ def _minimal_empirical_receipt(**overrides: Any) -> dict[str, Any]:
             "holdout_n": 5,
         },
     }
+    _reseal_artifact_checksum(receipt)
     receipt.update(overrides)
     return _seal(receipt)
 
