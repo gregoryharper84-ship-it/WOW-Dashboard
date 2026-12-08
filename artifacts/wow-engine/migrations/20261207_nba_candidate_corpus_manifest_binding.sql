@@ -47,15 +47,22 @@ alter table public.wow_basketball_team_event_model_artifacts
     or ordered_corpus_manifest_sha256 ~ '^[0-9a-f]{64}$'
   );
 
--- Referential guard: a bound calibrator_id must exist in the calibrator table.
--- NOT VALID keeps existing unbound rows untouched; new writes are checked.
-alter table public.wow_basketball_team_event_model_artifacts
-  drop constraint if exists wow_basketball_artifact_calibrator_fk;
+-- Bind the calibrator as a composite identity, not merely by UUID.
+-- The unique index is logically redundant with calibrator_id's primary key,
+-- but PostgreSQL needs this exact referenced key for a same-sport/version FK.
+create unique index if not exists wow_basketball_calibrator_binding_identity_uq
+  on public.wow_basketball_team_event_calibrators
+  (calibrator_id, sport, model_artifact_version);
 
 alter table public.wow_basketball_team_event_model_artifacts
-  add constraint wow_basketball_artifact_calibrator_fk
-  foreign key (calibrator_id)
-  references public.wow_basketball_team_event_calibrators (calibrator_id)
+  drop constraint if exists wow_basketball_artifact_calibrator_fk,
+  drop constraint if exists wow_basketball_artifact_calibrator_identity_fk;
+
+alter table public.wow_basketball_team_event_model_artifacts
+  add constraint wow_basketball_artifact_calibrator_identity_fk
+  foreign key (calibrator_id, sport, model_artifact_version)
+  references public.wow_basketball_team_event_calibrators
+    (calibrator_id, sport, model_artifact_version)
   not valid;
 
 -- Immutability guard: bound identity is append-only. A different corpus digest
@@ -63,7 +70,6 @@ alter table public.wow_basketball_team_event_model_artifacts
 create or replace function public.wow_basketball_artifact_corpus_binding_guard()
 returns trigger
 language plpgsql
-security definer
 set search_path = public
 as $$
 begin

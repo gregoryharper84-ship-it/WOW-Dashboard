@@ -34,7 +34,10 @@ drop trigger if exists wow_basketball_artifact_corpus_binding_guard
 drop function if exists public.wow_basketball_artifact_corpus_binding_guard();
 
 alter table public.wow_basketball_team_event_model_artifacts
-  drop constraint if exists wow_basketball_artifact_calibrator_fk;
+  drop constraint if exists wow_basketball_artifact_calibrator_fk,
+  drop constraint if exists wow_basketball_artifact_calibrator_identity_fk;
+
+drop index if exists public.wow_basketball_calibrator_binding_identity_uq;
 
 alter table public.wow_basketball_team_event_model_artifacts
   drop constraint if exists wow_basketball_artifact_corpus_manifest_format;

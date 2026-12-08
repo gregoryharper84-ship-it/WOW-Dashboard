@@ -70,10 +70,22 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                 """
             )
             cur.execute(
-                f"CREATE TABLE {CALIBRATOR_TABLE} (calibrator_id uuid PRIMARY KEY)"
+                f"""
+                CREATE TABLE {CALIBRATOR_TABLE} (
+                    calibrator_id uuid PRIMARY KEY,
+                    sport text NOT NULL,
+                    model_artifact_version text NOT NULL
+                )
+                """
             )
             cur.execute(
-                f"CREATE TABLE {ARTIFACT_TABLE} (artifact_id uuid PRIMARY KEY)"
+                f"""
+                CREATE TABLE {ARTIFACT_TABLE} (
+                    artifact_id uuid PRIMARY KEY,
+                    sport text NOT NULL,
+                    model_artifact_version text NOT NULL
+                )
+                """
             )
 
             # Apply twice to prove ADD COLUMN / constraint / trigger setup is idempotent.
@@ -85,13 +97,26 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
             calibrator_a = "11111111-1111-4111-8111-111111111111"
             calibrator_b = "22222222-2222-4222-8222-222222222222"
             artifact_id = "33333333-3333-4333-8333-333333333333"
+            calibrator_wrong_sport = "33333333-3333-4333-8333-333333333333"
+            calibrator_wrong_version = "44444444-4444-4444-8444-444444444444"
             cur.execute(
-                f"INSERT INTO {CALIBRATOR_TABLE} (calibrator_id) VALUES (%s), (%s)",
-                (calibrator_a, calibrator_b),
+                f"""
+                INSERT INTO {CALIBRATOR_TABLE}
+                    (calibrator_id, sport, model_artifact_version)
+                VALUES
+                    (%s, 'NBA', 'NBA_V1'),
+                    (%s, 'NBA', 'NBA_V2'),
+                    (%s, 'WNBA', 'NBA_V1')
+                """,
+                (calibrator_a, calibrator_wrong_version, calibrator_wrong_sport),
             )
             # NULL is a deliberate unbound state; first binding is permitted.
             cur.execute(
-                f"INSERT INTO {ARTIFACT_TABLE} (artifact_id) VALUES (%s)",
+                f"""
+                INSERT INTO {ARTIFACT_TABLE}
+                    (artifact_id, sport, model_artifact_version)
+                VALUES (%s, 'NBA', 'NBA_V1')
+                """,
                 (artifact_id,),
             )
             digest_a = "a" * 64
@@ -113,11 +138,26 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                     ("44444444-4444-4444-8444-444444444444", "A" * 64),
                 )
 
-            # NOT VALID preserves legacy rows but still checks every new write.
+            # Composite FK rejects a real calibrator from the wrong artifact version.
             with pytest.raises(errors.ForeignKeyViolation):
                 cur.execute(
-                    f"INSERT INTO {ARTIFACT_TABLE} (artifact_id, calibrator_id) VALUES (%s, %s)",
-                    ("55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"),
+                    f"""
+                    INSERT INTO {ARTIFACT_TABLE}
+                        (artifact_id, sport, model_artifact_version, calibrator_id)
+                    VALUES (%s, 'NBA', 'NBA_V1', %s)
+                    """,
+                    ("55555555-5555-4555-8555-555555555555", calibrator_wrong_version),
+                )
+
+            # It also rejects a calibrator from a different sport with the same version.
+            with pytest.raises(errors.ForeignKeyViolation):
+                cur.execute(
+                    f"""
+                    INSERT INTO {ARTIFACT_TABLE}
+                        (artifact_id, sport, model_artifact_version, calibrator_id)
+                    VALUES (%s, 'NBA', 'NBA_V1', %s)
+                    """,
+                    ("66666666-6666-4666-8666-666666666666", calibrator_wrong_sport),
                 )
 
             # Once bound, neither corpus nor calibrator identity can be repointed.
@@ -150,6 +190,12 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                 (ARTIFACT_TABLE, TRIGGER_NAME),
             )
             assert cur.fetchone()[0] == 0
+            cur.execute(
+                "SELECT prosecdef FROM pg_proc WHERE oid=to_regprocedure(%s)",
+                (FUNCTION_NAME,),
+            )
+            # Trigger guard needs no privilege elevation; it only compares OLD/NEW.
+            assert cur.fetchone()[0] is False
             cur.execute("SELECT to_regprocedure(%s)", (FUNCTION_NAME,))
             assert cur.fetchone()[0] is None
             cur.execute(
@@ -158,12 +204,17 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                  WHERE conrelid = %s::regclass
                    AND conname IN (
                      'wow_basketball_artifact_calibrator_fk',
+                     'wow_basketball_artifact_calibrator_identity_fk',
                      'wow_basketball_artifact_corpus_manifest_format'
                    )
                 """,
                 (ARTIFACT_TABLE,),
             )
             assert cur.fetchone()[0] == 0
+            cur.execute(
+                "SELECT to_regclass('public.wow_basketball_calibrator_binding_identity_uq')"
+            )
+            assert cur.fetchone()[0] is None
     finally:
         # This test is permitted only against an explicitly disposable CI database.
         # Closing the connection rolls back any still-open failed migration transaction.
