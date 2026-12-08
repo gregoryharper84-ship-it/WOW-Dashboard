@@ -70,7 +70,7 @@ SELECT cron.schedule(
   DO $body$
   DECLARE v_result jsonb;
   BEGIN
-    v_result := wow_scout.compact_market_evidence_batch(500, false);
+    v_result := wow_scout.compact_market_evidence_batch(750, false);
     IF v_result->>'status' IN ('PAUSED','COMPLETE','COMPLETE_WITH_UNMATCHED','COMPLETE_WITH_DEFERRED_LINKS') THEN
       PERFORM cron.unschedule('wow-scout-evidence-compaction');
     END IF;
