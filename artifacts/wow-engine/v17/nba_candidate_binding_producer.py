@@ -172,6 +172,9 @@ def _resolve(
         "stored_manifest": "",
         "stored_calibrator_id": "",
         "manifest_matches": False,
+        "artifact_integrity_valid": False,
+        "artifact_provenance_ready": False,
+        "artifact_provenance_blockers": [],
     }
     version = _text(model_artifact_version)
     if not version:
@@ -199,7 +202,10 @@ def _resolve(
     # Validate the immutable fitted payload with the replay's own parser before
     # writing one-way corpus/calibrator bindings. Integrity is required here;
     # dataset/code provenance remain separate blockers and are not fabricated.
-    _, artifact_blockers, artifact_integrity_valid, _ = _artifact_from_row(artifact_row)
+    _, artifact_blockers, artifact_integrity_valid, artifact_ready = _artifact_from_row(artifact_row)
+    resolved["artifact_integrity_valid"] = bool(artifact_integrity_valid)
+    resolved["artifact_provenance_ready"] = bool(artifact_ready)
+    resolved["artifact_provenance_blockers"] = list(artifact_blockers or [])
     if not artifact_integrity_valid:
         resolved["blockers"].extend(
             artifact_blockers or ["CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"]
@@ -283,6 +289,9 @@ def _receipt(
         "calibrator_id": (
             (resolved.get("calibrator_row") or {}).get("calibrator_id")
         ),
+        "artifact_integrity_valid": bool(resolved.get("artifact_integrity_valid")),
+        "artifact_provenance_ready": bool(resolved.get("artifact_provenance_ready")),
+        "artifact_provenance_blockers": list(resolved.get("artifact_provenance_blockers") or []),
         "blockers": list(resolved.get("blockers") or []),
         "automatic_certification": False,
         "automatic_promotion": False,
