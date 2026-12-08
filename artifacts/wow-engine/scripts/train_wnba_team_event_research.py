@@ -15,6 +15,7 @@ import json
 import math
 import re
 import sys
+import traceback
 import urllib.request
 from collections import defaultdict
 from dataclasses import asdict
@@ -752,6 +753,7 @@ def main() -> int:
             "kind": "WOW_WNBA_TEAM_EVENT_RESEARCH_V1",
             "status": "BLOCKED",
             "failure": f"{type(exc).__name__}:{exc}",
+            "failure_traceback": traceback.format_exc(),
             "probability_publishable": False,
             "rank_eligible": False,
             "can_execute": False,
