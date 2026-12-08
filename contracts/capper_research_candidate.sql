@@ -84,9 +84,8 @@ CREATE TABLE capper_research.admissions (
     REFERENCES capper_research.verified_captures(record_id,source_id,slip_id,leg_id,revision),
   UNIQUE(source_id,slip_id,leg_id,revision)
 );
--- An identity conflict is a separate immutable disposition. The authorized
--- issuer must append it on conflict detection; a uniqueness violation alone
--- does not establish that this has happened.
+-- An identity conflict is a separate immutable disposition. A successful
+-- competing capture automatically appends it in the same transaction.
 CREATE TABLE capper_research.exclusions (
   source_id capper_research.source_key NOT NULL,
   slip_id text NOT NULL CHECK (slip_id ~ '^slip_[a-f0-9]{16,64}$'),
@@ -96,6 +95,36 @@ CREATE TABLE capper_research.exclusions (
   excluded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY(source_id,slip_id,leg_id,revision,reason)
 );
+-- Unique key arbiter serializes competing successful capture inserts without
+-- relying on a check-then-insert race or mutating an original capture.
+CREATE TABLE capper_research.capture_keys (
+  source_id capper_research.source_key NOT NULL,
+  slip_id text NOT NULL,
+  leg_id text NOT NULL,
+  revision integer NOT NULL,
+  record_id capper_research.record_key NOT NULL UNIQUE,
+  PRIMARY KEY(source_id,slip_id,leg_id,revision),
+  FOREIGN KEY(record_id,source_id,slip_id,leg_id,revision)
+    REFERENCES capper_research.verified_captures(record_id,source_id,slip_id,leg_id,revision)
+);
+CREATE FUNCTION capper_research.register_capture_key() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $
+BEGIN
+  INSERT INTO capper_research.capture_keys(source_id,slip_id,leg_id,revision,record_id)
+    VALUES (NEW.source_id,NEW.slip_id,NEW.leg_id,NEW.revision,NEW.record_id)
+    ON CONFLICT (source_id,slip_id,leg_id,revision) DO NOTHING;
+  IF NOT FOUND THEN
+    INSERT INTO capper_research.exclusions(source_id,slip_id,leg_id,revision,reason)
+      VALUES (NEW.source_id,NEW.slip_id,NEW.leg_id,NEW.revision,'IDENTITY_CONFLICT')
+      ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NEW;
+END;
+$;
+REVOKE ALL ON FUNCTION capper_research.register_capture_key() FROM PUBLIC;
+CREATE TRIGGER capture_identity AFTER INSERT ON capper_research.verified_captures
+  FOR EACH ROW EXECUTE FUNCTION capper_research.register_capture_key();
+
 CREATE TABLE capper_research.official_finals (
   record_id capper_research.record_key PRIMARY KEY REFERENCES capper_research.admissions,
   official_evidence_digest capper_research.digest NOT NULL,
@@ -127,7 +156,7 @@ DO $$
 DECLARE rel text;
 BEGIN
   FOREACH rel IN ARRAY ARRAY['scope_receipts','scope_revocations','verified_captures',
-    'admissions','exclusions','official_finals','artifact_manifests'] LOOP
+    'admissions','exclusions','capture_keys','official_finals','artifact_manifests'] LOOP
     EXECUTE format('REVOKE ALL ON capper_research.%I FROM PUBLIC',rel);
     EXECUTE format('ALTER TABLE capper_research.%I ENABLE ROW LEVEL SECURITY',rel);
     EXECUTE format('CREATE POLICY research_read ON capper_research.%I FOR SELECT TO wow_capper_research_reader, wow_capper_research_issuer USING (true)',rel);
@@ -146,6 +175,9 @@ $$;
 
 -- Only pregame, priced, scope-valid, unexcluded, independently graded
 -- records appear in this research evaluation view. No production authority.
+-- First original revision only: amendments are preserved for audit, never
+-- counted as an additional independent forecast. Separate slips/sources may
+-- still endorse one sporting thesis; dedup/cluster before model evaluation.
 -- No platform financial grade is derived here.
 CREATE VIEW capper_research.eligible_graded WITH (security_invoker = true) AS
 SELECT v.record_id, v.source_id, v.mapping_version, v.slip_id, v.leg_id, v.revision,
@@ -165,7 +197,7 @@ SELECT v.record_id, v.source_id, v.mapping_version, v.slip_id, v.leg_id, v.revis
 FROM capper_research.admissions a
 JOIN capper_research.verified_captures v USING(record_id,source_id,slip_id,leg_id,revision)
 JOIN capper_research.official_finals f USING(record_id)
-WHERE NOT v.is_live_play AND v.posted_implied_prob IS NOT NULL
+WHERE v.revision = 0 AND NOT v.is_live_play AND v.posted_implied_prob IS NOT NULL
   AND v.training_scope_digest IS NOT NULL AND f.graded_at >= v.event_start_at
   AND NOT EXISTS (SELECT 1 FROM capper_research.scope_revocations r
     WHERE r.scope_digest IN (v.research_scope_digest,v.training_scope_digest))

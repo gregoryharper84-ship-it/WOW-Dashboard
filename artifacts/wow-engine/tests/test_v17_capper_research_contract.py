@@ -64,24 +64,24 @@ def rejected(conn, statement, params=()):
 
 
 def issue(conn, record=R, provenance=PROVENANCE, source=S, research=RESEARCH,
-          comparator="GE", captured="2026-12-08T14:01:00Z"):
+          comparator="GE", captured="2026-12-08T14:01:00Z", revision=0):
     conn.execute(
         """insert into capper_research.verified_captures
         (record_id,source_id,mapping_version,slip_id,leg_id,revision,platform,
          sport,event_id,player_id,market,period,game_date,posted_at,captured_at,
          event_start_at,is_live_play,line,direction,comparator,posted_implied_prob,
          provenance_digest,research_scope_digest,training_scope_digest)
-        values (%s,%s,'v1',%s,%s,0,'FIXTURE','NBA','fixture-event',
+        values (%s,%s,'v1',%s,%s,%s,'FIXTURE','NBA','fixture-event',
          'fixture-player','PRA','FULL_GAME','2026-12-08','2026-12-08T14:00:00Z',
          %s,'2026-12-08T20:00:00Z',false,40,'OVER',%s,0.57,%s,%s,%s)""",
-        (record, source, SLIP, LEG, captured, comparator, provenance, research, TRAINING),
+        (record, source, SLIP, LEG, revision, captured, comparator, provenance, research, TRAINING),
     )
 
 
-def admit(conn, record=R):
+def admit(conn, record=R, revision=0):
     conn.execute(
         "insert into capper_research.admissions(record_id,source_id,slip_id,leg_id,revision)"
-        " values (%s,%s,%s,%s,0)", (record, S, SLIP, LEG))
+        " values (%s,%s,%s,%s,%s)", (record, S, SLIP, LEG, revision))
 
 
 def count(conn):
@@ -136,11 +136,10 @@ def test_disposable_pg_conflict_and_revocation_exclude_without_deletion(db):
     db.execute("set local role wow_capper_research_ingest")
     rejected(db, "insert into capper_research.admissions(record_id,source_id,slip_id,leg_id,revision)"
                  " values (%s,%s,%s,%s,0)", ("rec_"+"f"*16,S,SLIP,LEG))
-    db.execute("set local role wow_capper_research_issuer")
-    db.execute("insert into capper_research.exclusions(source_id,slip_id,leg_id,revision,reason)"
-               " values (%s,%s,%s,0,'IDENTITY_CONFLICT')", (S,SLIP,LEG))
     db.execute("set local role wow_capper_research_reader")
+    assert db.execute("select reason from capper_research.exclusions").fetchall() == [("IDENTITY_CONFLICT",)]
     assert count(db) == 0
+    assert db.execute("select count(*) from capper_research.verified_captures").fetchone()[0] == 2
     assert db.execute("select count(*) from capper_research.admissions").fetchone()[0] == 1
 
 
@@ -168,3 +167,22 @@ def test_disposable_pg_wrong_scope_late_capture_and_direction(db):
                 issue(db, record="rec_"+"f"*16, provenance="f"*64, **kwargs)
     db.execute("set local role wow_capper_research_reader")
     assert count(db) == 1
+
+
+def test_disposable_pg_amended_leg_not_double_counted(db):
+    seed(db)
+    amended = "rec_" + "f" * 16
+    db.execute("set local role wow_capper_research_issuer")
+    issue(db, record=amended, provenance="f"*64, revision=1)
+    db.execute("set local role wow_capper_research_ingest")
+    admit(db, record=amended, revision=1)
+    rejected(db, "insert into capper_research.capture_keys values (%s,%s,%s,2,%s)",
+             (S, SLIP, LEG, amended))
+    db.execute("set local role wow_capper_research_issuer")
+    db.execute("insert into capper_research.official_finals values"
+               " (%s,%s,40,32,'2026-12-09T01:00:00Z')", (amended, FINAL))
+    db.execute("set local role wow_capper_research_reader")
+    assert count(db) == 1
+    assert db.execute("select record_id from capper_research.eligible_graded").fetchone()[0] == R
+    assert db.execute("select count(*) from capper_research.admissions").fetchone()[0] == 2
+    assert db.execute("select count(*) from capper_research.exclusions").fetchone()[0] == 0
