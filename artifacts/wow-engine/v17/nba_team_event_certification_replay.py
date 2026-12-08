@@ -1075,13 +1075,15 @@ def run_nba_team_event_certification_replay(
     bound_checksum = str(binding.get("artifact_checksum") or "").strip().lower()
     bound_schema = str(binding.get("feature_schema_version") or "").strip()
 
-    try:
-        certification_row = _read_one(
-            db, CERTIFICATION_TABLE, CERTIFICATION_FIELDS,
-            filters={"sport": SPORT}, order_by=None,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return _read_failure("CERTIFICATION_REGISTRY", exc)
+    certification_row = None
+    if not candidate_scoped:
+        try:
+            certification_row = _read_one(
+                db, CERTIFICATION_TABLE, CERTIFICATION_FIELDS,
+                filters={"sport": SPORT}, order_by=None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _read_failure("CERTIFICATION_REGISTRY", exc)
 
     # Forward evidence belongs to the frozen registered pair, not the most
     # recent inactive maintenance challenger — unless an explicit complete
