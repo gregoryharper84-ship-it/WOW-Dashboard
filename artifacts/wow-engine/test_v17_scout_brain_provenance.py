@@ -172,6 +172,13 @@ def test_persist_handoff_writes_observation_snapshot_and_link(monkeypatch):
     }
     assert observation_params[10] == source_snapshot_params[10]
     assert json.loads(source_snapshot_params[9]) == _row()["market_evidence"]
+    link_sql, link_params = next(
+        (statement, params)
+        for statement, params in conn.cur.statements
+        if "insert into wow_scout.candidate_source_links" in statement
+    )
+    assert "'{}'::jsonb" in link_sql
+    assert link_params == (persistence.stable_candidate_id(_row()), source_snapshot_params[0])
     history_sql, history_params = next(
         (statement, params)
         for statement, params in conn.cur.statements
