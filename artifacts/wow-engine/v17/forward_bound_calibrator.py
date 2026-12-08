@@ -30,7 +30,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from v17 import binary_candidate_lifecycle as binary
-from v17.forward_evidence import bound_bins_sha256
+from v17.forward_evidence import bound_bins_sha256, bound_lower_bound
 
 CAN_EXECUTE = False
 METHOD = "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1"
@@ -93,8 +93,10 @@ def lower_bound(probabilities: Mapping[str, Any], bins: Sequence[Mapping[str, An
     if not bins:
         raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_EMPTY")
     side, p = selected_side(probabilities)
-    best = min(bins, key=lambda row: (abs(float(row["raw_mean"]) - p), int(row["bin_index"])))
-    return side, p, float(best["wilson_lower"])
+    mapped_side, lower = bound_lower_bound(probabilities, bins)  # the one shared mapping
+    if mapped_side != side:
+        raise ForwardBoundCalibratorError("FORWARD_BOUND_SELECTED_SIDE_DISAGREEMENT")
+    return side, p, lower
 
 
 def validate_frozen(document: Mapping[str, Any]) -> dict[str, Any]:

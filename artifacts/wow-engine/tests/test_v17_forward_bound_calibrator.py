@@ -317,10 +317,11 @@ def test_active_bound_recaptures_once_with_a_server_derived_bound_and_same_proba
     db.clock = lambda: after
     settled = fe.run_forward_evidence(db, _adapter([_final()]), now=after)
     gate = settled["scorecard"]["certification_gate"]
-    assert settled["settled"] == 1 and gate["cohort"] == "PROSPECTIVE_BOUND_CALIBRATOR"
-    assert gate["graded_n"] == 1 and gate["excluded_graded_without_bound"] == 0
+    assert settled["settled"] == 1 and gate["cohort"] == "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"
+    assert (gate["graded_n"], gate["prospective_n"], gate["retrospective_n"]) == (1, 1, 0)
     assert gate["status"] == "INSUFFICIENT_FORWARD_EVIDENCE" and gate["can_execute"] is False
-    assert settled["scorecard"]["lower_bound"] == "PROSPECTIVE_BOUND_CALIBRATOR:NCAAB_SELECTED_WILSON_LB_V1"
+    assert settled["scorecard"]["lower_bound"] == "FROZEN_BOUND_CALIBRATOR:NCAAB_SELECTED_WILSON_LB_V1"
+    assert "_bins" not in settled["bound_calibrator"] and "_bins" not in json.dumps(settled, default=str)
 
 
 def test_tampered_registered_bins_never_attach_a_bound():
@@ -370,22 +371,81 @@ def _cohort(n, *, unbound=0, mismatch=False):
     return rows
 
 
-def _gate(rows):
+def _gate(rows, bins=FROZEN["bins"]):
     card = fe.scorecard(_GradedDB(rows), {"registration_id": "r", "sport": "NCAAB"},
-                        bound_calibrator_id="NCAAB_SELECTED_WILSON_LB_V1")
+                        bound_calibrator_id="NCAAB_SELECTED_WILSON_LB_V1", bound_bins=bins)
     return card["certification_gate"]
 
 
-def test_gate_counts_only_the_prospective_bound_cohort():
-    # 300 earlier grades without the bound never count toward the 200 minimum.
-    short = _gate(_cohort(199, unbound=300))
-    assert short["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
-    assert short["blockers"] == ["FORWARD_GRADED_N_199_LT_200"] and short["excluded_graded_without_bound"] == 300
-    full = _gate(_cohort(200, unbound=300))
-    assert full["status"] == "PASS" and full["blockers"] == [] and full["graded_n"] == 200
-    assert full["lower_bound_reliability_gap"] == pytest.approx(
-        0.70 - fbc.lower_bound({"HOME": 0.7, "AWAY": 0.3}, FROZEN["bins"])[2])
-    assert full["can_execute"] is False and full["probability_publishable"] is False
+def _retro(n, rate=0.70, start=0):
+    wins = round(n * rate)
+    return [_graded(start + i, 0.70, "HOME" if i < wins else "AWAY", bound=False) for i in range(n)]
+
+
+def test_past_games_count_with_the_frozen_bound_applied_after_the_fact():
+    # Owner decision 2026-12-08 18:38 UTC: earlier grades count, scored with the same frozen bins.
+    gate = _gate(_retro(300))
+    assert gate["status"] == "PASS" and gate["blockers"] == []
+    assert (gate["graded_n"], gate["retrospective_n"], gate["prospective_n"]) == (300, 300, 0)
+    assert gate["cohort"] == "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"
+    assert gate["cohort_decision"] == "GREG_2026_12_08_1838_UTC_RETROSPECTIVE_FROZEN_BOUND"
+    lower = fbc.lower_bound({"HOME": 0.7, "AWAY": 0.3}, FROZEN["bins"])[2]
+    assert gate["lower_bound_reliability_gap"] == pytest.approx(0.70 - lower)
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert gate["can_execute"] is False and gate["probability_publishable"] is False
+
+
+def test_combined_cohort_meets_the_minimum_and_the_live_check_is_reported_separately():
+    short = _gate(_retro(100, start=5000) + _cohort(99))
+    assert short["status"] == "INSUFFICIENT_FORWARD_EVIDENCE" and short["blockers"] == ["FORWARD_GRADED_N_199_LT_200"]
+    full = _gate(_retro(100, start=5000) + _cohort(100))
+    assert full["status"] == "PASS" and (full["retrospective_n"], full["prospective_n"]) == (100, 100)
+    assert full["live_check"]["graded_n"] == 100 and full["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+
+
+def test_live_check_below_the_minimum_never_fails_the_gate():
+    poor = [_graded(9000 + i, 0.70, "AWAY") for i in range(150)]  # 0% hit rate, but only 150 live games
+    gate = _gate(_retro(600, start=5000) + poor)
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert "FORWARD_PROSPECTIVE_LIVE_CHECK_FAILED" not in gate["blockers"]
+
+
+def test_live_check_failing_at_the_minimum_fails_the_gate():
+    wins = round(200 * 0.55)  # live hit rate 0.55 against bounds near 0.68
+    live = [_graded(9000 + i, 0.70, "HOME" if i < wins else "AWAY") for i in range(200)]
+    gate = _gate(_retro(2000, rate=0.75, start=5000) + live)
+    assert gate["live_check"]["status"] == "FAIL"
+    assert gate["status"] == "FAIL" and "FORWARD_PROSPECTIVE_LIVE_CHECK_FAILED" in gate["blockers"]
+
+
+def test_rows_from_another_calibrator_are_excluded():
+    other = _cohort(50)
+    for row in other:
+        row["bound_calibrator_id"] = "SOME_CHALLENGER_V1"
+    gate = _gate(_retro(250, start=5000) + other)
+    assert gate["graded_n"] == 250 and gate["excluded_other_calibrator"] == 50
+
+
+def test_missing_bins_fail_the_retrospective_cohort_closed():
+    gate = _gate(_retro(300), bins=None)
+    assert gate["status"] == "FAIL"
+    assert "FORWARD_BOUND_BINS_UNAVAILABLE_FOR_RETROSPECTIVE_COHORT" in gate["blockers"]
+
+
+def test_retrospective_bound_matches_the_database_guard_mapping():
+    rows = [_graded(i, p, "HOME", bound=False) for i, p in enumerate((0.5, 0.31, 0.62, 0.97, 0.03))]
+    prospective, retrospective, other = fe._bound_cohorts(rows, "NCAAB_SELECTED_WILSON_LB_V1", FROZEN["bins"])
+    assert (len(prospective), other) == (0, 0)
+    for row in retrospective:
+        side, _, lower = fbc.lower_bound(row["probabilities"], FROZEN["bins"])
+        assert (row["selected_outcome"], row["calibrated_lower_bound"]) == (side, lower)
+        assert row["bound_cohort"] == "RETROSPECTIVE_FROZEN_BOUND"
+
+
+def test_without_an_active_bound_the_gate_is_unchanged():
+    card = fe.scorecard(_GradedDB(_retro(300)), {"registration_id": "r", "sport": "NCAAB"})
+    assert card["certification_gate"]["blockers"] == ["FORWARD_CALIBRATED_LOWER_BOUND_UNAVAILABLE"]
+    assert "cohort" not in card["certification_gate"]
 
 
 def test_a_lower_bound_above_the_hit_rate_still_fails_the_gate():
