@@ -1340,3 +1340,9 @@ def test_team_total_rejects_team_identity_outside_official_event():
     )
     assert "TOTAL_SELECTION_IDENTITY_INVALID" in report["cards"][0]["legs"][0]["blockers"]
     assert report["can_execute"] is False
+
+
+def test_total_selection_identity_failure_is_registered():
+    from pathlib import Path
+    registry = (Path(__file__).resolve().parents[1] / "docs" / "failure_codes.md").read_text(encoding="utf-8")
+    assert "| `TOTAL_SELECTION_IDENTITY_INVALID` |" in registry
