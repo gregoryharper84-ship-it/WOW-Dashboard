@@ -185,9 +185,11 @@ def test_nhl_bad_replay_cannot_hide_in_combined_pass():
             "outcome": "AWAY"} for i in range(50)]
     good = [dict(row, official_event_id=f"good{i}", bound_calibrator_id=adapter.bound_calibrator_id,
                  selected_outcome="HOME", calibrated_lower_bound=0.5)
-            for i, row in enumerate(_good(2000))]
+            for i, row in enumerate(_good(4000))]
     gate = fe.scorecard(_DB(good), registration, bound_calibrator_id=adapter.bound_calibrator_id,
                         bound_bins=bins, holdout_rows=bad, holdout_replay_id=adapter.holdout_replay_id)["certification_gate"]
+    # Aggregate accuracy passes; the separate failing replay is still decisive.
+    assert gate["brier"] < 0.25 and gate["log_loss"] < 0.6931471805599453
     assert gate["live_check"]["status"] == "PASS"
     assert gate["holdout_replay_check"]["status"] == "FAIL"
     assert gate["status"] == "FAIL"
