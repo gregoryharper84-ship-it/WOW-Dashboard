@@ -400,7 +400,7 @@ def test_persist_refuses_tampered_artifact_before_binding():
     [
         ({"training_dataset_hash": ""}, "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"),
         ({"training_code_sha": ""}, "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"),
-        ({"training_code_sha": "not-a-sha256"}, "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"),
+        ({"training_code_sha": "not-a-sha256"}, "CANDIDATE_TRAINING_CODE_HASH_MISSING_OR_MALFORMED"),
         ({"training_code_manifest": []}, "CANDIDATE_TRAINING_CODE_MANIFEST_MISMATCH"),
         (
             {
