@@ -115,3 +115,80 @@ def test_cross_registration_bound_does_not_pass(corpus):
     mutated["binding"]["registration_id"] = "different-registration"
     with pytest.raises(fbc.ForwardBoundCalibratorError, match="NHL_HOLDOUT_BOUND_REGISTRATION_MISMATCH"):
         fbc.build_nhl_holdout_replay(registration, candidate, records, mutated)
+
+
+# Recovered production-shaped held-out artifact: stored source versions from November 7,
+# not the subsequent November 23 re-ingestion. It is not prospective evidence.
+def _recovered_nhl():
+    from v17 import forward_evidence as fe
+    from v17.forward_evidence_adapters import NHLRegularSeasonAdapter
+    document = fe.load_holdout_replay(fe.NHL_HOLDOUT_REPLAY_ID)
+    registration = dict(document["binding"], training_dataset_hash=(
+        "5528ab8891df79fdea3b94982525158e2110ed697715dacef4e67ff76309728b"))
+    return fe, NHLRegularSeasonAdapter, document, registration
+
+
+def test_recovered_nhl_exact_corpus_and_pinned_rows():
+    fe, adapter, doc, registration = _recovered_nhl()
+    block = doc["block"]
+    assert block["fit_dataset_hash"] == block["registered_training_dataset_hash"] == registration["training_dataset_hash"]
+    assert block["corpus"]["created_before_exclusive"] == "2026-11-08T00:00:00Z"
+    assert block["corpus"]["invalid_manifest_digest"] == block["corpus"]["invalid_source_rows"] == 0
+    assert (block["index_start"], block["index_end_exclusive"], block["n"]) == (4902, 6128, 1226)
+    assert block["captured_before_kickoff"] is False
+    assert doc["rows_sha256"] == adapter.holdout_replay_sha256 == fe.holdout_rows_sha256(doc["rows"])
+    assert fe.resolve_holdout_replay(adapter, registration)["status"] == "ACTIVE"
+    assert fe.resolve_holdout_replay(adapter, dict(registration, training_dataset_hash="0" * 64))["status"] == (
+        "NHL_HOLDOUT_REPLAY_PROVENANCE_MISMATCH")
+
+
+def test_recovered_nhl_heldout_passes_all_five_thresholds_and_live_stays_distinct():
+    from v17 import forward_bound_calibrator as fbc
+    from test_v17_nhl_forward_gate import _DB
+    fe, adapter, doc, registration = _recovered_nhl()
+    bins = fbc.load_frozen(fbc.NHL_BOUND_CALIBRATOR_ID)["bins"]
+    rows, overlap = fe._holdout_cohort(doc["rows"], set(), bins)
+    assert len(rows) == 1226 and overlap == 0
+    gate = fe.forward_certification_gate(rows, sport="NHL", min_forward=50, policy_id="test")
+    assert gate["status"] == "PASS"
+    assert gate["brier"] == pytest.approx(0.2476691196012854, abs=1e-12)
+    assert gate["log_loss"] == pytest.approx(0.6886518041189212, abs=1e-12)
+    assert gate["ece"] == pytest.approx(0.0274244620396658, abs=1e-12)
+    assert gate["calibration_bias"] == pytest.approx(0.0274244620396658, abs=1e-12)
+    assert gate["lower_bound_reliability_gap"] == pytest.approx(0.0781992683094941, abs=1e-12)
+    card = fe.scorecard(_DB([]), registration, bound_calibrator_id=adapter.bound_calibrator_id,
+                        bound_bins=bins, holdout_rows=doc["rows"], holdout_replay_id=adapter.holdout_replay_id)
+    combined = card["certification_gate"]
+    assert card["graded_n"] == 0 and combined["graded_n"] == 1226
+    assert combined["holdout_decision"] == fe.NHL_HOLDOUT_REPLAY_DECISION
+    assert combined["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert combined["can_execute"] is False and combined["probability_publishable"] is False
+
+
+def test_recovered_nhl_replay_metadata_cannot_relabel_training_or_prospective(monkeypatch):
+    from copy import deepcopy
+    fe, adapter, doc, registration = _recovered_nhl()
+    for key in ("model_fit_used_block", "bound_fit_used_block", "captured_before_kickoff"):
+        invalid = deepcopy(doc)
+        invalid["block"][key] = True
+        monkeypatch.setattr(fe, "load_holdout_replay", lambda replay_id: invalid)
+        assert fe.resolve_holdout_replay(adapter, registration)["status"] == "NHL_HOLDOUT_REPLAY_PROVENANCE_MISMATCH"
+
+
+def test_nhl_bad_replay_cannot_hide_in_combined_pass():
+    from v17 import forward_evidence as fe
+    from v17 import forward_bound_calibrator as fbc
+    from test_v17_nhl_forward_gate import _DB, _good
+    _, adapter, _, registration = _recovered_nhl()
+    bins = fbc.load_frozen(fbc.NHL_BOUND_CALIBRATOR_ID)["bins"]
+    bad = [{"official_event_id": f"bad{i}", "probabilities": {"HOME": 0.9, "AWAY": 0.1},
+            "outcome": "AWAY"} for i in range(50)]
+    good = [dict(row, official_event_id=f"good{i}", bound_calibrator_id=adapter.bound_calibrator_id,
+                 selected_outcome="HOME", calibrated_lower_bound=0.5)
+            for i, row in enumerate(_good(2000))]
+    gate = fe.scorecard(_DB(good), registration, bound_calibrator_id=adapter.bound_calibrator_id,
+                        bound_bins=bins, holdout_rows=bad, holdout_replay_id=adapter.holdout_replay_id)["certification_gate"]
+    assert gate["live_check"]["status"] == "PASS"
+    assert gate["holdout_replay_check"]["status"] == "FAIL"
+    assert gate["status"] == "FAIL"
+    assert "NHL_HOLDOUT_REPLAY_CHECK_FAILED" in gate["blockers"]
