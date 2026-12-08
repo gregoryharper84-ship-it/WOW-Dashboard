@@ -21,6 +21,7 @@ def test_scout_historical_compaction_is_bounded_and_provenance_gated():
     assert "last_observation_id" in normalized
     assert "last_link_candidate_id" in normalized
     assert "last_link_snapshot_id" in normalized
+    assert "complete_with_unmatched" in normalized
     assert "set statement_timeout = '60s'" in normalized
     assert "set lock_timeout = '2s'" in normalized
 
