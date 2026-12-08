@@ -50,7 +50,10 @@ MARKET_KEY = "player_points_rebounds_assists"
 COMPONENTS = ("PTS", "REB", "AST")
 MIN_PRIOR_GAMES = 10
 GAME_LOG_LIMIT = 25
-MIN_LEAD = timedelta(minutes=5)
+# PropLine ``commence_time`` is the book's scheduled start, which can trail the
+# official tip (2026-12-08 BOS@ATL: PropLine 00:10Z, official 00:00Z). Capture
+# must end this long before PropLine's time so it always precedes the real tip.
+MIN_LEAD = timedelta(minutes=20)
 MAX_LOOKAHEAD = timedelta(hours=18)
 MAX_ODDS_CALLS = 2
 MAX_GAME_LOG_CALLS = 2
@@ -341,6 +344,7 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
         "side": "OVER", "direction": "MORE", "over": _price(offer["over"]), "under": _price(offer["under"]),
         "odds_response": dict(receipts["odds"]), "events_response": dict(receipts["events"]),
         "settlement": "OFFICIAL_NBA_FULL_GAME_PTS_REB_AST_SUM", "push_rule": "EXACT_LINE_PUSH",
+        "tip_basis": "PROPLINE_BOOK_SCHEDULED_START", "min_lead_minutes": int(MIN_LEAD.total_seconds() // 60),
     }
     evidence = RawPropEvidence(
         captured_at=captured,
