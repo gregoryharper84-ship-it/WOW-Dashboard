@@ -4,6 +4,9 @@ No live database: GitHub Actions' existing disposable PostgreSQL service only.
 The candidate SQL is never registered as a production migration.
 """
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+import time
 import os
 import re
 import subprocess
@@ -12,6 +15,8 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
+CI_DSN = "postgresql://wow_agent_ci:wow_agent_ci@127.0.0.1:5432/wow_agent_ci"
+
 
 
 def test_root_capper_regressions_in_existing_engine_shard():
@@ -25,16 +30,19 @@ def test_root_capper_regressions_in_existing_engine_shard():
     assert match and int(match.group(1)) >= 37, "capper regression collection incomplete"
 
 
-@pytest.fixture
-def db():
+def require_disposable_ci():
     if (os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("GITHUB_JOB") != "regression-shards"):
         pytest.skip("requires the existing regression-shards disposable PostgreSQL service")
+
+
+@pytest.fixture
+def db():
+    require_disposable_ci()
     import psycopg
     # Fixed CI-only service credentials, not environment-derived production DSNs.
     with psycopg.connect(
-        "postgresql://wow_agent_ci:wow_agent_ci@127.0.0.1:5432/wow_agent_ci",
-        connect_timeout=5,
+        CI_DSN, connect_timeout=5,
     ) as conn:
         try:
             conn.execute("select pg_advisory_xact_lock(8120261208)")
@@ -186,3 +194,136 @@ def test_disposable_pg_amended_leg_not_double_counted(db):
     assert db.execute("select record_id from capper_research.eligible_graded").fetchone()[0] == R
     assert db.execute("select count(*) from capper_research.admissions").fetchone()[0] == 2
     assert db.execute("select count(*) from capper_research.exclusions").fetchone()[0] == 0
+
+
+def issue_replay(conn, changes=None):
+    from psycopg.types.json import Jsonb
+
+    # Typed candidate assembled only from the synthetic fixture in CI.
+    return conn.execute(
+        """select capper_research.issue_verified_capture(
+          jsonb_populate_record(null::capper_research.verified_captures,
+                               to_jsonb(v) || %s::jsonb))
+          from capper_research.verified_captures v where record_id=%s""",
+        (Jsonb(changes or {}), R),
+    ).fetchone()[0]
+
+
+def test_disposable_pg_replay_and_reused_identity(db):
+    seed(db)
+    db.execute("set local role wow_capper_research_issuer")
+    assert issue_replay(db) == "EXACT_REPLAY"
+    assert issue_replay(db, {"line": 42}) == "IDENTITY_CONFLICT"
+    assert issue_replay(db) == "IDENTITY_CONFLICT"
+    db.execute("set local role wow_capper_research_reader")
+    assert count(db) == 0
+    assert db.execute("select count(*) from capper_research.verified_captures").fetchone()[0] == 1
+    assert db.execute("select count(*) from capper_research.exclusions").fetchone()[0] == 1
+
+
+def test_disposable_pg_reused_provenance_excludes_both_identities(db):
+    seed(db)
+    db.execute("set local role wow_capper_research_issuer")
+    assert issue_replay(db, {"record_id": "rec_"+"f"*16,
+                            "leg_id": "leg_"+"f"*16}) == "IDENTITY_CONFLICT"
+    db.execute("set local role wow_capper_research_reader")
+    assert count(db) == 0
+    assert db.execute("select count(*) from capper_research.exclusions").fetchone()[0] == 2
+
+
+def test_disposable_pg_replay_does_not_resurrect_revoked_scope(db):
+    seed(db)
+    db.execute("set local role wow_capper_research_issuer")
+    db.execute("insert into capper_research.scope_revocations(scope_digest) values (%s)",
+               (TRAINING,))
+    assert issue_replay(db) == "SCOPE_REVOKED"
+    db.execute("set local role wow_capper_research_reader")
+    assert count(db) == 0
+
+
+@pytest.fixture
+def committed_db():
+    """Committed synthetic fixtures for cross-session locking; only CI service.
+
+    Hold the same session lock as the rollback fixtures. Refuse collisions
+    instead of deleting any preexisting object. Drop only objects we created.
+    """
+    require_disposable_ci()
+    import psycopg
+    with psycopg.connect(CI_DSN, connect_timeout=5, autocommit=True) as admin:
+        assert admin.execute("select current_database(), current_user").fetchone() == (
+            "wow_agent_ci", "wow_agent_ci")
+        admin.execute("select pg_advisory_lock(8120261208)")
+        installed = False
+        try:
+            assert admin.execute("select to_regnamespace('capper_research')").fetchone()[0] is None
+            assert admin.execute(
+                "select count(*) from pg_roles where rolname in "
+                "('wow_capper_research_issuer','wow_capper_research_ingest','wow_capper_research_reader')"
+            ).fetchone()[0] == 0
+            with admin.transaction():
+                admin.execute((ROOT / "contracts/capper_research_candidate.sql").read_text())
+                admin.execute("set local role wow_capper_research_issuer")
+                for scope, purpose in ((RESEARCH, "RESEARCH"), (TRAINING, "TRAINING")):
+                    admin.execute("insert into capper_research.scope_receipts values (%s,%s,'v1',%s)",
+                                  (scope, S, purpose))
+            installed = True
+            yield admin
+        finally:
+            if installed:
+                with admin.transaction():
+                    admin.execute("drop schema capper_research cascade")
+                    admin.execute("drop role wow_capper_research_issuer, "
+                                  "wow_capper_research_ingest, wow_capper_research_reader")
+            admin.execute("select pg_advisory_unlock(8120261208)")
+
+
+@pytest.mark.parametrize("first_commits", [True, False])
+def test_disposable_pg_competing_sessions_commit_or_rollback(committed_db, first_commits):
+    import psycopg
+    admin = committed_db
+    pid_ready = Queue()
+    second_record = "rec_" + "f"*16
+
+    def competing_capture():
+        with psycopg.connect(CI_DSN, connect_timeout=5) as second:
+            second.execute("set local lock_timeout = '10s'")
+            second.execute("set local statement_timeout = '15s'")
+            second.execute("set local role wow_capper_research_issuer")
+            pid_ready.put(second.info.backend_pid)
+            issue(second, record=second_record, provenance="f"*64)
+            second.commit()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with psycopg.connect(CI_DSN, connect_timeout=5) as first:
+            first.execute("set local role wow_capper_research_issuer")
+            issue(first)
+            future = executor.submit(competing_capture)
+            try:
+                second_pid = pid_ready.get(timeout=5)
+                deadline = time.monotonic() + 5
+                blocked = False
+                while time.monotonic() < deadline:
+                    blockers = admin.execute("select pg_blocking_pids(%s)", (second_pid,)).fetchone()[0]
+                    if first.info.backend_pid in blockers:
+                        blocked = True
+                        break
+                    if future.done():
+                        break
+                    time.sleep(0.05)
+                assert blocked, "competing capture did not wait on unique-key arbitration"
+                if first_commits:
+                    first.commit()
+                else:
+                    first.rollback()
+            finally:
+                first.rollback()
+            future.result(timeout=20)
+
+    with admin.transaction():
+        admin.execute("set local role wow_capper_research_reader")
+        assert admin.execute("select count(*) from capper_research.verified_captures").fetchone()[0] == (
+            2 if first_commits else 1)
+        assert admin.execute("select count(*) from capper_research.capture_keys").fetchone()[0] == 1
+        assert admin.execute("select count(*) from capper_research.exclusions").fetchone()[0] == (
+            1 if first_commits else 0)

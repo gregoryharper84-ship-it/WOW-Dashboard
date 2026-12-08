@@ -2,9 +2,10 @@
 
 This is a continuation of PR #3093; no production migration or deploy. The
 existing engine shard recursively discovers the new pytest module, which
-runs the 37 original root tests and five real PostgreSQL tests against the
-existing disposable CI service. The PostgreSQL tests use transactions rolled
-back on exit and fixed CI-only credentials; they refuse execution outside the existing regression-shards CI job.
+runs the 37 original root tests and ten real PostgreSQL cases against the
+existing disposable CI service. Most PostgreSQL tests roll back on exit. The two-session cases commit synthetic
+fixtures under the same CI-only advisory lock and remove only newly created
+schema/roles on exit. All use fixed CI-only credentials and refuse other jobs.
 A green general CI result is not sufficient: inspect the exact shard log for
 the new module and real database test results.
 
@@ -24,9 +25,12 @@ raw private data. No betting execution or production promotion.
 
 The unique capture-key arbiter appends a conflict exclusion atomically with a
 successful competing capture insert. The first original revision alone is
-eligible in the graded view; amendments remain auditable. Replays rejected by
-record-ID/provenance uniqueness still require application-level reconciliation.
+eligible in the graded view; amendments remain auditable. The issuer-only, security-invoker issue_verified_capture routine reconciles
+record-ID/provenance collisions, returns exact replays idempotently and appends
+exclusions without rewriting originals. It is not an upstream receipt verifier;
+the issuer must call it for normalized, independently attested input.
 Separate slips/sources may repeat a sporting thesis, so deduplicate and cluster
 before training; the graded view is not a certified independent training corpus.
-Two-session concurrency and rollback checks, trusted issuer binding, and export
-snapshot invalidation on revocation remain deployment acceptance gates.
+Two-session commit/rollback and replay cases are included; passing exact-head
+CI is required. Trusted issuer binding and independently verified real data
+remain deployment acceptance gates.

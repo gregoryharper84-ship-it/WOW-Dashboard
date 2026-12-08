@@ -173,6 +173,86 @@ BEGIN
 END;
 $$;
 
+-- Trusted issuer API: use this for normalized, independently attested captures.
+-- It is not an authorization verifier. The issuer owns the typed payload;
+-- never expose this function directly to external source clients.
+-- All data statements participate in the caller's transaction. READ COMMITTED
+-- is required for the conflict readback; retry a whole serialization failure,
+-- never treat an aborted transaction as a recorded exclusion.
+CREATE FUNCTION capper_research.issue_verified_capture(candidate capper_research.verified_captures)
+RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $
+DECLARE inserted_id capper_research.record_key;
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'CAPPER_CAPTURE_ISOLATION_REQUIRED' USING ERRCODE = '25000';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM capper_research.scope_receipts s
+    WHERE s.scope_digest=candidate.research_scope_digest
+      AND s.source_id=candidate.source_id AND s.mapping_version=candidate.mapping_version
+      AND s.purpose='RESEARCH'
+  ) OR (candidate.training_scope_digest IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM capper_research.scope_receipts s
+    WHERE s.scope_digest=candidate.training_scope_digest
+      AND s.source_id=candidate.source_id AND s.mapping_version=candidate.mapping_version
+      AND s.purpose='TRAINING'
+  )) THEN
+    RETURN 'SCOPE_UNVERIFIED';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM capper_research.scope_revocations r
+    WHERE r.scope_digest IN (candidate.research_scope_digest,candidate.training_scope_digest)
+  ) THEN
+    RETURN 'SCOPE_REVOKED';
+  END IF;
+  INSERT INTO capper_research.verified_captures
+    (record_id,source_id,mapping_version,slip_id,leg_id,revision,platform,sport,
+     event_id,player_id,market,period,game_date,posted_at,captured_at,event_start_at,
+     is_live_play,line,direction,comparator,posted_implied_prob,pricing_drag,
+     provenance_digest,research_scope_digest,training_scope_digest)
+  VALUES (candidate.record_id,candidate.source_id,candidate.mapping_version,
+     candidate.slip_id,candidate.leg_id,candidate.revision,candidate.platform,
+     candidate.sport,candidate.event_id,candidate.player_id,candidate.market,
+     candidate.period,candidate.game_date,candidate.posted_at,candidate.captured_at,
+     candidate.event_start_at,candidate.is_live_play,candidate.line,candidate.direction,
+     candidate.comparator,candidate.posted_implied_prob,candidate.pricing_drag,
+     candidate.provenance_digest,candidate.research_scope_digest,candidate.training_scope_digest)
+  ON CONFLICT DO NOTHING RETURNING record_id INTO inserted_id;
+  IF inserted_id IS NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM capper_research.verified_captures v
+                   WHERE v.record_id=candidate.record_id OR v.provenance_digest=candidate.provenance_digest) THEN
+      RAISE EXCEPTION 'CAPPER_CAPTURE_CONFLICT_READBACK_MISSING' USING ERRCODE = '40001';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM capper_research.verified_captures v
+      WHERE v.record_id=candidate.record_id AND v.provenance_digest=candidate.provenance_digest
+        AND (to_jsonb(v)-ARRAY['research_purpose','training_purpose']) =
+            (to_jsonb(candidate)-ARRAY['research_purpose','training_purpose'])
+    ) THEN
+      INSERT INTO capper_research.exclusions(source_id,slip_id,leg_id,revision,reason)
+      SELECT v.source_id,v.slip_id,v.leg_id,v.revision,'IDENTITY_CONFLICT'
+      FROM capper_research.verified_captures v
+      WHERE v.record_id=candidate.record_id OR v.provenance_digest=candidate.provenance_digest
+      UNION
+      SELECT candidate.source_id,candidate.slip_id,candidate.leg_id,candidate.revision,'IDENTITY_CONFLICT'
+      ON CONFLICT DO NOTHING;
+      RETURN 'IDENTITY_CONFLICT';
+    END IF;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM capper_research.exclusions e
+    WHERE (e.source_id,e.slip_id,e.leg_id,e.revision) =
+          (candidate.source_id,candidate.slip_id,candidate.leg_id,candidate.revision)
+  ) THEN
+    RETURN 'IDENTITY_CONFLICT';
+  END IF;
+  RETURN CASE WHEN inserted_id IS NULL THEN 'EXACT_REPLAY' ELSE 'CAPTURED' END;
+END;
+$;
+REVOKE ALL ON FUNCTION capper_research.issue_verified_capture(capper_research.verified_captures) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION capper_research.issue_verified_capture(capper_research.verified_captures)
+  TO wow_capper_research_issuer;
+
 -- Only pregame, priced, scope-valid, unexcluded, independently graded
 -- records appear in this research evaluation view. No production authority.
 -- First original revision only: amendments are preserved for audit, never
