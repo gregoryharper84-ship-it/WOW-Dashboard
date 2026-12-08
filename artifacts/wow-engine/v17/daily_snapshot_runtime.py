@@ -777,7 +777,9 @@ def _run_nba_pra_offer_intake(db: Any) -> None:
     """#1988: freeze at most one exact pregame NBA PRA offer per Daily pass.
 
     Runs after this pass has selected and scored its rows, so it never changes
-    the current run's rows, blockers or status. Default-deny source use and
+    the current run's rows, blockers or status. It is not prop-row acquisition,
+    so it also runs on team-event-only passes (``max_props=0``), which is the
+    hourly internal Daily caller's default. Default-deny source use and
     every provider/write gap are typed and logged inside the intake.
     """
     try:
@@ -1443,8 +1445,9 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     elif blockers:
         run_status = "COMPLETED_WITH_ACQUISITION_BLOCKERS"
 
-    if req.max_props > 0:
-        _run_nba_pra_offer_intake(db)
+    # Independent evidence lane: runs on every pass, including the hourly
+    # team-event pass (max_props=0), because it never adds Daily rows.
+    _run_nba_pra_offer_intake(db)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]
