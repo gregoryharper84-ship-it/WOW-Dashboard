@@ -408,13 +408,15 @@ def test_verify_training_receipt_rejects_tampered_digest():
     assert exc.value.code == "EMPIRICAL_PERSIST_RECEIPT_DIGEST_MISMATCH"
 
 
-def test_verify_training_receipt_recomputes_coefficient_digest_after_outer_reseal():
+def test_empirical_persist_rejects_tampered_receipt_before_any_write():
     receipt = _minimal_empirical_receipt()
     receipt["artifact"]["artifact_payload"]["coefficients"][0] = 0.987654
     receipt = _seal(receipt)
+    db = _FakeDb()
     with pytest.raises(EmpiricalPersistError) as exc:
-        verify_training_receipt_integrity(receipt)
+        persist_nba_empirical_logistic_artifact(db, receipt)
     assert exc.value.code == "EMPIRICAL_PERSIST_ARTIFACT_CHECKSUM_MISMATCH"
+    assert db.writes == []
 
 
 @pytest.mark.parametrize(
