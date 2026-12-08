@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from v17 import scout_brain_persistence as persistence
 
 
@@ -27,6 +29,7 @@ def _row():
             "market_last_update": "2026-09-14T19:58:00Z",
             "prediction_authority": False,
             "can_execute": False,
+            "nested_source": {"revision": 2, "verified": True},
         },
         "can_execute": False,
     }
@@ -90,22 +93,46 @@ class FakeConnection:
         self.committed = True
 
 
-def test_persist_handoff_writes_observation_snapshot_and_link(monkeypatch):
+def test_persist_handoff_writes_full_evidence_but_compacts_history_snapshot(monkeypatch):
     conn = FakeConnection()
     monkeypatch.setattr(persistence, "database_url", lambda: "postgresql://unused")
     monkeypatch.setattr(persistence.psycopg, "connect", lambda url: conn)
+    candidate = _row()
+    candidate["evidence_slice"] = {"index": 0, "final": True, "offset": 0, "count": 1, "total": 1}
+    original_candidate = json.loads(json.dumps(candidate))
     handoff = {
         "status": "DISCOVERY_COMPLETE",
         "run_id": "run-1",
         "research_run_id": "research-1",
-        "model_handoff": {"team_event_candidates": [_row()], "prop_candidates": []},
+        "model_handoff": {"team_event_candidates": [candidate], "prop_candidates": []},
         "can_execute": False,
     }
+
     result = persistence.persist_handoff(handoff)
+
     sql = "\n".join(statement for statement, _ in conn.cur.statements)
     assert "insert into wow_scout.observations" in sql
     assert "insert into wow_scout.source_snapshots" in sql
     assert "insert into wow_scout.candidate_source_links" in sql
+
+    observation_params = next(params for statement, params in conn.cur.statements if "insert into wow_scout.observations" in statement)
+    assert json.loads(observation_params[7])["nested_source"] == {"revision": 2, "verified": True}
+
+    source_snapshot_params = next(params for statement, params in conn.cur.statements if "insert into wow_scout.source_snapshots" in statement)
+    assert json.loads(source_snapshot_params[9])["nested_source"] == {"revision": 2, "verified": True}
+
+    history_params = next(params for statement, params in conn.cur.statements if "insert into wow_scout.candidate_history" in statement)
+    history_snapshot = json.loads(history_params[-1])
+    assert "market_evidence" not in history_snapshot
+    assert "evidence_slice" not in history_snapshot
+    assert history_snapshot["evidence_row_count"] == 1
+    assert history_snapshot["evidence_reference"] == (
+        "wow_scout.observations,wow_scout.source_snapshots,wow_scout.candidate_source_links"
+    )
+    assert history_snapshot["official_event_id"] == "evt-1"
+    assert history_snapshot["can_execute"] is False
+    assert candidate == original_candidate
+
     assert result["observation_count"] == 1
     assert result["source_snapshot_count"] == 1
     assert result["candidate_source_link_count"] == 1
