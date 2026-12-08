@@ -30,6 +30,14 @@ def test_root_capper_regressions_in_existing_engine_shard():
     assert match and int(match.group(1)) >= 41, "capper regression collection incomplete"
 
 
+
+def test_candidate_sql_function_delimiters():
+    sql = (ROOT / "contracts/capper_research_candidate.sql").read_text()
+    assert not re.search(r"(?m)(?: AS \$|\$;)$", sql), "malformed dollar-quote delimiter"
+    # The three functions and DO block each have a paired delimiter.
+    assert sql.count("$$") == 8
+
+
 def require_disposable_ci():
     if (os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("GITHUB_JOB") != "regression-shards"):

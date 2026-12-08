@@ -108,7 +108,7 @@ CREATE TABLE capper_research.capture_keys (
     REFERENCES capper_research.verified_captures(record_id,source_id,slip_id,leg_id,revision)
 );
 CREATE FUNCTION capper_research.register_capture_key() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
   INSERT INTO capper_research.capture_keys(source_id,slip_id,leg_id,revision,record_id)
     VALUES (NEW.source_id,NEW.slip_id,NEW.leg_id,NEW.revision,NEW.record_id)
@@ -120,7 +120,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION capper_research.register_capture_key() FROM PUBLIC;
 CREATE TRIGGER capture_identity AFTER INSERT ON capper_research.verified_captures
   FOR EACH ROW EXECUTE FUNCTION capper_research.register_capture_key();
@@ -180,7 +180,7 @@ $$;
 -- is required for the conflict readback; retry a whole serialization failure,
 -- never treat an aborted transaction as a recorded exclusion.
 CREATE FUNCTION capper_research.issue_verified_capture(candidate capper_research.verified_captures)
-RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $
+RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE inserted_id capper_research.record_key;
 BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
@@ -248,7 +248,7 @@ BEGIN
   END IF;
   RETURN CASE WHEN inserted_id IS NULL THEN 'EXACT_REPLAY' ELSE 'CAPTURED' END;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION capper_research.issue_verified_capture(capper_research.verified_captures) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION capper_research.issue_verified_capture(capper_research.verified_captures)
   TO wow_capper_research_issuer;
