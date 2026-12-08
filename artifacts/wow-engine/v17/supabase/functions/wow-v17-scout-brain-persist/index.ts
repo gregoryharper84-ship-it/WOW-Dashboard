@@ -318,15 +318,10 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
           point: e.point ?? null,
           price: e.price ?? null,
           observed_at: e.market_last_update || e.bookmaker_last_update || e.captured_at || null,
-          source_snapshot_id: snapshot.id,
-          payload_hash: snapshot.hash,
         };
         obsName.push(provider);
         obsText.push(JSON.stringify(summary));
-        obsValue.push(JSON.stringify({
-          source_snapshot_id: snapshot.id,
-          payload_hash: snapshot.hash,
-        }));
+        obsValue.push("{}");
         obsChecksum.push(snapshot.hash);
 
         snapId.push(snapshot.id);
