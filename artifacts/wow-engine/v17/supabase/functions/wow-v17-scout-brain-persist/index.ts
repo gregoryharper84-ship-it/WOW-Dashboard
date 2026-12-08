@@ -305,13 +305,25 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
       const linkSnapId: string[] = [], linkEntities: string[] = [];
 
       for (const e of evidences) {
-        const text = JSON.stringify(e, Object.keys(e).sort());
-        obsName.push(str(e.source_provider || e.bookmaker || "UNKNOWN"));
-        obsText.push(text);
-        obsValue.push(JSON.stringify(e));
-        obsChecksum.push(await sha256(text));
-
         const snapshot = await stableSourceSnapshot(row, e);
+        const provider = str(e.source_provider || e.bookmaker || "UNKNOWN");
+        // Keep the observation readable and small; the full immutable payload
+        // remains in source_snapshots.payload and evidence_value for readers
+        // that still depend on the legacy structured observation shape.
+        const summary = {
+          provider,
+          market_key: e.market_key ?? null,
+          outcome_name: e.outcome_name ?? null,
+          description: e.description ?? null,
+          point: e.point ?? null,
+          price: e.price ?? null,
+          observed_at: e.market_last_update || e.bookmaker_last_update || e.captured_at || null,
+        };
+        obsName.push(provider);
+        obsText.push(JSON.stringify(summary));
+        obsValue.push("{}");
+        obsChecksum.push(snapshot.hash);
+
         snapId.push(snapshot.id);
         snapProvider.push(snapshot.provider);
         snapClass.push(str(e.source_class || e.source_tier || "SPORTSBOOK_FEED"));
@@ -324,15 +336,10 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
         snapPayload.push(snapshot.payload);
         snapHash.push(snapshot.hash);
 
+        // The candidate and source snapshot already retain all entity data.
+        // This table is the relationship only; avoid another JSON copy per link.
         linkSnapId.push(snapshot.id);
-        linkEntities.push(JSON.stringify({
-          official_event_id: row.official_event_id ?? null,
-          canonical_event_id: row.canonical_event_id ?? null,
-          home_team: row.home_team ?? null,
-          away_team: row.away_team ?? null,
-          bookmaker: e.bookmaker ?? null,
-          market_key: e.market_key ?? null,
-        }));
+        linkEntities.push("{}");
       }
 
       await tx`
