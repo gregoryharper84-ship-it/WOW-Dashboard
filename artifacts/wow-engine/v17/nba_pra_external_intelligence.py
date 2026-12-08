@@ -120,10 +120,24 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
             )
 
     if pp_line is not None:
+        extracted_rows = payload.get("extracted_board_rows")
+        expected_rows = payload.get("expected_board_rows")
+        try:
+            extracted_n = int(extracted_rows) if extracted_rows is not None else None
+            expected_n = int(expected_rows) if expected_rows is not None else None
+        except (TypeError, ValueError):
+            extracted_n = None
+            expected_n = None
         board = _layer(
             "PrizePicks board intelligence",
             STATUS_COMPLETE,
-            evidence={"prizepicks_line": pp_line, "player": payload.get("player"), "stat_type": "PRA"},
+            evidence={
+                "prizepicks_line": pp_line,
+                "player": payload.get("player"),
+                "stat_type": "PRA",
+                "extracted_board_rows": extracted_n,
+                "expected_board_rows": expected_n,
+            },
         )
     else:
         board = _layer(
@@ -185,7 +199,7 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
         row for row in lines
         if row.get("more_american") is not None and row.get("less_american") is not None
     ]
-    by_line: dict[float, list[dict[str, Any]]] = {}
+    by_line: dict[float, dict[str, dict[str, Any]]] = {}
     for row in two_way:
         p_more = _american_to_implied(float(row["more_american"]))
         p_less = _american_to_implied(float(row["less_american"]))
@@ -195,29 +209,35 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
         if total <= 0:
             continue
         line_key = float(row["line"])
-        by_line.setdefault(line_key, []).append(
-            {
-                "book": row["book"],
-                "line": line_key,
-                "no_vig_more": p_more / total,
-                "no_vig_less": p_less / total,
-            }
-        )
+        book_key = str(row["book"]).strip().casefold()
+        if not book_key:
+            continue
+        # One current quote per normalized sportsbook identity within an exact line.
+        by_line.setdefault(line_key, {})[book_key] = {
+            "book": row["book"],
+            "line": line_key,
+            "no_vig_more": p_more / total,
+            "no_vig_less": p_less / total,
+            "retrieved_at": row.get("retrieved_at"),
+        }
 
-    # Consensus is only valid across books quoting the same exact line.
+    # Consensus is only valid across distinct books quoting the same exact line.
     target_line = pp_line if pp_line is not None else current_line
     consensus_rows: list[dict[str, Any]] = []
     consensus_line = None
     if target_line is not None and target_line in by_line:
-        consensus_rows = by_line[target_line]
+        consensus_rows = list(by_line[target_line].values())
         consensus_line = target_line
     else:
         # Prefer the most-populated exact-line cohort; never blend mismatched lines.
         ranked = sorted(by_line.items(), key=lambda item: (-len(item[1]), item[0]))
         if ranked:
-            consensus_line, consensus_rows = ranked[0]
+            consensus_line, cohort = ranked[0]
+            consensus_rows = list(cohort.values())
 
-    mismatched_books = sum(len(rows) for line, rows in by_line.items() if line != consensus_line)
+    mismatched_books = sum(
+        len(rows) for line, rows in by_line.items() if line != consensus_line
+    )
     if consensus_line is not None and len(consensus_rows) >= 2:
         avg_more = sum(float(r["no_vig_more"]) for r in consensus_rows) / len(consensus_rows)
         consensus = _layer(
@@ -226,6 +246,7 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
             evidence={
                 "exact_line": consensus_line,
                 "books": len(consensus_rows),
+                "distinct_sportsbooks": len(consensus_rows),
                 "consensus_no_vig_more": avg_more,
                 "consensus_no_vig_less": 1.0 - avg_more,
                 "per_book": consensus_rows,
@@ -241,6 +262,7 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
             evidence={
                 "exact_line": consensus_line,
                 "books": len(consensus_rows),
+                "distinct_sportsbooks": len(consensus_rows),
                 "per_book": consensus_rows,
                 "excluded_mismatched_line_quotes": mismatched_books,
                 "market_evidence_not_governed_probability": True,

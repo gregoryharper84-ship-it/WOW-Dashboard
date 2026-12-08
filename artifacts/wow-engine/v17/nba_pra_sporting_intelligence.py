@@ -334,13 +334,40 @@ def build_pace_and_efficiency_layers(
     positional_status = STATUS_COMPLETE if pos is not None else STATUS_NOT_VERIFIED
 
     pace_adj = None
+    historical_baseline_pace = None
+    pace_normalized_baseline = None
+    pace_status = STATUS_NOT_VERIFIED
+    pace_blocker = "PRA_PACE_EVIDENCE_MISSING"
     if normalized and pace_team is not None and pace_league > 0:
-        baseline = mean(float(g["pra"]) for g in _window(normalized, min(10, len(normalized))))
-        expected_pace = pace_team if pace_opp is None else (pace_team + pace_opp) / 2.0
-        pace_adj = baseline * (expected_pace / pace_league)
-        pace_status = STATUS_COMPLETE if pace_opp is not None else STATUS_PARTIAL
-    else:
-        pace_status = STATUS_NOT_VERIFIED
+        window = _window(normalized, min(10, len(normalized)))
+        paced_games = [
+            g for g in window
+            if _f(g.get("team_pace")) is not None and float(g["team_pace"]) > 0
+        ]
+        if paced_games:
+            # Normalize each historical PRA observation to league pace before
+            # applying upcoming expected pace (avoid double-counting game pace).
+            normalized_pras = [
+                float(g["pra"]) * (pace_league / float(g["team_pace"]))
+                for g in paced_games
+            ]
+            historical_baseline_pace = mean(float(g["team_pace"]) for g in paced_games)
+            pace_normalized_baseline = mean(normalized_pras)
+            expected_pace = pace_team if pace_opp is None else (pace_team + pace_opp) / 2.0
+            pace_adj = pace_normalized_baseline * (expected_pace / pace_league)
+            if pace_opp is not None and len(paced_games) == len(window):
+                pace_status = STATUS_COMPLETE
+                pace_blocker = None
+            else:
+                pace_status = STATUS_PARTIAL
+                pace_blocker = (
+                    "PRA_PACE_OPPONENT_MISSING"
+                    if pace_opp is None
+                    else "PRA_PACE_HISTORICAL_BASELINE_PARTIAL"
+                )
+        else:
+            pace_status = STATUS_NOT_COMPLETED
+            pace_blocker = "PRA_PACE_HISTORICAL_BASELINE_MISSING"
 
     return {
         "offensive_efficiency": _layer(
@@ -368,10 +395,12 @@ def build_pace_and_efficiency_layers(
                 "team_pace": pace_team,
                 "opponent_pace": pace_opp,
                 "league_pace": pace_league,
+                "historical_baseline_pace": historical_baseline_pace,
+                "pace_normalized_pra_baseline": pace_normalized_baseline,
                 "pace_adjusted_pra_projection": pace_adj,
                 "research_only_not_probability": True,
             },
-            blocker=None if pace_status != STATUS_NOT_VERIFIED else "PRA_PACE_EVIDENCE_MISSING",
+            blocker=pace_blocker,
         ),
     }
 

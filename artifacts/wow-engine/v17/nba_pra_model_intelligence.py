@@ -186,6 +186,24 @@ def score_directional_candidate(
     }
 
 
+def _validate_candidate_payload_leakage_contract(candidate_payload: Mapping[str, Any]) -> None:
+    """Reject research payloads that do not preserve the fitted leakage contract.
+
+    ``derive_candidate_payload`` already enforces these flags for artifact
+    derivation; this entry point must not accept arbitrary mappings that flip
+    them off and still mark scoring COMPLETE.
+    """
+    fit_contract = candidate_payload.get("fit_contract")
+    if not isinstance(fit_contract, Mapping):
+        raise NBAPraModelIntelligenceError("PRA_MODEL_FIT_CONTRACT_MISSING")
+    if fit_contract.get("whole_event_chronological_split") is not True:
+        raise NBAPraModelIntelligenceError("PRA_MODEL_FIT_CONTRACT_CHRONOLOGY_INVALID")
+    if fit_contract.get("strictly_prior_residuals") is not True:
+        raise NBAPraModelIntelligenceError("PRA_MODEL_FIT_CONTRACT_PRIOR_RESIDUALS_INVALID")
+    if fit_contract.get("untouched_test_required") is not True:
+        raise NBAPraModelIntelligenceError("PRA_MODEL_FIT_CONTRACT_HOLDOUT_INVALID")
+
+
 def score_all_directional_candidates(
     candidates: Sequence[Mapping[str, Any]],
     *,
@@ -203,6 +221,24 @@ def score_all_directional_candidates(
             "fitted_model_candidates_requested": len(rows),
             "scores": [],
             "failure_class": "MODEL_UNAVAILABLE",
+            "calibrated_probability": None,
+            "calibrated_lower_bound": None,
+            "probability_publishable": False,
+            "rank_eligible": False,
+            "can_execute": False,
+        }
+
+    try:
+        _validate_candidate_payload_leakage_contract(candidate_payload)
+    except NBAPraModelIntelligenceError as exc:
+        return {
+            "status": STATUS_NOT_COMPLETED,
+            "blocker": exc.code,
+            "fitted_model_candidates_scored": 0,
+            "fitted_model_candidates_requested": len(rows),
+            "scores": [],
+            "errors": [{"blocker": exc.code, "message": str(exc)}],
+            "failure_class": "MODEL_INPUTS_INSUFFICIENT",
             "calibrated_probability": None,
             "calibrated_lower_bound": None,
             "probability_publishable": False,
@@ -228,16 +264,24 @@ def score_all_directional_candidates(
             )
             continue
         try:
-            scores.append(
-                score_directional_candidate(
-                    candidate_payload,
-                    player=player,
-                    exact_line=line,
-                    direction=direction,
-                    simulation_count=simulation_count,
-                    seed=seed + index,
-                )
+            scored = score_directional_candidate(
+                candidate_payload,
+                player=player,
+                exact_line=line,
+                direction=direction,
+                simulation_count=simulation_count,
+                seed=seed + index,
             )
+            # Preserve candidate matchup identity for per-player opponent adjustment.
+            opponent_id = str(row.get("opponent_id") or "").strip() or None
+            event_id = str(row.get("event_id") or "").strip() or None
+            if opponent_id:
+                scored["opponent_id"] = opponent_id
+            if event_id:
+                scored["event_id"] = event_id
+            if isinstance(row.get("opponent_adjustment"), Mapping):
+                scored["opponent_adjustment"] = dict(row["opponent_adjustment"])
+            scores.append(scored)
         except NBAPraModelIntelligenceError as exc:
             errors.append(
                 {
@@ -291,10 +335,41 @@ def _opponent_adjustment_factor(adjustment: Mapping[str, Any] | None) -> tuple[f
     return None, evidence
 
 
+def _resolve_row_opponent_adjustment(
+    row: Mapping[str, Any],
+    *,
+    opponent_adjustment: Mapping[str, Any] | None,
+    opponent_adjustments: Mapping[str, Any] | None,
+    unique_players: set[str],
+) -> tuple[float | None, dict[str, Any]]:
+    """Bind opponent evidence to the candidate's own matchup identity only."""
+    player = str(row.get("player") or "").strip()
+    if isinstance(row.get("opponent_adjustment"), Mapping):
+        return _opponent_adjustment_factor(row.get("opponent_adjustment"))
+    if isinstance(opponent_adjustments, Mapping) and player:
+        keyed = opponent_adjustments.get(player)
+        if isinstance(keyed, Mapping):
+            return _opponent_adjustment_factor(keyed)
+        # Optional composite key player|opponent_id or player|event_id.
+        opponent_id = str(row.get("opponent_id") or "").strip()
+        event_id = str(row.get("event_id") or "").strip()
+        for key in (
+            f"{player}|{opponent_id}" if opponent_id else None,
+            f"{player}|{event_id}" if event_id else None,
+        ):
+            if key and isinstance(opponent_adjustments.get(key), Mapping):
+                return _opponent_adjustment_factor(opponent_adjustments[key])
+    # Singular slate-wide adjustment is only valid when every scored player matches.
+    if isinstance(opponent_adjustment, Mapping) and len(unique_players) == 1 and player in unique_players:
+        return _opponent_adjustment_factor(opponent_adjustment)
+    return None, {}
+
+
 def build_distribution_and_risk_layers(
     batch: Mapping[str, Any],
     *,
     opponent_adjustment: Mapping[str, Any] | None = None,
+    opponent_adjustments: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     scores = batch.get("scores") if isinstance(batch.get("scores"), list) else []
     if not scores:
@@ -331,15 +406,27 @@ def build_distribution_and_risk_layers(
     distributions = []
     failure_paths = []
     tails = []
-    factor, adj_evidence = _opponent_adjustment_factor(opponent_adjustment)
+    unique_players = {
+        str(row.get("player") or "").strip()
+        for row in scores
+        if isinstance(row, Mapping) and str(row.get("player") or "").strip()
+    }
     for row in scores:
         if not isinstance(row, Mapping):
             continue
         mean_v = _f(row.get("simulated_mean"))
+        factor, adj_evidence = _resolve_row_opponent_adjustment(
+            row,
+            opponent_adjustment=opponent_adjustment,
+            opponent_adjustments=opponent_adjustments,
+            unique_players=unique_players,
+        )
         unadjusted = {
             "player": row.get("player"),
             "direction": row.get("direction"),
             "exact_line": row.get("exact_line"),
+            "event_id": row.get("event_id"),
+            "opponent_id": row.get("opponent_id"),
             "simulated_mean": mean_v,
             "component_means": row.get("component_means"),
             "opponent_adjusted": False,
@@ -351,6 +438,7 @@ def build_distribution_and_risk_layers(
                     **unadjusted,
                     "simulated_mean": mean_v * factor,
                     "opponent_adjustment_factor": factor,
+                    "opponent_adjustment": adj_evidence,
                     "opponent_adjusted": True,
                 }
             )
@@ -358,6 +446,7 @@ def build_distribution_and_risk_layers(
             {
                 "player": row.get("player"),
                 "direction": row.get("direction"),
+                "exact_line": row.get("exact_line"),
                 "P(MORE)": row.get("P(MORE)"),
                 "P(LESS)": row.get("P(LESS)"),
                 "P(PUSH)": row.get("P(PUSH)"),
@@ -368,6 +457,7 @@ def build_distribution_and_risk_layers(
             {
                 "player": row.get("player"),
                 "direction": row.get("direction"),
+                "exact_line": row.get("exact_line"),
                 "failure_path_mass": row.get("failure_path_mass"),
             }
         )
@@ -375,6 +465,7 @@ def build_distribution_and_risk_layers(
             {
                 "player": row.get("player"),
                 "direction": row.get("direction"),
+                "exact_line": row.get("exact_line"),
                 "tail_risk_gap_to_line": row.get("tail_risk_gap_to_line"),
                 "simulated_p10": row.get("simulated_p10"),
                 "simulated_p90": row.get("simulated_p90"),
@@ -387,17 +478,33 @@ def build_distribution_and_risk_layers(
         disagreement = max(raw_probs) - min(raw_probs)
 
     status = STATUS_COMPLETE if batch.get("status") == STATUS_COMPLETE else STATUS_PARTIAL
-    if factor is not None and adjusted_projections:
+    scored_count = len(unadjusted_projections)
+    if adjusted_projections and len(adjusted_projections) == scored_count:
         opponent_layer = _layer(
             "Opponent-adjusted statistical projections",
             status,
             evidence={
                 "projections": adjusted_projections,
                 "unadjusted_projections": unadjusted_projections,
-                "opponent_adjustment": adj_evidence,
+                "adjusted_count": len(adjusted_projections),
+                "unadjusted_count": scored_count - len(adjusted_projections),
                 "research_only_not_probability": True,
             },
             notes="Opponent-adjusted research projections; never calibrated or publishable probability.",
+        )
+    elif adjusted_projections:
+        opponent_layer = _layer(
+            "Opponent-adjusted statistical projections",
+            STATUS_PARTIAL,
+            evidence={
+                "projections": adjusted_projections,
+                "unadjusted_projections": unadjusted_projections,
+                "adjusted_count": len(adjusted_projections),
+                "unadjusted_count": scored_count - len(adjusted_projections),
+                "research_only_not_probability": True,
+            },
+            blocker="PRA_OPPONENT_ADJUSTMENT_PARTIAL",
+            notes="Only candidates with matching player/event/opponent adjustment evidence are opponent-adjusted.",
         )
     else:
         opponent_layer = _layer(
@@ -405,7 +512,6 @@ def build_distribution_and_risk_layers(
             STATUS_NOT_COMPLETED,
             evidence={
                 "unadjusted_projections": unadjusted_projections,
-                "opponent_adjustment": adj_evidence,
                 "research_only_raw_simulation": True,
             },
             blocker="PRA_OPPONENT_ADJUSTMENT_MISSING",
@@ -570,10 +676,16 @@ def build_model_intelligence_pack(bundle: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(bundle.get("opponent_adjustment"), Mapping)
         else None
     )
+    opponent_adjustments = (
+        bundle.get("opponent_adjustments")
+        if isinstance(bundle.get("opponent_adjustments"), Mapping)
+        else None
+    )
     layers.update(
         build_distribution_and_risk_layers(
             batch,
             opponent_adjustment=opponent_adjustment,
+            opponent_adjustments=opponent_adjustments,
         )
     )
     layers.update(_blocked_calibration_layers())

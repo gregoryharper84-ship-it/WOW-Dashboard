@@ -59,11 +59,44 @@ def _flatten_layers(*packs: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _board_extraction_score(external: Mapping[str, Any]) -> dict[str, Any]:
+    """Coverage comes only from evidenced extracted/expected board rows.
+
+    A lone PrizePicks line cannot certify a hard-coded 90/90 slate extraction.
+    """
     layers = external.get("layers") if isinstance(external.get("layers"), Mapping) else {}
     board = layers.get("prizepicks_board_intelligence") if isinstance(layers, Mapping) else None
-    if isinstance(board, Mapping) and board.get("status") == "COMPLETE":
-        return {"board_extraction": "90/90", "status": "COMPLETE"}
-    return {"board_extraction": "0/90", "status": str((board or {}).get("status") or "NOT_RETRIEVED")}
+    evidence = board.get("evidence") if isinstance(board, Mapping) else None
+    evidence = evidence if isinstance(evidence, Mapping) else {}
+    extracted = evidence.get("extracted_board_rows")
+    expected = evidence.get("expected_board_rows")
+    try:
+        extracted_n = int(extracted) if extracted is not None else None
+        expected_n = int(expected) if expected is not None else None
+    except (TypeError, ValueError):
+        extracted_n = None
+        expected_n = None
+    if (
+        isinstance(board, Mapping)
+        and board.get("status") == "COMPLETE"
+        and extracted_n is not None
+        and expected_n is not None
+        and expected_n > 0
+        and 0 <= extracted_n <= expected_n
+    ):
+        status = "COMPLETE" if extracted_n == expected_n else "PARTIAL"
+        return {
+            "board_extraction": f"{extracted_n}/{expected_n}",
+            "status": status,
+            "extracted_board_rows": extracted_n,
+            "expected_board_rows": expected_n,
+        }
+    return {
+        "board_extraction": "unknown",
+        "status": str((board or {}).get("status") or "NOT_RETRIEVED"),
+        "extracted_board_rows": extracted_n,
+        "expected_board_rows": expected_n,
+        "blocker": "PRA_BOARD_EXTRACTION_COVERAGE_UNEVIDENCED",
+    }
 
 
 def assess_pra_intelligence_utilization(bundle: Mapping[str, Any]) -> dict[str, Any]:
@@ -90,16 +123,21 @@ def assess_pra_intelligence_utilization(bundle: Mapping[str, Any]) -> dict[str, 
     sporting = build_sporting_intelligence_pack(sporting_in)
     external = build_external_intelligence_pack(external_in)
 
-    # Pass sporting opponent evidence into the model pack so opponent-adjusted
-    # projections cannot claim COMPLETE from unadjusted residual means alone.
+    # Pass sporting opponent evidence keyed to the sporting player only so a
+    # multi-player scoring batch cannot inherit another matchup's adjustment.
     model_payload = dict(model_in)
-    if "opponent_adjustment" not in model_payload:
-        model_payload["opponent_adjustment"] = {
-            "opponent_allowed_pra": sporting_in.get("opponent_allowed_pra"),
-            "baseline_pra": sporting_in.get("baseline_pra"),
-            "opponent_defensive_rating": sporting_in.get("opponent_defensive_rating"),
-            "league_average_defensive_rating": sporting_in.get("league_average_defensive_rating"),
-        }
+    sporting_player = str(sporting_in.get("player") or "").strip()
+    sporting_adj = {
+        "opponent_allowed_pra": sporting_in.get("opponent_allowed_pra"),
+        "baseline_pra": sporting_in.get("baseline_pra"),
+        "opponent_defensive_rating": sporting_in.get("opponent_defensive_rating"),
+        "league_average_defensive_rating": sporting_in.get("league_average_defensive_rating"),
+    }
+    if "opponent_adjustments" not in model_payload and sporting_player:
+        model_payload["opponent_adjustments"] = {sporting_player: sporting_adj}
+    if "opponent_adjustment" not in model_payload and sporting_player:
+        # Singular form remains valid only when the scored slate is that one player.
+        model_payload["opponent_adjustment"] = sporting_adj
     model = build_model_intelligence_pack(model_payload)
 
     flat = _flatten_layers(sporting, external, model)

@@ -309,7 +309,10 @@ def test_model_pack_completes_opponent_adjusted_only_with_adjustment_evidence():
     assert layer["status"] in {"COMPLETE", "PARTIAL"}
     assert layer["blocker"] is None
     assert layer["evidence"]["projections"][0]["opponent_adjusted"] is True
-    assert layer["evidence"]["opponent_adjustment"]["adjustment_basis"] == "OPPONENT_ALLOWED_PRA_VS_BASELINE"
+    assert (
+        layer["evidence"]["projections"][0]["opponent_adjustment"]["adjustment_basis"]
+        == "OPPONENT_ALLOWED_PRA_VS_BASELINE"
+    )
 
 
 def test_model_pack_reports_blocked_specialist_without_artifact():
@@ -347,7 +350,7 @@ def test_orchestrator_marks_previous_market_only_top10_not_fully_qualified():
         }
     )
     assert result["overall_verdict"] == VERDICT_NOT_FULLY_QUALIFIED
-    assert result["summary"]["board_extraction"] == "90/90"
+    assert result["summary"]["board_extraction"] == "unknown"
     assert result["summary"]["fitted_model_candidates_scored"] == "0/10"
     assert result["summary"]["high_confidence_props_qualified"] == "0/10"
     assert result["summary"]["incomplete_layers_n"] > 0
@@ -491,3 +494,138 @@ def test_score_batch_rejects_degenerate_identity_without_inventing_probability()
     assert out["fitted_model_candidates_scored"] == 0
     assert out["errors"]
     assert out["calibrated_lower_bound"] is None
+
+
+def test_score_batch_rejects_leaky_fit_contract():
+    payload = _candidate_payload()
+    payload["fit_contract"] = {
+        "whole_event_chronological_split": False,
+        "strictly_prior_residuals": False,
+        "untouched_test_required": False,
+    }
+    out = score_all_directional_candidates(
+        [{"player": "Test Player", "direction": "MORE", "line": 31.5}],
+        candidate_payload=payload,
+        simulation_count=MIN_STANDARD_SIMULATIONS,
+    )
+    assert out["fitted_model_candidates_scored"] == 0
+    assert out["status"] == "NOT_COMPLETED"
+    assert out["blocker"] == "PRA_MODEL_FIT_CONTRACT_CHRONOLOGY_INVALID"
+
+
+def test_no_vig_consensus_dedupes_duplicate_sportsbook_rows():
+    pack = build_external_intelligence_pack(
+        {
+            "market": {
+                "prizepicks_line": 32.5,
+                "sportsbook_lines": [
+                    {"book": "A", "line": 32.5, "more_american": -110, "less_american": -110},
+                    {"book": "A", "line": 32.5, "more_american": -120, "less_american": +100},
+                    {"book": "B", "line": 32.5, "more_american": -105, "less_american": -115},
+                ],
+            },
+            "feeds": {},
+        }
+    )
+    consensus = pack["layers"]["sportsbook_consensus_and_no_vig_probabilities"]
+    assert consensus["status"] == "COMPLETE"
+    assert consensus["evidence"]["books"] == 2
+    assert consensus["evidence"]["distinct_sportsbooks"] == 2
+
+
+def test_opponent_adjustment_is_scoped_per_player_matchup():
+    pack = build_model_intelligence_pack(
+        {
+            "candidates": [
+                {"player": "Test Player", "direction": "MORE", "line": 31.5, "opponent_id": "OPP-A"},
+                {"player": "Other Player", "direction": "MORE", "line": 28.5, "opponent_id": "OPP-B"},
+            ],
+            "candidate_payload": {
+                **_candidate_payload(),
+                "player_means": {
+                    "Test Player": {"points": 20.0, "rebounds": 7.0, "assists": 5.0},
+                    "Other Player": {"points": 18.0, "rebounds": 6.0, "assists": 4.0},
+                },
+            },
+            "simulation_count": MIN_STANDARD_SIMULATIONS,
+            "opponent_adjustments": {
+                "Test Player": {"opponent_allowed_pra": 34.0, "baseline_pra": 32.0},
+            },
+        }
+    )
+    layer = pack["layers"]["opponent_adjusted_statistical_projections"]
+    assert pack["scoring_batch"]["fitted_model_candidates_scored"] == 2
+    assert layer["status"] == "PARTIAL"
+    assert layer["blocker"] == "PRA_OPPONENT_ADJUSTMENT_PARTIAL"
+    assert layer["evidence"]["adjusted_count"] == 1
+    assert layer["evidence"]["unadjusted_count"] == 1
+    adjusted_players = {row["player"] for row in layer["evidence"]["projections"]}
+    assert adjusted_players == {"Test Player"}
+
+
+def test_distribution_and_risk_rows_preserve_exact_line():
+    pack = build_model_intelligence_pack(
+        {
+            "candidates": [
+                {"player": "Test Player", "direction": "MORE", "line": 30.5},
+                {"player": "Test Player", "direction": "MORE", "line": 32.5},
+            ],
+            "candidate_payload": _candidate_payload(),
+            "simulation_count": MIN_STANDARD_SIMULATIONS,
+        }
+    )
+    distributions = pack["layers"]["individual_pra_probability_distribution"]["evidence"]["distributions"]
+    lines = sorted(float(row["exact_line"]) for row in distributions)
+    assert lines == [30.5, 32.5]
+    failures = pack["layers"]["quantified_failure_path_modeling"]["evidence"]["failure_paths"]
+    assert sorted(float(row["exact_line"]) for row in failures) == [30.5, 32.5]
+    tails = pack["layers"]["tail_risk_modeling"]["evidence"]["tails"]
+    assert sorted(float(row["exact_line"]) for row in tails) == [30.5, 32.5]
+
+
+def test_pace_adjustment_normalizes_historical_game_pace():
+    games = []
+    for _ in range(10):
+        games.append(
+            {
+                "points": 20.0,
+                "rebounds": 10.0,
+                "assists": 5.0,
+                "minutes": 32.0,
+                "team_pace": 110.0,
+            }
+        )
+    pack = build_sporting_intelligence_pack(
+        {
+            "exact_line": 35.0,
+            "direction": "MORE",
+            "prior_games": games,
+            "team_pace": 110.0,
+            "opponent_pace": 110.0,
+            "league_pace": 100.0,
+        }
+    )
+    pace = pack["layers"]["pace_adjusted_projections"]
+    assert pace["status"] == "COMPLETE"
+    # Observed PRA mean is 35 at pace 110; normalize to league 100 => 35*(100/110),
+    # then scale by expected pace 110 => back to 35 (no double-count).
+    assert abs(float(pace["evidence"]["pace_adjusted_pra_projection"]) - 35.0) < 1e-9
+    assert abs(float(pace["evidence"]["historical_baseline_pace"]) - 110.0) < 1e-9
+
+
+def test_board_extraction_requires_evidenced_row_counts():
+    result = assess_pra_intelligence_utilization(
+        {
+            "sporting": {"exact_line": 32.5, "direction": "MORE", "prior_games": []},
+            "external": {
+                "market": {
+                    "prizepicks_line": 32.5,
+                    "extracted_board_rows": 90,
+                    "expected_board_rows": 90,
+                },
+                "feeds": {},
+            },
+            "model": {"candidates": [], "candidate_payload": None},
+        }
+    )
+    assert result["summary"]["board_extraction"] == "90/90"
