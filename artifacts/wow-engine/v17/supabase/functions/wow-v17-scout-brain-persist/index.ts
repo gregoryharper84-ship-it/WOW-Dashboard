@@ -323,7 +323,10 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
         };
         obsName.push(provider);
         obsText.push(JSON.stringify(summary));
-        obsValue.push(JSON.stringify(e));
+        obsValue.push(JSON.stringify({
+          source_snapshot_id: snapshot.id,
+          payload_hash: snapshot.hash,
+        }));
         obsChecksum.push(snapshot.hash);
 
         snapId.push(snapshot.id);
