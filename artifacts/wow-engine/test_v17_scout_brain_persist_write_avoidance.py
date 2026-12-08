@@ -125,3 +125,19 @@ def test_candidate_upsert_is_guarded_in_edge_and_direct_paths():
         assert "wow_scout.candidates.can_execute is distinct from false" in guard
 
     assert "inserted_row and inserted_row[0]" in direct
+
+def test_edge_market_observation_text_is_compact_and_uses_source_snapshot_hash():
+    edge = EDGE_FUNCTION.read_text(encoding="utf-8")
+    direct = DIRECT_PERSISTENCE.read_text(encoding="utf-8")
+
+    assert "obsText.push(JSON.stringify(summary));" in edge
+    assert "obsValue.push(JSON.stringify(e));" in edge
+    assert "obsChecksum.push(snapshot.hash);" in edge
+    assert "obsText.push(text);" not in edge
+    assert "source_snapshot_id" in edge
+    assert "payload_hash" in edge
+
+    assert '"source_snapshot_id": snapshot_id' in direct
+    assert '"payload_hash": payload_hash' in direct
+    assert '"MARKET_EVIDENCE", text, json.dumps(e), False, False, payload_hash' in direct
+
