@@ -42,6 +42,7 @@ from v17.prop_lifecycle_autopilot_runtime import (
     enrich_calibrator_candidate_health,
 )
 from v17.prop_operator_summary import summarize_prop_routes
+from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_production_registration import (
     PropProductionRegistrationAuditRequest,
     run_prop_production_registration_audit,
@@ -148,7 +149,7 @@ def _settled_prediction_ids(db: Any, prediction_ids: list[str]) -> set[str]:
 
 
 def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str, Any]:
-    rows = _paginate(
+    rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
         .select(
             "prediction_id,event_id,event_start_time,model_timestamp,locked_at,player,stat_type,line,"
@@ -157,7 +158,8 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
         )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
-        .eq("model_provider_identity", PROVIDER)
+        .eq("model_provider_identity", PROVIDER),
+        page_size=PAGE_SIZE,
     )
 
     eligible: list[dict[str, Any]] = []
@@ -292,14 +294,15 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
                   for row in active if row.get("model_artifact_version")}
     if not identities:
         return frozenset()
-    rows = _paginate(
+    rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
-        .select("event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
+        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
         .eq("evidence_source_kind", FORWARD_EVIDENCE_KIND)
-        .gt("event_start_time", now.isoformat())
+        .gt("event_start_time", now.isoformat()),
+        page_size=PAGE_SIZE,
     )
     directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
     for row in rows:
