@@ -204,7 +204,7 @@ def build_frozen(calibrator_id: str, registration: Mapping[str, Any], candidate:
             "registration_id": registration["registration_id"], "candidate_id": registration["candidate_id"],
             "model_artifact_version": registration["model_artifact_version"],
             "artifact_checksum": registration["artifact_checksum"],
-            "candidate_calibrator_method": calibrator.get("method"),
+            "candidate_calibrator_method": candidate["calibrator_payload"].get("method"),
         },
         "fit": {
             "block": "CANDIDATE_CHRONOLOGICAL_CALIBRATION_BLOCK",
@@ -275,6 +275,91 @@ def build_holdout_replay(replay_id: str, registration: Mapping[str, Any], candid
         "probability_publishable": False,
         "can_execute": False,
     }
+    return document
+
+
+NHL_HOLDOUT_REPLAY_ID = "NHL_HOLDOUT_REPLAY_V1"
+NHL_HOLDOUT_REPLAY_DECISION = "OWNER_2026_12_08_NHL_HOLDOUT_CONDITIONAL_PROVENANCE"
+
+
+def build_nhl_holdout_replay(registration: Mapping[str, Any], candidate: Mapping[str, Any],
+                             source_rows: Sequence[Mapping[str, Any]],
+                             frozen_bound: Mapping[str, Any]) -> dict[str, Any]:
+    """Offline only: accept exactly the original, uniquely identified fit corpus.
+
+    Supply one original immutable training-row version per official event, not
+    an arbitrary latest-version export. Matching metrics or coefficients alone
+    cannot establish the original manifest identity. Nothing is written or
+    pinned to the adapter; the resulting document requires protected acceptance.
+    """
+    from datetime import datetime
+    from v17.candidate_certification_evidence import _hash
+    from v17.nhl_certification_evidence import _validated_row
+
+    family = "NHL_REGULAR_SEASON_LOGISTIC_V1"
+    if (registration.get("sport") != "NHL" or registration.get("league") != "NHL"
+            or registration.get("market_family") != "OUTRIGHT_WINNER"
+            or registration.get("model_family") != family
+            or candidate.get("sport") != "NHL" or candidate.get("league") != "NHL"
+            or candidate.get("model_family") != family
+            or any(candidate.get(key) != registration.get(key) for key in (
+                "candidate_id", "model_artifact_version", "artifact_checksum", "training_dataset_hash"))
+            or any(obj.get(flag) is not False for obj in (registration, candidate)
+                   for flag in ("can_execute", "probability_publishable"))):
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_REGISTRATION_MISMATCH")
+    artifact = candidate["artifact_payload"]
+    if _hash(artifact) != registration["artifact_checksum"]:
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_ARTIFACT_DIGEST_MISMATCH")
+    names = tuple(artifact["feature_names"])
+    rows = []
+    for record in source_rows:
+        try:
+            for key in ("event_start_time", "feature_as_of", "created_at"):
+                clock = datetime.fromisoformat(str(record[key]).replace("Z", "+00:00"))
+                if clock.utcoffset() is None:
+                    raise ValueError("naive clock")
+            candidate_clock = datetime.fromisoformat(str(candidate["created_at"]).replace("Z", "+00:00"))
+            if candidate_clock.utcoffset() is None or clock > candidate_clock:
+                raise ValueError("version after fit")
+            if (record.get("sport") != "NHL" or record.get("league") != "NHL"
+                    or record.get("model_family") != family
+                    or record.get("feature_schema_version") != candidate.get("feature_schema_version")):
+                raise ValueError("row identity")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise ForwardBoundCalibratorError("NHL_HOLDOUT_SOURCE_ROW_INVALID") from None
+        row, blockers = _validated_row(record, names)
+        if blockers or row is None:
+            raise ForwardBoundCalibratorError("NHL_HOLDOUT_SOURCE_ROW_INVALID")
+        rows.append(row)
+    rows.sort(key=lambda row: (row.event_start_time, row.event_id))
+    counts = tuple(candidate.get(key) for key in ("training_rows", "calibration_rows", "test_rows"))
+    if (any(type(n) is not int or n <= 0 for n in counts)
+            or sum(counts) != len(rows) or len({r.event_id for r in rows}) != len(rows)
+            or artifact.get("train_end_index") != counts[0]
+            or artifact.get("calibration_end_index") != counts[0] + counts[1]):
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_CORPUS_PARTITION_INVALID")
+    for i in (counts[0], counts[0] + counts[1]):
+        if rows[i - 1].event_start_time >= rows[i].event_start_time:
+            raise ForwardBoundCalibratorError("NHL_HOLDOUT_SPLIT_CLOCK_OVERLAP")
+    actual_hash = binary._dataset_hash(rows, names, family)
+    if actual_hash != registration["training_dataset_hash"]:
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_ORIGINAL_CORPUS_DIGEST_MISMATCH")
+    rebuilt = binary.train_binary_candidate(rows, model_family=family, feature_names=names)
+    if (_hash(rebuilt.artifact_payload) != registration["artifact_checksum"]
+            or _hash(rebuilt.calibrator_payload) != _hash(candidate["calibrator_payload"])):
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_CANDIDATE_REPLAY_MISMATCH")
+    bound = validate_frozen(frozen_bound)
+    if (bound.get("bound_calibrator_id") != NHL_BOUND_CALIBRATOR_ID
+            or any(bound["binding"].get(key) != registration.get(key) for key in (
+                "registration_id", "candidate_id", "model_artifact_version", "artifact_checksum"))):
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_BOUND_REGISTRATION_MISMATCH")
+    fresh = build_frozen(NHL_BOUND_CALIBRATOR_ID, registration, candidate, rows,
+                         fit_dataset_hash=actual_hash)
+    if fresh["bins_sha256"] != bound["bins_sha256"]:
+        raise ForwardBoundCalibratorError("NHL_HOLDOUT_BOUND_REPLAY_MISMATCH")
+    document = build_holdout_replay(NHL_HOLDOUT_REPLAY_ID, registration, candidate, rows,
+                                    fit_dataset_hash=actual_hash)
+    document["owner_decision"] = NHL_HOLDOUT_REPLAY_DECISION
     return document
 
 
