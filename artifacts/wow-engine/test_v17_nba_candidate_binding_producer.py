@@ -22,6 +22,9 @@ from v17.nba_candidate_binding_producer import (
 )
 from v17.nba_team_event_certification_replay import (
     CALIBRATOR_FIELDS,
+    FEATURE_NAMES,
+    FEATURE_SCHEMA_VERSION,
+    MODEL_FAMILY,
     candidate_binding_complete,
     ordered_corpus_manifest_sha256,
 )
@@ -147,23 +150,69 @@ class FakeDB:
         return _Query(self, name)
 
 
+ARTIFACT_CHECKSUM_FIELDS = (
+    "sport", "model_family", "model_artifact_version", "feature_schema_version",
+    "feature_names", "intercept", "coefficients", "means", "scales",
+)
+
+
+def _artifact_payload(**overrides):
+    payload = {
+        "sport": "NBA",
+        "model_family": MODEL_FAMILY,
+        "model_artifact_version": VERSION,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_names": list(FEATURE_NAMES),
+        "intercept": 0.1,
+        "coefficients": [0.01] * len(FEATURE_NAMES),
+        "means": [0.0] * len(FEATURE_NAMES),
+        "scales": [1.0] * len(FEATURE_NAMES),
+        "training_row_count": 100,
+        "holdout_row_count": 30,
+        "train_start_date": "2023-10-01",
+        "train_end_date": "2024-01-01",
+        "holdout_brier": 0.2,
+        "holdout_log_loss": 0.6,
+        "holdout_accuracy": 0.55,
+        "training_dataset_hash": "7" * 64,
+        "training_code_sha": "8" * 64,
+    }
+    payload.update(overrides)
+    checksum_body = {field: payload[field] for field in ARTIFACT_CHECKSUM_FIELDS}
+    payload["artifact_checksum"] = hashlib.sha256(
+        json.dumps(checksum_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return payload
+
+
 def _artifact_row(**overrides):
+    payload_overrides = overrides.pop("artifact_payload", {})
+    payload = _artifact_payload(**payload_overrides)
     row = {
         "artifact_id": "22222222-2222-4222-8222-222222222222",
         "sport": "NBA",
-        "model_family": "NBA_TEAM_EVENT_LOGISTIC",
+        "model_family": MODEL_FAMILY,
         "model_artifact_version": VERSION,
-        "feature_schema_version": "NBA_TEAM_EVENT_V1",
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
-        "artifact_payload": {},
-        "artifact_checksum": "e" * 64,
+        "artifact_payload": payload,
+        "artifact_checksum": payload["artifact_checksum"],
+        "training_row_count": payload["training_row_count"],
+        "train_start_date": payload["train_start_date"],
+        "train_end_date": payload["train_end_date"],
+        "holdout_row_count": payload["holdout_row_count"],
+        "holdout_brier": payload["holdout_brier"],
+        "holdout_log_loss": payload["holdout_log_loss"],
+        "holdout_accuracy": payload["holdout_accuracy"],
+        "promoted": False,
+        "active": False,
+        "certified_at": None,
+        "created_at": "2024-01-04T00:00:00+00:00",
         "calibrator_id": None,
         "ordered_corpus_manifest_sha256": None,
-        "created_at": "2024-01-04T00:00:00+00:00",
     }
     row.update(overrides)
     return row
-
 
 def _calibrator_row(**overrides):
     row = {
