@@ -395,22 +395,41 @@ def test_persist_refuses_tampered_artifact_before_binding():
     assert db.updates == []
 
 
-def test_manifest_binding_surfaces_separate_missing_training_provenance():
-    db = _db(artifact=_artifact_row(
-        artifact_payload={"training_dataset_hash": ""}
-    ))
+@pytest.mark.parametrize(
+    ("payload_overrides", "expected_blocker"),
+    [
+        ({"training_dataset_hash": ""}, "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"),
+        ({"training_code_sha": ""}, "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"),
+        ({"training_code_sha": "not-a-sha256"}, "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"),
+        ({"training_code_manifest": []}, "CANDIDATE_TRAINING_CODE_MANIFEST_MISMATCH"),
+        (
+            {
+                "training_code_manifest": [
+                    {"path": path, "sha256": "f" * 64}
+                    for path in TRAINING_CODE_FILES
+                ],
+            },
+            "CANDIDATE_TRAINING_CODE_MANIFEST_MISMATCH",
+        ),
+    ],
+)
+def test_manifest_binding_refuses_incomplete_training_provenance(
+    payload_overrides, expected_blocker
+):
+    db = _db(artifact=_artifact_row(artifact_payload=payload_overrides))
 
     receipt = persist_candidate_corpus_binding(db, VERSION)
 
-    # The producer owns only the immutable corpus/calibrator binding. It does
-    # not fabricate the separate training-source or training-code provenance.
-    assert receipt["status"] == "BINDING_PERSISTED"
-    assert receipt["artifact_integrity_valid"] is True
-    assert receipt["artifact_provenance_ready"] is False
-    assert "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" in receipt["artifact_provenance_blockers"]
-    assert db.tables[ARTIFACT_TABLE][0]["ordered_corpus_manifest_sha256"] == _reference_manifest(
-        GAME_ROWS, FEATURE_ROWS
-    )
+    assert receipt["status"] == "HOLD"
+    assert receipt["persisted"] is False
+    assert expected_blocker in receipt["blockers"]
+    assert db.updates == []
+    assert db.tables[ARTIFACT_TABLE][0]["ordered_corpus_manifest_sha256"] is None
+    assert db.tables[ARTIFACT_TABLE][0]["calibrator_id"] is None
+
+    candidate = build_candidate_binding_payload(db, VERSION)
+    assert candidate["status"] == "HOLD"
+    assert candidate["candidate"] is None
 
 
 def test_training_dataset_hash_and_ordered_corpus_manifest_remain_distinct():

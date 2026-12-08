@@ -248,6 +248,14 @@ def _resolve(
             artifact_blockers or ["CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"]
         )
         return resolved
+    # Integrity proves the payload matches its checksum; it does not prove
+    # training-source provenance. Never bind a candidate until the replay's
+    # parser confirms that the dataset and training-code commitments are ready.
+    if not artifact_ready:
+        resolved["blockers"].extend(
+            artifact_blockers or ["CANDIDATE_ARTIFACT_PROVENANCE_INCOMPLETE"]
+        )
+        return resolved
     resolved["stored_manifest"] = _text(
         artifact_row.get("ordered_corpus_manifest_sha256")
     ).lower()
