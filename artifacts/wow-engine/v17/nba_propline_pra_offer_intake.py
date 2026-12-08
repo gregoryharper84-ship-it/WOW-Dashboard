@@ -290,16 +290,22 @@ def _recent_games(payload: Any, player: str, team_abbr: str, tip: datetime) -> l
         if values["MIN"] <= 0:
             continue  # did not play: not a prior game for a played-game log
         seen.add(event_id)
+        # PropLine game rows carry both ``team_abbr`` and ``player_team``; their
+        # formats are not documented, so either may carry the lineup abbreviation.
+        team_fields = {k: " ".join(str(game.get(k) or "").split())[:32] for k in ("team_abbr", "player_team")}
         rows.append({"date": start.date().isoformat(), "commence_time": start.isoformat(),
-                     "game_id": f"PROPLINE:{event_id}", "team": str(game.get("player_team") or game.get("team_abbr") or ""),
+                     "team_fields": team_fields,
+                     "game_id": f"PROPLINE:{event_id}", "team": team_fields["team_abbr"] or team_fields["player_team"],
                      "opponent": str(game.get("opponent") or ""), "season": str(game.get("season") or ""),
                      "minutes": float(values["MIN"]), "stat": float(sum(values[c] for c in COMPONENTS)),
                      "components": {c: int(values[c]) for c in COMPONENTS}})
     rows.sort(key=lambda r: (r["commence_time"], r["game_id"]), reverse=True)
     if len(rows) < MIN_PRIOR_GAMES:
         raise _Hold("PROPLINE_RECENT_GAMES_INSUFFICIENT", games_found=len(rows), stats_keys=stats_keys)
-    if rows[0]["team"].upper() != team_abbr.upper():
-        raise _Hold("PLAYER_CURRENT_TEAM_UNVERIFIED")
+    latest = {v.upper() for v in rows[0]["team_fields"].values() if v}
+    if not team_abbr or team_abbr.upper() not in latest:
+        raise _Hold("PLAYER_CURRENT_TEAM_UNVERIFIED", lineup_team=team_abbr[:8],
+                    latest_game_team_fields=rows[0]["team_fields"])
     return rows[:MIN_PRIOR_GAMES]
 
 

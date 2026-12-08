@@ -269,6 +269,27 @@ def test_missing_minutes_or_component_is_not_a_game():
 
 def test_current_team_must_match_lineup_team():
     db, out = _run(games=_games(team="NYK"))
+    hold = out["holds"][0]
+    assert hold["code"] == "PLAYER_CURRENT_TEAM_UNVERIFIED" and db.snapshots.upserts == 0
+    assert hold["lineup_team"] == "ATL" and hold["latest_game_team_fields"] == {"team_abbr": "", "player_team": "NYK"}
+
+
+def test_team_abbr_field_verifies_when_player_team_is_a_full_name():
+    # Production 2026-12-08 17:47Z: offers for ATL starters held on PLAYER_CURRENT_TEAM_UNVERIFIED.
+    games = _games(team="Atlanta Hawks")
+    for g in games["games"]:
+        g["team_abbr"] = "ATL"
+    db, out = _run(games=games)
+    assert out["status"] == "READBACK_VERIFIED" and db.snapshots.upserts == 1
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    assert {b["team"] for b in row["box_score_log"]} == {"ATL"}
+
+
+def test_neither_team_field_matching_still_holds():
+    games = _games(team="Atlanta Hawks")
+    for g in games["games"]:
+        g["team_abbr"] = "NYK"
+    db, out = _run(games=games)
     assert out["holds"][0]["code"] == "PLAYER_CURRENT_TEAM_UNVERIFIED" and db.snapshots.upserts == 0
 
 
