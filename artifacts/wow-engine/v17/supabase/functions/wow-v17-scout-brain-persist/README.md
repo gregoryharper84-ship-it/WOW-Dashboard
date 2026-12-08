@@ -65,13 +65,13 @@ caller.
   keeps the research snapshot plus `evidence_row_count`. The direct Python
   fallback uses the same compact snapshot contract and omits both
   `market_evidence` and transport-only `evidence_slice`.
-- **Observation text is a summary/reference, not another raw JSON copy.**
-  `evidence_text` carries provider/market/selection/price/timestamp plus the
-  deterministic `source_snapshot_id` and `payload_hash`. The checksum is
-  the source payload hash. `evidence_value` remains full for compatibility;
-  the canonical provenance payload also remains in `source_snapshots.payload`.
-  This removes one full evidence serialization from each new observation
-  without changing the existing structured observation value.
+- **Source snapshots are the sole full-payload copy for new market evidence.**
+  `source_snapshots.payload` retains the full immutable evidence. Observation
+  `evidence_text` is a compact readable summary; `evidence_value` contains
+  only `source_snapshot_id` and `payload_hash`. The observation checksum is
+  the same source payload hash, and `candidate_source_links` maps the candidate
+  to the snapshot. This removes two duplicate raw JSON copies from each new
+  observation without changing the source evidence or its deterministic identity.
 - **Direct-writer history insertion is replay-guarded.** It uses
   `INSERT ... SELECT ... WHERE NOT EXISTS` on
   `(candidate_id,research_run_id)`, matching the Edge writer's exact-once
