@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from github_actions_oidc import scout_route_auth_dependency
@@ -42,6 +43,7 @@ from v17.prop_lifecycle_autopilot_runtime import (
     enrich_calibrator_candidate_health,
 )
 from v17.prop_operator_summary import summarize_prop_routes
+from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_production_registration import (
     PropProductionRegistrationAuditRequest,
     run_prop_production_registration_audit,
@@ -148,7 +150,7 @@ def _settled_prediction_ids(db: Any, prediction_ids: list[str]) -> set[str]:
 
 
 def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str, Any]:
-    rows = _paginate(
+    rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
         .select(
             "prediction_id,event_id,event_start_time,model_timestamp,locked_at,player,stat_type,line,"
@@ -157,7 +159,8 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
         )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
-        .eq("model_provider_identity", PROVIDER)
+        .eq("model_provider_identity", PROVIDER),
+        page_size=PAGE_SIZE,
     )
 
     eligible: list[dict[str, Any]] = []
@@ -292,14 +295,15 @@ def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, no
                   for row in active if row.get("model_artifact_version")}
     if not identities:
         return frozenset()
-    rows = _paginate(
+    rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
-        .select("event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
+        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
         .eq("sport", sport)
         .eq("stat_type", stat_type)
         .eq("model_provider_identity", PROVIDER)
         .eq("evidence_source_kind", FORWARD_EVIDENCE_KIND)
-        .gt("event_start_time", now.isoformat())
+        .gt("event_start_time", now.isoformat()),
+        page_size=PAGE_SIZE,
     )
     directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
     for row in rows:
@@ -481,6 +485,7 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
 
 _log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
 SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
+SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
 
 
 def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12) -> dict[str, Any]:
@@ -522,10 +527,24 @@ def install_priority_prop_lifecycle_runtime(
             operation_id="runWowV17PriorityPropSettlement",
         )
         def priority_prop_settlement(req: PriorityPropSettlementRequest):
-            result = settlement_runtime.run_exact_route_settlement(
-                settlement_runtime.ExactRouteSettlementRequest(routes=req.routes, limit=req.limit),
-                db=db_client_fn(),
-            )
+            try:
+                result = settlement_runtime.run_exact_route_settlement(
+                    settlement_runtime.ExactRouteSettlementRequest(routes=req.routes, limit=req.limit),
+                    db=db_client_fn(),
+                )
+            except settlement_runtime.SettlementPersistenceError as exc:
+                # Nothing was settled or held: report the failed boundary as a typed 503.
+                failure = {
+                    "status": "SETTLEMENT_PERSISTENCE_FAILED",
+                    "boundary": exc.boundary,
+                    "error_type": exc.error_type,
+                    "error_code": exc.error_code,
+                    "automatic_certification": False,
+                    "automatic_promotion": False,
+                    "can_execute": False,
+                }
+                _log.warning("%s %s", SETTLEMENT_FAILURE_LOG_PREFIX, json.dumps(failure, sort_keys=True))
+                return JSONResponse(status_code=503, content=failure)
             result["automatic_certification"] = False
             result["automatic_promotion"] = False
             result["can_execute"] = False
