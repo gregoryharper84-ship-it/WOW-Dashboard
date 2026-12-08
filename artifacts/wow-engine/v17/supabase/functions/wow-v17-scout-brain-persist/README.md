@@ -67,11 +67,11 @@ caller.
   `market_evidence` and transport-only `evidence_slice`.
 - **Source snapshots are the sole full-payload copy for new market evidence.**
   `source_snapshots.payload` retains the full immutable evidence. Observation
-  `evidence_text` is a compact readable summary; `evidence_value` contains
-  only `source_snapshot_id` and `payload_hash`. The observation checksum is
-  the same source payload hash, and `candidate_source_links` maps the candidate
-  to the snapshot. This removes two duplicate raw JSON copies from each new
-  observation without changing the source evidence or its deterministic identity.
+  `evidence_text` is a compact readable summary; `evidence_value` is `{}`.
+  The observation checksum remains the source payload hash, and
+  `candidate_source_links` maps the candidate to the snapshot. This removes
+  two duplicate raw JSON copies from each new observation without changing
+  the source evidence or its deterministic identity.
 - **Candidate/source links are relationship rows only.** Their
   `provider_entities` JSONB is `{}`; event identity is retained on the
   candidate, and provider/market details remain in the full source snapshot.
