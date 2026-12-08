@@ -19,6 +19,7 @@ import httpx
 import v17.prop_exact_route_settlement as runtime
 from v17.prop_forward_cohort_runtime import _forward_predictions as legacy_strikeout_forward_predictions
 from v17.prop_universal_forward_evidence import EVIDENCE_SOURCE_KIND, route_key, route_token
+from v17.prediction_keyset_pagination import paginate_by_prediction_id
 
 
 LEGACY_STRIKEOUT_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
@@ -45,8 +46,7 @@ def _eligible_forward_predictions(
     requested_routes: set[tuple[str, str]],
     now: datetime,
 ) -> list[dict[str, Any]]:
-    rows = runtime._paginate(
-        "wow_predictions.select_exact_route_forward_settlement_candidates",
+    rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
         .select(
             "prediction_id,source_snapshot_id,event_id,event_start_time,model_timestamp,locked_at,"
@@ -54,8 +54,8 @@ def _eligible_forward_predictions(
             "model_artifact_checksum,primary_failure_path,evidence_source_kind"
         )
         .eq("model_provider_identity", runtime.PROVIDER)
-        .lt("event_start_time", now.isoformat())
-        .order("event_start_time"),
+        .lt("event_start_time", now.isoformat()),
+        page_size=runtime.PAGE_SIZE,
     )
 
     legacy_ids: set[str] = set()
@@ -81,6 +81,12 @@ def _eligible_forward_predictions(
         elif str(row.get("evidence_source_kind") or "") != EVIDENCE_SOURCE_KIND:
             continue
         eligible.append(row)
+    eligible.sort(
+        key=lambda row: (
+            runtime._aware(row.get("event_start_time")),
+            str(row.get("prediction_id") or ""),
+        )
+    )
     return eligible
 
 
