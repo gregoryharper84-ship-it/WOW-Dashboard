@@ -13,6 +13,7 @@ ordered_corpus_manifest_sha256 or calibrator_id — those remain #3067.
 from __future__ import annotations
 
 import json
+import math
 import os
 from hashlib import sha256
 from typing import Any, Mapping
@@ -21,6 +22,10 @@ CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
 ARTIFACT_TABLE = "wow_basketball_team_event_model_artifacts"
 ARTIFACT_FORMAT = "WOW_BASKETBALL_LOGISTIC_JSON_V1"
+ARTIFACT_CHECKSUM_FIELDS = (
+    "sport", "model_family", "model_artifact_version", "feature_schema_version",
+    "feature_names", "intercept", "coefficients", "means", "scales",
+)
 EMPIRICAL_VERSION = "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1"
 EMPIRICAL_ROUTE_KEY = "NBA.TEAM_EVENT.WINNER"
 ELO_VERSION = "NBA_TEAM_EVENT_ELO_CHALLENGER_FIXED_WINDOW_V1"
@@ -54,6 +59,63 @@ def _require_sha256(value: Any, *, code: str) -> str:
     if len(token) != 64 or any(ch not in "0123456789abcdef" for ch in token):
         raise EmpiricalPersistError(code, token)
     return token
+
+
+def _artifact_payload_checksum(payload: Mapping[str, Any]) -> str:
+    """Recompute the exact nine-field checksum used by the NBA fitted trainer."""
+    missing = [field for field in ARTIFACT_CHECKSUM_FIELDS if field not in payload]
+    if missing:
+        raise EmpiricalPersistError(
+            "EMPIRICAL_PERSIST_ARTIFACT_IDENTITY_INCOMPLETE",
+            ",".join(missing),
+        )
+    feature_names = payload.get("feature_names")
+    coefficients = payload.get("coefficients")
+    means = payload.get("means")
+    scales = payload.get("scales")
+    if not isinstance(feature_names, (list, tuple)) or not feature_names:
+        raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_FEATURES_INVALID")
+    if any(not isinstance(name, str) or not name.strip() for name in feature_names):
+        raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_FEATURES_INVALID")
+    if any(not isinstance(values, (list, tuple)) for values in (coefficients, means, scales)):
+        raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_DIMENSIONS_INVALID")
+    if not (len(feature_names) == len(coefficients) == len(means) == len(scales)):
+        raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_DIMENSIONS_INVALID")
+    numeric_values = [payload.get("intercept"), *coefficients, *means, *scales]
+    for value in numeric_values:
+        if isinstance(value, bool):
+            raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_NUMERIC_INVALID")
+        try:
+            finite = math.isfinite(float(value))
+        except (TypeError, ValueError, OverflowError):
+            finite = False
+        if not finite:
+            raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_NUMERIC_INVALID")
+    for field in ("sport", "model_family", "model_artifact_version", "feature_schema_version"):
+        if not str(payload.get(field) or "").strip():
+            raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_IDENTITY_INCOMPLETE", field)
+    body = {field: payload[field] for field in ARTIFACT_CHECKSUM_FIELDS}
+    try:
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_CHECKSUM_INVALID") from exc
+    return sha256(encoded).hexdigest()
+
+
+def _verify_artifact_payload_checksum(
+    payload: Mapping[str, Any],
+    expected_checksum: str,
+    *,
+    error_code: str,
+) -> str:
+    observed = _artifact_payload_checksum(payload)
+    declared = _require_sha256(
+        payload.get("artifact_checksum"),
+        code="EMPIRICAL_PERSIST_PAYLOAD_CHECKSUM_INVALID",
+    )
+    if observed != expected_checksum or declared != expected_checksum:
+        raise EmpiricalPersistError(error_code)
+    return observed
 
 
 def _require_inert_receipt(receipt: Mapping[str, Any]) -> None:
@@ -103,9 +165,17 @@ def verify_training_receipt_integrity(receipt: Mapping[str, Any]) -> dict[str, A
         version = str(artifact.get("model_artifact_version") or "").strip()
         if version != EMPIRICAL_VERSION:
             raise EmpiricalPersistError("EMPIRICAL_PERSIST_VERSION_MISMATCH", version)
-        payload_checksum = str(payload.get("artifact_checksum") or "").strip().lower()
-        if payload_checksum and payload_checksum != checksum:
-            raise EmpiricalPersistError("EMPIRICAL_PERSIST_PAYLOAD_CHECKSUM_MISMATCH")
+        _verify_artifact_payload_checksum(
+            payload,
+            checksum,
+            error_code="EMPIRICAL_PERSIST_ARTIFACT_CHECKSUM_MISMATCH",
+        )
+        if str(payload.get("sport") or "").upper() != "NBA":
+            raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_SPORT_MISMATCH")
+        if str(payload.get("model_family") or "") != str(artifact.get("model_family") or ""):
+            raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_MODEL_FAMILY_MISMATCH")
+        if str(payload.get("feature_schema_version") or "") != str(artifact.get("feature_schema_version") or ""):
+            raise EmpiricalPersistError("EMPIRICAL_PERSIST_ARTIFACT_SCHEMA_MISMATCH")
     return {
         "status": "RECEIPT_INTEGRITY_VERIFIED",
         "receipt_sha256": declared,
@@ -197,9 +267,11 @@ def persist_nba_empirical_logistic_artifact(
     # coefficient checksum fields the replay recomputes.
     payload["training_dataset_hash"] = dataset_hash
     payload["training_code_sha"] = code_hash
-    if str(payload.get("artifact_checksum") or "").strip().lower() not in {"", checksum}:
-        raise EmpiricalPersistError("EMPIRICAL_PERSIST_PAYLOAD_CHECKSUM_MISMATCH")
-    payload["artifact_checksum"] = checksum
+    _verify_artifact_payload_checksum(
+        payload,
+        checksum,
+        error_code="EMPIRICAL_PERSIST_ARTIFACT_CHECKSUM_MISMATCH",
+    )
 
     sport = "NBA"
     existing = _select_artifact(db, sport=sport, version=version)
@@ -211,6 +283,11 @@ def persist_nba_empirical_logistic_artifact(
         existing_dataset, existing_code = _payload_hashes(existing_payload)
         if str(existing.get("artifact_checksum") or "").lower() != checksum:
             raise EmpiricalPersistError("EMPIRICAL_PERSIST_VERSION_COLLISION", version)
+        _verify_artifact_payload_checksum(
+            existing_payload,
+            checksum,
+            error_code="EMPIRICAL_PERSIST_EXISTING_ARTIFACT_CHECKSUM_MISMATCH",
+        )
         if existing_dataset != dataset_hash or existing_code != code_hash:
             raise EmpiricalPersistError("EMPIRICAL_PERSIST_PROVENANCE_COLLISION", version)
         artifact_id = str(existing.get("artifact_id") or "").strip()
@@ -287,6 +364,11 @@ def persist_nba_empirical_logistic_artifact(
     read_payload = readback.get("artifact_payload")
     if not isinstance(read_payload, Mapping):
         raise EmpiricalPersistError("EMPIRICAL_PERSIST_READBACK_PAYLOAD_INVALID")
+    _verify_artifact_payload_checksum(
+        read_payload,
+        checksum,
+        error_code="EMPIRICAL_PERSIST_READBACK_ARTIFACT_CHECKSUM_MISMATCH",
+    )
     read_dataset, read_code = _payload_hashes(read_payload)
     if read_dataset != dataset_hash or read_code != code_hash:
         raise EmpiricalPersistError("EMPIRICAL_PERSIST_READBACK_PROVENANCE_MISMATCH")
