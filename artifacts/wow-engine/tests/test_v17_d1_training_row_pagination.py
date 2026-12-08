@@ -62,6 +62,7 @@ def test_short_nonempty_pages_continue_until_empty_without_offset():
         None,
         "00000000-0000-0000-0000-000000000002",
         "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000005",
     ]
     assert all(call["limit"] == 4 for call in db.log)
 
