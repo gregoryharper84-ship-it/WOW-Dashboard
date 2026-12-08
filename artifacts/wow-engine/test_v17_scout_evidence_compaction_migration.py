@@ -85,7 +85,7 @@ def test_scout_compaction_runbook_uses_safe_indexed_batch_size():
     doc = (root / "docs" / "scout-historical-evidence-compaction.md").read_text(
         encoding="utf-8"
     )
-    assert "compact_market_evidence_batch(500, false)" in doc
+    assert "compact_market_evidence_batch(750, false)" in doc
     assert "compact_market_evidence_batch(10000, false)" not in doc
     assert "50,000-row attempt exceeded" in doc
     assert "compact_market_evidence_batch(50000, false)" not in doc
