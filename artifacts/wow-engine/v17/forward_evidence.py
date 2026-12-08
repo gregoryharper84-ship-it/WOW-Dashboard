@@ -274,6 +274,8 @@ def resolve_bound_calibrator(db: Any, adapter: Any, registration: Mapping[str, A
 # captured before kick-off and they are the games the registration was judged
 # on, so they stay labelled; the live check still uses captured games only.
 HOLDOUT_REPLAY_DECISION = "GREG_2026_12_08_1958_UTC_HOLDOUT_REPLAY"
+NHL_HOLDOUT_REPLAY_ID = "NHL_HOLDOUT_REPLAY_V1"
+NHL_HOLDOUT_REPLAY_DECISION = "OWNER_2026_12_08_NHL_HOLDOUT_CONDITIONAL_PROVENANCE"
 HOLDOUT_REPLAY_DIR = Path(__file__).resolve().parents[1] / "data" / "forward_holdout_replays"
 
 
@@ -330,6 +332,21 @@ def resolve_holdout_replay(adapter: Any, registration: Mapping[str, Any]) -> dic
     if (str(binding.get("registration_id")) != str(registration.get("registration_id"))
             or binding.get("artifact_checksum") != registration.get("artifact_checksum")):
         return {**out, "status": "FORWARD_HOLDOUT_REPLAY_REGISTRATION_MISMATCH"}
+    if replay_id == NHL_HOLDOUT_REPLAY_ID:
+        block = document.get("block") or {}
+        original_hash = registration.get("training_dataset_hash")
+        if (not isinstance(block, Mapping) or not original_hash
+                or any(binding.get(key) != registration.get(key) for key in (
+                    "sport", "league", "market_family", "cohort_role", "candidate_id", "model_artifact_version"))
+                or registration.get("sport") != "NHL"
+                or document.get("owner_decision") != NHL_HOLDOUT_REPLAY_DECISION
+                or block.get("name") != "CANDIDATE_CHRONOLOGICAL_UNTOUCHED_TEST_BLOCK"
+                or block.get("fit_dataset_hash") != original_hash
+                or block.get("registered_training_dataset_hash") != original_hash
+                or (block.get("index_start"), block.get("index_end_exclusive"), block.get("n")) != (4902, 6128, 1226)
+                or any(block.get(flag) is not False for flag in (
+                    "model_fit_used_block", "bound_fit_used_block", "captured_before_kickoff"))):
+            return {**out, "status": "NHL_HOLDOUT_REPLAY_PROVENANCE_MISMATCH"}
     return {**out, "status": "ACTIVE", "rows_sha256": document["rows_sha256"], "n": len(document["rows"]),
             "_rows": list(document["rows"])}
 
@@ -647,10 +664,15 @@ def scorecard(db: Any, registration: Mapping[str, Any], *,
                 holdout, sport=sport, min_forward=policy["min_forward"], policy_id=policy["policy_id"])
             gate.update(
                 holdout_replay_id=holdout_replay_id, holdout_replay_n=len(holdout),
-                holdout_replay_overlap_excluded=overlap, holdout_decision=HOLDOUT_REPLAY_DECISION,
+                holdout_replay_overlap_excluded=overlap,
+                holdout_decision=(NHL_HOLDOUT_REPLAY_DECISION if holdout_replay_id == NHL_HOLDOUT_REPLAY_ID
+                                  else HOLDOUT_REPLAY_DECISION),
                 holdout_replay_check={key: replay.get(key) for key in (
                     "status", "graded_n", "blockers", "brier", "log_loss", "ece", "calibration_bias",
                     "lower_bound_reliability_gap") if key in replay})
+            if holdout_replay_id == NHL_HOLDOUT_REPLAY_ID and replay["status"] == "FAIL":
+                gate.update(status="FAIL", certification_recommendation="DO_NOT_CERTIFY_YET",
+                            blockers=[*gate.get("blockers", []), "NHL_HOLDOUT_REPLAY_CHECK_FAILED"])
         gate.update(
             cohort=("HOLDOUT_REPLAY_PLUS_RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE" if holdout
                     else "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"),
