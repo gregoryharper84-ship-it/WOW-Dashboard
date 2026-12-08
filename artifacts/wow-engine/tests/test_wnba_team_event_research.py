@@ -9,6 +9,7 @@ from scripts.train_wnba_team_event_research import (
     ResearchInputError,
     _assign_time_folds,
     _binary_metrics,
+    _paired_bootstrap_metric_differences,
     _team_id,
     _score_validity,
     _snapshot_manifest_path,
@@ -108,3 +109,44 @@ def test_calibration_folds_are_chronological_and_same_date_stays_together() -> N
     for day in range(1, 31):
         day_folds = {fold for row, fold in zip(rows, folds) if row.game_date.day == day}
         assert len(day_folds) == 1
+
+
+def test_paired_bootstrap_metric_differences_are_deterministic_and_paired() -> None:
+    outcomes = [0, 1, 0, 1, 1, 0]
+    raw = [0.6, 0.4, 0.6, 0.4, 0.4, 0.6]
+    calibrated = [0.2, 0.8, 0.2, 0.8, 0.8, 0.2]
+    baseline = [0.5] * len(outcomes)
+
+    first = _paired_bootstrap_metric_differences(
+        calibrated, raw, baseline, outcomes, replicates=500, seed=17
+    )
+    second = _paired_bootstrap_metric_differences(
+        calibrated, raw, baseline, outcomes, replicates=500, seed=17
+    )
+
+    assert first == second
+    assert first["method"] == "PAIRED_GAME_BOOTSTRAP_PERCENTILE_95"
+    assert first["resampling_unit"] == "GAME"
+    assert first["n_games"] == len(outcomes)
+    assert first["replicates"] == 500
+    assert first["seed"] == 17
+    assert "Repeated-team clustering is not modeled" in first["dependence_caveat"]
+
+    comparison = first["comparisons"]["calibrated_minus_raw"]
+    assert comparison["brier_delta"] < 0
+    assert comparison["log_loss_delta"] < 0
+    assert comparison["accuracy_delta"] > 0
+    assert comparison["brier_delta_ci95"][1] < 0
+    assert comparison["log_loss_delta_ci95"][1] < 0
+    assert comparison["accuracy_delta_ci95"][0] > 0
+
+
+def test_paired_bootstrap_rejects_mismatched_or_invalid_inputs() -> None:
+    with pytest.raises(ResearchInputError, match="BOOTSTRAP_VECTOR_LENGTH_MISMATCH"):
+        _paired_bootstrap_metric_differences([0.5], [0.4, 0.6], [0.5, 0.5], [0, 1])
+    with pytest.raises(ResearchInputError, match="BOOTSTRAP_PROBABILITY_INVALID"):
+        _paired_bootstrap_metric_differences([1.1, 0.2], [0.4, 0.6], [0.5, 0.5], [0, 1])
+    with pytest.raises(ResearchInputError, match="BOOTSTRAP_OUTCOME_INVALID"):
+        _paired_bootstrap_metric_differences([0.5, 0.2], [0.4, 0.6], [0.5, 0.5], [0, 2])
+    with pytest.raises(ResearchInputError, match="BOOTSTRAP_REPLICATES_INVALID"):
+        _paired_bootstrap_metric_differences([0.5, 0.2], [0.4, 0.6], [0.5, 0.5], [0, 1], replicates=99)
