@@ -15,7 +15,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from basketball_specialist_pipeline import game_id_set_sha256
+from basketball_specialist_pipeline import (
+    TRAINING_CODE_FILES,
+    TRAINING_CODE_HASH_SCOPE,
+    TRAINING_DATASET_HASH_SCOPE,
+    TRAINING_EVENT_IDS_HASH_SCOPE,
+    _canonical_sha256,
+    game_id_set_sha256,
+)
 from v17.nba_candidate_binding_producer import (
     ARTIFACT_TABLE,
     build_candidate_binding_payload,
@@ -158,6 +165,13 @@ ARTIFACT_CHECKSUM_FIELDS = (
 
 
 def _artifact_payload(**overrides):
+    training_code_manifest = [
+        {"path": path, "sha256": "9" * 64}
+        for path in TRAINING_CODE_FILES
+    ]
+    training_code_sha = _canonical_sha256(
+        {"kind": TRAINING_CODE_HASH_SCOPE, "files": training_code_manifest}
+    )
     payload = {
         "sport": "NBA",
         "model_family": MODEL_FAMILY,
@@ -176,11 +190,15 @@ def _artifact_payload(**overrides):
         "holdout_log_loss": 0.6,
         "holdout_accuracy": 0.55,
         "training_dataset_hash": "7" * 64,
-        "training_code_sha": "8" * 64,
+        "training_dataset_hash_scope": TRAINING_DATASET_HASH_SCOPE,
+        "training_code_sha": training_code_sha,
+        "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
+        "training_code_manifest": training_code_manifest,
         "training_event_ids_sha256": game_id_set_sha256(
             [row["game_id"] for row in GAME_ROWS],
             sport="NBA",
         ),
+        "training_event_ids_hash_scope": TRAINING_EVENT_IDS_HASH_SCOPE,
         "training_corpus_row_count": len(GAME_ROWS),
         "training_feature_row_count": len(FEATURE_ROWS),
     }
@@ -379,7 +397,7 @@ def test_persist_refuses_tampered_artifact_before_binding():
 
 def test_manifest_binding_surfaces_separate_missing_training_provenance():
     db = _db(artifact=_artifact_row(
-        artifact_payload={"training_dataset_hash": "", "training_code_sha": ""}
+        artifact_payload={"training_dataset_hash": ""}
     ))
 
     receipt = persist_candidate_corpus_binding(db, VERSION)
@@ -427,6 +445,28 @@ def test_persist_refuses_training_corpus_shape_mismatch_before_binding():
 
     assert receipt["status"] == "HOLD"
     assert "CANDIDATE_TRAINING_CORPUS_SHAPE_MISMATCH" in receipt["blockers"]
+    assert db.updates == []
+
+
+def test_persist_refuses_training_code_manifest_digest_mismatch():
+    db = _db()
+    db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_code_manifest"][0]["sha256"] = "f" * 64
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert "CANDIDATE_TRAINING_CODE_MANIFEST_MISMATCH" in receipt["blockers"]
+    assert db.updates == []
+
+
+def test_persist_refuses_ambiguous_training_hash_scope():
+    db = _db()
+    db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_dataset_hash_scope"] = "RAW_SOURCE_FILE_SHA256"
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert "CANDIDATE_TRAINING_HASH_SCOPE_MISMATCH" in receipt["blockers"]
     assert db.updates == []
 
 
