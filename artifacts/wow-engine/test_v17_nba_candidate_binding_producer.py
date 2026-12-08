@@ -573,7 +573,9 @@ def test_persist_refuses_unsupported_sport():
 
 def test_binding_still_holds_without_dataset_and_code_hashes():
     """The producer must not invent the two provenance digests it cannot prove."""
-    db = _db()
+    db = _db(artifact=_artifact_row(
+        artifact_payload={"training_dataset_hash": None, "training_code_sha": None}
+    ))
     persist_candidate_corpus_binding(db, VERSION)
     result = build_candidate_binding_payload(db, VERSION)
     assert result["status"] == "HOLD"
@@ -586,7 +588,7 @@ def test_binding_still_holds_without_dataset_and_code_hashes():
 
 
 def test_binding_complete_round_trips_through_the_bridge():
-    payload = {"training_dataset_hash": "7" * 64, "training_code_sha": "8" * 64}
+    payload = {"training_dataset_hash": "7" * 64}
     db = _db(artifact=_artifact_row(artifact_payload=payload))
     persist_candidate_corpus_binding(db, VERSION)
 
@@ -604,7 +606,7 @@ def test_binding_complete_round_trips_through_the_bridge():
 
 
 def test_binding_refuses_unpersisted_manifest():
-    payload = {"training_dataset_hash": "7" * 64, "training_code_sha": "8" * 64}
+    payload = {"training_dataset_hash": "7" * 64}
     db = _db(artifact=_artifact_row(artifact_payload=payload))
     result = build_candidate_binding_payload(db, VERSION)
     assert result["candidate"] is None
@@ -612,7 +614,7 @@ def test_binding_refuses_unpersisted_manifest():
 
 
 def test_binding_refuses_manifest_that_no_longer_matches_corpus():
-    payload = {"training_dataset_hash": "7" * 64, "training_code_sha": "8" * 64}
+    payload = {"training_dataset_hash": "7" * 64}
     db = _db(artifact=_artifact_row(artifact_payload=payload))
     persist_candidate_corpus_binding(db, VERSION)
     # The governed corpus moves on; the artifact's expectation must not.
@@ -624,7 +626,7 @@ def test_binding_refuses_manifest_that_no_longer_matches_corpus():
 
 
 def test_binding_refuses_malformed_digests():
-    payload = {"training_dataset_hash": "not-a-digest", "training_code_sha": "8" * 64}
+    payload = {"training_dataset_hash": "not-a-digest"}
     db = _db(artifact=_artifact_row(artifact_payload=payload))
     persist_candidate_corpus_binding(db, VERSION)
     result = build_candidate_binding_payload(db, VERSION)
@@ -633,7 +635,7 @@ def test_binding_refuses_malformed_digests():
 
 
 def test_no_payload_can_enable_execution():
-    payload = {"training_dataset_hash": "7" * 64, "training_code_sha": "8" * 64}
+    payload = {"training_dataset_hash": "7" * 64}
     db = _db(artifact=_artifact_row(artifact_payload=payload))
     persist = persist_candidate_corpus_binding(db, VERSION)
     built = build_candidate_binding_payload(db, VERSION)
@@ -654,7 +656,7 @@ def test_no_payload_can_enable_execution():
 def test_cli_binds_and_emits_a_complete_candidate(monkeypatch, tmp_path):
     from v17 import nba_candidate_binding_producer as producer
 
-    payload = {"training_dataset_hash": "7" * 64, "training_code_sha": "8" * 64}
+    payload = {"training_dataset_hash": "7" * 64}
     db = _db(artifact=_artifact_row(artifact_payload=payload))
     monkeypatch.setattr("basketball_specialist_pipeline._client", lambda: db)
 
@@ -672,7 +674,9 @@ def test_cli_binds_and_emits_a_complete_candidate(monkeypatch, tmp_path):
 def test_cli_exit_code_is_nonzero_when_binding_stays_incomplete(monkeypatch, tmp_path):
     from v17 import nba_candidate_binding_producer as producer
 
-    db = _db()  # no dataset/code hash: must not be reported as a complete binding
+    db = _db(artifact=_artifact_row(
+        artifact_payload={"training_dataset_hash": None, "training_code_sha": None}
+    ))  # no dataset/code hash: must not be reported as a complete binding
     monkeypatch.setattr("basketball_specialist_pipeline._client", lambda: db)
 
     out = tmp_path / "candidate.json"
