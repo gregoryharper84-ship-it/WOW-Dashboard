@@ -30,6 +30,7 @@ def frozen(n=600):
         feats["away_recent_point_diff"] = -2.0 * edge
         manifest = {"policy": SOURCE_POLICY_ID, "game_id": f"{400000000 + i}", "market_features_used": False}
         out.append({
+            "training_row_id": f"00000000-0000-0000-0000-{i + 1:012d}",
             "sport": "NCAAB", "official_event_id": f"NCAAB:{400000000 + i}",
             "event_start_time": start.isoformat(), "feature_as_of": (start - timedelta(seconds=1)).isoformat(),
             "feature_schema_version": FEATURE_SCHEMA_VERSION, "model_family": MODEL_FAMILY,
@@ -208,8 +209,10 @@ def test_leakage_uses_timezone_aware_comparison(base):
 
 
 class _Q:
-    def __init__(self, data, log):
-        self.data, self.log, self.lo, self.hi = data, log, 0, None
+    def __init__(self, data, log, page_cap):
+        self.data, self.log, self.page_cap = list(data), log, page_cap
+        self.gt_filters, self.lte_filters = {}, {}
+        self.limit_n, self.order_field = 1000, None
 
     def select(self, *_):
         return self
@@ -219,36 +222,62 @@ class _Q:
         self.data = [d for d in self.data if d.get(k) == v]
         return self
 
-    def order(self, *_):
+    def gt(self, k, v):
+        self.gt_filters[k] = v
+        self.data = [d for d in self.data if str(d.get(k) or "") > str(v)]
         return self
 
-    def range(self, lo, hi):
-        self.lo, self.hi = lo, hi
+    def lte(self, k, v):
+        self.lte_filters[k] = v
+        self.data = [d for d in self.data if str(d.get(k) or "") <= str(v)]
+        return self
+
+    def order(self, field):
+        self.order_field = field
+        self.data.sort(key=lambda row: str(row.get(field) or ""))
+        return self
+
+    def limit(self, value):
+        self.limit_n = int(value)
         return self
 
     def execute(self):
-        data = self.data if self.hi is None else self.data[self.lo:self.hi + 1]
-        return type("R", (), {"data": data})()
+        self.log.append(("page", self.order_field, self.gt_filters.get("training_row_id"), self.limit_n))
+        return type("R", (), {"data": self.data[:min(self.limit_n, self.page_cap)]})()
 
-    def __getattr__(self, name):  # any mutation attempt fails the test
-        raise AssertionError(f"write attempted: {name}")
+    def __getattr__(self, name):  # any mutation or OFFSET attempt fails the test
+        raise AssertionError(f"unexpected query method: {name}")
 
 
 class _Client:
-    def __init__(self, cands, rows):
-        self.tables, self.log = {"wow_d1_candidate_artifacts": cands, "wow_d1_training_rows": rows}, []
+    def __init__(self, cands, rows, *, page_cap=1000):
+        self.tables, self.log, self.page_cap = {
+            "wow_d1_candidate_artifacts": cands, "wow_d1_training_rows": rows
+        }, [], page_cap
 
     def table(self, name):
-        return _Q(list(self.tables[name]), self.log)
+        return _Q(self.tables[name], self.log, self.page_cap)
 
 
 def test_loader_is_read_only_paginates_and_round_trips(base, monkeypatch):
     rows, cand = base
     monkeypatch.setattr(replay, "PAGE_SIZE", 128)
     noise = dict(copy.deepcopy(rows[0]), sport="NCAAF", official_event_id="NCAAF:1")
-    client = _Client([cand], rows + [noise])
+    later = dict(
+        copy.deepcopy(rows[-1]),
+        training_row_id="ffffffff-ffff-ffff-ffff-ffffffffffff",
+        official_event_id="NCAAB:499999999",
+        created_at="2026-10-02T00:00:00+00:00",
+    )
+    client = _Client([cand], rows + [noise, later], page_cap=50)
     got_cand, got_rows, query = load_frozen_inputs(client, CID)
-    assert got_cand["candidate_id"] == CID and len(got_rows) == len(rows) == query["rows_returned"]
+    assert got_cand["candidate_id"] == CID
+    assert len(got_rows) == len(rows) == query["rows_returned"]
+    assert query["created_at_lte"] == CREATED
+    assert query["cursor_column"] == "training_row_id"
+    page_calls = [entry for entry in client.log if entry[0] == "page"]
+    assert len(page_calls) == 13  # twelve short pages plus terminal empty page
+    assert page_calls[0][2] is None and page_calls[-1][2] is not None
     r = verify_frozen_replay(got_cand, got_rows, expected_candidate_id=CID, verifier_sha=SHA, source_query=query)
     assert r["status"] == "REPLAY_REPRODUCED", r["mismatches"]
 
