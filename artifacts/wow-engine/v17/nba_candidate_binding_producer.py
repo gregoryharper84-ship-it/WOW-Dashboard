@@ -19,9 +19,9 @@ identity: an incomplete binding is reported as a typed HOLD, never filled in.
 Scope limits, deliberately:
 
 * Only writes ``calibrator_id`` and ``ordered_corpus_manifest_sha256``. It does
-  not invent a training dataset hash or a code hash — those remain separate
-  blockers (``CANDIDATE_DATASET_HASH_MISSING`` / ``CANDIDATE_CODE_HASH_MISSING``)
-  because their canonical definition is a provenance decision, not plumbing.
+  not invent a training dataset hash, training-code hash, or training event set.
+  Those must be supplied by the exact fitted artifact and are checked against
+  the replay corpus before either immutable binding is written.
 * No probability, calibration, promotion, ranking or publication behaviour is
   touched. ``can_execute`` stays false.
 
@@ -34,6 +34,7 @@ from hashlib import sha256
 import json
 from typing import Any, Mapping
 
+from basketball_specialist_pipeline import game_id_set_sha256
 from v17.nba_team_event_certification_replay import (
     CALIBRATOR_FIELDS,
     CALIBRATOR_TABLE,
@@ -175,6 +176,9 @@ def _resolve(
         "artifact_integrity_valid": False,
         "artifact_provenance_ready": False,
         "artifact_provenance_blockers": [],
+        "stored_training_event_ids_sha256": "",
+        "observed_training_event_ids_sha256": "",
+        "training_corpus_shape_matches": False,
     }
     version = _text(model_artifact_version)
     if not version:
@@ -214,6 +218,13 @@ def _resolve(
     resolved["stored_manifest"] = _text(
         artifact_row.get("ordered_corpus_manifest_sha256")
     ).lower()
+    artifact_payload = artifact_row.get("artifact_payload")
+    if not isinstance(artifact_payload, Mapping):
+        resolved["blockers"].append("CANDIDATE_ARTIFACT_PAYLOAD_INVALID")
+        return resolved
+    resolved["stored_training_event_ids_sha256"] = _text(
+        artifact_payload.get("training_event_ids_sha256")
+    ).lower()
     resolved["stored_calibrator_id"] = _text(artifact_row.get("calibrator_id"))
 
     try:
@@ -246,6 +257,34 @@ def _resolve(
     resolved["games"] = games
     resolved["features"] = features
     resolved["blockers"].extend(_corpus_blockers(games, features))
+    if resolved["blockers"]:
+        return resolved
+
+    try:
+        observed_event_ids = game_id_set_sha256(
+            [row.get("game_id") for row in games]
+        )
+    except Exception as exc:  # noqa: BLE001 - invalid canonical IDs fail closed
+        resolved["blockers"].append("CANDIDATE_TRAINING_EVENT_ID_SET_INVALID")
+        resolved["read_error"] = type(exc).__name__
+        return resolved
+    resolved["observed_training_event_ids_sha256"] = observed_event_ids
+    if not _is_sha256(resolved["stored_training_event_ids_sha256"]):
+        resolved["blockers"].append("CANDIDATE_TRAINING_EVENT_ID_SET_MISSING_OR_MALFORMED")
+    elif resolved["stored_training_event_ids_sha256"] != observed_event_ids:
+        resolved["blockers"].append("CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH")
+
+    artifact_payload = artifact_row.get("artifact_payload") or {}
+    try:
+        stored_game_count = int(artifact_payload.get("training_corpus_row_count") or 0)
+        stored_feature_count = int(artifact_payload.get("training_feature_row_count") or 0)
+    except (TypeError, ValueError):
+        stored_game_count = stored_feature_count = 0
+    resolved["training_corpus_shape_matches"] = bool(
+        stored_game_count == len(games) and stored_feature_count == len(features)
+    )
+    if not resolved["training_corpus_shape_matches"]:
+        resolved["blockers"].append("CANDIDATE_TRAINING_CORPUS_SHAPE_MISMATCH")
     if resolved["blockers"]:
         return resolved
 
@@ -292,6 +331,9 @@ def _receipt(
         "artifact_integrity_valid": bool(resolved.get("artifact_integrity_valid")),
         "artifact_provenance_ready": bool(resolved.get("artifact_provenance_ready")),
         "artifact_provenance_blockers": list(resolved.get("artifact_provenance_blockers") or []),
+        "stored_training_event_ids_sha256": resolved.get("stored_training_event_ids_sha256"),
+        "observed_training_event_ids_sha256": resolved.get("observed_training_event_ids_sha256"),
+        "training_corpus_shape_matches": bool(resolved.get("training_corpus_shape_matches")),
         "blockers": list(resolved.get("blockers") or []),
         "automatic_certification": False,
         "automatic_promotion": False,
