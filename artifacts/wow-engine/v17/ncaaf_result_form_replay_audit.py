@@ -15,6 +15,11 @@ import json
 from math import isclose, isfinite
 from typing import Any, Callable, Mapping, Sequence
 
+try:
+    from v17.d1_training_row_pagination import paginate_by_training_row_id
+except ModuleNotFoundError:  # direct-module test import
+    from d1_training_row_pagination import paginate_by_training_row_id
+
 CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
 VERIFIER_VERSION = "WOW_NCAAF_RESULT_FORM_REPLAY_RESEARCH_V1"
@@ -27,6 +32,7 @@ FEATURE_NAMES = (
     "home_rest_days_capped", "away_rest_days_capped", "neutral_site",
 )
 SOURCE_HOLD = "NCAAF_RECONSTRUCTED_HISTORY_NOT_ARCHIVED_PREGAME"
+TRAINING_ROW_PAGE_SIZE = 1000
 
 
 class ReplayAuditError(ValueError):
@@ -253,22 +259,22 @@ def audit_from_db(db: Any, candidate_id: str) -> dict:
         c = candidates[0]
         _candidate_preflight(c)  # fail before paging unrelated model families
         bound = _iso(c["created_at"])
-        rows: list[dict] = []
-        start = 0
-        while True:
-            page = (db.table("wow_d1_training_rows")
-                    .select("created_at,official_event_id,event_start_time,feature_as_of,features,outcome_json,source_manifest,source_manifest_sha256,historical_reconstruction,archived_pregame_snapshot,market_features_used,can_execute")
-                    .eq("sport", "NCAAF").eq("league", "NCAAF")
-                    .eq("model_family", MODEL_FAMILY)
-                    .eq("feature_schema_version", FEATURE_SCHEMA)
-                    .lte("created_at", bound)
-                    .order("created_at").order("official_event_id")
-                    .range(start, start + 999).execute())
-            batch = list(page.data or [])
-            rows.extend(batch)
-            if len(batch) < 1000:
-                break
-            start += 1000
+        rows = paginate_by_training_row_id(
+            lambda: db.table("wow_d1_training_rows")
+            .select("training_row_id,created_at,official_event_id,event_start_time,feature_as_of,features,outcome_json,source_manifest,source_manifest_sha256,historical_reconstruction,archived_pregame_snapshot,market_features_used,can_execute")
+            .eq("sport", "NCAAF").eq("league", "NCAAF")
+            .eq("model_family", MODEL_FAMILY)
+            .eq("feature_schema_version", FEATURE_SCHEMA)
+            .lte("created_at", bound),
+            page_size=TRAINING_ROW_PAGE_SIZE,
+        )
+        # Preserve the replay's prior chronological semantics after the UUID
+        # seek, with a unique tie-breaker for rows sharing both timestamps.
+        rows.sort(key=lambda row: (
+            _iso(row.get("created_at")),
+            str(row.get("official_event_id") or ""),
+            str(row.get("training_row_id") or ""),
+        ))
         return audit_candidate(c, rows)
     except ReplayAuditError as exc:
         return _fail(exc.code, candidate_id=str(candidate_id))
