@@ -119,9 +119,10 @@ def compact_history_snapshot(row: dict[str, Any]) -> dict[str, Any]:
 def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, ...]]:
     """Persist a readable evidence summary and keep the full payload in provenance.
 
-    source_snapshots.payload is the authoritative full source record. The
-    observation keeps a compact reference to the full payload in
-    source_snapshots.payload. Its checksum remains the canonical source hash.
+    source_snapshots.payload is the sole authoritative full source record.
+    The observation keeps a readable summary and the source payload checksum;
+    candidate_source_links resolves the candidate to its immutable snapshot.
+    evidence_value remains empty to avoid a second payload copy.
     """
     items: list[tuple[Any, ...]] = []
     for e in _evidences(row):
