@@ -535,6 +535,11 @@ def _dataset_hash(games: Iterable[TrainingGame]) -> str:
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
+def _snapshot_manifest_path(metadata: dict[str, Any] | None = None) -> Path:
+    source = metadata or source_metadata()
+    return Path(__file__).resolve().parents[1] / source["snapshot_manifest_path"]
+
+
 def _json_safe(value: Any) -> Any:
     import numpy as np
     from enum import Enum
@@ -633,7 +638,7 @@ def run_research(schedule_dir: Path, output_dir: Path) -> dict[str, Any]:
     training_hash = _dataset_hash(train_games)
     calibration_hash = _dataset_hash(calibration_games)
     wnba_meta = source_metadata()
-    snapshot_manifest_path = Path(__file__).resolve().parent / wnba_meta["snapshot_manifest_path"]
+    snapshot_manifest_path = _snapshot_manifest_path(wnba_meta)
     snapshot_manifest_doc = json.loads(snapshot_manifest_path.read_text(encoding="utf-8"))
     schedule_manifest["historical_event_start_time_coverage"] = len(schedule_start_times)
     schedule_manifest["wnba_stats_holdout"] = {

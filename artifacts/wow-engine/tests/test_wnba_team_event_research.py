@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,7 @@ from scripts.train_wnba_team_event_research import (
     _binary_metrics,
     _team_id,
     _score_validity,
+    _snapshot_manifest_path,
     is_regular_season_completed,
     parse_matchup,
 )
@@ -60,6 +62,12 @@ def test_matchup_home_away_orientation_is_exact() -> None:
 def test_matchup_identity_disagreement_is_rejected() -> None:
     with pytest.raises(ResearchInputError, match="TEAM_DISAGREEMENT"):
         parse_matchup("CON", "NYL vs. CON")
+
+
+def test_frozen_source_manifest_path_resolves_from_engine_root() -> None:
+    manifest_path = _snapshot_manifest_path()
+    assert manifest_path.is_file()
+    assert manifest_path.name == "snapshot_manifest.json"
 
 
 def test_binary_metrics_normalizes_python_sequences() -> None:
