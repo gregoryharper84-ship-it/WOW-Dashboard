@@ -41,14 +41,14 @@ ATTRIBUTION = "SportsDataverse; ESPN WNBA schedule data; CC BY 4.0"
 # published for all years except 2023; that asset is pinned by asset ID + size
 # and its computed SHA-256 is recorded in the receipt.
 SCHEDULE_ASSETS: dict[int, dict[str, Any]] = {
-    2018: {"asset_id": 165078579, "size": 329875, "sha256": "27dcf1d567e0c31a7f3950dade7712a3727df094ac6554a0081f3cf470c97503"},
-    2019: {"asset_id": 165078580, "size": 329839, "sha256": "f539f53075306f36bfcc8c1e3223969c187b90c52bbd84aab018b30a02893f4d"},
-    2020: {"asset_id": 165078581, "size": 238891, "sha256": "fe511af29b9cfdd6970cf40202bcfe76197112617ad1fb6332621170376fc4ad"},
-    2021: {"asset_id": 165078582, "size": 329864, "sha256": "c23ce6acf647cb8649505c93c77348e0e0499bd50b27882b7e47ac8313c05670"},
-    2022: {"asset_id": 165078583, "size": 351245, "sha256": "01b442bed1e899ca17b7a9662799fc94c3c4b2205d8d9d37aeb24e54e0572c28"},
-    2023: {"asset_id": 165078584, "size": 343106, "sha256": None},
-    2024: {"asset_id": 165078585, "size": 417936, "sha256": "62994931d49303abd00f4fd13d46718f6efb97928ae73974e0d3e8cc7015c48f"},
-    2025: {"asset_id": 165078586, "size": 517884, "sha256": "b1fe7187113b9336b3a60bbeac6a193fb94883ce85f8f5a7f7821c1056bad988"},
+    2018: {"asset_id": 654716800, "size": 322406, "sha256": "27dcf1d567e0c31a7f3950dade7712a3727df094ac6554a0081f3cf470c97503"},
+    2019: {"asset_id": 654717771, "size": 321401, "sha256": "f539f53075306f36bfcc8c1e3223969c187b90c52bbd84aab018b30a02893f4d"},
+    2020: {"asset_id": 654718919, "size": 212302, "sha256": "fe511af29b9cfdd6970cf40202bcfe76197112617ad1fb6332621170376fc4ad"},
+    2021: {"asset_id": 654719889, "size": 309342, "sha256": "c23ce6acf647cb8649505c93c77348e0e0499bd50b27882b7e47ac8313c05670"},
+    2022: {"asset_id": 654720777, "size": 352538, "sha256": "01b442bed1e899ca17b7a9662799fc94c3c4b2205d8d9d37aeb24e54e0572c28"},
+    2023: {"asset_id": 165078583, "size": 343106, "sha256": None},
+    2024: {"asset_id": 417936707, "size": 426630, "sha256": "62994931d49303abd00f4fd13d46718f6efb97928ae73974e0d3e8cc7015c48f"},
+    2025: {"asset_id": 417940262, "size": 529430, "sha256": "b1fe7187113b9336b3a60bbeac6a193fb94883ce85f8f5a7f7821c1056bad988"},
 }
 
 

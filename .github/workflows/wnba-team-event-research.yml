@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: artifacts/wow-engine/.cache/wnba-schedules
-          key: wow-wnba-schedules-2018-2025-assets-165078579-165078580-165078581-165078582-165078583-165078584-165078585-165078586-v1
+          key: wow-wnba-schedules-2018-2025-assets-654716800-654717771-654718919-654719889-654720777-165078583-417936707-417940262-v1
 
       - name: Install minimal research dependencies
         run: python -m pip install --upgrade pip && python -m pip install numpy scipy pytest
