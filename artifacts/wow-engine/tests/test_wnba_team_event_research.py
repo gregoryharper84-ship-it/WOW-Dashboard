@@ -7,6 +7,7 @@ import pytest
 from scripts.train_wnba_team_event_research import (
     ResearchInputError,
     _assign_time_folds,
+    _binary_metrics,
     _team_id,
     _score_validity,
     is_regular_season_completed,
@@ -59,6 +60,13 @@ def test_matchup_home_away_orientation_is_exact() -> None:
 def test_matchup_identity_disagreement_is_rejected() -> None:
     with pytest.raises(ResearchInputError, match="TEAM_DISAGREEMENT"):
         parse_matchup("CON", "NYL vs. CON")
+
+
+def test_binary_metrics_normalizes_python_sequences() -> None:
+    metrics = _binary_metrics([0.8, 0.2], [1, 0])
+    assert metrics["brier"] == pytest.approx(0.04)
+    assert metrics["log_loss"] > 0.0
+    assert metrics["ece"] == pytest.approx(0.2)
 
 
 def test_invalid_settlements_are_quarantined_not_scored() -> None:

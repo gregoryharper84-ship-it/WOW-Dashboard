@@ -17,6 +17,7 @@ import re
 import sys
 import traceback
 import urllib.request
+import numpy as np
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import date, datetime, timezone
@@ -506,6 +507,16 @@ def _metrics_dict(values: Any) -> dict[str, float]:
         "calibration_bias": float(values.calibration_bias),
     }
 
+def _binary_metrics(probabilities: Iterable[float], outcomes: Iterable[int]) -> dict[str, float]:
+    # calibration._compute_metrics intentionally accepts NumPy arrays; normalize
+    # all research-lane callers here so Python lists cannot trigger 1 - list.
+    return _metrics_dict(
+        _compute_metrics(
+            np.asarray(list(probabilities), dtype=float),
+            np.asarray(list(outcomes), dtype=float),
+        )
+    )
+
 
 def _accuracy(probabilities: list[float], outcomes: list[int]) -> float:
     if not probabilities:
@@ -588,11 +599,9 @@ def run_research(schedule_dir: Path, output_dir: Path) -> dict[str, Any]:
     if platt.result is None:
         raise ResearchInputError("MODEL_CALIBRATION_UNAVAILABLE:PLATT_TIME_SPLIT_NOT_AVAILABLE")
     oof_indices = [index for index, fold in enumerate(folds) if fold > 0]
-    raw_calibration_oof_metrics = _metrics_dict(
-        _compute_metrics(
-            [calibration_raw[index] for index in oof_indices],
-            [calibration_outcomes[index] for index in oof_indices],
-        )
+    raw_calibration_oof_metrics = _binary_metrics(
+        [calibration_raw[index] for index in oof_indices],
+        [calibration_outcomes[index] for index in oof_indices],
     )
     calibration_artifact, calibration_checksum = build_shadow_binary_calibration_artifact(
         sport=SPORT,
@@ -609,11 +618,11 @@ def run_research(schedule_dir: Path, output_dir: Path) -> dict[str, Any]:
     holdout_raw = [min(1.0 - 1e-9, max(1e-9, model.raw_probability(row.values))) for row in holdout_rows]
     holdout_calibrated = [platt.coefficients.apply(p) for p in holdout_raw]
     holdout_outcomes = [int(row.outcome) for row in holdout_rows]
-    holdout_metrics = _metrics_dict(_compute_metrics(holdout_calibrated, holdout_outcomes))
-    raw_holdout_metrics = _metrics_dict(_compute_metrics(holdout_raw, holdout_outcomes))
+    holdout_metrics = _binary_metrics(holdout_calibrated, holdout_outcomes)
+    raw_holdout_metrics = _binary_metrics(holdout_raw, holdout_outcomes)
     train_home_rate = sum(int(row.outcome) for row in train_rows) / len(train_rows)
     baseline_probabilities = [train_home_rate] * len(holdout_rows)
-    baseline_metrics = _metrics_dict(_compute_metrics(baseline_probabilities, holdout_outcomes))
+    baseline_metrics = _binary_metrics(baseline_probabilities, holdout_outcomes)
     holdout_metrics["accuracy"] = _accuracy(holdout_calibrated, holdout_outcomes)
     raw_holdout_metrics["accuracy"] = _accuracy(holdout_raw, holdout_outcomes)
     baseline_metrics["accuracy"] = _accuracy(baseline_probabilities, holdout_outcomes)
