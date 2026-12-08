@@ -40,6 +40,18 @@ def _evidences(row: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+EVIDENCE_REFERENCE = "wow_scout.observations,wow_scout.source_snapshots,wow_scout.candidate_source_links"
+
+
+def candidate_history_snapshot(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep history metadata while retaining full evidence in normalized tables."""
+    snapshot = {key: value for key, value in row.items() if key not in {"market_evidence", "evidence_slice"}}
+    snapshot["evidence_row_count"] = len(_evidences(row))
+    snapshot["evidence_reference"] = EVIDENCE_REFERENCE
+    snapshot["can_execute"] = False
+    return snapshot
+
+
 def stable_candidate_id(row: dict[str, Any]) -> str:
     evidence = row.get("market_evidence") if isinstance(row.get("market_evidence"), dict) else {}
     raw = "|".join(str(x or "") for x in (
@@ -243,7 +255,7 @@ def persist_handoff(handoff: dict[str, Any], *, research_run_id: str | None = No
                     (candidate_id,research_run_id,research_status,research_priority_score,thesis,edge_classes,contradictory_evidence,red_team_flags,
                      data_completeness,source_freshness_score,probability,snapshot)
                     values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,null,%s::jsonb)
-                """, (cid,run_id,status,score,thesis,edge_classes,contradictory,red_flags,row.get("data_completeness"),row.get("source_freshness_score"),json.dumps(row)))
+                """, (cid,run_id,status,score,thesis,edge_classes,contradictory,red_flags,row.get("data_completeness"),row.get("source_freshness_score"),json.dumps(candidate_history_snapshot(row))))
             cur.execute("""
                 insert into wow_scout.research_runs
                 (research_run_id,sport_key,scout_team,stage,started_at,completed_at,status,source_snapshot,candidate_count,changed_candidate_count,quarantined_count,can_execute)
@@ -274,4 +286,4 @@ def persist_handoff(handoff: dict[str, Any], *, research_run_id: str | None = No
     }
 
 
-__all__ = ["persist_handoff", "stable_candidate_id", "stable_source_snapshot_id"]
+__all__ = ["candidate_history_snapshot", "persist_handoff", "stable_candidate_id", "stable_source_snapshot_id"]
