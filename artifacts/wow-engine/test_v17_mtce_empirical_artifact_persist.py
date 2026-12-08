@@ -1,6 +1,7 @@
 """Regressions for inert MTCE empirical / Elo candidate persistence."""
 from __future__ import annotations
 
+import copy
 import json
 from hashlib import sha256
 from typing import Any
@@ -75,7 +76,7 @@ class _FakeQuery:
 
     def insert(self, row: dict[str, Any]) -> "_FakeQuery":
         self._op = "insert"
-        self._payload = dict(row)
+        self._payload = copy.deepcopy(row)
         return self
 
     def eq(self, key: str, value: Any) -> "_FakeQuery":
@@ -106,14 +107,14 @@ class _FakeQuery:
             return _FakeResult(matched)
         assert self._payload is not None
         if self._table.suppress_artifact_id:
-            stored = dict(self._payload)
+            stored = copy.deepcopy(self._payload)
         else:
-            stored = dict(self._payload)
+            stored = copy.deepcopy(self._payload)
             stored.setdefault("artifact_id", f"art-{len(rows)+1}")
             stored.setdefault("candidate_id", f"cand-{len(rows)+1}")
         rows.append(stored)
-        self._table.writes.append((self._name, stored))
-        return _FakeResult([stored])
+        self._table.writes.append((self._name, copy.deepcopy(stored)))
+        return _FakeResult([copy.deepcopy(stored)])
 
 
 class _FakeDb:
@@ -453,7 +454,7 @@ def test_empirical_persist_rejects_tampered_receipt_before_any_write():
                 r["artifact"]["artifact_payload"].__setitem__("model_family", ""),
                 _reseal_artifact_checksum(r),
             ),
-            "EMPIRICAL_PERSIST_IDENTITY_INCOMPLETE",
+            "EMPIRICAL_PERSIST_ARTIFACT_IDENTITY_INCOMPLETE",
         ),
         (
             lambda r: (
