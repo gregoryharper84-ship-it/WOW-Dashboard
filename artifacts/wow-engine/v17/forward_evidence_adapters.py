@@ -65,6 +65,14 @@ class NCAAFResultFormAdapter:
     league = "NCAAF"
     market_family = "OUTRIGHT_WINNER"
     outcome_space = "BINARY_HOME_AWAY"
+    # Frozen selected-side lower-bound calibrator (Class C, #433; owner direction
+    # 2026-12-08 18:38 UTC). Fitted on the candidate's own pre-forward
+    # calibration block only; bins in
+    # data/forward_bound_calibrators/ncaaf_selected_wilson_lb_v1.json and the
+    # 20261208 NHL/NCAAF seed migration. Capture attaches it only when the
+    # registered bins hash to this reviewed digest; probabilities are unchanged.
+    bound_calibrator_id = "NCAAF_SELECTED_WILSON_LB_V1"
+    bound_calibrator_sha256 = "9dc570f8835b5f389a91780a62f91d3e2ce7666194af35942b780eb65c6fb3e7"
     history_table = "wow_ncaaf_training_games"
     history_columns = ("official_event_id,event_start_time,home_team,away_team,home_points,"
                        "away_points,home_won,result_source,result_source_timestamp")
@@ -567,6 +575,14 @@ class NHLRegularSeasonAdapter:
     league = "NHL"
     market_family = "OUTRIGHT_WINNER"
     outcome_space = "BINARY_HOME_AWAY"
+    # Frozen selected-side lower-bound calibrator (Class C, #433; owner direction
+    # 2026-12-08 18:38 UTC). Fitted on the candidate's own pre-forward
+    # calibration block only; bins in
+    # data/forward_bound_calibrators/nhl_selected_wilson_lb_v1.json and the
+    # 20261208 NHL/NCAAF seed migration. Capture attaches it only when the
+    # registered bins hash to this reviewed digest; probabilities are unchanged.
+    bound_calibrator_id = "NHL_SELECTED_WILSON_LB_V1"
+    bound_calibrator_sha256 = "1ba772ac819223737305cd3292b4e04d81addca924538ff6b18336bb05da63f7"
     source = "NHL_PUBLIC_WEB_API"
 
     def __init__(self, fetch_club_schedule: Any = None):
