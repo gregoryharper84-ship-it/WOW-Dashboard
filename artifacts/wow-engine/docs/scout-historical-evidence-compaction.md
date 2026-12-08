@@ -28,10 +28,10 @@ Apply these two SQL files in order through the existing Supabase migration workf
 
 The second migration is the production version. Do not schedule the original 50,000-row batch size.
 
-First inspect a bounded dry run:
+First inspect a bounded dry run using the production-calibrated 500-row batch:
 
 ```sql
-SELECT wow_scout.compact_market_evidence_batch(1000, true);
+SELECT wow_scout.compact_market_evidence_batch(500, true);
 ```
 
 Expected: observation matches only where both JSON representations equal the full source payload. Link scan, match and rewrite deltas are intentionally zero; legacy link metadata is deferred. Do not proceed on unexpected observation mismatches or poor runtime. Unmatched records are not modified.
@@ -39,7 +39,7 @@ Expected: observation matches only where both JSON representations equal the ful
 Then compact one small batch and verify it:
 
 ```sql
-SELECT wow_scout.compact_market_evidence_batch(1000, false);
+SELECT wow_scout.compact_market_evidence_batch(500, false);
 
 SELECT
   count(*) FILTER (WHERE evidence_value = '{}'::jsonb) AS compact_observations,
@@ -60,13 +60,23 @@ The original payload remains retrievable through `candidate_source_links` and `s
 
 ## Optional bounded background execution
 
-Only after the dry-run and first-batch readback pass, schedule one existing `pg_cron` job. Start with a single operator-controlled batch of 1,000. Verify duration, exact payload equivalence, unmatched rows, WAL health and storage headroom. Increase only after observed successful writes; the example below is a ceiling, not permission to start a job or to assume current scheduler capacity.
+Production calibration on Dec 8: 500-row writes completed successfully; a 750-row write also completed but took materially longer, and a 1,000-row write did not return within the connector execution window. The durable progress receipt did not advance for that failed call. Keep the scheduled batch at 500 until measured evidence justifies an increase. The current active cron jobs use minutes 2, 8, 13, 17, 23, 32, 38, 45, 47 and 53; re-check `cron.job` before scheduling because those timings can change. The schedule below avoids those marks and automatically unschedules itself on any terminal compaction status.
 
 ```sql
 SELECT cron.schedule(
   'wow-scout-evidence-compaction',
-  '5,15,25,35,45,55 * * * *',
-  $$SELECT wow_scout.compact_market_evidence_batch(10000, false);$$
+  '0,1,3-7,9-12,14-16,18-22,24-31,33-37,39-44,46,48-52,54-59 * * * *',
+  $command$
+  DO $body$
+  DECLARE v_result jsonb;
+  BEGIN
+    v_result := wow_scout.compact_market_evidence_batch(500, false);
+    IF v_result->>'status' IN ('PAUSED','COMPLETE','COMPLETE_WITH_UNMATCHED','COMPLETE_WITH_DEFERRED_LINKS') THEN
+      PERFORM cron.unschedule('wow-scout-evidence-compaction');
+    END IF;
+  END;
+  $body$;
+  $command$
 );
 ```
 
@@ -91,7 +101,7 @@ ORDER BY start_time DESC
 LIMIT 20;
 ```
 
-When progress reaches `COMPLETE`, `COMPLETE_WITH_UNMATCHED` or `COMPLETE_WITH_DEFERRED_LINKS`, stop the job. Review the deferred legacy links separately. Do not schedule anything until the exact deployed writer has been verified to preserve complete nested source payloads and recovery is proven.
+The scheduled wrapper unschedules itself when progress reaches `PAUSED`, `COMPLETE`, `COMPLETE_WITH_UNMATCHED` or `COMPLETE_WITH_DEFERRED_LINKS`. Confirm the job is inactive and review deferred legacy links separately. Do not schedule anything until the exact deployed writer has been verified to preserve complete nested source payloads and recovery is proven.
 
 ```sql
 SELECT cron.unschedule(jobid)
