@@ -73,6 +73,9 @@ class NCAAFResultFormAdapter:
     # registered bins hash to this reviewed digest; probabilities are unchanged.
     bound_calibrator_id = "NCAAF_SELECTED_WILSON_LB_V1"
     bound_calibrator_sha256 = "9dc570f8835b5f389a91780a62f91d3e2ce7666194af35942b780eb65c6fb3e7"
+    # Greg 2026-12-08 19:58 UTC: the untouched test block counts as a labelled replay group.
+    holdout_replay_id = "NCAAF_HOLDOUT_REPLAY_V1"
+    holdout_replay_sha256 = "9835e45f45032611d4a3f8ecd35577ff25a9099e9d53e042b523d1cb1d61bee2"
     history_table = "wow_ncaaf_training_games"
     history_columns = ("official_event_id,event_start_time,home_team,away_team,home_points,"
                        "away_points,home_won,result_source,result_source_timestamp")

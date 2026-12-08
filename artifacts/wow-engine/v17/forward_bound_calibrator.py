@@ -30,7 +30,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from v17 import binary_candidate_lifecycle as binary
-from v17.forward_evidence import bound_bins_sha256, bound_lower_bound
+from v17.forward_evidence import HOLDOUT_REPLAY_DECISION, bound_bins_sha256, bound_lower_bound, holdout_rows_sha256
 
 CAN_EXECUTE = False
 METHOD = "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1"
@@ -41,6 +41,7 @@ WILSON_Z = 1.959963984540054
 NCAAB_BOUND_CALIBRATOR_ID = "NCAAB_SELECTED_WILSON_LB_V1"
 NCAAF_BOUND_CALIBRATOR_ID = "NCAAF_SELECTED_WILSON_LB_V1"
 NHL_BOUND_CALIBRATOR_ID = "NHL_SELECTED_WILSON_LB_V1"
+NCAAF_HOLDOUT_REPLAY_ID = "NCAAF_HOLDOUT_REPLAY_V1"
 FROZEN_DIR = Path(__file__).resolve().parents[1] / "data" / "forward_bound_calibrators"
 
 
@@ -144,16 +145,13 @@ def build_ncaab(registration: Mapping[str, Any], candidate: Mapping[str, Any],
                         fit_dataset_hash=fit_dataset_hash)
 
 
-def build_frozen(calibrator_id: str, registration: Mapping[str, Any], candidate: Mapping[str, Any],
-                 rows: Sequence[Any], *, fit_dataset_hash: str,
-                 corpus: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Fit a bound calibrator from the frozen candidate's own calibration block.
+def _reproduced_candidate(registration: Mapping[str, Any], candidate: Mapping[str, Any],
+                          rows: Sequence[Any]) -> tuple[np.ndarray, np.ndarray, int, int, float, float]:
+    """The frozen candidate's own probabilities on its chronological history.
 
-    ``rows`` are the candidate's training rows in the chronological order
-    ``train_binary_candidate`` used. Probabilities are the candidate's own
-    captured probability: the standardized logistic artifact passed through
-    its selected calibrator. The same method for every sport (no per-sport
-    tuning): house Wilson bins, 10 equal-count bins, selected side.
+    Fails closed unless the rebuilt history reproduces the registered test raw
+    Brier exactly. Returns (probability, home_won, train_end, calibration_end,
+    test raw Brier, registered raw Brier).
     """
     artifact, calibrator = candidate["artifact_payload"], candidate["calibrator_payload"]
     if candidate.get("artifact_checksum") != registration.get("artifact_checksum"):
@@ -176,6 +174,22 @@ def build_frozen(calibrator_id: str, registration: Mapping[str, Any], candidate:
     registered_brier = float((candidate.get("validation_metrics") or {}).get("raw_brier", math.nan))
     if not abs(test_raw_brier - registered_brier) <= 1e-12:
         raise ForwardBoundCalibratorError("FORWARD_BOUND_REBUILD_NOT_REPRODUCED")
+    return p, y, train_end, cal_end, test_raw_brier, registered_brier
+
+
+def build_frozen(calibrator_id: str, registration: Mapping[str, Any], candidate: Mapping[str, Any],
+                 rows: Sequence[Any], *, fit_dataset_hash: str,
+                 corpus: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Fit a bound calibrator from the frozen candidate's own calibration block.
+
+    ``rows`` are the candidate's training rows in the chronological order
+    ``train_binary_candidate`` used. Probabilities are the candidate's own
+    captured probability: the standardized logistic artifact passed through
+    its selected calibrator. The same method for every sport (no per-sport
+    tuning): house Wilson bins, 10 equal-count bins, selected side.
+    """
+    p, y, train_end, cal_end, test_raw_brier, registered_brier = _reproduced_candidate(
+        registration, candidate, rows)
     bins = fit_selected_side(p[train_end:cal_end], y[train_end:cal_end])
     return validate_frozen({
         "bound_calibrator_id": calibrator_id,
@@ -215,6 +229,53 @@ def build_frozen(calibrator_id: str, registration: Mapping[str, Any], candidate:
         "probability_publishable": False,
         "can_execute": False,
     })
+
+
+def build_holdout_replay(replay_id: str, registration: Mapping[str, Any], candidate: Mapping[str, Any],
+                         rows: Sequence[Any], *, fit_dataset_hash: str,
+                         corpus: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Freeze the candidate's untouched chronological test block as replay rows.
+
+    Owner decision 2026-12-08 19:58 UTC (Greg): these games may count toward the
+    forward gate minimum as a labelled replay group. Probabilities are the frozen
+    candidate's own (artifact plus its selected calibrator); outcomes are the
+    recorded results. Neither the model nor the frozen bound was fit on them.
+    """
+    p, y, _train_end, cal_end, test_raw_brier, registered_brier = _reproduced_candidate(
+        registration, candidate, rows)
+    replay = [{"official_event_id": str(row.event_id),
+               "event_start_time_utc": str(row.event_start_time),
+               "probabilities": {"HOME": float(p[i]), "AWAY": 1.0 - float(p[i])},
+               "outcome": "HOME" if int(y[i]) == 1 else "AWAY"}
+              for i, row in enumerate(rows) if i >= cal_end]
+    document = {
+        "holdout_replay_id": replay_id,
+        "owner_decision": HOLDOUT_REPLAY_DECISION,
+        "binding": {
+            "sport": registration["sport"], "league": registration["league"],
+            "market_family": registration["market_family"], "cohort_role": registration["cohort_role"],
+            "registration_id": registration["registration_id"], "candidate_id": registration["candidate_id"],
+            "model_artifact_version": registration["model_artifact_version"],
+            "artifact_checksum": registration["artifact_checksum"],
+            "candidate_calibrator_method": candidate["calibrator_payload"].get("method"),
+        },
+        "block": {
+            "name": "CANDIDATE_CHRONOLOGICAL_UNTOUCHED_TEST_BLOCK",
+            "index_start": cal_end, "index_end_exclusive": len(rows), "n": len(replay),
+            "first_event_start": replay[0]["event_start_time_utc"],
+            "last_event_start": replay[-1]["event_start_time_utc"],
+            "raw_brier": test_raw_brier, "registered_raw_brier": registered_brier,
+            "fit_dataset_hash": fit_dataset_hash,
+            "registered_training_dataset_hash": registration.get("training_dataset_hash"),
+            "model_fit_used_block": False, "bound_fit_used_block": False, "captured_before_kickoff": False,
+            **({"corpus": dict(corpus)} if corpus else {}),
+        },
+        "rows": replay,
+        "rows_sha256": holdout_rows_sha256(replay),
+        "probability_publishable": False,
+        "can_execute": False,
+    }
+    return document
 
 
 NHL_CORPUS_SQL = (
