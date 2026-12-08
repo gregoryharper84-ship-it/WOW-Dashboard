@@ -87,6 +87,8 @@ def fake_corpus():
         }
         rows.append({
             "training_row_id": f"00000000-0000-0000-0000-{i:012d}",
+            "sport": "NCAAF", "league": "NCAAF",
+            "model_family": a.MODEL_FAMILY, "feature_schema_version": a.FEATURE_SCHEMA,
             "official_event_id": f"{i:04d}",
             "event_start_time": when.isoformat(),
             "feature_as_of": (when - timedelta(seconds=1)).isoformat(),
