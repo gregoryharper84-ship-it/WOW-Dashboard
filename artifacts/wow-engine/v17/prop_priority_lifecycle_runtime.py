@@ -15,6 +15,8 @@ sporting probabilities. ``can_execute`` is false unconditionally.
 from __future__ import annotations
 
 from collections import defaultdict
+import json
+import logging
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -477,6 +479,33 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
     return result
 
 
+_log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
+SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
+
+
+def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12) -> dict[str, Any]:
+    """Count settlement rows by route, status and blocker (observability only).
+
+    Reads the endpoint's own per-row results; changes no row, hold or outcome.
+    Samples carry ids and typed codes only, never player data or provider bodies.
+    """
+    counts: dict[str, int] = defaultdict(int)
+    samples: list[dict[str, Any]] = []
+    for row in result.get("results") or []:
+        if not isinstance(row, Mapping):
+            counts["ROW_NOT_OBJECT"] += 1
+            continue
+        status = str(row.get("status") or "UNKNOWN")
+        key = "|".join((str(row.get("route") or ""), status, str(row.get("blocker") or "")))
+        counts[key] += 1
+        if not status.startswith("SETTLED") and len(samples) < sample_limit:
+            samples.append({k: row.get(k) for k in ("prediction_id", "route", "status", "blocker",
+                                                    "error_type", "provider_event_id", "match_n",
+                                                    "canonical_game_id", "official_state")
+                            if row.get(k) is not None})
+    return {"by_route_status_blocker": dict(sorted(counts.items())), "held_samples": samples}
+
+
 def install_priority_prop_lifecycle_runtime(
     app: FastAPI,
     *,
@@ -500,6 +529,15 @@ def install_priority_prop_lifecycle_runtime(
             result["automatic_certification"] = False
             result["automatic_promotion"] = False
             result["can_execute"] = False
+            try:
+                summary = settlement_held_summary(result)
+                result["held_by_status"] = summary["by_route_status_blocker"]
+                _log.warning("%s %s", SETTLEMENT_SUMMARY_LOG_PREFIX, json.dumps(
+                    {"held": result.get("held"), "settled_or_voided": result.get("settled_or_voided"),
+                     "considered": result.get("pending_predictions_considered"), **summary,
+                     "can_execute": False}, sort_keys=True, default=str))
+            except Exception:  # noqa: BLE001 - observability never changes the settlement response
+                pass
             return result
 
     if not any(getattr(route, "path", None) == "/v17/prop-priority-durable-audit-run" for route in app.router.routes):

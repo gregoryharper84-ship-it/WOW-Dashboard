@@ -23,7 +23,7 @@ def test_learning_corpus_validates():
     result = _run("evaluate.py", "validate")
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout)
-    assert doc["validated"] is True and doc["cases"] == 5
+    assert doc["validated"] is True and doc["cases"] == 9
 
 
 def test_learning_evaluator_focused_regressions():

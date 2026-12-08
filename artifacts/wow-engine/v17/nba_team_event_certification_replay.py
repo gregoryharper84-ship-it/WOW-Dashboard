@@ -68,6 +68,44 @@ TRAINING_FIELDS = (
     "game_id,season,game_date,status,home_team_id,away_team_id,home_score,away_score,home_win,"
     "source_provider,source_endpoint,source_retrieved_at,source_payload_sha256,settled,scheduled_start_utc"
 )
+# Independent tipoff/settlement proofs. Dedicated receipt table is optional;
+# self-asserted training-row columns are never attestation. Existing trusted
+# capture attestations may supply EVENT_START only when genuinely matched.
+ATTESTATION_RECEIPT_TABLE = "wow_nba_training_attestation_receipts"
+ATTESTATION_RECEIPT_FIELDS = (
+    "receipt_id,kind,game_id,producer,retrieved_at,attested_at,payload,payload_sha256"
+)
+SOURCE_CAPTURE_ATTESTATION_TABLE = "wow_v17_source_capture_attestations"
+SOURCE_CAPTURE_ATTESTATION_FIELDS = (
+    "attestation_id,received_at,sport,official_event_id,event_start_time_utc,"
+    "source_snapshot_id,source_raw_sha256,feature_payload_sha256,attestation_policy,"
+    "can_execute"
+)
+TRUSTED_EVENT_START_PRODUCERS = frozenset(
+    {
+        "SPORTSDATAVERSE_ESPN_EVENT_START_V1",
+        "SUPABASE_SERVER_CLOCK_RECEIPT_V1",
+    }
+)
+TRUSTED_SETTLEMENT_PRODUCERS = frozenset(
+    {"SPORTSDATAVERSE_ESPN_OFFICIAL_SETTLEMENT_V1"}
+)
+ATTESTATION_INVENTORY_ABSENT = "ATTESTATION_RECEIPT_TABLE_ABSENT"
+ATTESTATION_INVENTORY_READ_ERROR = "ATTESTATION_RECEIPT_READ_ERROR"
+ATTESTATION_INVENTORY_EMPTY = "ATTESTATION_RECEIPTS_EMPTY"
+ATTESTATION_INVENTORY_READY = "ATTESTATION_RECEIPTS_LOADED"
+REQUIRED_CANDIDATE_BINDING_KEYS = (
+    "model_artifact_id",
+    "model_artifact_version",
+    "artifact_checksum",
+    "calibrator_id",
+    "calibrator_version",
+    "calibrator_digest",
+    "feature_schema_version",
+    "dataset_hash",
+    "code_hash",
+    "ordered_corpus_manifest_sha256",
+)
 FEATURE_FIELDS = (
     "game_id,as_of,feature_schema_version,home_games_prior,away_games_prior,"
     "feature_payload,feature_payload_sha256"
@@ -90,6 +128,386 @@ def _aware_timestamp(value: Any) -> datetime | None:
     if parsed.utcoffset() is None:
         return None
     return parsed.astimezone(timezone.utc)
+
+
+def _canonical_payload_sha256(payload: Mapping[str, Any]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def candidate_binding_complete(binding: Mapping[str, Any] | None) -> bool:
+    """True only when every required candidate identity field is non-empty."""
+    if not isinstance(binding, Mapping) or not binding:
+        return False
+    for key in REQUIRED_CANDIDATE_BINDING_KEYS:
+        value = str(binding.get(key) or "").strip()
+        if not value:
+            return False
+        if key in {
+            "artifact_checksum",
+            "calibrator_digest",
+            "dataset_hash",
+            "code_hash",
+            "ordered_corpus_manifest_sha256",
+        } and not _is_sha256(value):
+            return False
+    return True
+
+
+def _resolve_candidate_replay_evidence(
+    *,
+    candidate_scoped: bool,
+    binding: Mapping[str, Any],
+    certification_row: Mapping[str, Any] | None,
+    artifact_row: Mapping[str, Any],
+) -> tuple[dict[str, Any], bool]:
+    """Return holdout/calibration notes bound to the selected replay subject.
+
+    Candidate-scoped replay must never borrow the sport-wide incumbent
+    ``certification_notes``. Evidence travels with the candidate binding or the
+    candidate artifact payload only; missing evidence fails closed.
+    """
+    if not candidate_scoped:
+        notes = (
+            certification_row.get("certification_notes")
+            if isinstance(certification_row, Mapping)
+            else {}
+        )
+        notes = dict(notes) if isinstance(notes, Mapping) else {}
+        return notes, True
+
+    notes = binding.get("certification_notes")
+    if isinstance(notes, Mapping) and notes:
+        return dict(notes), True
+
+    holdout = binding.get("untouched_holdout_evidence")
+    if isinstance(holdout, Mapping) and holdout:
+        return {
+            "calibration_training_cutoff": binding.get("calibration_training_cutoff"),
+            "calibration_training_rows": binding.get("calibration_training_rows"),
+            "calibration_holdout_overlap_rows": binding.get(
+                "calibration_holdout_overlap_rows"
+            ),
+            "untouched_holdout_evidence": dict(holdout),
+        }, True
+
+    payload = artifact_row.get("artifact_payload")
+    if isinstance(payload, Mapping):
+        embedded_notes = payload.get("certification_notes")
+        if isinstance(embedded_notes, Mapping) and embedded_notes:
+            # Only accept embedded notes that name this exact artifact version.
+            embedded_version = str(
+                embedded_notes.get("model_artifact_version")
+                or (embedded_notes.get("untouched_holdout_evidence") or {}).get(
+                    "model_artifact_version"
+                )
+                or payload.get("model_artifact_version")
+                or ""
+            ).strip()
+            artifact_version = str(
+                artifact_row.get("model_artifact_version") or ""
+            ).strip()
+            if embedded_version and embedded_version == artifact_version:
+                return dict(embedded_notes), True
+        embedded_holdout = payload.get("untouched_holdout_evidence")
+        if isinstance(embedded_holdout, Mapping) and embedded_holdout:
+            embedded_version = str(
+                embedded_holdout.get("model_artifact_version")
+                or payload.get("model_artifact_version")
+                or ""
+            ).strip()
+            artifact_version = str(
+                artifact_row.get("model_artifact_version") or ""
+            ).strip()
+            if embedded_version and embedded_version == artifact_version:
+                return {
+                    "calibration_training_cutoff": payload.get(
+                        "calibration_training_cutoff"
+                    ),
+                    "calibration_training_rows": payload.get("calibration_training_rows"),
+                    "calibration_holdout_overlap_rows": payload.get(
+                        "calibration_holdout_overlap_rows"
+                    ),
+                    "untouched_holdout_evidence": dict(embedded_holdout),
+                    "model_artifact_version": artifact_version,
+                }, True
+    return {}, False
+
+
+def _event_start_identity_payload(row: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        "kind": "EVENT_START",
+        "game_id": str(row.get("game_id") or "").strip(),
+        "scheduled_start_utc": str(row.get("scheduled_start_utc") or "").strip(),
+        "home_team_id": str(row.get("home_team_id") or "").strip(),
+        "away_team_id": str(row.get("away_team_id") or "").strip(),
+    }
+
+
+def _settlement_identity_payload(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "OFFICIAL_SETTLEMENT",
+        "game_id": str(row.get("game_id") or "").strip(),
+        "scheduled_start_utc": str(row.get("scheduled_start_utc") or "").strip(),
+        "home_team_id": str(row.get("home_team_id") or "").strip(),
+        "away_team_id": str(row.get("away_team_id") or "").strip(),
+        "home_score": row.get("home_score"),
+        "away_score": row.get("away_score"),
+        "home_win": row.get("home_win"),
+    }
+
+
+def _event_start_independently_attested(
+    row: Mapping[str, Any],
+    receipt: Mapping[str, Any] | None = None,
+    *,
+    reused_receipt_ids: set[str] | None = None,
+) -> bool:
+    """True only when an independent immutable tipoff receipt verifies.
+
+    Self-asserted training-row metadata is never sufficient. Missing receipts
+    retain typed HOLD (False).
+    """
+    tipoff = _aware_timestamp(row.get("scheduled_start_utc"))
+    if tipoff is None or not isinstance(receipt, Mapping):
+        return False
+    receipt_id = str(receipt.get("receipt_id") or "").strip()
+    if not receipt_id or (reused_receipt_ids and receipt_id in reused_receipt_ids):
+        return False
+    producer = str(receipt.get("producer") or "").strip()
+    if producer not in TRUSTED_EVENT_START_PRODUCERS:
+        return False
+    if str(receipt.get("kind") or "").strip().upper() != "EVENT_START":
+        return False
+    if str(receipt.get("game_id") or "").strip() != str(row.get("game_id") or "").strip():
+        return False
+    retrieved_at = _aware_timestamp(receipt.get("retrieved_at"))
+    if retrieved_at is None or retrieved_at >= tipoff:
+        return False
+    payload = receipt.get("payload")
+    if not isinstance(payload, Mapping):
+        return False
+    expected = _event_start_identity_payload(row)
+    if dict(payload) != expected:
+        return False
+    declared = str(receipt.get("payload_sha256") or "").strip().lower()
+    recomputed = _canonical_payload_sha256(expected)
+    return _is_sha256(declared) and declared == recomputed
+
+
+def _official_settlement_attested(
+    row: Mapping[str, Any],
+    receipt: Mapping[str, Any] | None = None,
+    *,
+    reused_receipt_ids: set[str] | None = None,
+) -> bool:
+    """True only when an independent immutable settlement receipt verifies.
+
+    ``settled=true`` and self-asserted row columns are never sufficient.
+    """
+    if row.get("settled") is not True or not isinstance(receipt, Mapping):
+        return False
+    receipt_id = str(receipt.get("receipt_id") or "").strip()
+    if not receipt_id or (reused_receipt_ids and receipt_id in reused_receipt_ids):
+        return False
+    producer = str(receipt.get("producer") or "").strip()
+    if producer not in TRUSTED_SETTLEMENT_PRODUCERS:
+        return False
+    if str(receipt.get("kind") or "").strip().upper() != "OFFICIAL_SETTLEMENT":
+        return False
+    if str(receipt.get("game_id") or "").strip() != str(row.get("game_id") or "").strip():
+        return False
+    try:
+        home_score = int(row.get("home_score"))
+        away_score = int(row.get("away_score"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if isinstance(row.get("home_score"), bool) or isinstance(row.get("away_score"), bool):
+        return False
+    # Winner-market settlements must be decisive; ties never attest.
+    if home_score == away_score:
+        return False
+    if row.get("home_win") is not (home_score > away_score):
+        return False
+    tipoff = _aware_timestamp(row.get("scheduled_start_utc"))
+    settled_at = _aware_timestamp(
+        receipt.get("attested_at") or receipt.get("official_settlement_at")
+    )
+    # Settlement at or before tipoff is not authentic final evidence.
+    if tipoff is None or settled_at is None or settled_at <= tipoff:
+        return False
+    payload = receipt.get("payload")
+    if not isinstance(payload, Mapping):
+        return False
+    expected = _settlement_identity_payload(row)
+    if dict(payload) != expected:
+        return False
+    declared = str(receipt.get("payload_sha256") or "").strip().lower()
+    recomputed = _canonical_payload_sha256(expected)
+    return _is_sha256(declared) and declared == recomputed
+
+
+def _index_attestation_receipts(
+    receipts: list[Mapping[str, Any]] | None,
+) -> tuple[dict[tuple[str, str], dict[str, Any]], set[str]]:
+    """Index receipts by (game_id, kind); record reused receipt IDs."""
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    seen_ids: dict[str, tuple[str, str]] = {}
+    reused: set[str] = set()
+    for raw in receipts or []:
+        if not isinstance(raw, Mapping):
+            continue
+        receipt_id = str(raw.get("receipt_id") or "").strip()
+        kind = str(raw.get("kind") or "").strip().upper()
+        game_id = str(raw.get("game_id") or "").strip()
+        if not receipt_id or not kind or not game_id:
+            continue
+        key = (game_id, kind)
+        if receipt_id in seen_ids and seen_ids[receipt_id] != key:
+            reused.add(receipt_id)
+        seen_ids[receipt_id] = key
+        # Ambiguous duplicate for same game/kind fails closed for that slot.
+        if key in by_key:
+            reused.add(receipt_id)
+            reused.add(str(by_key[key].get("receipt_id") or "").strip())
+            continue
+        by_key[key] = dict(raw)
+    return by_key, reused
+
+
+def _is_undefined_relation(exc: BaseException) -> bool:
+    text = f"{getattr(exc, 'code', '')} {exc}".lower()
+    return (
+        "undefined_table" in text
+        or "does not exist" in text
+        or "42p01" in text
+        or "could not find the table" in text
+    )
+
+
+def _read_dedicated_attestation_receipts(
+    db: Any,
+) -> tuple[list[dict[str, Any]], str]:
+    """Load dedicated tipoff/settlement receipts with typed inventory status."""
+    try:
+        rows = _read_all(
+            db,
+            ATTESTATION_RECEIPT_TABLE,
+            ATTESTATION_RECEIPT_FIELDS,
+            order_by=("game_id", "receipt_id"),
+        )
+    except Exception as exc:  # noqa: BLE001 - classify absence vs transport failure
+        if _is_undefined_relation(exc):
+            return [], ATTESTATION_INVENTORY_ABSENT
+        return [], ATTESTATION_INVENTORY_READ_ERROR
+    if not rows:
+        return [], ATTESTATION_INVENTORY_EMPTY
+    return rows, ATTESTATION_INVENTORY_READY
+
+
+def _source_capture_event_start_receipts(
+    db: Any,
+) -> tuple[list[dict[str, Any]], str]:
+    """Map genuine NBA source-capture rows to EVENT_START receipts only.
+
+    This store has no settlement payload/scores; settlement remains HOLD unless
+    an independent settlement receipt exists. Historical rows that do not match
+    a training game tipoff identity are not reconstructed or backdated.
+    """
+    try:
+        rows = _read_all(
+            db,
+            SOURCE_CAPTURE_ATTESTATION_TABLE,
+            SOURCE_CAPTURE_ATTESTATION_FIELDS,
+            order_by=("official_event_id", "attestation_id"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        if _is_undefined_relation(exc):
+            return [], "SOURCE_CAPTURE_ATTESTATION_TABLE_ABSENT"
+        return [], "SOURCE_CAPTURE_ATTESTATION_READ_ERROR"
+    receipts: list[dict[str, Any]] = []
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            continue
+        if str(raw.get("sport") or "").strip().upper() != SPORT:
+            continue
+        if raw.get("can_execute") is True:
+            continue
+        game_id = str(raw.get("official_event_id") or "").strip()
+        tip = str(raw.get("event_start_time_utc") or "").strip()
+        received = str(raw.get("received_at") or "").strip()
+        policy = str(raw.get("attestation_policy") or "").strip()
+        raw_sha = str(raw.get("source_raw_sha256") or "").strip().lower()
+        if not game_id or not tip or not received or not _is_sha256(raw_sha):
+            continue
+        if policy not in TRUSTED_EVENT_START_PRODUCERS:
+            continue
+        tipoff = _aware_timestamp(tip)
+        retrieved = _aware_timestamp(received)
+        if tipoff is None or retrieved is None or retrieved >= tipoff:
+            continue
+        # Capture store has tipoff + hashes but no team/settlement fields.
+        # Keep metadata only; corpus adaptation rebuilds the EVENT_START payload
+        # against the matching training row tip/teams, or leaves HOLD.
+        receipts.append(
+            {
+                "receipt_id": str(raw.get("attestation_id") or "").strip(),
+                "kind": "EVENT_START",
+                "game_id": game_id,
+                "producer": policy,
+                "retrieved_at": retrieved.isoformat(),
+                "attested_at": retrieved.isoformat(),
+                "source_raw_sha256": raw_sha,
+                "event_start_time_utc": tipoff.isoformat(),
+            }
+        )
+    if not receipts:
+        return [], "SOURCE_CAPTURE_ATTESTATIONS_EMPTY_OR_UNMATCHED"
+    return receipts, "SOURCE_CAPTURE_ATTESTATIONS_LOADED"
+
+
+def _adapt_source_capture_receipt_to_row(
+    row: Mapping[str, Any],
+    capture_receipt: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Rebuild EVENT_START payload against the training-row tip/teams when tip matches."""
+    tip = _aware_timestamp(row.get("scheduled_start_utc"))
+    capture_tip = _aware_timestamp(capture_receipt.get("event_start_time_utc"))
+    if tip is None or capture_tip is None or tip != capture_tip:
+        return None
+    if str(row.get("game_id") or "").strip() != str(
+        capture_receipt.get("game_id") or ""
+    ).strip():
+        return None
+    payload = _event_start_identity_payload(row)
+    adapted = dict(capture_receipt)
+    adapted["payload"] = payload
+    adapted["payload_sha256"] = _canonical_payload_sha256(payload)
+    return adapted
+
+
+def _read_attestation_inventory(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Load attestation receipts with typed producer statuses (never swallow)."""
+    dedicated, dedicated_status = _read_dedicated_attestation_receipts(db)
+    capture, capture_status = _source_capture_event_start_receipts(db)
+    return (
+        dedicated,
+        capture,
+        {
+            "dedicated_attestation_inventory_status": dedicated_status,
+            "source_capture_attestation_inventory_status": capture_status,
+            "source_capture_attestation_receipt_count": str(len(capture)),
+        },
+    )
+
+
+def _read_training_games(db: Any) -> list[dict[str, Any]]:
+    """Settled training corpus only; attestation proofs are not row metadata."""
+    return _read_all(db, TRAINING_TABLE, TRAINING_FIELDS, settled_only=True)
 
 
 def _sha256_json(payload: Mapping[str, Any]) -> str:
@@ -300,6 +718,9 @@ def _corpus_replay(
     games_raw: list[dict[str, Any]],
     features_raw: list[dict[str, Any]],
     artifact: LogisticArtifact,
+    attestation_receipts: list[Mapping[str, Any]] | None = None,
+    source_capture_receipts: list[Mapping[str, Any]] | None = None,
+    attestation_inventory: Mapping[str, str] | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
     blockers: list[str] = []
     games_by_id: dict[str, dict[str, Any]] = {}
@@ -308,6 +729,23 @@ def _corpus_replay(
     endpoints: set[str] = set()
     source_provenance_fields_valid = True
     observed_event_start_rows = 0
+    adapted_capture: list[Mapping[str, Any]] = []
+    capture_by_game = {
+        str(raw.get("game_id") or "").strip(): dict(raw)
+        for raw in (source_capture_receipts or [])
+        if isinstance(raw, Mapping) and str(raw.get("game_id") or "").strip()
+    }
+    for raw in games_raw:
+        game_id = str(raw.get("game_id") or "").strip()
+        capture = capture_by_game.get(game_id)
+        if capture is None:
+            continue
+        adapted = _adapt_source_capture_receipt_to_row(raw, capture)
+        if adapted is not None:
+            adapted_capture.append(adapted)
+    receipts_by_key, reused_receipt_ids = _index_attestation_receipts(
+        list(attestation_receipts or []) + adapted_capture
+    )
 
     for raw in games_raw:
         game_id = str(raw.get("game_id") or "").strip()
@@ -487,13 +925,29 @@ def _corpus_replay(
             )) + "\n"
         ).encode("utf-8"))
 
-    # The corpus is reproducible and date-bounded, but the persisted training
-    # schema has no event-start timestamp or official settlement receipt. A
-    # midnight UTC date boundary cannot prove observed_at < actual tipoff.
-    # A populated start timestamp is still not an independent official
-    # attestation of the event or its as-of feature provenance.
+    # A midnight UTC date boundary cannot prove observed_at < actual tipoff.
+    # Independent tipoff/settlement attestation requires verified receipts from
+    # the dedicated producer table — never self-asserted training-row metadata.
     event_start_present = bool(games_raw) and observed_event_start_rows == len(games_raw)
-    official_settlement_attested = False
+    event_start_attested_rows = 0
+    settlement_attested_rows = 0
+    for game_id, raw in games_by_id.items():
+        tip_receipt = receipts_by_key.get((game_id, "EVENT_START"))
+        settlement_receipt = receipts_by_key.get((game_id, "OFFICIAL_SETTLEMENT"))
+        if _event_start_independently_attested(
+            raw, tip_receipt, reused_receipt_ids=reused_receipt_ids
+        ):
+            event_start_attested_rows += 1
+        if _official_settlement_attested(
+            raw, settlement_receipt, reused_receipt_ids=reused_receipt_ids
+        ):
+            settlement_attested_rows += 1
+    event_start_independently_attested = bool(
+        games_by_id and event_start_attested_rows == len(games_by_id)
+    )
+    official_settlement_attested = bool(
+        games_by_id and settlement_attested_rows == len(games_by_id)
+    )
     corpus_integrity_valid = (
         bool(games_raw)
         and bool(features_raw)
@@ -523,12 +977,16 @@ def _corpus_replay(
         "event_start_timestamp_rows": observed_event_start_rows,
         "event_start_timestamp_missing_rows": len(games_raw) - observed_event_start_rows,
         "event_start_timestamp_persisted": event_start_present,
-        "event_start_independently_attested": False,
+        "event_start_independently_attested_rows": event_start_attested_rows,
+        "event_start_independently_attested": event_start_independently_attested,
+        "official_settlement_attestation_rows": settlement_attested_rows,
         "official_settlement_attestation_persisted": official_settlement_attested,
+        "attestation_inventory": dict(attestation_inventory or {}),
+        "source_capture_event_start_adapted_rows": len(adapted_capture),
         "pregame_corpus_ready": False,
         "can_execute": False,
     }
-    if not event_start_present or not official_settlement_attested:
+    if not event_start_present or not event_start_independently_attested or not official_settlement_attested:
         blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
     return replay_rows, summary, corpus_integrity_valid
 
@@ -647,6 +1105,32 @@ def _calibrator_digest(row: Mapping[str, Any]) -> str:
     return _sha256_json(payload)
 
 
+def _calibrator_binding_digests_match(
+    expected: str,
+    *,
+    row_digest: str,
+    artifact_sha256: str,
+) -> bool:
+    """Accept either the row content digest or persisted calibration artifact SHA.
+
+    ``_calibrator_digest`` is always a non-empty hex string, so a boolean-or
+    fallback to ``calibration_artifact_sha256`` is dead code and would reject
+    binders that correctly supply the persisted artifact hash.
+    """
+    token = str(expected or "").strip().lower()
+    if not _is_sha256(token):
+        return False
+    accepted = {
+        digest
+        for digest in (
+            str(row_digest or "").strip().lower(),
+            str(artifact_sha256 or "").strip().lower(),
+        )
+        if _is_sha256(digest)
+    }
+    return token in accepted
+
+
 
 def _replay_calibrator_fit(
     training_rows: list[FeatureRow],
@@ -722,12 +1206,76 @@ def _read_failure(stage: str, exc: Exception) -> dict[str, Any]:
     }
 
 
-def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
-    """Recompute the NBA persisted artifact's chronological holdout, read-only."""
+def run_nba_team_event_certification_replay(
+    db: Any,
+    *,
+    candidate_binding: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Recompute chronological holdout for the registered or candidate-bound pair.
+
+    A complete ``candidate_binding`` selects that exact artifact/calibrator for
+    read-only candidate-scoped replay and never mutates the certification
+    registry. An empty binding preserves the incumbent registered path. A
+    partial binding fails closed without falling back to the incumbent.
+    """
+    binding = dict(candidate_binding) if isinstance(candidate_binding, Mapping) else {}
+    binding_requested = bool(binding)
+    candidate_scoped = False
+    if binding_requested:
+        if not candidate_binding_complete(binding):
+            return {
+                "sport": SPORT,
+                "status": "CANDIDATE_BINDING_INCOMPLETE",
+                "blockers": ["CANDIDATE_BINDING_INCOMPLETE"],
+                "candidate_scoped_replay": True,
+                "replay_scope": "CANDIDATE_BOUND",
+                "candidate_binding_attested": False,
+                "artifact_ready": False,
+                "calibrator_ready": False,
+                "pregame_corpus_ready": False,
+                "exact_bundle_match": False,
+                "automatic_certification": False,
+                "automatic_promotion": False,
+                "probability_publishable": False,
+                "rank_eligible": False,
+                "can_execute": False,
+            }
+        candidate_scoped = True
+
+    bound_version = str(binding.get("model_artifact_version") or "").strip()
+    bound_artifact_id = str(binding.get("model_artifact_id") or "").strip()
+    bound_checksum = str(binding.get("artifact_checksum") or "").strip().lower()
+    bound_schema = str(binding.get("feature_schema_version") or "").strip()
+
+    try:
+        certification_row = _read_one(
+            db, CERTIFICATION_TABLE, CERTIFICATION_FIELDS,
+            filters={"sport": SPORT}, order_by=None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _read_failure("CERTIFICATION_REGISTRY", exc)
+
+    # Forward evidence belongs to the frozen registered pair, not the most
+    # recent inactive maintenance challenger — unless an explicit complete
+    # candidate binding requests a read-only candidate-scoped replay.
+    artifact_filters: dict[str, Any] = {"sport": SPORT}
+    if candidate_scoped:
+        artifact_filters["model_artifact_version"] = bound_version
+        artifact_filters["artifact_id"] = bound_artifact_id
+        artifact_filters["artifact_checksum"] = bound_checksum
+        if bound_schema:
+            artifact_filters["feature_schema_version"] = bound_schema
+    else:
+        registered_version = (
+            certification_row.get("model_artifact_version") if certification_row else None
+        )
+        if registered_version:
+            artifact_filters["model_artifact_version"] = registered_version
     try:
         artifact_row = _read_one(
             db, ARTIFACT_TABLE, ARTIFACT_FIELDS,
-            filters={"sport": SPORT}, order_by="created_at",
+            filters=artifact_filters,
+            order_by=None if candidate_scoped else "created_at",
         )
     except Exception as exc:  # noqa: BLE001 - preserve registry read failure as a read failure
         return _read_failure("ARTIFACT_REGISTRY", exc)
@@ -737,6 +1285,29 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
             "sport": SPORT,
             "status": "CANDIDATE_ARTIFACT_MISSING",
             "blockers": ["CANDIDATE_ARTIFACT_MISSING"],
+            "candidate_scoped_replay": candidate_scoped,
+            "replay_scope": "CANDIDATE_BOUND" if candidate_scoped else "REGISTERED_INCUMBENT",
+            "artifact_ready": False,
+            "calibrator_ready": False,
+            "pregame_corpus_ready": False,
+            "exact_bundle_match": False,
+            "automatic_certification": False,
+            "automatic_promotion": False,
+            "probability_publishable": False,
+            "rank_eligible": False,
+            "can_execute": False,
+        }
+
+    observed_artifact_checksum = str(artifact_row.get("artifact_checksum") or "").strip().lower()
+    if candidate_scoped and bound_checksum != observed_artifact_checksum:
+        return {
+            "sport": SPORT,
+            "status": "CANDIDATE_ARTIFACT_CHECKSUM_MISMATCH",
+            "blockers": ["CANDIDATE_ARTIFACT_CHECKSUM_MISMATCH"],
+            "model_artifact_version": artifact_row.get("model_artifact_version"),
+            "artifact_checksum": observed_artifact_checksum,
+            "candidate_scoped_replay": candidate_scoped,
+            "replay_scope": "CANDIDATE_BOUND" if candidate_scoped else "REGISTERED_INCUMBENT",
             "artifact_ready": False,
             "calibrator_ready": False,
             "pregame_corpus_ready": False,
@@ -756,6 +1327,8 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
             "blockers": artifact_blockers,
             "model_artifact_version": artifact_row.get("model_artifact_version"),
             "artifact_checksum": artifact_row.get("artifact_checksum"),
+            "candidate_scoped_replay": candidate_scoped,
+            "replay_scope": "CANDIDATE_BOUND" if candidate_scoped else "REGISTERED_INCUMBENT",
             "artifact_ready": False,
             "calibrator_ready": False,
             "pregame_corpus_ready": False,
@@ -768,11 +1341,24 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
         }
 
     version = artifact.model_artifact_version
+
+    calibrator_filters: dict[str, Any] = {"sport": SPORT, "model_artifact_version": version}
+    if candidate_scoped:
+        calibrator_filters["calibrator_version"] = str(
+            binding.get("calibrator_version") or ""
+        ).strip()
+        calibrator_filters["calibrator_id"] = str(binding.get("calibrator_id") or "").strip()
+    else:
+        registered_calibrator = (
+            certification_row.get("calibrator_version") if certification_row else None
+        )
+        if registered_calibrator:
+            calibrator_filters["calibrator_version"] = registered_calibrator
     try:
         calibrator_row = _read_one(
             db, CALIBRATOR_TABLE, CALIBRATOR_FIELDS,
-            filters={"sport": SPORT, "model_artifact_version": version},
-            order_by="created_at",
+            filters=calibrator_filters,
+            order_by=None if candidate_scoped else "created_at",
         )
     except Exception as exc:  # noqa: BLE001
         return _read_failure("CALIBRATOR_REGISTRY", exc)
@@ -783,6 +1369,9 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
             "status": "CALIBRATOR_MISSING",
             "blockers": list(dict.fromkeys(artifact_blockers + ["CALIBRATOR_NOT_READY"])),
             "model_artifact_version": version,
+            "artifact_checksum": artifact_row.get("artifact_checksum"),
+            "candidate_scoped_replay": candidate_scoped,
+            "replay_scope": "CANDIDATE_BOUND" if candidate_scoped else "REGISTERED_INCUMBENT",
             "artifact_ready": artifact_ready,
             "calibrator_ready": False,
             "pregame_corpus_ready": False,
@@ -858,10 +1447,6 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
             calibrator_checksum_persisted = False
 
     try:
-        certification_row = _read_one(
-            db, CERTIFICATION_TABLE, CERTIFICATION_FIELDS,
-            filters={"sport": SPORT}, order_by=None,
-        )
         immutable_certification = _read_one(
             db, IMMUTABLE_CERTIFICATION_TABLE, IMMUTABLE_CERTIFICATION_FIELDS,
             filters={
@@ -873,17 +1458,19 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return _read_failure("CERTIFICATION_REGISTRY", exc)
 
-    certification_notes = (
-        certification_row.get("certification_notes")
-        if isinstance(certification_row, Mapping) else {}
+    certification_notes, candidate_evidence_bound = _resolve_candidate_replay_evidence(
+        candidate_scoped=candidate_scoped,
+        binding=binding,
+        certification_row=certification_row,
+        artifact_row=artifact_row,
     )
-    certification_notes = certification_notes if isinstance(certification_notes, Mapping) else {}
     stored_holdout_evidence = certification_notes.get("untouched_holdout_evidence")
     stored_holdout_evidence = stored_holdout_evidence if isinstance(stored_holdout_evidence, Mapping) else {}
     calibration_training_rows = certification_notes.get("calibration_training_rows")
     calibration_holdout_overlap_rows = certification_notes.get("calibration_holdout_overlap_rows")
     calibrator_fit_cohort_metadata_valid = bool(
-        type(calibration_training_rows) is int
+        candidate_evidence_bound
+        and type(calibration_training_rows) is int
         and calibration_training_rows == artifact.training_row_count
         and str(certification_notes.get("calibration_training_cutoff") or "") == artifact.train_end_date
         and type(calibration_holdout_overlap_rows) is int
@@ -901,13 +1488,22 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
     calibrator_ready = False
 
     try:
-        games = _read_all(db, TRAINING_TABLE, TRAINING_FIELDS, settled_only=True)
+        games = _read_training_games(db)
         features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
     except Exception as exc:  # noqa: BLE001
         return _read_failure("PREGAME_CORPUS", exc)
 
+    dedicated_receipts, capture_receipts, attestation_inventory = _read_attestation_inventory(db)
+
     try:
-        replay_rows, corpus_summary, corpus_integrity_valid = _corpus_replay(games, features, artifact)
+        replay_rows, corpus_summary, corpus_integrity_valid = _corpus_replay(
+            games,
+            features,
+            artifact,
+            attestation_receipts=dedicated_receipts,
+            source_capture_receipts=capture_receipts,
+            attestation_inventory=attestation_inventory,
+        )
     except Exception as exc:  # noqa: BLE001 - isolate NBA replay failure from the D1 replay route
         return {
             "sport": SPORT,
@@ -928,6 +1524,8 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
             "can_execute": False,
         }
     blockers = list(artifact_blockers)
+    if candidate_scoped and not candidate_evidence_bound:
+        blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
     if not corpus_integrity_valid or not corpus_summary.get("pregame_corpus_ready"):
@@ -939,7 +1537,7 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
     numerical_replay_status = "NOT_RUN"
     replay_metrics_match = False
     post_original_holdout_feature_rows = 0
-    if replay_rows:
+    if replay_rows and candidate_evidence_bound:
         cutoff = date.fromisoformat(artifact.train_end_date)
         # An artifact's original untouched holdout must not grow each time
         # new settled games are ingested. The persisted cohort end date is
@@ -1000,10 +1598,9 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
                     holdout_rows,
                     SimpleNamespace(a=float(coefficients["a"]), b=float(coefficients["b"])),
                 )
-                notes = certification_row.get("certification_notes") if isinstance(certification_row, Mapping) else {}
-                notes = notes if isinstance(notes, Mapping) else {}
-                stored_calibrated = notes.get("untouched_holdout_evidence")
-                stored_calibrated = stored_calibrated if isinstance(stored_calibrated, Mapping) else {}
+                # Compare against the selected subject's evidence only — never the
+                # sport-wide incumbent certification_notes during candidate replay.
+                stored_calibrated = stored_holdout_evidence
                 replay_metrics_match = (
                     _matches(raw_metrics["brier"], artifact_row.get("holdout_brier"))
                     and _matches(raw_metrics["log_loss"], artifact_row.get("holdout_log_loss"))
@@ -1023,22 +1620,14 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
         else:
             numerical_replay_status = "CALIBRATOR_IDENTITY_INVALID"
             calibrator_fit_replay_status = "CALIBRATOR_IDENTITY_INVALID"
+    elif replay_rows and candidate_scoped and not candidate_evidence_bound:
+        numerical_replay_status = "CANDIDATE_HOLDOUT_EVIDENCE_MISSING"
+        blockers.append("CANDIDATE_PARTITION_METRICS_MISMATCH")
 
     if numerical_replay_status != "PASS":
         blockers.append("CANDIDATE_PARTITION_METRICS_MISMATCH")
     if calibrator_fit_replay_status != "PASS":
         blockers.append("CALIBRATOR_NOT_READY")
-
-    certification_binding_valid = bool(
-        certification_row
-        and certification_row.get("model_artifact_version") == version
-        and certification_row.get("calibrator_version") == calibrator_row.get("calibrator_version")
-        and str(certification_row.get("capability_status") or "").upper() == "SHADOW"
-        and str(certification_row.get("reason_code") or "") == "CERTIFICATION_REPLAY_REQUIRED"
-    )
-    immutable_certification_present = bool(immutable_certification)
-    if not certification_binding_valid:
-        blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
 
     dataset_hash = artifact_row.get("training_dataset_hash") or (
         artifact_row.get("artifact_payload") or {}
@@ -1046,6 +1635,63 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
     training_code_sha = artifact_row.get("training_code_sha") or (
         artifact_row.get("artifact_payload") or {}
     ).get("training_code_sha")
+    observed_schema = str(
+        artifact_row.get("feature_schema_version")
+        or (artifact_row.get("artifact_payload") or {}).get("feature_schema_version")
+        or ""
+    ).strip()
+    observed_corpus_manifest = str(
+        corpus_summary.get("observed_corpus_manifest_sha256") or ""
+    ).strip().lower()
+
+    if candidate_scoped:
+        expected_calibrator = str(binding.get("calibrator_version") or "").strip()
+        observed_calibrator = str(calibrator_row.get("calibrator_version") or "").strip()
+        expected_calibrator_id = str(binding.get("calibrator_id") or "").strip()
+        observed_calibrator_id = str(calibrator_row.get("calibrator_id") or "").strip()
+        expected_calibrator_digest = str(binding.get("calibrator_digest") or "").strip().lower()
+        declared_calibrator_artifact_sha = str(
+            calibrator_row.get("calibration_artifact_sha256") or ""
+        ).strip().lower()
+        expected_dataset = str(binding.get("dataset_hash") or "").strip().lower()
+        expected_code = str(binding.get("code_hash") or "").strip().lower()
+        expected_corpus = str(
+            binding.get("ordered_corpus_manifest_sha256") or ""
+        ).strip().lower()
+        observed_dataset = str(dataset_hash or "").strip().lower()
+        observed_code = str(training_code_sha or "").strip().lower()
+        certification_binding_valid = bool(
+            version == bound_version
+            and str(artifact_row.get("artifact_id") or "").strip() == bound_artifact_id
+            and bound_checksum == observed_artifact_checksum
+            and observed_schema == bound_schema
+            and expected_calibrator_id == observed_calibrator_id
+            and expected_calibrator == observed_calibrator
+            and _calibrator_binding_digests_match(
+                expected_calibrator_digest,
+                row_digest=calibrator_checksum,
+                artifact_sha256=declared_calibrator_artifact_sha,
+            )
+            and _is_sha256(expected_dataset)
+            and expected_dataset == observed_dataset
+            and _is_sha256(expected_code)
+            and expected_code == observed_code
+            and _is_sha256(expected_corpus)
+            and expected_corpus == observed_corpus_manifest
+        )
+    else:
+        certification_binding_valid = bool(
+            certification_row
+            and certification_row.get("model_artifact_version") == version
+            and certification_row.get("calibrator_version") == calibrator_row.get("calibrator_version")
+            and str(certification_row.get("capability_status") or "").upper() == "SHADOW"
+            and str(certification_row.get("reason_code") or "") == "CERTIFICATION_REPLAY_REQUIRED"
+        )
+    immutable_certification_present = bool(immutable_certification)
+    if not certification_binding_valid:
+        blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
+
+    # Preserve corpus-computed attestation verification; never hardcode False here.
     corpus_summary.update({
         "artifact_corpus_hash_bound": _is_sha256(dataset_hash) and str(dataset_hash).lower() == corpus_summary["observed_corpus_manifest_sha256"],
         "artifact_training_code_sha_present": bool(str(training_code_sha or "").strip()),
@@ -1054,14 +1700,13 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
         "calibrator_fit_cohort_metadata_valid": calibrator_fit_cohort_metadata_valid,
         "calibrator_fit_replay_status": calibrator_fit_replay_status,
         "calibrator_fit_replay_sha256": calibrator_fit_replay_sha256,
-        "official_settlement_attestation_persisted": False,
-        "event_start_independently_attested": False,
     })
     pregame_corpus_ready = bool(
         corpus_integrity_valid
         and corpus_summary.get("artifact_corpus_hash_bound")
         and corpus_summary.get("source_payload_hash_independently_recomputable")
         and corpus_summary.get("event_start_timestamp_persisted")
+        and corpus_summary.get("event_start_independently_attested")
         and corpus_summary.get("official_settlement_attestation_persisted")
     )
     corpus_summary["pregame_corpus_ready"] = pregame_corpus_ready
@@ -1070,7 +1715,11 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
     if not corpus_summary["artifact_corpus_hash_bound"] or not corpus_summary["artifact_training_code_sha_present"]:
         if "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" not in blockers:
             blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
-    if not corpus_summary["event_start_timestamp_persisted"] or not corpus_summary["official_settlement_attestation_persisted"]:
+    if (
+        not corpus_summary["event_start_timestamp_persisted"]
+        or not corpus_summary.get("event_start_independently_attested")
+        or not corpus_summary["official_settlement_attestation_persisted"]
+    ):
         if "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
             blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
@@ -1125,6 +1774,7 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
         "calibrator_id": calibrator_row.get("calibrator_id"),
         "calibrator_version": calibrator_row.get("calibrator_version"),
         "calibrator_sha256_observed": calibrator_checksum,
+        "calibrator_digest": calibrator_checksum,
         "calibrator_model_artifact_version_match": calibrator_identity_valid,
         "calibrator_checksum_persisted": calibrator_checksum_persisted,
         "calibrator_fit_cohort_metadata_valid": calibrator_fit_cohort_metadata_valid,
@@ -1148,6 +1798,9 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
         "certification_summary_status": certification_row.get("capability_status") if certification_row else None,
         "certification_summary_reason": certification_row.get("reason_code") if certification_row else None,
         "certification_binding_valid": certification_binding_valid,
+        "candidate_scoped_replay": candidate_scoped,
+        "replay_scope": "CANDIDATE_BOUND" if candidate_scoped else "REGISTERED_INCUMBENT",
+        "candidate_binding_attested": bool(candidate_scoped and certification_binding_valid),
         "immutable_certification_record_present": immutable_certification_present,
         "numerical_replay_status": numerical_replay_status,
         "numerical_replay_metrics_match": replay_metrics_match,
@@ -1169,4 +1822,26 @@ def run_nba_team_event_certification_replay(db: Any) -> dict[str, Any]:
     }
 
 
-__all__ = ["CAN_EXECUTE", "run_nba_team_event_certification_replay"]
+__all__ = [
+    "ATTESTATION_INVENTORY_ABSENT",
+    "ATTESTATION_INVENTORY_EMPTY",
+    "ATTESTATION_INVENTORY_READ_ERROR",
+    "ATTESTATION_INVENTORY_READY",
+    "ATTESTATION_RECEIPT_TABLE",
+    "CAN_EXECUTE",
+    "REQUIRED_CANDIDATE_BINDING_KEYS",
+    "SOURCE_CAPTURE_ATTESTATION_TABLE",
+    "TRUSTED_EVENT_START_PRODUCERS",
+    "TRUSTED_SETTLEMENT_PRODUCERS",
+    "_adapt_source_capture_receipt_to_row",
+    "_calibrator_binding_digests_match",
+    "_canonical_payload_sha256",
+    "_event_start_identity_payload",
+    "_event_start_independently_attested",
+    "_official_settlement_attested",
+    "_read_attestation_inventory",
+    "_resolve_candidate_replay_evidence",
+    "_settlement_identity_payload",
+    "candidate_binding_complete",
+    "run_nba_team_event_certification_replay",
+]

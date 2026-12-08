@@ -1,0 +1,70 @@
+{
+  "kind": "WOW_MTCE_001_NBA_SOURCE_RESOLUTION_MATRIX",
+  "mtce_phase": "MTCE-002",
+  "probed_at_utc": "2026-12-05T22:43:16.951161+00:00",
+  "source_head_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "attempt_class": "AUTHORIZED_ALTERNATIVE_PROBE",
+  "authentic_book_lines_invented": false,
+  "can_execute": false,
+  "capture_observations_are_prop_offers": false,
+  "capture_observations_nba": 128,
+  "genuine_points_pregame_snapshot": false,
+  "prop_evidence_snapshots_nba": 0,
+  "render_live_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+  "render_nba_readiness_blockers": [
+    "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+    "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+  ],
+  "next_action": "Owner: set WOW_NBA_SCOREBOARD_CAPTURE_AUTHORIZED=true exactly on Render web+worker only after source-use grant; add reviewed NBAOfficialSourcePermit; provision authentic book lines. Do not invent auth receipts or lines.",
+  "sources": [
+    {
+      "id": "NBA_CDN_SCHEDULE",
+      "url": "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json",
+      "http_status": 403,
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "rights_gate": "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+      "reviewed_permits_count": 0,
+      "codes": [
+        "NBA_CDN_SCHEDULE_HTTP_403",
+        "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+      ]
+    },
+    {
+      "id": "ESPN_NBA_SCOREBOARD",
+      "url": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+      "http_status": 200,
+      "status": "RESEARCH_REACHABLE_NOT_OFFICIAL_PERMIT",
+      "events": 2,
+      "sha256_prefix": "223d7114bf0db09f",
+      "sample_events": [
+        "Boston Celtics at Detroit Pistons",
+        "Memphis Grizzlies at Portland Trail Blazers"
+      ],
+      "note": "Usable for research/scoreboard-capture lane only when env==true; cannot satisfy nba_official_source_rights for props",
+      "codes": [
+        "ESPN_PUBLIC_OK_NOT_NBA_OFFICIAL_PERMIT"
+      ]
+    },
+    {
+      "id": "RENDER_NBA_SCOREBOARD_CAPTURE_ENV",
+      "url": null,
+      "http_status": null,
+      "status": "KEY_PRESENT_VALUE_NOT_EXACT_TRUE",
+      "codes": [
+        "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+        "NBA_SCOREBOARD_CAPTURE_NOT_AUTHORIZED"
+      ],
+      "note": "Key present on srv-da7sa9gu01pc73brt80g and srv-dapkbc0473hc73c1978g; authorized() requires exact string true"
+    },
+    {
+      "id": "BOOK_LINE_FEED",
+      "url": null,
+      "http_status": null,
+      "status": "ABSENT",
+      "codes": [
+        "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT"
+      ]
+    }
+  ],
+  "receipt_sha256": "f21b97c50a192137c2b739b1e563c8743722daa6585ad4b504aa9d3dd40fa336"
+}

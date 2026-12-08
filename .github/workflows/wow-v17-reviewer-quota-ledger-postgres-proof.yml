@@ -10,7 +10,9 @@ on:
       - 'artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py'
       - 'artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql'
       - 'artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql'
+      - 'artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql'
       - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py'
+      - 'artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py'
       - '.github/scripts/wow_reviewer_provider_meter.py'
       - 'artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py'
 # This lane produces checksummed evidence (sha256sum over source files and
@@ -99,6 +101,10 @@ jobs:
           # B2 token-usage delta, by the same deployer, in order.
           PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
             -f artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql
+          # 2026-12-04 accounting fix: reserved_count becomes "outstanding" and
+          # admission judges outstanding + spent. Applied in order, same deployer.
+          PGUSER=wow_ci_deployer PGPASSWORD=CI_DEPLOYER_EPHEMERAL_ONLY psql -X -v ON_ERROR_STOP=1 \
+            -f artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql
           # Isolated CI only: both application-facing roles get a *real
           # authenticated PostgreSQL login* so tests exercise genuine
           # server-side privilege enforcement under their own sessions,
@@ -113,6 +119,7 @@ jobs:
           python -m pytest -q --confcutdir=artifacts/wow-engine/tests \
             artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
             artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py \
             --junitxml=release-evidence/junit.xml \
             2>&1 | tee release-evidence/pytest.log
       - name: Fail if any mandatory test was skipped
@@ -133,7 +140,9 @@ jobs:
             artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py \
             artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql \
             artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql \
+            artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql \
             artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
+            artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py \
             .github/scripts/wow_reviewer_provider_meter.py \
             artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
             > release-evidence/source-hashes.txt

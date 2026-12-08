@@ -1,0 +1,50 @@
+{
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "config": {
+    "current_season_never_used_for_fit_or_selection": true,
+    "fit_window": "all 3962 prior franchise games",
+    "home_advantage": 65.0,
+    "initial": 1500.0,
+    "k": 20.0,
+    "same_day_batched": true,
+    "seasonal_reset": false,
+    "selection_window": "2025-26 prior-only logloss"
+  },
+  "current_season_327": {
+    "calibrated_intercept": {
+      "accuracy": 0.654434251,
+      "bias": 0.026047252,
+      "brier": 0.225452516,
+      "ece": 0.072398287,
+      "log_loss": 0.644793713
+    },
+    "note": "Diagnostic only; not independent prospective confirmation; no bounds",
+    "raw": {
+      "accuracy": 0.660550459,
+      "bias": 0.054716023,
+      "brier": 0.227631999,
+      "ece": 0.088245785,
+      "log_loss": 0.650953403
+    }
+  },
+  "evidence_class": "PRIOR_ONLY_ELO_INTERCEPT_CALIBRATION_RESEARCH",
+  "evidence_kind": "EMPIRICAL",
+  "kind": "WOW_MTCE_001_NBA_TEAM_EVENT_ELO_INTERCEPT_CALIBRATION_RESEARCH_RECEIPT",
+  "lower_bound_claimed": false,
+  "not_production_adoption": true,
+  "prospective_certification_eligible": false,
+  "receipt_sha256": "d47ac33772326c1bfe00ef21565d1ec446c11663d20405ad42610c64f76a5f71",
+  "selection": {
+    "chosen": "INTERCEPT_ONLY",
+    "identity_ll": 0.61972177,
+    "intercept": -0.15242801732957986,
+    "intercept_only_ll": 0.61839626,
+    "platt_ll": 0.61865539,
+    "slope": 1.0
+  },
+  "source_comment_id": 7445318366,
+  "source_head_sha": "ddf98322812c150cc530d40f191fab1cac316cb0",
+  "synthetic_fixture": false
+}

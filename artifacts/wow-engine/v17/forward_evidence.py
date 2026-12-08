@@ -279,6 +279,104 @@ def _pending_settlements(db: Any, adapter: SportAdapter, registration: Mapping[s
     return [row for event_id, row in sorted(by_event.items()) if event_id not in done]
 
 
+# Owner decision 2026-12-07 14:14 UTC (Greg, #1952): NHL moneyline is gated by
+# the NFL moneyline forward gate (v17.nfl_forward_shadow.calibration_health)
+# with a 50-game graded minimum instead of 100. Evidence for independent
+# certification only: it never publishes, promotes or certifies.
+# Owner decision 2026-12-07 ~23:45 UTC (Greg, #433 moneyline build): NCAAB
+# uses the same gate with a 200-game graded minimum (one graded row per game:
+# the graded view keeps the latest pregame capture per event).
+FORWARD_GATE_POLICIES: dict[str, dict[str, Any]] = {
+    "NHL": {"policy_id": "NHL_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 50},
+    "NCAAB": {"policy_id": "NCAAB_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 200},
+}
+FORWARD_GATE_SCHEMA_VERSION = "V17_FORWARD_CERTIFICATION_GATE_V1"
+
+
+def _selected(row: Mapping[str, Any]) -> tuple[float, int] | None:
+    """Selected side = the higher-probability team (ties: HOME); hit = it won."""
+    probs = row.get("probabilities")
+    if not isinstance(probs, Mapping):
+        return None
+    try:
+        home, away = float(probs["HOME"]), float(probs["AWAY"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (0.0 < home < 1.0 and 0.0 < away < 1.0) or row.get("outcome") not in ("HOME", "AWAY"):
+        return None
+    side, p = ("HOME", home) if home >= away else ("AWAY", away)
+    return p, int(row["outcome"] == side)
+
+
+def _selected_ece(pairs: Sequence[tuple[float, int]], bins: int = 10) -> float:
+    total, error = len(pairs), 0.0
+    for index in range(bins):
+        lo, hi = index / bins, (index + 1) / bins
+        bucket = [(p, y) for p, y in pairs if lo <= p < hi or (index == bins - 1 and p == 1.0)]
+        if bucket:
+            mean_p = sum(p for p, _ in bucket) / len(bucket)
+            hit = sum(y for _, y in bucket) / len(bucket)
+            error += (len(bucket) / total) * abs(mean_p - hit)
+    return float(error)
+
+
+def forward_certification_gate(rows: Sequence[Mapping[str, Any]], *, sport: str,
+                               min_forward: int, policy_id: str) -> dict[str, Any]:
+    """NFL forward-gate thresholds applied to binary forward-evidence grades.
+
+    Brier and log loss are the graded view's own values; ECE, bias and the
+    lower-bound gap use the selected side, as the NFL gate does. Rows without a
+    calibrated lower bound fail closed (research candidates carry none).
+    """
+    base = {"schema_version": FORWARD_GATE_SCHEMA_VERSION, "policy_id": policy_id, "sport": sport,
+            "minimum_forward_required": int(min_forward), "can_execute": False,
+            "probability_publishable": False}
+    pairs = [pair for pair in (_selected(row) for row in rows) if pair is not None]
+    invalid = len(rows) - len(pairs)
+    n = len(pairs)
+    if invalid:
+        return {**base, "graded_n": len(rows), "status": "FAIL",
+                "certification_recommendation": "DO_NOT_CERTIFY_YET",
+                "blockers": [f"FORWARD_GRADE_ROWS_INVALID_{invalid}"]}
+    if n == 0:
+        return {**base, "graded_n": 0, "status": "INSUFFICIENT_FORWARD_EVIDENCE",
+                "certification_recommendation": "DO_NOT_CERTIFY_YET",
+                "blockers": [f"FORWARD_GRADED_N_0_LT_{int(min_forward)}"]}
+    brier = sum(float(row["brier"]) for row in rows) / n
+    log_loss = sum(float(row["log_loss"]) for row in rows) / n
+    mean_p = sum(p for p, _ in pairs) / n
+    hit_rate = sum(y for _, y in pairs) / n
+    lowers = [row.get("calibrated_lower_bound") for row in rows]
+    has_lower = all(isinstance(v, (int, float)) and 0.0 < float(v) < 1.0 for v in lowers)
+    metrics: dict[str, Any] = {
+        "graded_n": n, "brier": float(brier), "log_loss": float(log_loss),
+        "ece": _selected_ece(pairs), "calibration_bias": float(mean_p - hit_rate),
+        "mean_predicted_probability": float(mean_p), "observed_hit_rate": float(hit_rate),
+        "lower_bound_reliability_gap": (float(hit_rate - sum(float(v) for v in lowers) / n)
+                                        if has_lower else None),
+    }
+    if n < int(min_forward):
+        return {**base, **metrics, "status": "INSUFFICIENT_FORWARD_EVIDENCE",
+                "certification_recommendation": "DO_NOT_CERTIFY_YET",
+                "blockers": [f"FORWARD_GRADED_N_{n}_LT_{int(min_forward)}"]}
+    blockers: list[str] = []
+    if not brier < 0.25:
+        blockers.append("FORWARD_BRIER_NOT_BELOW_0_25")
+    if not log_loss < math.log(2):
+        blockers.append("FORWARD_LOG_LOSS_NOT_BELOW_LOG2")
+    if not metrics["ece"] <= 0.12:
+        blockers.append("FORWARD_ECE_ABOVE_0_12")
+    if not abs(metrics["calibration_bias"]) <= 0.08:
+        blockers.append("FORWARD_CALIBRATION_BIAS_ABOVE_0_08")
+    if metrics["lower_bound_reliability_gap"] is None:
+        blockers.append("FORWARD_CALIBRATED_LOWER_BOUND_UNAVAILABLE")
+    elif metrics["lower_bound_reliability_gap"] < -0.03:
+        blockers.append("FORWARD_LOWER_BOUND_RELIABILITY_FAILED")
+    return {**base, **metrics, "status": "PASS" if not blockers else "FAIL",
+            "certification_recommendation": "FORWARD_EVIDENCE_PASS" if not blockers else "DO_NOT_CERTIFY_YET",
+            "blockers": blockers}
+
+
 def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
     rows = _rows(
         db.table(GRADED_VIEW).select("official_event_id,brier,log_loss,outcome_probability,probabilities,outcome")
@@ -305,6 +403,11 @@ def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
         card["mean_home_probability"] = sum(homes) / n
         card["observed_home_rate"] = sum(1 for row in rows if row["outcome"] == "HOME") / n
         card["home_calibration_bias"] = card["mean_home_probability"] - card["observed_home_rate"]
+    policy = FORWARD_GATE_POLICIES.get(str(registration.get("sport") or "").upper())
+    if policy is not None:
+        card["certification_gate"] = forward_certification_gate(
+            rows, sport=str(registration.get("sport")).upper(),
+            min_forward=policy["min_forward"], policy_id=policy["policy_id"])
     return card
 
 
