@@ -34,7 +34,13 @@ from hashlib import sha256
 import json
 from typing import Any, Mapping
 
-from basketball_specialist_pipeline import game_id_set_sha256
+from basketball_specialist_pipeline import (
+    TRAINING_CODE_FILES,
+    TRAINING_CODE_HASH_SCOPE,
+    TRAINING_DATASET_HASH_SCOPE,
+    TRAINING_EVENT_IDS_HASH_SCOPE,
+    game_id_set_sha256,
+)
 from v17.nba_team_event_certification_replay import (
     CALIBRATOR_FIELDS,
     CALIBRATOR_TABLE,
@@ -80,6 +86,31 @@ def _is_sha256(value: Any) -> bool:
 def _sha256_sorted(payload: Mapping[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _training_code_manifest_matches(payload: Mapping[str, Any]) -> bool:
+    manifest = payload.get("training_code_manifest")
+    if not isinstance(manifest, list) or len(manifest) != len(TRAINING_CODE_FILES):
+        return False
+    normalized: list[dict[str, str]] = []
+    for item in manifest:
+        if not isinstance(item, Mapping):
+            return False
+        path = _text(item.get("path"))
+        digest = _text(item.get("sha256")).lower()
+        if not path or not _is_sha256(digest):
+            return False
+        normalized.append({"path": path, "sha256": digest})
+    if [item["path"] for item in normalized] != list(TRAINING_CODE_FILES):
+        return False
+    expected = sha256(
+        json.dumps(
+            {"kind": TRAINING_CODE_HASH_SCOPE, "files": normalized},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return expected == _text(payload.get("training_code_sha")).lower()
 
 
 def _select(
@@ -179,6 +210,8 @@ def _resolve(
         "stored_training_event_ids_sha256": "",
         "observed_training_event_ids_sha256": "",
         "training_corpus_shape_matches": False,
+        "training_hash_scopes_match": False,
+        "training_code_manifest_matches": False,
     }
     version = _text(model_artifact_version)
     if not version:
@@ -225,6 +258,20 @@ def _resolve(
     resolved["stored_training_event_ids_sha256"] = _text(
         artifact_payload.get("training_event_ids_sha256")
     ).lower()
+    resolved["training_hash_scopes_match"] = bool(
+        artifact_payload.get("training_dataset_hash_scope") == TRAINING_DATASET_HASH_SCOPE
+        and artifact_payload.get("training_event_ids_hash_scope") == TRAINING_EVENT_IDS_HASH_SCOPE
+        and artifact_payload.get("training_code_sha_scope") == TRAINING_CODE_HASH_SCOPE
+    )
+    resolved["training_code_manifest_matches"] = _training_code_manifest_matches(
+        artifact_payload
+    )
+    if not resolved["training_hash_scopes_match"]:
+        resolved["blockers"].append("CANDIDATE_TRAINING_HASH_SCOPE_MISMATCH")
+    if not resolved["training_code_manifest_matches"]:
+        resolved["blockers"].append("CANDIDATE_TRAINING_CODE_MANIFEST_MISMATCH")
+    if resolved["blockers"]:
+        return resolved
     resolved["stored_calibrator_id"] = _text(artifact_row.get("calibrator_id"))
 
     try:
@@ -335,6 +382,8 @@ def _receipt(
         "stored_training_event_ids_sha256": resolved.get("stored_training_event_ids_sha256"),
         "observed_training_event_ids_sha256": resolved.get("observed_training_event_ids_sha256"),
         "training_corpus_shape_matches": bool(resolved.get("training_corpus_shape_matches")),
+        "training_hash_scopes_match": bool(resolved.get("training_hash_scopes_match")),
+        "training_code_manifest_matches": bool(resolved.get("training_code_manifest_matches")),
         "blockers": list(resolved.get("blockers") or []),
         "automatic_certification": False,
         "automatic_promotion": False,
