@@ -420,6 +420,45 @@ jobs:
               raise SystemExit("NBA_CALIBRATOR_DB_CONTRACT_NOT_PROVEN")
           print("NBA_CALIBRATOR_DB_CONTRACT_VERIFIED")
           PY
+      - name: Execute candidate corpus binding migration and rollback contract (when present)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          migration="migrations/20261207_nba_candidate_corpus_manifest_binding.sql"
+          rollback="migrations/20261207_nba_candidate_corpus_manifest_binding_rollback.sql"
+          contract="tests/test_v17_nba_candidate_binding_migration_postgres.py"
+          present=0
+          for file in "$migration" "$rollback" "$contract"; do
+            if [ -f "$file" ]; then present=$((present + 1)); fi
+          done
+          if [ "$present" -eq 0 ]; then
+            echo "NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_NOT_APPLICABLE"
+            exit 0
+          fi
+          if [ "$present" -ne 3 ]; then
+            echo "NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_INCOMPLETE"
+            exit 1
+          fi
+          python -m pytest -q -ra "$contract" --junitxml="$RUNNER_TEMP/nba-candidate-binding-db-junit.xml"
+          python - "$RUNNER_TEMP/nba-candidate-binding-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"NBA_CANDIDATE_BINDING_REAL_POSTGRES_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 1 or skipped or failures or errors:
+              raise SystemExit("NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_NOT_PROVEN")
+          print("NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_VERIFIED")
+          PY
 
   # Reviewable, test-only proof of the NBA shadow-receipt timestamp boundary.
   # The migration is not applied here; PostgreSQL 16 is ephemeral CI only.
