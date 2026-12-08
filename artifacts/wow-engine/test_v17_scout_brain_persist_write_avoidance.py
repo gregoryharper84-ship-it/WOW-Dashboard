@@ -131,8 +131,10 @@ def test_edge_market_observation_text_is_compact_and_uses_source_snapshot_hash()
     direct = DIRECT_PERSISTENCE.read_text(encoding="utf-8")
 
     assert "obsText.push(JSON.stringify(summary));" in edge
-    assert "obsValue.push(JSON.stringify(e));" in edge
+    assert "source_snapshot_id: snapshot.id" in edge
+    assert "payload_hash: snapshot.hash" in edge
     assert "obsChecksum.push(snapshot.hash);" in edge
+    assert "obsValue.push(JSON.stringify(e));" not in edge
     assert "obsText.push(text);" not in edge
     assert "source_snapshot_id" in edge
     assert "payload_hash" in edge
