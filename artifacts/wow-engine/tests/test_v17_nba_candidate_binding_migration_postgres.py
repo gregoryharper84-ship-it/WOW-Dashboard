@@ -93,6 +93,12 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
             cur.execute(migration_sql)
             assert _column_exists(cur, "calibrator_id")
             assert _column_exists(cur, MANIFEST_COLUMN)
+            cur.execute(
+                "SELECT prosecdef FROM pg_proc WHERE oid=to_regprocedure(%s)",
+                (FUNCTION_NAME,),
+            )
+            # Trigger guard needs no privilege elevation; it only compares OLD/NEW.
+            assert cur.fetchone()[0] is False
 
             calibrator_a = "11111111-1111-4111-8111-111111111111"
             calibrator_b = "22222222-2222-4222-8222-222222222222"
@@ -190,12 +196,6 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
                 (ARTIFACT_TABLE, TRIGGER_NAME),
             )
             assert cur.fetchone()[0] == 0
-            cur.execute(
-                "SELECT prosecdef FROM pg_proc WHERE oid=to_regprocedure(%s)",
-                (FUNCTION_NAME,),
-            )
-            # Trigger guard needs no privilege elevation; it only compares OLD/NEW.
-            assert cur.fetchone()[0] is False
             cur.execute("SELECT to_regprocedure(%s)", (FUNCTION_NAME,))
             assert cur.fetchone()[0] is None
             cur.execute(
