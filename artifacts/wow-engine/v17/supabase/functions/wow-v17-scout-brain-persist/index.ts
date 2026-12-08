@@ -307,9 +307,10 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
       for (const e of evidences) {
         const snapshot = await stableSourceSnapshot(row, e);
         const provider = str(e.source_provider || e.bookmaker || "UNKNOWN");
-        // Keep the observation readable and small; the full immutable payload
-        // remains in source_snapshots.payload and evidence_value for readers
-        // that still depend on the legacy structured observation shape.
+        // Keep the observation readable and small. The full immutable payload
+        // remains only in source_snapshots.payload; candidate_source_links is
+        // the canonical candidate-to-snapshot relationship. evidence_value is
+        // intentionally empty to avoid storing another raw payload copy.
         const summary = {
           provider,
           market_key: e.market_key ?? null,
