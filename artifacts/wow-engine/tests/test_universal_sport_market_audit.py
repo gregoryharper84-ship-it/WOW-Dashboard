@@ -13,11 +13,16 @@ def test_all_sports_and_explicit_market_families_are_accounted_for():
     expected = {
         (sport, market)
         for sport in EXPECTED_TEAM_EVENT_SPORTS
-        for market in MARKET_APPLICABILITY[sport]
+        for market in MARKETS
     }
     assert len(EXPECTED_TEAM_EVENT_SPORTS) == 13
-    assert len(rows) == len(expected)
+    assert len(rows) == len(expected) == 13 * 8
     assert {(row.sport, row.market) for row in rows} == expected
+    for row in rows:
+        if row.market in MARKET_APPLICABILITY[row.sport]:
+            assert row.status == "REQUIRES_EVENT_LEVEL_VERIFICATION"
+        else:
+            assert row.status == "NOT_APPLICABLE"
     assert set(MARKETS) == {
         "MONEYLINE", "SPREAD", "GAME_TOTAL", "TEAM_TOTAL",
         "SEGMENT_MONEYLINE", "SEGMENT_SPREAD", "SEGMENT_TOTAL", "PLAYER_PROP",
@@ -46,7 +51,7 @@ def test_summary_is_explicitly_non_authoritative():
     report = audit_summary()
     assert report["schema_version"] == AUDIT_SCHEMA_VERSION
     assert report["kind"] == "NON_AUTHORITATIVE_READ_ONLY_INVENTORY"
-    assert report["row_count"] == len(build_universal_sport_market_audit())
+    assert report["row_count"] == 104
     assert report["market_family_count"] == 8
     assert report["certified_market_rows"] == 0
     assert report["production_verified_rows"] == 0
