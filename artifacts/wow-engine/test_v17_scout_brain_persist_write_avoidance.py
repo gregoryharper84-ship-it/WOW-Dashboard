@@ -89,10 +89,8 @@ def test_direct_persistence_matches_edge_write_avoidance():
         "where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status"
         in text
     )
-    assert (
-        "wow_scout.candidate_source_links.provider_entities is distinct from excluded.provider_entities"
-        in text
-    )
+    assert "provider_entities='{}'::jsonb" in text
+    assert "wow_scout.candidate_source_links.provider_entities is distinct from '{}'::jsonb" in text
 
 
 def test_timestampless_evidence_has_no_wall_clock_observed_at_fallback():
@@ -125,3 +123,18 @@ def test_candidate_upsert_is_guarded_in_edge_and_direct_paths():
         assert "wow_scout.candidates.can_execute is distinct from false" in guard
 
     assert "inserted_row and inserted_row[0]" in direct
+
+def test_edge_market_observation_text_is_compact_and_uses_source_snapshot_hash():
+    edge = EDGE_FUNCTION.read_text(encoding="utf-8")
+    direct = DIRECT_PERSISTENCE.read_text(encoding="utf-8")
+
+    assert "obsText.push(JSON.stringify(summary));" in edge
+    assert "obsChecksum.push(snapshot.hash);" in edge
+    assert 'obsValue.push("{}");' in edge
+    assert "obsValue.push(JSON.stringify(e));" not in edge
+    assert 'linkEntities.push("{}");' in edge
+    assert "official_event_id: row.official_event_id" not in edge
+    assert "obsText.push(text);" not in edge
+
+    assert '"MARKET_EVIDENCE", text, "{}", False, False, payload_hash' in direct
+

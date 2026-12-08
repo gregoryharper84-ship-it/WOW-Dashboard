@@ -82,13 +82,69 @@ def normalize_status(row: dict[str, Any]) -> str:
     return status if status in ALLOWED_STATUSES else "WATCH"
 
 
+def compact_history_snapshot(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep the research snapshot while referencing separately persisted evidence.
+
+    Market evidence is already stored in observations, source_snapshots and
+    candidate_source_links. Copying it into every candidate_history row creates
+    a second large JSONB copy without adding provenance.
+    """
+    evidence_slice = row.get("evidence_slice")
+    raw_total = evidence_slice.get("total") if isinstance(evidence_slice, dict) else None
+    if raw_total is None:
+        evidence_count = len(_evidences(row))
+    else:
+        if isinstance(raw_total, bool):
+            raise ValueError("SCOUT_EVIDENCE_TOTAL_INVALID")
+        try:
+            numeric_total = float(raw_total)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("SCOUT_EVIDENCE_TOTAL_INVALID") from exc
+        if not numeric_total.is_integer() or numeric_total < 0:
+            raise ValueError("SCOUT_EVIDENCE_TOTAL_INVALID")
+        evidence_count = int(numeric_total)
+
+    snapshot = {
+        key: value for key, value in row.items()
+        if key not in {"market_evidence", "evidence_slice"}
+    }
+    snapshot["evidence_row_count"] = evidence_count
+    snapshot["evidence_reference"] = (
+        "wow_scout.observations,wow_scout.source_snapshots,wow_scout.candidate_source_links"
+    )
+    snapshot["can_execute"] = False
+    return snapshot
+
+
 def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """Persist a readable evidence summary and keep the full payload in provenance.
+
+    source_snapshots.payload is the authoritative full source record. The
+    observation keeps a compact reference to the full payload in
+    source_snapshots.payload. Its checksum remains the canonical source hash.
+    """
     items: list[tuple[Any, ...]] = []
     for e in _evidences(row):
-        text = json.dumps(e, sort_keys=True, separators=(",", ":"))
-        checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        items.append((candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK", str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
-                      "MARKET_EVIDENCE", text, json.dumps(e), False, False, checksum))
+        _snapshot_id, _payload, payload_hash = stable_source_snapshot_id(row, e)
+        summary = {
+            "provider": str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
+            "market_key": e.get("market_key"),
+            "outcome_name": e.get("outcome_name"),
+            "description": e.get("description"),
+            "point": e.get("point"),
+            "price": e.get("price"),
+            "observed_at": (
+                e.get("market_last_update")
+                or e.get("bookmaker_last_update")
+                or e.get("captured_at")
+            ),
+        }
+        text = json.dumps(summary, sort_keys=True, separators=(",", ":"))
+        items.append((
+            candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK",
+            str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
+            "MARKET_EVIDENCE", text, "{}", False, False, payload_hash,
+        ))
     return items
 
 
@@ -131,28 +187,20 @@ def _persist_source_provenance(cur: Any, candidate_id: str, row: dict[str, Any])
                or wow_scout.source_snapshots.can_execute is distinct from false
         """, (snapshot_id,provider,sport,source_class,observed_at,snapshot_id,source_status,source_code,source_http_status,payload,payload_hash))
         snapshots += 1
-        provider_entities = {
-            "official_event_id": row.get("official_event_id"),
-            "canonical_event_id": row.get("canonical_event_id"),
-            "home_team": row.get("home_team"),
-            "away_team": row.get("away_team"),
-            "bookmaker": evidence.get("bookmaker"),
-            "market_key": evidence.get("market_key"),
-        }
         cur.execute("""
             insert into wow_scout.candidate_source_links
             (candidate_id,snapshot_id,link_status,link_reason,provider_entities,prediction_authority,can_execute)
-            values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE',%s::jsonb,false,false)
+            values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE','{}'::jsonb,false,false)
             on conflict (candidate_id,snapshot_id) do update set
               link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE',
-              provider_entities=excluded.provider_entities,
+              provider_entities='{}'::jsonb,
               prediction_authority=false, can_execute=false, linked_at=now()
             where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status
                or wow_scout.candidate_source_links.link_reason is distinct from excluded.link_reason
-               or wow_scout.candidate_source_links.provider_entities is distinct from excluded.provider_entities
+               or wow_scout.candidate_source_links.provider_entities is distinct from '{}'::jsonb
                or wow_scout.candidate_source_links.prediction_authority is distinct from false
                or wow_scout.candidate_source_links.can_execute is distinct from false
-        """, (candidate_id,snapshot_id,json.dumps(provider_entities)))
+        """, (candidate_id,snapshot_id))
         links += 1
     return snapshots, links
 
@@ -238,12 +286,25 @@ def persist_handoff(handoff: dict[str, Any], *, research_run_id: str | None = No
                 snapshot_delta, link_delta = _persist_source_provenance(cur, cid, row)
                 source_snapshot_count += snapshot_delta
                 candidate_source_link_count += link_delta
+                history_snapshot = json.dumps(
+                    compact_history_snapshot(row),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
                 cur.execute("""
                     insert into wow_scout.candidate_history
                     (candidate_id,research_run_id,research_status,research_priority_score,thesis,edge_classes,contradictory_evidence,red_team_flags,
                      data_completeness,source_freshness_score,probability,snapshot)
-                    values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,null,%s::jsonb)
-                """, (cid,run_id,status,score,thesis,edge_classes,contradictory,red_flags,row.get("data_completeness"),row.get("source_freshness_score"),json.dumps(row)))
+                    select %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,null,%s::jsonb
+                    where not exists (
+                        select 1 from wow_scout.candidate_history
+                        where candidate_id = %s and research_run_id = %s
+                    )
+                """, (
+                    cid,run_id,status,score,thesis,edge_classes,contradictory,red_flags,
+                    row.get("data_completeness"),row.get("source_freshness_score"),history_snapshot,
+                    cid,run_id,
+                ))
             cur.execute("""
                 insert into wow_scout.research_runs
                 (research_run_id,sport_key,scout_team,stage,started_at,completed_at,status,source_snapshot,candidate_count,changed_candidate_count,quarantined_count,can_execute)
