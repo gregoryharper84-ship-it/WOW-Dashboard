@@ -275,7 +275,7 @@ def test_loader_is_read_only_paginates_and_round_trips(base, monkeypatch):
     assert len(got_rows) == len(rows) == query["rows_returned"]
     assert query["created_at_lte"] == CREATED
     assert query["cursor_column"] == "training_row_id"
-    page_calls = [entry for entry in client.log if entry[0] == "page"]
+    page_calls = [entry for entry in client.log if entry[0] == "page" and entry[1] == "training_row_id"]
     assert len(page_calls) == 13  # twelve short pages plus terminal empty page
     assert page_calls[0][2] is None and page_calls[-1][2] is not None
     r = verify_frozen_replay(got_cand, got_rows, expected_candidate_id=CID, verifier_sha=SHA, source_query=query)
