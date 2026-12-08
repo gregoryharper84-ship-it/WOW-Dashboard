@@ -710,10 +710,11 @@ def test_cli_exit_code_is_nonzero_when_binding_stays_incomplete(monkeypatch, tmp
 
 
 def test_training_dataset_hash_and_ordered_manifest_are_distinct_binding_domains():
-    dataset_hash = "d" * 64
-    observed_manifest = "e" * 64
+    artifact_payload = _artifact_row()["artifact_payload"]
+    dataset_hash = artifact_payload["training_dataset_hash"]
+    observed_manifest = _reference_manifest(GAME_ROWS, FEATURE_ROWS)
 
-    # The two hashes intentionally commit to different canonical encodings.
+    # These are real fixture commitments from the two canonical encodings.
     assert dataset_hash != observed_manifest
     assert _artifact_corpus_hash_bound(dataset_hash, True)
     assert not _artifact_corpus_hash_bound(dataset_hash, False)
