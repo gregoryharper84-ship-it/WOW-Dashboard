@@ -239,3 +239,84 @@ def test_rollback_restores_the_original_objects_and_migration_reapplies(db):
     with db.transaction():
         db.execute(MIGRATION.read_text())
     assert db.execute("select count(*) as n from public.wow_v17_forward_bound_calibrators").fetchone()["n"] == 1
+
+
+def test_grade_chronology_quarantines_latest_conflict_without_reselecting(db):
+    """Exercise the exact proposed view migration on disposable PostgreSQL.
+
+    Historical test fixtures intentionally bypass the server-clock insertion
+    trigger only inside a rolled-back local transaction. No production path
+    can backdate evidence. The original tables and grants must not change.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    migration = MIGRATIONS / "20261208_v17_forward_grade_chronology.sql"
+    rollback = MIGRATIONS / "20261208_v17_forward_grade_chronology_rollback.sql"
+    tip = datetime.now(timezone.utc) - timedelta(days=2)
+    with db.transaction(force_rollback=True):
+        db.execute("alter table public.wow_v17_forward_evidence_captures disable trigger trg_wow_v17_forward_evidence_capture_guard")
+        def capture(event, at, start):
+            return db.execute(
+                "insert into public.wow_v17_forward_evidence_captures "
+                "(registration_id,created_at,sport,league,official_event_id,event_start_time_utc,"
+                "home_participant,away_participant,identity_provider,model_artifact_version,artifact_checksum,"
+                "probabilities,features,feature_payload_sha256,source_history_digest) "
+                "values (%s,%s,'NCAAB','NCAAB',%s,%s,'H','A','ESPN',%s,%s,"
+                "'{\"HOME\":0.7,\"AWAY\":0.3}'::jsonb,'{}'::jsonb,%s,%s) returning capture_id",
+                (REG, at, event, start, VER, CHK, "%064x" % random.getrandbits(256), "2" * 64),
+            ).fetchone()["capture_id"]
+
+        def settle(event, outcome="HOME"):
+            return db.execute(
+                "insert into public.wow_v17_forward_evidence_settlements "
+                "(sport,league,official_event_id,event_start_time_utc,outcome,settlement_source,source_retrieved_at) "
+                "values ('NCAAB','NCAAB',%s,%s,%s,'OFFICIAL_ESPN',%s) returning settlement_id",
+                (event, tip, outcome, tip + timedelta(hours=3)),
+            ).fetchone()["settlement_id"]
+
+        clean_id = capture("chronology-clean", tip-timedelta(hours=1), tip)
+        clean_settlement = settle("chronology-clean")
+        # A valid earlier forecast exists, but a newer forecast uses a later
+        # recorded start and is even after the settlement clock. Never reselect.
+        capture("chronology-late", tip-timedelta(hours=2), tip)
+        late_id = capture("chronology-late", tip+timedelta(minutes=10), tip+timedelta(hours=2))
+        settle("chronology-late")
+        # Even if both captures predate actual settlement clock, disagreement
+        # on start time is not attested source chronology.
+        capture("chronology-mismatch", tip-timedelta(hours=3), tip)
+        mismatch_id = capture("chronology-mismatch", tip-timedelta(hours=1), tip+timedelta(hours=1))
+        settle("chronology-mismatch")
+        # A later pregame capture that matches the final scheduled clock is OK.
+        capture("chronology-rescheduled", tip-timedelta(hours=3), tip+timedelta(hours=1))
+        final_id = capture("chronology-rescheduled", tip-timedelta(hours=1), tip)
+        final_settlement = settle("chronology-rescheduled")
+        capture("chronology-void", tip-timedelta(hours=1), tip)
+        settle("chronology-void", "VOID")
+        db.execute("alter table public.wow_v17_forward_evidence_captures enable trigger trg_wow_v17_forward_evidence_capture_guard")
+
+        def grades():
+            return {r["official_event_id"]: (r["capture_id"], r["settlement_id"])
+                    for r in db.execute("select official_event_id,capture_id,settlement_id "
+                                        "from public.wow_v17_forward_evidence_graded "
+                                        "where registration_id=%s and official_event_id like 'chronology-%%'", (REG,))}
+        original = grades()
+        assert len(original) == 4
+        assert original["chronology-late"][0] == late_id
+        assert original["chronology-mismatch"][0] == mismatch_id
+        before = db.execute("select count(*) as n from public.wow_v17_forward_evidence_captures").fetchone()["n"]
+        db.execute(migration.read_text())
+        assert grades() == {
+            "chronology-clean": (clean_id, clean_settlement),
+            "chronology-rescheduled": (final_id, final_settlement),
+        }
+        assert db.execute("select count(*) as n from public.wow_v17_forward_evidence_captures").fetchone()["n"] == before
+        assert db.execute("select reloptions from pg_class where oid = 'public.wow_v17_forward_evidence_graded'::regclass").fetchone()["reloptions"] == ["security_invoker=true"]
+        assert db.execute("select has_table_privilege('anon','public.wow_v17_forward_evidence_graded','select') as a,"
+                          "has_table_privilege('authenticated','public.wow_v17_forward_evidence_graded','select') as u,"
+                          "has_table_privilege('service_role','public.wow_v17_forward_evidence_graded','select') as s,"
+                          "has_table_privilege('service_role','public.wow_v17_forward_evidence_graded','insert') as w").fetchone() == {
+                              "a": False, "u": False, "s": True, "w": False}
+        db.execute(rollback.read_text())
+        assert grades() == original
+        db.execute(migration.read_text())
+        assert len(grades()) == 2
