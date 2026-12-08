@@ -140,7 +140,11 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
             # The storage boundary rejects malformed digest values.
             with pytest.raises(errors.CheckViolation):
                 cur.execute(
-                    f"INSERT INTO {ARTIFACT_TABLE} (artifact_id, {MANIFEST_COLUMN}) VALUES (%s, %s)",
+                    f"""
+                    INSERT INTO {ARTIFACT_TABLE}
+                        (artifact_id, sport, model_artifact_version, {MANIFEST_COLUMN})
+                    VALUES (%s, 'NBA', 'NBA_V1', %s)
+                    """,
                     ("44444444-4444-4444-8444-444444444444", "A" * 64),
                 )
 
