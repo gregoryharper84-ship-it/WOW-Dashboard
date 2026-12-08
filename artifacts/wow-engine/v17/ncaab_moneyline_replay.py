@@ -31,7 +31,7 @@ from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
-from v17.d1_training_row_pagination import paginate_by_training_row_id
+from v17.d1_training_row_pagination import D1TrainingRowPaginationError, paginate_by_training_row_id
 from v17.ncaab_sportsdataverse_candidate import (
     FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
@@ -292,15 +292,18 @@ def load_frozen_inputs(client: Any, candidate_id: str) -> tuple[Mapping[str, Any
         "cursor_column": "training_row_id",
         "page_size": PAGE_SIZE,
     }
-    rows = paginate_by_training_row_id(
-        lambda: client.table(ROWS_TABLE)
-        .select("*")
-        .eq("sport", SPORT)
-        .eq("model_family", MODEL_FAMILY)
-        .eq("feature_schema_version", FEATURE_SCHEMA_VERSION)
-        .lte("created_at", bound_text),
-        page_size=PAGE_SIZE,
-    )
+    try:
+        rows = paginate_by_training_row_id(
+            lambda: client.table(ROWS_TABLE)
+            .select("*")
+            .eq("sport", SPORT)
+            .eq("model_family", MODEL_FAMILY)
+            .eq("feature_schema_version", FEATURE_SCHEMA_VERSION)
+            .lte("created_at", bound_text),
+            page_size=PAGE_SIZE,
+        )
+    except D1TrainingRowPaginationError as exc:
+        raise NCAABReplayInputError(exc.code, str(exc)) from exc
     # Preserve the replay's original canonical event order, with a stable
     # immutable-row tie-breaker, after paging by the UUID primary key.
     rows.sort(key=lambda row: (
