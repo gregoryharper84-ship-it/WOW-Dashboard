@@ -241,6 +241,12 @@ class SoccerOpenFootballAdapter:
     can be days earlier), so they are blocked, not anchored. A team with a
     past league match that has no recorded result is blocked too: its form
     features would not be as of now.
+
+    With the owner-approved football-data.org token (#2178), a one-to-one
+    paired football-data.org match supplies the UTC kickoff an untimed
+    listing lacks and the full-time score OpenFootball has not recorded yet
+    (v17.soccer_football_data_overlay). Identity, features and training stay
+    OpenFootball's; without the token every hold above is unchanged.
     """
 
     LEAGUE_TZ = {"EPL": "Europe/London", "BUNDESLIGA": "Europe/Berlin", "LALIGA": "Europe/Madrid",
@@ -252,7 +258,8 @@ class SoccerOpenFootballAdapter:
     outcome_space = "THREE_WAY_1X2"
     source = "OPENFOOTBALL:football.json"
 
-    def __init__(self, league: str, fetch_season: Any = None):
+    def __init__(self, league: str, fetch_season: Any = None, overlay_loader: Any = None):
+        from v17 import soccer_football_data_overlay as overlay
         from v17 import soccer_openfootball_candidate as soccer
 
         if league not in soccer.COMPETITIONS:
@@ -263,6 +270,10 @@ class SoccerOpenFootballAdapter:
         self.model_family = f"{soccer.MODEL_FAMILY}_{league}"
         self._fetch = fetch_season or self._fetch_season
         self._cache: dict[str, list[Mapping[str, Any]]] = {}
+        self._fd = overlay
+        self._overlay_loader = overlay_loader or overlay.load_overlay
+        self._overlays: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+        self.overlay_status: dict[str, str] = {}
 
     def _fetch_season(self, code: str, season: str) -> list[Mapping[str, Any]]:
         import requests
@@ -289,6 +300,29 @@ class SoccerOpenFootballAdapter:
         year = now.year if now.month >= 7 else now.year - 1
         return f"{year}-{(year + 1) % 100:02d}"
 
+    def _overlay(self, season: str) -> dict[tuple[str, str, str], dict[str, Any]]:
+        """football-data.org pairing for one season, loaded once per run; empty when unavailable."""
+        if season not in self._overlays:
+            overlay, status = self._overlay_loader(self.league, int(season[:4]), self._season(season))
+            self._overlays[season], self.overlay_status[season] = overlay, status
+        return self._overlays[season]
+
+    def _result(self, match: Mapping[str, Any], overlay: Mapping[Any, Mapping[str, Any]]):
+        """(score, source): OpenFootball's recorded score first, then a paired full time."""
+        score = self._soccer._score(dict(match))
+        if score is not None:
+            return score, self.source
+        entry = overlay.get(self._fd.fixture_key(match))
+        if entry is not None and entry.get("score") is not None:
+            return tuple(entry["score"]), self._fd.SOURCE
+        return None, None
+
+    def _start(self, match: Mapping[str, Any], entry: Mapping[str, Any] | None) -> datetime:
+        """The candidate's training anchor; an untimed listing uses the verified kickoff date."""
+        if self._listed_anchor(match) is None and entry is not None:
+            return self._soccer._event_time({"date": entry["kickoff_utc"].date().isoformat()})
+        return self._soccer._event_time(dict(match))
+
     def _listed_anchor(self, match: Mapping[str, Any]) -> datetime | None:
         """Listed local kickoff minus the safety margin, or None if not provable."""
         date_text = str(match.get("date") or "").strip()
@@ -304,14 +338,20 @@ class SoccerOpenFootballAdapter:
             return None
         return local.astimezone(timezone.utc) - self.KICKOFF_SAFETY
 
-    def _identity(self, match: Mapping[str, Any]) -> tuple[str, datetime, str, str]:
+    def _identity(self, match: Mapping[str, Any],
+                  entry: Mapping[str, Any] | None = None) -> tuple[str, datetime, str, str]:
         date_text = str(match.get("date") or "").strip()
         home, away = str(match.get("team1") or "").strip(), str(match.get("team2") or "").strip()
         if not date_text or not home or not away or home == away:
             raise ForwardEvidenceBlocked("SOCCER_FIXTURE_IDENTITY_INVALID")
         # Untimed: midnight on the listed date only places the fixture in the
         # horizon; score() blocks it because that date is not a kickoff.
-        anchor = self._listed_anchor(match) or datetime.fromisoformat(f"{date_text}T00:00:00+00:00")
+        listed = self._listed_anchor(match)
+        if entry is not None:
+            verified = entry["kickoff_utc"] - self.KICKOFF_SAFETY
+            anchor = min(listed, verified) if listed is not None else verified
+        else:
+            anchor = listed or datetime.fromisoformat(f"{date_text}T00:00:00+00:00")
         digest = self._soccer._hash_json({"competition": self.league, "date": date_text, "home": home, "away": away})
         return f"{self.league}:{digest[:32]}", anchor, home, away
 
@@ -368,11 +408,14 @@ class SoccerOpenFootballAdapter:
 
     def upcoming_events(self, db: Any, now: datetime, horizon: timedelta) -> Sequence[EventIdentity]:
         found: dict[str, EventIdentity | None] = {}
-        for match in self._season(self.season_for(now)):
-            if self._soccer._score(dict(match)) is not None:
+        season = self.season_for(now)
+        overlay = self._overlay(season)
+        for match in self._season(season):
+            if self._result(match, overlay)[0] is not None:
                 continue
+            entry = overlay.get(self._fd.fixture_key(match))
             try:
-                event_id, anchor, home, away = self._identity(match)
+                event_id, anchor, home, away = self._identity(match, entry)
             except ForwardEvidenceBlocked:
                 continue
             if not now < anchor <= now + horizon:
@@ -380,7 +423,10 @@ class SoccerOpenFootballAdapter:
             if event_id in found:
                 found[event_id] = None
                 continue
-            found[event_id] = EventIdentity(event_id, anchor, home, away, self.source, payload=dict(match))
+            payload = dict(match)
+            if entry is not None:
+                payload["_football_data_kickoff_utc"] = entry["kickoff_utc"].isoformat()
+            found[event_id] = EventIdentity(event_id, anchor, home, away, self.source, payload=payload)
         return sorted((e for e in found.values() if e is not None), key=lambda e: e.event_start_time_utc)
 
     def load_context(self, db: Any, now: datetime) -> dict[str, Any]:
@@ -388,16 +434,28 @@ class SoccerOpenFootballAdapter:
         histories: dict[str, list[dict[str, Any]]] = {}
         unrecorded: set[str] = set()
         today = now.astimezone(timezone.utc).date().isoformat()
-        for match in self._season(self.season_for(now)):
-            if str(match.get("date") or "") < today and soccer._score(dict(match)) is None:
+        current = self.season_for(now)
+        overlay = self._overlay(current)
+        not_played = {"SCHEDULED", "TIMED", "POSTPONED", "CANCELLED", "SUSPENDED"}
+        for match in self._season(current):
+            if self._result(match, overlay)[0] is not None:
+                continue
+            entry = overlay.get(self._fd.fixture_key(match))
+            if entry is not None:
+                # A paired kickoff decides; a postponed listing is not a missing result.
+                stale = entry["kickoff_utc"] < now and entry.get("status") not in not_played
+            else:
+                stale = str(match.get("date") or "") < today
+            if stale:
                 unrecorded.update({str(match.get("team1") or "").strip(), str(match.get("team2") or "").strip()})
         scored = []
         for season in soccer.SEASONS:
+            season_overlay = overlay if season == current else {}
             for match in self._season(season):
-                score = soccer._score(dict(match))
+                score = self._result(match, season_overlay)[0]
                 if score is None:
                     continue
-                start = soccer._event_time(dict(match))
+                start = self._start(match, season_overlay.get(self._fd.fixture_key(match)))
                 if start >= now:
                     continue
                 scored.append((start, str(match.get("team1") or "").strip(), str(match.get("team2") or "").strip(),
@@ -411,12 +469,14 @@ class SoccerOpenFootballAdapter:
 
     def score(self, event: EventIdentity, context: Any, candidate: Mapping[str, Any], now: datetime) -> Forecast:
         soccer = self._soccer
-        if self._listed_anchor(event.payload) is None:
+        verified = event.payload.get("_football_data_kickoff_utc")
+        if self._listed_anchor(event.payload) is None and not verified:
             raise ForwardEvidenceBlocked("SOCCER_KICKOFF_TIME_UNVERIFIED")
         if {event.home_participant, event.away_participant} & context["unrecorded"]:
             raise ForwardEvidenceBlocked("SOCCER_SOURCE_RESULTS_STALE")
         histories = context["histories"]
-        start = soccer._event_time(dict(event.payload))  # the same anchor the candidate trained on
+        entry = {"kickoff_utc": _aware(verified)} if verified else None
+        start = self._start(event.payload, entry)  # the same anchor the candidate trained on
         hs = soccer._summary(histories.get(event.home_participant, []), start)
         aws = soccer._summary(histories.get(event.away_participant, []), start)
         if hs is None or aws is None:
@@ -443,8 +503,9 @@ class SoccerOpenFootballAdapter:
         out: list[dict[str, Any]] = []
         for season in sorted(seasons):
             self._cache.pop(season, None)  # results must be re-read, not served from the capture fetch
+            overlay = self._overlay(season)
             for match in self._season(season):
-                score = self._soccer._score(dict(match))
+                score, source = self._result(match, overlay)
                 if score is None:
                     continue
                 try:
@@ -460,7 +521,7 @@ class SoccerOpenFootballAdapter:
                     "outcome": "DRAW" if hg == ag else ("HOME" if hg > ag else "AWAY"),
                     "home_score": hg,
                     "away_score": ag,
-                    "settlement_source": self.source,
+                    "settlement_source": source,
                     "source_retrieved_at": now.isoformat(),
                 })
         return out
