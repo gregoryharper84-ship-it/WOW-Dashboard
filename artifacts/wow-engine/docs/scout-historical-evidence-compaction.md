@@ -60,7 +60,7 @@ The original payload remains retrievable through `candidate_source_links` and `s
 
 ## Optional bounded background execution
 
-Production calibration on Dec 8: a 500-row write completed successfully, and a 750-row scheduled batch completed in 4.79 seconds with zero unmatched rows. A 1,000-row direct write did not return within the connector execution window and the durable progress receipt did not advance for that attempt. The scheduled batch is therefore 750 rows per available minute; retain the 10,000-row SQL hard ceiling only for future measured use. The current active cron jobs use minutes 2, 8, 13, 17, 23, 32, 38, 45, 47 and 53; re-check `cron.job` before scheduling because those timings can change. The schedule below avoids those marks and automatically unschedules itself on any terminal compaction status.
+Production calibration on Dec 8: a 500-row direct write completed successfully; a 750-row scheduled batch completed in 4.79 seconds; and a 1,000-row scheduled batch completed in 5.23 seconds, each with zero unmatched rows. A separate 1,000-row direct connector call did not return within the connector execution window and its progress receipt did not advance. Keep manual operator batches at 500; the verified scheduled batch is 1,000 rows per available minute. Retain the 10,000-row SQL hard ceiling only for future measured use. The current active cron jobs use minutes 2, 8, 13, 17, 23, 32, 38, 45, 47 and 53; re-check `cron.job` before scheduling because those timings can change. The schedule below avoids those marks and automatically unschedules itself on any terminal compaction status.
 
 ```sql
 SELECT cron.schedule(
@@ -70,7 +70,7 @@ SELECT cron.schedule(
   DO $body$
   DECLARE v_result jsonb;
   BEGIN
-    v_result := wow_scout.compact_market_evidence_batch(750, false);
+    v_result := wow_scout.compact_market_evidence_batch(1000, false);
     IF v_result->>'status' IN ('PAUSED','COMPLETE','COMPLETE_WITH_UNMATCHED','COMPLETE_WITH_DEFERRED_LINKS') THEN
       PERFORM cron.unschedule('wow-scout-evidence-compaction');
     END IF;
