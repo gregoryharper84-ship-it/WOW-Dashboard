@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from v17 import scout_brain_persistence as persistence
 
 
@@ -50,6 +54,35 @@ def test_priority_score_counts_list_evidence_rows():
     row = _row()
     row["market_evidence"] = [dict(row["market_evidence"]), {**row["market_evidence"], "bookmaker": "BetMGM"}]
     assert persistence.priority_score(row) == 39.0
+
+
+def test_history_snapshot_references_evidence_without_copying_payload():
+    row = _row()
+    row["market_evidence"] = [
+        {**row["market_evidence"], "quote_blob": "x" * 4096, "bookmaker": f"book-{index}"}
+        for index in range(100)
+    ]
+    row["evidence_slice"] = {"index": 0, "offset": 0, "count": 100, "total": 250, "final": False}
+
+    compact = persistence.compact_history_snapshot(row)
+    encoded = json.dumps(compact, sort_keys=True, separators=(",", ":"))
+    original = json.dumps(row, sort_keys=True, separators=(",", ":"))
+
+    assert "market_evidence" not in compact
+    assert "evidence_slice" not in compact
+    assert compact["evidence_row_count"] == 250
+    assert compact["evidence_reference"] == (
+        "wow_scout.observations,wow_scout.source_snapshots,wow_scout.candidate_source_links"
+    )
+    assert compact["can_execute"] is False
+    assert len(encoded) < len(original) / 100
+
+
+def test_history_snapshot_rejects_invalid_evidence_slice_total():
+    row = _row()
+    row["evidence_slice"] = {"total": -1}
+    with pytest.raises(ValueError, match="SCOUT_EVIDENCE_TOTAL_INVALID"):
+        persistence.compact_history_snapshot(row)
 
 
 class FakeCursor:
@@ -106,6 +139,22 @@ def test_persist_handoff_writes_observation_snapshot_and_link(monkeypatch):
     assert "insert into wow_scout.observations" in sql
     assert "insert into wow_scout.source_snapshots" in sql
     assert "insert into wow_scout.candidate_source_links" in sql
+    history_sql, history_params = next(
+        (statement, params)
+        for statement, params in conn.cur.statements
+        if "insert into wow_scout.candidate_history" in statement
+    )
+    history_snapshot = json.loads(history_params[10])
+    assert "where not exists" in history_sql
+    assert "market_evidence" not in history_snapshot
+    assert "evidence_slice" not in history_snapshot
+    assert history_snapshot["evidence_row_count"] == 1
+    assert history_snapshot["evidence_reference"] == (
+        "wow_scout.observations,wow_scout.source_snapshots,wow_scout.candidate_source_links"
+    )
+    assert history_snapshot["can_execute"] is False
+    assert history_params[11] == history_params[0]
+    assert history_params[12] == history_params[1]
     assert result["observation_count"] == 1
     assert result["source_snapshot_count"] == 1
     assert result["candidate_source_link_count"] == 1
