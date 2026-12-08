@@ -9,6 +9,14 @@ from __future__ import annotations
 from typing import Any, Callable
 
 
+class D1TrainingRowPaginationError(ValueError):
+    """Typed fail-closed pagination error with a stable machine-readable code."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
 def paginate_by_training_row_id(
     build: Callable[[], Any],
     *,
@@ -23,7 +31,7 @@ def paginate_by_training_row_id(
     """
     size = int(page_size)
     if size < 1:
-        raise ValueError("D1_TRAINING_ROW_PAGE_SIZE_INVALID")
+        raise D1TrainingRowPaginationError("D1_TRAINING_ROW_PAGE_SIZE_INVALID")
 
     rows: list[dict[str, Any]] = []
     cursor: str | None = None
@@ -40,10 +48,10 @@ def paginate_by_training_row_id(
         for row in batch:
             raw_identity = row.get("training_row_id")
             if raw_identity is None:
-                raise ValueError("D1_TRAINING_ROW_CURSOR_MISSING")
+                raise D1TrainingRowPaginationError("D1_TRAINING_ROW_CURSOR_MISSING")
             identity = str(raw_identity)
             if next_cursor is not None and identity <= next_cursor:
-                raise ValueError("D1_TRAINING_ROW_CURSOR_STALLED")
+                raise D1TrainingRowPaginationError("D1_TRAINING_ROW_CURSOR_STALLED")
             next_cursor = identity
 
         rows.extend(batch)
