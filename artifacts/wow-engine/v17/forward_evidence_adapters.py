@@ -534,11 +534,19 @@ def soccer_forward_evidence_after_maintenance(db: Any) -> dict[str, Any]:
 
     receipts = {}
     for league in COMPETITIONS:
+        adapter = None
         try:
-            receipts[league] = run_forward_evidence(db, SoccerOpenFootballAdapter(league))
+            adapter = SoccerOpenFootballAdapter(league)
+            receipts[league] = run_forward_evidence(db, adapter)
         except Exception as exc:  # noqa: BLE001 - one league never blocks another
             receipts[league] = {"status": "FAILED", "code": f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
                                 "probability_publishable": False, "can_execute": False}
+        if adapter is not None and isinstance(receipts[league], dict):
+            # Typed overlay outcome per season (status code and paired-match count; never the token).
+            receipts[league]["football_data_overlay"] = {
+                season: {"status": status, "paired_matches": len(adapter._overlays.get(season) or {})}
+                for season, status in sorted(adapter.overlay_status.items())
+            }
     return {"status": "COMPLETED", "leagues": receipts, "probability_publishable": False, "can_execute": False}
 
 
