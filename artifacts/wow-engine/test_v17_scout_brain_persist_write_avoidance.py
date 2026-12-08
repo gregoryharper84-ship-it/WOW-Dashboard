@@ -135,6 +135,8 @@ def test_edge_market_observation_text_is_compact_and_uses_source_snapshot_hash()
     assert "payload_hash: snapshot.hash" in edge
     assert "obsChecksum.push(snapshot.hash);" in edge
     assert "obsValue.push(JSON.stringify(e));" not in edge
+    assert 'linkEntities.push("{}");' in edge
+    assert "official_event_id: row.official_event_id" not in edge
     assert "obsText.push(text);" not in edge
     assert "source_snapshot_id" in edge
     assert "payload_hash" in edge
