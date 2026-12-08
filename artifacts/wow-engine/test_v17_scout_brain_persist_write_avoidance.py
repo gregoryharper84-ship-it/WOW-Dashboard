@@ -144,5 +144,5 @@ def test_edge_market_observation_text_is_compact_and_uses_source_snapshot_hash()
     assert '"source_snapshot_id": snapshot_id' in direct
     assert '"payload_hash": payload_hash' in direct
     assert '"MARKET_EVIDENCE", text,' in direct
-    assert 'json.dumps({"source_snapshot_id": snapshot_id, "payload_hash": payload_hash})' in direct
+    assert '"MARKET_EVIDENCE", text, "{}", False, False, payload_hash' in direct
 
