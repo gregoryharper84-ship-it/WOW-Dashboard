@@ -86,7 +86,7 @@ ORDER BY start_time DESC
 LIMIT 20;
 ```
 
-When progress reaches `COMPLETE`, stop the job:
+When progress reaches `COMPLETE`, stop the job. If it reaches `COMPLETE_WITH_UNMATCHED`, stop the job as well, preserve the unmatched rows, and investigate them separately; they were not modified:
 
 ```sql
 SELECT cron.unschedule(jobid)
@@ -105,4 +105,4 @@ VACUUM (FULL, ANALYZE) wow_scout.candidate_source_links;
 
 `VACUUM FULL` takes an exclusive table lock. Run the two statements separately outside a transaction, during a quiet window. Do not run while Scout persistence is active. Re-measure `pg_total_relation_size` and `pg_database_size` before any Supabase disk resize/upgrade.
 
-The progress table is a durable audit receipt; the batch function can be retained for future controlled runs or dropped in a later cleanup migration.
+The progress table is a durable audit receipt. `COMPLETE_WITH_UNMATCHED` means the batch runner reached the end while preserving rows whose provenance did not match exactly. The batch function can be retained for future controlled runs or dropped in a later cleanup migration.
