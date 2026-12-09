@@ -270,3 +270,95 @@ def test_openapi_never_exposes_vendor_api_key():
         "/odds-api/v4/sports/{sport}/events/{event_id}/markets",
         "/odds-api/v4/sports/{sport}/events/{event_id}/odds",
     }
+
+
+def test_upstream_stream_is_bounded_and_closed(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(api, "MAX_UPSTREAM_BYTES", 8)
+    class Stream(httpx.SyncByteStream):
+        closed = False
+
+        def __iter__(self):
+            yield b"12345"
+            yield b"67890"
+
+        def close(self):
+            self.closed = True
+
+    stream = Stream()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=stream))
+    with httpx.Client(transport=transport) as client:
+        with pytest.raises(HTTPException) as exc:
+            api._read_bounded(client, "https://example.test", {})
+    assert exc.value.detail == {"code": "ODDS_API_UPSTREAM_RESPONSE_TOO_LARGE", "can_execute": False}
+    assert stream.closed
+
+
+def test_bounded_stream_preserves_json_and_quota(monkeypatch):
+    monkeypatch.setattr(api, "MAX_UPSTREAM_BYTES", 64)
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'{"id":'
+            yield b'"event"}'
+
+    def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, headers={"content-type": "application/json", "x-requests-remaining": "99"}, stream=Stream())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        response = api._read_bounded(client, "https://example.test", {})
+    assert response.json() == {"id": "event"}
+    assert api._quota_headers(response) == {"x-requests-remaining": "99"}
+
+
+@pytest.mark.parametrize("headers,code", [
+    ({"content-length": "99999999"}, "ODDS_API_UPSTREAM_RESPONSE_TOO_LARGE"),
+    ({"content-encoding": "gzip"}, "ODDS_API_UPSTREAM_ENCODING_UNSUPPORTED"),
+])
+def test_upstream_rejects_unsafe_headers_before_reading(headers, code):
+    from fastapi import HTTPException
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("body must not be read")
+            yield b""
+
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, headers=headers, stream=Stream()))) as client:
+        with pytest.raises(HTTPException) as exc:
+            api._read_bounded(client, "https://example.test", {})
+    assert exc.value.detail["code"] == code
+    assert exc.value.detail["can_execute"] is False
+
+
+def test_admission_sheds_load_without_disabling_health(configured):
+    from threading import BoundedSemaphore
+    from unittest.mock import patch
+
+    with patch.object(api, "_slots", BoundedSemaphore(1)):
+        assert api._slots.acquire(blocking=False)
+        try:
+            client = TestClient(api.app)
+            response = client.get("/odds-api/v4/sports", headers=configured)
+            assert response.status_code == 503
+            assert response.json()["detail"] == {"code": "ODDS_PROXY_CAPACITY_BUSY", "can_execute": False}
+            assert response.headers["retry-after"] == "2"
+            assert client.get("/odds-api/health").status_code == 200
+        finally:
+            api._slots.release()
+
+
+def test_admission_releases_slot_on_exception():
+    import asyncio
+    from threading import BoundedSemaphore
+    from unittest.mock import patch
+
+    async def failing(scope, receive, send):
+        raise RuntimeError("test failure")
+
+    with patch.object(api, "_slots", BoundedSemaphore(1)):
+        with pytest.raises(RuntimeError):
+            asyncio.run(api._Admission(failing)({"type": "http", "path": "/odds-api/v4/sports"}, None, None))
+        assert api._slots.acquire(blocking=False)
+        api._slots.release()
