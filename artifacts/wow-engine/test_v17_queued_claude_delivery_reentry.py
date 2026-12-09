@@ -63,13 +63,60 @@ def test_new_target_after_authenticated_task_refusal():
     assert decision["can_execute"] is False
 
 
-def test_same_or_missing_or_invalid_target_is_held():
-    for value in ("1150", "", "AUTO", "0", "1150;malicious"):
+def test_same_or_invalid_target_is_held():
+    for value in ("1150", "AUTO", "0", "1150;malicious"):
         decision = module.admission(
-            "anthropic", 72, _read_factory(target="1021" if not value else value),
+            "anthropic", 72, _read_factory(target=value),
             target_incident=value, now=CLOCK,
         )
         assert decision["status"] == "HELD", value
+
+
+def test_missing_target_is_held_while_the_failure_is_fresh():
+    """#1021: under 24 h, a scheduled (no-target) dispatch keeps the old hold."""
+    fresh = dt.datetime(2026, 10, 24, 7, 41, 5, tzinfo=dt.timezone.utc)  # 23h59m59s
+    decision = module.admission("anthropic", 72, _read_factory(target="AUTO"),
+                                target_incident="", now=fresh)
+    assert decision["status"] == "HELD"
+    assert decision["code"].startswith("PROVIDER_WORKER_FAILED_REVIEW_REQUIRED")
+
+
+def test_missing_target_reprobes_once_the_failure_is_24h_old():
+    """#1021: the 10-23 NOT_REPAIRABLE run must not hold scheduled Claude forever."""
+    for now in (dt.datetime(2026, 10, 24, 7, 41, 6, tzinfo=dt.timezone.utc), CLOCK):
+        decision = module.admission("anthropic", 72, _read_factory(target="AUTO"),
+                                    target_incident="", now=now)
+        assert decision == {"status": "ADMITTED", "code": "PROVIDER_STALE_FAILURE_REPROBE",
+                            "can_execute": False}, now
+
+
+def test_stale_reprobe_scope():
+    """Time-based and bounded: any >=24h non-provider failure, never an unread job."""
+    for mode in ("bad-step", "duplicate", "bad-log"):
+        decision = module.admission("anthropic", 72, _read_factory(target="AUTO", mode=mode),
+                                    target_incident="", now=CLOCK)
+        assert decision["code"] == "PROVIDER_STALE_FAILURE_REPROBE", mode
+    unread = module.admission("anthropic", 72, _read_factory(target="AUTO", mode="unverified"),
+                              target_incident="", now=CLOCK)
+    assert unread["status"] == "HELD"
+    # A delivery outcome carrying a provider signal stays held while fresh, and
+    # after 24 h is re-probed (already past the 2 h provider cooldown).
+    fresh = dt.datetime(2026, 10, 23, 9, 0, tzinfo=dt.timezone.utc)
+    for now, status in ((fresh, "HELD"), (CLOCK, "ADMITTED")):
+        provider = module.admission("anthropic", 72, _read_factory(target="AUTO", mode="provider"),
+                                    target_incident="", now=now)
+        assert provider["status"] == status, now
+    # Explicit targets are unchanged by the stale rule (A -> B -> A still held).
+    for mode in ("bad-step", "duplicate", "bad-log"):
+        targeted = module.admission("anthropic", 72, _read_factory(mode=mode),
+                                    target_incident="1021", now=CLOCK)
+        assert targeted["status"] == "HELD", mode
+
+
+def test_stale_reprobe_is_anthropic_only():
+    decision = module.admission("openai", 72, _read_factory(target="AUTO"),
+                                target_incident="", now=CLOCK)
+    assert decision.get("code") != "PROVIDER_STALE_FAILURE_REPROBE"
 
 
 def test_provider_failure_and_incomplete_provenance_never_reenter():
