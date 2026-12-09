@@ -1,0 +1,154 @@
+{
+  "binding": {
+    "artifact_checksum": "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b",
+    "candidate_calibrator_method": "IDENTITY_RAW_PROBABILITY_V1",
+    "candidate_id": "d1b3acab-5d69-4b35-9beb-23cc2617a63f",
+    "cohort_role": "EVALUATION",
+    "league": "NCAAF",
+    "market_family": "OUTRIGHT_WINNER",
+    "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_60df3006e7113030_95b9969e143c",
+    "registration_id": "c8eab69f-6c3a-468d-98d0-f3688531f9f9",
+    "sport": "NCAAF"
+  },
+  "bins": [
+    {
+      "bin_index": 0,
+      "n": 80,
+      "raw_max": 0.5270023405153407,
+      "raw_mean": 0.5134190341921425,
+      "raw_min": 0.5002085782747856,
+      "wilson_lower": 0.44119507889355963,
+      "wilson_upper": 0.6542231081528878,
+      "wins": 44
+    },
+    {
+      "bin_index": 1,
+      "n": 80,
+      "raw_max": 0.5607982215149279,
+      "raw_mean": 0.5416747093895844,
+      "raw_min": 0.5271902119070905,
+      "wilson_lower": 0.3225656178960177,
+      "wilson_upper": 0.5343071015343113,
+      "wins": 34
+    },
+    {
+      "bin_index": 2,
+      "n": 80,
+      "raw_max": 0.5923881487787566,
+      "raw_mean": 0.5769214563188194,
+      "raw_min": 0.5610590183199999,
+      "wilson_lower": 0.5281079450222215,
+      "wilson_upper": 0.7342920693555084,
+      "wins": 51
+    },
+    {
+      "bin_index": 3,
+      "n": 80,
+      "raw_max": 0.6288974646074937,
+      "raw_mean": 0.6103264012569242,
+      "raw_min": 0.592687009369835,
+      "wilson_lower": 0.47804040345890164,
+      "wilson_upper": 0.6889414238723812,
+      "wins": 47
+    },
+    {
+      "bin_index": 4,
+      "n": 80,
+      "raw_max": 0.6611839397258183,
+      "raw_mean": 0.6452159322332052,
+      "raw_min": 0.629237176622507,
+      "wilson_lower": 0.5793222425531256,
+      "wilson_upper": 0.7784959588710517,
+      "wins": 55
+    },
+    {
+      "bin_index": 5,
+      "n": 80,
+      "raw_max": 0.6938788213589027,
+      "raw_mean": 0.6762233936938717,
+      "raw_min": 0.6617313241414811,
+      "wilson_lower": 0.47804040345890164,
+      "wilson_upper": 0.6889414238723812,
+      "wins": 47
+    },
+    {
+      "bin_index": 6,
+      "n": 80,
+      "raw_max": 0.7275998438056914,
+      "raw_mean": 0.7123226526652058,
+      "raw_min": 0.6947501498766224,
+      "wilson_lower": 0.6451532538076602,
+      "wilson_upper": 0.8319376814245761,
+      "wins": 60
+    },
+    {
+      "bin_index": 7,
+      "n": 80,
+      "raw_max": 0.7745290517965043,
+      "raw_mean": 0.7503712083807608,
+      "raw_min": 0.7280183302339931,
+      "wilson_lower": 0.6451532538076602,
+      "wilson_upper": 0.8319376814245761,
+      "wins": 60
+    },
+    {
+      "bin_index": 8,
+      "n": 80,
+      "raw_max": 0.857039695758812,
+      "raw_mean": 0.8157678729414158,
+      "raw_min": 0.7793769725703505,
+      "wilson_lower": 0.7274245802116865,
+      "wilson_upper": 0.8927936355902206,
+      "wins": 66
+    },
+    {
+      "bin_index": 9,
+      "n": 80,
+      "raw_max": 0.9942899024575832,
+      "raw_mean": 0.9394702135992684,
+      "raw_min": 0.8581834540906098,
+      "wilson_lower": 0.8783772379535698,
+      "wilson_upper": 0.9803864454644556,
+      "wins": 76
+    }
+  ],
+  "bins_sha256": "9dc570f8835b5f389a91780a62f91d3e2ce7666194af35942b780eb65c6fb3e7",
+  "bound_calibrator_id": "NCAAF_SELECTED_WILSON_LB_V1",
+  "can_execute": false,
+  "fit": {
+    "block": "CANDIDATE_CHRONOLOGICAL_CALIBRATION_BLOCK",
+    "corpus": {
+      "dataset_hash_matches_registered": true,
+      "export_sha256": "19078b0b6bbe61cb9213ea2f3125e1d045481973ebd5317aece2b7374bc3908d",
+      "games": 4483,
+      "source": "wow_ncaaf_training_games where created_at <= candidate.created_at, the columns of ncaaf_result_form_candidate._load_games, ordered by (event_start_time, official_event_id)",
+      "training_rows": 4001
+    },
+    "first_event_start": "2025-09-06T19:30:00+00:00",
+    "fit_dataset_hash": "60df3006e7113030210136d4bbadd90d3b572290627c5eb0c28ee4c7f5e8fc5b",
+    "forward_rows_used": false,
+    "index_end_exclusive": 3200,
+    "index_start": 2400,
+    "last_event_start": "2026-08-29T23:00:00+00:00",
+    "n": 800,
+    "registered_training_dataset_hash": "60df3006e7113030210136d4bbadd90d3b572290627c5eb0c28ee4c7f5e8fc5b",
+    "rows_total": 4001,
+    "test_block_used": false
+  },
+  "mapping": "NEAREST_RAW_MEAN_V1",
+  "max_bins": 10,
+  "method": "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1",
+  "probability_publishable": false,
+  "replay_untouched_test_block": {
+    "first_event_start": "2026-08-30T02:00:00+00:00",
+    "last_event_start": "2026-11-25T00:00:00+00:00",
+    "lower_bound_reliability_gap": 0.13383562260912574,
+    "mean_lower_bound": 0.5940045771411864,
+    "n": 801,
+    "raw_brier": 0.17694144241673718,
+    "registered_raw_brier": 0.17694144241673718,
+    "selected_hit_rate": 0.7278401997503121
+  },
+  "selected_side_rule": "HIGHER_PROBABILITY_TEAM_TIES_HOME_V1",
+  "wilson_z": 1.959963984540054
+}

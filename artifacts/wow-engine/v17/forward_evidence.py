@@ -27,6 +27,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
 CAN_EXECUTE = False
@@ -34,6 +35,7 @@ REGISTRATION_TABLE = "wow_v17_forward_evidence_registrations"
 CAPTURE_TABLE = "wow_v17_forward_evidence_captures"
 SETTLEMENT_TABLE = "wow_v17_forward_evidence_settlements"
 GRADED_VIEW = "wow_v17_forward_evidence_graded"
+BOUND_CALIBRATOR_TABLE = "wow_v17_forward_bound_calibrators"
 CANDIDATE_TABLE = "wow_d1_candidate_artifacts"
 FREEZE_POLICY = "FIRST_ELIGIBLE_CANDIDATE_FROZEN_V1"
 OUTCOME_KEYS = {
@@ -221,8 +223,154 @@ def load_frozen_candidate(db: Any, registration: Mapping[str, Any]) -> Mapping[s
     return candidate
 
 
+def bound_bins_sha256(bins: Sequence[Mapping[str, Any]]) -> str:
+    """Digest of a lower-bound calibrator's bins (the reviewed, frozen identity)."""
+    keys = ("bin_index", "raw_min", "raw_max", "raw_mean", "n", "wins", "wilson_lower", "wilson_upper")
+    canonical = [{key: row[key] for key in keys} for row in bins]
+    return hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def resolve_bound_calibrator(db: Any, adapter: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind the adapter's frozen lower-bound calibrator, or say exactly why not.
+
+    ACTIVE only when the registered row belongs to this registration's frozen
+    artifact and its bins hash to the reviewed digest pinned on the adapter.
+    Any other status captures without a bound, so the gate stays fail-closed.
+    """
+    bound_id = getattr(adapter, "bound_calibrator_id", None)
+    if not bound_id:
+        return {"status": "NOT_CONFIGURED"}
+    out = {"bound_calibrator_id": bound_id}
+    try:
+        rows = _rows(
+            db.table(BOUND_CALIBRATOR_TABLE).select("bound_calibrator_id,registration_id,artifact_checksum,bins")
+            .eq("bound_calibrator_id", bound_id).limit(2).execute()
+        )
+    except Exception as exc:  # noqa: BLE001 - typed status, never raises
+        missing = str(getattr(exc, "code", "") or "") in ("42P01", "PGRST205")
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_SCHEMA_NOT_APPLIED" if missing
+                else "FORWARD_BOUND_CALIBRATOR_READ_FAILED"}
+    if len(rows) != 1:
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_NOT_REGISTERED"}
+    row = rows[0]
+    if (str(row.get("registration_id")) != str(registration.get("registration_id"))
+            or row.get("artifact_checksum") != registration.get("artifact_checksum")):
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_REGISTRATION_MISMATCH"}
+    try:
+        digest = bound_bins_sha256(row["bins"])
+    except (KeyError, TypeError):
+        digest = None
+    if digest is None or digest != getattr(adapter, "bound_calibrator_sha256", None):
+        return {**out, "status": "FORWARD_BOUND_CALIBRATOR_DIGEST_MISMATCH"}
+    # "_bins" is the verified, reviewed bin set; the run pops it before the
+    # receipt is written so receipts stay small.
+    return {**out, "status": "ACTIVE", "bins_sha256": digest, "_bins": list(row["bins"])}
+
+
+# Owner decision 2026-12-08 19:58 UTC (Greg, #433): a sport may count its
+# frozen candidate's untouched chronological test block toward the forward gate
+# minimum, as a separately labelled replay group scored with the frozen lower
+# bound. The model and the bound never saw these games, but they were not
+# captured before kick-off and they are the games the registration was judged
+# on, so they stay labelled; the live check still uses captured games only.
+HOLDOUT_REPLAY_DECISION = "GREG_2026_12_08_1958_UTC_HOLDOUT_REPLAY"
+NHL_HOLDOUT_REPLAY_ID = "NHL_HOLDOUT_REPLAY_V1"
+NHL_HOLDOUT_REPLAY_DECISION = "OWNER_2026_12_08_NHL_HOLDOUT_CONDITIONAL_PROVENANCE"
+HOLDOUT_REPLAY_DIR = Path(__file__).resolve().parents[1] / "data" / "forward_holdout_replays"
+
+
+def holdout_rows_sha256(rows: Sequence[Mapping[str, Any]]) -> str:
+    """Digest of a frozen holdout replay's rows (the reviewed identity)."""
+    canonical = [{"official_event_id": str(row["official_event_id"]),
+                  "event_start_time_utc": str(row["event_start_time_utc"]),
+                  "probabilities": {"HOME": float(row["probabilities"]["HOME"]),
+                                    "AWAY": float(row["probabilities"]["AWAY"])},
+                  "outcome": str(row["outcome"])} for row in rows]
+    return hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def load_holdout_replay(replay_id: str) -> dict[str, Any]:
+    """Load and validate a frozen holdout replay; raise a typed code on any defect."""
+    try:
+        document = json.loads((HOLDOUT_REPLAY_DIR / f"{replay_id.lower()}.json").read_text())
+    except (OSError, ValueError) as exc:
+        raise ForwardEvidenceBlocked("FORWARD_HOLDOUT_REPLAY_UNAVAILABLE") from exc
+    rows = document.get("rows")
+    if (document.get("holdout_replay_id") != replay_id or not isinstance(rows, list) or not rows
+            or document.get("can_execute") is not False or document.get("probability_publishable") is not False):
+        raise ForwardEvidenceBlocked("FORWARD_HOLDOUT_REPLAY_SCHEMA_INVALID")
+    try:
+        ids = [str(row["official_event_id"]) for row in rows]
+        for row in rows:
+            home, away = float(row["probabilities"]["HOME"]), float(row["probabilities"]["AWAY"])
+            if not (0.0 < home < 1.0 and 0.0 < away < 1.0 and abs(home + away - 1.0) <= 1e-9
+                    and row["outcome"] in ("HOME", "AWAY")):
+                raise ForwardEvidenceBlocked("FORWARD_HOLDOUT_REPLAY_ROW_INVALID")
+        digest = holdout_rows_sha256(rows)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ForwardEvidenceBlocked("FORWARD_HOLDOUT_REPLAY_ROW_INVALID") from exc
+    if len(set(ids)) != len(ids) or len(rows) != int((document.get("block") or {}).get("n", -1)):
+        raise ForwardEvidenceBlocked("FORWARD_HOLDOUT_REPLAY_ROW_INVALID")
+    if digest != document.get("rows_sha256"):
+        raise ForwardEvidenceBlocked("FORWARD_HOLDOUT_REPLAY_DIGEST_MISMATCH")
+    return document
+
+
+def resolve_holdout_replay(adapter: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind the adapter's frozen holdout replay, or say exactly why not (never raises)."""
+    replay_id = getattr(adapter, "holdout_replay_id", None)
+    if not replay_id:
+        return {"status": "NOT_CONFIGURED"}
+    out: dict[str, Any] = {"holdout_replay_id": replay_id}
+    try:
+        document = load_holdout_replay(replay_id)
+    except ForwardEvidenceBlocked as exc:
+        return {**out, "status": exc.code}
+    if document["rows_sha256"] != getattr(adapter, "holdout_replay_sha256", None):
+        return {**out, "status": "FORWARD_HOLDOUT_REPLAY_DIGEST_MISMATCH"}
+    binding = document.get("binding") or {}
+    if (str(binding.get("registration_id")) != str(registration.get("registration_id"))
+            or binding.get("artifact_checksum") != registration.get("artifact_checksum")):
+        return {**out, "status": "FORWARD_HOLDOUT_REPLAY_REGISTRATION_MISMATCH"}
+    if replay_id == NHL_HOLDOUT_REPLAY_ID:
+        block = document.get("block") or {}
+        original_hash = registration.get("training_dataset_hash")
+        if (not isinstance(block, Mapping) or not original_hash
+                or any(binding.get(key) != registration.get(key) for key in (
+                    "sport", "league", "market_family", "cohort_role", "candidate_id", "model_artifact_version"))
+                or registration.get("sport") != "NHL"
+                or document.get("owner_decision") != NHL_HOLDOUT_REPLAY_DECISION
+                or block.get("name") != "CANDIDATE_CHRONOLOGICAL_UNTOUCHED_TEST_BLOCK"
+                or block.get("fit_dataset_hash") != original_hash
+                or block.get("registered_training_dataset_hash") != original_hash
+                or (block.get("index_start"), block.get("index_end_exclusive"), block.get("n")) != (4902, 6128, 1226)
+                or any(block.get(flag) is not False for flag in (
+                    "model_fit_used_block", "bound_fit_used_block", "captured_before_kickoff"))):
+            return {**out, "status": "NHL_HOLDOUT_REPLAY_PROVENANCE_MISMATCH"}
+    return {**out, "status": "ACTIVE", "rows_sha256": document["rows_sha256"], "n": len(document["rows"]),
+            "_rows": list(document["rows"])}
+
+
+def bound_lower_bound(probabilities: Mapping[str, Any], bins: Sequence[Mapping[str, Any]]) -> tuple[str, float]:
+    """(selected outcome, lower bound) exactly as the capture guard derives it.
+
+    Selected side: the higher-probability team, ties HOME. Bin: nearest
+    ``raw_mean`` to the selected probability, ties to the lowest bin index.
+    """
+    home, away = float(probabilities["HOME"]), float(probabilities["AWAY"])
+    if not (0.0 < home < 1.0 and 0.0 < away < 1.0) or not bins:
+        raise ForwardEvidenceBlocked("FORWARD_BOUND_INPUT_INVALID")
+    side, p = ("HOME", home) if home >= away else ("AWAY", away)
+    best = min(bins, key=lambda row: (abs(float(row["raw_mean"]) - p), int(row["bin_index"])))
+    lower = float(best["wilson_lower"])
+    if not 0.0 < lower < 1.0:
+        raise ForwardEvidenceBlocked("FORWARD_BOUND_LOWER_DOMAIN_INVALID")
+    return side, lower
+
+
 def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], event: EventIdentity,
-                forecast: Forecast, outcome_space: str) -> dict[str, Any]:
+                forecast: Forecast, outcome_space: str, *,
+                bound_calibrator_id: str | None = None) -> dict[str, Any]:
     # The row carries the identity of the artifact that actually scored; the
     # database guard rejects it unless that equals the frozen registration.
     if (candidate.get("artifact_checksum") != registration.get("artifact_checksum")
@@ -235,6 +383,15 @@ def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], e
     features = dict(forecast.features)
     if not features:
         raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_FEATURES_MISSING")
+    hashed: dict[str, Any] = {"features": features, "history": digest}
+    bound: dict[str, Any] = {}
+    if bound_calibrator_id:
+        # The database guard derives selected_outcome and calibrated_lower_bound
+        # from the registered bins; the caller only names the calibrator. The
+        # name is part of the payload digest, so an event captured before the
+        # bound existed gets one new pregame capture that carries it.
+        hashed["bound_calibrator_id"] = bound_calibrator_id
+        bound = {"bound_calibrator_id": bound_calibrator_id}
     return {
         "registration_id": registration["registration_id"],
         "sport": registration["sport"],
@@ -248,8 +405,9 @@ def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], e
         "artifact_checksum": candidate["artifact_checksum"],
         "probabilities": probabilities,
         "features": features,
-        "feature_payload_sha256": _sha256_json({"features": features, "history": digest}),
+        "feature_payload_sha256": _sha256_json(hashed),
         "source_history_digest": digest,
+        **bound,
         "probability_publishable": False,
         "rank_eligible": False,
         "can_execute": False,
@@ -289,6 +447,8 @@ def _pending_settlements(db: Any, adapter: SportAdapter, registration: Mapping[s
 FORWARD_GATE_POLICIES: dict[str, dict[str, Any]] = {
     "NHL": {"policy_id": "NHL_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 50},
     "NCAAB": {"policy_id": "NCAAB_FORWARD_GATE_V1_OWNER_2026_12_07", "min_forward": 200},
+    # Greg 2026-12-08 19:43 UTC: "Let's do 200 games" (same thresholds as NFL/NHL/NCAAB).
+    "NCAAF": {"policy_id": "NCAAF_FORWARD_GATE_V1_OWNER_2026_12_08", "min_forward": 200},
 }
 FORWARD_GATE_SCHEMA_VERSION = "V17_FORWARD_CERTIFICATION_GATE_V1"
 
@@ -306,6 +466,14 @@ def _selected(row: Mapping[str, Any]) -> tuple[float, int] | None:
         return None
     side, p = ("HOME", home) if home >= away else ("AWAY", away)
     return p, int(row["outcome"] == side)
+
+
+def _selected_outcome(row: Mapping[str, Any]) -> str | None:
+    probs = row.get("probabilities")
+    try:
+        return "HOME" if float(probs["HOME"]) >= float(probs["AWAY"]) else "AWAY"  # type: ignore[index]
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _selected_ece(pairs: Sequence[tuple[float, int]], bins: int = 10) -> float:
@@ -377,9 +545,112 @@ def forward_certification_gate(rows: Sequence[Mapping[str, Any]], *, sport: str,
             "blockers": blockers}
 
 
-def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
+# Owner decision 2026-12-08 18:38 UTC (Greg, #433): games graded before the
+# bound existed count toward the gate, scored after the fact with the same
+# frozen, digest-verified bins. Games captured with the bound are tracked as a
+# separate live check; once that check reaches the policy minimum, its FAIL
+# fails the gate.
+RETROSPECTIVE_BOUND_DECISION = "GREG_2026_12_08_1838_UTC_RETROSPECTIVE_FROZEN_BOUND"
+
+
+def _bound_cohorts(rows: Sequence[Mapping[str, Any]], bound_calibrator_id: str,
+                   bins: Sequence[Mapping[str, Any]] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """(prospective rows, retrospective rows, rows excluded for another calibrator)."""
+    prospective, retrospective, other = [], [], 0
+    for row in rows:
+        stored = row.get("bound_calibrator_id")
+        if stored == bound_calibrator_id:
+            prospective.append(dict(row))
+        elif stored in (None, "") and bins:
+            item = dict(row)
+            try:
+                item["selected_outcome"], item["calibrated_lower_bound"] = bound_lower_bound(item["probabilities"], bins)
+            except (ForwardEvidenceBlocked, KeyError, TypeError, ValueError):
+                item["calibrated_lower_bound"] = None  # an invalid row fails the gate closed
+            item["bound_cohort"] = "RETROSPECTIVE_FROZEN_BOUND"
+            retrospective.append(item)
+        elif stored not in (None, ""):
+            other += 1
+    return prospective, retrospective, other
+
+
+def _holdout_cohort(holdout_rows: Sequence[Mapping[str, Any]], forward_ids: set[str],
+                    bins: Sequence[Mapping[str, Any]] | None) -> tuple[list[dict[str, Any]], int]:
+    """Holdout replay rows graded like the view, minus games already captured forward."""
+    cohort, overlap = [], 0
+    for row in holdout_rows:
+        event_id = str(row["official_event_id"])
+        if event_id in forward_ids:
+            overlap += 1
+            continue
+        home = float(row["probabilities"]["HOME"])
+        outcome = row["outcome"]
+        p_out = home if outcome == "HOME" else 1.0 - home
+        item = {"official_event_id": event_id, "probabilities": dict(row["probabilities"]), "outcome": outcome,
+                "outcome_probability": p_out, "brier": (home - (1.0 if outcome == "HOME" else 0.0)) ** 2,
+                "log_loss": -math.log(max(p_out, 1e-15)), "bound_cohort": "HOLDOUT_REPLAY"}
+        try:
+            item["selected_outcome"], item["calibrated_lower_bound"] = bound_lower_bound(item["probabilities"], bins or [])
+        except (ForwardEvidenceBlocked, KeyError, TypeError, ValueError):
+            item["calibrated_lower_bound"] = None  # an invalid row fails the gate closed
+        cohort.append(item)
+    return cohort, overlap
+
+
+def _require_nhl_replay(gate: dict[str, Any], *, sport: str, registration: Mapping[str, Any],
+                        policy: Mapping[str, Any], bound_calibrator_id: str | None,
+                        bound_bins: Sequence[Mapping[str, Any]] | None,
+                        holdout_rows: Sequence[Mapping[str, Any]] | None,
+                        holdout_replay_id: str | None, holdout_status: str | None) -> None:
+    """Require full independent replay proof; overlap affects only aggregate accounting."""
+    if sport != "NHL" or (holdout_replay_id != NHL_HOLDOUT_REPLAY_ID
+                          and str(registration.get("registration_id")) != "86fc62fd-7469-4971-9497-f9391b2efdd9"):
+        return
+    blockers = list(gate.get("blockers", []))
+    gate["holdout_replay_resolver_status"] = holdout_status
+    gate["holdout_replay_id"] = holdout_replay_id
+    gate["holdout_decision"] = NHL_HOLDOUT_REPLAY_DECISION
+    gate["holdout_replay_full_n"] = 0
+    gate.pop("holdout_replay_check", None)
+    if holdout_status != "ACTIVE" or holdout_replay_id != NHL_HOLDOUT_REPLAY_ID:
+        blockers.append("NHL_HOLDOUT_REPLAY_PROOF_UNAVAILABLE")
+        if holdout_status and holdout_status != "ACTIVE":
+            blockers.append(holdout_status)
+    elif not bound_calibrator_id or not bound_bins:
+        blockers.append("NHL_HOLDOUT_REPLAY_BOUND_UNAVAILABLE")
+    elif not holdout_rows:
+        blockers.append("NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED")
+    else:
+        # The resolver verifies digest and binding. The scorecard also refuses
+        # an incomplete or duplicate cohort, even if aggregate metrics pass.
+        try:
+            if len(holdout_rows) != 1226 or len({str(row["official_event_id"]) for row in holdout_rows}) != 1226:
+                blockers.append("NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED")
+            full_replay, _ = _holdout_cohort(holdout_rows, set(), bound_bins)
+            replay = forward_certification_gate(full_replay, sport=sport,
+                                               min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+            gate["holdout_replay_check"] = replay
+            gate["holdout_replay_full_n"] = len(full_replay)
+            if replay["status"] != "PASS":
+                blockers.append("NHL_HOLDOUT_REPLAY_CHECK_FAILED")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            blockers.append("FORWARD_HOLDOUT_REPLAY_ROW_INVALID")
+    if blockers != list(gate.get("blockers", [])):
+        gate.update(status="FAIL", certification_recommendation="DO_NOT_CERTIFY_YET",
+                    blockers=list(dict.fromkeys(blockers)))
+
+
+def scorecard(db: Any, registration: Mapping[str, Any], *,
+              bound_calibrator_id: str | None = None,
+              bound_bins: Sequence[Mapping[str, Any]] | None = None,
+              holdout_rows: Sequence[Mapping[str, Any]] | None = None,
+              holdout_replay_id: str | None = None,
+              holdout_status: str | None = None) -> dict[str, Any]:
+    columns = "official_event_id,brier,log_loss,outcome_probability,probabilities,outcome"
+    if bound_calibrator_id:
+        columns += ",bound_calibrator_id,selected_outcome,calibrated_lower_bound"
     rows = _rows(
-        db.table(GRADED_VIEW).select("official_event_id,brier,log_loss,outcome_probability,probabilities,outcome")
+        db.table(GRADED_VIEW).select(columns)
         .eq("registration_id", registration["registration_id"]).limit(10000).execute()
     )
     captured = _rows(
@@ -391,8 +662,10 @@ def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
         "graded_n": n,
         "captured_events": len({str(row["official_event_id"]) for row in captured}),
         "capture_rows": len(captured),
-        # Research candidates carry no calibrated lower bound; certification needs one.
-        "lower_bound": "NOT_AVAILABLE_RESEARCH_CANDIDATE",
+        # Research candidates carry no calibrated lower bound; certification needs
+        # one. A frozen bound calibrator supplies it (see the gate below).
+        "lower_bound": (f"FROZEN_BOUND_CALIBRATOR:{bound_calibrator_id}" if bound_calibrator_id
+                        else "NOT_AVAILABLE_RESEARCH_CANDIDATE"),
         "can_execute": False,
     }
     if n:
@@ -405,9 +678,66 @@ def scorecard(db: Any, registration: Mapping[str, Any]) -> dict[str, Any]:
         card["home_calibration_bias"] = card["mean_home_probability"] - card["observed_home_rate"]
     policy = FORWARD_GATE_POLICIES.get(str(registration.get("sport") or "").upper())
     if policy is not None:
-        card["certification_gate"] = forward_certification_gate(
-            rows, sport=str(registration.get("sport")).upper(),
+        sport = str(registration.get("sport")).upper()
+        if not bound_calibrator_id:
+            gate = forward_certification_gate(
+                rows, sport=sport, min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+            _require_nhl_replay(gate, sport=sport, registration=registration, policy=policy,
+                            bound_calibrator_id=bound_calibrator_id, bound_bins=bound_bins,
+                            holdout_rows=holdout_rows, holdout_replay_id=holdout_replay_id,
+                            holdout_status=holdout_status)
+            card["certification_gate"] = gate
+            return card
+        prospective, retrospective, other = _bound_cohorts(rows, bound_calibrator_id, bound_bins)
+        holdout, overlap = ([], 0)
+        if holdout_rows and bound_bins:
+            holdout, overlap = _holdout_cohort(
+                holdout_rows, {str(row["official_event_id"]) for row in rows}, bound_bins)
+        gate = forward_certification_gate(
+            [*holdout, *retrospective, *prospective], sport=sport,
             min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+        live = forward_certification_gate(
+            prospective, sport=sport, min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+        blockers = list(gate.get("blockers", []))
+        mismatched = sum(1 for row in prospective if (_selected_outcome(row) or "") != row.get("selected_outcome"))
+        if mismatched:
+            blockers.append(f"FORWARD_BOUND_SELECTED_SIDE_MISMATCH_{mismatched}")
+        if live["status"] == "FAIL":  # only reachable at or above the policy minimum
+            blockers.append("FORWARD_PROSPECTIVE_LIVE_CHECK_FAILED")
+        if not bound_bins and any(row.get("bound_calibrator_id") in (None, "") for row in rows):
+            blockers.append("FORWARD_BOUND_BINS_UNAVAILABLE_FOR_RETROSPECTIVE_COHORT")
+        if blockers != list(gate.get("blockers", [])):
+            gate.update(status="FAIL", certification_recommendation="DO_NOT_CERTIFY_YET", blockers=blockers)
+        if holdout:
+            replay = forward_certification_gate(
+                holdout, sport=sport, min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+            gate.update(
+                holdout_replay_id=holdout_replay_id, holdout_replay_n=len(holdout),
+                holdout_replay_overlap_excluded=overlap,
+                holdout_decision=(NHL_HOLDOUT_REPLAY_DECISION if holdout_replay_id == NHL_HOLDOUT_REPLAY_ID
+                                  else HOLDOUT_REPLAY_DECISION),
+                holdout_replay_check={key: replay.get(key) for key in (
+                    "status", "graded_n", "blockers", "brier", "log_loss", "ece", "calibration_bias",
+                    "lower_bound_reliability_gap") if key in replay})
+        if sport == "NHL" and (holdout_replay_id == NHL_HOLDOUT_REPLAY_ID or
+                str(registration.get("registration_id")) == "86fc62fd-7469-4971-9497-f9391b2efdd9"):
+            gate.update(holdout_replay_n=len(holdout), holdout_replay_overlap_excluded=overlap)
+        _require_nhl_replay(gate, sport=sport, registration=registration, policy=policy,
+                            bound_calibrator_id=bound_calibrator_id, bound_bins=bound_bins,
+                            holdout_rows=holdout_rows, holdout_replay_id=holdout_replay_id,
+                            holdout_status=holdout_status)
+        gate.update(
+            cohort=("HOLDOUT_REPLAY_PLUS_RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE" if holdout
+                    else "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"),
+            cohort_decision=RETROSPECTIVE_BOUND_DECISION,
+            bound_calibrator_id=bound_calibrator_id,
+            retrospective_n=len(retrospective), prospective_n=len(prospective),
+            excluded_other_calibrator=other,
+            live_check={key: live.get(key) for key in (
+                "status", "graded_n", "minimum_forward_required", "blockers", "brier", "log_loss", "ece",
+                "calibration_bias", "lower_bound_reliability_gap") if key in live},
+        )
+        card["certification_gate"] = gate
     return card
 
 
@@ -445,6 +775,15 @@ def run_forward_evidence(
         receipt["registration_id"] = registration["registration_id"]
         receipt["frozen_artifact_checksum"] = registration["artifact_checksum"]
         receipt["frozen_model_artifact_version"] = registration["model_artifact_version"]
+        bound = resolve_bound_calibrator(db, adapter, registration)
+        bound_bins = bound.pop("_bins", None)
+        if bound["status"] != "NOT_CONFIGURED":
+            receipt["bound_calibrator"] = bound
+        bound_id = bound.get("bound_calibrator_id") if bound["status"] == "ACTIVE" else None
+        holdout = resolve_holdout_replay(adapter, registration)
+        holdout_rows = holdout.pop("_rows", None)
+        if holdout["status"] != "NOT_CONFIGURED":
+            receipt["holdout_replay"] = holdout
         if capture:
             candidate = load_frozen_candidate(db, registration)
             try:
@@ -459,7 +798,8 @@ def run_forward_evidence(
                     if not now < event.event_start_time_utc <= now + horizon:
                         raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_EVENT_OUTSIDE_WINDOW")
                     forecast = adapter.score(event, context, candidate, now)
-                    row = capture_row(registration, candidate, event, forecast, adapter.outcome_space)
+                    row = capture_row(registration, candidate, event, forecast, adapter.outcome_space,
+                                      bound_calibrator_id=bound_id)
                 except Exception as exc:  # noqa: BLE001 - isolate each event
                     key = _code(exc, f"FORWARD_EVIDENCE_SCORE_{type(exc).__name__.upper()}")
                     blocked[key] = blocked.get(key, 0) + 1
@@ -488,7 +828,11 @@ def run_forward_evidence(
             except Exception as exc:  # noqa: BLE001
                 key = "FORWARD_EVIDENCE_SETTLEMENT_DUPLICATE" if _is_duplicate(exc) else "FORWARD_EVIDENCE_SETTLEMENT_WRITE_FAILED"
                 settle_blocked[key] = settle_blocked.get(key, 0) + 1
-        receipt["scorecard"] = scorecard(db, registration)
+        receipt["scorecard"] = scorecard(
+            db, registration, bound_calibrator_id=bound_id, bound_bins=bound_bins if bound_id else None,
+            holdout_rows=holdout_rows if bound_id and holdout["status"] == "ACTIVE" else None,
+            holdout_replay_id=getattr(adapter, "holdout_replay_id", None),
+            holdout_status=holdout["status"])
         receipt["status"] = "FORWARD_EVIDENCE_UPDATED"
     except ForwardEvidenceBlocked as exc:
         receipt["status"] = "BLOCKED"

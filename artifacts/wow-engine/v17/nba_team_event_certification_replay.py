@@ -30,6 +30,7 @@ from basketball_team_event_specialist import (
     TrainingGame,
     build_pregame_features,
 )
+from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
 
 CAN_EXECUTE = False
 SPORT = "NBA"
@@ -49,7 +50,8 @@ ARTIFACT_FIELDS = (
     "artifact_id,sport,model_family,model_artifact_version,feature_schema_version,"
     "artifact_format,artifact_payload,artifact_checksum,training_row_count,train_start_date,"
     "train_end_date,holdout_row_count,holdout_brier,holdout_log_loss,holdout_accuracy,"
-    "promoted,active,certified_at,created_at"
+    "promoted,active,certified_at,created_at,"
+    "calibrator_id,ordered_corpus_manifest_sha256"
 )
 CALIBRATOR_FIELDS = (
     "calibrator_id,sport,calibrator_version,model_artifact_version,calibration_method,"
@@ -510,8 +512,43 @@ def _read_training_games(db: Any) -> list[dict[str, Any]]:
     return _read_all(db, TRAINING_TABLE, TRAINING_FIELDS, settled_only=True)
 
 
+def _filter_corpus_to_fit_regime(
+    games: list[dict[str, Any]],
+    features: list[dict[str, Any]],
+    fit_regime: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Apply the shared #3015 approved window to dict corpus rows.
+
+    Training rows are dicts, while ``apply_fit_corpus_regime`` expects objects
+    with sport/season/game_id attributes. Wrap, filter, then keep features that
+    still have a game in the window. Fail closed via NbaFitCorpusError.
+    """
+    from nba_fit_corpus_window import apply_fit_corpus_regime
+
+    wrappers = [
+        SimpleNamespace(
+            sport=SPORT,
+            season=int(row.get("season") or 0),
+            game_id=row.get("game_id"),
+            _row=row,
+        )
+        for row in games
+    ]
+    kept = apply_fit_corpus_regime(wrappers, fit_regime)
+    kept_ids = {str(item.game_id or "").strip() for item in kept}
+    filtered_games = [item._row for item in kept]
+    filtered_features = [
+        row
+        for row in features
+        if str(row.get("game_id") or "").strip() in kept_ids
+    ]
+    return filtered_games, filtered_features
+
+
 def load_governed_corpus(
     db: Any,
+    *,
+    fit_regime: Any | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read exactly the rows this module fingerprints.
 
@@ -519,11 +556,26 @@ def load_governed_corpus(
     governed-table reads the replay performs. A producer that fingerprints its
     own reconstruction instead of these rows could bind a candidate to a corpus
     the replay can never reproduce, so both paths share this reader.
+
+    When ``fit_regime`` is supplied (approved NBA W3STD window from #3015), the
+    reader fails closed on regime violations and returns only in-window standings
+    games plus features that still have a matching game.
     """
-    return (
-        _read_training_games(db),
-        _read_all(db, FEATURE_TABLE, FEATURE_FIELDS),
-    )
+    games = _read_training_games(db)
+    features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
+    all_game_ids = {str(row.get("game_id") or "").strip() for row in games}
+    all_game_ids.discard("")
+    orphan_features = [
+        row
+        for row in features
+        if str(row.get("game_id") or "").strip() not in all_game_ids
+    ]
+    # Orphans are corpus defects; never silently drop them during window filter.
+    if orphan_features:
+        raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    if fit_regime is None:
+        return games, features
+    return _filter_corpus_to_fit_regime(games, features, fit_regime)
 
 
 CORPUS_MANIFEST_SCHEMA_VERSION = "NBA_ORDERED_CORPUS_MANIFEST_V1"
@@ -1589,8 +1641,28 @@ def run_nba_team_event_certification_replay(
     calibrator_ready = False
 
     try:
-        games = _read_training_games(db)
-        features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
+        # Candidate-bound replay must observe the same approved window the
+        # producer fingerprints. Incumbent/registered audit keeps the historical
+        # all-settled read until a regime-matched forward path exists.
+        games, features = load_governed_corpus(
+            db,
+            fit_regime=NBA_STD_LAST3_SEASONS if candidate_scoped else None,
+        )
+    except NbaFitCorpusError as exc:
+        return {
+            "sport": SPORT,
+            "status": "HOLD",
+            "replay_stage": "PREGAME_CORPUS",
+            "code": exc.code,
+            "error_type": "NbaFitCorpusError",
+            "error_message": str(exc)[:240],
+            "candidate_scoped_replay": bool(candidate_scoped),
+            "pregame_corpus_ready": False,
+            "automatic_certification": False,
+            "automatic_promotion": False,
+            "probability_publishable": False,
+            "can_execute": False,
+        }
     except Exception as exc:  # noqa: BLE001
         return _read_failure("PREGAME_CORPUS", exc)
 

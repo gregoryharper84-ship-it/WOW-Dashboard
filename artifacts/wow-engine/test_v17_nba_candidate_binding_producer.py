@@ -58,9 +58,9 @@ GAME_ROWS = [
     {
         "game_id": "g2",
         "settled": True,
-        "season": "2024",
-        "game_date": "2024-01-03",
-        "scheduled_start_utc": "2024-01-03T23:30:00Z",
+        "season": "2025",
+        "game_date": "2025-01-03",
+        "scheduled_start_utc": "2025-01-03T23:30:00Z",
         "home_team_id": "1610612747",
         "away_team_id": "1610612752",
         "home_score": 99,
@@ -68,8 +68,24 @@ GAME_ROWS = [
         "home_win": False,
         "source_provider": "ballsports",
         "source_endpoint": "/nba/games",
-        "source_retrieved_at": "2024-01-04T03:00:00Z",
+        "source_retrieved_at": "2025-01-04T03:00:00Z",
         "source_payload_sha256": "b" * 64,
+    },
+    {
+        "game_id": "g3",
+        "settled": True,
+        "season": "2026",
+        "game_date": "2026-01-04",
+        "scheduled_start_utc": "2026-01-04T23:30:00Z",
+        "home_team_id": "1610612751",
+        "away_team_id": "1610612761",
+        "home_score": 108,
+        "away_score": 100,
+        "home_win": True,
+        "source_provider": "ballsports",
+        "source_endpoint": "/nba/games",
+        "source_retrieved_at": "2026-01-05T03:00:00Z",
+        "source_payload_sha256": "e" * 64,
     },
 ]
 
@@ -84,11 +100,19 @@ FEATURE_ROWS = [
     },
     {
         "game_id": "g2",
-        "as_of": "2024-01-03T12:00:00Z",
+        "as_of": "2025-01-03T12:00:00Z",
         "feature_schema_version": "NBA_TEAM_EVENT_V1",
         "home_games_prior": 21,
         "away_games_prior": 20,
         "feature_payload_sha256": "d" * 64,
+    },
+    {
+        "game_id": "g3",
+        "as_of": "2026-01-04T12:00:00Z",
+        "feature_schema_version": "NBA_TEAM_EVENT_V1",
+        "home_games_prior": 22,
+        "away_games_prior": 21,
+        "feature_payload_sha256": "f" * 64,
     },
 ]
 
@@ -520,7 +544,8 @@ def test_persist_refuses_empty_corpus():
     db = _db(games=[], features=[])
     receipt = persist_candidate_corpus_binding(db, VERSION)
     assert receipt["status"] == "HOLD"
-    assert receipt["code"] == "CANDIDATE_CORPUS_EMPTY"
+    # Empty settled rows cannot satisfy the approved W3STD seasons.
+    assert receipt["code"] == "NBA_FIT_CORPUS_SEASON_ABSENT"
     assert db.updates == []
 
 
@@ -532,12 +557,44 @@ def test_persist_refuses_duplicate_game_rows():
 
 
 def test_persist_refuses_feature_row_without_game():
-    orphan = [dict(FEATURE_ROWS[0]), dict(FEATURE_ROWS[1])]
-    orphan[1]["game_id"] = "g3"
+    orphan = [dict(row) for row in FEATURE_ROWS]
+    orphan[1]["game_id"] = "g-orphan"
     db = _db(features=orphan)
     receipt = persist_candidate_corpus_binding(db, VERSION)
     assert receipt["code"] == "CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME"
     assert db.updates == []
+
+
+def test_persist_fails_closed_when_approved_window_season_absent():
+    """Binding must not invent a W3STD corpus from a partial season set."""
+    db = _db(games=GAME_ROWS[:2], features=FEATURE_ROWS[:2])
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "NBA_FIT_CORPUS_SEASON_ABSENT"
+    assert db.updates == []
+
+
+def test_persist_drops_out_of_window_seasons_before_binding():
+    """Seasons outside 2024-2026 never enter the immutable ordered manifest."""
+    extra_game = dict(GAME_ROWS[0])
+    extra_game.update(
+        {
+            "game_id": "g-legacy",
+            "season": "2022",
+            "game_date": "2022-01-01",
+            "source_payload_sha256": "1" * 64,
+        }
+    )
+    extra_feature = dict(FEATURE_ROWS[0])
+    extra_feature.update({"game_id": "g-legacy", "feature_payload_sha256": "2" * 64})
+    db = _db(games=GAME_ROWS + [extra_game], features=FEATURE_ROWS + [extra_feature])
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+    assert receipt["status"] == "BINDING_PERSISTED"
+    assert receipt["corpus_rows"] == len(GAME_ROWS)
+    assert receipt["feature_rows"] == len(FEATURE_ROWS)
+    observed = receipt["observed_corpus_manifest_sha256"]
+    assert observed == ordered_corpus_manifest_sha256(GAME_ROWS, FEATURE_ROWS)
+    assert "g-legacy" not in observed
 
 
 def test_persist_refuses_conflicting_immutable_manifest():
@@ -578,6 +635,31 @@ def test_persist_only_claims_when_the_write_is_readable():
     assert receipt["status"] == "HOLD"
     assert receipt["code"] == "CANDIDATE_BINDING_PERSIST_VERIFY_FAILED"
     assert receipt["persisted"] is False
+
+
+def test_persist_verify_fails_closed_when_readback_reports_blockers(monkeypatch):
+    """BINDING_PERSISTED requires clean verify readback, not write-only success."""
+    import v17.nba_candidate_binding_producer as producer
+
+    db = _db()
+    real_resolve = producer._resolve
+    calls = {"n": 0}
+
+    def resolve_with_poisoned_verify(db_arg, version, sport):
+        calls["n"] += 1
+        resolved = real_resolve(db_arg, version, sport)
+        if calls["n"] >= 2:
+            resolved = dict(resolved)
+            resolved["blockers"] = ["CANDIDATE_CORPUS_UNREADABLE"]
+            resolved["observed_manifest"] = "0" * 64
+        return resolved
+
+    monkeypatch.setattr(producer, "_resolve", resolve_with_poisoned_verify)
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "CANDIDATE_BINDING_PERSIST_VERIFY_FAILED"
+    assert receipt["persisted"] is False
+    assert "CANDIDATE_CORPUS_UNREADABLE" in receipt["verify_blockers"]
 
 
 def test_persist_refuses_unsupported_sport():

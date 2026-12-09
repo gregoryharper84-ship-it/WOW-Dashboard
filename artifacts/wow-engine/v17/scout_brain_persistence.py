@@ -128,7 +128,7 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
     for e in _evidences(row):
         _snapshot_id, _payload, payload_hash = stable_source_snapshot_id(row, e)
         summary = {
-            "provider": str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
+            "provider": str(e.get("source_provider") or e.get("bookmaker") or e.get("bookmaker_title") or "UNKNOWN"),
             "market_key": e.get("market_key"),
             "outcome_name": e.get("outcome_name"),
             "description": e.get("description"),
@@ -143,7 +143,7 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
         text = json.dumps(summary, sort_keys=True, separators=(",", ":"))
         items.append((
             candidate_id, "MARKET_SCOUT", stage_for(row), "SPORTSBOOK",
-            str(e.get("source_provider") or e.get("bookmaker") or "UNKNOWN"),
+            str(e.get("source_provider") or e.get("bookmaker") or e.get("bookmaker_title") or "UNKNOWN"),
             "MARKET_EVIDENCE", text, "{}", False, False, payload_hash,
         ))
     return items
@@ -194,11 +194,9 @@ def _persist_source_provenance(cur: Any, candidate_id: str, row: dict[str, Any])
             values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE','{}'::jsonb,false,false)
             on conflict (candidate_id,snapshot_id) do update set
               link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE',
-              provider_entities='{}'::jsonb,
               prediction_authority=false, can_execute=false, linked_at=now()
             where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status
                or wow_scout.candidate_source_links.link_reason is distinct from excluded.link_reason
-               or wow_scout.candidate_source_links.provider_entities is distinct from '{}'::jsonb
                or wow_scout.candidate_source_links.prediction_authority is distinct from false
                or wow_scout.candidate_source_links.can_execute is distinct from false
         """, (candidate_id,snapshot_id))

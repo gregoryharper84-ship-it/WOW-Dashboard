@@ -41,6 +41,7 @@ from basketball_specialist_pipeline import (
     TRAINING_EVENT_IDS_HASH_SCOPE,
     game_id_set_sha256,
 )
+from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
 from v17.nba_team_event_certification_replay import (
     CALIBRATOR_FIELDS,
     CALIBRATOR_TABLE,
@@ -314,13 +315,29 @@ def _resolve(
         resolved["calibrator_row"] = calibrators[0]
 
     try:
-        games, features = load_governed_corpus(db)
+        # Producer owns the approved-window binding fingerprint. Use the shared
+        # #3015 W3STD_2024_2026 regime so provenance/replay observe one corpus.
+        games, features = load_governed_corpus(db, fit_regime=NBA_STD_LAST3_SEASONS)
+    except NbaFitCorpusError as exc:
+        resolved["blockers"].append(exc.code)
+        resolved["read_error"] = "NbaFitCorpusError"
+        resolved["fit_corpus_error"] = str(exc)[:240]
+        return resolved
+    except ValueError as exc:
+        code = str(exc).strip() or "CANDIDATE_CORPUS_UNREADABLE"
+        if code == "CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME":
+            resolved["blockers"].append(code)
+        else:
+            resolved["blockers"].append("CANDIDATE_CORPUS_UNREADABLE")
+        resolved["read_error"] = "ValueError"
+        return resolved
     except Exception as exc:  # noqa: BLE001 - unreadable corpus fails closed
         resolved["blockers"].append("CANDIDATE_CORPUS_UNREADABLE")
         resolved["read_error"] = type(exc).__name__
         return resolved
     resolved["games"] = games
     resolved["features"] = features
+    resolved["fit_corpus_regime"] = "W3STD_2024_2026"
     resolved["blockers"].extend(_corpus_blockers(games, features))
     if resolved["blockers"]:
         return resolved
@@ -493,9 +510,13 @@ def persist_candidate_corpus_binding(
     ).eq("sport", SUPPORTED_SPORT).execute()
 
     # Confirm the write landed rather than trusting the transport.
+    # Ignore verify blockers / observed-manifest mismatch would falsely claim
+    # BINDING_PERSISTED after an ambiguous or failed readback.
     verify = _resolve(db, model_artifact_version, SUPPORTED_SPORT)
     landed = bool(
-        verify.get("stored_manifest") == observed
+        not verify.get("blockers")
+        and verify.get("stored_manifest") == observed
+        and verify.get("observed_manifest") == observed
         and verify.get("stored_calibrator_id") == calibrator_id
     )
     if not landed:
@@ -505,6 +526,7 @@ def persist_candidate_corpus_binding(
             resolved=resolved,
             persisted=False,
             written=[],
+            verify_blockers=list(verify.get("blockers") or []),
         )
     return _receipt(
         status="BINDING_PERSISTED",

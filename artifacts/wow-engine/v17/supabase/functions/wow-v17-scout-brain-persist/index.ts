@@ -146,7 +146,13 @@ async function stableCandidateId(row: Row): Promise<string> {
 }
 
 async function stableSourceSnapshot(row: Row, evidence: Row): Promise<{id: string; payload: string; hash: string; provider: string}> {
-  const payload = JSON.stringify(evidence, Object.keys(evidence).sort());
+  // A replacer array is a whitelist at EVERY object depth and drops nested keys.
+  // Sort objects recursively instead; arrays retain their original ordering.
+  const payload = JSON.stringify(evidence, (_key, value) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+      : value
+  );
   const hash = await sha256(payload);
   const provider = str(evidence.source_provider || evidence.bookmaker || evidence.bookmaker_title || "UNKNOWN");
   const raw = [provider, str(row.sport_key || "UNKNOWN"), "MARKET_EVIDENCE", hash].join("|");
@@ -306,7 +312,7 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
 
       for (const e of evidences) {
         const snapshot = await stableSourceSnapshot(row, e);
-        const provider = str(e.source_provider || e.bookmaker || "UNKNOWN");
+        const provider = snapshot.provider;
         // Keep the observation readable and small. The full immutable payload
         // remains only in source_snapshots.payload; candidate_source_links is
         // the canonical candidate-to-snapshot relationship. evidence_value is
@@ -381,11 +387,10 @@ async function persistCandidates(tx: any, runId: string, candidates: Row[]): Pro
         select ${cid},id,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE',ent::jsonb,false,false
         from unnest(${linkSnapId}::text[],${linkEntities}::text[]) as l(id,ent)
         on conflict (candidate_id,snapshot_id) do update set
-          link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE', provider_entities=excluded.provider_entities,
+          link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE',
           prediction_authority=false, can_execute=false, linked_at=now()
         where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status
            or wow_scout.candidate_source_links.link_reason is distinct from excluded.link_reason
-           or wow_scout.candidate_source_links.provider_entities is distinct from excluded.provider_entities
            or wow_scout.candidate_source_links.prediction_authority is distinct from false
            or wow_scout.candidate_source_links.can_execute is distinct from false
       `;

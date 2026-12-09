@@ -613,7 +613,7 @@ def test_soccer_stale_source_results_block_only_affected_teams():
 import sys as _sys
 
 _sys.path.insert(0, str(Path(__file__).parent))
-import test_v17_nhl_fitted_specialist as nhlt  # noqa: E402
+import _v17_nhl_fitted_fixtures as nhlt  # noqa: E402
 import v17.nhl_fitted_specialist as nhl_mod  # noqa: E402
 from v17.forward_evidence_adapters import NHLRegularSeasonAdapter  # noqa: E402
 
