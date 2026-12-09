@@ -1,6 +1,6 @@
 """Synthetic adversarial checks; no GitHub or runtime interaction."""
 import unittest
-from release_policy_shadow import evaluate
+from release_policy_shadow import evaluate, policy_digest
 
 H, B = "a"*40, "b"*40
 P = "artifacts/wow-engine/learning/README.md"
@@ -16,10 +16,14 @@ def args():
             head_sha=H, id=1, status="completed", conclusion="success")],
         required_checks={"native":15368}, reviews=[dict(user_id=2, id=1,
             state="APPROVED", commit_id=H, trusted_reviewer=True)], author_id=1,
-        inventory_complete=True, evidence_verified=True)
+        inventory_complete=True, evidence_verified=True, final_head=H,
+        security_veto=False)
 class PolicyTests(unittest.TestCase):
     def run_case(self, **kw):
-        a=args(); a.update(kw); r=evaluate(**a)
+        a=args(); a.update(kw)
+        if "expected_policy_sha256" not in a:
+            a["expected_policy_sha256"] = policy_digest(a["tier0_paths"], a["tier1_paths"], a["required_checks"])
+        r=evaluate(**a)
         self.assertFalse(r["can_execute"])
         self.assertFalse(r["merge_authorized"])
         self.assertFalse(r["publication_authorized"])
@@ -64,5 +68,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.run_case(files=[f])["tier"],2)
     def test_no_checks(self):
         self.assertFalse(self.run_case(required_checks={})["ready"])
+    def test_security_veto(self):
+        self.assertFalse(self.run_case(security_veto=True)["ready"])
+        self.assertFalse(self.run_case(security_veto=None)["ready"])
+    def test_head_race(self):
+        self.assertFalse(self.run_case(final_head=B)["ready"])
+    def test_policy_digest_mismatch(self):
+        self.assertFalse(self.run_case(expected_policy_sha256="0"*64)["ready"])
+    def test_malformed_evidence(self):
+        self.assertFalse(self.run_case(checks=[None])["ready"])
+        self.assertFalse(self.run_case(reviews=[None])["ready"])
+    def test_policy_hash_binds_allowlist(self):
+        self.assertNotEqual(policy_digest({P}, {Q}, {"native":15368}),
+                            policy_digest({P,Q}, set(), {"native":15368}))
 if __name__ == "__main__":
     unittest.main()
