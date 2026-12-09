@@ -570,7 +570,12 @@ def test_nba_current_season_recovery_target_rotates_with_year():
 
 
 def test_failed_calibration_builder_persists_typed_nonpromotable_shadow(monkeypatch):
-    """A non-promotable Platt fit must not disappear before review receipts."""
+    """A non-promotable Platt fit must not disappear before review receipts.
+
+    WNBA (no fit regime) still upserts the shared certification pointer with the
+    typed calibration blocker. NBA fixed-regime fits keep inactive SHADOW
+    artifacts but hold the shared pointer under the owner regime unverified reason.
+    """
     from dataclasses import dataclass
     import basketball_specialist_pipeline as pipeline
     from v17.basketball_team_event_calibration_artifact import BasketballCalibrationArtifactError
@@ -591,73 +596,84 @@ def test_failed_calibration_builder_persists_typed_nonpromotable_shadow(monkeypa
         capability_status: str = "CERTIFIED"
         reason_code: str = "OK"
 
-    writes = {}
-    class FakeTable:
-        def __init__(self, name):
-            """Initialize recorded DDL statements and the synthetic failure trigger."""
-            self.name = name
-        def insert(self, row):
-            writes[self.name] = row
-            return self
-        def upsert(self, row, **_kwargs):
-            writes[self.name] = row
-            return self
-        def select(self, *_args, **_kwargs):
-            return self
-        def eq(self, *_args):
-            return self
-        def limit(self, *_args):
-            return self
-        def execute(self):
-            """Record DDL and raise only the configured synthetic failure."""
-            return SimpleNamespace(data=[])
+    def _fit(sport):
+        writes = {}
 
-    class FakeDb:
-        def table(self, name):
-            return FakeTable(name)
+        class FakeTable:
+            def __init__(self, name):
+                """Initialize recorded DDL statements and the synthetic failure trigger."""
+                self.name = name
+            def insert(self, row):
+                writes[self.name] = row
+                return self
+            def upsert(self, row, **_kwargs):
+                writes[self.name] = row
+                return self
+            def select(self, *_args, **_kwargs):
+                return self
+            def eq(self, *_args):
+                return self
+            def limit(self, *_args):
+                return self
+            def execute(self):
+                """Record DDL and raise only the configured synthetic failure."""
+                return SimpleNamespace(data=[])
 
-    artifact = FakeArtifact()
-    calibration = SimpleNamespace(
-        result=None,
-        coefficients=SimpleNamespace(a=0.1, b=0.9),
-        metrics=SimpleNamespace(brier=0.24, log_loss=0.65, ece=0.05, calibration_bias=0.01),
-    )
-    monkeypatch.setattr(pipeline, "load_games", lambda *_args: [object()])
-    monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_args: [object()])
-    monkeypatch.setattr(pipeline, "train_specialist", lambda *_args, **_kw: artifact)
-    monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout",
-                        lambda *_args: ([object()], [object()]))
-    monkeypatch.setattr(pipeline, "_walk_forward_raw",
-                        lambda *_args: ([0.4]*240, [0, 1]*120, [i//40 for i in range(240)],
-                                        ["2025-01-01T00:00:00+00:00"]*240))
-    monkeypatch.setattr(pipeline, "phase_b_platt", lambda *_args: calibration)
-    monkeypatch.setattr(pipeline, "evaluate_untouched_calibrated_holdout",
-                        lambda *_args: {"holdout_rows": 80, "publication_authorized": False})
-    monkeypatch.setattr(pipeline, "certification_decision", lambda *_args, **_kw: FakeDecision())
-    def reject_calibration_artifact(**_kw):
-        raise BasketballCalibrationArtifactError("BASKETBALL_PLATT_CALIBRATION_NOT_PROMOTABLE")
-    monkeypatch.setattr(pipeline, "build_shadow_binary_calibration_artifact",
-                        reject_calibration_artifact)
+        class FakeDb:
+            def table(self, name):
+                return FakeTable(name)
 
-    result = pipeline.fit_and_persist("NBA", client=FakeDb(), provenance_complete=True)
-    assert result["persisted_status"] == "SHADOW"
-    assert result["calibration_artifact_sha256"] is None
-    assert result["calibration_artifact_certification_status"] is None
-    assert result["calibration_artifact_block"] == "BASKETBALL_PLATT_CALIBRATION_NOT_PROMOTABLE"
-    model = writes["wow_basketball_team_event_model_artifacts"]
-    calibrator = writes["wow_basketball_team_event_calibrators"]
-    certification = writes["wow_basketball_team_event_certification"]
-    assert model["active"] is calibrator["active"] is False
-    assert model["promoted"] is calibrator["promoted"] is False
-    assert calibrator["calibration_artifact_payload"] is None
-    assert calibrator["calibration_artifact_sha256"] is None
+        artifact = FakeArtifact()
+        calibration = SimpleNamespace(
+            result=None,
+            coefficients=SimpleNamespace(a=0.1, b=0.9),
+            metrics=SimpleNamespace(brier=0.24, log_loss=0.65, ece=0.05, calibration_bias=0.01),
+        )
+        monkeypatch.setattr(pipeline, "load_games", lambda *_args: [object()])
+        monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_args: [object()])
+        monkeypatch.setattr(pipeline, "train_specialist", lambda *_args, **_kw: artifact)
+        monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout",
+                            lambda *_args: ([object()], [object()]))
+        monkeypatch.setattr(pipeline, "_walk_forward_raw",
+                            lambda *_args: ([0.4]*240, [0, 1]*120, [i//40 for i in range(240)],
+                                            ["2025-01-01T00:00:00+00:00"]*240))
+        monkeypatch.setattr(pipeline, "phase_b_platt", lambda *_args: calibration)
+        monkeypatch.setattr(pipeline, "evaluate_untouched_calibrated_holdout",
+                            lambda *_args: {"holdout_rows": 80, "publication_authorized": False})
+        monkeypatch.setattr(pipeline, "certification_decision", lambda *_args, **_kw: FakeDecision())
+        def reject_calibration_artifact(**_kw):
+            raise BasketballCalibrationArtifactError("BASKETBALL_PLATT_CALIBRATION_NOT_PROMOTABLE")
+        monkeypatch.setattr(pipeline, "build_shadow_binary_calibration_artifact",
+                            reject_calibration_artifact)
+        result = pipeline.fit_and_persist(sport, client=FakeDb(), provenance_complete=True)
+        return result, writes
+
+    nba_result, nba_writes = _fit("NBA")
+    assert nba_result["persisted_status"] == "SHADOW"
+    assert nba_result["persisted_reason"] == "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
+    assert nba_result["calibration_artifact_sha256"] is None
+    assert nba_result["calibration_artifact_certification_status"] is None
+    assert nba_result["calibration_artifact_block"] == "BASKETBALL_PLATT_CALIBRATION_NOT_PROMOTABLE"
+    assert "wow_basketball_team_event_certification" not in nba_writes
+    nba_model = nba_writes["wow_basketball_team_event_model_artifacts"]
+    nba_calibrator = nba_writes["wow_basketball_team_event_calibrators"]
+    assert nba_model["active"] is nba_calibrator["active"] is False
+    assert nba_model["promoted"] is nba_calibrator["promoted"] is False
+    assert nba_calibrator["calibration_artifact_payload"] is None
+    assert nba_calibrator["calibration_artifact_sha256"] is None
+    assert nba_result["can_execute"] is False
+
+    wnba_result, wnba_writes = _fit("WNBA")
+    assert wnba_result["persisted_status"] == "SHADOW"
+    assert wnba_result["calibration_artifact_block"] == "BASKETBALL_PLATT_CALIBRATION_NOT_PROMOTABLE"
+    certification = wnba_writes["wow_basketball_team_event_certification"]
     assert certification["capability_status"] == "SHADOW"
     assert certification["reason_code"] == "BASKETBALL_CALIBRATION_ARTIFACT_BLOCKED"
     assert certification["certification_notes"]["calibration_artifact_block"] == (
         "BASKETBALL_PLATT_CALIBRATION_NOT_PROMOTABLE"
     )
     assert certification["certification_notes"]["promotion_attempted"] is False
-    assert result["can_execute"] is False
+    assert wnba_result["can_execute"] is False
 
 
 @pytest.mark.parametrize("sport", ["NBA", "WNBA"])
@@ -1302,27 +1318,30 @@ def test_nba_refit_keeps_registered_shadow_candidate_and_stores_inactive_challen
     assert model["active"] is False and model["promoted"] is False
     assert calibrator["active"] is False and calibrator["promoted"] is False
     assert model["model_artifact_version"] != registered["model_artifact_version"]
+    assert result["persisted_status"] == "SHADOW"
+    assert result["persisted_reason"] == "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
     assert result["registered_candidate_frozen"] is True
     assert result["registered_candidate_version"] == registered["model_artifact_version"]
     assert result["promotion_attempted"] is False and result["can_execute"] is False
 
 
-def test_nba_first_registration_still_writes_the_pointer(monkeypatch):
-    for registered in (None, {"capability_status": "SHADOW", "model_artifact_version": None}):
-        result, error, _w, upserts, _ = _run_fit_with_registration(monkeypatch, "NBA", registered)
+def test_nba_fixed_regime_fit_does_not_upsert_shared_certification_pointer(monkeypatch):
+    """Owner hold on #3015: fixed-regime NBA fits must not replace the shared pointer."""
+    for registered in (
+        None,
+        {"capability_status": "SHADOW", "model_artifact_version": None},
+        {"capability_status": "NOT_CERTIFIED",
+         "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261101T000000Z"},
+    ):
+        result, error, writes, upserts, _ = _run_fit_with_registration(monkeypatch, "NBA", registered)
         assert error is None
-        assert [name for name, _row in upserts] == ["wow_basketball_team_event_certification"]
+        assert upserts == []
+        assert result["persisted_status"] == "SHADOW"
+        assert result["persisted_reason"] == "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
         assert result["registered_candidate_frozen"] is False
-        assert result["registered_candidate_version"] == upserts[0][1]["model_artifact_version"]
-
-
-def test_nba_non_shadow_registration_is_not_frozen(monkeypatch):
-    registered = {"capability_status": "NOT_CERTIFIED",
-                  "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261101T000000Z"}
-    result, error, _w, upserts, _ = _run_fit_with_registration(monkeypatch, "NBA", registered)
-    assert error is None
-    assert len(upserts) == 1
-    assert result["registered_candidate_frozen"] is False
+        assert result["registered_candidate_version"] is None
+        assert writes["wow_basketball_team_event_model_artifacts"]["active"] is False
+        assert result["can_execute"] is False
 
 
 def test_wnba_refit_behavior_is_unchanged(monkeypatch):
@@ -1333,6 +1352,7 @@ def test_wnba_refit_behavior_is_unchanged(monkeypatch):
     assert reads == []  # WNBA does not read or freeze the registration
     assert len(upserts) == 1
     assert result["registered_candidate_frozen"] is False
+    assert result["registered_candidate_version"] == upserts[0][1]["model_artifact_version"]
 
 
 def test_nba_registration_read_failure_fails_closed_before_any_write(monkeypatch):
