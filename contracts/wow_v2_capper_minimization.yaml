@@ -1,0 +1,92 @@
+contract_id: WOW-V2-CAPPER-MIN-001
+version: "2.0"
+status: research_candidate
+schema: capper_research
+authority:
+  terminal_reducer: V17_TERMINAL_REDUCER
+  can_execute: false
+  probability_publishable: false
+  promotion_authorized: false
+  production_promotion: forbidden_without_review
+  database_constraint_required: "can_execute IS FALSE"
+
+data_minimization:
+  persist_raw_text: false
+  persist_screenshots: false
+  persist_discord_message_id: false
+  persist_usernames: false
+  persist_channel_metadata: false
+  persist_raw_urls: false
+  persist_reactions: false
+  raw_input_policy: transient_processing_only_no_intentional_persistence
+  applies_to: [database, logs, traces, caches, dead_letters, exports, training_archives]
+  source_identity_mode: opaque_bucket_id
+  require_alias_reconciliation: false
+  source_mapping_version_required: true
+  source_merge_policy: revalidate_affected_cohorts_and_artifacts
+  identifiers: opaque_scoped_ids_no_raw_identifier_exports
+  append_only: true
+  revisions: append_separate_record
+  lawful_retention_and_deletion: governed_separately
+
+eligibility:
+  require_applicable_acquisition_and_use_rights: true
+  require_research_scope_receipt: true
+  require_training_scope_receipt_for_fit: true
+  raw_retention_permission_is_separate: true
+  unknown_or_revoked_scope: quarantine_affected_use_and_continue
+  public_box_score_availability_is_not_blanket_training_permission: true
+
+ingestion_policy:
+  on_incomplete_record: quarantine_and_continue
+  allow_single_record_block: false
+  quarantine_fields: [record_id, reason_code, contract_version]
+  quarantine_raw_payload: false
+  pre_game_only_for_training: true
+  require_verified_capture_before_official_start: true
+  require_canonical_event_player_market_period_comparator: true
+  require_source_mapping_version: true
+  require_numeric_price_for_priced_training: true
+  missing_price: descriptive_research_only_if_otherwise_eligible
+  missing_required_numeric_field: quarantine_and_continue
+  duplicates: idempotent_exact_replay_conflicting_revision_quarantine
+  grading_source: verified_official_sporting_record_only
+  missing_or_nonfinal_result: unresolved_not_void
+  platform_settlement: separate_exact_rules_and_payout_receipt
+  price_gap_semantics: descriptive_independence_reference_not_vig_or_edge
+
+row_schema:
+  capture:
+    required: [record_id, source_id, source_mapping_version, slip_id, leg_id, revision, platform, posted_at, captured_at, event_start_at, is_live_play, sport, game_date, event_id, player_id, market, period, line, direction, comparator, provenance_digest, research_scope_digest]
+    optional: [posted_implied_prob, pricing_drag, training_scope_digest]
+  sporting_grade:
+    required: [record_id, event_id, player_id, market, period, actual_value, margin_to_line, grade, graded_at, final, official_evidence_digest]
+    optional: [minutes_played, failure_tags]
+  artifact_manifest:
+    required: [contract_id, contract_version, can_execute, terminal_reducer, probability_publishable, promotion_authorized, cohort_digest, source_mapping_version, training_scope_digest]
+    optional: []
+  exports: strict_allowlist_no_unrecognized_fields
+
+promotion_gate:
+  min_graded_legs_per_market: 50
+  min_settled_slips_for_construction: 30
+  chronological_oos_split: 0.30
+  require_event_cluster_disjointness: true
+  require_negative_brier_delta: true
+  require_frozen_fitted_baseline_and_paired_uncertainty: true
+  require_calibration_coverage_and_subgroup_harm_review: true
+  max_avg_pricing_drag: 0.04
+  pricing_drag_threshold_status: research_sensitivity_only
+  auto_revoke_oos_drop_pct: 5.0
+  drift_threshold_status: research_alert_only_no_automatic_weight_change
+  promotion: existing_governed_review_only
+  insufficient_evidence: no_change
+
+verification:
+  require_strict_schema_validation: true
+  require_no_raw_artifacts_in_exports_and_operational_logs: true
+  require_official_final_exact_identity_for_sporting_grades: true
+  require_database_constraint_and_artifact_manifest_isolation: true
+  require_actual_db_privilege_and_append_only_tests: true
+  require_exact_head_ci: true
+  note: local_schema_tests_are_not_database_or_production_attestation
