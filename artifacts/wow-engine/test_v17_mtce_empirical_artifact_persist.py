@@ -1,6 +1,7 @@
 """Regressions for inert MTCE empirical / Elo candidate persistence."""
 from __future__ import annotations
 
+import copy
 import json
 from hashlib import sha256
 from typing import Any
@@ -33,6 +34,25 @@ def _digest(body: MappingLike) -> str:
     return sha256(encoded.encode()).hexdigest()
 
 
+ARTIFACT_CHECKSUM_FIELDS = (
+    "sport", "model_family", "model_artifact_version", "feature_schema_version",
+    "feature_names", "intercept", "coefficients", "means", "scales",
+)
+
+
+def _artifact_checksum(payload: MappingLike) -> str:
+    body = {field: payload[field] for field in ARTIFACT_CHECKSUM_FIELDS}
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return sha256(encoded).hexdigest()
+
+
+def _reseal_artifact_checksum(receipt: dict[str, Any]) -> None:
+    payload = receipt["artifact"]["artifact_payload"]
+    checksum = _artifact_checksum(payload)
+    payload["artifact_checksum"] = checksum
+    receipt["artifact"]["artifact_sha256"] = checksum
+
+
 MappingLike = dict[str, Any]
 
 
@@ -56,7 +76,7 @@ class _FakeQuery:
 
     def insert(self, row: dict[str, Any]) -> "_FakeQuery":
         self._op = "insert"
-        self._payload = dict(row)
+        self._payload = copy.deepcopy(row)
         return self
 
     def eq(self, key: str, value: Any) -> "_FakeQuery":
@@ -75,26 +95,39 @@ class _FakeQuery:
                 for row in rows
                 if all(row.get(k) == v for k, v in self._filters.items())
             ]
+            if (
+                self._table.tamper_readback
+                and self._name == "wow_basketball_team_event_model_artifacts"
+                and self._table.writes
+                and matched
+            ):
+                matched[0]["artifact_payload"]["coefficients"][0] = 0.987654
             if self._limit is not None:
                 matched = matched[: self._limit]
             return _FakeResult(matched)
         assert self._payload is not None
         if self._table.suppress_artifact_id:
-            stored = dict(self._payload)
+            stored = copy.deepcopy(self._payload)
         else:
-            stored = dict(self._payload)
+            stored = copy.deepcopy(self._payload)
             stored.setdefault("artifact_id", f"art-{len(rows)+1}")
             stored.setdefault("candidate_id", f"cand-{len(rows)+1}")
         rows.append(stored)
-        self._table.writes.append((self._name, stored))
-        return _FakeResult([stored])
+        self._table.writes.append((self._name, copy.deepcopy(stored)))
+        return _FakeResult([copy.deepcopy(stored)])
 
 
 class _FakeDb:
-    def __init__(self, *, suppress_artifact_id: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        suppress_artifact_id: bool = False,
+        tamper_readback: bool = False,
+    ) -> None:
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self.writes: list[tuple[str, dict[str, Any]]] = []
         self.suppress_artifact_id = suppress_artifact_id
+        self.tamper_readback = tamper_readback
 
     def table(self, name: str) -> _FakeQuery:
         return _FakeQuery(self, name)
@@ -166,6 +199,7 @@ def _minimal_empirical_receipt(**overrides: Any) -> dict[str, Any]:
             "holdout_n": 5,
         },
     }
+    _reseal_artifact_checksum(receipt)
     receipt.update(overrides)
     return _seal(receipt)
 
@@ -231,6 +265,23 @@ def test_empirical_persist_is_idempotent_on_identical_checksum_and_provenance():
     assert first["status"] == "EMPIRICAL_ARTIFACT_REGISTERED"
     assert second["status"] == "ALREADY_REGISTERED_IDENTICAL"
     assert len(db.writes) == 1
+
+
+def test_empirical_persist_rejects_existing_payload_coefficient_tamper():
+    receipt = _minimal_empirical_receipt()
+    db = _FakeDb()
+    persist_nba_empirical_logistic_artifact(db, receipt)
+    db.rows["wow_basketball_team_event_model_artifacts"][0]["artifact_payload"]["coefficients"][0] = 0.987654
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(db, receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_EXISTING_ARTIFACT_CHECKSUM_MISMATCH"
+
+
+def test_empirical_persist_rejects_readback_payload_coefficient_tamper():
+    receipt = _minimal_empirical_receipt()
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(_FakeDb(tamper_readback=True), receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_READBACK_ARTIFACT_CHECKSUM_MISMATCH"
 
 
 def test_empirical_persist_rejects_publication_or_execute_claims():
@@ -358,6 +409,17 @@ def test_verify_training_receipt_rejects_tampered_digest():
     assert exc.value.code == "EMPIRICAL_PERSIST_RECEIPT_DIGEST_MISMATCH"
 
 
+def test_empirical_persist_rejects_tampered_receipt_before_any_write():
+    receipt = _minimal_empirical_receipt()
+    receipt["artifact"]["artifact_payload"]["coefficients"][0] = 0.987654
+    receipt = _seal(receipt)
+    db = _FakeDb()
+    with pytest.raises(EmpiricalPersistError) as exc:
+        persist_nba_empirical_logistic_artifact(db, receipt)
+    assert exc.value.code == "EMPIRICAL_PERSIST_ARTIFACT_CHECKSUM_MISMATCH"
+    assert db.writes == []
+
+
 @pytest.mark.parametrize(
     ("mutate", "code"),
     [
@@ -390,8 +452,9 @@ def test_verify_training_receipt_rejects_tampered_digest():
             lambda r: (
                 r["artifact"].__setitem__("model_family", ""),
                 r["artifact"]["artifact_payload"].__setitem__("model_family", ""),
+                _reseal_artifact_checksum(r),
             ),
-            "EMPIRICAL_PERSIST_IDENTITY_INCOMPLETE",
+            "EMPIRICAL_PERSIST_ARTIFACT_IDENTITY_INCOMPLETE",
         ),
         (
             lambda r: (
