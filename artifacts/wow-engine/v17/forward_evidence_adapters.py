@@ -65,6 +65,17 @@ class NCAAFResultFormAdapter:
     league = "NCAAF"
     market_family = "OUTRIGHT_WINNER"
     outcome_space = "BINARY_HOME_AWAY"
+    # Frozen selected-side lower-bound calibrator (Class C, #433; owner direction
+    # 2026-12-08 18:38 UTC). Fitted on the candidate's own pre-forward
+    # calibration block only; bins in
+    # data/forward_bound_calibrators/ncaaf_selected_wilson_lb_v1.json and the
+    # 20261208 NHL/NCAAF seed migration. Capture attaches it only when the
+    # registered bins hash to this reviewed digest; probabilities are unchanged.
+    bound_calibrator_id = "NCAAF_SELECTED_WILSON_LB_V1"
+    bound_calibrator_sha256 = "9dc570f8835b5f389a91780a62f91d3e2ce7666194af35942b780eb65c6fb3e7"
+    # Greg 2026-12-08 19:58 UTC: the untouched test block counts as a labelled replay group.
+    holdout_replay_id = "NCAAF_HOLDOUT_REPLAY_V1"
+    holdout_replay_sha256 = "9835e45f45032611d4a3f8ecd35577ff25a9099e9d53e042b523d1cb1d61bee2"
     history_table = "wow_ncaaf_training_games"
     history_columns = ("official_event_id,event_start_time,home_team,away_team,home_points,"
                        "away_points,home_won,result_source,result_source_timestamp")
@@ -567,6 +578,18 @@ class NHLRegularSeasonAdapter:
     league = "NHL"
     market_family = "OUTRIGHT_WINNER"
     outcome_space = "BINARY_HOME_AWAY"
+    # Frozen selected-side lower-bound calibrator (Class C, #433; owner direction
+    # 2026-12-08 18:38 UTC). Fitted on the candidate's own pre-forward
+    # calibration block only; bins in
+    # data/forward_bound_calibrators/nhl_selected_wilson_lb_v1.json and the
+    # 20261208 NHL/NCAAF seed migration. Capture attaches it only when the
+    # registered bins hash to this reviewed digest; probabilities are unchanged.
+    bound_calibrator_id = "NHL_SELECTED_WILSON_LB_V1"
+    bound_calibrator_sha256 = "1ba772ac819223737305cd3292b4e04d81addca924538ff6b18336bb05da63f7"
+    # Owner-directed replay, exact original November 7 corpus recovered (#1952 / #3100).
+    # Evidence only: the live check and protected certification remain separate.
+    holdout_replay_id = "NHL_HOLDOUT_REPLAY_V1"
+    holdout_replay_sha256 = "7ac7eabc8fedb7357fcdbfa68b512cea6d042565bbd0628860f5b93019b6d991"
     source = "NHL_PUBLIC_WEB_API"
 
     def __init__(self, fetch_club_schedule: Any = None):
@@ -750,6 +773,14 @@ class NCAABResultFormAdapter:
     league = "NCAAB"
     market_family = "OUTRIGHT_WINNER"
     outcome_space = "BINARY_HOME_AWAY"
+    # Frozen selected-side lower-bound calibrator (Class C, #433; owner direction
+    # 2026-12-08 16:43 UTC). Fitted on the candidate's own pre-forward
+    # calibration block only; bins in
+    # data/forward_bound_calibrators/ncaab_selected_wilson_lb_v1.json and the
+    # 20261208 migration. Capture attaches it only when the registered bins hash
+    # to this reviewed digest; probabilities are unchanged.
+    bound_calibrator_id = "NCAAB_SELECTED_WILSON_LB_V1"
+    bound_calibrator_sha256 = "37eea309af993a1cc34f993515ceea274762f3cb94c468ab07d6490cb13bf227"
     source = "SPORTSDATAVERSE:espn_mens_college_basketball"
     schedule_url = ("https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
                     "espn_mens_college_basketball_schedules/mbb_schedule_{season}.csv")

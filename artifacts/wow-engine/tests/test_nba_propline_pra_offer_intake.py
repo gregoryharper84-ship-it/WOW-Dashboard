@@ -204,6 +204,7 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
         "draftkings", "OVER", "MORE", intake.MARKET_KEY)
     assert offer["over"]["price_american"] == -115 and offer["under"]["price_american"] == -105
     assert offer["market_last_update"] == (NOW - timedelta(minutes=5)).isoformat()
+    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 20)
     assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == "0022601229"
     # Expected (not confirmed) starters are provisional and never read as clearance.
     assert row["role_status"]["availability"]["basis"] == "PROBABLE_STARTER"
@@ -269,6 +270,27 @@ def test_missing_minutes_or_component_is_not_a_game():
 
 def test_current_team_must_match_lineup_team():
     db, out = _run(games=_games(team="NYK"))
+    hold = out["holds"][0]
+    assert hold["code"] == "PLAYER_CURRENT_TEAM_UNVERIFIED" and db.snapshots.upserts == 0
+    assert hold["lineup_team"] == "ATL" and hold["latest_game_team_fields"] == {"team_abbr": "", "player_team": "NYK"}
+
+
+def test_team_abbr_field_verifies_when_player_team_is_a_full_name():
+    # Production 2026-12-08 17:47Z: offers for ATL starters held on PLAYER_CURRENT_TEAM_UNVERIFIED.
+    games = _games(team="Atlanta Hawks")
+    for g in games["games"]:
+        g["team_abbr"] = "ATL"
+    db, out = _run(games=games)
+    assert out["status"] == "READBACK_VERIFIED" and db.snapshots.upserts == 1
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    assert {b["team"] for b in row["box_score_log"]} == {"ATL"}
+
+
+def test_neither_team_field_matching_still_holds():
+    games = _games(team="Atlanta Hawks")
+    for g in games["games"]:
+        g["team_abbr"] = "NYK"
+    db, out = _run(games=games)
     assert out["holds"][0]["code"] == "PLAYER_CURRENT_TEAM_UNVERIFIED" and db.snapshots.upserts == 0
 
 
@@ -319,7 +341,9 @@ def test_official_game_identity_gates(game_change, code):
     assert "ODDS" not in [k for k, _q in calls]
 
 
-@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=4), TIP, TIP + timedelta(minutes=1)])
+# Book scheduled starts can trail the official tip by ~10 minutes, so the lead is 20.
+@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=19), TIP - timedelta(minutes=10), TIP,
+                                      TIP + timedelta(minutes=1)])
 def test_no_capture_at_or_near_tip(clock_at):
     db, out = _run(clock_at=clock_at)
     assert out["status"] == "NO_UPCOMING_NBA_EVENT" and db.snapshots.upserts == 0
@@ -375,9 +399,11 @@ def test_daily_pass_wiring_is_isolated(monkeypatch, caplog):
     assert "status=INTAKE_UNAVAILABLE error_type=ImportError" in caplog.text
     source = inspect.getsource(daily._run_daily_snapshot_impl)
     call = source.index("_run_nba_pra_offer_intake(db)")
-    # After rows are scored and gated by an explicit acquisition request; before the response.
+    # After rows are scored, before the response, and on every pass: the hourly internal
+    # Daily caller sends max_props=0 (team events only), which must not skip the intake.
     assert source.rindex("for row in prop_rows:", 0, call) < call < source.index("response = {")
-    assert "if req.max_props > 0:\n        _run_nba_pra_offer_intake(db)" in source
+    line = source[source.rindex("\n", 0, call) + 1:call]
+    assert line == "    ", repr(line)  # top level of the function body: not under any condition
 
 
 def test_daily_pass_without_permit_touches_nothing(monkeypatch):
