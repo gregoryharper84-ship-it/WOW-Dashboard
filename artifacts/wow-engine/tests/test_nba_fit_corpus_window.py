@@ -283,10 +283,40 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
         def table(self, name):
             return FakeTable(name)
 
+    feature_names = tuple(pipeline.FEATURE_NAMES)
+    checksum_body = {
+        "sport": sport,
+        "model_family": pipeline.MODEL_FAMILY,
+        "model_artifact_version": "PENDING",
+        "feature_schema_version": pipeline.FEATURE_SCHEMA_VERSION,
+        "feature_names": feature_names,
+        "intercept": 0.1,
+        "coefficients": tuple(0.01 for _ in feature_names),
+        "means": tuple(0.0 for _ in feature_names),
+        "scales": tuple(1.0 for _ in feature_names),
+    }
+
+    def fake_asdict(obj):
+        payload = dict(vars(obj))
+        payload.update(checksum_body)
+        payload["model_artifact_version"] = getattr(
+            obj, "model_artifact_version", checksum_body["model_artifact_version"]
+        )
+        return payload
+
     artifact = SimpleNamespace(
+        sport=sport,
+        model_family=pipeline.MODEL_FAMILY,
+        model_artifact_version="PENDING",
+        feature_schema_version=pipeline.FEATURE_SCHEMA_VERSION,
+        feature_names=feature_names,
+        intercept=0.1,
+        coefficients=tuple(0.01 for _ in feature_names),
+        means=tuple(0.0 for _ in feature_names),
+        scales=tuple(1.0 for _ in feature_names),
         training_row_count=300, holdout_row_count=80, train_start_date="2024-01-01",
         train_end_date="2026-01-01", holdout_brier=0.24, holdout_log_loss=0.67, holdout_accuracy=0.6,
-        artifact_checksum="a" * 64,
+        artifact_checksum="",
     )
     decision = SimpleNamespace(capability_status="SHADOW", reason_code="CERTIFICATION_REPLAY_REQUIRED")
     calibration = SimpleNamespace(
@@ -301,6 +331,15 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
 
     def fake_train(*_a, **kw):
         trained_versions.append(kw["model_artifact_version"])
+        artifact.model_artifact_version = kw["model_artifact_version"]
+        body = fake_asdict(artifact)
+        checksum_fields = (
+            "sport", "model_family", "model_artifact_version", "feature_schema_version",
+            "feature_names", "intercept", "coefficients", "means", "scales",
+        )
+        artifact.artifact_checksum = pipeline._canonical_sha256(
+            {field: body[field] for field in checksum_fields}
+        )
         return artifact
 
     def fake_decision(*_a, **kw):
@@ -313,6 +352,23 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     monkeypatch.setattr(pipeline, "load_games", fake_load)
     monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_a: [object()])
     monkeypatch.setattr(pipeline, "train_specialist", fake_train)
+    monkeypatch.setattr(
+        pipeline,
+        "_training_dataset_identity",
+        lambda sport_name, games, features, *, provenance_complete: {
+            "training_dataset_hash": "7" * 64 if provenance_complete else None,
+            "training_dataset_hash_scope": pipeline.TRAINING_DATASET_HASH_SCOPE,
+            "training_event_ids_sha256": "6" * 64,
+            "training_event_ids_hash_scope": pipeline.TRAINING_EVENT_IDS_HASH_SCOPE,
+            "training_corpus_row_count": len(games),
+            "training_feature_row_count": len(features),
+        },
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_training_code_identity",
+        lambda: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
+    )
     monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout", lambda *_a: ([object()], [object()]))
     monkeypatch.setattr(pipeline, "_walk_forward_raw",
                         lambda *_a: ([0.4] * 240, [0, 1] * 120, [i // 40 for i in range(240)],
@@ -320,7 +376,7 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     monkeypatch.setattr(pipeline, "phase_b_platt", lambda *_a: calibration)
     monkeypatch.setattr(pipeline, "evaluate_untouched_calibrated_holdout", lambda *_a: {"holdout_rows": 80})
     monkeypatch.setattr(pipeline, "certification_decision", fake_decision)
-    monkeypatch.setattr(pipeline, "asdict", lambda obj: dict(vars(obj)))
+    monkeypatch.setattr(pipeline, "asdict", fake_asdict)
     monkeypatch.setattr(pipeline, "build_shadow_binary_calibration_artifact",
                         lambda **_kw: ({"certification_status": "SHADOW"}, "c" * 64))
     result = pipeline.fit_and_persist(sport, client=FakeDb(), provenance_complete=True)
