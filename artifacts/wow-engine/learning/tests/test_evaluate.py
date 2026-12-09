@@ -37,7 +37,7 @@ class LearningTests(unittest.TestCase):
             return evaluate.load_cases(p)
 
     def test_valid_corpus(self):
-        self.assertEqual(len(self.doc["cases"]), 5)
+        self.assertEqual(len(self.doc["cases"]), 9)
 
     def test_duplicate_id_denied(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
@@ -170,7 +170,7 @@ class LearningTests(unittest.TestCase):
     def test_partial_answer_does_not_produce_aggregate_score(self):
         result = evaluate.assess(self.doc, [self.answer], split="practice")
         self.assertEqual(result["cases_scored"], 1)
-        self.assertEqual(result["cases_available"], 3)
+        self.assertEqual(result["cases_available"], 7)
         self.assertFalse(result["evaluation_complete"])
         self.assertIsNone(result["full_set_declaration_score"])
 

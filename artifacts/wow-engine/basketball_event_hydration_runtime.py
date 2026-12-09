@@ -361,6 +361,11 @@ def normalize_sportsdataverse_game(
         season_type = raw["season_type"]
         if isinstance(season_type, bool) or str(season_type).strip() not in {"2", "2.0"}:
             return None
+    # ESPN also tags All-Star games and in-season cup championships (NBA Cup,
+    # WNBA Commissioner's Cup) season_type=2. Only event type STD is a
+    # regular-season standings game. Preserve older snapshots without it.
+    if "type_abbreviation" in raw and str(raw["type_abbreviation"] or "").strip().upper() != "STD":
+        return None
     event_id = str(raw.get("game_id") or raw.get("id") or "").strip()
     date_text = str(raw.get("game_date") or raw.get("date") or "")[:10]
     home_id = str(raw.get("home_id") or "").strip()
@@ -487,6 +492,14 @@ def normalize_espn_game(raw: dict[str, Any], sport: str, retrieved_at: str) -> d
     season = raw.get("season") if isinstance(raw.get("season"), dict) else {}
     if str(season.get("type") or "") != "2" or season.get("slug") != "regular-season":
         return None
+    # season.type=2 also covers All-Star and cup championship events; the
+    # competition type identifies a standings game (STD) when present.
+    competitions = raw.get("competitions")
+    competition = competitions[0] if isinstance(competitions, list) and competitions and isinstance(competitions[0], dict) else {}
+    if "type" in competition:
+        competition_type = competition["type"] if isinstance(competition["type"], dict) else {}
+        if str(competition_type.get("abbreviation") or "").strip().upper() != "STD":
+            return None
 
     home, away = _espn_competitors(raw)
     if not isinstance(home, dict) or not isinstance(away, dict):
@@ -887,11 +900,18 @@ def hydrate(
                 clock.month in (11, 12, 1, 2, 3, 4, 5, 6)
                 if sport == "NBA" else clock.month in (5, 6, 7, 8, 9, 10)
             )
+            # UTC may already be tomorrow while NBA games are still being
+            # played in New York. Only fully completed Eastern days may count
+            # toward the missing-settlement supplement threshold.
+            last_completed_et = (
+                clock.astimezone(ZoneInfo("America/New_York")).date()
+                - timedelta(days=1)
+            )
             if (
                 provider == "SPORTSDATAVERSE_ESPN"
                 and in_season
                 and year >= current_season_label and latest_before is not None
-                and 2 <= (clock.date() - latest_before).days <= 200
+                and 1 <= (last_completed_et - latest_before).days <= 200
                 and not has_new
             ):
                 # No certified ESPN-to-SportsDataverse settlement provider
@@ -912,10 +932,6 @@ def hydrate(
                     # Eastern calendar days. A June corpus cannot safely jump
                     # straight to yesterday's games in October: doing so would
                     # move the monotonic date fence past an unacquired gap.
-                    last_completed_et = (
-                        clock.astimezone(ZoneInfo("America/New_York")).date()
-                        - timedelta(days=1)
-                    )
                     first_covered_et = last_completed_et - timedelta(days=13)
                     if latest_before < first_covered_et - timedelta(days=1):
                         # Never silently omit a requested season from the

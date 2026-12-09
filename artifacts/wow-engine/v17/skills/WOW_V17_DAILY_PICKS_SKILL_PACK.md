@@ -67,6 +67,62 @@ Use when a PrizePicks board/PDF/screenshots/pasted board is supplied and the use
 5. Preserve individual sporting probabilities exactly. Card-level independence estimates are portfolio math only and must never be relabeled governed sporting probability.
 6. Shrink the card rather than add filler or unresolved dependent legs.
 
+### Mode F — CROSS_SPORT_RESEARCH_SLIPS
+Use when the user asks to combine provisional NBA/NHL/NFL/NCAAB/other-sport ML,
+spread, game-total, or player-prop research into multiple slips.
+
+1. Preserve all original selections and freeze a source/line/time receipt before
+   any kickoff, including sport + official event, outcome/period/settlement,
+   player/team ID for props, the exact offered quote (not hypothetical odds),
+   timestamp, bookmaker and a strict quote-freshness policy.
+- Treat the V3 offline NFL prop producer as a research candidate, not Full Model certification: its current line-evaluation holdout uses pseudo_line_prior10g and its artifact is can_execute=false. For ordinary research cards, missing QB/opportunity/downside context is a non-blocking warning and the result remains provisional. If the user explicitly requests strong confidence, set the card/leg confidence_label to STRONG and require the full evidence envelope; missing or stale context must hold that strong-confidence claim.
+For an explicitly requested 2x, 3x or 5x gross return target, set `target_gross_payout_multiple` on the card. Never infer a whole-lineup payout by multiplying leg odds; unsupported, stale, mismatched or below-target quotes remain research HOLD.
+- For NFL receiving/rushing props, require current starting-QB identity and availability, QB-conditioned target/catch distributions, possession/turnover/protection/playing-time scenarios, and (for receiving yards) yards-per-catch plus explosive-tail evidence. Rushing requires a verified role; QB rushing separates designed runs, scrambles, pressure conversion, kneel settlement and weather. Missing or stale evidence is a research HOLD, not a narrative-based probability adjustment.
+2. Run the existing V17 \`slip_portfolio_optimizer.optimize_portfolio\` with
+   \`research_preflight_enabled=True\` and an explicit
+   \`research_as_of_utc\`; its \`v17.slip_research_preflight.audit_research_slips\`
+   audits the **entire unshrunk portfolio first** and then existing
+   duplicate-thesis/critical-hinge logic shrinks the cards. Do not replace a
+   failed review with a fabricated confidence, odds or filler leg.
+3. Game totals require timestamped pace/possessions, opponent-adjusted
+   offense/defense, lineup, rest/travel and tail scenarios plus a separately
+   identified fitted totals-distribution/calibration receipt. Without it label
+   \`TOTAL_DISTRIBUTION_UNVERIFIED\`; do not lead a 'strong confidence' slip
+   with a narrative-only total or derive a total probability from a moneyline.
+4. Verify player event/roster/team and line before presenting a prop, and
+   preserve the independent source and actual pregame material-news rescore
+   receipt when changes occur. A discovery headline alone is not verification.
+5. Repeated exact theses across slips are \`CROSS_SLIP_DUPLICATE_THESIS_EXPOSURE\`,
+   including UConn +3.5-like repeats at the same event/market/line. Same-event
+   dependencies and 4+ legs are \`RESEARCH_HOLD\` absent a separately validated
+   joint model. Prefer smaller, independent 2–3-leg structures when evidenced;
+   do not claim a 5-leg multiplier implies superior win probability.
+6. The preflight **never** independently authenticates a supplied receipt, marks
+   the model certified, supplies executable pricing, ranks governed probabilities,
+   or submits a bet. Even a context-complete preflight is
+   \`RESEARCH_CONTEXT_REVIEWABLE_UNCERTIFIED\` and the integrated optimizer
+   explicitly reports \`HELD_RESEARCH_ONLY\`. Certified model/published-value
+   use requires separate independent model/terminal/market authorization and
+   exact-head QA. \`can_execute=false\` always.
+
+## Explicit full-slate game-winner card (NFL/NBA/NHL)
+
+When the user requests all NFL, NBA and NHL game winners rather than a shortlist or cash singles, discover and independently verify every official scheduled playable event and use the existing LLP team/event synthesis owner. Present exactly **one researched winner per playable event**. No discretionary PASS for weak evidence, conflicting sources or missing certified probability: deepen injury, QB/goalie, rotation, volatility, scenario and current market reconciliation. Keep qualitative uncertainty visible, without asserting certified Full Model provenance.
+
+Add a concise game-script finding beside each full-game research winner: expected winning path, opponent's realistic upset path, and the named swing factors. Preserve a source/as-of time and do not substitute the outcome actually observed after kickoff. Absent or late game scripts raise research-quality warnings, not an automatic PASS; numeric script weights remain unavailable unless separately fitted and certified.
+
+Run read-only v17.llp_research_winner_card.audit_research_winner_card as the research user-card coverage preflight. Report its board_complete separately from research_evidence_fully_reconciled and from qualified fitted-model coverage. An unverified slate or incomplete/late/duplicate selection is an actual incomplete result, never silently filled by the validator. Model/terminal HOLD is preserved. Keep upset watch, fitted probabilities, research winners and submitted NFL Pick'em entries separated. Never mutate the shared Sheet, wager or automatically submit an entry.
+
+## Multi-sport winner media brief and scenario sensitivity
+
+For explicit all-game NFL/NBA/NHL winner cards, accompany every selected research winner with linked pregame media headlines (publisher and publication time), a source-supported central storyline, an opposing/counter storyline and the team's plausible game-script paths. Require expected, adverse and stress cases with qualitative script sensitivity and swing factors. Use authentic researched URLs and time-aware source evidence; never make up headlines, news, reporter quotes or calibrated scenario odds. The validator retains all game picks with research-quality warnings when coverage is missing and cannot promote them into Full Model. Keep narrative claims, confirmed personnel facts and market movement as distinguishable evidence classes.
+
+## Retrospective research winner-card discipline
+
+When reviewing yesterday's NFL/NBA/NHL research-only preferred winner card, run the read-only `v17.llp_research_card_retro.audit_research_card` contract with authentic frozen pregame receipts, an independently verified official slate, and independent settled results. Report `PREFERRED` and `UPSET_WATCH` cohorts separately; show missing receipts/results as HELD, and do not show an overall headline accuracy when slate reconciliation fails.
+
+The optional `build_llp_learning_report(..., research_card_picks=..., research_card_finals=...)` integration keeps those descriptive grades outside certified fitted-model Brier/log-loss and calibration. Every realized miss produces an unvalidated sport-specific review hypothesis (NFL QB/turnover, NBA availability/replacement/offensive volatility, NHL goalie/rest/travel/special-teams/late-game). No automatic probability edit, upset flip, model promotion, historical pick rewrite, or Pick'em sheet mutation is permitted. Independent forward replay must demonstrate an improvement before release.
+
 ## Universal V17 rules
 - WOW_BETTING_ENGINE owns player/scalar/prop rows.
 - LLP_TEAM_BETTING_ENGINE owns team/event winner, favorite, underdog, upset, match-winner, and fight-winner rows.
@@ -111,3 +167,11 @@ Return the strongest 3–5 independent plays, or fewer when fewer genuinely qual
 
 ## Diagnostic appendix
 Unsupported or incomplete candidates may be summarized separately with exact typed statuses such as `MODEL_UNAVAILABLE`, `MODEL_INPUTS_INSUFFICIENT`, `MODEL_SCORER_FAILED`, `MODEL_OUTPUT_INVALID`, OOD/rejection, acquisition blockers, Action/transport failures, `REJECT_NO_EDGE`, or unresolved cash-promotion evidence. They must never be mixed into the official qualified cash pool.
+
+## Ranked cross-sport winner lists and retrospective baseline (research-only)
+
+When GH requests an across-sports top-N research winner list (including college football, college basketball or women's soccer), provide one selected winner for each chosen event and state that the ranked sample is not a complete official slate. Frozen pregame identity, side, time, independent research and opposing game scripts remain necessary. College basketball research should check opponent quality, half-court defense, shooting variance and neutral court; college football should check rush matchup, QB and turnovers; soccer should check starting XI/rotation, finishing variance and the **draw** as an explicit third outcome. Keep headlines and plausible narratives separate from verified factors; no post-result causal attribution.
+
+For its postmortem, use the additive read-only `v17.llp_ranked_winner_retro.audit_ranked_winner_retro` for a separately verified ranked cohort. Snapshot the selected team as HOME/AWAY, unique pregame receipt, user-visible freeze, exact league event ID, and independently sourced official final. Match *the same-time* full-game two-way market favorite, or three-way **regulation** soccer favorite (HOME/DRAW/AWAY), with independently verified event-specific source/visibility receipts; a soccer draw is a lost pick for either team winner. When market evidence is missing, report baseline unavailable rather than inferring an edge. Present research correctness, market-favorite correctness and incremental correct as separate quantities; a single-day winning record or parity with market favorites is not fitted-model validation. Grade verified signed spreads separately from outright results and never infer a cover pick from a winner pick. Research causal stories remain hypotheses pending frozen out-of-time tests.
+
+This additive ranked subset audit must not be used to claim complete NFL/NBA/NHL slate coverage, GH submitted-card success, calibrated V17 probabilities, model learning, or live editor/deploy sync. Existing official full-slate and fitted-model grading paths remain controlling, `V17_TERMINAL_REDUCER` remains sole terminal authority, and `can_execute=false`.

@@ -34,6 +34,22 @@ from v17.nba_event_identity import (
 CAN_EXECUTE = False
 CONFIRMED_ROTATION_STATES = frozenset({"CONFIRMED", "OFFICIAL", "COMPLETE", "PASS"})
 
+# Typed evidence gaps this scorer can return. Each maps to a Native Research
+# Engine blocker (v17.native_research.contract.SPECIALIST_BLOCKER_ALIASES), so an
+# observed gap produces a research task instead of terminating unexamined.
+NBA_LINEUP_EVIDENCE_MISSING = "NBA_LINEUP_EVIDENCE_MISSING"
+NBA_INJURY_REPORT_NOT_CURRENT = "NBA_INJURY_REPORT_NOT_CURRENT"
+NBA_LINEUP_UPDATE_TIMESTAMP_MISSING = "NBA_LINEUP_UPDATE_TIMESTAMP_MISSING"
+NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED = "NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED"
+NBA_STARTING_ROTATION_NOT_CONFIRMED = "NBA_STARTING_ROTATION_NOT_CONFIRMED"
+LINEUP_EVIDENCE_GAP_CODES = (
+    NBA_LINEUP_EVIDENCE_MISSING,
+    NBA_INJURY_REPORT_NOT_CURRENT,
+    NBA_LINEUP_UPDATE_TIMESTAMP_MISSING,
+    NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED,
+    NBA_STARTING_ROTATION_NOT_CONFIRMED,
+)
+
 
 def _is_sha256(value: Any) -> bool:
     token = str(value or "").strip().lower()
@@ -48,6 +64,56 @@ def _timestamp(value: Any) -> datetime | None:
     if parsed.utcoffset() is None:
         return None
     return parsed.astimezone(timezone.utc)
+
+
+
+def _validated_server_hydration(
+    hydrated: Any, event_start_time: str,
+) -> tuple[Mapping[str, Any], Mapping[str, Any], str] | None:
+    """Fail-close the server-source boundary; never promote caller evidence.
+
+    This checks the chronology and identity of an already server-owned
+    response, not that a server producer or independent certification exists.
+    Full feature, lineup, model and certification checks remain downstream.
+    """
+    if not isinstance(hydrated, Mapping):
+        return None
+    package = hydrated.get("feature_package") or hydrated
+    lineup = hydrated.get("lineup_evidence")
+    if not isinstance(package, Mapping) or not isinstance(lineup, Mapping) or not lineup:
+        return None
+    audit = package.get("feature_audit")
+    if not isinstance(audit, Mapping):
+        return None
+    if not (
+        audit.get("server_owned") is True
+        or audit.get("source_authority") in ("SERVER_CANONICAL", "SERVER_OWNED")
+    ):
+        return None
+    # Both attestation and replay are required by the existing feature scorer.
+    if (
+        audit.get("timestamp_attestation") != "VERIFIED"
+        or audit.get("source_replay_status") != "RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS"
+    ):
+        return None
+    source_id = str(package.get("source_snapshot_id") or "").strip()
+    if not source_id:
+        return None
+    if hydrated.get("source_snapshot_id") not in (None, source_id):
+        return None
+    event_at = _timestamp(event_start_time)
+    feature_at = _timestamp(
+        audit.get("as_of") or audit.get("feature_timestamp")
+        or package.get("feature_as_of") or audit.get("captured_at")
+    )
+    if (
+        event_at is None
+        or feature_at is None
+        or feature_at >= event_at
+        or feature_at > datetime.now(timezone.utc)
+    ):
+        return None
+    return package, lineup, source_id
 
 
 def _hold(
@@ -194,30 +260,30 @@ def _rotation_blocker(
     feature_package: Mapping[str, Any],
 ) -> str | None:
     if not isinstance(lineup_evidence, Mapping):
-        return "NBA_LINEUP_EVIDENCE_MISSING"
+        return NBA_LINEUP_EVIDENCE_MISSING
     injury_report = lineup_evidence.get("injury_report")
     if not isinstance(injury_report, Mapping) or str(injury_report.get("status") or "").upper() not in {
         "CURRENT",
         "CONFIRMED",
         "OFFICIAL",
     }:
-        return "NBA_INJURY_REPORT_NOT_CURRENT"
+        return NBA_INJURY_REPORT_NOT_CURRENT
 
     feature_audit = feature_package.get("feature_audit")
     feature_audit = feature_audit if isinstance(feature_audit, Mapping) else {}
     feature_at = _timestamp(feature_audit.get("feature_timestamp"))
     latest_material_at = _timestamp(lineup_evidence.get("latest_material_update_timestamp"))
     if latest_material_at is None:
-        return "NBA_LINEUP_UPDATE_TIMESTAMP_MISSING"
+        return NBA_LINEUP_UPDATE_TIMESTAMP_MISSING
     if feature_at is None:
         return "NBA_FEATURE_TIMESTAMP_MISSING"
     if latest_material_at > feature_at:
         return "NBA_STARTER_CHANGED_AFTER_FEATURE_HYDRATION"
     rotation = str(lineup_evidence.get("expected_starters_rotation") or "").upper()
     if rotation == "CHANGED":
-        return "NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED"
+        return NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED
     if rotation not in CONFIRMED_ROTATION_STATES:
-        return "NBA_STARTING_ROTATION_NOT_CONFIRMED"
+        return NBA_STARTING_ROTATION_NOT_CONFIRMED
     return None
 
 
@@ -865,55 +931,74 @@ def score_nba_team_event_request(
             ),
         )
 
-    if canonical_hydration_required:
-        # The public route requires server-owned, pregame-attested NBA evidence.
-        # This bridge has no certified canonical hydration path yet. Do not
-        # accept caller-supplied VERIFIED timestamps as a substitute.
-        raise bridges._model_failure_detail(
-            req,
-            code="MODEL_INPUTS_INSUFFICIENT",
-            blocker="NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
-            status_code=422,
-            extra={"model_invoked": False, "canonical_hydration_required": True},
-        )
+    get_client = getattr(event_api, "get_client", None)
+    client = get_client() if callable(get_client) else getattr(event_api, "client", None)
+    if client is None and (hasattr(event_api, "table") or hasattr(event_api, "rpc")):
+        client = event_api
 
-    # Explicit False is not a waiver. Until server-owned canonical hydration
-    # and pre-lock lineup/feature provenance are implemented, callers may not
-    # supply self-attested VERIFIED/PASS evidence to invoke the fitted model.
-    # Preserve a typed input HOLD rather than emitting an unauthenticated P.
-    raise bridges._model_failure_detail(
-        req,
-        code="MODEL_INPUTS_INSUFFICIENT",
-        blocker="NBA_UNTRUSTED_CALLER_FEATURES_REJECTED",
-        status_code=422,
-        extra={"model_invoked": False, "canonical_hydration_required": False},
-    )
-
-    scout_research_barrier = base_runtime._run_mandatory_scout_research(req)
     evidence = getattr(req, "sport_specific_evidence", None)
     evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
 
-    feature_package = evidence_map.get("feature_package") or evidence_map.get("current_feature_package")
-    lineup_evidence = evidence_map.get("lineup_evidence")
-    if not isinstance(feature_package, Mapping) and all(
-        k in evidence_map for k in ("features", "feature_audit")
-    ):
-        feature_package = evidence_map
+    # Request-provided feature packages, rotations and source IDs have no
+    # hydration authority. Only the registered server producer may supply them.
+    feature_package = None
+    lineup_evidence = None
+    server_snapshot_id = None
+    server_hydrated = False
+    hydrate = getattr(event_api, "hydrate_nba_features", None)
+    if callable(hydrate):
+        try:
+            server_evidence = hydrate(req)
+            event_start = str(
+                getattr(req, "event_start_time_utc", "")
+                or getattr(req, "event_start_time", "")
+                or ""
+            )
+            verified = _validated_server_hydration(server_evidence, event_start)
+            if verified is not None:
+                feature_package, lineup_evidence, server_snapshot_id = verified
+                server_hydrated = True
+        except Exception:
+            # A producer fault never authorizes fallback to caller-supplied
+            # features; preserve a typed canonical-hydration HOLD.
+            server_hydrated = False
 
-    get_client = getattr(event_api, "get_client", None)
-    client = get_client() if callable(get_client) else event_api
+    if canonical_hydration_required:
+        if not server_hydrated:
+            raise bridges._model_failure_detail(
+                req,
+                code="MODEL_INPUTS_INSUFFICIENT",
+                blocker="NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+                status_code=422,
+                extra={"model_invoked": False, "canonical_hydration_required": True},
+            )
+    else:
+        if not server_hydrated:
+            raise bridges._model_failure_detail(
+                req,
+                code="MODEL_INPUTS_INSUFFICIENT",
+                blocker="NBA_UNTRUSTED_CALLER_FEATURES_REJECTED",
+                status_code=422,
+                extra={"model_invoked": False, "canonical_hydration_required": False},
+            )
 
+    scout_research_barrier = base_runtime._run_mandatory_scout_research(req)
+
+    home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
+        str(getattr(req, "home_team", "") or evidence_map.get("home_team_alias", "")),
+        str(getattr(req, "away_team", "") or evidence_map.get("away_team_alias", "")),
+    )
     receipt = prepare_nba_current_pregame_scorer_receipt(
         event_start_time=str(
             getattr(req, "event_start_time_utc", "")
             or getattr(req, "event_start_time", "")
             or evidence_map.get("event_start_time_utc", "")
         ),
-        home_team_alias=str(getattr(req, "home_team", "") or evidence_map.get("home_team_alias", "")),
-        away_team_alias=str(getattr(req, "away_team", "") or evidence_map.get("away_team_alias", "")),
+        home_team_alias=home_alias,
+        away_team_alias=away_alias,
         current_feature_package=feature_package,
         lineup_evidence=lineup_evidence,
-        source_snapshot_id=getattr(req, "source_snapshot_id", None) or evidence_map.get("source_snapshot_id"),
+        source_snapshot_id=server_snapshot_id,
         client=client,
         identity_resolver=resolve_nba_current_event_identity,
         calibration_artifact_resolver=resolve_nba_calibrator_artifact,

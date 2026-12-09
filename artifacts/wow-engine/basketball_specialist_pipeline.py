@@ -34,10 +34,21 @@ from v17.basketball_team_event_calibration_artifact import (
     BasketballCalibrationArtifactError,
     build_shadow_binary_calibration_artifact,
 )
+from nba_fit_corpus_window import (
+    NBA_STD_LAST3_SEASONS,
+    FitCorpusRegime,
+    apply_fit_corpus_regime,
+)
 
 can_execute: bool = False
 
 TRAIN_TABLE = {"NBA": "wow_nba_training_games", "WNBA": "wow_wnba_training_games"}
+
+# Class C (#1950), owner decision 2026-12-03: the NBA fit corpus is the last
+# three complete seasons, standings games only. Opt-in for fit_and_persist
+# only; load_games() without a regime is unchanged for every other caller.
+# WNBA has no regime and is unchanged.
+FIT_CORPUS_REGIMES: dict[str, FitCorpusRegime] = {"NBA": NBA_STD_LAST3_SEASONS}
 
 
 def _client():
@@ -48,12 +59,16 @@ def _client():
     return create_client(os.environ["SUPABASE_URL"], key)
 
 
-def load_games(client: Any, sport: str) -> list[TrainingGame]:
+def load_games(client: Any, sport: str, fit_regime: FitCorpusRegime | None = None) -> list[TrainingGame]:
     """Load settled games with a total, stable pagination order.
 
     PostgREST range pagination MUST use a unique tie-breaker. Ordering only by
     game_date is insufficient because many games share a date and can move
     across offset page boundaries, producing duplicate game_ids in one replay.
+
+    fit_regime=None (default) returns every settled row, exactly as before.
+    A regime applies its fail-closed season window and non-standings exclusion
+    after the full load; only fit_and_persist passes one.
     """
     sport = sport.upper()
     table = TRAIN_TABLE[sport]
@@ -89,7 +104,7 @@ def load_games(client: Any, sport: str) -> list[TrainingGame]:
             f"{sport}_TRAINING_PAGINATION_DUPLICATE_GAME_IDS sample={','.join(duplicate_ids)}"
         )
 
-    return [
+    games = [
         TrainingGame(
             game_id=str(r["game_id"]), sport=sport, season=int(r["season"]),
             game_date=datetime.fromisoformat(str(r["game_date"])).date(),
@@ -99,6 +114,9 @@ def load_games(client: Any, sport: str) -> list[TrainingGame]:
         )
         for r in rows
     ]
+    if fit_regime is None:
+        return games
+    return apply_fit_corpus_regime(games, fit_regime)
 
 
 def _walk_forward_raw(rows, *, burn_in: int = 150, folds: int = 6):
@@ -206,6 +224,38 @@ def evaluate_untouched_calibrated_holdout(artifact, holdout, coefficients):
     }
 
 
+# Owner decision 2026-11-24 (Greg): NBA refits no longer move the registered
+# forward candidate. Each maintenance refit minted a new version and re-pointed
+# the single registration row, so forward shadow evidence restarted every run
+# (83 captures over 7 versions in 3 days) and no version could reach the forward
+# minimum. While NBA has a registered SHADOW candidate, a refit is still fitted
+# and stored as an inactive challenger artifact + calibrator, but the
+# registration row is left unchanged. The pointer moves only through an
+# owner-approved change to that row. No probability is published either way.
+FROZEN_FORWARD_CANDIDATE_SPORTS = frozenset({"NBA"})
+
+
+def _frozen_forward_candidate(client: Any, sport: str) -> str | None:
+    """Return the registered SHADOW version a refit must not replace, if any.
+
+    Read errors propagate before anything is fitted or written (fail closed).
+    """
+    if sport not in FROZEN_FORWARD_CANDIDATE_SPORTS:
+        return None
+    rows = (
+        client.table("wow_basketball_team_event_certification")
+        .select("capability_status,model_artifact_version")
+        .eq("sport", sport).limit(1).execute().data
+    ) or []
+    if not rows:
+        return None
+    row = rows[0] if isinstance(rows[0], dict) else {}
+    version = str(row.get("model_artifact_version") or "").strip()
+    if row.get("capability_status") == "SHADOW" and version:
+        return version
+    return None
+
+
 def fit_and_persist(
     sport: str,
     client=None,
@@ -222,9 +272,16 @@ def fit_and_persist(
     if sport not in TRAIN_TABLE:
         raise ValueError(f"unsupported sport {sport}")
     client = client or _client()
-    games = load_games(client, sport)
+    frozen_candidate_version = _frozen_forward_candidate(client, sport)
+    fit_regime = FIT_CORPUS_REGIMES.get(sport)
+    # Positional regime argument: WNBA keeps the exact two-argument call.
+    games = load_games(client, sport) if fit_regime is None else load_games(client, sport, fit_regime)
     features = build_pregame_features(games, sport)
     version_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if fit_regime is not None:
+        # The regime is part of the artifact identity, so forward features can
+        # be matched to it before any future promotion.
+        version_stamp = f"{fit_regime.tag}_{version_stamp}"
     model_version = f"{sport}_TEAM_EVENT_LOGISTIC_V1_{version_stamp}"
     artifact = train_specialist(features, sport, model_artifact_version=model_version)
 
@@ -235,12 +292,15 @@ def fit_and_persist(
     holdout_evidence = evaluate_untouched_calibrated_holdout(
         artifact, untouched_holdout, calibration.coefficients,
     )
+    # Fixed-regime fits are not forward-feature matched; never treat caller
+    # provenance as candidate proof until an independent regime-matched replay.
+    candidate_provenance = False if fit_regime is not None else bool(provenance_complete)
     decision = certification_decision(
         artifact,
         sport=sport,
         calibration_rows=len(raw),
         calibration_status=calibration_status,
-        provenance_complete=bool(provenance_complete),
+        provenance_complete=candidate_provenance,
     )
     calibrator_version = f"{sport}_TEAM_EVENT_PLATT_V1_{version_stamp}"
     # The artifact is fitted only to calibration_train; the untouched holdout
@@ -304,27 +364,34 @@ def fit_and_persist(
     if calibration_artifact_block is not None:
         persisted_status = "SHADOW"
         persisted_reason = "BASKETBALL_CALIBRATION_ARTIFACT_BLOCKED"
-    client.table("wow_basketball_team_event_certification").upsert({
-        "sport": sport, "capability_status": persisted_status,
-        "reason_code": persisted_reason,
-        "model_artifact_version": model_version,
-        "calibrator_version": calibrator_version,
-        "corpus_rows": len(games), "settled_rows": len(games),
-        "certification_notes": {
-            "fit_decision": asdict(decision),
-            "calibration_status": calibration_status,
-            "calibration_artifact_block": calibration_artifact_block,
-            "calibration_training_cutoff": artifact.train_end_date,
-            "calibration_training_rows": len(calibration_train),
-            "calibration_holdout_overlap_rows": 0,
-            "untouched_holdout_evidence": holdout_evidence,
-            "provenance_complete": bool(provenance_complete),
-            "promotion_attempted": False, "can_execute": False,
-        },
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }, on_conflict="sport").execute()
+    regime_evidence = {} if fit_regime is None else {"fit_corpus_regime": fit_regime.describe()}
+    if fit_regime is not None:
+        persisted_status = "SHADOW"
+        persisted_reason = "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
+    if frozen_candidate_version is None and fit_regime is None:
+        client.table("wow_basketball_team_event_certification").upsert({
+            "sport": sport, "capability_status": persisted_status,
+            "reason_code": persisted_reason,
+            "model_artifact_version": model_version,
+            "calibrator_version": calibrator_version,
+            "corpus_rows": len(games), "settled_rows": len(games),
+            "certification_notes": {
+                "fit_decision": asdict(decision),
+                "calibration_status": calibration_status,
+                "calibration_artifact_block": calibration_artifact_block,
+                "calibration_training_cutoff": artifact.train_end_date,
+                "calibration_training_rows": len(calibration_train),
+                "calibration_holdout_overlap_rows": 0,
+                "untouched_holdout_evidence": holdout_evidence,
+                "provenance_complete": bool(provenance_complete),
+                "promotion_attempted": False, "can_execute": False,
+                **regime_evidence,
+            },
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }, on_conflict="sport").execute()
 
     return {
+        **regime_evidence,
         "sport": sport, "corpus_rows": len(games), "feature_rows": len(features),
         "model_artifact_version": model_version, "calibrator_version": calibrator_version,
         "holdout_brier": artifact.holdout_brier, "holdout_log_loss": artifact.holdout_log_loss,
@@ -341,7 +408,13 @@ def fit_and_persist(
         "calibration_holdout_overlap_rows": 0,
         "untouched_holdout_evidence": holdout_evidence,
         "persisted_status": persisted_status,
-        "provenance_complete": bool(provenance_complete),
+        "persisted_reason": persisted_reason,
+        "registered_candidate_frozen": frozen_candidate_version is not None,
+        "registered_candidate_version": (
+            frozen_candidate_version if fit_regime is not None
+            else frozen_candidate_version or model_version
+        ),
+        "provenance_complete": candidate_provenance,
         "promotion_attempted": False,
         "can_execute": False,
     }

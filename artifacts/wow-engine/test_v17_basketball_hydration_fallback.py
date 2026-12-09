@@ -99,6 +99,44 @@ def test_sdv_completed_non_regular_season_games_never_enter_fitted_training():
         ) is not None
 
 
+def test_season_type_2_all_star_and_cup_championship_never_enter_fitted_training():
+    # ESPN tags All-Star games and in-season cup championships (NBA Cup,
+    # WNBA Commissioner's Cup) as season_type=2. SportsDataverse NBA
+    # 2024-2026 and WNBA 2025 schedules carry them as type_abbreviation
+    # ALLSTAR / CC; only STD is a regular-season standings game (#1950).
+    retrieved = "2026-09-22T19:00:00+00:00"
+    for sport in ("NBA", "WNBA"):
+        for value in ("ALLSTAR", "CC", "cc", "RD16", "FINAL", "", None, 1):
+            row = _sportsdataverse_row()
+            row["season_type"] = "2"
+            row["type_abbreviation"] = value
+            assert hydration.normalize_sportsdataverse_game(
+                row, sport, retrieved
+            ) is None, (sport, repr(value))
+        for value in ("STD", " STD "):
+            row = _sportsdataverse_row()
+            row["season_type"] = "2"
+            row["type_abbreviation"] = value
+            assert hydration.normalize_sportsdataverse_game(
+                row, sport, retrieved
+            ) is not None, (sport, repr(value))
+        legacy = _sportsdataverse_row()
+        assert "type_abbreviation" not in legacy
+        assert hydration.normalize_sportsdataverse_game(legacy, sport, retrieved) is not None
+
+        for value in ("ALLSTAR", "CC", "", None):
+            event = _espn_event()
+            event["competitions"][0]["type"] = {"id": "x", "abbreviation": value}
+            assert hydration.normalize_espn_game(event, sport, retrieved) is None, (sport, repr(value))
+        event = _espn_event()
+        event["competitions"][0]["type"] = "CC"
+        assert hydration.normalize_espn_game(event, sport, retrieved) is None
+        event = _espn_event()
+        event["competitions"][0]["type"] = {"id": "1", "abbreviation": "STD"}
+        assert hydration.normalize_espn_game(event, sport, retrieved) is not None
+        assert hydration.normalize_espn_game(_espn_event(), sport, retrieved) is not None
+
+
 def test_nba_hydration_does_not_persist_completed_postseason_source_rows(monkeypatch):
     # Exercise the actual batch ingestion path, not just the normalizer.
     playoff = _sportsdataverse_row(
@@ -1232,3 +1270,54 @@ def test_sdv_invalid_fractional_and_nonfinite_scores_fail_closed():
         good, "NBA", "2026-10-28T07:00:00Z", source_release_year=2027
     )
     assert result is not None and result["home_score"] == 111
+
+
+@pytest.mark.parametrize(
+    ("as_of_utc", "expected_blocked"),
+    [
+        # 01:29 UTC on Nov 22 is 20:29 ET on Nov 21. Nov 20 is
+        # genuinely the last completed Eastern game day; no false fallback.
+        (datetime(2026, 11, 22, 1, 29, tzinfo=timezone.utc), False),
+        # Once Nov 21 is a fully completed Eastern day, Nov 20 is
+        # genuinely a complete day behind and the identity hold remains.
+        (datetime(2026, 11, 22, 13, 0, tzinfo=timezone.utc), True),
+        # Cross-midnight after the DST transition must not count a new
+        # Eastern day while it is still November 21 locally.
+        (datetime(2026, 11, 22, 4, 59, tzinfo=timezone.utc), False),
+    ],
+)
+def test_nba_recent_source_lag_uses_only_completed_eastern_days(
+    monkeypatch, as_of_utc, expected_blocked,
+):
+    """A UTC date rollover must not fabricate an NBA source-acquisition gap."""
+    latest = date(2026, 11, 20)
+    written_batches = []
+    monkeypatch.setattr(hydration, "fetch_sportsdataverse_games", lambda *_: [])
+    monkeypatch.setattr(hydration, "_latest_persisted_game_date", lambda *_: latest)
+    monkeypatch.setattr(
+        hydration, "_persist_rows",
+        lambda _client, _sport, rows: (
+            written_batches.append(list(rows)),
+            len(rows),
+        )[1],
+    )
+    monkeypatch.setattr(
+        hydration, "fetch_recent_espn_settlements",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("unverified ESPN identity must never enter fitted corpus")
+        ),
+    )
+    result = hydration.hydrate(
+        "NBA", [2027], client=object(), now=as_of_utc,
+    )
+    blocked = result["recent_supplement_status"].get(2027)
+    if expected_blocked:
+        assert blocked == "SOURCE_BLOCKED:NBA_TEAM_PROVIDER_CROSSWALK_UNVERIFIED"
+    else:
+        assert blocked is None
+    assert result["latest_game_date_before"] == "2026-11-20"
+    assert result["latest_game_date_after"] == "2026-11-20"
+    assert result["source_by_season"][2027] == "SPORTSDATAVERSE_ESPN"
+    assert result["fresh_acquisition_new_settled_games"] == 0
+    assert written_batches == [[]]
+    assert result["can_execute"] is False

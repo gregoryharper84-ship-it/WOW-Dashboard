@@ -36,13 +36,14 @@ class _Market:
         }
 
 
-def test_exact_nfl_runtime_matrix_exposes_all_ten_declared_lanes():
+def test_exact_nfl_runtime_matrix_exposes_all_declared_lanes():
     result = subject.build_nfl_prop_lane_runtime(_Market())
 
-    assert result["declared_lane_count"] == 10
+    # Includes WOW-SI-20261130 Q1_COMBINED_KICKER_FGM BUILD_REQUIRED niche (+1 → 11).
+    assert result["declared_lane_count"] == 11
     assert result["declared_certified_production_lane_count"] == 4
     assert result["declared_candidate_lane_count"] == 1
-    assert result["declared_build_required_lane_count"] == 5
+    assert result["declared_build_required_lane_count"] == 6
     assert result["aggregate_prop_capability_is_not_lane_authority"] is True
     assert result["can_execute"] is False
 
@@ -54,6 +55,8 @@ def test_exact_nfl_runtime_matrix_exposes_all_ten_declared_lanes():
     assert by_stat["RUSHING_YARDS"]["runtime_code"] == "MODEL_UNAVAILABLE"
     assert by_stat["FANTASY_SCORE"]["declared_lane_status"] == "CANDIDATE_ONLY"
     assert by_stat["PASS_ATTEMPTS"]["declared_lane_status"] == "BUILD_REQUIRED"
+    assert by_stat["Q1_COMBINED_KICKER_FGM"]["declared_lane_status"] == "BUILD_REQUIRED"
+    assert by_stat["Q1_COMBINED_KICKER_FGM"]["declared_publication_allowed"] is False
 
 
 def test_capability_overlay_uses_existing_capability_action_without_new_route(monkeypatch):
@@ -74,6 +77,6 @@ def test_capability_overlay_uses_existing_capability_action_without_new_route(mo
     result = runtime.capability_matrix()
 
     assert "player_prop_lane_runtime" in result
-    assert result["player_prop_lane_runtime"]["NFL"]["declared_lane_count"] == 10
+    assert result["player_prop_lane_runtime"]["NFL"]["declared_lane_count"] == 11
     assert result["global_terminal_authority"] == "V17_TERMINAL_REDUCER"
     assert result["can_execute"] is False

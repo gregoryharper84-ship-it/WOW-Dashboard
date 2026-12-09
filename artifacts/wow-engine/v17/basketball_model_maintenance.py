@@ -20,7 +20,7 @@ probability, and never enables execution.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -30,8 +30,13 @@ from basketball_event_hydration_runtime import (
     BasketballHydrationPartialWriteError,
     hydrate,
 )
-from basketball_training_replay import run_training_replay
+from basketball_training_replay import (
+    run_training_replay, verify_training_provenance, verify_training_freshness,
+)
 from github_actions_oidc import scout_route_auth_dependency
+from v17.basketball_team_event_certification_replay import (
+    install_basketball_team_event_certification_replay_route,
+)
 from v17.team_event_model_development_manifest import development_lane
 
 CAN_EXECUTE = False
@@ -430,6 +435,74 @@ def _nba_current_season_data_gap(
     }
 
 
+def nba_candidate_forward_shadow_after_refresh(db: Any, results: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Research-only pre-tipoff capture of the registered NBA candidate.
+
+    Runs after a completed NBA replay or a refit-only maintenance failure.
+    It scores the already-registered candidate from persisted finals, but
+    must not capture when hydration is partially written, current-season
+    evidence is absent, or replay was held. The maintenance row status is
+    recorded with the receipt. Research-only: never changes certification,
+    publication, or execution.
+    """
+    nba_rows = tuple(row for row in results if row.get("sport") == "NBA")
+    if not nba_rows:
+        return None
+    # Every NBA maintenance row must be eligible. A later partial-write or
+    # replay hold must veto capture even if an earlier duplicate row succeeded.
+    def eligible(row: Mapping[str, Any]) -> bool:
+        return (
+            row.get("status") == "SHADOW_EVIDENCE_UPDATED"
+            or (row.get("status") == "BLOCKED"
+                and row.get("code") == "BASKETBALL_MODEL_MAINTENANCE_FAILED")
+        )
+
+    veto_row = next((row for row in nba_rows if not eligible(row)), None)
+    nba_row = veto_row if veto_row is not None else nba_rows[0]
+    capture_safe = veto_row is None
+    # A failed refit need not erase prospective evidence, but any unverified
+    # corpus must still fail closed. If any eligible row was blocked, recheck
+    # both preflights rather than trusting a different successful row.
+    corpus_verified = all(row.get("status") == "SHADOW_EVIDENCE_UPDATED" for row in nba_rows)
+    verification_failure_code = None
+    if capture_safe and not corpus_verified:
+        try:
+            provenance = verify_training_provenance(db, "NBA")
+            freshness = verify_training_freshness(db, "NBA")
+            corpus_verified = (
+                provenance.get("provenance_complete") is True
+                and freshness.get("freshness_status") == "PASS"
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on unverified corpus
+            corpus_verified = False
+            verification_failure_code = _public_failure_code(
+                exc, "NBA_CANDIDATE_CORPUS_VERIFICATION_FAILED"
+            )
+    if not capture_safe or not corpus_verified:
+        receipt = {
+            "status": "SKIPPED",
+            "reason_code": "NBA_MAINTENANCE_NOT_UPDATED",
+            "maintenance_row_status": nba_row.get("status"),
+            "maintenance_row_code": nba_row.get("code"),
+            "capture_corpus_verified": False,
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+        if verification_failure_code is not None:
+            receipt["capture_corpus_verification_code"] = verification_failure_code
+        return receipt
+    try:
+        from v17 import nba_candidate_forward_shadow as lane
+        receipt = dict(lane.run_nba_candidate_forward_shadow(db))
+    except Exception as exc:  # noqa: BLE001 - never fail maintenance on research capture
+        receipt = {"status": "FAILED", "reason_code": f"NBA_CANDIDATE_FORWARD_SHADOW_{type(exc).__name__.upper()}",
+                   "probability_publishable": False, "can_execute": False}
+    receipt["maintenance_row_status"] = nba_row.get("status")
+    receipt["maintenance_row_code"] = nba_row.get("code")
+    receipt["capture_corpus_verified"] = corpus_verified
+    return receipt
+
+
 def run_basketball_model_maintenance(
     db: Any,
     *,
@@ -594,6 +667,8 @@ def run_basketball_model_maintenance(
                 )
             )
 
+    nba_forward_shadow = nba_candidate_forward_shadow_after_refresh(db, results)
+
     updated = sum(row["status"] == "SHADOW_EVIDENCE_UPDATED" for row in results)
     degraded = sum(
         row.get("hydration_status") in {
@@ -621,6 +696,7 @@ def run_basketball_model_maintenance(
         "rows_fresh_acquisition_degraded": degraded,
         "rows_no_new_settlements": no_new,
         "rows_fresh_acquisition_unverified": unverified,
+        "nba_candidate_forward_shadow": nba_forward_shadow,
         "automatic_certification": False,
         "automatic_promotion": False,
         "probability_publishable": False,
@@ -628,12 +704,27 @@ def run_basketball_model_maintenance(
     }
 
 
+def nba_lineup_research_after_maintenance(db: Any, event_api: Any) -> dict[str, Any]:
+    """Isolated Native Research hook: never raises, never changes maintenance status."""
+    try:
+        from v17.native_research.runner import nba_lineup_research_after_maintenance as research
+
+        return research(db, event_api=event_api)
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "FAILED", "code": f"NATIVE_RESEARCH_HOOK_{type(exc).__name__.upper()}",
+                "evidence_only": True, "can_execute": False}
+
+
 def install_basketball_model_maintenance_route(
     app: FastAPI,
     *,
     auth_dependency: Any,
     db_client_fn: Any,
+    event_api: Any = None,
 ) -> None:
+    install_basketball_team_event_certification_replay_route(
+        app, auth_dependency=auth_dependency, db_client_fn=db_client_fn
+    )
     path = "/internal/v17/basketball-model-maintenance"
     if any(getattr(route, "path", None) == path for route in app.router.routes):
         return
@@ -646,7 +737,11 @@ def install_basketball_model_maintenance_route(
     def run_maintenance() -> Any:
         """Run authenticated maintenance using the configured database client."""
         try:
-            return run_basketball_model_maintenance(db_client_fn())
+            db = db_client_fn()
+            result = run_basketball_model_maintenance(db)
+            # Evidence-only research for the missing NBA lineup producer.
+            result["native_research"] = nba_lineup_research_after_maintenance(db, event_api)
+            return result
         except Exception:  # noqa: BLE001 - sanitize the authenticated HTTP boundary
             # Never expose database, provider, or stack-trace detail to the
             # caller. A fixed typed hold keeps the route fail-closed.

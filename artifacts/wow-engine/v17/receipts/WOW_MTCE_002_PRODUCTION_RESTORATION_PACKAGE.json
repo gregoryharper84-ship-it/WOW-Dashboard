@@ -1,0 +1,217 @@
+{
+  "kind": "WOW_MTCE_002_PRODUCTION_RESTORATION_PACKAGE",
+  "issue": 433,
+  "pr": 3039,
+  "branch": "cursor/wow-mtce-001-universal-trainer-e77f",
+  "tip_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+  "verified_green_head": "837e28caadee9707ff377071399e653b08cc91d9",
+  "ci_exact_head_tip": "Actions 27 pass / 3 skipping; Independent QA exact-head FAIL capture",
+  "baseline_main_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+  "merge_sha": null,
+  "deploy_sha_web": "84c42ec170984d2365e15266468e11625a18f39f",
+  "deploy_sha_worker": "84c42ec170984d2365e15266468e11625a18f39f",
+  "deploy_parity": true,
+  "authentic_nba_prop_snapshot": false,
+  "console_origin_tip_pre_publish": "a69d1e38e501e560dfe8b6156d17e9022079ce4b",
+  "console_live_url": "https://wow-mtce-console.apps.grok.bot",
+  "can_execute": false,
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "probed_at_utc": "2026-12-05T22:51:56.439850+00:00",
+  "states": {
+    "BACKEND_RUNTIME": "RENDER_LIVE_MAIN_84c42ec_UNCHANGED_BY_MTCE_BRANCH",
+    "MODEL_CAPABILITY": "RESEARCH_ADAPTER_ONLY_NO_PROMOTION",
+    "REPOSITORY_GOVERNANCE": "PR_3039_READY_NOT_MERGED_GOVERNED_MERGE_REQUIRED",
+    "LIVE_GPT_EDITOR_SYNC": "NOT_ATTESTED"
+  },
+  "checklist_hard_complete": 4,
+  "checklist_with_partials": 10,
+  "checklist_denominator": 16,
+  "workstreams": [
+    {
+      "id": "WS1_AUTH",
+      "objective": "Dissolve draft\u2192ready 403; #1021 writer admission",
+      "status": "PARTIAL_DISSOLVED",
+      "failure_root_cause": "REST draft PATCH 403 App; provider inventory unverified for Actions workers",
+      "change": "PR marked ready via GraphQL; inventory/tracker updated",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "CI SUCCESS rollup on tip",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "AUTH-001 dissolved in inventory; AUTH-002 still blocked",
+      "independent_acceptance": "isDraft=false verified",
+      "remaining_blocker": "PROVIDER_WORKER_INVENTORY_UNVERIFIED (#1021); Independent QA exact-head HOLD capture; governed merge not performed",
+      "owner": "cursor[bot] for ready (done); #1021 owner for workers; human/release for merge"
+    },
+    {
+      "id": "WS2_DB",
+      "objective": "Full env\u2192client\u2192auth\u2192identity\u2192query\u2192persist\u2192readback chain",
+      "status": "PARTIAL_RENDER_OK",
+      "failure_root_cause": "Agent VM lacks SUPABASE_*; write canary cannot run from agent",
+      "change": "Evidence-only chain receipt; dual alias documented",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "N/A evidence package",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "WOW_MTCE_002_DB_SERVICE_CLIENT_CHAIN_RECEIPT.json",
+      "independent_acceptance": "MCP SQL readback + Render /health database_provider=SUPABASE status=ok",
+      "remaining_blocker": "SUPABASE_SERVICE_CLIENT_UNAVAILABLE_ON_AGENT; wow_release_control absent",
+      "owner": "Cloud agent secrets / Render"
+    },
+    {
+      "id": "WS3_DATA",
+      "objective": "Authentic NBA pregame prop snapshot persist+readback",
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "failure_root_cause": "CDN 403 + empty _REVIEWED_PERMITS + no book feed; hydration env not exact true",
+      "change": "Refreshed source matrix; ESPN research path confirmed 200/2 events",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "N/A",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "WOW_MTCE_001_NBA_SOURCE_RESOLUTION_MATRIX.json",
+      "independent_acceptance": "NBA prop snapshots remain 0 (MCP)",
+      "remaining_blocker": "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING; NBA_CDN_SCHEDULE_HTTP_403; NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT; NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+      "owner": "Legal/source review + Render env grant + book provisioning"
+    },
+    {
+      "id": "WS4_MTCE_NATIVE_RUNTIME",
+      "objective": "Native cert replay / challenger / Action / terminal reducer receipts",
+      "status": "PARTIAL_RUNTIME_RECEIPTS",
+      "failure_root_cause": "Numerical replay blocked; no approved challenger policy; GPT Action 404",
+      "change": "Challenger+CL receipts refreshed at tip; shadow-only",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "prior bridge unit tests green in tip CI",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "NATIVE + CHALLENGER + CL receipts",
+      "independent_acceptance": "prospective_certification_eligible=false; SHADOW_ONLY_NO_APPROVED_POLICY",
+      "remaining_blocker": "CERT_NUMERICAL_REPLAY_BLOCKED; CERT_COMPARISON_NO_APPROVED_POLICY; LIVE_GPT_EDITOR_SYNC_NOT_ATTESTED",
+      "owner": "mtce bridges / #2164 policy review"
+    },
+    {
+      "id": "WS5_PRODUCTION_DEPLOY",
+      "objective": "Governed merge #3039 + Render web/worker parity on merged SHA",
+      "status": "NOT_PERFORMED",
+      "failure_root_cause": "Governed merge not authorized from this actor; release_control schema absent",
+      "change": "None to production; evidence only",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "CI green on tip",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "Render deploys live @ 84c42ec web+worker",
+      "independent_acceptance": "Health 200 can_execute=false; NFL/MLB CERTIFIED_OPERATIONAL",
+      "remaining_blocker": "PR_NOT_MERGED; Independent QA HOLD; DEPLOY_STILL_MAIN_BASELINE",
+      "owner": "Human/release authority + SIRT"
+    },
+    {
+      "id": "WS6_NBA_MONEYLINE",
+      "objective": "Eligible NBA ML cert + LLP scoring receipt",
+      "status": "BLOCKED_DEPENDS_WS3_WS4_WS5",
+      "failure_root_cause": "Hydration unavailable; cert not active; research\u2260eligibility",
+      "change": "Typed blockers only",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "empirical receipts exist from MTCE-001",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "native replay NUMERICAL_REPLAY_BLOCKED",
+      "independent_acceptance": "false",
+      "remaining_blocker": "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE; TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+      "owner": "NBA model recovery after DATA/AUTH grants"
+    },
+    {
+      "id": "WS7_NBA_PROPS",
+      "objective": "POINTS authentic offer \u2192 calibrated persist \u2192 terminal rank",
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "failure_root_cause": "No authentic NBA prop snapshots; rights+book absent",
+      "change": "Typed blockers; no invented lines",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "POINTS research training receipts exist",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "WOW_MTCE_001_NBA_PROP_POINTS_FORWARD_EVIDENCE_STATUS.json",
+      "independent_acceptance": "genuine_points_pregame_snapshot=false",
+      "remaining_blocker": "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
+      "owner": "Book/odds + rights"
+    },
+    {
+      "id": "WS8_CONTINUOUS_LEARNING",
+      "objective": "#2164 BI audits; no blanket calib; approved policy before promotion",
+      "status": "AUDITED_NO_PROMOTION",
+      "failure_root_cause": "Historical reviews \u2260 genuine challenger promotion authority",
+      "change": "BI comments audited; challenger remains shadow-only",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "N/A",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "WOW_MTCE_002_CONTINUOUS_LEARNING_BI_AUDIT_RECEIPT.json",
+      "independent_acceptance": "no auto-adopt",
+      "remaining_blocker": "NO_APPROVED_PROMOTION_POLICY",
+      "owner": "#2164"
+    },
+    {
+      "id": "WS9_CROSS_SPORT",
+      "objective": "Eligible restore priorities while NBA blocked",
+      "status": "MATRIX_RECORDED",
+      "failure_root_cause": "Most non-NFL/MLB routes REGISTERED_NOT_READY",
+      "change": "Exact route state labels from live Render",
+      "commit_sha": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+      "exact_head_tests": "N/A",
+      "deploy_identity": "84c42ec170984d2365e15266468e11625a18f39f",
+      "runtime_receipt": "WOW_MTCE_001_MULTI_SPORT_ROUTE_STATE_MATRIX.json",
+      "independent_acceptance": "NFL+MLB preserved CERTIFIED_OPERATIONAL",
+      "remaining_blocker": "Per-route artifact/scorer/cert gaps",
+      "owner": "Cross-sport restore queue"
+    }
+  ],
+  "owner_actions_required": [
+    {
+      "action": "Resolve Independent QA exact-head HOLD: QA_REVIEW_EXECUTION_FAILED:capture and re-run on tip",
+      "destination": "wow-independent-qa App check on PR #3039 / release QA lane",
+      "evidence": "check-run 145859245998 failure title HOLD: 1 finding(s); Actions CI green",
+      "verification": "WOW Independent QA exact-head success on tip SHA",
+      "actor": "Independent QA / Release Authority"
+    },
+    {
+      "action": "Governed merge of PR #3039 when release authority admits",
+      "destination": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3039",
+      "evidence": "isDraft=false; mergeStateStatus=CLEAN; tip=d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49; CI SUCCESS",
+      "verification": "Merged SHA appears on main; then Render web+worker deploy that SHA",
+      "actor": "Human repo admin / Release Authority (not cursor[bot] inventing merge)"
+    },
+    {
+      "action": "Set WOW_NBA_SCOREBOARD_CAPTURE_AUTHORIZED=true exactly (and personnel if granted) on Render web+worker",
+      "destination": "Render dashboard srv-da7sa9gu01pc73brt80g + srv-dapkbc0473hc73c1978g env",
+      "evidence": "Key present; live NBA blockers include NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE; authorized() requires == \"true\"",
+      "verification": "After deploy, /health NBA readiness_blockers no longer lists NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+      "actor": "Owner with source-use grant (do not invent authorization)"
+    },
+    {
+      "action": "Add code-reviewed NBAOfficialSourcePermit entries after legal review",
+      "destination": "artifacts/wow-engine/v17/nba_official_source_rights.py _REVIEWED_PERMITS",
+      "evidence": "_REVIEWED_PERMITS=(); nba_prop_pregame_sources_ready()=False",
+      "verification": "nba_prop_pregame_sources_ready() True in tests + production; CDN client identity still must succeed",
+      "actor": "Legal/source owner + one writer PR"
+    },
+    {
+      "action": "Provision authentic NBA book/odds feed binding",
+      "destination": "Authorized odds path (Rundown/etc.) into wow_prop_evidence_snapshots sport=NBA",
+      "evidence": "MCP COUNT NBA prop snapshots = 0; MLB/NFL present",
+      "verification": ">=1 authentic admissible NBA pregame POINTS snapshot persisted + independent readback",
+      "actor": "Data/integration owner"
+    },
+    {
+      "action": "Restore #1021 provider inventory + lease receipts for Actions engineering workers",
+      "destination": "GitHub Actions wow-v17-chatgpt-engineering-worker + engineering_provider_worker_admission",
+      "evidence": "PROVIDER_WORKER_INVENTORY_UNVERIFIED on runs 47572987430+",
+      "verification": "Worker admission PASS mid-flight; issue #1021 progresses",
+      "actor": "#1021 controller owner"
+    },
+    {
+      "action": "Parent publish-app for console tip after MTCE-002 console push",
+      "destination": "https://wow-mtce-console.apps.grok.bot",
+      "evidence": "Console Origin tip currently a69d1e3; will need republish of new tip",
+      "verification": "Console surfaces MTCE-002 package + AUTH-001 DISSOLVED",
+      "actor": "Parent agent publish-app"
+    }
+  ],
+  "receipt_sha256": "b2e2dc68b824ac99b92ae4d8f938074ab6e001ca0f1e68d947f2b69f45157971",
+  "prior_tip_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "evidence_content_sha": "8a4c8785202405318a1225a6f4375eecb901f30e",
+  "independent_qa_exact_head": {
+    "conclusion": "failure",
+    "finding": "QA_REVIEW_EXECUTION_FAILED:capture",
+    "check_run_id": 145859245998
+  }
+}

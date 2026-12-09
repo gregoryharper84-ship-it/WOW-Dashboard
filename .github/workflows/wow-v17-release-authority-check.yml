@@ -59,6 +59,13 @@ jobs:
           python-version: "3.11"
       - name: Resolve authenticated exact-PR release lane
         id: target
+        # Automatic QA callbacks are checks on protected main, not authority
+        # over the target PR. A refused admission publishes no Release check
+        # (applicable=false is written first, so the release job is skipped)
+        # and must not fail main (Render's checksPass trigger, retired 2026-11-25,
+        # no longer reads it). Manual dispatch still fails hard. Carried forward
+        # from #2630.
+        continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -106,8 +113,8 @@ jobs:
             # the existing fail-closed policy resolution.
             # A draft source cannot be merged, so it can never be a
             # Release target; neutralizing it stops a PR-scoped callback
-            # from failing the unrelated protected-main commit that
-            # Render's checksPass trigger is evaluating.
+            # from failing the unrelated protected-main commit that Render's checksPass
+            # trigger used to evaluate before it was retired on 2026-11-25.
             args+=(--neutral-if-superseded --neutral-if-draft-target)
           fi
           # A refusal is a typed admission decision, not an opaque shell
@@ -137,10 +144,18 @@ jobs:
               echo "::error::RELEASE_POLICY_TARGET_STALE"; exit 1;
             }
           fi
+          echo "Authenticated QA policy resolved PR #$pr head $head" >> "$GITHUB_STEP_SUMMARY"
           echo "pr_number=$pr" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head" >> "$GITHUB_OUTPUT"
+          # Last line: nothing after it can fail with applicable=true already set.
           echo "applicable=true" >> "$GITHUB_OUTPUT"
-          echo "Authenticated QA policy resolved PR #$pr head $head" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve automatic Release target admission HOLD
+        if: always() && github.event_name == 'workflow_run' && steps.target.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning::RELEASE_AUTOMATIC_TARGET_HOLD: QA source unreadable or invalid; no Release Authority App check published."
+          echo "RELEASE_AUTOMATIC_TARGET_HOLD production_verified=false can_execute=false (no exact-head Release PASS)" >> "$GITHUB_STEP_SUMMARY"
 
   release:
     needs: admit-release
@@ -234,6 +249,8 @@ jobs:
           INPUT_HEAD_SHA: ${{ inputs.head_sha }}
           QA_APP_ID: ${{ vars.WOW_QA_APP_ID }}
           RELEASE_APP_ID: ${{ vars.WOW_RELEASE_APP_ID }}
+          REVIEW_ACTIVATION: ${{ vars.WOW_QA_INDEPENDENT_REVIEW_ACTIVE }}
+          ZERO_CREDIT_ACTIVATION: ${{ vars.WOW_QA_ZERO_CREDIT_MODE }}
           SOURCE_QA_RUN_ID: ${{ github.event.workflow_run.id || inputs.qa_run_id }}
           SOURCE_QA_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.qa_run_attempt }}
         run: |
@@ -257,7 +274,8 @@ jobs:
             # superseded historical workflow_run, never a manual release.
             # A draft source cannot be merged, so it can never be a Release
             # target: neutralizing it keeps a PR-scoped callback from failing
-            # the unrelated main commit Render's checksPass trigger evaluates.
+            # the unrelated main commit Render's checksPass trigger used to evaluate
+            # before it was retired on 2026-11-25.
             policy_args+=(--neutral-if-superseded --neutral-if-draft-target)
           fi
           policy_bundle=$(python "$tool" "${policy_args[@]}")
@@ -275,17 +293,32 @@ jobs:
             [ "$INPUT_HEAD_SHA" = "$head" ] || { echo "::error::RELEASE_INPUT_HEAD_SHA_STALE"; exit 1; }
           fi
           review_mode=$(jq -r '.mode' <<<"$policy")
-          # The QA policy receipt (authenticated above) is the single source of the
-          # review path. Release re-derives eligibility itself inside gather; no
-          # repository variable participates.
+          case "$review_mode" in
+            legacy|independent|canary|zero_credit|provider_advisory) ;;
+            *) echo "::error::RELEASE_QA_REVIEW_POLICY_INVALID:$review_mode"; exit 1 ;;
+          esac
+          case "${REVIEW_ACTIVATION:-}" in
+            true) current_review_active=true ;;
+            ""|false) current_review_active=false ;;
+            *) echo "::error::QA_REVIEW_POLICY_INVALID"; exit 1 ;;
+          esac
           ev="$out/evidence-$pr.json"
           gather_args=(gather --repo "$GITHUB_REPOSITORY" --pr "$pr" --expected-head "$head"
             --qa-policy-json "$out/qa-policy.json")
-          case "$review_mode" in
-            zero_credit) gather_args+=(--zero-credit-policy-enabled) ;;
-            independent|canary) ;;
-            *) echo "::error::RELEASE_QA_REVIEW_MODE_INVALID:$review_mode"; exit 1 ;;
+          case "${ZERO_CREDIT_ACTIVATION:-}" in
+            true) zero_credit_active=true ;;
+            ""|false) zero_credit_active=false ;;
+            *) echo "::error::QA_ZERO_CREDIT_POLICY_INVALID"; exit 1 ;;
           esac
+          [ "$zero_credit_active" != "true" ] || gather_args+=(--zero-credit-policy-enabled)
+          [ "$current_review_active" != "true" ] || gather_args+=(--current-review-active)
+          # provider_advisory / zero_credit / legacy: independent_review_active is
+          # derived from authenticated policy mode inside gather(); only legacy
+          # still needs the explicit CLI override for pre-policy callers.
+          [ "$review_mode" != "legacy" ] || gather_args+=(--legacy-review-policy)
+          if [ "$review_mode" = "provider_advisory" ]; then
+            echo "::notice::RELEASE_PROVIDER_ADVISORY_MODE: inference absence is not a Release HOLD; REJECT still fails closed"
+          fi
           python "$tool" "${gather_args[@]}" > "$ev"
           readiness=$(python "$tool" classify-release-readiness --evidence "$ev")
           disposition=$(jq -er '.disposition' <<<"$readiness")

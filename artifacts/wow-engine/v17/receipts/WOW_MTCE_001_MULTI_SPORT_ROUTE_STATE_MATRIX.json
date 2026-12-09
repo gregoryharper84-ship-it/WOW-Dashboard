@@ -1,0 +1,207 @@
+{
+  "kind": "WOW_MTCE_001_MULTI_SPORT_ROUTE_STATE_MATRIX",
+  "mtce_phase": "MTCE-002",
+  "probed_at_utc": "2026-12-05T22:43:16.951161+00:00",
+  "source_head_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "render_live_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+  "can_execute": false,
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "nfl_mlb_functionality_preserved": true,
+  "team_event_bridge_summary": {
+    "registered": 10,
+    "cataloged": 13,
+    "unsupported": 3
+  },
+  "note": "Exact route state labels from live Render /health + MTCE research receipts; research\u2260cert",
+  "routes": [
+    {
+      "route": "NBA.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "TRAINING_EXECUTED",
+        "REPLAY_EXECUTED",
+        "REGISTERED_NOT_READY"
+      ],
+      "blocked": [
+        "CERTIFICATION_ELIGIBLE",
+        "CERTIFIED",
+        "PRODUCTION_ACCEPTED"
+      ],
+      "codes": [
+        "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+        "CERT_NUMERICAL_REPLAY_BLOCKED",
+        "CERT_COMPARISON_NO_APPROVED_POLICY"
+      ],
+      "live_render": {
+        "status": "BLOCKED",
+        "operational_certification_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+        "operational_readiness_status": "REGISTERED_NOT_READY",
+        "model_capability_ready": false
+      },
+      "evidence": "Empirical candidate trained; native replay NUMERICAL_REPLAY_BLOCKED; live hydration unavailable"
+    },
+    {
+      "route": "NBA.PROP.POINTS",
+      "states": [
+        "IMPLEMENTED",
+        "TRAINING_EXECUTED"
+      ],
+      "blocked": [
+        "REPLAY_EXECUTED",
+        "CERTIFICATION_ELIGIBLE",
+        "CERTIFIED",
+        "PRODUCTION_ACCEPTED"
+      ],
+      "codes": [
+        "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+        "NBA_CDN_SCHEDULE_HTTP_403",
+        "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
+        "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT"
+      ],
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "route": "NFL.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "CERTIFIED_OPERATIONAL",
+        "READY"
+      ],
+      "codes": [
+        "TRAINER_REGRESSION_PROTECTION_ONLY"
+      ],
+      "live_render": {
+        "status": "UP",
+        "operational_certification_status": "CERTIFIED_OPERATIONAL",
+        "operational_readiness_status": "READY",
+        "model_capability_ready": true
+      },
+      "evidence": "Render CERTIFIED_OPERATIONAL; MTCE trainer HOLD protects regression",
+      "status": "LIVE_PRESERVED"
+    },
+    {
+      "route": "MLB.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "CERTIFIED_OPERATIONAL",
+        "READY"
+      ],
+      "codes": [
+        "TRAINER_REGRESSION_PROTECTION_ONLY"
+      ],
+      "live_render": {
+        "status": "UP",
+        "operational_certification_status": "CERTIFIED_OPERATIONAL",
+        "operational_readiness_status": "READY",
+        "model_capability_ready": true
+      },
+      "evidence": "Render CERTIFIED_OPERATIONAL; MTCE trainer HOLD",
+      "status": "LIVE_PRESERVED"
+    },
+    {
+      "route": "NHL.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "REGISTERED_NOT_READY"
+      ],
+      "codes": [
+        "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+      ],
+      "live_render": {
+        "status": "UP",
+        "operational_readiness_status": "REGISTERED_NOT_READY",
+        "model_capability_ready": false
+      },
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "route": "NCAAF.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "REGISTERED_NOT_READY"
+      ],
+      "codes": [
+        "TEAM_EVENT_SCORER_NOT_RESOLVABLE",
+        "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+      ],
+      "live_render": {
+        "status": "UP",
+        "operational_readiness_status": "REGISTERED_NOT_READY",
+        "model_capability_ready": false
+      },
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "route": "NCAAB.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "REGISTERED_NOT_READY"
+      ],
+      "codes": [
+        "TEAM_EVENT_SCORER_NOT_RESOLVABLE",
+        "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+        "NCAAB_400_FG_RESEARCH_PRIORITY"
+      ],
+      "live_render": {
+        "status": "UP",
+        "operational_readiness_status": "REGISTERED_NOT_READY",
+        "model_capability_ready": false
+      },
+      "status": "BLOCKED_WITH_EXACT_REASON",
+      "note": "WS9 research/restore priority while NBA deps blocked \u2014 not a cert claim"
+    },
+    {
+      "route": "WNBA.TEAM_EVENT.WINNER",
+      "states": [
+        "IMPLEMENTED",
+        "REGISTERED_NOT_READY"
+      ],
+      "codes": [
+        "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+      ],
+      "live_render": {
+        "status": "UP",
+        "operational_readiness_status": "REGISTERED_NOT_READY",
+        "model_capability_ready": false
+      },
+      "status": "BLOCKED_WITH_EXACT_REASON"
+    },
+    {
+      "route": "SOCCER.TEAM_EVENT.WINNER",
+      "states": [
+        "CATALOGED"
+      ],
+      "codes": [
+        "ROUTE_UNSUPPORTED_OR_UNREGISTERED"
+      ],
+      "status": "RESEARCH_PRIORITY_NOT_CERT"
+    },
+    {
+      "route": "TENNIS.MATCH.WINNER",
+      "states": [
+        "CATALOGED"
+      ],
+      "codes": [
+        "ROUTE_UNSUPPORTED_OR_UNREGISTERED"
+      ],
+      "status": "RESEARCH_PRIORITY_NOT_CERT"
+    },
+    {
+      "route": "MMA_BOXING_GOLF",
+      "states": [
+        "CATALOGED"
+      ],
+      "codes": [
+        "ROUTE_UNSUPPORTED_OR_UNREGISTERED"
+      ],
+      "status": "RESEARCH_PRIORITY_NOT_CERT"
+    }
+  ],
+  "receipt_sha256": "30d39154da7dc0cc59f0c1d002d4758ca4b8b5f178af7866d0a6839bc31e89ee"
+}

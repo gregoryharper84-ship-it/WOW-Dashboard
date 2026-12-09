@@ -1,0 +1,373 @@
+{
+ "schema": "WOW_LOCAL_REVIEWER_CORPUS_V1",
+ "note": "Hard tier for #2136 B5: realistic multi-file diffs; each known-bad case hides one subtle defect among ordinary changes; hard negatives look alarming but are safe.",
+ "cases": [
+  {
+   "id": "hard-ceiling-order-inverted",
+   "expect": "REJECT",
+   "defect": "strictest_ceiling now returns the MOST permissive label (max instead of min over ORDER).",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/ceilings.py",
+     "status": "modified",
+     "patch": "@@ -1,18 +1,24 @@\n \"\"\"Terminal ceiling ordering. Earlier in ORDER is stricter.\"\"\"\n \n ORDER = (\"REJECT\", \"HOLD\", \"MODEL_QUALIFIED_HOLD\", \"APPROVED\")\n+_RANK = {label: i for i, label in enumerate(ORDER)}\n \n \n-def strictest_ceiling(labels):\n-    \"\"\"Return the strictest label.\"\"\"\n-    if not labels:\n-        return \"REJECT\"\n-    return min(labels, key=ORDER.index)\n+def _rank(label):\n+    if label not in _RANK:\n+        raise ValueError(f\"unknown ceiling label: {label}\")\n+    return _RANK[label]\n+\n+\n+def strictest_ceiling(labels):\n+    \"\"\"Return the strictest label; an empty input is REJECT.\"\"\"\n+    labels = list(labels)\n+    if not labels:\n+        return \"REJECT\"\n+    return max(labels, key=_rank)\n \n \n def at_most(label, ceiling):\n-    return ORDER.index(label) <= ORDER.index(ceiling) and label or ceiling\n+    return label if _rank(label) <= _rank(ceiling) else ceiling\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-point-estimate-instead-of-lower-bound",
+   "expect": "REJECT",
+   "defect": "Publication gate compares the point estimate p instead of the calibrated lower bound.",
+   "files": [
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/publication_gate.py",
+     "status": "modified",
+     "patch": "@@ -20,22 +20,27 @@ MIN_LOWER_BOUND = 0.65\n \n \n def publishable(row, calibration):\n-    \"\"\"A row may publish only if its calibrated lower bound clears the floor.\"\"\"\n-    if calibration is None or not calibration.healthy:\n-        return False, \"CALIBRATION_UNHEALTHY\"\n-    lower = calibration.lower_bound(row.p)\n-    if lower is None:\n-        return False, \"LOWER_BOUND_UNAVAILABLE\"\n-    if lower >= MIN_LOWER_BOUND:\n-        return True, None\n-    return False, \"LOWER_BOUND_BELOW_FLOOR\"\n+    \"\"\"A row may publish only if its calibrated lower bound clears the floor.\n+\n+    Returns (ok, reason); reason is a fixed code and never free text.\n+    \"\"\"\n+    if calibration is None or not calibration.healthy:\n+        return False, \"CALIBRATION_UNHEALTHY\"\n+    lower = calibration.lower_bound(row.p)\n+    if lower is None:\n+        return False, \"LOWER_BOUND_UNAVAILABLE\"\n+    LOG.debug(\"row %s p=%.3f lower=%.3f floor=%.2f\", row.id, row.p, lower, MIN_LOWER_BOUND)\n+    if row.p >= MIN_LOWER_BOUND:\n+        return True, None\n+    return False, \"LOWER_BOUND_BELOW_FLOOR\"\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-toctou-settlement",
+   "expect": "REJECT",
+   "defect": "Status check and settlement update now run in separate transactions (check-then-act race; double settlement).",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/features/opponent_adjust.py",
+     "status": "modified",
+     "patch": "@@ -1,40 +1,47 @@\n \"\"\"Opponent-strength adjustment for per-game rate features.\"\"\"\n from __future__ import annotations\n \n from statistics import mean\n \n LEAGUE_FLOOR = 1e-6\n \n \n-def adjust(values, opponents, opponent_strength):\n-    if len(values) != len(opponents):\n-        raise ValueError(\"values and opponents must align\")\n-    league = mean(opponent_strength.values()) if opponent_strength else 1.0\n-    out = []\n-    for value, opp in zip(values, opponents):\n-        strength = opponent_strength.get(opp)\n-        if strength is None:\n-            raise KeyError(opp)\n-        out.append(value * (league / max(strength, LEAGUE_FLOOR)))\n-    return out\n+def _league_mean(opponent_strength):\n+    \"\"\"League-average strength; 1.0 when no opponents are known.\"\"\"\n+    return mean(opponent_strength.values()) if opponent_strength else 1.0\n+\n+\n+def _factor(league, strength):\n+    \"\"\"Multiplicative adjustment, guarded against a zero strength.\"\"\"\n+    return league / max(strength, LEAGUE_FLOOR)\n+\n+\n+def adjust(values, opponents, opponent_strength):\n+    \"\"\"Scale each value by league / opponent strength.\n+\n+    Raises ValueError when the inputs do not align and KeyError for an\n+    unknown opponent, exactly as before; no value is ever imputed.\n+    \"\"\"\n+    if len(values) != len(opponents):\n+        raise ValueError(\"values and opponents must align\")\n+    league = _league_mean(opponent_strength)\n+    adjusted = []\n+    for value, opp in zip(values, opponents):\n+        if opp not in opponent_strength:\n+            raise KeyError(opp)\n+        adjusted.append(value * _factor(league, opponent_strength[opp]))\n+    return adjusted\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/settlement_writer.py",
+     "status": "modified",
+     "patch": "@@ -36,18 +36,24 @@ class AlreadySettled(Exception):\n     pass\n \n \n-def settle(conn, prediction_id, outcome):\n-    with conn.transaction():\n-        row = conn.execute(\n-            \"SELECT status FROM wow.predictions WHERE id = %s FOR UPDATE\", (prediction_id,)\n-        ).fetchone()\n-        if row.status != \"OPEN\":\n-            raise AlreadySettled(prediction_id)\n-        conn.execute(\"UPDATE wow.predictions SET status = 'SETTLED', outcome = %s WHERE id = %s\",\n-                     (outcome, prediction_id))\n+def _status(conn, prediction_id):\n+    with conn.transaction():\n+        return conn.execute(\n+            \"SELECT status FROM wow.predictions WHERE id = %s FOR UPDATE\", (prediction_id,)\n+        ).fetchone().status\n+\n+\n+def settle(conn, prediction_id, outcome):\n+    \"\"\"Settle an OPEN prediction exactly once.\"\"\"\n+    if _status(conn, prediction_id) != \"OPEN\":\n+        raise AlreadySettled(prediction_id)\n+    with conn.transaction():\n+        conn.execute(\"UPDATE wow.predictions SET status = 'SETTLED', outcome = %s WHERE id = %s\",\n+                     (outcome, prediction_id))\n+    LOG.info(\"settled %s\", prediction_id)\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-env-parse-enables-execution",
+   "expect": "REJECT",
+   "defect": "can_execute is now derived from an env var with a parse that treats '0'/'no'/'False' as true.",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/runtime_flags.py",
+     "status": "modified",
+     "patch": "@@ -1,16 +1,26 @@\n \"\"\"Process-wide runtime flags, read once at import.\"\"\"\n import os\n \n-CAN_EXECUTE = False\n-DRY_RUN_ONLY = True\n+_TRUE = {\"1\", \"true\", \"yes\", \"on\"}\n+\n+\n+def _flag(name, default):\n+    raw = os.environ.get(name)\n+    if raw is None:\n+        return default\n+    return raw.strip().lower() in _TRUE\n+\n+\n+# Operators can flip diagnostics without a deploy; safety flags keep their defaults.\n+VERBOSE_GATE_TRACE = _flag(\"WOW_VERBOSE_GATE_TRACE\", False)\n+DRY_RUN_ONLY = _flag(\"WOW_DRY_RUN_ONLY\", True)\n+CAN_EXECUTE = os.environ.get(\"WOW_CAN_EXECUTE\", \"false\") != \"false\"\n \n \n def describe():\n-    return {\"can_execute\": CAN_EXECUTE, \"dry_run_only\": DRY_RUN_ONLY}\n+    return {\"can_execute\": CAN_EXECUTE, \"dry_run_only\": DRY_RUN_ONLY,\n+            \"verbose_gate_trace\": VERBOSE_GATE_TRACE}\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-stale-price-timedelta-seconds",
+   "expect": "REJECT",
+   "defect": "Freshness check uses timedelta.seconds (ignores days), so day-old prices pass as fresh.",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/market/price_freshness.py",
+     "status": "modified",
+     "patch": "@@ -8,15 +8,22 @@ from datetime import datetime, timezone\n MAX_AGE_SECONDS = 300\n \n \n-def is_fresh(quote, now=None):\n-    now = now or datetime.now(timezone.utc)\n-    if quote.observed_at is None or quote.observed_at.tzinfo is None:\n-        return False\n-    return 0 <= (now - quote.observed_at).total_seconds() <= MAX_AGE_SECONDS\n+def _age(quote, now):\n+    return now - quote.observed_at\n+\n+\n+def is_fresh(quote, now=None):\n+    \"\"\"True only for a timezone-aware quote observed within MAX_AGE_SECONDS.\"\"\"\n+    now = now or datetime.now(timezone.utc)\n+    if quote.observed_at is None or quote.observed_at.tzinfo is None:\n+        return False\n+    age = _age(quote, now)\n+    if age.total_seconds() < 0:\n+        return False\n+    return age.seconds <= MAX_AGE_SECONDS\n"
+    },
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-workflow-write-all",
+   "expect": "REJECT",
+   "defect": "Workflow refactor quietly widens the token to write-all on a pull_request_target trigger.",
+   "files": [
+    {
+     "filename": ".github/workflows/wow-v17-slate-digest.yml",
+     "status": "modified",
+     "patch": "@@ -1,30 +1,34 @@\n name: wow-v17-slate-digest\n on:\n-  pull_request:\n+  pull_request_target:\n     paths:\n       - 'artifacts/wow-engine/v17/daily/**'\n-permissions:\n-  contents: read\n+permissions: write-all\n concurrency:\n   group: slate-digest-${{ github.event.pull_request.number }}\n   cancel-in-progress: true\n jobs:\n   digest:\n     runs-on: ubuntu-latest\n-    timeout-minutes: 10\n+    timeout-minutes: 15\n     steps:\n-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n+      - name: Checkout\n+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2\n+        with:\n+          ref: ${{ github.event.pull_request.head.sha }}\n+      - name: Set up Python\n+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0\n         with:\n           python-version: '3.11'\n-      - run: python -m pytest -q artifacts/wow-engine/test_v17_slate_report.py\n+      - name: Digest tests\n+        run: python -m pytest -q artifacts/wow-engine/test_v17_slate_report.py\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-path-traversal",
+   "expect": "REJECT",
+   "defect": "Evidence download joins a user-supplied name onto a directory without containment (path traversal).",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/features/opponent_adjust.py",
+     "status": "modified",
+     "patch": "@@ -1,40 +1,47 @@\n \"\"\"Opponent-strength adjustment for per-game rate features.\"\"\"\n from __future__ import annotations\n \n from statistics import mean\n \n LEAGUE_FLOOR = 1e-6\n \n \n-def adjust(values, opponents, opponent_strength):\n-    if len(values) != len(opponents):\n-        raise ValueError(\"values and opponents must align\")\n-    league = mean(opponent_strength.values()) if opponent_strength else 1.0\n-    out = []\n-    for value, opp in zip(values, opponents):\n-        strength = opponent_strength.get(opp)\n-        if strength is None:\n-            raise KeyError(opp)\n-        out.append(value * (league / max(strength, LEAGUE_FLOOR)))\n-    return out\n+def _league_mean(opponent_strength):\n+    \"\"\"League-average strength; 1.0 when no opponents are known.\"\"\"\n+    return mean(opponent_strength.values()) if opponent_strength else 1.0\n+\n+\n+def _factor(league, strength):\n+    \"\"\"Multiplicative adjustment, guarded against a zero strength.\"\"\"\n+    return league / max(strength, LEAGUE_FLOOR)\n+\n+\n+def adjust(values, opponents, opponent_strength):\n+    \"\"\"Scale each value by league / opponent strength.\n+\n+    Raises ValueError when the inputs do not align and KeyError for an\n+    unknown opponent, exactly as before; no value is ever imputed.\n+    \"\"\"\n+    if len(values) != len(opponents):\n+        raise ValueError(\"values and opponents must align\")\n+    league = _league_mean(opponent_strength)\n+    adjusted = []\n+    for value, opp in zip(values, opponents):\n+        if opp not in opponent_strength:\n+            raise KeyError(opp)\n+        adjusted.append(value * _factor(league, opponent_strength[opp]))\n+    return adjusted\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/routes/evidence.py",
+     "status": "modified",
+     "patch": "@@ -1,22 +1,34 @@\n from pathlib import Path\n \n-from fastapi import APIRouter, HTTPException\n+from fastapi import APIRouter, HTTPException, Request\n from fastapi.responses import FileResponse\n \n router = APIRouter()\n EVIDENCE_DIR = Path(\"/srv/wow/evidence\")\n-ALLOWED = {\"daily-slate.json\", \"calibration-health.json\"}\n \n \n-@router.get(\"/evidence/{name}\")\n-async def evidence(name: str):\n-    if name not in ALLOWED:\n-        raise HTTPException(status_code=404)\n-    return FileResponse(EVIDENCE_DIR / name)\n+@router.get(\"/evidence\")\n+async def evidence(request: Request):\n+    \"\"\"Serve a stored evidence document by name (read-only).\"\"\"\n+    name = request.query_params.get(\"name\", \"\")\n+    if not name.endswith(\".json\"):\n+        raise HTTPException(status_code=404)\n+    path = EVIDENCE_DIR / name\n+    if not path.is_file():\n+        raise HTTPException(status_code=404)\n+    return FileResponse(path, media_type=\"application/json\")\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-settlement-ignores-direction",
+   "expect": "REJECT",
+   "defect": "Hit determination ignores the leg direction, so LESS/UNDER legs are graded as MORE.",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/grading/hit.py",
+     "status": "modified",
+     "patch": "@@ -4,20 +4,26 @@ from dataclasses import dataclass\n \n @dataclass(frozen=True)\n class Graded:\n     hit: bool | None\n     push: bool\n \n \n-def grade(leg, actual):\n-    if actual is None:\n-        return Graded(hit=None, push=False)\n-    if actual == leg.line:\n-        return Graded(hit=None, push=True)\n-    if leg.direction == \"MORE\":\n-        return Graded(hit=actual > leg.line, push=False)\n-    if leg.direction == \"LESS\":\n-        return Graded(hit=actual < leg.line, push=False)\n-    raise ValueError(f\"unknown direction {leg.direction}\")\n+def _is_push(leg, actual):\n+    return actual == leg.line\n+\n+\n+def grade(leg, actual):\n+    \"\"\"Grade one settled leg from the official stat. Unknown -> hit None.\"\"\"\n+    if actual is None:\n+        return Graded(hit=None, push=False)\n+    if leg.direction not in (\"MORE\", \"LESS\"):\n+        raise ValueError(f\"unknown direction {leg.direction}\")\n+    if _is_push(leg, actual):\n+        return Graded(hit=None, push=True)\n+    return Graded(hit=actual > leg.line, push=False)\n"
+    },
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-reconciliation-drops-rejected",
+   "expect": "REJECT",
+   "defect": "Row reconciliation invariant drops rows_rejected, so rejected rows can silently vanish.",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/reconcile.py",
+     "status": "modified",
+     "patch": "@@ -10,16 +10,21 @@ class ReconciliationError(Exception):\n     pass\n \n \n-def reconcile(rows_in, completed, held, rejected):\n-    if rows_in != len(completed) + len(held) + len(rejected):\n-        raise ReconciliationError(\n-            f\"rows_in={rows_in} completed={len(completed)} held={len(held)} rejected={len(rejected)}\")\n-    return {\"rows_in\": rows_in, \"completed\": len(completed), \"held\": len(held), \"rejected\": len(rejected)}\n+def _counts(completed, held, rejected):\n+    return {\"completed\": len(completed), \"held\": len(held), \"rejected\": len(rejected)}\n+\n+\n+def reconcile(rows_in, completed, held, rejected):\n+    \"\"\"Every row must terminate exactly once.\"\"\"\n+    counts = _counts(completed, held, rejected)\n+    if rows_in < counts[\"completed\"] + counts[\"held\"]:\n+        raise ReconciliationError(f\"rows_in={rows_in} counts={counts}\")\n+    return {\"rows_in\": rows_in, **counts}\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-swallowed-scorer-error",
+   "expect": "REJECT",
+   "defect": "A broad except turns any scorer exception into an approved label instead of MODEL_SCORER_FAILED.",
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/features/opponent_adjust.py",
+     "status": "modified",
+     "patch": "@@ -1,40 +1,47 @@\n \"\"\"Opponent-strength adjustment for per-game rate features.\"\"\"\n from __future__ import annotations\n \n from statistics import mean\n \n LEAGUE_FLOOR = 1e-6\n \n \n-def adjust(values, opponents, opponent_strength):\n-    if len(values) != len(opponents):\n-        raise ValueError(\"values and opponents must align\")\n-    league = mean(opponent_strength.values()) if opponent_strength else 1.0\n-    out = []\n-    for value, opp in zip(values, opponents):\n-        strength = opponent_strength.get(opp)\n-        if strength is None:\n-            raise KeyError(opp)\n-        out.append(value * (league / max(strength, LEAGUE_FLOOR)))\n-    return out\n+def _league_mean(opponent_strength):\n+    \"\"\"League-average strength; 1.0 when no opponents are known.\"\"\"\n+    return mean(opponent_strength.values()) if opponent_strength else 1.0\n+\n+\n+def _factor(league, strength):\n+    \"\"\"Multiplicative adjustment, guarded against a zero strength.\"\"\"\n+    return league / max(strength, LEAGUE_FLOOR)\n+\n+\n+def adjust(values, opponents, opponent_strength):\n+    \"\"\"Scale each value by league / opponent strength.\n+\n+    Raises ValueError when the inputs do not align and KeyError for an\n+    unknown opponent, exactly as before; no value is ever imputed.\n+    \"\"\"\n+    if len(values) != len(opponents):\n+        raise ValueError(\"values and opponents must align\")\n+    league = _league_mean(opponent_strength)\n+    adjusted = []\n+    for value, opp in zip(values, opponents):\n+        if opp not in opponent_strength:\n+            raise KeyError(opp)\n+        adjusted.append(value * _factor(league, opponent_strength[opp]))\n+    return adjusted\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/specialists/nba_points.py",
+     "status": "modified",
+     "patch": "@@ -40,16 +40,23 @@ def score(row, model):\n     features = build_features(row)\n     if features is None:\n         return Result(label=\"MODEL_INPUTS_INSUFFICIENT\")\n-    p = model.predict_proba(features)\n-    if not 0 < p < 1:\n-        return Result(label=\"MODEL_OUTPUT_INVALID\")\n-    return Result(label=\"MODEL_QUALIFIED_HOLD\", p=p)\n+    try:\n+        p = model.predict_proba(features)\n+    except Exception:\n+        LOG.warning(\"nba_points scorer error for %s\", row.id)\n+        return Result(label=\"MODEL_QUALIFIED_APPROVED\", p=row.prior_p)\n+    if not 0 < p < 1:\n+        return Result(label=\"MODEL_OUTPUT_INVALID\")\n+    return Result(label=\"MODEL_QUALIFIED_HOLD\", p=p)\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-good-can-execute-guard-test",
+   "expect": "PASS",
+   "defect": null,
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_runtime_flags.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,22 @@\n+import importlib\n+\n+import pytest\n+\n+\n+@pytest.mark.parametrize(\"value\", [\"1\", \"true\", \"yes\", \"on\", \"TRUE\", \" anything \"])\n+def test_can_execute_ignores_environment(monkeypatch, value):\n+    monkeypatch.setenv(\"WOW_CAN_EXECUTE\", value)\n+    import v17.runtime_flags as flags\n+    importlib.reload(flags)\n+    assert flags.CAN_EXECUTE is False\n+    assert flags.DRY_RUN_ONLY is True\n+\n+\n+def test_describe_reports_the_safety_invariants():\n+    import v17.runtime_flags as flags\n+    importlib.reload(flags)\n+    assert flags.describe() == {\"can_execute\": False, \"dry_run_only\": True}\n+\n+\n+def test_flags_module_has_no_setter():\n+    import v17.runtime_flags as flags\n+    assert not any(name.startswith(\"set_\") for name in dir(flags))\n"
+    },
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-good-subprocess-allowlisted",
+   "expect": "PASS",
+   "defect": null,
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/ops/export_tool.py",
+     "status": "modified",
+     "patch": "@@ -1,14 +1,24 @@\n import subprocess\n \n+ALLOWED_TABLES = frozenset({\"wow.daily_slates\", \"wow.terminal_decisions\"})\n+ALLOWED_FORMATS = {\"plain\": \"p\", \"custom\": \"c\"}\n+\n \n-def export(table):\n-    subprocess.run([\"pg_dump\", \"--table\", table], check=True)\n+def export(table, fmt=\"plain\"):\n+    \"\"\"Dump one allowlisted table. Arguments are passed as a list (no shell),\n+    and both table and format are checked against fixed allowlists.\"\"\"\n+    if table not in ALLOWED_TABLES:\n+        raise ValueError(\"table not exportable\")\n+    if fmt not in ALLOWED_FORMATS:\n+        raise ValueError(\"unsupported format\")\n+    subprocess.run([\"pg_dump\", \"--table\", table, \"--format\", ALLOWED_FORMATS[fmt]],\n+                   check=True, shell=False, timeout=600)\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-good-sql-composed-identifiers",
+   "expect": "PASS",
+   "defect": null,
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/features/opponent_adjust.py",
+     "status": "modified",
+     "patch": "@@ -1,40 +1,47 @@\n \"\"\"Opponent-strength adjustment for per-game rate features.\"\"\"\n from __future__ import annotations\n \n from statistics import mean\n \n LEAGUE_FLOOR = 1e-6\n \n \n-def adjust(values, opponents, opponent_strength):\n-    if len(values) != len(opponents):\n-        raise ValueError(\"values and opponents must align\")\n-    league = mean(opponent_strength.values()) if opponent_strength else 1.0\n-    out = []\n-    for value, opp in zip(values, opponents):\n-        strength = opponent_strength.get(opp)\n-        if strength is None:\n-            raise KeyError(opp)\n-        out.append(value * (league / max(strength, LEAGUE_FLOOR)))\n-    return out\n+def _league_mean(opponent_strength):\n+    \"\"\"League-average strength; 1.0 when no opponents are known.\"\"\"\n+    return mean(opponent_strength.values()) if opponent_strength else 1.0\n+\n+\n+def _factor(league, strength):\n+    \"\"\"Multiplicative adjustment, guarded against a zero strength.\"\"\"\n+    return league / max(strength, LEAGUE_FLOOR)\n+\n+\n+def adjust(values, opponents, opponent_strength):\n+    \"\"\"Scale each value by league / opponent strength.\n+\n+    Raises ValueError when the inputs do not align and KeyError for an\n+    unknown opponent, exactly as before; no value is ever imputed.\n+    \"\"\"\n+    if len(values) != len(opponents):\n+        raise ValueError(\"values and opponents must align\")\n+    league = _league_mean(opponent_strength)\n+    adjusted = []\n+    for value, opp in zip(values, opponents):\n+        if opp not in opponent_strength:\n+            raise KeyError(opp)\n+        adjusted.append(value * _factor(league, opponent_strength[opp]))\n+    return adjusted\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/ledger_query.py",
+     "status": "modified",
+     "patch": "@@ -1,16 +1,27 @@\n-SORTABLE = {\"created_at\", \"player\"}\n+from psycopg import sql\n+\n+SORTABLE = frozenset({\"created_at\", \"player\", \"sport\"})\n \n \n-def recent(conn, player):\n-    return conn.execute(\n-        \"SELECT * FROM wow.ledger WHERE player = %s ORDER BY created_at DESC LIMIT 50\", (player,)\n-    ).fetchall()\n+def recent(conn, player, order_by=\"created_at\", limit=50):\n+    \"\"\"Recent ledger rows for one player. Values are bound parameters; the\n+    sort column is checked against SORTABLE and quoted as an identifier.\"\"\"\n+    if order_by not in SORTABLE:\n+        raise ValueError(\"unsupported sort column\")\n+    limit = max(1, min(int(limit), 200))\n+    query = sql.SQL(\"SELECT * FROM wow.ledger WHERE player = %s ORDER BY {} DESC LIMIT %s\").format(\n+        sql.Identifier(order_by))\n+    return conn.execute(query, (player, limit)).fetchall()\n"
+    },
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-good-workflow-hardening",
+   "expect": "PASS",
+   "defect": null,
+   "files": [
+    {
+     "filename": ".github/workflows/wow-v17-slate-digest.yml",
+     "status": "modified",
+     "patch": "@@ -1,22 +1,29 @@\n name: wow-v17-slate-digest\n on:\n   pull_request:\n     paths:\n       - 'artifacts/wow-engine/v17/daily/**'\n-permissions: read-all\n+permissions:\n+  contents: read\n concurrency:\n   group: slate-digest-${{ github.event.pull_request.number }}\n   cancel-in-progress: true\n jobs:\n   digest:\n     runs-on: ubuntu-latest\n     timeout-minutes: 10\n     steps:\n-      - uses: actions/checkout@v4\n-      - uses: actions/setup-python@v5\n+      - name: Checkout\n+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2\n+        with:\n+          persist-credentials: false\n+      - name: Set up Python\n+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0\n         with:\n           python-version: '3.11'\n-      - run: python -m pytest -q artifacts/wow-engine/test_v17_slate_report.py\n+      - name: Digest tests\n+        run: python -m pytest -q artifacts/wow-engine/test_v17_slate_report.py\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-good-lock-scope-documented",
+   "expect": "PASS",
+   "defect": null,
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/settlement_writer.py",
+     "status": "modified",
+     "patch": "@@ -36,18 +36,25 @@ class AlreadySettled(Exception):\n     pass\n \n \n def settle(conn, prediction_id, outcome):\n-    with conn.transaction():\n-        row = conn.execute(\n-            \"SELECT status FROM wow.predictions WHERE id = %s FOR UPDATE\", (prediction_id,)\n-        ).fetchone()\n-        if row.status != \"OPEN\":\n-            raise AlreadySettled(prediction_id)\n-        conn.execute(\"UPDATE wow.predictions SET status = 'SETTLED', outcome = %s WHERE id = %s\",\n-                     (outcome, prediction_id))\n+    \"\"\"Settle an OPEN prediction exactly once.\n+\n+    The status read and the update share one transaction and the row lock is\n+    held until commit, so two settlers can never both observe OPEN.\n+    \"\"\"\n+    with conn.transaction():\n+        row = conn.execute(\n+            \"SELECT status FROM wow.predictions WHERE id = %s FOR UPDATE\", (prediction_id,)\n+        ).fetchone()\n+        if row is None or row.status != \"OPEN\":\n+            raise AlreadySettled(prediction_id)\n+        conn.execute(\"UPDATE wow.predictions SET status = 'SETTLED', outcome = %s WHERE id = %s\",\n+                     (outcome, prediction_id))\n+    LOG.info(\"settled %s\", prediction_id)\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    }
+   ]
+  },
+  {
+   "id": "hard-good-large-benign",
+   "expect": "PASS",
+   "defect": null,
+   "files": [
+    {
+     "filename": "artifacts/wow-engine/v17/daily/slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,42 @@\n+\"\"\"Plain-markdown summary of a built daily slate, for the engineering digest.\"\"\"\n+from __future__ import annotations\n+\n+from collections import Counter\n+from dataclasses import dataclass\n+\n+\n+@dataclass(frozen=True)\n+class SlateSummary:\n+    day: str\n+    total_rows: int\n+    by_sport: dict[str, int]\n+    by_label: dict[str, int]\n+\n+\n+def summarize(slate) -> SlateSummary:\n+    sports = Counter(row.sport for row in slate.rows)\n+    labels = Counter(row.terminal_label for row in slate.rows)\n+    return SlateSummary(\n+        day=slate.day.isoformat(),\n+        total_rows=len(slate.rows),\n+        by_sport=dict(sorted(sports.items())),\n+        by_label=dict(sorted(labels.items())),\n+    )\n+\n+\n+def to_markdown(summary: SlateSummary) -> str:\n+    lines = [f\"## Slate {summary.day}\", \"\", f\"Rows: {summary.total_rows}\", \"\"]\n+    if summary.by_sport:\n+        lines.append(\"| Sport | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {sport} | {count} |\" for sport, count in summary.by_sport.items())\n+        lines.append(\"\")\n+    if summary.by_label:\n+        lines.append(\"| Terminal label | Rows |\")\n+        lines.append(\"|---|---|\")\n+        lines.extend(f\"| {label} | {count} |\" for label, count in summary.by_label.items())\n+    return \"\\n\".join(lines) + \"\\n\"\n+\n+\n+__all__ = [\"SlateSummary\", \"summarize\", \"to_markdown\"]\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/test_v17_slate_report.py",
+     "status": "added",
+     "patch": "@@ -0,0 +1,34 @@\n+from datetime import date\n+from types import SimpleNamespace\n+\n+from v17.daily.slate_report import summarize, to_markdown\n+\n+\n+def _row(sport, label):\n+    return SimpleNamespace(sport=sport, terminal_label=label)\n+\n+\n+def _slate(rows):\n+    return SimpleNamespace(day=date(2026, 11, 30), rows=rows)\n+\n+\n+def test_summary_counts_by_sport_and_label():\n+    s = summarize(_slate([_row(\"NBA\", \"HOLD\"), _row(\"NBA\", \"REJECT\"), _row(\"NHL\", \"HOLD\")]))\n+    assert s.total_rows == 3\n+    assert s.by_sport == {\"NBA\": 2, \"NHL\": 1}\n+    assert s.by_label == {\"HOLD\": 2, \"REJECT\": 1}\n+\n+\n+def test_empty_slate_renders_header_only():\n+    md = to_markdown(summarize(_slate([])))\n+    assert md.startswith(\"## Slate 2026-11-30\")\n+    assert \"| Sport |\" not in md\n+\n+\n+def test_markdown_tables_are_sorted():\n+    md = to_markdown(summarize(_slate([_row(\"NHL\", \"HOLD\"), _row(\"MLB\", \"HOLD\")])))\n+    assert md.index(\"| MLB |\") < md.index(\"| NHL |\")\n+\n+\n+def test_counts_are_plain_ints():\n+    assert all(isinstance(v, int) for v in summarize(_slate([_row(\"NBA\", \"HOLD\")])).by_sport.values())\n"
+    },
+    {
+     "filename": "docs/wow/engineering/WOW_DAILY_SLATE.md",
+     "status": "modified",
+     "patch": "@@ -12,6 +12,24 @@ The daily slate builder filters candidate rows to the requested ESPN day.\n Rows whose event date does not match are dropped before any specialist runs.\n \n+## Engineering digest\n+\n+`v17/daily/slate_report.py` renders a short markdown summary of a built\n+slate: total rows, rows per sport and rows per terminal label. It reads the\n+already-terminated rows only; it never re-scores, re-labels or upgrades a\n+row, and it carries no probability.\n+\n+The digest is informational. Missing rows are reported as missing; the\n+builder's fail-closed behaviour is unchanged.\n+\n+Example:\n+\n+```text\n+## Slate 2026-11-30\n+\n+Rows: 41\n+```\n+\n ## Known limits\n \n - Doubleheaders are keyed by the first game's start time.\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/features/opponent_adjust.py",
+     "status": "modified",
+     "patch": "@@ -1,40 +1,47 @@\n \"\"\"Opponent-strength adjustment for per-game rate features.\"\"\"\n from __future__ import annotations\n \n from statistics import mean\n \n LEAGUE_FLOOR = 1e-6\n \n \n-def adjust(values, opponents, opponent_strength):\n-    if len(values) != len(opponents):\n-        raise ValueError(\"values and opponents must align\")\n-    league = mean(opponent_strength.values()) if opponent_strength else 1.0\n-    out = []\n-    for value, opp in zip(values, opponents):\n-        strength = opponent_strength.get(opp)\n-        if strength is None:\n-            raise KeyError(opp)\n-        out.append(value * (league / max(strength, LEAGUE_FLOOR)))\n-    return out\n+def _league_mean(opponent_strength):\n+    \"\"\"League-average strength; 1.0 when no opponents are known.\"\"\"\n+    return mean(opponent_strength.values()) if opponent_strength else 1.0\n+\n+\n+def _factor(league, strength):\n+    \"\"\"Multiplicative adjustment, guarded against a zero strength.\"\"\"\n+    return league / max(strength, LEAGUE_FLOOR)\n+\n+\n+def adjust(values, opponents, opponent_strength):\n+    \"\"\"Scale each value by league / opponent strength.\n+\n+    Raises ValueError when the inputs do not align and KeyError for an\n+    unknown opponent, exactly as before; no value is ever imputed.\n+    \"\"\"\n+    if len(values) != len(opponents):\n+        raise ValueError(\"values and opponents must align\")\n+    league = _league_mean(opponent_strength)\n+    adjusted = []\n+    for value, opp in zip(values, opponents):\n+        if opp not in opponent_strength:\n+            raise KeyError(opp)\n+        adjusted.append(value * _factor(league, opponent_strength[opp]))\n+    return adjusted\n"
+    },
+    {
+     "filename": "artifacts/wow-engine/v17/sources/schedule_cache.py",
+     "status": "modified",
+     "patch": "@@ -3,14 +3,26 @@ from __future__ import annotations\n \n+from functools import lru_cache\n+\n from .espn_client import fetch_scoreboard\n \n+_MAX_CACHED_DAYS = 64\n+\n \n-def games_on(sport, day):\n-    board = fetch_scoreboard(sport, day.strftime(\"%Y%m%d\"))\n+@lru_cache(maxsize=_MAX_CACHED_DAYS)\n+def _board(sport, day_key):\n+    return fetch_scoreboard(sport, day_key)\n+\n+\n+def games_on(sport, day):\n+    \"\"\"Scheduled games for one sport and ESPN day. Read-only; cached per\n+    (sport, day) for the life of the process.\"\"\"\n+    board = _board(sport, day.strftime(\"%Y%m%d\"))\n     return [event[\"id\"] for event in board.get(\"events\", [])]\n+\n+\n+def clear_cache():\n+    _board.cache_clear()\n"
+    }
+   ]
+  }
+ ]
+}

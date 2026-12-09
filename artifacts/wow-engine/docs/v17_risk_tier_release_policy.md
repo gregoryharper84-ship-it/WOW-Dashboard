@@ -1,0 +1,7 @@
+# #2136 current-main integration candidate
+
+Supersedes the stale November #2721 patch; preserves the current provider-advisory QA and existing native regressions. The existing protected-main QA and Release decision artifact now includes a deterministic risk-tier observation derived from the current gather() transport. The selector is reused from #3112, not imported from an experiment at runtime. Unknown paths escalate; no Tier 1 application paths are pre-authorized. Native checks and genuine security REJECT remain binding. The existing owner/trust-root approval path is unchanged. 
+
+The staged enforcement seam is disabled pending exact-head review and current/historical shadow acceptance. It is not an activated ruleset or merge permission. Tier 2 requires a separately reviewed authorization design before enabling enforcement globally; the candidate currently holds high-risk changes under enforcement rather than accidentally clearing them. The active GitHub ruleset must be separately verified and updated through authorized administration to enforce the new check; no such modification is in this PR. Statistical registry certification, publication and can_execute=false are unchanged. 
+
+Test: python -m pytest -q artifacts/wow-engine/test_v17_risk_tier_release_policy.py. Existing QA/Release regressions remain mandatory.
