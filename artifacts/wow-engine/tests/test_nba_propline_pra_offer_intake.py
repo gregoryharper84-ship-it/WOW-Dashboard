@@ -74,6 +74,7 @@ class _Result:
 class _Query:
     def __init__(self, table, op, payload=None):
         self.table, self.op, self.payload, self.filters = table, op, payload, []
+        self._order, self._limit = None, None
 
     def select(self, _cols):
         return self
@@ -82,7 +83,12 @@ class _Query:
         self.filters.append((column, value))
         return self
 
-    def limit(self, _n):
+    def order(self, column, desc=False):
+        self._order = (column, desc)
+        return self
+
+    def limit(self, n):
+        self._limit = n
         return self
 
     def execute(self):
@@ -91,6 +97,11 @@ class _Query:
             self.table.upserts += 1
             return _Result([self.payload])
         rows = [r for r in self.table.rows.values() if all(r.get(c) == v for c, v in self.filters)]
+        if self._order:
+            key, desc = self._order
+            rows.sort(key=lambda row: row[key], reverse=desc)
+        if self._limit is not None:
+            rows = rows[:self._limit]
         if self.table.corrupt_readback and ("source_snapshot_id", rows[0]["source_snapshot_id"] if rows else None) in self.filters:
             rows = [{**rows[0], "line": 99.5}]
         return _Result(deepcopy(rows))
@@ -417,3 +428,58 @@ def test_daily_pass_without_permit_touches_nothing(monkeypatch):
     out = intake.capture_nba_pra_offer(_NoDB(), fetch=_fetcher(calls=calls), environ={probe.KEY_ENV: KEY},
                                        clock=lambda: NOW, log=lambda _s: None)
     assert out["status"] == "PROPLINE_NBA_PROP_SOURCE_USE_NOT_AUTHORIZED" and calls == []
+
+
+def _confirmed_lineup(since):
+    lineups = deepcopy(LINEUPS)
+    lineup_player = lineups["games"][0]["teams"][0]["players"][0]
+    lineup_player.update(status="confirmed", since=_z(since))
+    return lineups
+
+
+def test_fresh_confirmed_starter_creates_new_snapshot_without_rewriting_provisional():
+    first_at = NOW - timedelta(minutes=2)
+    db, first = _run(clock_at=first_at)
+    first_id = first["capture"]["source_snapshot_id"]
+    first_row = deepcopy(db.snapshots.rows[first_id])
+    assert first_row["blockers"] == ["PLAYER_AVAILABILITY_RECHECK_REQUIRED"]
+    clear_interactive_runtime_caches()
+    db, second = _run(db, lineups=_confirmed_lineup(NOW - timedelta(minutes=1)))
+    assert second["status"] == "READBACK_VERIFIED"
+    second_id = second["capture"]["source_snapshot_id"]
+    assert second_id != first_id and db.snapshots.upserts == 2
+    assert db.snapshots.rows[first_id] == first_row
+    assert db.snapshots.rows[second_id]["blockers"] == []
+    assert db.snapshots.rows[second_id]["role_status"]["availability"]["basis"] == "CONFIRMED_STARTER"
+    assert db.snapshots.rows[second_id]["can_execute"] is False
+    clear_interactive_runtime_caches()
+    db, third = _run(db, lineups=_confirmed_lineup(NOW - timedelta(minutes=1)))
+    assert third["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 2
+
+
+@pytest.mark.parametrize("change", ["old_since", "different_book", "other_hold", "wrong_player"])
+def test_confirmation_does_not_clear_conflicting_or_other_held_evidence(change):
+    db, first = _run(clock_at=NOW - timedelta(minutes=2))
+    prior = db.snapshots.rows[first["capture"]["source_snapshot_id"]]
+    since = NOW - timedelta(minutes=1)
+    if change == "old_since":
+        since = NOW - timedelta(minutes=3)
+    elif change == "different_book":
+        prior["opportunity_ledger"]["quoted_offer"]["book"] = "other"
+    elif change == "other_hold":
+        prior["blockers"].append("UNRELATED_HOLD")
+    elif change == "wrong_player":
+        prior["role_status"]["availability"]["athlete_id"] = "999"
+    before = deepcopy(prior)
+    clear_interactive_runtime_caches()
+    db, second = _run(db, lineups=_confirmed_lineup(since))
+    assert second["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 1
+    assert db.snapshots.rows[first["capture"]["source_snapshot_id"]] == before
+
+
+def test_cached_lineup_is_not_a_newer_confirmation_receipt():
+    db, first = _run(clock_at=NOW - timedelta(minutes=2))
+    # The cached expected slate is still authoritative for this invocation;
+    # it must not be transformed into a confirmed successor.
+    db, second = _run(db, lineups=_confirmed_lineup(NOW - timedelta(minutes=1)))
+    assert second["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 1
