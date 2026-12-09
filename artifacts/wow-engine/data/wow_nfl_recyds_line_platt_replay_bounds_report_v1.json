@@ -1,0 +1,394 @@
+{
+ "calibration_status_counts": {
+  "challenger": {
+   "OK": 3479
+  },
+  "phase_a": {
+   "OK": 3479
+  }
+ },
+ "can_execute": false,
+ "challenger": {
+  "OVER": {
+   "lb_bins": [
+    {
+     "hit_rate": 0.7658,
+     "lb_bin": [
+      0.5,
+      0.55
+     ],
+     "mean_lb": 0.528,
+     "mean_p": 0.6448,
+     "n": 158,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.6583,
+     "lb_bin": [
+      0.55,
+      0.6
+     ],
+     "mean_lb": 0.5751,
+     "mean_p": 0.6857,
+     "n": 240,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.7,
+     "lb_bin": [
+      0.6,
+      0.65
+     ],
+     "mean_lb": 0.6256,
+     "mean_p": 0.7361,
+     "n": 220,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.816,
+     "lb_bin": [
+      0.65,
+      0.7
+     ],
+     "mean_lb": 0.6729,
+     "mean_p": 0.7917,
+     "n": 163,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.7895,
+     "lb_bin": [
+      0.7,
+      0.8
+     ],
+     "mean_lb": 0.7453,
+     "mean_p": 0.8534,
+     "n": 247,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.8391,
+     "lb_bin": [
+      0.8,
+      1.0
+     ],
+     "mean_lb": 0.8346,
+     "mean_p": 0.9189,
+     "n": 87,
+     "valid": true
+    }
+   ],
+   "lb_ge_0_50_by_line_bucket": {
+    "0": {
+     "hit_rate": 0.7592,
+     "mean_lb": 0.6593,
+     "n": 1001,
+     "valid": true
+    },
+    "1": {
+     "hit_rate": 0.5897,
+     "mean_lb": 0.5769,
+     "n": 78,
+     "valid": true
+    },
+    "2": {
+     "hit_rate": 0.7941,
+     "mean_lb": 0.5735,
+     "n": 34,
+     "valid": true
+    },
+    "3": {
+     "hit_rate": 0.5,
+     "mean_lb": 0.5431,
+     "n": 2,
+     "valid": false
+    }
+   },
+   "qualification_tiers": {
+    "HIGH": {
+     "hit_rate": 0.7745,
+     "mean_lb": 0.7034,
+     "mean_p": 0.812,
+     "n": 714
+    },
+    "MODEL_QUALIFIED_HOLD": {
+     "hit_rate": 0.7455,
+     "mean_lb": 0.6716,
+     "mean_p": 0.781,
+     "n": 951
+    }
+   }
+  },
+  "UNDER": {
+   "lb_bins": [
+    {
+     "hit_rate": 0.6904,
+     "lb_bin": [
+      0.5,
+      0.55
+     ],
+     "mean_lb": 0.5249,
+     "mean_p": 0.652,
+     "n": 197,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.7064,
+     "lb_bin": [
+      0.55,
+      0.6
+     ],
+     "mean_lb": 0.5743,
+     "mean_p": 0.6949,
+     "n": 218,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.7602,
+     "lb_bin": [
+      0.6,
+      0.65
+     ],
+     "mean_lb": 0.6236,
+     "mean_p": 0.7343,
+     "n": 221,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.7404,
+     "lb_bin": [
+      0.65,
+      0.7
+     ],
+     "mean_lb": 0.6748,
+     "mean_p": 0.7666,
+     "n": 208,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.8082,
+     "lb_bin": [
+      0.7,
+      0.8
+     ],
+     "mean_lb": 0.7458,
+     "mean_p": 0.8156,
+     "n": 391,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.9065,
+     "lb_bin": [
+      0.8,
+      1.0
+     ],
+     "mean_lb": 0.8234,
+     "mean_p": 0.8627,
+     "n": 107,
+     "valid": true
+    }
+   ],
+   "lb_ge_0_50_by_line_bucket": {
+    "0": {
+     "hit_rate": 0.6798,
+     "mean_lb": 0.6473,
+     "n": 253,
+     "valid": true
+    },
+    "1": {
+     "hit_rate": 0.7977,
+     "mean_lb": 0.687,
+     "n": 598,
+     "valid": true
+    },
+    "2": {
+     "hit_rate": 0.7453,
+     "mean_lb": 0.6399,
+     "n": 267,
+     "valid": true
+    },
+    "3": {
+     "hit_rate": 0.7902,
+     "mean_lb": 0.6295,
+     "n": 224,
+     "valid": true
+    }
+   },
+   "qualification_tiers": {
+    "HIGH": {
+     "hit_rate": 0.7929,
+     "mean_lb": 0.7097,
+     "mean_p": 0.7906,
+     "n": 927
+    },
+    "MODEL_QUALIFIED_HOLD": {
+     "hit_rate": 0.7764,
+     "mean_lb": 0.6839,
+     "mean_p": 0.7724,
+     "n": 1145
+    }
+   }
+  }
+ },
+ "finished_utc": "2026-12-04T02:40:31.734754+00:00",
+ "holdout": "2025 one replay line per player-game",
+ "phase_a_incumbent": {
+  "OVER": {
+   "lb_bins": [
+    {
+     "hit_rate": 0.6883,
+     "lb_bin": [
+      0.5,
+      0.55
+     ],
+     "mean_lb": 0.527,
+     "mean_p": 0.55,
+     "n": 1078,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.7861,
+     "lb_bin": [
+      0.55,
+      0.6
+     ],
+     "mean_lb": 0.5638,
+     "mean_p": 0.5867,
+     "n": 360,
+     "valid": true
+    },
+    {
+     "hit_rate": 1.0,
+     "lb_bin": [
+      0.6,
+      0.65
+     ],
+     "mean_lb": 0.6023,
+     "mean_p": 0.6166,
+     "n": 1,
+     "valid": true
+    }
+   ],
+   "lb_ge_0_50_by_line_bucket": {
+    "0": {
+     "hit_rate": 0.7322,
+     "mean_lb": 0.5381,
+     "n": 1195,
+     "valid": true
+    },
+    "1": {
+     "hit_rate": 0.6021,
+     "mean_lb": 0.5285,
+     "n": 191,
+     "valid": true
+    },
+    "2": {
+     "hit_rate": 0.7021,
+     "mean_lb": 0.5236,
+     "n": 47,
+     "valid": true
+    },
+    "3": {
+     "hit_rate": 0.5,
+     "mean_lb": 0.5143,
+     "n": 6,
+     "valid": false
+    }
+   },
+   "qualification_tiers": {
+    "HIGH": {
+     "hit_rate": null,
+     "mean_lb": null,
+     "mean_p": null,
+     "n": 0
+    },
+    "MODEL_QUALIFIED_HOLD": {
+     "hit_rate": 0.8814,
+     "mean_lb": 0.5768,
+     "mean_p": 0.6069,
+     "n": 59
+    }
+   }
+  },
+  "UNDER": {
+   "lb_bins": [
+    {
+     "hit_rate": 0.7592,
+     "lb_bin": [
+      0.5,
+      0.55
+     ],
+     "mean_lb": 0.5244,
+     "mean_p": 0.5523,
+     "n": 760,
+     "valid": true
+    },
+    {
+     "hit_rate": 0.8354,
+     "lb_bin": [
+      0.55,
+      0.6
+     ],
+     "mean_lb": 0.5646,
+     "mean_p": 0.5833,
+     "n": 316,
+     "valid": true
+    },
+    {
+     "hit_rate": 1.0,
+     "lb_bin": [
+      0.6,
+      0.65
+     ],
+     "mean_lb": 0.6095,
+     "mean_p": 0.6259,
+     "n": 3,
+     "valid": true
+    }
+   ],
+   "lb_ge_0_50_by_line_bucket": {
+    "0": {
+     "hit_rate": 0.7066,
+     "mean_lb": 0.5233,
+     "n": 167,
+     "valid": true
+    },
+    "1": {
+     "hit_rate": 0.8229,
+     "mean_lb": 0.5375,
+     "n": 446,
+     "valid": true
+    },
+    "2": {
+     "hit_rate": 0.752,
+     "mean_lb": 0.5355,
+     "n": 246,
+     "valid": true
+    },
+    "3": {
+     "hit_rate": 0.7909,
+     "mean_lb": 0.5451,
+     "n": 220,
+     "valid": true
+    }
+   },
+   "qualification_tiers": {
+    "HIGH": {
+     "hit_rate": null,
+     "mean_lb": null,
+     "mean_p": null,
+     "n": 0
+    },
+    "MODEL_QUALIFIED_HOLD": {
+     "hit_rate": 0.86,
+     "mean_lb": 0.581,
+     "mean_p": 0.6107,
+     "n": 50
+    }
+   }
+  }
+ },
+ "rows": 3479,
+ "seeds": "1000 + row index (row order: week, game_id, player_id)",
+ "started_utc": "2026-12-04T02:01:05.123891+00:00"
+}

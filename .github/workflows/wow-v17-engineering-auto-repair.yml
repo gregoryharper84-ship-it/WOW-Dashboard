@@ -138,13 +138,14 @@ jobs:
             echo "KEEP_CURRENT_ALREADY_ACTIVE:${active}; no dispatch. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          candidates=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces --arg repo "$GITHUB_REPOSITORY" '
-            if length == 0 or any(.[]; type != "array") then error("invalid PR inventory") else
-              add | map(select(.user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
+          inventory=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces '
+            if length == 0 or any(.[]; type != "array") then error("invalid PR inventory") else add end')
+          candidates=$(jq -c --arg repo "$GITHUB_REPOSITORY" '
+              map(select(.user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
                 .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
                 (.head.ref | startswith("wow-engineering/exact-replay-")) and .auto_merge == null and
                 (.number | type == "number" and . > 0 and . == floor))) | sort_by(.number) | reverse | .[:3] | map(.number)
-            end')
+            ' <<<"$inventory")
           for pr_number in $(jq -r '.[]' <<<"$candidates"); do
             detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
             if ! jq -e --arg repo "$GITHUB_REPOSITORY" --argjson n "$pr_number" '
@@ -172,7 +173,48 @@ jobs:
             echo "Keep-current dispatch accepted for #${pr_number}; synchronization not yet verified. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           done
-          echo "No eligible stale App integration selected. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+          # Existing protected candidates may need sync without ordinary auto-merge.
+          # Read-only selection; the protected sync workflow independently repeats
+          # the exact-head evidence check before acquiring its App token.
+          other=$(jq -c --arg repo "$GITHUB_REPOSITORY" '
+            map(select(.state == "open" and .draft == false and .auto_merge == null and
+              .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+              (.user.login | type == "string" and length > 0) and
+              (.head.ref | type == "string" and length > 0 and . != "main") and
+              (.head.sha | type == "string" and test("^[0-9a-f]{40}$")) and
+              (.number | type == "number" and . > 0 and . == floor) and
+              ((.user.login != "wow-engineering[bot]") or (.head.ref | startswith("wow-engineering/exact-replay-") | not)))) |
+              sort_by(.number) | reverse | .[:6] | map({number, author: .user.login, sha: .head.sha, ref: .head.ref})' <<<"$inventory")
+          while IFS= read -r candidate; do
+            [ -n "$candidate" ] || continue
+            pr_number=$(jq -r '.number' <<<"$candidate")
+            sha=$(jq -r '.sha' <<<"$candidate")
+            detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
+            if ! jq -e --arg repo "$GITHUB_REPOSITORY" --argjson target "$candidate" '
+              .number == $target.number and .user.login == $target.author and .state == "open" and .draft == false and
+              .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+              .head.ref == $target.ref and .head.sha == $target.sha and .auto_merge == null and .mergeable_state == "behind"' <<<"$detail" >/dev/null; then
+              continue
+            fi
+            checks=$(gh api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
+            if ! jq -e --arg sha "$sha" '
+              .total_count == (.check_runs | length) and (.check_runs as $runs |
+              [["WOW required-three regression",15368],["WOW governed probability backend",15368],
+               ["WOW additional required regression",15368],["WOW Independent QA exact-head",5245832],
+               ["WOW Release Authority exact-head",5245853]] | all(.[]; . as $expected |
+                ($runs | map(select(.name == $expected[0] and .head_sha == $sha)) | sort_by(.id) | last) as $check |
+                $check.app.id == $expected[1] and $check.status == "completed" and $check.conclusion == "success"))' <<<"$checks" >/dev/null; then
+              continue
+            fi
+            if ! gh workflow run wow-v17-engineering-pr-keep-current.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f pr_number="$pr_number" -f expected_head_sha="$sha"; then
+              echo "BRANCH_SYNC_HTTP_ERROR:dispatch:#${pr_number} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Sync-only dispatch accepted for #${pr_number}:${sha}; fresh CI/QA/Release required after sync. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          done < <(jq -c '.[]' <<<"$other")
+          echo "No eligible stale integration selected. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
 
   route-hold-findings:
     needs: discover

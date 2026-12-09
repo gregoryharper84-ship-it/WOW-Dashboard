@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from v17.prop_priority_lifecycle_runtime import (
     PriorityPropDurableAuditRequest,
+    _captured_theses_for_active_artifact,
     run_pregame_forward_scoring,
     run_priority_durable_audit,
 )
@@ -82,6 +83,10 @@ def test_calibrator_change_on_same_artifact_rescores_captured_theses_once():
     # Rows stamped with the new calibrator are skipped on the next run.
     for row in db.tables["wow_predictions"]:
         row["calibration_version"] = "NEW_CALIBRATOR_V2"
+    # Exercise the reader directly so a fail-closed cursor error is not hidden
+    # by the route's deliberate rescore fallback.
+    captured = _captured_theses_for_active_artifact(db, "NFL", "RECEIVING_YARDS", NOW)
+    assert len(captured) == 2
     again = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
     assert again["routes"][0]["skipped_captured_for_active_artifact"] == 2
 

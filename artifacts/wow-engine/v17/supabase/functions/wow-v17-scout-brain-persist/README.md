@@ -62,7 +62,26 @@ caller.
   hardening migration after those are cleaned, not here.
 - **History does not carry the evidence array.** Evidence is durable in
   `observations`, `source_snapshots` and `candidate_source_links`; history
-  keeps the research snapshot plus `evidence_row_count`.
+  keeps the research snapshot plus `evidence_row_count`. The direct Python
+  fallback uses the same compact snapshot contract and omits both
+  `market_evidence` and transport-only `evidence_slice`.
+- **Source snapshots are the sole full-payload copy for new market evidence.**
+  `source_snapshots.payload` retains the full immutable evidence. Observation
+  `evidence_text` is a compact readable summary; `evidence_value` is `{}`.
+  The observation checksum remains the source payload hash, and
+  `candidate_source_links` maps the candidate to the snapshot. This removes
+  two duplicate raw JSON copies from each new observation without changing
+  the source evidence or its deterministic identity.
+- **Candidate/source links are relationship rows only.** Their
+  `provider_entities` JSONB is `{}`; event identity is retained on the
+  candidate, and provider/market details remain in the full source snapshot.
+  This avoids another per-link copy of the same entity metadata.
+- **Direct-writer history insertion is replay-guarded.** It uses
+  `INSERT ... SELECT ... WHERE NOT EXISTS` on
+  `(candidate_id,research_run_id)`, matching the Edge writer's exact-once
+  guard without adding a unique index that would fail against the existing
+  duplicate groups. This is a writer-side prevention; it does not rewrite
+  historical duplicates.
 - **Every JSON column is bound as text and cast in the statement**, including
   `research_runs.source_snapshot` on BEGIN and FINALIZE. With `prepare: false`,
   a `${...}::jsonb` parameter makes Postgres infer the parameter as jsonb and

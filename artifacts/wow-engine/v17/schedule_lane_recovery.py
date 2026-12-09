@@ -48,11 +48,17 @@ LANE_TARGETS: tuple[tuple[str, int, str], ...] = (
 )
 # Daily recovery reuses the off-GitHub cron. Its 15-minute ticks fall within
 # the existing 25-45 minute recovery window: 13:30/13:45 UTC for basketball,
-# 11:45/12:00 UTC for NHL.
+# 11:45/12:00 and 23:00/23:15 UTC for NHL.
 # (workflow file, UTC hour, cron minute, concurrency group namespace)
+# NHL has two slots (#1952). An NHL game is held while any league game that
+# starts at least 90 minutes earlier is unsettled, so the morning run captures
+# only the earliest start slot. The evening run follows the matinee finals and
+# precedes the 00:00 UTC puck drops. A workflow with several daily slots is
+# judged against its most recent slot.
 DAILY_TARGETS: tuple[tuple[str, int, int, str], ...] = (
     ("wow-v17-basketball-model-maintenance.yml", 13, 5, "wow-v17-basketball-model-maintenance"),
     ("wow-v17-nhl-model-maintenance.yml", 11, 15, "wow-v17-nhl-model-maintenance"),
+    ("wow-v17-nhl-model-maintenance.yml", 22, 30, "wow-v17-nhl-model-maintenance"),
 )
 # Run events that perform a daily target's serving job. Basketball's push run is
 # verify-only. NHL's daily 11:15 cron runs refresh-timeline only; its
@@ -127,10 +133,14 @@ def recover(token: str, *, now: datetime, http: Http) -> list[dict[str, Any]]:
     groups: "OrderedDict[str, list[tuple[str, int]]]" = OrderedDict()
     for workflow, minute, group in LANE_TARGETS:
         groups.setdefault(group, []).append((workflow, minute))
-    daily_slots = {}
+    daily_slots: dict[str, datetime] = {}
     for workflow, hour, minute, group in DAILY_TARGETS:
-        groups.setdefault(group, []).append((workflow, minute))
-        daily_slots[workflow] = daily_slot(now, hour, minute)
+        slot = daily_slot(now, hour, minute)
+        if workflow not in daily_slots:
+            groups.setdefault(group, []).append((workflow, minute))
+            daily_slots[workflow] = slot
+        else:
+            daily_slots[workflow] = max(daily_slots[workflow], slot)
 
     results: list[dict[str, Any]] = []
     for group, members in groups.items():

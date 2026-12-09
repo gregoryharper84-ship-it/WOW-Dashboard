@@ -197,6 +197,53 @@ def test_dispatcher_zero_credit_needs_no_nonexistent_source_workflow():
     assert decision["action"] == "DISPATCH" and decision["role"] == "qa"
 
 
+def test_dispatcher_provider_advisory_needs_no_nonexistent_source_workflow():
+    import governance_dispatcher as dispatch_policy
+    checked = [
+        {"id": i, "name": name, "head_sha": SHA, "status": "completed",
+         "conclusion": "success", "app": {"id": 15368},
+         "started_at": f"2026-10-21T00:00:{i:02d}Z"}
+        for i, name in enumerate(dispatch_policy.QA_EVIDENCE_CHECKS, 1)
+    ]
+    pr = {"number": 41, "state": "open", "draft": False,
+          "merged_at": None, "changed_files": 1,
+          "user": {"id": 9001, "login": "copilot-swe-agent[bot]"},
+          "head": {"sha": SHA, "ref": "fix/nfl", "repo": {"full_name": REPO}},
+          "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    decision = dispatch_policy.classify_target(
+        repository=REPO, owner_id=285088163, owner_login="gregoryharper84-ship-it",
+        pull=pr, file_records=[{"filename": "src/code.py", "status": "modified"}],
+        check_runs=checked, reviews=[], source_review="MISSING",
+        available_roles={"qa", "release"}, zero_credit_mode=False,
+        provider_advisory_mode=True,
+    )
+    assert decision["action"] == "DISPATCH" and decision["role"] == "qa"
+
+
+def test_dispatcher_provider_advisory_still_holds_on_reject():
+    import governance_dispatcher as dispatch_policy
+    checked = [
+        {"id": i, "name": name, "head_sha": SHA, "status": "completed",
+         "conclusion": "success", "app": {"id": 15368},
+         "started_at": f"2026-10-21T00:00:{i:02d}Z"}
+        for i, name in enumerate(dispatch_policy.QA_EVIDENCE_CHECKS, 1)
+    ]
+    pr = {"number": 41, "state": "open", "draft": False,
+          "merged_at": None, "changed_files": 1,
+          "user": {"id": 9001, "login": "copilot-swe-agent[bot]"},
+          "head": {"sha": SHA, "ref": "fix/nfl", "repo": {"full_name": REPO}},
+          "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    decision = dispatch_policy.classify_target(
+        repository=REPO, owner_id=285088163, owner_login="gregoryharper84-ship-it",
+        pull=pr, file_records=[{"filename": "src/code.py", "status": "modified"}],
+        check_runs=checked, reviews=[], source_review="REJECT",
+        available_roles={"qa", "release"}, zero_credit_mode=False,
+        provider_advisory_mode=True,
+    )
+    assert decision["action"] == "HOLD"
+    assert decision["findings"] == ["SOURCE_REVIEW_REJECT"]
+
+
 def test_dispatcher_legacy_still_requires_source_workflow():
     decision = dispatcher_case(zero_credit=False)
     assert decision["findings"] == ["SOURCE_REVIEW_WORKFLOW_UNAVAILABLE"]
@@ -263,7 +310,7 @@ def test_source_review_lookup_narrows_to_exact_run_name_and_holds_if_missing():
         calls.append(path)
         return {"artifacts": []}
 
-    with pytest.raises(receipt.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(receipt.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_MISSING"):
         receipt.resolve_current_source_review(
             repository=REPO, pr_number=1974, head_sha=SHA, head_ref="fix/nfl",
             token="placeholder", expected_workflow_run_id=12345,
@@ -282,7 +329,7 @@ def test_unscoped_legacy_artifact_lookup_retains_bounded_full_inventory():
     def get_json(path):
         calls.append(path)
         return {"artifacts": []}
-    with pytest.raises(receipt.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING"):
+    with pytest.raises(receipt.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_MISSING"):
         receipt.resolve_current_source_review(
             repository=REPO, pr_number=1974, head_sha=SHA, head_ref="fix/nfl",
             token="placeholder", get_json=get_json,

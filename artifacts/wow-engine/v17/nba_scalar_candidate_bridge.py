@@ -127,6 +127,7 @@ def candidate_preflight(market_api: Any, sport: Any, stat_type: Any, production_
         "artifact_id": artifact.get("artifact_id"),
         "model_family": MODEL_FAMILY,
         "model_artifact_version": artifact.get("model_artifact_version"),
+        "specialist_version": artifact.get("specialist_version"),
         "controlling_specialist": CONTROLLING_SPECIALIST,
         "probability_publishable": False,
         "rank_eligible": False,
@@ -158,7 +159,8 @@ def _http_failure(req: Any, exc: NBAScalarCandidateBridgeError) -> HTTPException
     })
 
 
-def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_identity: str) -> dict[str, Any]:
+def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_identity: str,
+                                       trusted_context_loader: Any = None) -> dict[str, Any]:
     if not is_nba_scalar_candidate_request(req):
         raise NBAScalarCandidateBridgeError("NBA_SCALAR_ROUTE_UNSUPPORTED", "Request is not a declared NBA scalar candidate route")
     stat = canonical_stat(str(getattr(req, "stat_type", "") or ""))
@@ -222,6 +224,7 @@ def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_iden
         "research_only": True,
         "candidate_evidence_collection_eligible": True,
         "candidate_model_output": output,
+        "contextual_challenger": _contextual_research_result(evidence, req, trusted_context_loader),
         "requested_scope": {"sport": "NBA", "stat_type": stat},
         "objective_lanes": {
             "MODEL": {"status": "PASS_RESEARCH_ONLY", "specialist_invoked": True, "can_execute": False},
@@ -245,6 +248,14 @@ def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_iden
         "rank_eligible": False,
         "can_execute": False,
     }
+
+
+def _contextual_research_result(evidence: dict[str, Any], req: Any, loader: Any) -> dict[str, Any]:
+    from v17.nba_prop_context_runtime import evaluate_contextual_challenger
+    return evaluate_contextual_challenger(
+        evidence, req, decision_as_of=datetime.now(timezone.utc).isoformat(),
+        trusted_context_loader=loader,
+    )
 
 
 __all__ = [
