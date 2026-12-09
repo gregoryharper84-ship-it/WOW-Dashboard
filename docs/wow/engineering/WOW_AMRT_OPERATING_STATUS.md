@@ -219,7 +219,7 @@ append-only table. Nothing is inferred from the existence of a row.
 // role=release_verification
 "amrt_evidence": {"release": {
   "actor": "...", "authorized": true,
-  "merge_sha": "<40 hex>", "receipt_ref": "..."
+  "merge_sha": "<40 hex>", "check_run_ref": "...", "receipt_ref": "..."
 }}
 ```
 
@@ -270,6 +270,13 @@ existing check path already decided at the bound head:
   head, a head merged without independent QA at that head, a merge whose base
   is not `main`, or a Release App configured as the same App as QA (authority
   confirming its own QA is not independent) produces no Release block at all.
+  The Release check must also have completed no later than `merged_at`, and
+  `check_run_ref` names that exact run. Check-runs are read with
+  `filter=latest`, so a re-run started after the merge would otherwise replace
+  the run that gated it and be republished as pre-merge authority. The ruleset
+  proves the check was required, not that the run being read is the one that
+  was required. A post-merge re-run no longer has a pre-merge pass to fall back
+  on, so the head stays unpublished rather than authorized.
 
 Each block is written once per head, as its own append-only row under its own
 role; a block already durable at that head is not rewritten. Nothing that is

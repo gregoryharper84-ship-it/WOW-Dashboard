@@ -19,6 +19,12 @@ can never be republished as release authority; the block names the merge commit
 that really exists instead. A merge of a head independent QA did not sign is
 refused, because it is not an authorized release of tested code.
 
+The Release check must also have completed no later than the merge. The
+check-runs read returns only the *latest* run at a head, so a re-run started
+after the merge would otherwise be republished as the authority that gated it.
+The ruleset proves the check was required, not that the run we read is the one
+that was required.
+
 What is not a pass is not published. Every refusal is a typed
 ``EvidencePublishHold`` and writes nothing: absence stays absence, which the
 loop already reads as "not yet signed". ``can_execute=false``;
@@ -27,6 +33,7 @@ loop already reads as "not yet signed". ``can_execute=false``;
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import re
 from typing import Any, Callable, Mapping, Sequence
 
@@ -81,6 +88,19 @@ def _run_id(row: Mapping[str, Any], prefix: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         _hold(prefix + "_RUN_ID_INVALID")
     return value
+
+
+def _timestamp(value: Any, code: str) -> datetime:
+    """A GitHub instant, or a typed hold. Never a default or a guess."""
+    if not isinstance(value, str) or not value.strip():
+        _hold(code)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        _hold(code)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        _hold(code)
+    return parsed
 
 
 def _check_run(
@@ -148,8 +168,9 @@ def release_block(
     """The Release block for one exact head, or a typed hold.
 
     ``authorized`` is asserted only for a merge that really exists, and only
-    for the head independent QA signed. A passing Release check alone is
-    evidence, never merge authority.
+    for the head independent QA signed, and only when the Release check that
+    passed completed no later than that merge. A passing Release check alone
+    is evidence, never merge authority.
     """
     if not _sha(head_sha):
         _hold("AMRT_RELEASE_EVIDENCE_HEAD_INVALID")
@@ -171,14 +192,28 @@ def release_block(
         _hold("AMRT_RELEASE_NOT_MERGED")
     if not isinstance(head, Mapping) or head.get("sha") != head_sha:
         _hold("AMRT_RELEASE_EVIDENCE_HEAD_MISMATCH")
-    _check_run(
+    run = _check_run(
         release_check_runs, name=RELEASE_CHECK, head_sha=head_sha, app_id=app,
         prefix="AMRT_RELEASE_EVIDENCE",
     )
+    completed_at = _timestamp(
+        run.get("completed_at"), "AMRT_RELEASE_EVIDENCE_CHECK_TIME_INVALID",
+    )
+    merged_at = _timestamp(
+        pull.get("merged_at"), "AMRT_RELEASE_EVIDENCE_MERGE_TIME_INVALID",
+    )
+    if completed_at > merged_at:
+        # ``_check_run`` reads the latest run at this head. A re-run after the
+        # merge is not the authority that gated it, so it cannot be republished
+        # as one. Equal instants are the boundary the ruleset allows.
+        _hold("AMRT_RELEASE_EVIDENCE_CHECK_AFTER_MERGE")
     return {
         "actor": f"github-app:{app}",
         "authorized": True,
         "merge_sha": merged_sha,
+        "check_run_ref": (
+            f"github:check-run:{_run_id(run, 'AMRT_RELEASE_EVIDENCE')}@{head_sha}"
+        ),
         "receipt_ref": "github:merge:" + str(merged_sha),
     }
 

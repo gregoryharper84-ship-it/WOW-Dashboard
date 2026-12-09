@@ -43,10 +43,11 @@ REPO_FULL = "gregoryharper84-ship-it/WOW-Dashboard"
 
 
 def check(name, *, app=GHA_APP, sha=HEAD, conclusion="success",
-          status="completed", rid=1):
+          status="completed", rid=1, completed_at="2026-12-03T10:00:00Z"):
     return {
         "id": rid, "name": name, "head_sha": sha, "status": status,
         "conclusion": conclusion, "app": {"id": app},
+        "completed_at": completed_at,
     }
 
 
@@ -68,7 +69,7 @@ def release_runs(*, app=RELEASE_APP, **overrides):
 def merged_pull(*, head=HEAD, merge=MERGE, number=2845, base="main"):
     return {
         "number": number, "state": "closed", "merged": True,
-        "merge_commit_sha": merge,
+        "merge_commit_sha": merge, "merged_at": "2026-12-03T11:00:00Z",
         "base": {"ref": base, "sha": BASE_SHA},
         "head": {"sha": head},
     }
@@ -77,7 +78,7 @@ def merged_pull(*, head=HEAD, merge=MERGE, number=2845, base="main"):
 def open_pull(*, head=HEAD, number=2845):
     return {
         "number": number, "state": "open", "merged": False,
-        "merge_commit_sha": None, "draft": False,
+        "merge_commit_sha": None, "merged_at": None, "draft": False,
         "head": {"sha": head, "ref": "engineering/app-2845"},
         "base": {"ref": "main", "sha": BASE_SHA},
     }
@@ -180,6 +181,7 @@ def test_release_block_names_the_merge_commit():
         "actor": f"github-app:{RELEASE_APP}",
         "authorized": True,
         "merge_sha": MERGE,
+        "check_run_ref": f"github:check-run:98@{HEAD}",
         "receipt_ref": "github:merge:" + MERGE,
     }
 
@@ -233,6 +235,47 @@ def test_release_block_refuses_the_qa_app_as_its_own_authority():
             release_check_runs=release_runs(app=QA_APP), pull=merged_pull(),
             qa=passing_qa(),
         )
+
+
+def test_release_block_refuses_a_release_check_completed_after_the_merge():
+    """A post-merge re-run is the latest run; it did not gate the merge."""
+    with pytest.raises(
+        EvidencePublishHold, match="AMRT_RELEASE_EVIDENCE_CHECK_AFTER_MERGE",
+    ):
+        release_block(
+            head_sha=HEAD, release_app_id=str(RELEASE_APP),
+            release_check_runs=release_runs(completed_at="2026-12-03T11:00:01Z"),
+            pull=merged_pull(), qa=passing_qa(),
+        )
+    # The ruleset requires the pass first; the same instant is the boundary.
+    block = release_block(
+        head_sha=HEAD, release_app_id=str(RELEASE_APP),
+        release_check_runs=release_runs(completed_at="2026-12-03T11:00:00Z"),
+        pull=merged_pull(), qa=passing_qa(),
+    )
+    assert block["authorized"] is True
+
+
+def test_release_block_refuses_unreadable_order_timestamps():
+    for merged_at in (None, "", "not-a-time", "2026-12-03T11:00:00"):
+        with pytest.raises(
+            EvidencePublishHold, match="AMRT_RELEASE_EVIDENCE_MERGE_TIME_INVALID",
+        ):
+            release_block(
+                head_sha=HEAD, release_app_id=str(RELEASE_APP),
+                release_check_runs=release_runs(),
+                pull={**merged_pull(), "merged_at": merged_at},
+                qa=passing_qa(),
+            )
+    for completed_at in (None, "", "not-a-time", "2026-12-03T11:00:00"):
+        with pytest.raises(
+            EvidencePublishHold, match="AMRT_RELEASE_EVIDENCE_CHECK_TIME_INVALID",
+        ):
+            release_block(
+                head_sha=HEAD, release_app_id=str(RELEASE_APP),
+                release_check_runs=release_runs(completed_at=completed_at),
+                pull=merged_pull(), qa=passing_qa(),
+            )
 
 
 def test_release_block_refuses_a_foreign_or_failing_release_check():
@@ -520,6 +563,35 @@ def test_worker_publishes_qa_before_merge_and_release_after(tmp_path, monkeypatc
         "RELEASE_VERIFICATION",
     ]
     assert second.rows[0]["tests"][0]["amrt_evidence"]["release"]["merge_sha"] == MERGE
+
+
+def test_worker_does_not_publish_a_post_merge_release_rerun(tmp_path, monkeypatch):
+    """The re-run is the latest run, so it must not be read as the gate."""
+    monkeypatch.chdir(tmp_path)
+
+    def read_rerun(path):
+        if "/check-runs?" in path:
+            name = unquote(path.split("check_name=", 1)[1].split("&", 1)[0])
+            if name == RELEASE_CHECK:
+                return {"check_runs": release_runs(
+                    completed_at="2026-12-03T12:00:00Z",
+                )}
+            return {"check_runs": check_runs_by_name(path)}
+        return read_merged(path)
+
+    receipts = [stored(row_for("qa"), receipt_id="r-qa")]
+    target = delivery_target(
+        read=read_rerun, issue_number=INCIDENT, receipts=receipts,
+    )
+    assert target is not None and target.merged is True
+    written = []
+    result = publish_stage_evidence(
+        read=read_rerun, target=target, issue_number=INCIDENT,
+        receipts=receipts, worker_run_id=WORKER, qa_app_id=str(QA_APP),
+        release_app_id=str(RELEASE_APP), write=written.append,
+    )
+    assert result.rows == () and written == []
+    assert "AMRT_RELEASE_EVIDENCE_CHECK_AFTER_MERGE" in result.holds
 
 
 def test_worker_refuses_to_publish_without_an_evidence_writer(tmp_path, monkeypatch):
