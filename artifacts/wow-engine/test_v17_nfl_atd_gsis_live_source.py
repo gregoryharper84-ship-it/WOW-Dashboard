@@ -1,4 +1,4 @@
-"""Public NFL GSIS real-PDF acceptance: NO DATABASE / NO WRITES.
+"""Public NFL official gamebook real-PDF acceptance: NO DATABASE / NO WRITES.
 
 The PDF is fetched transiently; do not commit or redistribute league document.
 Network/source failures are typed acceptance failures, never fake passes.
@@ -9,7 +9,10 @@ from urllib.error import HTTPError,URLError
 from v17.nfl_atd_gamebook_evidence import verify_anytime_td_gamebook
 
 EVENT_START=datetime(2026,10,18,17,tzinfo=timezone.utc)
-URL="https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf"
+# Official NFL.com game-center download for the same 2026 Week 6 CAR@PHI.
+# GSIS transport returned HTTP 502 twice in protected CI (Dec 9).
+# Keep all live-byte, parser, matchup and result assertions intact.
+URL="https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf"
 
 def _payload(player):
     return (
