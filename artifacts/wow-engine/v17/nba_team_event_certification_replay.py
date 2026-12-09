@@ -1641,12 +1641,16 @@ def run_nba_team_event_certification_replay(
     calibrator_ready = False
 
     try:
-        # Candidate-bound replay must observe the same approved window the
-        # producer fingerprints. Incumbent/registered audit keeps the historical
-        # all-settled read until a regime-matched forward path exists.
+        # Only W3STD-tagged candidates share the producer's approved window.
+        # Other candidate scopes (e.g. empirical research fixtures) keep the
+        # historical all-settled read so empty/partial corpora still fail later
+        # with their native blockers instead of a regime-absent HOLD.
+        apply_approved_window = bool(
+            candidate_scoped and "W3STD_2024_2026" in bound_version
+        )
         games, features = load_governed_corpus(
             db,
-            fit_regime=NBA_STD_LAST3_SEASONS if candidate_scoped else None,
+            fit_regime=NBA_STD_LAST3_SEASONS if apply_approved_window else None,
         )
     except NbaFitCorpusError as exc:
         return {
