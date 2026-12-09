@@ -11,22 +11,30 @@ name: wow-v17-engineering-pr-keep-current
 # - A real conflict (`mergeable_state == "dirty"`, or the update-branch call itself
 #   returning 409/422) is never retried: the PR is preserved and a typed
 #   PR_UPDATE_CONFLICT comment is posted instead.
-# - Never merges, never enables bypass, never touches a PR from any other author,
-#   except one opted-in ordinary PR named by `pr_number` (#2753 lane). The targeted
+# - Never merges or enables bypass. Legacy non-App updates require ordinary opt-in;
+#   the explicit exact-head sync-only lane below is separate. The targeted
 #   App path needs no ordinary opt-in and proves changed head/current-main ancestry. The
 #   ordinary sweep delegates here because a GITHUB_TOKEN update starts no
 #   QA/Release; an App-token update runs normal PR CI.
+# - Protected-main sync-only dispatch with a pinned expected_head_sha requires the
+#   actual owner, or the Actions bot plus fresh authenticated five-check evidence.
+#   This is synchronization, not source implementation or release approval.
 
 on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Optional single App PR or opted-in ordinary PR to synchronize
+        description: Optional single App PR, opted-in ordinary PR, or owner-authorized sync-only PR
         required: false
+      expected_head_sha:
+        description: Exact current PR head for authorized sync only (no merge authority)
+        required: false
+        type: string
 
 permissions:
   contents: read
   pull-requests: read
+  checks: read
 
 concurrency:
   group: wow-v17-engineering-pr-keep-current
@@ -34,7 +42,7 @@ concurrency:
 
 jobs:
   keep-current:
-    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && vars.WOW_ENGINEERING_APP_ID != ''
+    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main' && vars.WOW_ENGINEERING_APP_ID != ''
     environment: wow-engineering
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -45,6 +53,52 @@ jobs:
           ref: main
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Require owner authorization for sync-only request
+        if: inputs.expected_head_sha != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORDINARY_PR: ${{ inputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                ! "$ORDINARY_PR" =~ ^[1-9][0-9]*$ || ! "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::OWNER_SYNC_AUTHORIZATION_INVALID"
+            exit 1
+          fi
+          if [[ "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" &&
+                "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]]; then
+            exit 0
+          fi
+          if [[ "$GITHUB_ACTOR" != 'github-actions[bot]' ||
+                "$GITHUB_TRIGGERING_ACTOR" != 'github-actions[bot]' ]]; then
+            echo "::error::OWNER_SYNC_AUTHORIZATION_INVALID"
+            exit 1
+          fi
+          # A bot request has no owner authority. Independently read the target
+          # and five authentic exact-head checks before minting a write token.
+          detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${ORDINARY_PR}")
+          if ! jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$EXPECTED_HEAD_SHA" --argjson n "$ORDINARY_PR" '
+            .number == $n and .state == "open" and .draft == false and .auto_merge == null and
+            .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+            (.head.ref | type == "string" and length > 0 and . != "main") and .head.sha == $sha and
+            .mergeable_state == "behind"' <<<"$detail" >/dev/null; then
+            echo "::error::SYNC_ONLY_TARGET_UNVERIFIED"
+            exit 1
+          fi
+          checks=$(gh api "/repos/${GITHUB_REPOSITORY}/commits/${EXPECTED_HEAD_SHA}/check-runs?per_page=100&filter=all")
+          if ! jq -e --arg sha "$EXPECTED_HEAD_SHA" '
+            .total_count == (.check_runs | length) and (.check_runs as $runs |
+            [["WOW required-three regression",15368],["WOW governed probability backend",15368],
+             ["WOW additional required regression",15368],["WOW Independent QA exact-head",5245832],
+             ["WOW Release Authority exact-head",5245853]] | all(.[]; . as $expected |
+              ($runs | map(select(.name == $expected[0] and .head_sha == $sha)) | sort_by(.id) | last) as $check |
+              $check.app.id == $expected[1] and $check.status == "completed" and $check.conclusion == "success"))' <<<"$checks" >/dev/null; then
+            echo "::error::SYNC_ONLY_EXACT_HEAD_EVIDENCE_UNVERIFIED"
+            exit 1
+          fi
 
       - name: Mint wow-engineering App token
         id: eng_token
@@ -74,11 +128,18 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.eng_token.outputs.token }}
           ORDINARY_PR: ${{ inputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
         run: |
           set -euo pipefail
 
           if [ -n "${ORDINARY_PR:-}" ]; then
             [[ "$ORDINARY_PR" =~ ^[0-9]+$ ]] || { echo "ORDINARY_PR_NUMBER_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            if [ -n "${EXPECTED_HEAD_SHA:-}" ]; then
+              python artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
+                --pr-number "$ORDINARY_PR" --repository "$GITHUB_REPOSITORY" \
+                --expected-head-sha "$EXPECTED_HEAD_SHA" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             # Mergeability is computed lazily: re-read a cold "unknown" state.
             detail=""
             for attempt in 1 2 3 4; do

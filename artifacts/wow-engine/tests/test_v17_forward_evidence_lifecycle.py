@@ -547,6 +547,37 @@ def test_soccer_hook_isolates_each_league(monkeypatch):
     assert others and all(v["status"] in ("BLOCKED", "FAILED") for v in others.values())
 
 
+def test_soccer_hook_reports_typed_overlay_status_per_league(monkeypatch):
+    import json
+    from v17 import soccer_football_data_overlay as fd
+
+    def fetch(self, code, season):
+        return soccer_season() if season == "2026-27" else []
+
+    calls = []
+
+    def loader(league, year, openfootball):
+        calls.append((league, year))
+        if league == "EPL":
+            return {("1", "alpha fc", "beta fc"): {"score": None}}, "FOOTBALL_DATA_OVERLAY_LOADED"
+        return {}, "FOOTBALL_DATA_HTTP_403"
+
+    monkeypatch.setenv(fd.TOKEN_ENV, "secret-token-value")
+    monkeypatch.setattr(SoccerOpenFootballAdapter, "_fetch_season", fetch)
+    monkeypatch.setattr(fd, "load_overlay", loader)
+    real_run = fe.run_forward_evidence
+    monkeypatch.setattr(fe, "run_forward_evidence", lambda db_, adapter: real_run(db_, adapter, now=SOCCER_NOW))
+    out = soccer_forward_evidence_after_maintenance(soccer_db())
+    assert calls, "the overlay must be consulted"
+    epl = out["leagues"]["EPL"]["football_data_overlay"]
+    assert epl == {"2026-27": {"status": "FOOTBALL_DATA_OVERLAY_LOADED", "paired_matches": 1}}
+    # Leagues that stop before loading context (no registered candidate here) report no overlay attempt.
+    others = [v["football_data_overlay"] for k, v in out["leagues"].items() if k != "EPL"]
+    assert others and all(o == {} for o in others)
+    assert "secret-token-value" not in json.dumps(out)
+    assert out["can_execute"] is False
+
+
 def test_soccer_untimed_placeholder_fixture_is_blocked_not_captured():
     # OpenFootball lists future rounds with one placeholder date and no time;
     # the real kickoff can be days earlier, so no pregame anchor is provable.
@@ -582,7 +613,7 @@ def test_soccer_stale_source_results_block_only_affected_teams():
 import sys as _sys
 
 _sys.path.insert(0, str(Path(__file__).parent))
-import test_v17_nhl_fitted_specialist as nhlt  # noqa: E402
+import _v17_nhl_fitted_fixtures as nhlt  # noqa: E402
 import v17.nhl_fitted_specialist as nhl_mod  # noqa: E402
 from v17.forward_evidence_adapters import NHLRegularSeasonAdapter  # noqa: E402
 

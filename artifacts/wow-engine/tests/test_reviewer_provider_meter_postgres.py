@@ -92,8 +92,11 @@ def test_definite_outcome_completes_and_accounts(admin_conn, auditor):
     ticket.finish(definite=True)
     assert _row(admin_conn, "SELECT state, attempt_count FROM wow_reviewer_quota.reservation "
                             "WHERE logical_request_key = %s", (ticket.logical_request_key,)) == ("COMPLETED", 1)
+    # 20261204 accounting: the reserve is returned once the request is spent
+    # (reserved_count is "outstanding", not "ever charged"); the spend stays.
     assert _row(admin_conn, "SELECT reserved_count, consumed_count FROM wow_reviewer_quota.quota_window "
-                            "WHERE window_key = 'inference-w'") == (1, 1)
+                            "WHERE window_key = 'inference-w'") == (0, 1), (
+        "a completed review must not keep holding a reservation slot")
     (detail,) = _row(admin_conn, "SELECT detail FROM wow_reviewer_quota.audit_log "
                                  "WHERE logical_request_key = %s AND event = 'RESERVE'", (ticket.logical_request_key,))
     assert (detail["reviewer"], detail["pr"], detail["head_sha"], detail["model"]) == (
@@ -161,6 +164,45 @@ def test_inference_usage_reaches_the_window_totals(admin_conn, auditor):
         "promptTokenCount": 4000, "candidatesTokenCount": 250, "thoughtsTokenCount": 750}})
     assert _row(admin_conn, "SELECT input_tokens_used, output_tokens_used FROM wow_reviewer_quota.quota_window "
                             "WHERE window_key = 'inference-w'") == (4000, 1000)
+
+
+def test_completion_returns_the_reserve_but_never_refunds_the_budget(admin_conn, auditor):
+    """A done review stops holding a reserve; it does not get its unit back.
+
+    The window funds exactly ``limit`` provider requests: under the previous
+    accounting the gate counted charges that were never refunded once sent, so
+    N charges meant N requests. Counting outstanding + consumed must admit the
+    same N requests and no more -- a third request in a limit-2 window is
+    refused while reserved_count reads 0, which is the whole point of the two
+    separate counters.
+    """
+    _window(auditor, "inference", 2)
+    for payload in ("first", "second"):
+        meter.admit(INFER, {"generationConfig": {"maxOutputTokens": 64}, "p": payload}).finish(definite=True)
+        assert _row(admin_conn, "SELECT reserved_count FROM wow_reviewer_quota.quota_window "
+                                "WHERE window_key = 'inference-w'") == (0,), (
+            "an outstanding reserve must be released as soon as the request is consumed")
+    assert _refusal(INFER, "third") == "PROVIDER_QUOTA_EXHAUSTED"
+    assert _row(admin_conn, "SELECT reserved_count, consumed_count FROM wow_reviewer_quota.quota_window "
+                            "WHERE window_key = 'inference-w'") == (0, 2)
+
+
+def test_admission_judges_outstanding_plus_spent(admin_conn, auditor):
+    """Spend blocks admission even when no reservation is outstanding.
+
+    A window whose old-style ``reserved_count`` had already been given back
+    would look roomy to a gate that reads reserved_count alone; the sum is
+    what keeps the window from funding more than ``limit`` requests.
+    """
+    _window(auditor, "inference", 3)
+    with admin_conn.cursor() as cur:
+        cur.execute("UPDATE wow_reviewer_quota.quota_window "
+                    "SET reserved_count = 2, consumed_count = 0 WHERE window_key = 'inference-w'")
+    admin_conn.commit()
+    meter.admit(INFER, {"generationConfig": {"maxOutputTokens": 64}, "p": "one"}).finish(definite=True)
+    assert _refusal(INFER, "two") == "PROVIDER_QUOTA_EXHAUSTED"
+    assert _row(admin_conn, "SELECT reserved_count, consumed_count FROM wow_reviewer_quota.quota_window "
+                            "WHERE window_key = 'inference-w'") == (2, 1)
 
 
 def test_unbounded_inference_never_touches_the_ledger(admin_conn, auditor):

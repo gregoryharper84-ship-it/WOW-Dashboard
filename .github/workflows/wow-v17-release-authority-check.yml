@@ -293,6 +293,10 @@ jobs:
             [ "$INPUT_HEAD_SHA" = "$head" ] || { echo "::error::RELEASE_INPUT_HEAD_SHA_STALE"; exit 1; }
           fi
           review_mode=$(jq -r '.mode' <<<"$policy")
+          case "$review_mode" in
+            legacy|independent|canary|zero_credit|provider_advisory) ;;
+            *) echo "::error::RELEASE_QA_REVIEW_POLICY_INVALID:$review_mode"; exit 1 ;;
+          esac
           case "${REVIEW_ACTIVATION:-}" in
             true) current_review_active=true ;;
             ""|false) current_review_active=false ;;
@@ -308,7 +312,13 @@ jobs:
           esac
           [ "$zero_credit_active" != "true" ] || gather_args+=(--zero-credit-policy-enabled)
           [ "$current_review_active" != "true" ] || gather_args+=(--current-review-active)
+          # provider_advisory / zero_credit / legacy: independent_review_active is
+          # derived from authenticated policy mode inside gather(); only legacy
+          # still needs the explicit CLI override for pre-policy callers.
           [ "$review_mode" != "legacy" ] || gather_args+=(--legacy-review-policy)
+          if [ "$review_mode" = "provider_advisory" ]; then
+            echo "::notice::RELEASE_PROVIDER_ADVISORY_MODE: inference absence is not a Release HOLD; REJECT still fails closed"
+          fi
           python "$tool" "${gather_args[@]}" > "$ev"
           readiness=$(python "$tool" classify-release-readiness --evidence "$ev")
           disposition=$(jq -er '.disposition' <<<"$readiness")

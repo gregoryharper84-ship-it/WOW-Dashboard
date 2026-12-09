@@ -29,6 +29,8 @@ from typing import Any, Mapping
 CAN_EXECUTE = False
 ATTESTATION_TABLE = "wow_v17_source_capture_attestations"
 ATTESTATION_POLICY = "SUPABASE_SERVER_CLOCK_RECEIPT_V1"
+NBA_OBSERVATION_TABLE = "wow_v17_nba_capture_observations"
+NBA_OBSERVATION_POLICY = "SUPABASE_SERVER_CLOCK_NBA_OBSERVATION_V2"
 REQUIRED_REPLAY_STATUS = "RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS"
 # The server clock may lead the caller's clock slightly; it may not be far ahead.
 MAX_SERVER_CLOCK_LEAD = timedelta(minutes=5)
@@ -80,6 +82,7 @@ def attest_source_capture(
     source_raw_sha256: str,
     feature_sha256: str,
     now: datetime | None = None,
+    nba_observation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Commit the capture hashes and return a VERIFIED server-clock receipt.
 
@@ -109,24 +112,43 @@ def attest_source_capture(
         "attestation_policy": ATTESTATION_POLICY,
         "can_execute": False,
     }
+    table, policy = ATTESTATION_TABLE, ATTESTATION_POLICY
+    filters = {key: row[key] for key in (
+        "sport", "official_event_id", "source_snapshot_id", "feature_payload_sha256",
+    )}
+    times = {}
+    if nba_observation is not None:
+        if sport != "NBA":
+            raise SourceCaptureAttestationError("SOURCE_CAPTURE_IDENTITY_INVALID")
+        table, policy = NBA_OBSERVATION_TABLE, NBA_OBSERVATION_POLICY
+        row["attestation_policy"] = policy
+        times = {
+            key: _aware(nba_observation.get(key), "SOURCE_CAPTURE_OBSERVATION_TIME_INVALID")
+            for key in ("source_http_at", "source_captured_at", "feature_frozen_at")
+        }
+        source, capture, freeze = times.values()
+        if not source <= capture <= freeze <= current < event_at or capture - source > timedelta(minutes=5):
+            raise SourceCaptureAttestationError("SOURCE_CAPTURE_OBSERVATION_TIME_INVALID")
+        lineage = str(nba_observation.get("dataset_id") or "")
+        if not lineage.startswith("sha256:") or not _HASH.fullmatch(lineage[7:]):
+            raise SourceCaptureAttestationError("SOURCE_CAPTURE_OBSERVATION_LINEAGE_INVALID")
+        row.update({key: value.isoformat() for key, value in times.items()})
+        row["dataset_id"] = lineage
+        # Independent capture identity, not a rewritten raw or feature digest.
+        identity = json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        row["observation_sha256"] = sha256(identity).hexdigest()
+        filters = {"observation_sha256": row["observation_sha256"]}
     try:
-        client.table(ATTESTATION_TABLE).insert(row).execute()
+        client.table(table).insert(row).execute()
     except Exception as exc:  # noqa: BLE001 - typed below
-        # An identical earlier receipt is an idempotent replay; it is still
-        # verified field by field from the read-back below.
         if not _is_duplicate(exc):
             raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_WRITE_FAILED") from exc
     try:
-        rows = (
-            client.table(ATTESTATION_TABLE)
-            .select("attestation_id,received_at,sport,official_event_id,event_start_time_utc,"
-                    "source_snapshot_id,source_raw_sha256,feature_payload_sha256,"
-                    "attestation_policy,can_execute")
-            .eq("sport", sport).eq("official_event_id", event_id)
-            .eq("source_snapshot_id", snapshot_id).eq("feature_payload_sha256", feature)
-            .execute().data
-        )
-    except Exception as exc:  # noqa: BLE001 - typed
+        query = client.table(table).select(",".join(("attestation_id", "received_at", *row)))
+        for key, value in filters.items():
+            query = query.eq(key, value)
+        rows = query.execute().data
+    except Exception as exc:  # noqa: BLE001 - typed below
         raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_READ_FAILED") from exc
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
         raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_NOT_FOUND")
@@ -135,11 +157,19 @@ def attest_source_capture(
                  "source_raw_sha256", "feature_payload_sha256"):
         if str(stored.get(name) or "") != str(row[name]):
             raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_MISMATCH")
-    if stored.get("attestation_policy") != ATTESTATION_POLICY or stored.get("can_execute") is not False:
+    if stored.get("attestation_policy") != policy or stored.get("can_execute") is not False:
         raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_MISMATCH")
     if _aware(stored.get("event_start_time_utc"), "SOURCE_CAPTURE_ATTESTATION_MISMATCH") != event_at:
         raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_MISMATCH")
     received_at = _aware(stored.get("received_at"), "SOURCE_CAPTURE_SERVER_TIME_MISSING")
+    if times:
+        mismatch = "SOURCE_CAPTURE_ATTESTATION_MISMATCH"
+        if any(_aware(stored.get(key), mismatch) != expected for key, expected in times.items()):
+            raise SourceCaptureAttestationError(mismatch)
+        if any(stored.get(key) != row[key] for key in ("dataset_id", "observation_sha256")):
+            raise SourceCaptureAttestationError(mismatch)
+        if received_at < times["feature_frozen_at"]:
+            raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTED_BEFORE_FEATURE_FREEZE")
     if received_at >= event_at:
         raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTED_AFTER_EVENT_START")
     if received_at > current + MAX_SERVER_CLOCK_LEAD:
@@ -149,7 +179,7 @@ def attest_source_capture(
         raise SourceCaptureAttestationError("SOURCE_CAPTURE_ATTESTATION_NOT_FOUND")
     return {
         "timestamp_attestation": "VERIFIED",
-        "timestamp_attestation_policy": ATTESTATION_POLICY,
+        "timestamp_attestation_policy": policy,
         "attestation_id": attestation_id,
         "attested_at": received_at.isoformat(),
         "source_snapshot_id": snapshot_id,
@@ -163,6 +193,7 @@ def attest_bound_source_features(
     bound_package: Mapping[str, Any],
     *,
     now: datetime | None = None,
+    use_nba_observation: bool = False,
 ) -> dict[str, Any]:
     """Upgrade a raw-capture-bound feature package to a VERIFIED timestamp.
 
@@ -186,6 +217,12 @@ def attest_bound_source_features(
         raw = str(audit.get("source_raw_sha256") or "").lower()
         if bound_package.get("source_snapshot_id") != "sha256:" + raw:
             raise SourceCaptureAttestationError("SOURCE_CAPTURE_SNAPSHOT_ID_MISMATCH")
+        observation = {
+            "source_http_at": bound_package.get("source_snapshot_timestamp"),
+            "source_captured_at": audit.get("source_capture_timestamp"),
+            "feature_frozen_at": audit.get("feature_timestamp"),
+            "dataset_id": audit.get("dataset_id"),
+        } if use_nba_observation else None
         receipt = attest_source_capture(
             client,
             sport=str(bound_package.get("sport") or ""),
@@ -194,6 +231,7 @@ def attest_bound_source_features(
             source_raw_sha256=raw,
             feature_sha256=feature_payload_sha256(bound_package.get("features") or {}),
             now=now,
+            nba_observation=observation,
         )
     except SourceCaptureAttestationError as exc:
         audit["timestamp_attestation"] = "NOT_ESTABLISHED"

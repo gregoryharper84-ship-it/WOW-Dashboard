@@ -53,6 +53,10 @@ REINGEST_LEASE_TABLE = "wow_nhl_source_reingest_leases"
 # it does not replace running re-ingest after settlement windows.
 RECEIPT_MAX_AGE = timedelta(hours=24)
 RECEIPT_FUTURE_SKEW = timedelta(minutes=5)
+# No NHL game can be final within this interval of its scheduled start (60
+# minutes of play plus two intermissions). An unsettled game that starts later
+# than target - interval cannot settle before the target puck drop.
+NHL_MIN_START_TO_FINAL = timedelta(minutes=90)
 REINGEST_LEASE_TTL = timedelta(minutes=15)
 SETTLED_SCHEDULE_STATES = frozenset({"FINAL", "OFF"})
 UNSETTLED_SCHEDULE_STATES = frozenset({"FUT", "PRE", "SCHED", "LIVE", "CRIT"})
@@ -1420,6 +1424,8 @@ def timeline_receipt_for_target(
     # The receipt is a point-in-time snapshot. A game still scheduled when
     # acquired may have settled before this target, changing rest, fatigue,
     # Elo and form. It must be re-ingested before the target can be scored.
+    # A game on the same slate that cannot be final before the target puck
+    # drop cannot change those inputs and does not hold the target.
     for item in stored["scheduled_events"]:
         if not isinstance(item, Mapping):
             raise NHLFittedSpecialistError(
@@ -1435,7 +1441,7 @@ def timeline_receipt_for_target(
                 ["NHL_SOURCE_TIMELINE_INCOMPLETE"],
                 {"reason": "SOURCE_TIMELINE_SCHEDULE_INVALID"},
             )
-        if scheduled_start < event_start_time and scheduled_id not in prior_ids:
+        if scheduled_start <= event_start_time - NHL_MIN_START_TO_FINAL and scheduled_id not in prior_ids:
             raise NHLFittedSpecialistError(
                 "MODEL_INPUTS_INSUFFICIENT",
                 ["NHL_SOURCE_TIMELINE_INCOMPLETE"],

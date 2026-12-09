@@ -4,8 +4,9 @@
 Legacy selectors use pure decision logic. The caller supplies the current list of open PRs
 (as returned by `GET /repos/{repo}/pulls?state=open`) and this module decides which
 ones need `PUT /pulls/{n}/update-branch`, using `expected_head_sha` so GitHub rejects
-the call if the PR moved underneath it. Never touches PRs from any other author, never
-merges, never enables bypass. can_execute=false.
+the call if the PR moved underneath it. The authorized sync-only lane can
+refresh one exact-head same-repository PR regardless of classification, without
+ordinary auto-merge opt-in. Never merges or grants release authority. can_execute=false.
 """
 from __future__ import annotations
 
@@ -142,11 +143,14 @@ class TargetedSyncError(Exception):
 
 
 def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
-                     attempts: int = 15) -> dict:
+                     attempts: int = 15, expected_head_sha: str | None = None) -> dict:
     """Mutate at most one requested branch, once; poll and prove current-main ancestry.
 
     request(method, path, body) returns (HTTP status, parsed JSON). No merge, auto-merge,
     sibling enumeration, or authorization override. A 409/422 is not itself conflict proof.
+    expected_head_sha is only supplied by the protected-main authenticated sync-only lane;
+    the caller must authenticate that authorization before minting the App token.
+    In that lane prove the resulting merge binds the old head and current main.
     """
     path = f"/repos/{repository}/pulls/{number}"
     def read(endpoint, stage):
@@ -166,8 +170,22 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
     app = _author_login(pr) == ENGINEERING_BOT_LOGIN
     if pr.get("mergeable_state") == "dirty":
         raise TargetedSyncError("PR_UPDATE_CONFLICT", "preflight")
-    plan = (select_targeted_app_pr(pr, repository=repository, number=number) if app
-            else select_ordinary_pr(pr, repository=repository))
+    sync_only = expected_head_sha is not None
+    if sync_only:
+        # No merge opt-in or lease is needed to synchronize a pre-existing PR.
+        # The exact expected head is an authorization boundary, not a hint.
+        if (not isinstance(expected_head_sha, str)
+                or _SHA.fullmatch(expected_head_sha) is None
+                or pr["head"]["sha"] != expected_head_sha):
+            raise TargetedSyncError("TARGETED_PR_SYNC_STALE_HEAD", "selection")
+        if (pr.get("mergeable_state") != "behind" or not _author_login(pr)
+                or pr.get("auto_merge") is not None
+                or pr["head"].get("ref") in (None, "", "main")):
+            raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "selection")
+        plan = [{"number": number, "expected_head_sha": expected_head_sha}]
+    else:
+        plan = (select_targeted_app_pr(pr, repository=repository, number=number) if app
+                else select_ordinary_pr(pr, repository=repository))
     if not plan:
         raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "selection")
     old = plan[0]["expected_head_sha"]
@@ -179,7 +197,7 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
         return (_target_identity(row, repository, number)
                 and _author_login(row) == author
                 and (row.get("head") or {}).get("ref") == ref
-                and (not app or row.get("auto_merge") is None))
+                and (not (app or sync_only) or row.get("auto_merge") is None))
 
     status, _ = request("PUT", path + "/update-branch", {"expected_head_sha": old})
     if status != 202:
@@ -205,6 +223,15 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
             continue
         if not _SHA.fullmatch(str(base or "")):
             raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "compare_evidence", 200)
+        if sync_only:
+            # GitHub update-branch uses a merge commit. An unrelated writer's
+            # changed head is not evidence that this requested sync completed.
+            merge = read(f"/repos/{repository}/commits/{new}", "sync_merge_commit")
+            parents = merge.get("parents")
+            if (merge.get("sha") != new or not isinstance(parents, list)
+                    or len(parents) != 2 or not all(isinstance(p, dict) for p in parents)
+                    or [p.get("sha") for p in parents] != [old, base]):
+                raise TargetedSyncError("BRANCH_SYNC_UNEXPECTED_MERGE", "sync_merge_commit")
         final = read(path, "final_head")
         main = read(f"/repos/{repository}/commits/main", "final_main")
         if not same_target(final):
@@ -246,7 +273,8 @@ def _cmd_sync_targeted(args: argparse.Namespace) -> int:
             raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", method + "_transport") from None
 
     try:
-        print(json.dumps(sync_targeted_pr(request, repository=args.repository, number=args.pr_number)))
+        print(json.dumps(sync_targeted_pr(request, repository=args.repository, number=args.pr_number,
+                                          expected_head_sha=args.expected_head_sha)))
         return 0
     except TargetedSyncError as exc:
         print(str(exc), file=sys.stderr)
@@ -293,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
     targeted_parser = sub.add_parser("sync-targeted", help="Synchronize only the named PR; prove changed head and ancestry.")
     targeted_parser.add_argument("--pr-number", required=True, type=int)
     targeted_parser.add_argument("--repository", required=True)
+    targeted_parser.add_argument("--expected-head-sha", help="Protected-main authenticated sync-only target")
     targeted_parser.set_defaults(func=_cmd_sync_targeted)
 
     comment_parser = sub.add_parser(

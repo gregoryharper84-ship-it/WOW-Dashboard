@@ -196,6 +196,51 @@ def test_nhl_serving_events_match_the_jobs_that_capture_forward_evidence():
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in condition
     # If the daily cron ever runs maintain, "schedule" must become a serving event.
     assert "15 11 * * *" not in condition
+    assert "30 22 * * *" not in condition
+
+
+def test_nhl_has_morning_and_evening_slots_on_one_lane():
+    nhl = [(hour, minute, group) for wf, hour, minute, group in lanes.DAILY_TARGETS if wf == NHL_DAILY]
+    assert nhl == [(11, 15, "wow-v17-nhl-model-maintenance"), (22, 30, "wow-v17-nhl-model-maintenance")]
+    # One lane, one result per tick: the group never dispatches the same workflow twice.
+    now = datetime(2026, 12, 7, 23, 0, tzinfo=timezone.utc)
+    results = lanes.recover("t", now=now, http=FakeLanes())
+    assert [r["workflow"] for r in results].count(NHL_DAILY) == 1
+
+
+def test_evening_nhl_slot_dispatches_after_the_morning_run_once():
+    morning_dispatch = _run(datetime(2026, 12, 7, 11, 45, 46, tzinfo=timezone.utc), event="workflow_dispatch")
+    now = datetime(2026, 12, 7, 23, 0, tzinfo=timezone.utc)
+    gh = FakeLanes(runs={NHL_DAILY: [morning_dispatch]})
+    result = _by_wf(lanes.recover("t", now=now, http=gh))[NHL_DAILY]
+    assert result["status"] == "DISPATCHED"
+    assert result["slot"] == datetime(2026, 12, 7, 22, 30, tzinfo=timezone.utc).isoformat()
+    assert NHL_DAILY in gh.dispatched()
+    # The 23:15 tick sees the 23:00 dispatch and does not dispatch again.
+    served = FakeLanes(runs={NHL_DAILY: [_run(now, event="workflow_dispatch"), morning_dispatch]})
+    out = _by_wf(lanes.recover("t", now=now.replace(minute=15), http=served))[NHL_DAILY]
+    assert out["reason"] == "SLOT_ALREADY_SERVED" and NHL_DAILY not in served.dispatched()
+    # A refresh-only native evening schedule does not serve the slot.
+    native_only = FakeLanes(runs={NHL_DAILY: [_run(now - timedelta(minutes=25)), morning_dispatch]})
+    assert _by_wf(lanes.recover("t", now=now, http=native_only))[NHL_DAILY]["status"] == "DISPATCHED"
+    # Past 23:15 the evening slot is left alone (the 00:00 UTC puck drops are close).
+    late = FakeLanes(runs={NHL_DAILY: [morning_dispatch]})
+    out = _by_wf(lanes.recover("t", now=now.replace(minute=16), http=late))[NHL_DAILY]
+    assert out["reason"] == "NEXT_NATIVE_SLOT_TOO_CLOSE" and NHL_DAILY not in late.dispatched()
+
+
+def test_next_morning_nhl_slot_is_judged_against_11_15_not_the_evening_run():
+    evening_dispatch = _run(datetime(2026, 12, 7, 23, 0, 5, tzinfo=timezone.utc), event="workflow_dispatch")
+    now = datetime(2026, 12, 8, 11, 45, tzinfo=timezone.utc)
+    gh = FakeLanes(runs={NHL_DAILY: [evening_dispatch]})
+    result = _by_wf(lanes.recover("t", now=now, http=gh))[NHL_DAILY]
+    assert result["status"] == "DISPATCHED"
+    assert result["slot"] == datetime(2026, 12, 8, 11, 15, tzinfo=timezone.utc).isoformat()
+    # Between the slots (e.g. 18:00) nothing is due.
+    midday = FakeLanes(runs={NHL_DAILY: [_run(datetime(2026, 12, 8, 11, 45, 30, tzinfo=timezone.utc),
+                                              event="workflow_dispatch")]})
+    out = _by_wf(lanes.recover("t", now=datetime(2026, 12, 8, 18, 0, tzinfo=timezone.utc), http=midday))[NHL_DAILY]
+    assert out["status"] == "SLOT_NOT_DUE" and NHL_DAILY not in midday.dispatched()
 
 
 def test_daily_nhl_maintenance_recovers_missed_slot_once():

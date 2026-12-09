@@ -136,3 +136,4 @@
 - [NBA maintenance response contract](nba-maintenance-response-contract.md) — `BASKETBALL_MODEL_MAINTENANCE_FAILED` has two distinct nonpublishable shapes: wrapper-level fixed HTTP 500 and a per-sport `BLOCKED` row under `rows`; clients must inspect both.
 
 - [Offline prop source provenance — 2026-11-30](offline-prop-source-provenance-2026-11-30.md) — artifact-authored status strings are not evidence; require trusted server-side capture and rights verification; default to HOLD when absent.
+- [Provider worker inventory admission — 2026-12-05](provider-worker-inventory-admission-2026-12-05.md) — project only consumed workflow inventory fields, retain fail-closed checks and distinguish bounded reader failures; source candidate pending governed verification.

@@ -70,3 +70,9 @@ __pycache__/
 **/prod_dump_*.sql
 
 /datasets/
+
+# Large empirical corpora — durable pin lives on data/* branches / corpus tags.
+# Retrieve via `python -m v17.nba_team_event_empirical_corpus_retrieve` and verify
+# the manifest SHA-256. Do not reintroduce raw settled dumps into PR tips.
+/artifacts/wow-engine/v17/datasets/*_settled.json
+

@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "20 14 * * 1"
     - cron: "15 11 * * *"
+    # Evening slot (#1952): replayed off-GitHub by schedule_lane_recovery so
+    # games after a matinee are captured once the matinee is final.
+    - cron: "30 22 * * *"
   workflow_dispatch:
   push:
     branches:
