@@ -252,6 +252,24 @@ def _metric(packet: Mapping[str, Any], cohort: str, path: str) -> float | None:
 
 
 _COMPARATORS = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
+_PROSPECTIVE_PAIRED_LOSS_METRICS = frozenset(
+    f"{loss}.paired_diff.{stat}"
+    for loss in ("brier", "log_loss")
+    for stat in ("mean", "ci_high")
+)
+
+
+def _prospective_paired_loss_gate(criterion: Mapping[str, Any]) -> bool:
+    """Sample size and historical results do not establish holdout performance."""
+    target = criterion.get("value")
+    return (
+        criterion.get("cohort", PROSPECTIVE) == PROSPECTIVE
+        and criterion.get("metric") in _PROSPECTIVE_PAIRED_LOSS_METRICS
+        and criterion.get("op") in ("<", "<=")
+        and isinstance(target, (int, float))
+        and not isinstance(target, bool)
+        and -math.inf < target <= 0
+    )
 
 
 def apply_policy(packet: Mapping[str, Any], policy: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -277,6 +295,12 @@ def apply_policy(packet: Mapping[str, Any], policy: Mapping[str, Any] | None) ->
     if not results:
         return {"policy": {**ref, "error": "NO_CRITERIA"}, "recommendation": NO_POLICY}
     passed = all(r["passed"] for r in results)
+    if passed and not any(_prospective_paired_loss_gate(result) for result in results):
+        return {
+            "policy": {**ref, "error": "PROSPECTIVE_PAIRED_LOSS_CRITERION_MISSING"},
+            "criteria_results": results,
+            "recommendation": NO_POLICY,
+        }
     return {
         "policy": ref,
         "criteria_results": results,

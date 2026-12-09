@@ -199,3 +199,30 @@ def test_cli(tmp_path, capsys):
     rows.write_text(json.dumps(_row(1, incumbent_p=1.0)))
     assert ev.main(["--rows-jsonl", str(rows)]) == 2
     assert json.loads(capsys.readouterr().out)["error"] == "EVALUATOR_INPUT_INVALID"
+
+
+@pytest.mark.parametrize("criterion", [
+    {"cohort": ev.HISTORICAL, "metric": "brier.paired_diff.mean", "op": "<", "value": 0.0},
+    {"cohort": ev.PROSPECTIVE, "metric": "n", "op": ">=", "value": 50},
+    {"cohort": ev.PROSPECTIVE, "metric": "brier.paired_diff.mean", "op": "<=", "value": 1.0},
+    {"cohort": ev.PROSPECTIVE, "metric": "brier.paired_diff.mean", "op": ">", "value": 0.0},
+])
+def test_policy_cannot_recommend_promotion_without_passing_prospective_paired_loss(criterion):
+    hist = [_row(f"h{i}", inc=0.4, ch=0.8) for i in range(60)]
+    pros = [_row(f"p{i}", cohort=ev.PROSPECTIVE, inc=0.8, ch=0.4) for i in range(60)]
+    evidence = ev.evaluate(hist + pros, policy=_approved(criteria=[criterion]))
+    assert evidence["recommendation"] == ev.NO_POLICY
+    assert evidence["policy"]["error"] == "PROSPECTIVE_PAIRED_LOSS_CRITERION_MISSING"
+    assert all(evidence[k] is False for k in INERT)
+
+
+def test_prospective_paired_metric_with_default_cohort_and_historical_guard_can_pass():
+    policy = _approved(criteria=[
+        {"metric": "log_loss.paired_diff.mean", "op": "<=", "value": 0.0},
+        {"cohort": ev.HISTORICAL, "metric": "brier.paired_diff.mean", "op": "<", "value": 0.0},
+    ])
+    hist = [_row(f"h{i}", inc=0.4, ch=0.8) for i in range(60)]
+    pros = [_row(f"p{i}", cohort=ev.PROSPECTIVE, inc=0.4, ch=0.8) for i in range(60)]
+    evidence = ev.evaluate(hist + pros, policy=policy)
+    assert evidence["recommendation"] == "PROMOTE_RECOMMENDED_FOR_GOVERNED_REVIEW"
+    assert all(evidence[k] is False for k in INERT)
