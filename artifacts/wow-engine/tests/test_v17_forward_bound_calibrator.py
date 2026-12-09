@@ -129,6 +129,98 @@ def test_rollback_restores_the_original_guard_and_view():
     assert "drop table if exists public.wow_v17_forward_bound_calibrators;" in ROLLBACK
 
 
+# --- NHL and NCAAF (owner direction 2026-12-08 18:38 UTC: every applicable sport) ---
+
+SEED = (ROOT / "migrations" / "20261208_v17_forward_bound_calibrators_nhl_ncaaf.sql").read_text()
+SEED_ROLLBACK = (ROOT / "migrations" / "20261208_v17_forward_bound_calibrators_nhl_ncaaf_rollback.sql").read_text()
+OTHER_SPORTS = {  # production registrations and candidates read 2026-12-08 (read-only SQL)
+    "NCAAF_SELECTED_WILSON_LB_V1": {
+        "adapter": NCAAFResultFormAdapter, "sport": "NCAAF",
+        "registration_id": "c8eab69f-6c3a-468d-98d0-f3688531f9f9", "candidate_id": "d1b3acab-5d69-4b35-9beb-23cc2617a63f",
+        "artifact_checksum": "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b",
+        "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_60df3006e7113030_95b9969e143c",
+        "block": (2400, 3200), "dataset_hash_matches": True},
+    "NHL_SELECTED_WILSON_LB_V1": {
+        "adapter": None, "sport": "NHL",
+        "registration_id": "86fc62fd-7469-4971-9497-f9391b2efdd9", "candidate_id": "d3f732ff-1214-4259-904b-175c33fe6ae6",
+        "artifact_checksum": "f412153941de7ffd1a867cbd5b8290df4154fd525c570d2705b55566a67fb506",
+        "model_artifact_version": "NHL_RS_LOGISTIC_V1-5528ab8891df79fd-b465c930454f",
+        "block": (3676, 4902), "dataset_hash_matches": False},
+}
+
+
+@pytest.mark.parametrize("calibrator_id", sorted(OTHER_SPORTS))
+def test_other_sport_calibrator_is_frozen_on_its_own_pre_forward_block(calibrator_id):
+    from v17.forward_evidence_adapters import NHLRegularSeasonAdapter
+
+    expected = OTHER_SPORTS[calibrator_id]
+    doc = fbc.load_frozen(calibrator_id)
+    binding, fit, test = doc["binding"], doc["fit"], doc["replay_untouched_test_block"]
+    for key in ("registration_id", "candidate_id", "artifact_checksum", "model_artifact_version"):
+        assert binding[key] == expected[key]
+    assert binding["sport"] == expected["sport"] and binding["candidate_calibrator_method"] == "IDENTITY_RAW_PROBABILITY_V1"
+    # Same method as NCAAB: no per-sport tuning.
+    assert (doc["method"], doc["mapping"], doc["max_bins"]) == (FROZEN["method"], FROZEN["mapping"], 10)
+    assert (fit["index_start"], fit["index_end_exclusive"]) == expected["block"]
+    assert fit["test_block_used"] is False and fit["forward_rows_used"] is False
+    assert fit["last_event_start"] < test["first_event_start"] <= test["last_event_start"] <= "2026-11-25T00:00:00+00:00"
+    assert test["raw_brier"] == test["registered_raw_brier"]
+    assert fit["corpus"]["dataset_hash_matches_registered"] is expected["dataset_hash_matches"]
+    if calibrator_id.startswith("NHL"):
+        # The NHL hash differs, but the refit reproduces the registered artifact exactly
+        # and the block boundaries fall between distinct start times.
+        assert fit["corpus"]["refit_reproduces_registered_artifact_exactly"] is True
+        assert fit["corpus"]["block_boundaries_between_distinct_start_times"] is True
+        assert fit["corpus"]["ambiguous_same_instant_versions"] == 0
+    adapter = expected["adapter"] or NHLRegularSeasonAdapter
+    assert adapter.bound_calibrator_id == calibrator_id
+    assert adapter.bound_calibrator_sha256 == doc["bins_sha256"] == fbc.bins_sha256(doc["bins"])
+
+
+@pytest.mark.parametrize("calibrator_id", sorted(OTHER_SPORTS))
+def test_seed_migration_inserts_exactly_the_frozen_bins(calibrator_id):
+    doc = fbc.load_frozen(calibrator_id)
+    start = SEED.index(f"select '{calibrator_id}'")
+    section = SEED[start:SEED.index("raise exception 'FORWARD_BOUND_CALIBRATOR_SEED_FAILED'", start)]
+    assert json.loads(re.search(r"'(\[\{.*?\}\])'::jsonb", section).group(1)) == doc["bins"]
+    expected = OTHER_SPORTS[calibrator_id]
+    assert f"where r.registration_id = '{expected['registration_id']}'\n   and r.artifact_checksum = '{expected['artifact_checksum']}'" in section
+    assert section.count(doc["bins_sha256"]) == 2
+
+
+def test_seed_migration_only_inserts_and_rollback_refuses_while_in_use():
+    code = re.sub(r"--.*", "", SEED).lower()
+    for verb in ("create ", "alter ", "drop ", "grant ", "revoke ", "update ", "delete "):
+        assert verb not in code
+    assert code.count("insert into public.wow_v17_forward_bound_calibrators") == 2
+    assert "raise exception 'FORWARD_BOUND_CALIBRATOR_IN_USE'" in SEED_ROLLBACK
+    rollback = SEED_ROLLBACK.lower()
+    assert rollback.index("forward_bound_calibrator_in_use") < rollback.index("disable trigger")
+    assert rollback.index("delete from") < rollback.index("enable trigger")
+
+
+def test_ncaaf_rows_rebuild_reproduces_the_registered_dataset_hash_offline():
+    # The exported NCAAF games (NCAAF_GAMES_SQL) rebuilt the registered dataset hash exactly.
+    doc = fbc.load_frozen("NCAAF_SELECTED_WILSON_LB_V1")
+    assert doc["fit"]["fit_dataset_hash"] == doc["fit"]["registered_training_dataset_hash"]
+    assert doc["fit"]["corpus"]["training_rows"] == 4001 and doc["fit"]["rows_total"] == 4001
+
+
+def test_nhl_corpus_loader_validates_and_orders_rows():
+    names = ["a", "b"]
+    records = [
+        {"e": "2", "s": "2025-01-02T00:00:00Z", "a": "2025-01-01T23:59:59Z", "y": True, "h": "A" * 64, "f": [1, 2.5]},
+        {"e": "1", "s": "2025-01-02T00:00:00+00:00", "a": "2025-01-01T23:59:59+00:00", "y": False, "h": "b" * 64, "f": [0, -1]},
+    ]
+    rows = fbc.nhl_rows_from_corpus(records, names)
+    assert [r.event_id for r in rows] == ["1", "2"] and rows[1].source_manifest_sha256 == "a" * 64
+    assert rows[0].event_start_time == "2025-01-02T00:00:00+00:00"
+    for bad in ({**records[0], "y": 1}, {**records[0], "f": [True, 1]}, {**records[0], "f": [1]},
+                {**records[0], "f": [float("nan"), 1]}):
+        with pytest.raises(fbc.ForwardBoundCalibratorError):
+            fbc.nhl_rows_from_corpus([bad], names)
+
+
 # --- mapping (mirrors the database guard) -------------------------------------
 
 @pytest.mark.parametrize("home,side", [(0.5, "HOME"), (0.62, "HOME"), (0.38, "AWAY"), (0.5000001, "HOME"),
@@ -219,7 +311,10 @@ def test_bound_is_active_only_for_the_reviewed_registered_bins(db, status):
 
 
 def test_sports_without_a_bound_calibrator_are_untouched():
-    assert fe.resolve_bound_calibrator(None, NCAAFResultFormAdapter(), REGISTERED) == {"status": "NOT_CONFIGURED"}
+    from v17.forward_evidence_adapters import SoccerOpenFootballAdapter
+
+    assert not hasattr(SoccerOpenFootballAdapter, "bound_calibrator_id")  # three-way market; soccer is paused
+    assert fe.resolve_bound_calibrator(None, object(), REGISTERED) == {"status": "NOT_CONFIGURED"}
 
 
 # --- end to end with the NCAAB adapter ------------------------------------------
@@ -317,10 +412,45 @@ def test_active_bound_recaptures_once_with_a_server_derived_bound_and_same_proba
     db.clock = lambda: after
     settled = fe.run_forward_evidence(db, _adapter([_final()]), now=after)
     gate = settled["scorecard"]["certification_gate"]
-    assert settled["settled"] == 1 and gate["cohort"] == "PROSPECTIVE_BOUND_CALIBRATOR"
-    assert gate["graded_n"] == 1 and gate["excluded_graded_without_bound"] == 0
+    assert settled["settled"] == 1 and gate["cohort"] == "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"
+    assert (gate["graded_n"], gate["prospective_n"], gate["retrospective_n"]) == (1, 1, 0)
     assert gate["status"] == "INSUFFICIENT_FORWARD_EVIDENCE" and gate["can_execute"] is False
-    assert settled["scorecard"]["lower_bound"] == "PROSPECTIVE_BOUND_CALIBRATOR:NCAAB_SELECTED_WILSON_LB_V1"
+    assert settled["scorecard"]["lower_bound"] == "FROZEN_BOUND_CALIBRATOR:NCAAB_SELECTED_WILSON_LB_V1"
+    assert "_bins" not in settled["bound_calibrator"] and "_bins" not in json.dumps(settled, default=str)
+
+
+def test_run_counts_a_pinned_holdout_replay_only_with_the_active_bound(tmp_path, monkeypatch):
+    db = BoundFakeDB(lambda: NCAAB_NOW)
+    db.tables["wow_d1_candidate_artifacts"] = [ncaab_candidate()]
+    fe.run_forward_evidence(db, _adapter(), now=NCAAB_NOW)
+    reg = db.tables[fe.REGISTRATION_TABLE][0]
+    rows = [{"official_event_id": f"replay-{i}", "event_start_time_utc": f"2025-12-01T00:{i % 60:02d}:00+00:00",
+             "probabilities": {"HOME": 0.7, "AWAY": 0.30000000000000004}, "outcome": "HOME" if i < 175 else "AWAY"}
+            for i in range(250)]
+    replay = {"holdout_replay_id": "TEST_HOLDOUT_REPLAY_V1", "rows": rows, "rows_sha256": fe.holdout_rows_sha256(rows),
+              "block": {"n": 250}, "can_execute": False, "probability_publishable": False,
+              "binding": {"registration_id": reg["registration_id"], "artifact_checksum": reg["artifact_checksum"]}}
+    (tmp_path / "test_holdout_replay_v1.json").write_text(json.dumps(replay))
+    monkeypatch.setattr(fe, "HOLDOUT_REPLAY_DIR", tmp_path)
+    adapter = _adapter([_final()])
+    adapter.holdout_replay_id, adapter.holdout_replay_sha256 = "TEST_HOLDOUT_REPLAY_V1", replay["rows_sha256"]
+
+    after = NCAAB_TIP + timedelta(hours=5)
+    db.clock = lambda: after
+    unbound = fe.run_forward_evidence(db, adapter, now=after)  # bound not yet registered
+    assert unbound["holdout_replay"]["status"] == "ACTIVE"
+    assert "holdout_replay_n" not in unbound["scorecard"]["certification_gate"]
+
+    _seed_calibrator(db)
+    later = after + timedelta(minutes=5)
+    db.clock = lambda: later
+    receipt = fe.run_forward_evidence(db, adapter, now=later)
+    gate = receipt["scorecard"]["certification_gate"]
+    assert receipt["bound_calibrator"]["status"] == "ACTIVE"
+    assert (gate["holdout_replay_n"], gate["retrospective_n"]) == (250, 1)
+    assert gate["holdout_replay_id"] == "TEST_HOLDOUT_REPLAY_V1"
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert "_rows" not in receipt["holdout_replay"] and "replay-0" not in json.dumps(receipt, default=str)
 
 
 def test_tampered_registered_bins_never_attach_a_bound():
@@ -370,22 +500,81 @@ def _cohort(n, *, unbound=0, mismatch=False):
     return rows
 
 
-def _gate(rows):
+def _gate(rows, bins=FROZEN["bins"]):
     card = fe.scorecard(_GradedDB(rows), {"registration_id": "r", "sport": "NCAAB"},
-                        bound_calibrator_id="NCAAB_SELECTED_WILSON_LB_V1")
+                        bound_calibrator_id="NCAAB_SELECTED_WILSON_LB_V1", bound_bins=bins)
     return card["certification_gate"]
 
 
-def test_gate_counts_only_the_prospective_bound_cohort():
-    # 300 earlier grades without the bound never count toward the 200 minimum.
-    short = _gate(_cohort(199, unbound=300))
-    assert short["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
-    assert short["blockers"] == ["FORWARD_GRADED_N_199_LT_200"] and short["excluded_graded_without_bound"] == 300
-    full = _gate(_cohort(200, unbound=300))
-    assert full["status"] == "PASS" and full["blockers"] == [] and full["graded_n"] == 200
-    assert full["lower_bound_reliability_gap"] == pytest.approx(
-        0.70 - fbc.lower_bound({"HOME": 0.7, "AWAY": 0.3}, FROZEN["bins"])[2])
-    assert full["can_execute"] is False and full["probability_publishable"] is False
+def _retro(n, rate=0.70, start=0):
+    wins = round(n * rate)
+    return [_graded(start + i, 0.70, "HOME" if i < wins else "AWAY", bound=False) for i in range(n)]
+
+
+def test_past_games_count_with_the_frozen_bound_applied_after_the_fact():
+    # Owner decision 2026-12-08 18:38 UTC: earlier grades count, scored with the same frozen bins.
+    gate = _gate(_retro(300))
+    assert gate["status"] == "PASS" and gate["blockers"] == []
+    assert (gate["graded_n"], gate["retrospective_n"], gate["prospective_n"]) == (300, 300, 0)
+    assert gate["cohort"] == "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"
+    assert gate["cohort_decision"] == "GREG_2026_12_08_1838_UTC_RETROSPECTIVE_FROZEN_BOUND"
+    lower = fbc.lower_bound({"HOME": 0.7, "AWAY": 0.3}, FROZEN["bins"])[2]
+    assert gate["lower_bound_reliability_gap"] == pytest.approx(0.70 - lower)
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert gate["can_execute"] is False and gate["probability_publishable"] is False
+
+
+def test_combined_cohort_meets_the_minimum_and_the_live_check_is_reported_separately():
+    short = _gate(_retro(100, start=5000) + _cohort(99))
+    assert short["status"] == "INSUFFICIENT_FORWARD_EVIDENCE" and short["blockers"] == ["FORWARD_GRADED_N_199_LT_200"]
+    full = _gate(_retro(100, start=5000) + _cohort(100))
+    assert full["status"] == "PASS" and (full["retrospective_n"], full["prospective_n"]) == (100, 100)
+    assert full["live_check"]["graded_n"] == 100 and full["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+
+
+def test_live_check_below_the_minimum_never_fails_the_gate():
+    poor = [_graded(9000 + i, 0.70, "AWAY") for i in range(150)]  # 0% hit rate, but only 150 live games
+    gate = _gate(_retro(600, start=5000) + poor)
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert "FORWARD_PROSPECTIVE_LIVE_CHECK_FAILED" not in gate["blockers"]
+
+
+def test_live_check_failing_at_the_minimum_fails_the_gate():
+    wins = round(200 * 0.55)  # live hit rate 0.55 against bounds near 0.68
+    live = [_graded(9000 + i, 0.70, "HOME" if i < wins else "AWAY") for i in range(200)]
+    gate = _gate(_retro(2000, rate=0.75, start=5000) + live)
+    assert gate["live_check"]["status"] == "FAIL"
+    assert gate["status"] == "FAIL" and "FORWARD_PROSPECTIVE_LIVE_CHECK_FAILED" in gate["blockers"]
+
+
+def test_rows_from_another_calibrator_are_excluded():
+    other = _cohort(50)
+    for row in other:
+        row["bound_calibrator_id"] = "SOME_CHALLENGER_V1"
+    gate = _gate(_retro(250, start=5000) + other)
+    assert gate["graded_n"] == 250 and gate["excluded_other_calibrator"] == 50
+
+
+def test_missing_bins_fail_the_retrospective_cohort_closed():
+    gate = _gate(_retro(300), bins=None)
+    assert gate["status"] == "FAIL"
+    assert "FORWARD_BOUND_BINS_UNAVAILABLE_FOR_RETROSPECTIVE_COHORT" in gate["blockers"]
+
+
+def test_retrospective_bound_matches_the_database_guard_mapping():
+    rows = [_graded(i, p, "HOME", bound=False) for i, p in enumerate((0.5, 0.31, 0.62, 0.97, 0.03))]
+    prospective, retrospective, other = fe._bound_cohorts(rows, "NCAAB_SELECTED_WILSON_LB_V1", FROZEN["bins"])
+    assert (len(prospective), other) == (0, 0)
+    for row in retrospective:
+        side, _, lower = fbc.lower_bound(row["probabilities"], FROZEN["bins"])
+        assert (row["selected_outcome"], row["calibrated_lower_bound"]) == (side, lower)
+        assert row["bound_cohort"] == "RETROSPECTIVE_FROZEN_BOUND"
+
+
+def test_without_an_active_bound_the_gate_is_unchanged():
+    card = fe.scorecard(_GradedDB(_retro(300)), {"registration_id": "r", "sport": "NCAAB"})
+    assert card["certification_gate"]["blockers"] == ["FORWARD_CALIBRATED_LOWER_BOUND_UNAVAILABLE"]
+    assert "cohort" not in card["certification_gate"]
 
 
 def test_a_lower_bound_above_the_hit_rate_still_fails_the_gate():
