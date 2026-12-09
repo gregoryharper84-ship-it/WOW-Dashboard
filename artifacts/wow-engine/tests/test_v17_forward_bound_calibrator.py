@@ -419,6 +419,40 @@ def test_active_bound_recaptures_once_with_a_server_derived_bound_and_same_proba
     assert "_bins" not in settled["bound_calibrator"] and "_bins" not in json.dumps(settled, default=str)
 
 
+def test_run_counts_a_pinned_holdout_replay_only_with_the_active_bound(tmp_path, monkeypatch):
+    db = BoundFakeDB(lambda: NCAAB_NOW)
+    db.tables["wow_d1_candidate_artifacts"] = [ncaab_candidate()]
+    fe.run_forward_evidence(db, _adapter(), now=NCAAB_NOW)
+    reg = db.tables[fe.REGISTRATION_TABLE][0]
+    rows = [{"official_event_id": f"replay-{i}", "event_start_time_utc": f"2025-12-01T00:{i % 60:02d}:00+00:00",
+             "probabilities": {"HOME": 0.7, "AWAY": 0.30000000000000004}, "outcome": "HOME" if i < 175 else "AWAY"}
+            for i in range(250)]
+    replay = {"holdout_replay_id": "TEST_HOLDOUT_REPLAY_V1", "rows": rows, "rows_sha256": fe.holdout_rows_sha256(rows),
+              "block": {"n": 250}, "can_execute": False, "probability_publishable": False,
+              "binding": {"registration_id": reg["registration_id"], "artifact_checksum": reg["artifact_checksum"]}}
+    (tmp_path / "test_holdout_replay_v1.json").write_text(json.dumps(replay))
+    monkeypatch.setattr(fe, "HOLDOUT_REPLAY_DIR", tmp_path)
+    adapter = _adapter([_final()])
+    adapter.holdout_replay_id, adapter.holdout_replay_sha256 = "TEST_HOLDOUT_REPLAY_V1", replay["rows_sha256"]
+
+    after = NCAAB_TIP + timedelta(hours=5)
+    db.clock = lambda: after
+    unbound = fe.run_forward_evidence(db, adapter, now=after)  # bound not yet registered
+    assert unbound["holdout_replay"]["status"] == "ACTIVE"
+    assert "holdout_replay_n" not in unbound["scorecard"]["certification_gate"]
+
+    _seed_calibrator(db)
+    later = after + timedelta(minutes=5)
+    db.clock = lambda: later
+    receipt = fe.run_forward_evidence(db, adapter, now=later)
+    gate = receipt["scorecard"]["certification_gate"]
+    assert receipt["bound_calibrator"]["status"] == "ACTIVE"
+    assert (gate["holdout_replay_n"], gate["retrospective_n"]) == (250, 1)
+    assert gate["holdout_replay_id"] == "TEST_HOLDOUT_REPLAY_V1"
+    assert gate["live_check"]["status"] == "INSUFFICIENT_FORWARD_EVIDENCE"
+    assert "_rows" not in receipt["holdout_replay"] and "replay-0" not in json.dumps(receipt, default=str)
+
+
 def test_tampered_registered_bins_never_attach_a_bound():
     db = BoundFakeDB(lambda: NCAAB_NOW)
     db.tables["wow_d1_candidate_artifacts"] = [ncaab_candidate()]
