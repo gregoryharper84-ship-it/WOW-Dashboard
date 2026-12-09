@@ -249,8 +249,9 @@ def test_load_games_wnba_default_is_unchanged_and_rejects_nba_regime():
 
 # ---- fit_and_persist wiring ---------------------------------------------------
 
-def _run_fit(monkeypatch, sport):
+def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     writes, upserts, load_calls = {}, [], []
+    decision_kwargs = []
 
     class FakeTable:
         def __init__(self, name):
@@ -274,6 +275,8 @@ def _run_fit(monkeypatch, sport):
             return self
 
         def execute(self):
+            if self.name == "wow_basketball_team_event_certification":
+                return SimpleNamespace(data=[] if registered is None else [registered])
             return SimpleNamespace(data=[])
 
     class FakeDb:
@@ -300,6 +303,13 @@ def _run_fit(monkeypatch, sport):
         trained_versions.append(kw["model_artifact_version"])
         return artifact
 
+    def fake_decision(*_a, **kw):
+        decision_kwargs.append(kw)
+        return decision
+
+    if clear_fit_regimes:
+        monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {})
+
     monkeypatch.setattr(pipeline, "load_games", fake_load)
     monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_a: [object()])
     monkeypatch.setattr(pipeline, "train_specialist", fake_train)
@@ -309,16 +319,16 @@ def _run_fit(monkeypatch, sport):
                                      ["2025-01-01T00:00:00+00:00"] * 240))
     monkeypatch.setattr(pipeline, "phase_b_platt", lambda *_a: calibration)
     monkeypatch.setattr(pipeline, "evaluate_untouched_calibrated_holdout", lambda *_a: {"holdout_rows": 80})
-    monkeypatch.setattr(pipeline, "certification_decision", lambda *_a, **_k: decision)
+    monkeypatch.setattr(pipeline, "certification_decision", fake_decision)
     monkeypatch.setattr(pipeline, "asdict", lambda obj: dict(vars(obj)))
     monkeypatch.setattr(pipeline, "build_shadow_binary_calibration_artifact",
                         lambda **_kw: ({"certification_status": "SHADOW"}, "c" * 64))
     result = pipeline.fit_and_persist(sport, client=FakeDb(), provenance_complete=True)
-    return result, writes, upserts, load_calls, trained_versions
+    return result, writes, upserts, load_calls, trained_versions, decision_kwargs
 
 
 def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch):
-    result, writes, upserts, load_calls, trained = _run_fit(monkeypatch, "NBA")
+    result, writes, upserts, load_calls, trained, decision_kwargs = _run_fit(monkeypatch, "NBA")
     assert len(load_calls) == 1
     assert load_calls[0][1:] == ("NBA", NBA_STD_LAST3_SEASONS)
     model = writes["wow_basketball_team_event_model_artifacts"]
@@ -334,15 +344,59 @@ def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch):
         "nonstandings_manifest_sha256": NBA_STD_LAST3_SEASONS.manifest_sha256,
         "forward_features_regime_matched": False,
     }
-    notes = upserts[0][1]["certification_notes"]
-    assert notes["fit_corpus_regime"] == regime
+    # Owner hold: fixed-regime fits stay SHADOW and never replace the shared pointer.
+    assert upserts == []
+    assert result["persisted_status"] == "SHADOW"
+    assert result["persisted_reason"] == "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
+    assert result["registered_candidate_version"] is None
+    assert result["registered_candidate_frozen"] is False
+    assert decision_kwargs[0]["provenance_complete"] is False
+    assert result["provenance_complete"] is False
     assert model["active"] is False and model["promoted"] is False
     assert calibrator["active"] is False and calibrator["promoted"] is False
     assert result["promotion_attempted"] is False and result["can_execute"] is False
 
 
+def test_nba_fixed_regime_fit_returns_known_frozen_pointer_only(monkeypatch):
+    frozen = {
+        "capability_status": "SHADOW",
+        "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z",
+    }
+    result, writes, upserts, _load, _trained, decision_kwargs = _run_fit(
+        monkeypatch, "NBA", registered=frozen,
+    )
+    assert upserts == []
+    assert result["persisted_status"] == "SHADOW"
+    assert result["persisted_reason"] == "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
+    assert result["registered_candidate_frozen"] is True
+    assert result["registered_candidate_version"] == frozen["model_artifact_version"]
+    assert result["registered_candidate_version"] != writes[
+        "wow_basketball_team_event_model_artifacts"
+    ]["model_artifact_version"]
+    assert decision_kwargs[0]["provenance_complete"] is False
+    assert result["can_execute"] is False
+
+
+def test_nba_no_regime_path_still_upserts_shared_certification_pointer(monkeypatch):
+    result, writes, upserts, load_calls, _trained, decision_kwargs = _run_fit(
+        monkeypatch, "NBA", clear_fit_regimes=True,
+    )
+    assert len(load_calls) == 1 and load_calls[0][1:] == ("NBA",)
+    assert [name for name, _row in upserts] == ["wow_basketball_team_event_certification"]
+    assert "fit_corpus_regime" not in result
+    assert "fit_corpus_regime" not in upserts[0][1]["certification_notes"]
+    assert result["persisted_status"] == "SHADOW"
+    assert result["persisted_reason"] == "CERTIFICATION_REPLAY_REQUIRED"
+    assert result["registered_candidate_version"] == writes[
+        "wow_basketball_team_event_model_artifacts"
+    ]["model_artifact_version"]
+    assert decision_kwargs[0]["provenance_complete"] is True
+    assert result["provenance_complete"] is True
+    assert result["can_execute"] is False
+
+
 def test_wnba_fit_path_is_unchanged(monkeypatch):
-    result, writes, upserts, load_calls, _ = _run_fit(monkeypatch, "WNBA")
+    result, writes, upserts, load_calls, _, decision_kwargs = _run_fit(monkeypatch, "WNBA")
     assert len(load_calls) == 1 and load_calls[0][1:] == ("WNBA",)
     assert re.fullmatch(r"WNBA_TEAM_EVENT_LOGISTIC_V1_\d{8}T\d{6}Z",
                         writes["wow_basketball_team_event_model_artifacts"]["model_artifact_version"])
@@ -350,6 +404,8 @@ def test_wnba_fit_path_is_unchanged(monkeypatch):
                         writes["wow_basketball_team_event_calibrators"]["calibrator_version"])
     assert "fit_corpus_regime" not in result
     assert "fit_corpus_regime" not in upserts[0][1]["certification_notes"]
+    assert decision_kwargs[0]["provenance_complete"] is True
+    assert result["provenance_complete"] is True
     assert result["can_execute"] is False
 
 

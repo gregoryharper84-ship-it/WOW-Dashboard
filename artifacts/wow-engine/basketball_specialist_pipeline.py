@@ -292,12 +292,15 @@ def fit_and_persist(
     holdout_evidence = evaluate_untouched_calibrated_holdout(
         artifact, untouched_holdout, calibration.coefficients,
     )
+    # Fixed-regime fits are not forward-feature matched; never treat caller
+    # provenance as candidate proof until an independent regime-matched replay.
+    candidate_provenance = False if fit_regime is not None else bool(provenance_complete)
     decision = certification_decision(
         artifact,
         sport=sport,
         calibration_rows=len(raw),
         calibration_status=calibration_status,
-        provenance_complete=bool(provenance_complete),
+        provenance_complete=candidate_provenance,
     )
     calibrator_version = f"{sport}_TEAM_EVENT_PLATT_V1_{version_stamp}"
     # The artifact is fitted only to calibration_train; the untouched holdout
@@ -362,7 +365,10 @@ def fit_and_persist(
         persisted_status = "SHADOW"
         persisted_reason = "BASKETBALL_CALIBRATION_ARTIFACT_BLOCKED"
     regime_evidence = {} if fit_regime is None else {"fit_corpus_regime": fit_regime.describe()}
-    if frozen_candidate_version is None:
+    if fit_regime is not None:
+        persisted_status = "SHADOW"
+        persisted_reason = "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
+    if frozen_candidate_version is None and fit_regime is None:
         client.table("wow_basketball_team_event_certification").upsert({
             "sport": sport, "capability_status": persisted_status,
             "reason_code": persisted_reason,
@@ -402,9 +408,13 @@ def fit_and_persist(
         "calibration_holdout_overlap_rows": 0,
         "untouched_holdout_evidence": holdout_evidence,
         "persisted_status": persisted_status,
+        "persisted_reason": persisted_reason,
         "registered_candidate_frozen": frozen_candidate_version is not None,
-        "registered_candidate_version": frozen_candidate_version or model_version,
-        "provenance_complete": bool(provenance_complete),
+        "registered_candidate_version": (
+            frozen_candidate_version if fit_regime is not None
+            else frozen_candidate_version or model_version
+        ),
+        "provenance_complete": candidate_provenance,
         "promotion_attempted": False,
         "can_execute": False,
     }
