@@ -1,3 +1,6 @@
+-- Class C, #433 / #3103; migration candidate, NOT APPLIED.
+-- Apply only through separately authorized exact-head migration release.
+-- Requires 20261208_v17_forward_evidence_bound_calibrator.sql.
 create view public.wow_v17_forward_evidence_grade_audit
 with (security_invoker = true) as
 with latest as (

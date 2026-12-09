@@ -1,3 +1,5 @@
+-- Rollback #3103; restores prior grade projection and reopens chronology risk.
+-- Requires separately authorized release; never treats disputed grades as acceptance.
 create or replace view public.wow_v17_forward_evidence_graded
 with (security_invoker = true) as
 with latest as (

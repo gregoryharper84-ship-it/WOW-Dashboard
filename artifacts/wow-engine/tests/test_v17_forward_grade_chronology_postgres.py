@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("psycopg")
 from tests.test_v17_forward_bound_calibrator_postgres import CHK, REG, VER, db  # noqa: E402,F401
 
-SQL = Path(__file__).resolve().parent / "sql"
+SQL = Path(__file__).resolve().parents[1] / "migrations"
 
 
 def test_grade_chronology_preserves_latest_identity_and_restores_view(db):
@@ -45,7 +45,7 @@ def test_grade_chronology_preserves_latest_identity_and_restores_view(db):
 
         before = grades()
         assert len(before) == 2
-        db.execute((SQL / "forward_grade_chronology_proposal.sql").read_text())
+        db.execute((SQL / "20261209_v17_forward_grade_chronology.sql").read_text())
         audit = db.execute(
             "select to_jsonb(a)-'grade_audit_status' as row,grade_audit_status "
             "from public.wow_v17_forward_evidence_grade_audit a "
@@ -64,7 +64,7 @@ def test_grade_chronology_preserves_latest_identity_and_restores_view(db):
             """, (name, name, name, name, name)).fetchone()
             assert p == {"svc": True, "svc_insert": False, "anon": False,
                          "auth": False, "invoker": True}
-        db.execute((SQL / "forward_grade_chronology_rollback_proposal.sql").read_text())
+        db.execute((SQL / "20261209_v17_forward_grade_chronology_rollback.sql").read_text())
         assert grades() == before
         assert db.execute("select to_regclass('public.wow_v17_forward_evidence_grade_audit') as t"
                           ).fetchone()["t"] is None
