@@ -20,7 +20,8 @@
         "WOW_V17_PRIZEPICKS_BOARD_TO_SLIPS",
         "WOW_V17_ML_WINNERS",
         "WOW_V17_SCREENSHOT_REVIEW",
-        "WOW_V17_PICK_CORE"
+        "WOW_V17_PICK_CORE",
+        "WOW_V17_TEAM_EVENT_MARKET_INTELLIGENCE"
       ]
     },
     {
@@ -112,6 +113,24 @@
         "best 3-5 picks",
         "build slips"
       ]
+    },
+    {
+      "skill_id": "WOW_V17_TEAM_EVENT_MARKET_INTELLIGENCE",
+      "file": "WOW_V17_TEAM_EVENT_MARKET_INTELLIGENCE_SKILL.md",
+      "owner": "LLP_TEAM_BETTING_ENGINE",
+      "probability_authority": false,
+      "status": "V17_ACTIVE_INSTRUCTION_LAYER",
+      "triggers": [
+        "team totals",
+        "game totals",
+        "over under",
+        "spread handicap",
+        "market intelligence"
+      ],
+      "composes": [
+        "WOW_V17_RESEARCH_MARKET_CONTEXT",
+        "WOW_V17_ML_WINNERS"
+      ]
     }
   ],
   "invariants": {
@@ -131,6 +150,11 @@
     "slip_construction_uses_verified_pool_only": true,
     "js_style_signal_not_governed_probability": true,
     "js_style_cannot_narrow_full_model_universe": true,
-    "js_style_postgame_values_cannot_backfill_pregame_features": true
+    "js_style_postgame_values_cannot_backfill_pregame_features": true,
+    "team_event_totals_require_exact_fitted_distribution": true,
+    "team_event_markets_never_route_to_player_prop_scorer": true,
+    "market_quote_never_substitutes_for_sporting_probability": true,
+    "exact_market_contract_includes_period_line_side_settlement": true,
+    "can_execute_false": true
   }
 }

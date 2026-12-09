@@ -210,7 +210,7 @@ def _total_blockers(leg: Mapping[str, Any], as_of: datetime, start: datetime) ->
     team = _text(leg.get("selected_team_id"))
     if is_team_total and (not team or team not in {
             _text(leg.get("home_team_id")), _text(leg.get("away_team_id"))}):
-        missing.append("selected_team_id")
+        return ["TOTAL_SELECTION_IDENTITY_INVALID"]
     if is_team_total and _text(details.get("selected_team_id")) != team:
         missing.append("team_score_process_binding")
     sport = _text(leg.get("sport")).upper()
@@ -239,6 +239,10 @@ def _total_blockers(leg: Mapping[str, Any], as_of: datetime, start: datetime) ->
     # still required. Mean versus line is NOT a calibrated tail probability.
     line = _number(leg.get("exact_line"), minimum=0)
     side = _text(leg.get("side")).upper()
+    # Totals are directional exact-line contracts. A missing/non-numeric line
+    # or an arbitrary side must never match a similarly malformed quote/receipt.
+    if line is None or side not in {"OVER", "UNDER"}:
+        return ["TOTAL_SELECTION_IDENTITY_INVALID"]
     estimate = None
     if basketball:
         possessions = _number(details.get("projected_possessions"), minimum=0.000001)

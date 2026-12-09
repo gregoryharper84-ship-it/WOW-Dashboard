@@ -1308,3 +1308,41 @@ def test_nov29_strong_card_claim_applies_nfl_context_hold_to_legs():
     assert "NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING" in leg_report["blockers"]
     assert "SLIP_JOINT_CONFIDENCE_UNVERIFIED" in out["cards"][0]["blockers"]
 
+
+
+@pytest.mark.parametrize("field,value", [
+    ("side", "HOME"),
+    ("side", ""),
+    ("exact_line", None),
+    ("exact_line", -1),
+    ("exact_line", "218.5"),
+])
+def test_totals_reject_invalid_exact_line_or_non_over_under_direction(field, value):
+    candidate = total("invalid-total", "invalid-total-event", side="OVER", line=218.5)
+    candidate[field] = value
+    # The quote and fitted distribution intentionally retain the original
+    # exact contract; invalid candidate identity must fail before any match.
+    report = audit_research_slips(
+        cards([candidate, leg("other", "other-event")]), as_of_utc=AS_OF
+    )
+    assert "TOTAL_SELECTION_IDENTITY_INVALID" in report["cards"][0]["legs"][0]["blockers"]
+    assert report["can_execute"] is False
+
+
+def test_team_total_rejects_team_identity_outside_official_event():
+    candidate = total("invalid-team-total", "team-total-event", side="OVER", line=110.5)
+    candidate["market_family"] = "TEAM_TOTAL"
+    candidate["selected_team_id"] = "NOT-IN-EVENT"
+    candidate["total_evidence"]["selected_team_id"] = "NOT-IN-EVENT"
+    candidate["market_quote"]["selected_team_id"] = "NOT-IN-EVENT"
+    report = audit_research_slips(
+        cards([candidate, leg("other", "other-event")]), as_of_utc=AS_OF
+    )
+    assert "TOTAL_SELECTION_IDENTITY_INVALID" in report["cards"][0]["legs"][0]["blockers"]
+    assert report["can_execute"] is False
+
+
+def test_total_selection_identity_failure_is_registered():
+    from pathlib import Path
+    registry = (Path(__file__).resolve().parents[1] / "docs" / "failure_codes.md").read_text(encoding="utf-8")
+    assert "| `TOTAL_SELECTION_IDENTITY_INVALID` |" in registry

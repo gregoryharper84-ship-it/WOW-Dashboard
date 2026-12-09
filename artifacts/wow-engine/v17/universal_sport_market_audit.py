@@ -1,8 +1,9 @@
 """Read-only, conservative cross-sport market coverage inventory.
 
-This module reports *declared* sport and market applicability, not runtime
-certification. A sport's available winner route never certifies its spreads,
-totals, player props, or deployment. No side effects, scoring or order paths.
+This module reports declared sport/market applicability, not runtime
+certification. Every market family has independent evidence requirements;
+a winner artifact never certifies a spread, total, segment market, or prop.
+No side effects, scoring, probability, or order paths.
 """
 from __future__ import annotations
 
@@ -15,25 +16,48 @@ from v17.team_event_capability_manifest import (
     team_event_capability,
 )
 
-Market = Literal["WINNER", "HANDICAP", "TOTAL", "PLAYER_PROP"]
-MARKETS: tuple[Market, ...] = ("WINNER", "HANDICAP", "TOTAL", "PLAYER_PROP")
-AUDIT_SCHEMA_VERSION = "WOW_V17_UNIVERSAL_SPORT_MARKET_AUDIT_V1"
+Market = Literal[
+    "MONEYLINE",
+    "SPREAD",
+    "GAME_TOTAL",
+    "TEAM_TOTAL",
+    "SEGMENT_MONEYLINE",
+    "SEGMENT_SPREAD",
+    "SEGMENT_TOTAL",
+    "PLAYER_PROP",
+]
+MARKETS: tuple[Market, ...] = (
+    "MONEYLINE",
+    "SPREAD",
+    "GAME_TOTAL",
+    "TEAM_TOTAL",
+    "SEGMENT_MONEYLINE",
+    "SEGMENT_SPREAD",
+    "SEGMENT_TOTAL",
+    "PLAYER_PROP",
+)
+AUDIT_SCHEMA_VERSION = "WOW_V17_UNIVERSAL_SPORT_MARKET_AUDIT_V2"
 
-# NOT_APPLICABLE applies only to structurally inappropriate *generic* markets,
-# never to a missing model or to a currently unavailable market price.
-# Golf tournament field winners and H2H require distinct settlement contracts.
+# Team totals are structurally meaningful for team competitions. A missing
+# team-total specialist is NOT grounds for NOT_APPLICABLE: applicable rows
+# remain visible and fail closed on their own evidence requirements.
+_TEAM_SPORTS = frozenset({
+    "MLB", "NFL", "NBA", "WNBA", "NCAAF", "NCAAB", "NHL", "SOCCER", "CRICKET",
+})
 MARKET_APPLICABILITY: dict[str, frozenset[Market]] = {
-    sport: frozenset(MARKETS) for sport in EXPECTED_TEAM_EVENT_SPORTS
+    sport: frozenset(
+        market for market in MARKETS
+        if market != "TEAM_TOTAL" or sport in _TEAM_SPORTS
+    )
+    for sport in EXPECTED_TEAM_EVENT_SPORTS
 }
-MARKET_APPLICABILITY["PGA"] = frozenset(("WINNER", "HANDICAP", "TOTAL", "PLAYER_PROP"))
-MARKET_APPLICABILITY["MMA"] = frozenset(("WINNER", "HANDICAP", "TOTAL", "PLAYER_PROP"))
-MARKET_APPLICABILITY["BOXING"] = frozenset(("WINNER", "HANDICAP", "TOTAL", "PLAYER_PROP"))
 
 
 @dataclass(frozen=True)
 class MarketAuditRow:
     sport: str
     market: Market
+    controlling_route: str
     status: str
     declared_specialist: str | None
     required_inputs: tuple[str, ...]
@@ -43,32 +67,64 @@ class MarketAuditRow:
     can_execute: bool = False
 
 
-# Evidence is deliberately independent for every market. In particular, a
-# winner's fitted artifact cannot qualify a margin or total distribution.
+# Evidence requirements are intentionally independent by exact market family.
+# These are completeness requirements, not claims that evidence currently exists.
 _MARKET_EVIDENCE: dict[Market, tuple[str, ...]] = {
-    "WINNER": (
+    "MONEYLINE": (
         "exact_official_event_identity", "pregame_feature_provenance",
-        "sport_specific_fitted_artifact", "chronological_holdout",
-        "independent_calibration_and_bounds", "immutable_pregame_receipt",
+        "binary_or_multiclass_outcome_space", "sport_specific_fitted_artifact",
+        "chronological_holdout", "independent_calibration_and_bounds",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
         "independent_acceptance", "deployed_exact_sha_readback",
     ),
-    "HANDICAP": (
-        "exact_line_period_and_settlement", "fitted_margin_distribution",
-        "push_rules", "chronological_holdout", "independent_calibration",
-        "immutable_pregame_receipt", "independent_acceptance",
-        "deployed_exact_sha_readback",
+    "SPREAD": (
+        "exact_handicap_line_side_period_and_settlement",
+        "fitted_margin_distribution", "push_half_win_half_loss_void_rules",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
+        "independent_acceptance", "deployed_exact_sha_readback",
     ),
-    "TOTAL": (
-        "exact_line_period_and_overtime_rules", "fitted_scoring_distribution",
-        "push_rules", "chronological_holdout", "independent_calibration",
-        "immutable_pregame_receipt", "independent_acceptance",
-        "deployed_exact_sha_readback",
+    "GAME_TOTAL": (
+        "exact_total_line_over_under_period_and_settlement",
+        "fitted_joint_event_score_distribution", "push_void_and_overtime_rules",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
+        "independent_acceptance", "deployed_exact_sha_readback",
+    ),
+    "TEAM_TOTAL": (
+        "exact_team_identity_total_line_over_under_period_and_settlement",
+        "fitted_team_score_distribution", "push_void_and_overtime_rules",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
+        "independent_acceptance", "deployed_exact_sha_readback",
+    ),
+    "SEGMENT_MONEYLINE": (
+        "exact_segment_identity_and_outcome_space",
+        "segment_specific_fitted_artifact", "segment_settlement_rules",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
+        "independent_acceptance", "deployed_exact_sha_readback",
+    ),
+    "SEGMENT_SPREAD": (
+        "exact_segment_handicap_line_side_and_settlement",
+        "segment_margin_distribution", "segment_push_and_void_rules",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
+        "independent_acceptance", "deployed_exact_sha_readback",
+    ),
+    "SEGMENT_TOTAL": (
+        "exact_segment_total_line_over_under_and_settlement",
+        "segment_scoring_distribution", "segment_push_and_void_rules",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
+        "independent_acceptance", "deployed_exact_sha_readback",
     ),
     "PLAYER_PROP": (
         "sport_specific_player_scalar_owner", "canonical_player_identity",
-        "exact_stat_line_period_and_settlement", "fitted_player_distribution",
-        "availability_and_role_provenance", "chronological_holdout",
-        "independent_calibration", "immutable_pregame_receipt",
+        "exact_stat_line_period_direction_and_settlement",
+        "fitted_player_outcome_distribution", "availability_and_role_provenance",
+        "chronological_holdout", "independent_calibration",
+        "immutable_pregame_receipt", "official_settlement_reconciliation",
         "independent_acceptance", "deployed_exact_sha_readback",
     ),
 }
@@ -78,25 +134,27 @@ def build_universal_sport_market_audit() -> tuple[MarketAuditRow, ...]:
     """Construct a fail-closed inventory; NEVER use as capability promotion."""
     assert set(EXPECTED_TEAM_EVENT_SPORTS) == set(TEAM_EVENT_INPUT_CONTRACTS)
     assert set(EXPECTED_TEAM_EVENT_SPORTS) == set(MARKET_APPLICABILITY)
+    assert set(MARKETS) == set(_MARKET_EVIDENCE)
     rows: list[MarketAuditRow] = []
     for sport in EXPECTED_TEAM_EVENT_SPORTS:
         capability = team_event_capability(sport)
         for market in MARKETS:
             if market not in MARKET_APPLICABILITY[sport]:
                 rows.append(MarketAuditRow(
-                    sport=sport, market=market, status="NOT_APPLICABLE",
-                    declared_specialist=None, required_inputs=(),
-                    missing_evidence=(),
+                    sport=sport, market=market,
+                    controlling_route="LLP_TEAM_BETTING_ENGINE",
+                    status="NOT_APPLICABLE", declared_specialist=None,
+                    required_inputs=(), missing_evidence=(),
                 ))
                 continue
-            # Repository-level static availability is NOT enough to establish
-            # current-event certification or production verification.
-            # In particular, historical MLB/NFL capability labels must not
-            # qualify a specific matchup, market line, or deployment.
+            is_prop = market == "PLAYER_PROP"
             rows.append(MarketAuditRow(
-                sport=sport, market=market, status="REQUIRES_EVENT_LEVEL_VERIFICATION",
+                sport=sport,
+                market=market,
+                controlling_route="WOW_PROP_LANE" if is_prop else "LLP_TEAM_BETTING_ENGINE",
+                status="REQUIRES_EVENT_LEVEL_VERIFICATION",
                 declared_specialist=(
-                    capability.controlling_specialist if market == "WINNER" else None
+                    capability.controlling_specialist if market == "MONEYLINE" else None
                 ),
                 required_inputs=tuple(capability.required_inputs),
                 missing_evidence=_MARKET_EVIDENCE[market],

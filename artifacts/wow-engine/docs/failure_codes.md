@@ -786,3 +786,5 @@ This is a model-training and V17 enrollment hold, not a scorer fallback. Artifac
 |---|---|---|---:|
 | OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED | V17 offline prop trainer / enrollment | Feeder receipt lacks source provenance, or a trusted server-side verifier cannot independently authenticate source capture, model-training and production-use rights, no unresolved upstream rights, exact offer/settlement manifest and event/player/market/line binding, Parquet/feature hashes, and strictly pre-event capture timestamps. Recovery class: SOURCE_PROVENANCE_REVIEW; recover original source bytes and rights approval, then verify a new receipt before training or enrollment. | No |
 
+
+| `TOTAL_SELECTION_IDENTITY_INVALID` | V17 slip research preflight | A game/team total lacks a finite non-negative exact line, uses a direction other than OVER/UNDER, or binds a team total to a team outside the official event. Research HOLD; never infer direction, line or team identity. | No |
