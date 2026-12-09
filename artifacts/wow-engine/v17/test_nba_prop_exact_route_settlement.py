@@ -214,15 +214,16 @@ def test_nba_settlement_fails_closed_on_non_final_missing_identity_dnp_and_ambig
     assert unsupported["blocker"] == "NBA_STAT_SETTLEMENT_UNSUPPORTED"
 
 
-def test_nba_absent_player_on_complete_final_roster_settles_dnp_void() -> None:
+def test_nba_absent_player_on_complete_final_roster_holds() -> None:
     absent = nba_overlay.settle_nba_scalar(
         _prediction("POINTS", line=25.5),
         _snapshot(player_id="1111111"),
         http_get=lambda url, **kw: _FakeResponse(_boxscore()),
         now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
     )
-    assert absent["status"] == "SETTLED_VOID_DNP"
-    assert absent["outcome"]["void"] is True
+    assert absent["status"] == "IDENTITY_UNRESOLVED"
+    assert absent["blocker"] == "NBA_FINAL_BOXSCORE_PLAYER_MISSING"
+    assert "outcome" not in absent
 
 
 @pytest.mark.parametrize(
@@ -355,3 +356,58 @@ def test_nba_boxscore_does_not_follow_or_accept_redirects() -> None:
     assert calls == [False]
     assert result["status"] == "OFFICIAL_SOURCE_UNAVAILABLE"
     assert "outcome" not in result
+
+
+@pytest.mark.parametrize("flag", ["0", 0])
+def test_explicit_player_dnp_flag_voids_both_encodings(flag):
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("PRA", line=24.5), _snapshot(),
+        http_get=lambda *a, **kw: _FakeResponse(
+            _boxscore(players=[{"personId": 203999, "played": flag}])
+        ),
+        now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+    )
+    assert result["status"] == "SETTLED_VOID_DNP"
+    assert result["outcome"]["void"] is True
+    assert result["outcome"]["hit"] is None
+    assert result["outcome"]["push"] is False
+    assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize("flag", [None, True, False, "", "unknown", "2", [], 1.0])
+def test_missing_or_invalid_participation_never_grades_even_with_stats(flag):
+    player = {"personId": 203999, "played": flag,
+              "statistics": {"points": 28, "reboundsTotal": 12, "assists": 9}}
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("PRA", line=24.5), _snapshot(),
+        http_get=lambda *a, **kw: _FakeResponse(_boxscore(players=[player])),
+    )
+    assert result["blocker"] == "NBA_FINAL_BOXSCORE_PARTICIPATION_UNVERIFIED"
+    assert "outcome" not in result
+    assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize("stats", [{"points": 1}, {"reboundsTotal": 2}, {"assists": -1}, {"points": "bad"}])
+def test_explicit_dnp_with_conflicting_statistics_holds(stats):
+    player = {"personId": 203999, "played": "0", "statistics": stats}
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("PRA", line=24.5), _snapshot(),
+        http_get=lambda *a, **kw: _FakeResponse(_boxscore(players=[player])),
+    )
+    assert result["blocker"] == "NBA_FINAL_BOXSCORE_PARTICIPATION_CONFLICT"
+    assert "outcome" not in result
+
+
+@pytest.mark.parametrize(("direction", "line", "hit", "push"),
+                         [("MORE", 48.5, True, False), ("LESS", 48.5, False, False),
+                          ("MORE", 49, None, True), ("LESS", 49, None, True)])
+def test_pra_exact_side_and_push_are_not_dnp(direction, line, hit, push):
+    result = nba_overlay.settle_nba_scalar(
+        _prediction("PRA", line=line, direction=direction), _snapshot(),
+        http_get=lambda *a, **kw: _FakeResponse(_boxscore()),
+    )
+    assert result["status"] == "SETTLED"
+    assert result["outcome"]["actual_stat"] == 49
+    assert result["outcome"]["hit"] is hit
+    assert result["outcome"]["push"] is push
+    assert result["outcome"]["void"] is False
