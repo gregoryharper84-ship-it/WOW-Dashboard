@@ -28,10 +28,10 @@ Apply these two SQL files in order through the existing Supabase migration workf
 
 The second migration is the production version. Do not schedule the original 50,000-row batch size.
 
-First inspect a bounded dry run using the production-calibrated 750-row batch:
+First inspect a bounded dry run using the production-calibrated 500-row manual batch:
 
 ```sql
-SELECT wow_scout.compact_market_evidence_batch(750, true);
+SELECT wow_scout.compact_market_evidence_batch(500, true);
 ```
 
 Expected: observation matches only where both JSON representations equal the full source payload. Link scan, match and rewrite deltas are intentionally zero; legacy link metadata is deferred. Do not proceed on unexpected observation mismatches or poor runtime. Unmatched records are not modified.
@@ -39,7 +39,7 @@ Expected: observation matches only where both JSON representations equal the ful
 Then compact one small batch and verify it:
 
 ```sql
-SELECT wow_scout.compact_market_evidence_batch(750, false);
+SELECT wow_scout.compact_market_evidence_batch(500, false);
 
 SELECT
   count(*) FILTER (WHERE evidence_value = '{}'::jsonb) AS compact_observations,
