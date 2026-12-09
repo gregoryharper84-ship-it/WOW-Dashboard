@@ -33,6 +33,8 @@ class ProviderWorkflowIdentityTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 "if [ \"$1\" = run ] && [ \"$2\" = list ]; then\n"
                 "  printf '[{\"databaseId\":901,\"conclusion\":\"%s\"}]\\n' \"$FAKE_SECONDARY\"\n"
+                "elif [ \"$1\" = api ] && case \"$2\" in *claude-engineering-worker.yml/runs?created=*) true;; *) false;; esac; then\n"
+                "  printf '{\"total_count\":0}\\n'\n"
                 "else printf 'fixture failed worker log\\n'; fi\n"
             )
             gh.chmod(0o755)
@@ -303,6 +305,7 @@ class GeminiWorkerCompletionRouteTests(unittest.TestCase):
                 "    *\"/actions/artifacts/12635928678/zip\") "
                 "[ \"$FIXTURE_MISSING_ARTIFACT\" != true ] && cat \"$FIXTURE_ROOT/artifact.zip\" ;;\n"
                 "    *\"/actions/runs/40292121097\") cat \"$FIXTURE_ROOT/run.json\" ;;\n"
+                "    *\"claude-engineering-worker.yml/runs?created=\"*) printf '{\"total_count\":0}\\n' ;;\n"
                 "    *) exit 70 ;;\n"
                 "  esac\n"
                 "elif [ \"$1\" = issue ] && [ \"$2\" = list ]; then\n"

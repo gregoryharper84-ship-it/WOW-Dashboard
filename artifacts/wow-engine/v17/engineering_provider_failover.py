@@ -85,7 +85,15 @@ ANTHROPIC_FAILURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "ANTHROPIC_API_RATE_LIMITED",
-        ("rate_limit_error", "rate limit"),
+        # Subscription (CLAUDE_CODE_OAUTH_TOKEN) runs report plan usage limits,
+        # not API rate limits; both reset, so both are the same typed quota hold.
+        (
+            "rate_limit_error",
+            "rate limit",
+            "usage limit reached",
+            "5-hour limit reached",
+            "weekly limit reached",
+        ),
     ),
     (
         "ANTHROPIC_API_UPSTREAM_UNAVAILABLE",
