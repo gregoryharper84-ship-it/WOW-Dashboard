@@ -31,6 +31,7 @@ from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
+from v17.d1_training_row_pagination import D1TrainingRowPaginationError, paginate_by_training_row_id
 from v17.ncaab_sportsdataverse_candidate import (
     FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
@@ -274,18 +275,41 @@ def load_frozen_inputs(client: Any, candidate_id: str) -> tuple[Mapping[str, Any
     if len(found) != 1:
         raise NCAABReplayInputError("NCAAB_REPLAY_CANDIDATE_MISSING", f"{CANDIDATE_TABLE} rows={len(found)}")
     candidate = found[0]
-    query = {"table": ROWS_TABLE, "sport": SPORT, "model_family": MODEL_FAMILY,
-             "feature_schema_version": FEATURE_SCHEMA_VERSION, "order": "official_event_id", "page_size": PAGE_SIZE}
-    rows: list[Mapping[str, Any]] = []
-    offset = 0
-    while True:
-        page = (client.table(ROWS_TABLE).select("*").eq("sport", SPORT).eq("model_family", MODEL_FAMILY)
-                .eq("feature_schema_version", FEATURE_SCHEMA_VERSION).order("official_event_id")
-                .range(offset, offset + PAGE_SIZE - 1).execute().data or [])
-        rows.extend(page)
-        if len(page) < PAGE_SIZE:
-            break
-        offset += PAGE_SIZE
+    bound = _dt(candidate.get("created_at"))
+    if bound is None:
+        raise NCAABReplayInputError(
+            "NCAAB_REPLAY_CANDIDATE_CREATED_AT_INVALID",
+            "candidate created_at is required to freeze the replay corpus",
+        )
+    bound_text = bound.isoformat()
+    query = {
+        "table": ROWS_TABLE,
+        "sport": SPORT,
+        "model_family": MODEL_FAMILY,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "created_at_lte": bound_text,
+        "order": "official_event_id,training_row_id",
+        "cursor_column": "training_row_id",
+        "page_size": PAGE_SIZE,
+    }
+    try:
+        rows = paginate_by_training_row_id(
+            lambda: client.table(ROWS_TABLE)
+            .select("*")
+            .eq("sport", SPORT)
+            .eq("model_family", MODEL_FAMILY)
+            .eq("feature_schema_version", FEATURE_SCHEMA_VERSION)
+            .lte("created_at", bound_text),
+            page_size=PAGE_SIZE,
+        )
+    except D1TrainingRowPaginationError as exc:
+        raise NCAABReplayInputError(exc.code, str(exc)) from exc
+    # Preserve the replay's original canonical event order, with a stable
+    # immutable-row tie-breaker, after paging by the UUID primary key.
+    rows.sort(key=lambda row: (
+        str(row.get("official_event_id") or ""),
+        str(row.get("training_row_id") or ""),
+    ))
     query["rows_returned"] = len(rows)
     return candidate, rows, query
 
