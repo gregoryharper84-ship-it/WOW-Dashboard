@@ -2,7 +2,7 @@
 
 This is a continuation of PR #3093; no production migration or deploy. The
 existing engine shard recursively discovers the new pytest module, which
-runs the 41 root tests and eleven real PostgreSQL cases against the
+runs the root offline tests and eleven real PostgreSQL cases against the
 existing disposable CI service. Most PostgreSQL tests roll back on exit. The two-session cases commit synthetic
 fixtures under the same CI-only advisory lock and remove only newly created
 schema/roles on exit. All use fixed CI-only credentials and refuse other jobs.
@@ -41,5 +41,6 @@ reader in a READ COMMITTED read-only transaction. It refuses more than 10,000
 rows rather than silently truncating the cohort. Revalidation detects changes
 including committed revocations; the receipt alone does not lock future fit or
 promotion. Snapshot-only code returns no row payloads and has no production
-authority. Local unittest suite: 41/41 passed on exact new module/test blobs;
+authority. Local unittest suite must pass via
+`python -m unittest discover -s tests -p 'test_capper*.py'`;
 PostgreSQL and all exact-head hosted tests still require execution.

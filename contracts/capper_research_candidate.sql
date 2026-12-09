@@ -54,7 +54,9 @@ CREATE TABLE capper_research.verified_captures (
   line capper_research.finite_value NOT NULL,
   direction text NOT NULL CHECK (direction IN ('OVER','UNDER')),
   comparator text NOT NULL CHECK (comparator IN ('GT','GE','LT','LE')),
-  posted_implied_prob numeric CHECK (posted_implied_prob > 0 AND posted_implied_prob < 1),
+  -- Scale matches cohort reader / finite_value so admitted probs cannot break snapshots.
+  posted_implied_prob numeric CHECK (
+    posted_implied_prob > 0 AND posted_implied_prob < 1 AND scale(posted_implied_prob) <= 12),
   pricing_drag capper_research.finite_value CHECK (pricing_drag BETWEEN -1 AND 1),
   provenance_digest capper_research.digest NOT NULL UNIQUE,
   research_scope_digest capper_research.digest NOT NULL,

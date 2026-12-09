@@ -27,7 +27,7 @@ def test_root_capper_regressions_in_existing_engine_shard():
     )
     assert run.returncode == 0, run.stdout + run.stderr
     match = re.search(r"Ran (\d+) tests?", run.stderr)
-    assert match and int(match.group(1)) >= 41, "capper regression collection incomplete"
+    assert match and int(match.group(1)) >= 45, "capper regression collection incomplete"
 
 
 
