@@ -48,3 +48,29 @@ def test_rejects_invalid_history_enrichment(fault):
     if fault=='wrong_season': p['season']='2025-26'
     if fault=='partial_scope': p['season_types']={'regular'}
     with pytest.raises(ValueError): run(s,p)
+
+
+def test_runtime_rejects_naked_season_attestation_and_accepts_only_audited_copy(monkeypatch):
+    from types import SimpleNamespace
+    from v17 import nba_prop_context_runtime as runtime
+    s,p=fixture()
+    s.update(ok=True,code='PROP_EVIDENCE_READY',sport='NBA',player='Fixture Player',stat_type='PRA',
+             line=36.5,source_snapshot_id='fixture',can_execute=False)
+    req=SimpleNamespace(event_id=s['event_id'],player=s['player'],stat_type='PRA',line=36.5)
+    tip=dict(verification_status='PASS',event_id=s['event_id'],source_kind='INDEPENDENT_OFFICIAL_SCHEDULE',
+             official_start='2026-12-09T23:00:00Z',observed_at='2026-12-09T21:00:00Z')
+    def inspect(snapshot, **kwargs):
+        return dict(n=len(snapshot['box_score_log']),context=kwargs['context'],missing=['OTHER_CONTEXT_MISSING'])
+    monkeypatch.setattr(runtime,'extract_context',inspect)
+    kw=dict(official_tip_receipt=tip,expected_player_id='123',decision_as_of='2026-12-09T22:10:00Z',
+            context={'season_coverage':{'values':{'complete_current_season':True}}})
+    raw=runtime.inspect_research_context(s,req,**kw)
+    assert raw['status']=='HOLD' and raw['context_report']['n']==10
+    assert 'season_coverage' not in raw['context_report']['context']
+    audited=runtime.inspect_research_context(s,req,history_packet=p,**kw)
+    assert audited['status']=='HOLD' and audited['context_report']['n']==11
+    assert audited['context_report']['context']['season_coverage']['source']=='AUDITED_PROPLINE_HISTORY_RESEARCH_ONLY'
+    assert len(s['box_score_log'])==10 and audited['rank_eligible'] is False
+    p['pages'][0]['observed_at']='2026-12-09T22:05:00Z'
+    invalid=runtime.inspect_research_context(s,req,history_packet=p,**kw)
+    assert invalid['missing']==['CONTEXT_EVIDENCE_INVALID'] and invalid['context_report'] is None
