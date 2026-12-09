@@ -12,6 +12,8 @@ from math import isfinite
 from statistics import mean, covariance
 from zoneinfo import ZoneInfo
 
+from .nba_scalar_fitted_candidate import COMPONENTS_BY_STAT, canonical_stat
+
 VERSION = 'WOW-PROP-CONTEXT-001'
 COMPONENTS = ('PTS', 'REB', 'AST')
 SHOT_KEYS = ('FGM', 'FGA', 'FG3M', 'FG3A', 'FTM', 'FTA')
@@ -110,12 +112,15 @@ def extract_context(snapshot, *, expected_event_id, expected_player_id, official
         raise ValueError('NOT_PREGAME')
     if _event(snapshot['event_id']) != _event(expected_event_id):
         raise ValueError('EVENT_MISMATCH')
-    if expected_stat not in ('PTS', 'POINTS', 'REB', 'REBOUNDS', 'AST', 'ASSISTS', 'PRA'):
-        raise ValueError('STAT_UNSUPPORTED')
-    aliases = {'PTS':'POINTS','REB':'REBOUNDS','AST':'ASSISTS'}
-    stat = aliases.get(expected_stat, expected_stat)
-    snapshot_stat = snapshot.get('stat_type')
-    if aliases.get(snapshot_stat, snapshot_stat) != stat or _line(snapshot.get('line')) != _line(expected_line):
+    try:
+        stat = canonical_stat(expected_stat)
+    except ValueError as exc:
+        raise ValueError('STAT_UNSUPPORTED') from exc
+    try:
+        snapshot_stat = canonical_stat(snapshot.get('stat_type'))
+    except ValueError as exc:
+        raise ValueError('MARKET_IDENTITY_MISMATCH') from exc
+    if snapshot_stat != stat or _line(snapshot.get('line')) != _line(expected_line):
         raise ValueError('MARKET_IDENTITY_MISMATCH')
     quote = (snapshot.get('opportunity_ledger') or {}).get('quoted_offer')
     if isinstance(quote, Mapping) and _line(quote.get('line')) != _line(expected_line):
@@ -199,7 +204,8 @@ def extract_context(snapshot, *, expected_event_id, expected_player_id, official
                 if mins > 70:
                     raise ValueError('SCENARIO_MINUTES_INVALID')
                 conditional = {k: windows['L10']['per_minute'][k]*mins*_num(values[k+'_rate_factor']) for k in COMPONENTS}
-                conditional_stat = sum(conditional.values()) if stat == 'PRA' else conditional[{'POINTS':'PTS','REBOUNDS':'REB','ASSISTS':'AST'}[stat]]
+                component_keys = {'points':'PTS','rebounds':'REB','assists':'AST'}
+                conditional_stat = sum(conditional[component_keys[k]] for k in COMPONENTS_BY_STAT[stat])
                 result.update(status='CONDITIONAL_SENSITIVITY_ONLY', conditional_components=conditional,
                               conditional_PRA=sum(conditional.values()), conditional_stat=conditional_stat,
                               distance_to_line=conditional_stat-float(_line(expected_line)), source=record['source'])
