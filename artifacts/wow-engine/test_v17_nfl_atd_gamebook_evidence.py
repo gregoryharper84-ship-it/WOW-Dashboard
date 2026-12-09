@@ -4,7 +4,7 @@ from v17 import nfl_atd_gamebook_evidence as engine
 
 START=datetime(2026,10,18,17,tzinfo=timezone.utc)
 NOW=datetime(2026,10,21,18,tzinfo=timezone.utc)
-URL="https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf"
+URL="https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf"
 PDF=b"%PDF-FIXTURE-SYNTAX-READER-INJECTED"
 FIRST="""National Football League Game Summary
 Date: Sunday, 10/18/2026
