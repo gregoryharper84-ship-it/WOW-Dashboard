@@ -96,9 +96,9 @@ def _oof(weeks, raws, ys) -> np.ndarray:
     return pred
 
 
-def _histories(frame: pd.DataFrame) -> dict:
-    """Ten prior relevant (yards, targets) games per row, mirroring T._featured_rows."""
-    cfg = T.ROUTES[ROUTE]
+def _histories(frame: pd.DataFrame, *, route: str = ROUTE) -> dict:
+    """Ten prior relevant (yards, opportunities) games, mirroring T._featured_rows."""
+    cfg = T.ROUTES[route]
     out = {}
     for player_id, group in frame.groupby("player_id", sort=False):
         history: list[tuple[float, float]] = []
@@ -113,7 +113,8 @@ def _histories(frame: pd.DataFrame) -> dict:
     return out
 
 
-def replay_rows(df: pd.DataFrame, hist: dict, payload: dict, *, all_offsets: bool = False) -> pd.DataFrame:
+def replay_rows(df: pd.DataFrame, hist: dict, payload: dict, *, all_offsets: bool = False,
+                offsets: tuple[int, ...] = OFFSETS) -> pd.DataFrame:
     out = []
     for r in df.itertuples(index=False):
         pairs = hist[(r.player_id, r.game_id)]
@@ -121,8 +122,8 @@ def replay_rows(df: pd.DataFrame, hist: dict, payload: dict, *, all_offsets: boo
         if not np.allclose(vec, [getattr(r, n) for n in T.FEATURE_NAMES], rtol=0.0, atol=1e-9):
             raise SystemExit(f"history does not reproduce trainer features for {r.player_id}|{r.game_id}")
         anchor = math.floor(float(np.median([v for v, _ in pairs]))) + 0.5
-        pick = int(hashlib.sha256(f"{r.player_id}|{r.game_id}".encode()).hexdigest(), 16) % len(OFFSETS)
-        for j, offset in enumerate(OFFSETS):
+        pick = int(hashlib.sha256(f"{r.player_id}|{r.game_id}".encode()).hexdigest(), 16) % len(offsets)
+        for j, offset in enumerate(offsets):
             if not all_offsets and j != pick:
                 continue
             line = max(0.5, anchor + offset)
