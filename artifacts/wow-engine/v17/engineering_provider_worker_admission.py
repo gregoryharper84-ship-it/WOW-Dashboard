@@ -27,6 +27,7 @@ WORKFLOWS = {
                   "WOW V17 Claude fallback engineering team"),
 }
 AGENT_STEP = "Engineering Lead agent"
+STALE_FAILURE_REPROBE_SECONDS = 24 * 60 * 60
 # Native Actions outcomes must agree with dispatcher admission.
 DELIVERY_ONLY_STEPS = (
     ("Verify Anthropic authentication", "success"),
@@ -221,6 +222,15 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                     # Continue searching older attempts for a refusal of the
                     # requested incident. A -> B -> A must never call Claude again.
                     continue
+                # #1021 (owner, 2026-12-09): scheduled AUTO dispatch carries no
+                # target, so one old failure (e.g. a valid NOT_REPAIRABLE triage)
+                # held Claude forever. With no explicit target, a failure at least
+                # 24 h old allows one re-probe; the dispatcher's daily cap bounds
+                # it. Explicit targets keep the A -> B -> A refusal rule above.
+                if (provider == "anthropic" and not target_incident and current_seen
+                        and age >= STALE_FAILURE_REPROBE_SECONDS):
+                    return {"status": "ADMITTED", "code": "PROVIDER_STALE_FAILURE_REPROBE",
+                            "can_execute": False}
                 # All other policy, code and unclassified failures remain held.
                 return held("PROVIDER_WORKER_FAILED_REVIEW_REQUIRED:"+finding.code)
         count += len(entries)
