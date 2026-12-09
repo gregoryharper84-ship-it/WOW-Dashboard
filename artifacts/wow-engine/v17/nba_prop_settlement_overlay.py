@@ -95,8 +95,8 @@ def _route_status(key: tuple[str, str]) -> tuple[str, str | None, str | None]:
 def _extract_players(game: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
     """Return both teams' player rows, or None when either roster is missing or empty.
 
-    Absence from the roster settles as a permanent DNP void, so that rule may only
-    be applied to a final boxscore that lists both teams' players.
+    Both rosters must be present; an absent player is unresolved, not proof of
+    nonparticipation. Only an explicit matched player row can establish DNP.
     """
     players: list[Mapping[str, Any]] = []
     for side in ("homeTeam", "awayTeam"):
@@ -194,14 +194,8 @@ def settle_nba_scalar(
     matches = [p for p in players if str(p.get("personId") or "").strip() == player_id]
     if not matches:
         return {
-            "status": "SETTLED_VOID_DNP",
-            "outcome": settlement._settlement_result(
-                prediction=prediction,
-                actual_stat=None,
-                source=url,
-                now=now,
-                void_reason="PLAYER_DNP",
-            ),
+            "status": "IDENTITY_UNRESOLVED",
+            "blocker": "NBA_FINAL_BOXSCORE_PLAYER_MISSING",
             "can_execute": False,
         }
     if len(matches) != 1:
@@ -212,7 +206,27 @@ def settle_nba_scalar(
         }
 
     player_row = matches[0]
-    if str(player_row.get("played") or "").strip() == "0":
+    played = player_row.get("played")
+    # The official feed may encode its 0/1 flag as a string or an integer.
+    # Do not turn missing, boolean or malformed flags into participation proof.
+    flag = str(played).strip() if type(played) in (str, int) else None
+    if flag not in ("0", "1"):
+        return {
+            "status": "OFFICIAL_SOURCE_INVALID",
+            "blocker": "NBA_FINAL_BOXSCORE_PARTICIPATION_UNVERIFIED",
+            "can_execute": False,
+        }
+    if flag == "0":
+        stats = player_row.get("statistics")
+        # A DNP flag with positive or invalid P/R/A counts is contradictory.
+        if isinstance(stats, Mapping):
+            for column in NBA_STAT_COMPONENTS["PRA"]:
+                if column in stats and _non_negative_int(stats[column]) != 0:
+                    return {
+                        "status": "OFFICIAL_SOURCE_INVALID",
+                        "blocker": "NBA_FINAL_BOXSCORE_PARTICIPATION_CONFLICT",
+                        "can_execute": False,
+                    }
         return {
             "status": "SETTLED_VOID_DNP",
             "outcome": settlement._settlement_result(
