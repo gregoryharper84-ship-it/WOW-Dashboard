@@ -157,7 +157,7 @@ def test_recovered_nhl_heldout_passes_all_five_thresholds_and_live_stays_distinc
     assert gate["calibration_bias"] == pytest.approx(0.0274244620396658, abs=1e-12)
     assert gate["lower_bound_reliability_gap"] == pytest.approx(0.0781992683094941, abs=1e-12)
     card = fe.scorecard(_DB([]), registration, bound_calibrator_id=adapter.bound_calibrator_id,
-                        bound_bins=bins, holdout_rows=doc["rows"], holdout_replay_id=adapter.holdout_replay_id)
+                        bound_bins=bins, holdout_rows=doc["rows"], holdout_replay_id=adapter.holdout_replay_id, holdout_status="ACTIVE")
     combined = card["certification_gate"]
     assert card["graded_n"] == 0 and combined["graded_n"] == 1226
     assert combined["holdout_decision"] == fe.NHL_HOLDOUT_REPLAY_DECISION
@@ -187,10 +187,96 @@ def test_nhl_bad_replay_cannot_hide_in_combined_pass():
                  selected_outcome="HOME", calibrated_lower_bound=0.5)
             for i, row in enumerate(_good(4000))]
     gate = fe.scorecard(_DB(good), registration, bound_calibrator_id=adapter.bound_calibrator_id,
-                        bound_bins=bins, holdout_rows=bad, holdout_replay_id=adapter.holdout_replay_id)["certification_gate"]
+                        bound_bins=bins, holdout_rows=bad, holdout_replay_id=adapter.holdout_replay_id, holdout_status="ACTIVE")["certification_gate"]
     # Aggregate accuracy passes; the separate failing replay is still decisive.
     assert gate["brier"] < 0.25 and gate["log_loss"] < 0.6931471805599453
     assert gate["live_check"]["status"] == "PASS"
     assert gate["holdout_replay_check"]["status"] == "FAIL"
     assert gate["status"] == "FAIL"
     assert "NHL_HOLDOUT_REPLAY_CHECK_FAILED" in gate["blockers"]
+
+
+# P1 #3100: exercise actual scorecard and native metrics, not helper doubles.
+@pytest.mark.parametrize("resolver_status", [None, "NOT_CONFIGURED", "FORWARD_HOLDOUT_REPLAY_DIGEST_MISMATCH",
+                                            "NHL_HOLDOUT_REPLAY_PROVENANCE_MISMATCH"])
+def test_configured_nhl_missing_replay_blocks_good_forward(resolver_status):
+    from test_v17_nhl_forward_gate import _DB, _good
+    from v17 import forward_bound_calibrator as fbc
+    fe, adapter, _, reg = _recovered_nhl()
+    bins = fbc.load_frozen(fbc.NHL_BOUND_CALIBRATOR_ID)["bins"]
+    good = [dict(r, official_event_id=f"g{i}", bound_calibrator_id=adapter.bound_calibrator_id,
+                 selected_outcome="HOME", calibrated_lower_bound=0.5)
+            for i, r in enumerate(_good(4000))]
+    gate = fe.scorecard(_DB(good), reg, bound_calibrator_id=adapter.bound_calibrator_id,
+                        bound_bins=bins, holdout_replay_id=adapter.holdout_replay_id,
+                        holdout_status=resolver_status)["certification_gate"]
+    assert gate["live_check"]["status"] == "PASS"
+    assert gate["status"] == "FAIL" and gate["certification_recommendation"] == "DO_NOT_CERTIFY_YET"
+    assert "NHL_HOLDOUT_REPLAY_PROOF_UNAVAILABLE" in gate["blockers"]
+    if resolver_status:
+        assert resolver_status in gate["blockers"]
+
+
+@pytest.mark.parametrize("overlap_n", [0, 1200, 1226])
+def test_nhl_full_replay_independent_of_aggregate_overlap(overlap_n):
+    from test_v17_nhl_forward_gate import _DB
+    from v17 import forward_bound_calibrator as fbc
+    fe, adapter, doc, reg = _recovered_nhl()
+    bins = fbc.load_frozen(fbc.NHL_BOUND_CALIBRATOR_ID)["bins"]
+    full, _ = fe._holdout_cohort(doc["rows"], set(), bins)
+    forward = [dict(row, bound_calibrator_id=adapter.bound_calibrator_id) for row in full[:overlap_n]]
+    gate = fe.scorecard(_DB(forward), reg, bound_calibrator_id=adapter.bound_calibrator_id,
+                        bound_bins=bins, holdout_rows=doc["rows"], holdout_replay_id=adapter.holdout_replay_id,
+                        holdout_status="ACTIVE")["certification_gate"]
+    assert gate["holdout_replay_full_n"] == 1226
+    assert gate["holdout_replay_n"] == 1226 - overlap_n
+    assert gate["holdout_replay_overlap_excluded"] == overlap_n
+    assert gate["holdout_replay_check"]["status"] == "PASS"
+    assert gate["graded_n"] == 1226
+    assert gate["can_execute"] is False and gate["probability_publishable"] is False
+
+
+@pytest.mark.parametrize("n", [49, 1226])
+def test_nhl_insufficient_or_failed_complete_overlap_cannot_hide(n):
+    from test_v17_nhl_forward_gate import _DB, _good
+    from v17 import forward_bound_calibrator as fbc
+    fe, adapter, _, reg = _recovered_nhl()
+    bins = fbc.load_frozen(fbc.NHL_BOUND_CALIBRATOR_ID)["bins"]
+    good = [dict(r, official_event_id=f"g{i}", bound_calibrator_id=adapter.bound_calibrator_id,
+                 selected_outcome="HOME", calibrated_lower_bound=0.5)
+            for i, r in enumerate(_good(4000))]
+    bad = [{"official_event_id": f"g{i}", "probabilities": {"HOME": 0.9, "AWAY": 0.1},
+            "outcome": "AWAY"} for i in range(n)]
+    gate = fe.scorecard(_DB(good), reg, bound_calibrator_id=adapter.bound_calibrator_id,
+                        bound_bins=bins, holdout_rows=bad, holdout_replay_id=adapter.holdout_replay_id,
+                        holdout_status="ACTIVE")["certification_gate"]
+    assert gate["holdout_replay_n"] == 0 and gate["holdout_replay_full_n"] == n
+    assert gate["holdout_replay_overlap_excluded"] == n
+    assert gate["live_check"]["status"] == "PASS"
+    assert gate["status"] == "FAIL"
+    assert "NHL_HOLDOUT_REPLAY_CHECK_FAILED" in gate["blockers"]
+    assert gate["holdout_replay_check"]["status"] == (
+        "INSUFFICIENT_FORWARD_EVIDENCE" if n < 50 else "FAIL")
+
+
+def test_nhl_missing_bound_cannot_admit_replay():
+    from test_v17_nhl_forward_gate import _DB
+    fe, adapter, doc, reg = _recovered_nhl()
+    gate = fe.scorecard(_DB([]), reg, holdout_rows=doc["rows"],
+                        holdout_replay_id=adapter.holdout_replay_id,
+                        holdout_status="ACTIVE")["certification_gate"]
+    assert gate["status"] == "FAIL"
+    assert "NHL_HOLDOUT_REPLAY_BOUND_UNAVAILABLE" in gate["blockers"]
+
+
+def test_nhl_duplicate_replay_identity_cannot_pass():
+    from test_v17_nhl_forward_gate import _DB
+    from v17 import forward_bound_calibrator as fbc
+    fe, adapter, doc, reg = _recovered_nhl()
+    bins = fbc.load_frozen(fbc.NHL_BOUND_CALIBRATOR_ID)["bins"]
+    duplicate = [*doc["rows"][:-1], doc["rows"][0]]
+    gate = fe.scorecard(_DB([]), reg, bound_calibrator_id=adapter.bound_calibrator_id,
+                        bound_bins=bins, holdout_rows=duplicate, holdout_replay_id=adapter.holdout_replay_id,
+                        holdout_status="ACTIVE")["certification_gate"]
+    assert gate["status"] == "FAIL"
+    assert "NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED" in gate["blockers"]

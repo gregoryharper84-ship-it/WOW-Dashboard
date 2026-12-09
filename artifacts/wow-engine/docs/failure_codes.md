@@ -786,3 +786,13 @@ This is a model-training and V17 enrollment hold, not a scorer fallback. Artifac
 |---|---|---|---:|
 | OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED | V17 offline prop trainer / enrollment | Feeder receipt lacks source provenance, or a trusted server-side verifier cannot independently authenticate source capture, model-training and production-use rights, no unresolved upstream rights, exact offer/settlement manifest and event/player/market/line binding, Parquet/feature hashes, and strictly pre-event capture timestamps. Recovery class: SOURCE_PROVENANCE_REVIEW; recover original source bytes and rights approval, then verify a new receipt before training or enrollment. | No |
 
+
+## NHL independent holdout acceptance (#3100, proposed)
+
+| Code | Owning lane/stage | Condition and recovery class | Rank eligible? |
+|---|---|---|---:|
+| `NHL_HOLDOUT_REPLAY_PROOF_UNAVAILABLE` | NHL forward evidence scorecard / independent holdout | Configured NHL replay is absent, inactive, or the resolver rejected it; preserve native resolver reason. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `NHL_HOLDOUT_REPLAY_BOUND_UNAVAILABLE` | NHL forward evidence scorecard / independent holdout | The frozen bound calibrator or bins required for independent replay evaluation are absent. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED` | NHL forward evidence scorecard / independent holdout | The pinned original 1,226-game cohort is missing, incomplete, or contains duplicate event IDs. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `NHL_HOLDOUT_REPLAY_CHECK_FAILED` | NHL forward evidence scorecard / independent holdout | Independent full held-out cohort is not PASS, regardless of aggregate result or overlap. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `FORWARD_HOLDOUT_REPLAY_ROW_INVALID` | NHL forward evidence scorecard / independent holdout | Replay row shape or numerical outcome data are invalid. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
