@@ -1,10 +1,7 @@
-"""Public NFL.com CAR_PHI real-PDF acceptance: NO DATABASE / NO WRITES.
+"""Public NFL official gamebook real-PDF acceptance: NO DATABASE / NO WRITES.
 
-Formerly pinned to nflgsis Gamebook.pdf; Actions-only HTTP 502 against that host
-made CI flake. Coverage now uses the official NFL.com game-center PDF for the
-same 2026 Week 6 Panthers-at-Eagles game. The PDF is fetched transiently; do not
-commit or redistribute league document. Network/source failures are typed
-acceptance failures, never fake passes.
+The PDF is fetched transiently; do not commit or redistribute league document.
+Network/source failures are typed acceptance failures, never fake passes.
 """
 from datetime import datetime,timedelta,timezone
 from urllib.request import Request,urlopen
@@ -12,6 +9,9 @@ from urllib.error import HTTPError,URLError
 from v17.nfl_atd_gamebook_evidence import verify_anytime_td_gamebook
 
 EVENT_START=datetime(2026,10,18,17,tzinfo=timezone.utc)
+# Official NFL.com game-center download for the same 2026 Week 6 CAR@PHI.
+# GSIS transport returned HTTP 502 twice in protected CI (Dec 9).
+# Keep all live-byte, parser, matchup and result assertions intact.
 URL="https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf"
 
 def _payload(player):
@@ -30,16 +30,16 @@ def _payload(player):
          }}
     )
 
-def test_actual_official_nflcom_car_phi_scoring_pdf_is_parsed_without_writes():
-    request=Request(URL,headers={"User-Agent":"Mozilla/5.0 WOW-V17-Audit/1.0","Accept":"application/pdf"})
+def test_actual_official_nfl_gsis_scoring_pdf_is_parsed_without_writes():
+    request=Request(URL,headers={"User-Agent":"WOW-V17-Accuracy-Research/1.0","Accept":"application/pdf"})
     try:
         with urlopen(request,timeout=20) as response:
-            assert response.status==200, f"OFFICIAL_NFL_HTTP_{response.status}"
+            assert response.status==200, f"OFFICIAL_GSIS_HTTP_{response.status}"
             data=response.read(3_000_001)
     except (HTTPError,URLError,TimeoutError) as exc:
-        raise AssertionError(f"OFFICIAL_NFLCOM_SOURCE_UNAVAILABLE:{type(exc).__name__}") from exc
-    assert data.startswith(b"%PDF-"), "OFFICIAL_NFL_PDF_INVALID"
-    assert len(data)<3_000_000, "OFFICIAL_NFL_PDF_OVERSIZED"
+        raise AssertionError(f"OFFICIAL_GSIS_SOURCE_UNAVAILABLE:{type(exc).__name__}") from exc
+    assert data.startswith(b"%PDF-"), "OFFICIAL_GSIS_PDF_INVALID"
+    assert len(data)<3_000_000, "OFFICIAL_GSIS_PDF_OVERSIZED"
     t,s=_payload("Tommy Tremble")
     scored=verify_anytime_td_gamebook(t,s,gamebook_url=URL,pdf_bytes=data,now=datetime.now(timezone.utc))
     assert scored["status"]=="CANDIDATE_ONLY",scored

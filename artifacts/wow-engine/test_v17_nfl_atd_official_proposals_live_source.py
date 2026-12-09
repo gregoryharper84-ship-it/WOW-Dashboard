@@ -1,23 +1,20 @@
 """Acceptance on original NFL-hosted gamebooks: five exact player markets.
 
 No database connection. No source PDF checked into Git. No persisted outcomes.
-Both Week 6 events use static.www.nfl.com game-center PDFs (no nflgsis fetch).
 """
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 
 import pytest
 
-from test_v17_nfl_atd_gsis_live_source import _payload as car_payload
+from test_v17_nfl_atd_gsis_live_source import URL as CAR_GAMEBOOK_URL, _payload as car_payload
 from test_v17_nfl_atd_nflcom_live_source import payload as chi_payload
-from v17.nfl_atd_historical_source_binding import SOURCE_REGISTRY
 from v17.nfl_atd_official_settlement_proposals import propose_official_nfl_atd
 
-CAR_PHI_URL = SOURCE_REGISTRY["2026_06_CAR_PHI"]
-CHI_ATL_URL = SOURCE_REGISTRY["2026_06_CHI_ATL"]
+NFL_URL = "https://static.www.nfl.com/image/upload/v1792409927/gamecenter/aab577eb-4feb-11f1-abca-2c54536568a9.pdf"
 
 def _fetch(url: str) -> bytes:
-    with urlopen(Request(url,headers={"User-Agent":"Mozilla/5.0 WOW-V17-Official-Outcome-Evidence/1.0"}),timeout=22) as response:
+    with urlopen(Request(url,headers={"User-Agent":"WOW-V17-Official-Outcome-Evidence/1.0"}),timeout=22) as response:
         assert response.status==200
         data=response.read(3_000_001)
     assert data.startswith(b"%PDF-") and len(data)<=3_000_000
@@ -25,10 +22,10 @@ def _fetch(url: str) -> bytes:
 
 @pytest.mark.parametrize("direction,expected",[("MORE","MISS"),("LESS","HIT")])
 def test_all_five_real_official_scoring_candidates_without_persisting(direction,expected):
-    sources=[(CAR_PHI_URL,[(car_payload("Bryce Young"),"Bryce Young"),
+    sources=[(CAR_GAMEBOOK_URL,[(car_payload("Bryce Young"),"Bryce Young"),
                          (car_payload("David Moore"),"David Moore"),
                          (car_payload("Tetairoa McMillan"),"Tetairoa McMillan")]),
-             (CHI_ATL_URL,[(chi_payload("Austin Hooper","ATL"),"Austin Hooper"),
+             (NFL_URL,[(chi_payload("Austin Hooper","ATL"),"Austin Hooper"),
                         (chi_payload("Kalif Raymond","CHI"),"Kalif Raymond")])]
     for url, cases in sources:
         data=_fetch(url)
