@@ -20,6 +20,8 @@ from __future__ import annotations
 import os
 import secrets
 import time
+from contextlib import asynccontextmanager
+from threading import BoundedSemaphore
 from typing import Literal, Optional
 
 import httpx
@@ -28,7 +30,57 @@ from fastapi.responses import JSONResponse
 
 from github_actions_oidc import GitHubOIDCValidationError, verify_github_actions_oidc
 
-app = FastAPI(title="WOW Odds API Credential Proxy", version="1.4.0")
+# The free Render instance has a 512 MiB hard limit. Bound work before
+# authentication/threadpool admission, and retain the slot until ASGI completes.
+MAX_IN_FLIGHT = 2
+MAX_UPSTREAM_BYTES = 8 * 1024 * 1024
+_slots = BoundedSemaphore(MAX_IN_FLIGHT)
+_upstream_client: httpx.Client | None = None
+
+
+def _new_client() -> httpx.Client:
+    return httpx.Client(
+        timeout=UPSTREAM_TIMEOUT_SECONDS,
+        follow_redirects=False,
+        limits=httpx.Limits(max_connections=MAX_IN_FLIGHT, max_keepalive_connections=MAX_IN_FLIGHT),
+    )
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    global _upstream_client
+    with _new_client() as client:
+        _upstream_client = client
+        try:
+            yield
+        finally:
+            _upstream_client = None
+
+
+class _Admission:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope.get("path", "").startswith("/odds-api/v4/"):
+            await self.app(scope, receive, send)
+            return
+        if not _slots.acquire(blocking=False):
+            response = JSONResponse(
+                status_code=503,
+                content={"detail": {"code": "ODDS_PROXY_CAPACITY_BUSY", "can_execute": False}},
+                headers={"Retry-After": "2"},
+            )
+            await response(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _slots.release()
+
+
+app = FastAPI(title="WOW Odds API Credential Proxy", version="1.4.1", lifespan=_lifespan)
+app.add_middleware(_Admission)
 
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 UPSTREAM_TIMEOUT_SECONDS = 12.0
@@ -155,9 +207,31 @@ def _clean_params(**values) -> dict[str, str]:
     return params
 
 
+def _read_bounded(client: httpx.Client, url: str, params: dict[str, str]) -> httpx.Response:
+    with client.stream("GET", url, params=params, headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as response:
+        # Reject unexpected compression before decoding (no decompression bombs).
+        encoding = response.headers.get("content-encoding", "identity").lower().strip()
+        if encoding not in {"", "identity"}:
+            raise HTTPException(status_code=502, detail={"code": "ODDS_API_UPSTREAM_ENCODING_UNSUPPORTED", "can_execute": False})
+        declared = response.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit() and (len(declared) > 12 or int(declared) > MAX_UPSTREAM_BYTES):
+            raise HTTPException(status_code=502, detail={"code": "ODDS_API_UPSTREAM_RESPONSE_TOO_LARGE", "can_execute": False})
+        body = bytearray()
+        for chunk in response.iter_raw(chunk_size=64 * 1024):
+            if len(body) + len(chunk) > MAX_UPSTREAM_BYTES:
+                raise HTTPException(status_code=502, detail={"code": "ODDS_API_UPSTREAM_RESPONSE_TOO_LARGE", "can_execute": False})
+            body.extend(chunk)
+        headers = {k: v for k, v in response.headers.items() if k not in {"content-encoding", "transfer-encoding", "content-length"}}
+        return httpx.Response(response.status_code, headers=headers, content=bytes(body))
+
+
 def _http_get(url: str, params: dict[str, str]) -> httpx.Response:
-    with httpx.Client(timeout=UPSTREAM_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        return client.get(url, params=params, headers={"Accept": "application/json"})
+    client = _upstream_client
+    if client is not None:
+        return _read_bounded(client, url, params)
+    # Direct calls outside the ASGI lifecycle (e.g. unit tests).
+    with _new_client() as client:
+        return _read_bounded(client, url, params)
 
 
 def _quota_headers(response: httpx.Response) -> dict[str, str]:
