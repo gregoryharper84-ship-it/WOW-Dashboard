@@ -274,6 +274,8 @@ def resolve_bound_calibrator(db: Any, adapter: Any, registration: Mapping[str, A
 # captured before kick-off and they are the games the registration was judged
 # on, so they stay labelled; the live check still uses captured games only.
 HOLDOUT_REPLAY_DECISION = "GREG_2026_12_08_1958_UTC_HOLDOUT_REPLAY"
+NHL_HOLDOUT_REPLAY_ID = "NHL_HOLDOUT_REPLAY_V1"
+NHL_HOLDOUT_REPLAY_DECISION = "OWNER_2026_12_08_NHL_HOLDOUT_CONDITIONAL_PROVENANCE"
 HOLDOUT_REPLAY_DIR = Path(__file__).resolve().parents[1] / "data" / "forward_holdout_replays"
 
 
@@ -330,6 +332,21 @@ def resolve_holdout_replay(adapter: Any, registration: Mapping[str, Any]) -> dic
     if (str(binding.get("registration_id")) != str(registration.get("registration_id"))
             or binding.get("artifact_checksum") != registration.get("artifact_checksum")):
         return {**out, "status": "FORWARD_HOLDOUT_REPLAY_REGISTRATION_MISMATCH"}
+    if replay_id == NHL_HOLDOUT_REPLAY_ID:
+        block = document.get("block") or {}
+        original_hash = registration.get("training_dataset_hash")
+        if (not isinstance(block, Mapping) or not original_hash
+                or any(binding.get(key) != registration.get(key) for key in (
+                    "sport", "league", "market_family", "cohort_role", "candidate_id", "model_artifact_version"))
+                or registration.get("sport") != "NHL"
+                or document.get("owner_decision") != NHL_HOLDOUT_REPLAY_DECISION
+                or block.get("name") != "CANDIDATE_CHRONOLOGICAL_UNTOUCHED_TEST_BLOCK"
+                or block.get("fit_dataset_hash") != original_hash
+                or block.get("registered_training_dataset_hash") != original_hash
+                or (block.get("index_start"), block.get("index_end_exclusive"), block.get("n")) != (4902, 6128, 1226)
+                or any(block.get(flag) is not False for flag in (
+                    "model_fit_used_block", "bound_fit_used_block", "captured_before_kickoff"))):
+            return {**out, "status": "NHL_HOLDOUT_REPLAY_PROVENANCE_MISMATCH"}
     return {**out, "status": "ACTIVE", "rows_sha256": document["rows_sha256"], "n": len(document["rows"]),
             "_rows": list(document["rows"])}
 
@@ -580,11 +597,55 @@ def _holdout_cohort(holdout_rows: Sequence[Mapping[str, Any]], forward_ids: set[
     return cohort, overlap
 
 
+def _require_nhl_replay(gate: dict[str, Any], *, sport: str, registration: Mapping[str, Any],
+                        policy: Mapping[str, Any], bound_calibrator_id: str | None,
+                        bound_bins: Sequence[Mapping[str, Any]] | None,
+                        holdout_rows: Sequence[Mapping[str, Any]] | None,
+                        holdout_replay_id: str | None, holdout_status: str | None) -> None:
+    """Require full independent replay proof; overlap affects only aggregate accounting."""
+    if sport != "NHL" or (holdout_replay_id != NHL_HOLDOUT_REPLAY_ID
+                          and str(registration.get("registration_id")) != "86fc62fd-7469-4971-9497-f9391b2efdd9"):
+        return
+    blockers = list(gate.get("blockers", []))
+    gate["holdout_replay_resolver_status"] = holdout_status
+    gate["holdout_replay_id"] = holdout_replay_id
+    gate["holdout_decision"] = NHL_HOLDOUT_REPLAY_DECISION
+    gate["holdout_replay_full_n"] = 0
+    gate.pop("holdout_replay_check", None)
+    if holdout_status != "ACTIVE" or holdout_replay_id != NHL_HOLDOUT_REPLAY_ID:
+        blockers.append("NHL_HOLDOUT_REPLAY_PROOF_UNAVAILABLE")
+        if holdout_status and holdout_status != "ACTIVE":
+            blockers.append(holdout_status)
+    elif not bound_calibrator_id or not bound_bins:
+        blockers.append("NHL_HOLDOUT_REPLAY_BOUND_UNAVAILABLE")
+    elif not holdout_rows:
+        blockers.append("NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED")
+    else:
+        # The resolver verifies digest and binding. The scorecard also refuses
+        # an incomplete or duplicate cohort, even if aggregate metrics pass.
+        try:
+            if len(holdout_rows) != 1226 or len({str(row["official_event_id"]) for row in holdout_rows}) != 1226:
+                blockers.append("NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED")
+            full_replay, _ = _holdout_cohort(holdout_rows, set(), bound_bins)
+            replay = forward_certification_gate(full_replay, sport=sport,
+                                               min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+            gate["holdout_replay_check"] = replay
+            gate["holdout_replay_full_n"] = len(full_replay)
+            if replay["status"] != "PASS":
+                blockers.append("NHL_HOLDOUT_REPLAY_CHECK_FAILED")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            blockers.append("FORWARD_HOLDOUT_REPLAY_ROW_INVALID")
+    if blockers != list(gate.get("blockers", [])):
+        gate.update(status="FAIL", certification_recommendation="DO_NOT_CERTIFY_YET",
+                    blockers=list(dict.fromkeys(blockers)))
+
+
 def scorecard(db: Any, registration: Mapping[str, Any], *,
               bound_calibrator_id: str | None = None,
               bound_bins: Sequence[Mapping[str, Any]] | None = None,
               holdout_rows: Sequence[Mapping[str, Any]] | None = None,
-              holdout_replay_id: str | None = None) -> dict[str, Any]:
+              holdout_replay_id: str | None = None,
+              holdout_status: str | None = None) -> dict[str, Any]:
     columns = "official_event_id,brier,log_loss,outcome_probability,probabilities,outcome"
     if bound_calibrator_id:
         columns += ",bound_calibrator_id,selected_outcome,calibrated_lower_bound"
@@ -619,8 +680,13 @@ def scorecard(db: Any, registration: Mapping[str, Any], *,
     if policy is not None:
         sport = str(registration.get("sport")).upper()
         if not bound_calibrator_id:
-            card["certification_gate"] = forward_certification_gate(
+            gate = forward_certification_gate(
                 rows, sport=sport, min_forward=policy["min_forward"], policy_id=policy["policy_id"])
+            _require_nhl_replay(gate, sport=sport, registration=registration, policy=policy,
+                            bound_calibrator_id=bound_calibrator_id, bound_bins=bound_bins,
+                            holdout_rows=holdout_rows, holdout_replay_id=holdout_replay_id,
+                            holdout_status=holdout_status)
+            card["certification_gate"] = gate
             return card
         prospective, retrospective, other = _bound_cohorts(rows, bound_calibrator_id, bound_bins)
         holdout, overlap = ([], 0)
@@ -647,10 +713,19 @@ def scorecard(db: Any, registration: Mapping[str, Any], *,
                 holdout, sport=sport, min_forward=policy["min_forward"], policy_id=policy["policy_id"])
             gate.update(
                 holdout_replay_id=holdout_replay_id, holdout_replay_n=len(holdout),
-                holdout_replay_overlap_excluded=overlap, holdout_decision=HOLDOUT_REPLAY_DECISION,
+                holdout_replay_overlap_excluded=overlap,
+                holdout_decision=(NHL_HOLDOUT_REPLAY_DECISION if holdout_replay_id == NHL_HOLDOUT_REPLAY_ID
+                                  else HOLDOUT_REPLAY_DECISION),
                 holdout_replay_check={key: replay.get(key) for key in (
                     "status", "graded_n", "blockers", "brier", "log_loss", "ece", "calibration_bias",
                     "lower_bound_reliability_gap") if key in replay})
+        if sport == "NHL" and (holdout_replay_id == NHL_HOLDOUT_REPLAY_ID or
+                str(registration.get("registration_id")) == "86fc62fd-7469-4971-9497-f9391b2efdd9"):
+            gate.update(holdout_replay_n=len(holdout), holdout_replay_overlap_excluded=overlap)
+        _require_nhl_replay(gate, sport=sport, registration=registration, policy=policy,
+                            bound_calibrator_id=bound_calibrator_id, bound_bins=bound_bins,
+                            holdout_rows=holdout_rows, holdout_replay_id=holdout_replay_id,
+                            holdout_status=holdout_status)
         gate.update(
             cohort=("HOLDOUT_REPLAY_PLUS_RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE" if holdout
                     else "RETROSPECTIVE_FROZEN_BOUND_PLUS_PROSPECTIVE"),
@@ -756,7 +831,8 @@ def run_forward_evidence(
         receipt["scorecard"] = scorecard(
             db, registration, bound_calibrator_id=bound_id, bound_bins=bound_bins if bound_id else None,
             holdout_rows=holdout_rows if bound_id and holdout["status"] == "ACTIVE" else None,
-            holdout_replay_id=holdout.get("holdout_replay_id"))
+            holdout_replay_id=getattr(adapter, "holdout_replay_id", None),
+            holdout_status=holdout["status"])
         receipt["status"] = "FORWARD_EVIDENCE_UPDATED"
     except ForwardEvidenceBlocked as exc:
         receipt["status"] = "BLOCKED"

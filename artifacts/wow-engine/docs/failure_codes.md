@@ -797,3 +797,13 @@ These typed audit dispositions preserve all original selected grades in the rest
 | `IDENTITY_CONFLICT` | V17 forward grade chronology audit | Selected capture sport, league or model artifact version disagrees with frozen registration. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
 | `CHRONOLOGY_CONFLICT` | V17 forward grade chronology audit | Missing or contradictory source or record times; capture is not strictly before settlement start or settlement/retrieval precedes start. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
 | `AUTHORITY_CONFLICT` | V17 forward grade chronology audit | A required execution, publication or ranking flag is not explicitly false. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
+
+## NHL independent holdout acceptance (#3100, proposed)
+
+| Code | Owning lane/stage | Condition and recovery class | Rank eligible? |
+|---|---|---|---:|
+| `NHL_HOLDOUT_REPLAY_PROOF_UNAVAILABLE` | NHL forward evidence scorecard / independent holdout | Configured NHL replay is absent, inactive, or the resolver rejected it; preserve native resolver reason. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `NHL_HOLDOUT_REPLAY_BOUND_UNAVAILABLE` | NHL forward evidence scorecard / independent holdout | The frozen bound calibrator or bins required for independent replay evaluation are absent. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED` | NHL forward evidence scorecard / independent holdout | The pinned original 1,226-game cohort is missing, incomplete, or contains duplicate event IDs. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `NHL_HOLDOUT_REPLAY_CHECK_FAILED` | NHL forward evidence scorecard / independent holdout | Independent full held-out cohort is not PASS, regardless of aggregate result or overlap. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+| `FORWARD_HOLDOUT_REPLAY_ROW_INVALID` | NHL forward evidence scorecard / independent holdout | Replay row shape or numerical outcome data are invalid. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
