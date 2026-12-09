@@ -47,7 +47,23 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: wow-v17-engineering-auto-repair-${{ github.event.workflow_run.head_sha || github.run_id }}
+  # #1021 (2026-12-09): each PR CI cycle fans out to ~10 workflow_run wakes
+  # (215 runs in 75 min), and every qualifying wake re-scans all open PRs.
+  # That exhausted the shared installation API limit and blocked the provider
+  # dispatcher and required-checks deploy (HTTP 403). The jobs never read the
+  # triggering run's head, so wakes of one kind share a group: one runs, the
+  # newest waits (GitHub cancels older waiters), nothing running is cancelled.
+  # Non-qualifying wakes, schedule, dispatch and PR-close keep run_id groups.
+  group: >-
+    wow-v17-engineering-auto-repair-${{
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+        && (startsWith(github.event.workflow_run.name, 'wow-v17-independent-qa-check')
+          || startsWith(github.event.workflow_run.name, 'wow-v17-release-authority-check'))
+        && 'review-wake')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+        && (github.event.workflow_run.name == 'wow-verify' || github.event.workflow_run.name == 'wow-engine-verify')
+        && 'source-wake')
+      || github.run_id }}
   cancel-in-progress: false
 
 jobs:
