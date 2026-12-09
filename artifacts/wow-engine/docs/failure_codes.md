@@ -787,6 +787,17 @@ This is a model-training and V17 enrollment hold, not a scorer fallback. Artifac
 | OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED | V17 offline prop trainer / enrollment | Feeder receipt lacks source provenance, or a trusted server-side verifier cannot independently authenticate source capture, model-training and production-use rights, no unresolved upstream rights, exact offer/settlement manifest and event/player/market/line binding, Parquet/feature hashes, and strictly pre-event capture timestamps. Recovery class: SOURCE_PROVENANCE_REVIEW; recover original source bytes and rights approval, then verify a new receipt before training or enrollment. | No |
 
 
+## Forward grade chronology audit (#3103, proposed)
+
+These typed audit dispositions preserve all original selected grades in the restricted companion view; only PASS is included in the qualified grade projection. Do not reselect an older forecast or change raw timestamps.
+
+| Code | Owning lane/stage | Condition and recovery class | Rank eligible? |
+|---|---|---|---:|
+| `START_TIME_CONFLICT` | V17 forward grade chronology audit | Capture and settlement disagree on event start; retain selected immutable row for audit. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
+| `IDENTITY_CONFLICT` | V17 forward grade chronology audit | Selected capture sport, league or model artifact version disagrees with frozen registration. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
+| `CHRONOLOGY_CONFLICT` | V17 forward grade chronology audit | Missing or contradictory source or record times; capture is not strictly before settlement start or settlement/retrieval precedes start. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
+| `AUTHORITY_CONFLICT` | V17 forward grade chronology audit | A required execution, publication or ranking flag is not explicitly false. Recovery: SOURCE_PROVENANCE_REVIEW; reconcile official evidence and retain immutable original. | No |
+
 ## NHL independent holdout acceptance (#3100, proposed)
 
 | Code | Owning lane/stage | Condition and recovery class | Rank eligible? |
