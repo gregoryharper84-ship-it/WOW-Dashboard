@@ -13,9 +13,12 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 
-import build_nfl_prop_line_platt_replay_evidence as replay
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_nfl_prop_line_platt_replay_evidence as replay  # noqa: E402
+from nfl_prop_line_platt_calibration_adapter import is_half_point  # noqa: E402
 
 C, T, np, pd = replay.C, replay.T, replay.np, replay.pd
 ENGINE = replay.ENGINE
@@ -109,8 +112,7 @@ def replay_route(route, frame, source, artifact):
     h = replay.replay_rows(hold, hist, artifact["artifact_payload"], **params)
     for data, season in ((c, 2024), (h, 2025)):
         if (set(data.season) != {season} or data.duplicated(["player_id", "game_id"]).any()
-                or not all(replay.is_half_point(float(x)) if hasattr(replay, "is_half_point")
-                           else math.isfinite(float(x)) and float(x) % 1 == .5 for x in data.line)
+                or not all(is_half_point(float(x)) for x in data.line)
                 or not np.all((data.raw > 0) & (data.raw < 1))
                 or not set(data.y).issubset({0, 1})
                 or data.line.min() < artifact["supported_line_min"]
@@ -137,11 +139,14 @@ def fit_policy(cal, edges):
             outcome, baseline, _ = replay.walk_forward(rows["week"], rows["raw"], rows["y"],
                                                        replay.WEEK1_ANCHOR[2024])
             a, b = outcome.coefficients.a, outcome.coefficients.b
-            passed = outcome.result is not None and math.isfinite(a) and math.isfinite(b) and b > 0
-            item.update(status="OOF_PASS" if passed else "OOF_HOLD", coefficients={"a": a, "b": b},
-                        rows=rows, rows_sha256=replay.rows_sha256(rows),
-                        oof={m: float(getattr(outcome.metrics, m)) for m in replay.METRIC_KEYS},
-                        baseline={m: float(getattr(baseline, m)) for m in replay.METRIC_KEYS})
+            metrics = {m: float(getattr(outcome.metrics, m)) for m in replay.METRIC_KEYS}
+            base = {m: float(getattr(baseline, m)) for m in replay.METRIC_KEYS}
+            finite = all(math.isfinite(x) for x in (a, b, *metrics.values(), *base.values()))
+            passed = outcome.result is not None and finite and b > 0
+            item.update(status="OOF_PASS" if passed else "OOF_HOLD",
+                        rows=rows, rows_sha256=replay.rows_sha256(rows))
+            if finite:
+                item.update(coefficients={"a": a, "b": b}, oof=metrics, baseline=base)
             result["eligible"] = result["eligible"] and passed
         result["buckets"].append(item)
     return result
