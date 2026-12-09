@@ -674,6 +674,7 @@ jobs:
           REVIEW_MODE: ${{ steps.policy.outputs.mode }}
           GLOBAL_REVIEW_ACTIVE: ${{ steps.policy.outputs.global_review_active }}
           ZERO_CREDIT_ACTIVE: ${{ steps.policy.outputs.zero_credit_active }}
+          TRUSTED_REVIEWERS_JSON: ${{ vars.WOW_V17_INDEPENDENT_REVIEWERS }}
           INFERENCE_READY: ${{ steps.readiness.outputs.ready }}
           SOURCE_REVIEW_ARTIFACT_ID: ${{ steps.source_review_artifact.outputs.artifact-id }}
           REUSED_ARTIFACT_ID: ${{ steps.reuse.outputs.artifact_id }}

@@ -356,12 +356,21 @@ def gather(
     ev["risk_policy_content_types"] = {}
     ev["risk_policy_inventory_complete"] = False
     try:
-        from risk_tier_release_policy import TIER1_EXACT_PATHS
-        from urllib.parse import quote
+        import hashlib
+        from risk_tier_release_policy import TIER1_EXACT_PATHS, ordinary_scope
         allowed = CLASS_A_EXACT_PATHS | TIER1_EXACT_PATHS
         if (not errors and type(ev["pr"]["changed_files"]) is int and
                 0 < len(files) == ev["pr"]["changed_files"] <= 100):
-            if all(isinstance(row, dict) and row.get("filename") in allowed for row in files):
+            _, ev["risk_policy_source_diff_sha256"] = _source_review_module.canonical_diff(
+                diff_rows, expected_count=ev["pr"]["changed_files"])
+            ev["risk_policy_diff_verified"] = True
+            manifest = REPO_ROOT / ".github/morning-green-protected-paths.txt"
+            guard = REPO_ROOT / "artifacts/wow-engine/v17/ordinary_merge_guard.py"
+            ev["risk_policy_ordinary_guard_sha256"] = hashlib.sha256(
+                manifest.read_bytes() + b"\x00" + guard.read_bytes()).hexdigest()
+            ev["risk_policy_ordinary_scope"] = ordinary_scope(files, repo_root=REPO_ROOT, head=head)
+            if (ev["risk_policy_ordinary_scope"] or
+                    all(isinstance(row, dict) and row.get("filename") in allowed for row in files)):
                 # Contents API may dereference a symlink: verify exact Git tree
                 # object mode and blob identity with a bounded shared traversal.
                 cache = {}
@@ -398,8 +407,29 @@ def gather(
                 ev["risk_policy_inventory_complete"] = (
                     live.get("number")==pr_number and live.get("state")=="open" and
                     live.get("draft") is False and live.get("changed_files")==len(files))
-    except (TypeError, ValueError, AttributeError, KeyError, OSError):
+    except Exception:
+        # Staged observer cannot break existing QA. Active mode separately
+        # fails closed on the typed incomplete inventory.
         ev["risk_policy_inventory_complete"] = False
+    try:
+        import hashlib
+        raw = os.environ.get("TRUSTED_REVIEWERS_JSON", "")
+        if raw and raw != "null":
+            allowed_humans = _class_a_policy._reviewer_allowlist(json.loads(raw))
+            ev["risk_policy_reviewer_allowlist_sha256"] = hashlib.sha256(
+                json.dumps(allowed_humans,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+            ev["risk_policy_independent_human_approval"] = _class_a_policy._independent_approval(
+                reviews, author_login=str(ev["pr"].get("author") or ""),
+                author_id=ev["pr"].get("author_id"), head_sha=head, allowlist=allowed_humans)
+    except Exception:
+        # No reviewer may be inferred from an unreadable/invalid registry.
+        ev["risk_policy_independent_human_approval"] = None
+    try:
+        owner_approval = _class_a_policy._owner_approval(reviews, head_sha=head)
+        ev["risk_policy_owner_approval_exact_head"] = (
+            owner_approval["reviewer"]["id"] != ev["pr"].get("author_id"))
+    except Exception:
+        ev["risk_policy_owner_approval_exact_head"] = False
 
     ev["qa_review_policy"] = qa_review_policy
     ev["current_review_active"] = current_review_active
@@ -1140,13 +1170,17 @@ def decision(kind: str, findings: list[str], ev: dict) -> dict[str, Any]:
     # only the superseded commit and can never overwrite the current head's check.
     head = ev.get("expected_head_sha")
     from risk_tier_release_policy import observe, enforcement_findings
-    governance = frozenset(governance_trust_roots(REPO_ROOT))
-    # Release already re-derives QA findings independently. Any existing
-    # failure remains binding; shadow observations never turn HOLD into PASS.
-    risk_policy = observe(ev, class_a_paths=CLASS_A_EXACT_PATHS,
-                          trust_roots=governance,
-                          trust_root_fn=lambda p: is_trust_root(p, governance),
-                          qa_findings=findings)
+    try:
+        governance = frozenset(governance_trust_roots(REPO_ROOT))
+        risk_policy = observe(ev, class_a_paths=CLASS_A_EXACT_PATHS,
+                              trust_roots=governance,
+                              trust_root_fn=lambda p: is_trust_root(p, governance),
+                              qa_findings=findings,
+                              required_checks=tuple((n,GITHUB_ACTIONS_APP_ID) for n in QA_EVIDENCE_CHECKS))
+    except Exception:
+        risk_policy = dict(mode="OBSERVATION_FAILED",tier=2,readiness="HOLD",
+                           reasons=["RISK_POLICY_OBSERVATION_FAILED"],can_execute=False,
+                           merge_authorized=False,publication_authorized=False)
     findings = list(findings) + enforcement_findings(risk_policy)
     passed = not findings
     return {
