@@ -6,8 +6,9 @@ Repeat acceptance may be skipped only when a previous orchestrator run both:
    and same live worker deploy ID), and
 2. recorded an authentic ``ACCEPTANCE_LANES_PASSED`` outcome receipt.
 
-A soft-green checksPass isolation on optional canary steps must not count as
-acceptance: without the authentic outcome artifact, dedupe fails closed to
+A soft-green isolation of optional canary steps — the ``checksPass`` trigger
+that motivated it was retired 2026-11-25 — must not count as acceptance:
+without the authentic outcome artifact, dedupe fails closed to
 ``already_accepted=false`` so every lane repeats. A redeploy of the same SHA
 produces new deploy IDs and therefore always runs every lane. Any missing,
 expired, malformed or unreadable evidence fails closed.

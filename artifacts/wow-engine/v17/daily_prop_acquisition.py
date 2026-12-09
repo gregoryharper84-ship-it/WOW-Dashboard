@@ -20,6 +20,7 @@ line and are never replaced by these autonomous candidates.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import re
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -263,6 +264,285 @@ def _acquire_mlb_daily_prop_snapshots(
     return result
 
 
+def _acquire_nba_daily_prop_snapshots(
+    *,
+    db: Any,
+    requested_date: str,
+    requested_timezone: str,
+    max_candidates: int,
+    now: datetime | None = None,
+    http_get: Any = httpx.get,
+) -> dict[str, Any]:
+    """Persist a bounded set of official NBA pregame discovery snapshots for the 7 fitted routes."""
+    from v17.nba_prop_auto_hydration import (
+        CDN_HEADERS,
+        FEATURE_SCHEMA_VERSION,
+        INACTIVE_STATUSES,
+        NBA_BOXSCORE_URL_TEMPLATE,
+        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
+        NBA_SCHEDULE_URL,
+        NBAPropHydrationError,
+        NBAPregameSourceTrace,
+        PREGAME_BOXSCORE,
+        PREGAME_SCHEDULE,
+        PROVIDER_ID as NBA_PLATFORM,
+        SUPPORTED_STATS as NBA_SUPPORTED_STATS,
+        _request_json,
+        _require_pregame_boxscore_game,
+        _team_full_name,
+        require_nba_pregame_snapshot_rights,
+        nba_prop_pregame_sources_ready,
+    )
+
+    nba_stat_types = (
+        "POINTS",
+        "REBOUNDS",
+        "ASSISTS",
+        "PRA",
+        "POINTS_REBOUNDS",
+        "POINTS_ASSISTS",
+        "REBOUNDS_ASSISTS",
+    )
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    result: dict[str, Any] = {
+        "status": "COMPLETED",
+        "attempted": 0,
+        "hydrated": 0,
+        "persisted": 0,
+        "held": 0,
+        "snapshot_write_succeeded": 0,
+        "snapshot_write_failed": 0,
+        "explicit_prewrite_exclusions": 0,
+        "receipts": [],
+        "blockers": [],
+        "candidate_source": "NBA_OFFICIAL_CDN_PREGAME_BOXSCORE",
+        "line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
+        "stat_types": list(nba_stat_types),
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "can_execute": False,
+    }
+    if not nba_prop_pregame_sources_ready():
+        result["status"] = "DATA_UNOBTAINABLE"
+        result["blockers"] = [NBA_OFFICIAL_SOURCE_RIGHTS_MISSING]
+        return result
+    if max_candidates <= 0:
+        return result
+    try:
+        zone = ZoneInfo(requested_timezone)
+        date.fromisoformat(requested_date)
+    except Exception:
+        return result
+
+    try:
+        schedule_payload = _request_json(
+            NBA_SCHEDULE_URL, purpose=PREGAME_SCHEDULE, http_get=http_get,
+            headers=CDN_HEADERS, error_code="NBA_SCHEDULE_UNAVAILABLE",
+        )
+    except NBAPropHydrationError as exc:
+        result["status"] = "DATA_UNOBTAINABLE"
+        result["blockers"] = [
+            exc.code if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
+            else f"NBA_PROP_SCHEDULE_ACQUISITION_FAILED:{exc.detail.get('error_type', 'RuntimeError')}"
+        ]
+        return result
+
+    league = schedule_payload.get("leagueSchedule")
+    game_dates = league.get("gameDates") if isinstance(league, dict) else []
+    candidates: list[dict[str, Any]] = []
+    for block in game_dates or []:
+        if not isinstance(block, dict):
+            continue
+        for game in block.get("games") or []:
+            if not isinstance(game, dict):
+                continue
+            if int(game.get("gameStatus") or 0) != 1:
+                continue
+            event_start = _aware(game.get("gameDateTimeUTC") or game.get("gameDateUTC"))
+            if (
+                event_start is None
+                or event_start <= now
+                or event_start.astimezone(zone).date().isoformat() != requested_date
+            ):
+                continue
+            game_id = game.get("gameId")
+            if type(game_id) is not str or not re.fullmatch(r"[0-9]{10}", game_id):
+                continue
+            try:
+                box_payload = _request_json(
+                    NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id), purpose=PREGAME_BOXSCORE,
+                    http_get=http_get, headers=CDN_HEADERS, error_code="NBA_BOXSCORE_UNAVAILABLE",
+                )
+                box_game = _require_pregame_boxscore_game(box_payload, game_id)
+            except NBAPropHydrationError as exc:
+                if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING:
+                    result["status"] = "DATA_UNOBTAINABLE"
+                    result["blockers"] = [exc.code]
+                    return result
+                if exc.code in ("PROP_EVENT_IDENTITY_CONFLICT", "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"):
+                    result["blockers"].append(f"{game_id}:{exc.code}")
+                continue
+            for side in ("home", "away"):
+                other = "away" if side == "home" else "home"
+                team = box_game.get(f"{side}Team")
+                opp = box_game.get(f"{other}Team")
+                if not isinstance(team, dict) or not isinstance(opp, dict):
+                    continue
+                opponent = str(opp.get("teamTricode") or _team_full_name(opp) or "").strip() or None
+                for person in team.get("players") or []:
+                    if not isinstance(person, dict):
+                        continue
+                    status = str(person.get("status") or "").strip().upper()
+                    if status != "ACTIVE" or status in INACTIVE_STATUSES:
+                        continue
+                    if str(person.get("notPlayingReason") or "").strip() or str(person.get("notPlayingDescription") or "").strip():
+                        continue
+                    player = " ".join(
+                        str(
+                            person.get("name")
+                            or f"{person.get('firstName') or ''} {person.get('familyName') or ''}"
+                        ).split()
+                    )
+                    if not player:
+                        continue
+                    candidates.append(
+                        {
+                            "event_id": f"NBA:{game_id}",
+                            "event_start_time": event_start.isoformat(),
+                            "player": player,
+                            "opponent": opponent,
+                        }
+                    )
+
+    pairs = [
+        (candidate, stat_type)
+        for candidate in candidates
+        for stat_type in nba_stat_types
+        if stat_type in NBA_SUPPORTED_STATS
+    ]
+    # A deterministic hourly offset advances a slate larger than the budget across
+    # successive scheduled passes without mutable state, as NFL discovery does.
+    rotation_offset = 0
+    if pairs and len(pairs) > max_candidates:
+        rotation_offset = (int(now.timestamp() // 3600) * max_candidates) % len(pairs)
+    result["candidate_rotation_offset"] = rotation_offset
+    result["total_candidate_routes"] = len(pairs)
+    for candidate, stat_type in (pairs[rotation_offset:] + pairs[:rotation_offset])[:max_candidates]:
+        result["attempted"] += 1
+        receipt = {
+            "event_id": candidate.get("event_id"),
+            "event_start_time": candidate.get("event_start_time"),
+            "sport": "NBA",
+            "player": candidate.get("player"),
+            "opponent": candidate.get("opponent"),
+            "stat_type": stat_type,
+            "line": None,
+            "side": "MORE",
+            "source_type": SOURCE_TYPE,
+            "platform": NBA_PLATFORM,
+            "source_snapshot_id": None,
+            "write_status": "PREWRITE_PENDING",
+            "terminal_reason": None,
+            "can_execute": False,
+        }
+        result["receipts"].append(receipt)
+        try:
+            nba_sources: list[NBAPregameSourceTrace] = []
+            raw = auto_hydrate_prop_evidence(
+                sport="NBA",
+                player=candidate["player"],
+                stat_type=stat_type,
+                event_start_time=candidate["event_start_time"],
+                http_get=http_get,
+                now=now,
+                source_capture_timestamp=now.isoformat(),
+                source_label="V17_DAILY_AUTONOMOUS_DISCOVERY",
+                opponent=candidate.get("opponent"),
+                canonical_event_id=candidate["event_id"],
+                record_nba_pregame_sources=nba_sources.append,
+            )
+            evidence = RawPropEvidence.model_validate(raw)
+            evidence.source_timestamps = {
+                **evidence.source_timestamps,
+                "WOW_AUTONOMOUS_DISCOVERY_LINE": now.isoformat(),
+            }
+            line = _candidate_line(evidence.game_log)
+            row = PickRequestRow(
+                row_key=f"daily:{candidate['event_id']}:{candidate['player']}:{stat_type}:{line}",
+                event_id=candidate["event_id"],
+                event_start_time=candidate["event_start_time"],
+                sport="NBA",
+                player=candidate["player"],
+                stat_type=stat_type,
+                line=line,
+                direction="MORE",
+                evidence=evidence,
+                source_type=SOURCE_TYPE,
+                platform=NBA_PLATFORM,
+                opponent=candidate.get("opponent"),
+                source_capture_timestamp=now.isoformat(),
+            )
+            normalized = _validate_evidence(row, stat_type)
+            snapshot_id, _fingerprint, snapshot = _snapshot_payload(row, normalized)
+            snapshot["source_snapshot_id"] = snapshot_id
+            result["hydrated"] += 1
+            receipt.update(
+                {
+                    "line": line,
+                    "source_snapshot_id": snapshot_id,
+                    "write_status": "SNAPSHOT_WRITE_PENDING",
+                }
+            )
+            try:
+                require_nba_pregame_snapshot_rights(nba_sources)
+            except NBAPropHydrationError as exc:
+                # Treat lost source scope as an explicit prewrite exclusion,
+                # never a database failure or a persisted receipt.
+                receipt["source_snapshot_id"] = None
+                raise PropAutoHydrationError(exc.code, str(exc), detail=exc.detail) from exc
+            try:
+                db.table("wow_prop_evidence_snapshots").upsert(
+                    snapshot, on_conflict="source_snapshot_id"
+                ).execute()
+            except Exception as exc:
+                result["snapshot_write_failed"] += 1
+                result["held"] += 1
+                receipt["write_status"] = "SNAPSHOT_WRITE_FAILED"
+                receipt["terminal_reason"] = f"PROP_SNAPSHOT_WRITE_FAILED:{type(exc).__name__}"
+                result["blockers"].append(
+                    f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
+                )
+                continue
+            result["snapshot_write_succeeded"] += 1
+            result["persisted"] += 1
+            receipt["write_status"] = "SNAPSHOT_WRITE_SUCCEEDED"
+            receipt["terminal_reason"] = "PERSISTED_AWAITING_CANONICAL_READBACK"
+        except PropAutoHydrationError as exc:
+            result["explicit_prewrite_exclusions"] += 1
+            result["held"] += 1
+            receipt["write_status"] = "PREWRITE_EXCLUDED"
+            receipt["terminal_reason"] = exc.code
+            result["blockers"].append(f"{candidate['player']}:{stat_type}:{exc.code}")
+        except Exception as exc:
+            result["explicit_prewrite_exclusions"] += 1
+            result["held"] += 1
+            receipt["write_status"] = "PREWRITE_EXCLUDED"
+            receipt["terminal_reason"] = f"PROP_DAILY_ACQUISITION_ERROR:{type(exc).__name__}"
+            result["blockers"].append(
+                f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
+            )
+
+    result["blockers"] = list(dict.fromkeys(result["blockers"]))
+    if result["snapshot_write_failed"] > 0 and result["snapshot_write_succeeded"] == 0:
+        result["status"] = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
+    elif result["persisted"] == 0 and result["attempted"] > 0:
+        result["status"] = "COMPLETED_WITH_ROW_BLOCKERS"
+    elif result["held"] > 0:
+        result["status"] = "COMPLETED_WITH_ROW_BLOCKERS"
+    elif result["blockers"]:
+        result["status"] = "COMPLETED_WITH_SOURCE_BLOCKERS" if result["attempted"] else "DATA_UNOBTAINABLE"
+    return result
+
+
 def acquire_daily_prop_snapshots(
     *,
     db: Any,
@@ -272,89 +552,116 @@ def acquire_daily_prop_snapshots(
     now: datetime | None = None,
     http_get: Any = httpx.get,
     include_nfl: bool = False,
+    include_nba: bool = False,
     refresh_targets: list[dict[str, Any]] | None = None,
     nfl_rotation: int | None = None,
 ) -> dict[str, Any]:
-    """Acquire official future NFL and MLB evidence with one bounded candidate budget.
+    """Acquire official future NFL, NBA, and MLB evidence with one bounded candidate budget.
 
-    Legacy direct callers retain MLB-only behavior unless `include_nfl` is
-    explicit. Daily and its autonomous scheduler opt in. NFL's existing forward
-    producer is reused unchanged as the source of sporting identity and governed
-    hydration; only exact-source receipts are converted to the Daily accounting
-    contract. Discovery-only half-point lines are *not* sportsbook offers.
+    Legacy direct callers retain MLB-only behavior unless `include_nfl` or
+    `include_nba` is explicit. Daily and its autonomous scheduler opt in.
+    Discovery-only half-point lines are *not* sportsbook offers.
     """
-    if not include_nfl or max_candidates <= 0:
+    if (not include_nfl and not include_nba) or max_candidates <= 0:
         return _acquire_mlb_daily_prop_snapshots(
             db=db, requested_date=requested_date,
             requested_timezone=requested_timezone,
             max_candidates=max_candidates, now=now, http_get=http_get,
         )
 
-    from v17.nfl_prop_evidence_control_plane import (
-        NFLForwardEvidenceRequest, acquire_nfl_forward_evidence_batch,
-    )
+    from v17.nba_prop_auto_hydration import nba_prop_pregame_sources_ready
 
+    nba_budget_eligible = include_nba and nba_prop_pregame_sources_ready()
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     budget = max(1, int(max_candidates))
     nfl_pages: list[dict[str, Any]] = []
-    # Only stale, canonical, pregame identities from the server-owned manifest
-    # can influence the order. They never invent a player, event, stat or line.
-    priority_targets = tuple(dict.fromkeys(
-        (
-            str(row.get("event_id") or ""),
-            str(row.get("player") or ""),
-            str(row.get("stat_type") or ""),
-        )
-        for row in (refresh_targets or [])
-        if str(row.get("sport") or "").upper() == "NFL"
-        and row.get("event_id") and row.get("player") and row.get("stat_type")
-    ))
-    discovery_cache: dict[str, Any] = {}
-    # A deterministic one-hour index advances background/empty-manifest
-    # discovery over successive invocations without mutable global state,
-    # a database cursor, or dependence on successful hydration. Exact selected
-    # stale identities always take precedence over rotation.
-    if nfl_rotation is not None and (type(nfl_rotation) is not int or nfl_rotation < 0):
-        raise ValueError("NFL_PROP_ROTATION_INVALID")
-    rotation = None if priority_targets else (
-        nfl_rotation if nfl_rotation is not None else int(now.timestamp() // 3600)
-    )
+    nfl_attempted = 0
+    nba_result: dict[str, Any] | None = None
+    nba_attempted = 0
 
-    def nfl_page(offset: int, limit: int, *, first_page: bool = False) -> dict[str, Any]:
-        return acquire_nfl_forward_evidence_batch(
-            NFLForwardEvidenceRequest(
-                requested_date=requested_date, candidate_offset=offset,
-                max_candidates=max(1, min(limit, 64)),
-                candidate_rotation=rotation if first_page else None,
-            ),
-            db=db, now=now, http_get=http_get,
-            priority_targets=priority_targets, _discovery_cache=discovery_cache,
+    if include_nfl:
+        from v17.nfl_prop_evidence_control_plane import (
+            NFLForwardEvidenceRequest, acquire_nfl_forward_evidence_batch,
         )
 
-    first = nfl_page(0, min(budget, max(1, (budget + 1) // 2)), first_page=True)
-    nfl_pages.append(first)
-    nfl_attempted = int(first.get("attempted") or 0)
+        # Only stale, canonical, pregame identities from the server-owned manifest
+        # can influence the order. They never invent a player, event, stat or line.
+        priority_targets = tuple(dict.fromkeys(
+            (
+                str(row.get("event_id") or ""),
+                str(row.get("player") or ""),
+                str(row.get("stat_type") or ""),
+            )
+            for row in (refresh_targets or [])
+            if str(row.get("sport") or "").upper() == "NFL"
+            and row.get("event_id") and row.get("player") and row.get("stat_type")
+        ))
+        discovery_cache: dict[str, Any] = {}
+        # A deterministic one-hour index advances background/empty-manifest
+        # discovery over successive invocations without mutable global state,
+        # a database cursor, or dependence on successful hydration. Exact selected
+        # stale identities always take precedence over rotation.
+        if nfl_rotation is not None and (type(nfl_rotation) is not int or nfl_rotation < 0):
+            raise ValueError("NFL_PROP_ROTATION_INVALID")
+        rotation = None if priority_targets else (
+            nfl_rotation if nfl_rotation is not None else int(now.timestamp() // 3600)
+        )
+
+        def nfl_page(offset: int, limit: int, *, first_page: bool = False) -> dict[str, Any]:
+            return acquire_nfl_forward_evidence_batch(
+                NFLForwardEvidenceRequest(
+                    requested_date=requested_date, candidate_offset=offset,
+                    max_candidates=max(1, min(limit, 64)),
+                    candidate_rotation=rotation if first_page else None,
+                ),
+                db=db, now=now, http_get=http_get,
+                priority_targets=priority_targets, _discovery_cache=discovery_cache,
+            )
+
+        nfl_initial_budget = min(budget, max(1, (budget + 1) // (3 if nba_budget_eligible else 2)))
+        first = nfl_page(0, nfl_initial_budget, first_page=True)
+        nfl_pages.append(first)
+        nfl_attempted = int(first.get("attempted") or 0)
+
+    if include_nba:
+        nba_budget = max(0, budget - nfl_attempted) if nba_budget_eligible else 0
+        if include_nfl:
+            nba_budget = min(nba_budget, max(1, (budget + 1) // 2))
+        nba_result = _acquire_nba_daily_prop_snapshots(
+            db=db,
+            requested_date=requested_date,
+            requested_timezone=requested_timezone,
+            max_candidates=nba_budget,
+            now=now,
+            http_get=http_get,
+        )
+        nba_attempted = int(nba_result.get("attempted") or 0)
+
     mlb = _acquire_mlb_daily_prop_snapshots(
         db=db, requested_date=requested_date,
         requested_timezone=requested_timezone,
-        max_candidates=max(0, budget - nfl_attempted),
+        max_candidates=max(0, budget - nfl_attempted - nba_attempted),
         now=now, http_get=http_get,
     )
-    remaining = max(0, budget - nfl_attempted - int(mlb.get("attempted") or 0))
-    next_offset = first.get("next_offset")
-    while remaining and next_offset is not None and first.get("status") != "DATA_UNOBTAINABLE":
-        page = nfl_page(int(next_offset), remaining)
-        nfl_pages.append(page)
-        attempted = int(page.get("attempted") or 0)
-        remaining -= attempted
-        if not attempted or page.get("status") == "DATA_UNOBTAINABLE":
-            break
-        new_offset = page.get("next_offset")
-        if new_offset is not None and int(new_offset) <= int(next_offset):
-            break
-        next_offset = new_offset
+    if include_nfl:
+        remaining = max(0, budget - nfl_attempted - nba_attempted - int(mlb.get("attempted") or 0))
+        next_offset = first.get("next_offset")
+        while remaining and next_offset is not None and first.get("status") != "DATA_UNOBTAINABLE":
+            page = nfl_page(int(next_offset), remaining)
+            nfl_pages.append(page)
+            attempted = int(page.get("attempted") or 0)
+            remaining -= attempted
+            if not attempted or page.get("status") == "DATA_UNOBTAINABLE":
+                break
+            new_offset = page.get("next_offset")
+            if new_offset is not None and int(new_offset) <= int(next_offset):
+                break
+            next_offset = new_offset
 
-    sources = [*nfl_pages, mlb]
+    sources: list[dict[str, Any]] = [*nfl_pages]
+    if nba_result is not None:
+        sources.append(nba_result)
+    sources.append(mlb)
     fields = (
         "attempted", "hydrated", "persisted", "held",
         "snapshot_write_succeeded", "snapshot_write_failed",
@@ -364,26 +671,43 @@ def acquire_daily_prop_snapshots(
         key: sum(int(source.get(key) or 0) for source in sources)
         for key in fields
     }
+    stat_types = set(STAT_TYPES)
+    if include_nfl:
+        stat_types |= {"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"}
+    if include_nba:
+        stat_types |= {
+            "POINTS", "REBOUNDS", "ASSISTS", "PRA",
+            "POINTS_REBOUNDS", "POINTS_ASSISTS", "REBOUNDS_ASSISTS",
+        }
+    source_results: dict[str, Any] = {}
+    if include_nfl:
+        source_results["NFL"] = [{
+            "status": page.get("status"), "candidate_offset": page.get("candidate_offset"),
+            "candidate_rotation": page.get("candidate_rotation"),
+            "total_candidates": page.get("total_candidates"),
+            "attempted": page.get("attempted"), "persisted": page.get("persisted"),
+            "held": page.get("held"),
+        } for page in nfl_pages]
+    if nba_result is not None:
+        source_results["NBA"] = [{
+            "status": nba_result.get("status"), "attempted": nba_result.get("attempted"),
+            "persisted": nba_result.get("persisted"), "held": nba_result.get("held"),
+        }]
+    source_results["MLB"] = [{
+        "status": mlb.get("status"), "attempted": mlb.get("attempted"),
+        "persisted": mlb.get("persisted"), "held": mlb.get("held"),
+    }]
+    candidate_source = (
+        "OFFICIAL_NFL_NBA_AND_MLB_DISCOVERY"
+        if include_nfl and include_nba
+        else ("OFFICIAL_NBA_AND_MLB_DISCOVERY" if include_nba else "OFFICIAL_NFL_AND_MLB_DISCOVERY")
+    )
     combined.update({
         "status": "COMPLETED",
-        "candidate_source": "OFFICIAL_NFL_AND_MLB_DISCOVERY",
+        "candidate_source": candidate_source,
         "line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
-        "stat_types": sorted(set(STAT_TYPES) | {
-            "PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD",
-        }),
-        "source_results": {
-            "NFL": [{
-                "status": page.get("status"), "candidate_offset": page.get("candidate_offset"),
-                "candidate_rotation": page.get("candidate_rotation"),
-                "total_candidates": page.get("total_candidates"),
-                "attempted": page.get("attempted"), "persisted": page.get("persisted"),
-                "held": page.get("held"),
-            } for page in nfl_pages],
-            "MLB": [{
-                "status": mlb.get("status"), "attempted": mlb.get("attempted"),
-                "persisted": mlb.get("persisted"), "held": mlb.get("held"),
-            }],
-        },
+        "stat_types": sorted(stat_types),
+        "source_results": source_results,
         "receipts": [
             receipt for source in sources for receipt in (source.get("receipts") or [])
         ],

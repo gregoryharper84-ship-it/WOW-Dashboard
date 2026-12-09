@@ -387,6 +387,7 @@ def test_trusted_gate_consumes_authenticated_automatic_qa_review_run(tmp_path):
             },
             "base": {
                 "ref": "main",
+                "sha": "f" * 40,
                 "repo": {"full_name": source_review.CANONICAL_REPOSITORY},
             },
         },

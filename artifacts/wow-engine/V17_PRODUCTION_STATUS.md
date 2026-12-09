@@ -1,8 +1,8 @@
 # WOW V17 production status
 
-Updated: 2026-09-23
+Updated: 2026-11-29
 
-This is the current-status pointer for the governed WOW V17 system. Historical proposal, migration, review, and incident documents remain archival and must not override this file when they describe an older lifecycle state.
+This is the current-status pointer for the governed WOW V17 system. Historical proposal, migration, review, and incident documents remain archival and must not override this file when they describe an older lifecycle state. The sport-by-sport table below was re-observed from live production on 2026-11-06; the remaining sections retain their earlier September observations unless separately re-verified.
 
 ## Current state
 
@@ -14,6 +14,62 @@ This is the current-status pointer for the governed WOW V17 system. Historical p
 - `WOW_CAN_EXECUTE=false`.
 - `WOW_DRY_RUN_ONLY=true`.
 - No wager/order execution path is authorized.
+- Deploy trigger: repository Blueprint declares `autoDeployTrigger: "off"` for the web service and the worker. Production deploys are posted by `.github/workflows/wow-v17-required-checks-deploy.yml`, which requires the three required checks green on the exact current `main` SHA, deploys once per service, and verifies `LIVE` plus `/health/live`. Native Render checks-pass auto-deploy was retired 2026-11-25 (PR #2872).
+- `render.yaml` is not live state: the live Render trigger changes only when the Blueprint is synced, so the bullet above is confirmed by a deploy receipt, not by repository text alone.
+- `wow-checkspass-probe` still exercises real `checksPass`, but it no longer mirrors the production service shape.
+
+## Sport-by-sport capability (team/event bridges)
+
+Observed from live production `GET /health` on `wow-governed-probability-engine`, 2026-11-06 UTC. The endpoint returned `team_event_bridge_summary = {"cataloged": 13, "registered": 7, "unsupported": 6}`.
+
+`registered` means the bridge exists and resolves. It does **not** mean certified, and certification does not mean publishable: `probability_publishable` is `false` on all 13 bridges, and the service reports `can_execute = false`.
+
+| Sport | Bridge | Certification identity | Operational readiness | Model development | Gating field(s) |
+| --- | --- | --- | --- | --- | --- |
+| MLB | UP | **CERTIFIED** | CERTIFIED_OPERATIONAL / READY | PRODUCTION_MODEL_PRESENT | Row scope only: `ROW_NOT_GLOBAL_CAPABILITY`. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`STARTERS_LINEUPS`) |
+| NFL | UP | CANDIDATE_REGISTERED_UNCERTIFIED | CERTIFIED_OPERATIONAL / READY | PRODUCTION_MODEL_PRESENT | Certification identity uncertified. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`QB_MATERIAL_AVAILABILITY`) |
+| WNBA | UP | CANDIDATE_REGISTERED_UNCERTIFIED | CANDIDATE_REGISTERED_UNCERTIFIED / REGISTERED_NOT_READY | CANDIDATE_PIPELINE_PRESENT | No production model. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`ROTATION_INJURY`) |
+| NHL | UP | CANDIDATE_REGISTERED_UNCERTIFIED | CANDIDATE_REGISTERED_UNCERTIFIED / REGISTERED_NOT_READY | CANDIDATE_PIPELINE_PRESENT | No production model. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`GOALIE_SCRATCHES`) |
+| SOCCER | UP | CANDIDATE_REGISTERED_UNCERTIFIED | CANDIDATE_REGISTERED_UNCERTIFIED / REGISTERED_NOT_READY | CANDIDATE_PIPELINE_PRESENT | No production model. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`STARTING_XI_AVAILABILITY`) |
+| TENNIS | UP | CANDIDATE_REGISTERED_UNCERTIFIED | CANDIDATE_REGISTERED_UNCERTIFIED / REGISTERED_NOT_READY | CANDIDATE_PIPELINE_PRESENT | No production model. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`HEALTH_RETIREMENT`) |
+| MMA | UP | CANDIDATE_REGISTERED_UNCERTIFIED | CANDIDATE_REGISTERED_UNCERTIFIED / REGISTERED_NOT_READY | BUILD_REQUIRED | Bridge registered with no model built. Cross-sport evidence `PRODUCER_NOT_ENROLLED` (`WEIGH_IN_BOUT`) |
+| NBA | MODEL_UNAVAILABLE | NOT_CERTIFIED | NOT_CERTIFIED / UNAVAILABLE | CANDIDATE_PIPELINE_PRESENT | Bridge not registered: `MODEL_BRIDGE_NOT_REGISTERED` (`ROTATION_INJURY`) |
+| NCAAF | MODEL_UNAVAILABLE | NOT_CERTIFIED | NOT_CERTIFIED / UNAVAILABLE | CANDIDATE_PIPELINE_PRESENT | Bridge not registered: `MODEL_BRIDGE_NOT_REGISTERED` (`QB_MATERIAL_AVAILABILITY`) |
+| NCAAB | MODEL_UNAVAILABLE | NOT_CERTIFIED | NOT_CERTIFIED / UNAVAILABLE | CANDIDATE_PIPELINE_PRESENT | Bridge not registered: `MODEL_BRIDGE_NOT_REGISTERED` (`STARTERS_INJURY`) |
+| PGA | MODEL_UNAVAILABLE | NOT_CERTIFIED | NOT_CERTIFIED / UNAVAILABLE | BUILD_REQUIRED | Bridge not registered: `MODEL_BRIDGE_NOT_REGISTERED` (`FIELD_WITHDRAWAL`) |
+| BOXING | MODEL_UNAVAILABLE | NOT_CERTIFIED | NOT_CERTIFIED / UNAVAILABLE | BUILD_REQUIRED | Bridge not registered: `MODEL_BRIDGE_NOT_REGISTERED` (`WEIGH_IN_BOUT`) |
+| CRICKET | MODEL_UNAVAILABLE | NOT_CERTIFIED | NOT_CERTIFIED / UNAVAILABLE | BUILD_REQUIRED | Bridge not registered: `MODEL_BRIDGE_NOT_REGISTERED` (`PLAYING_XI_AVAILABILITY`) |
+
+Tallies from the same payload:
+
+```text
+certification_status:         CERTIFIED = 1 (MLB)
+                              CANDIDATE_REGISTERED_UNCERTIFIED = 6 (NFL, WNBA, NHL, SOCCER, TENNIS, MMA)
+                              NOT_CERTIFIED = 6 (NBA, NCAAF, NCAAB, PGA, BOXING, CRICKET)
+
+operational_readiness_status: READY = 2 (MLB, NFL)
+                              REGISTERED_NOT_READY = 5 (WNBA, NHL, SOCCER, TENNIS, MMA)
+                              UNAVAILABLE = 6 (NBA, NCAAF, NCAAB, PGA, BOXING, CRICKET)
+
+model_development.status:     PRODUCTION_MODEL_PRESENT = 2 (MLB, NFL)
+                              CANDIDATE_PIPELINE_PRESENT = 7 (NBA, WNBA, NCAAF, NCAAB, NHL, SOCCER, TENNIS)
+                              BUILD_REQUIRED = 4 (PGA, MMA, BOXING, CRICKET)
+
+probability_publishable:      true = 0
+                              false = 13
+```
+
+Reading the table:
+
+- **MLB is the only certified bridge.** It holds `CERTIFIED` at the identity tier and `CERTIFIED_OPERATIONAL` / `READY` at the operational tier, but its publication scope is `ROW_NOT_GLOBAL_CAPABILITY`, so a certified bridge still does not publish globally. Certification is not publication.
+- **NFL is not a typical candidate.** Its operational tier is `CERTIFIED_OPERATIONAL` / `READY` and its runtime artifact certifies (`NFL_ACTIVE_PROMOTED_CHAMPION_PROVEN`, model `NFL_EVENT_LOGREG_PLATT_V1_5d603a873fbb`, calibration `NFL_PLATT_TIME_SPLIT_V1_5d603a873fbb`), while its *certification identity* remains `CANDIDATE_REGISTERED_UNCERTIFIED`. Runtime-artifact certification and sport-certification identity are separate fields and must not be reported interchangeably.
+- **Five bridges sit at `REGISTERED_NOT_READY`, not three.** Soccer, Tennis and MMA are joined by WNBA and NHL. MMA is the sharpest case of registered-but-unbuilt: bridge `UP`, `BUILD_REQUIRED`, no model.
+- **Six bridges are unregistered and return `MODEL_UNAVAILABLE`** because the exact fitted bridge is absent, which is the only condition that warrants that code.
+- **LPGA is not a catalogued bridge.** The manifest catalogues `PGA` only; any table listing a combined golf surface overstates coverage.
+
+NFL forward-cohort detail is a calibration-route read, not a `/health` field, and is not asserted by this table. `MIN_FORWARD_GRADED = 100` in `v17/nfl_forward_shadow.py` remains the cohort floor for forward evidence.
+
+This table is an observation of `/health`, not a deployment attestation: `/health` exposes no commit SHA, so deployed revision identity must still come from an exact Render receipt. Any earlier per-sport summary that described MLB as partial capability, or filed Soccer/Tennis/MMA under identity development, source development or backlog, is superseded above.
 
 ## Routing and probability contract
 

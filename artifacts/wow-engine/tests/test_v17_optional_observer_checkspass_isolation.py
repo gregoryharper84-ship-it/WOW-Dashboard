@@ -1,10 +1,11 @@
-"""P0 #2422: optional main-scoped observers must not gate Render checksPass.
+"""P0 #2422: optional main-scoped observers must not gate the production deploy.
 
 GitHub attaches every job's check run to the workflow-run head SHA, which for
 ``schedule``/``workflow_run`` events is the protected ``main`` tip. Render's
-``checksPass`` trigger refuses to deploy while any check run on that SHA is
-``failure``, so an autonomous/optional observer that ends red blocks deploys of
-already-merged commits it never touched.
+``checksPass`` trigger used to refuse to deploy while any check run on that SHA
+was ``failure``, so an autonomous/optional observer that ended red blocked
+deploys of already-merged commits it never touched; that trigger was retired
+2026-11-25 and the deploy gate now reads only the ruleset-required checks.
 
 ``jobs.<id>.continue-on-error`` does *not* fix this: the job's check run still
 concludes ``failure`` (the workflow run merely reports success). Only a step

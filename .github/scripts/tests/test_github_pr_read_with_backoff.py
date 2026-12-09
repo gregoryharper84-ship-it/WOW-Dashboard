@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import io
+import json
+import unittest
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+import importlib.util
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE_PATH = ROOT / "github_pr_read_with_backoff.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("github_pr_read_with_backoff", MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+mod = _load()
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeHTTPError(urllib.error.HTTPError):
+    def __init__(self, code: int, body: str, headers: dict[str, str] | None = None):
+        super().__init__(
+            url="https://api.github.com/repos/o/r/pulls/1",
+            code=code,
+            msg="rate limited",
+            hdrs=headers or {},
+            fp=io.BytesIO(body.encode("utf-8")),
+        )
+
+
+class GithubPrReadWithBackoffTests(unittest.TestCase):
+    def test_retry_after_delta_preferred_over_reset(self):
+        delay = mod.compute_backoff_seconds(
+            headers={"retry-after": "12", "x-ratelimit-reset": "9999999999"},
+            attempt=0,
+            max_sleep_seconds=60,
+        )
+        self.assertEqual(delay, 12.0)
+
+    def test_rate_limit_reset_used_when_retry_after_absent(self):
+        now = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
+        reset = int(now.timestamp()) + 25
+        delay = mod.compute_backoff_seconds(
+            headers={"x-ratelimit-reset": str(reset)},
+            attempt=0,
+            max_sleep_seconds=60,
+            now=now,
+        )
+        self.assertEqual(delay, 25.0)
+
+    def test_backoff_is_capped(self):
+        delay = mod.compute_backoff_seconds(
+            headers={"retry-after": "999"},
+            attempt=0,
+            max_sleep_seconds=30,
+        )
+        self.assertEqual(delay, 30.0)
+
+    def test_read_retries_rate_limit_then_succeeds(self):
+        sleeps: list[float] = []
+        calls = {"n": 0}
+
+        def opener(request, timeout=30):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _FakeHTTPError(
+                    403,
+                    "API rate limit exceeded for installation",
+                    {"Retry-After": "2", "X-RateLimit-Remaining": "0"},
+                )
+            return _FakeResponse({"number": 1, "state": "open", "head": {"sha": "a" * 40}})
+
+        payload = mod.read_pull_request(
+            repository="owner/repo",
+            pr_number=1,
+            token="tok",
+            max_attempts=3,
+            max_sleep_seconds=10,
+            total_budget_seconds=30,
+            sleeper=sleeps.append,
+            opener=opener,
+            clock=lambda: 0.0,
+        )
+        self.assertEqual(payload["number"], 1)
+        self.assertEqual(sleeps, [2.0])
+        self.assertEqual(calls["n"], 2)
+
+    def test_read_fails_closed_after_rate_limit_exhaustion(self):
+        def opener(request, timeout=30):
+            raise _FakeHTTPError(
+                403,
+                "API rate limit exceeded for installation",
+                {"Retry-After": "1", "X-RateLimit-Remaining": "0"},
+            )
+
+        with self.assertRaises(RuntimeError) as ctx:
+            mod.read_pull_request(
+                repository="owner/repo",
+                pr_number=7,
+                token="tok",
+                max_attempts=2,
+                max_sleep_seconds=1,
+                total_budget_seconds=5,
+                sleeper=lambda _delay: None,
+                opener=opener,
+                clock=lambda: 0.0,
+            )
+        self.assertEqual(str(ctx.exception), mod.REASON_RATE_LIMITED)
+
+    def test_missing_token_fails_closed(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            mod.read_pull_request(repository="owner/repo", pr_number=1, token="")
+        self.assertEqual(str(ctx.exception), mod.REASON_TOKEN_MISSING)
+
+
+if __name__ == "__main__":
+    unittest.main()

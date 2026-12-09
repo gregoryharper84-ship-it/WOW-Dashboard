@@ -12,6 +12,7 @@ visible. can_execute is always false.
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -419,6 +420,7 @@ def canonicalize_nba_discovery_identity(event: Any) -> Any:
         return event
 
     raw = dict(getattr(event, "raw", None) or {})
+    raw.pop("_wow_verified_nba_team_aliases", None)
     provider_event_id = str(
         raw.get("provider_event_id")
         or raw.get("_wow_secondary_event_id")
@@ -451,6 +453,17 @@ def canonicalize_nba_discovery_identity(event: Any) -> Any:
         raw["canonical_identity_status"] = "ALIAS_ONLY_UNRESOLVED"
         raw["canonical_identity_blocker"] = "NBA_CANONICAL_EVENT_ID_MISSING"
         return replace(event, official_event_id=None, raw=raw)
+
+    home_id = str(resolution.get("home_team_id") or "")
+    away_id = str(resolution.get("away_team_id") or "")
+    if (
+        re.fullmatch(r"espn-[0-9]+", home_id)
+        and re.fullmatch(r"espn-[0-9]+", away_id)
+        and home_id != away_id
+        and home_id.removeprefix("espn-") == home_alias.removeprefix("espn-")
+        and away_id.removeprefix("espn-") == away_alias.removeprefix("espn-")
+    ):
+        raw["_wow_verified_nba_team_aliases"] = (home_id, away_id)
 
     if provider_event_id:
         raw["provider_event_id"] = provider_event_id
@@ -856,6 +869,10 @@ def install_cross_sport_discovery_evidence_handoff() -> bool:
                     ),
                     sport_specific_evidence=evidence,
                 )
+                if event.sport == "NBA":
+                    request._canonical_nba_team_aliases = (event.raw or {}).get(
+                        "_wow_verified_nba_team_aliases"
+                    )
             except Exception as exc:  # noqa: BLE001
                 return {
                     "code": "MODEL_INPUTS_INSUFFICIENT",

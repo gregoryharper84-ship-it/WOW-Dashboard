@@ -1,0 +1,7 @@
+- date: 2026-12-02
+- typed_reason: NBA_SOURCE_EVENT_REPLAY_NOT_VERIFIED / NBA_SOURCE_TIMESTAMP_ATTESTATION_NOT_VERIFIED (existing boundary codes; no new emitter)
+- mechanism: SHA-256 hexadecimal case was compared literally; missing capture or malformed attestation audit/time escaped the dormant composition as exceptions rather than a safe unavailable result.
+- detection point: TestDriver review of #2977; reproduced on exact main module d07cf9cb88acbd8805c87b347c4d7177b88369ae and test blob 6af4a39a9c25d37568855d6c0043a3e48e872752.
+- fix: normalize only string digest hex before exact equality, require capture shape before binding, reject non-mapping audit or invalid receipt time; preserve original server-clock chronology, authority clamps and all identity checks.
+- prevention artifact: tests/test_nba_server_hydration.py, 10 failed / 27 passed red; 37 passed green in isolated fixture suite. No actual database call, source rights grant, route activation, fitted probability change or production claim.
+- link: https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1950

@@ -61,7 +61,15 @@ def _manifest_typed_absence(sport: Any, stat_type: Any, production_route: Any) -
         "can_execute": False,
     })
     typed["capability_manifest"] = capability.as_dict()
-    return typed
+    try:
+        from v17.si_typed_absence_enrichment import enrich_typed_absence_with_si
+    except ImportError:  # pragma: no cover
+        from si_typed_absence_enrichment import enrich_typed_absence_with_si
+    return enrich_typed_absence_with_si(
+        typed,
+        sport=capability.sport,
+        stat_type=capability.stat_type,
+    )
 
 
 def research_candidate_preflight(market_api: Any, sport: Any, stat_type: Any, production_route: Any) -> dict[str, Any] | None:
@@ -130,6 +138,7 @@ def research_candidate_preflight(market_api: Any, sport: Any, stat_type: Any, pr
         "artifact_id": artifact.get("artifact_id"),
         "model_family": artifact.get("model_family"),
         "model_artifact_version": artifact.get("model_artifact_version"),
+        "specialist_version": artifact.get("specialist_version"),
         "controlling_specialist": specialist,
         "probability_publishable": False,
         "rank_eligible": False,

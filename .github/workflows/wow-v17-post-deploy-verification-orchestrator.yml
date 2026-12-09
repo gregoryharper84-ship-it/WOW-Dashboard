@@ -65,9 +65,11 @@ jobs:
         # The upstream observer is nonblocking. Its success is only a trigger;
         # fresh GET-only service/deploy/current-main evidence gates these lanes.
         # A live-SHA mismatch on a recent main commit is a typed bounded PENDING
-        # (deploy_pending=true): the job must not fail on the commit Render is
-        # still evaluating for native checksPass deployment. Outside the grace
-        # window, or for any other reason, the readback still fails closed.
+        # (deploy_pending=true): the job must not fail on the commit the
+        # required-checks deployer is still advancing. Native checksPass deployment,
+        # which such a pending readback would once have blocked, was retired
+        # 2026-11-25. Outside the grace window, or for any other reason, the
+        # readback still fails closed.
         run: python artifacts/wow-engine/v17/lean_production_readback.py
 
       - name: Skip repeat acceptance only for the identical deployment

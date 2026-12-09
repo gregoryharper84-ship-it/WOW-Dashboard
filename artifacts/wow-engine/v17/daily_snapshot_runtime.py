@@ -773,6 +773,26 @@ def _acquisition_counts(acquisition: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
+def _run_nba_pra_offer_intake(db: Any) -> None:
+    """#1988: freeze at most one exact pregame NBA PRA offer per Daily pass.
+
+    Runs after this pass has selected and scored its rows, so it never changes
+    the current run's rows, blockers or status. It is not prop-row acquisition,
+    so it also runs on team-event-only passes (``max_props=0``), which is the
+    hourly internal Daily caller's default. Default-deny source use and
+    every provider/write gap are typed and logged inside the intake.
+    """
+    try:
+        from v17.nba_propline_pra_offer_intake import capture_nba_pra_offer
+
+        capture_nba_pra_offer(db)
+    except Exception as exc:  # the intake never raises; an import failure must not break Daily
+        _ACQUISITION_LOGGER.warning(
+            "WOW_NBA_PRA_OFFER_INTAKE status=INTAKE_UNAVAILABLE error_type=%s can_execute=false",
+            type(exc).__name__,
+        )
+
+
 def _receipt_snapshot_ids(acquisition: dict[str, Any] | None) -> set[str]:
     return {
         str(receipt.get("source_snapshot_id"))
@@ -1424,6 +1444,10 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         run_status = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
     elif blockers:
         run_status = "COMPLETED_WITH_ACQUISITION_BLOCKERS"
+
+    # Independent evidence lane: runs on every pass, including the hourly
+    # team-event pass (max_props=0), because it never adds Daily rows.
+    _run_nba_pra_offer_intake(db)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]

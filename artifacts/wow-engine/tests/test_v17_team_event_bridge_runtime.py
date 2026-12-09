@@ -20,14 +20,8 @@ from v17.team_event_capability_manifest import TEAM_EVENT_INPUT_CONTRACTS
 
 
 @pytest.fixture(autouse=True)
-def isolated_bridge_registry():
-    original = dict(TEAM_EVENT_BRIDGES)
-    TEAM_EVENT_BRIDGES.clear()
-    try:
-        yield
-    finally:
-        TEAM_EVENT_BRIDGES.clear()
-        TEAM_EVENT_BRIDGES.update(original)
+def isolated_bridge_registry(clean_team_event_registry):
+    yield
 
 
 def _request(sport: str, *, complete: bool = True):

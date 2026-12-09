@@ -179,7 +179,8 @@ def _guard_repo(tmp_path, *, changes):
     policy.mkdir(parents=True)
     (policy / "agent_identity_policy.py").write_text(
         "def governance_trust_roots(root):\n"
-        "    return ['artifacts/wow-engine/v17/agent_identity_policy.py', 'src/protected.py']\n")
+        "    return ['artifacts/wow-engine/v17/agent_identity_policy.py',"
+        " 'src/protected.py', 'render.yaml']\n")
     (root / "src").mkdir()
     (root / "src/ok.py").write_text("value = 1\n")
     (root / "src/protected.py").write_text("DO_NOT_MODIFY = True\n")
@@ -223,6 +224,7 @@ import pytest
     ("scripts/exfiltrate.py", "pass\n", "REPAIR_PROTECTED_PATH_DENIED"),
     (".gitattributes", "filter.foo.clean=evil\n", "REPAIR_PROTECTED_PATH_DENIED"),
     ("src/protected.py", "DO_NOT_MODIFY = False\n", "REPAIR_PROTECTED_PATH_DENIED"),
+    ("render.yaml", "services: []\n", "REPAIR_PROTECTED_PATH_DENIED"),
     ("artifacts/wow-engine/v17/agent_identity_policy.py", "pass\n", "ImportError"),
     ("src/evil_link", "SYMLINK", "REPAIR_UNSAFE_FILE_MODE"),
 ])
@@ -255,4 +257,7 @@ def test_target_pr_cannot_change_agent_instructions_before_trusted_checkout():
     assert 'all(.[];' in text
     assert 'AGENTS[.]md|CODEOWNERS' in text
     assert '^[.]github/|^[.]agents/|^[.]codex/|^scripts/' in text
+    # render.yaml carries deploy topology and env declarations for both services;
+    # it is not under a blocked prefix, so the PR-level inventory must name it.
+    assert 'render[.]ya?ml' in text
     assert text.index('REPAIR_UNTRUSTED_PR_INSTRUCTION_OR_TRUST_ROOT_CHANGED') < text.index('git worktree add --detach')

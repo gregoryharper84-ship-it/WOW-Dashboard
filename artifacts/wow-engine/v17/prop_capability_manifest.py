@@ -261,6 +261,61 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
     ("WNBA", FANTASY_SCORE): _fantasy_candidate("WNBA", FANTASY_SCORE, WNBA_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
     ("MLB", MLB_HITTER_FANTASY_SCORE): _fantasy_candidate("MLB", MLB_HITTER_FANTASY_SCORE, MLB_HITTER_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
     ("MLB", MLB_PITCHER_FANTASY_SCORE): _fantasy_candidate("MLB", MLB_PITCHER_FANTASY_SCORE, MLB_PITCHER_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
+
+    # WOW-SI-20261130 niche challenger declarations (BUILD_REQUIRED / held).
+    # Not certified, not publishable, not four bettor-specific models.
+    ("NBA", "THREE_POINT_ATTEMPTS"): _build_required(
+        "NBA",
+        "THREE_POINT_ATTEMPTS",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes="Exact 3PA route; never substitute THREE_POINTERS_MADE (3PM).",
+    ),
+    ("NBA", "TURNOVERS"): _build_required(
+        "NBA",
+        "TURNOVERS",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes="Both directions required; reuse existing turnover research candidates.",
+    ),
+    ("NBA", "PERSONAL_FOULS"): _build_required(
+        "NBA",
+        "PERSONAL_FOULS",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes="Exact personal-fouls route; both directions.",
+    ),
+    ("NBA", "FREE_THROW_ATTEMPTS"): PropCapability(
+        sport="NBA",
+        stat_type="FREE_THROW_ATTEMPTS",
+        lane_status=SUPPORTED_HOLD_ONLY,
+        controlling_specialist=None,
+        route_active=False,
+        declared_skill_status="MODEL_BUILD_REQUIRED",
+        exact_line_support_policy=CONTINUOUS_LINE_SUPPORT,
+        certified_line_support_source="wow_prop_fitted_model_artifacts",
+        publication_allowed=False,
+        blocker="B05_FTA_HOLD_FAILED_GATE",
+        notes="FTA remains held until chronological gate is earned; do not promote from pseudo-line Brier.",
+    ),
+    ("NBA", "MINUTES"): _build_required(
+        "NBA",
+        "MINUTES",
+        blocker="B05_SPECIALIZED_NBA_MARKET_UNBUILT",
+        notes=(
+            "DAFT minutes research lane. Reuse incumbent NBA REBOUNDS/ASSISTS scalar candidates for "
+            "those markets; minutes remains BUILD_REQUIRED until player-minutes corpus + fit exist."
+        ),
+    ),
+    ("SOCCER", "PASSES_ATTEMPTED"): _build_required(
+        "SOCCER",
+        "PASSES_ATTEMPTED",
+        blocker="B06_SOCCER_PASSES_RIGHTS_AND_FIT_OUTSTANDING",
+        notes="Requires rights-cleared XI/minutes/possession; Open Matchday not production-authorized.",
+    ),
+    ("NFL", "Q1_COMBINED_KICKER_FGM"): _build_required(
+        "NFL",
+        "Q1_COMBINED_KICKER_FGM",
+        blocker="B07_NFL_Q1_COMBINED_KICKER_UNBUILT",
+        notes="Exact two-kicker first-quarter FGM > 0.5; never substitute full-game/single-player model.",
+    ),
 }
 
 
@@ -270,7 +325,7 @@ _CROSS_SPORT_BUILD_TARGETS: dict[str, tuple[str, ...]] = {
     "NCAAF": ("PASSING_YARDS", "PASSING_TOUCHDOWNS", "PASS_ATTEMPTS", "COMPLETIONS", "RUSHING_YARDS", "RUSH_ATTEMPTS", "RECEIVING_YARDS", "RECEPTIONS"),
     "NCAAB": ("POINTS", "REBOUNDS", "ASSISTS", "THREE_POINTERS_MADE", BASKETBALL_PRA),
     "NHL": ("GOALS", "ASSISTS", "POINTS", "SHOTS_ON_GOAL", "SAVES"),
-    "SOCCER": ("SHOTS", "SHOTS_ON_TARGET", "GOALS", "ASSISTS", "SAVES"),
+    "SOCCER": ("SHOTS", "SHOTS_ON_TARGET", "GOALS", "ASSISTS", "SAVES", "PASSES_ATTEMPTED"),
     "TENNIS": ("ACES", "DOUBLE_FAULTS", "GAMES_WON", "SETS_WON"),
     "PGA": ("BIRDIES", "ROUND_SCORE", "GREENS_IN_REGULATION"),
     "MMA": ("SIGNIFICANT_STRIKES", "TAKEDOWNS", "FIGHT_TIME"),
@@ -308,36 +363,115 @@ SPORT_ALIASES = {
 }
 
 STAT_ALIASES: dict[tuple[str, str], str] = {
+    ("MLB", "PLAYER_STRIKEOUTS"): MLB_PITCHER_STRIKEOUTS,
+    ("MLB", "PLAYER_PITCHER_STRIKEOUTS"): MLB_PITCHER_STRIKEOUTS,
+    ("MLB", "PLAYER_OUTS"): MLB_PITCHING_OUTS,
+    ("MLB", "PLAYER_PITCHING_OUTS"): MLB_PITCHING_OUTS,
+    ("MLB", "PITCHING_OUTS_RECORDED"): MLB_PITCHING_OUTS,
+    ("MLB", "PLAYER_PITCHING_OUTS_RECORDED"): MLB_PITCHING_OUTS,
+    ("MLB", "PLAYER_STRIKES_THROWN"): MLB_STRIKES_THROWN,
+    ("MLB", "PLAYER_BALLS_THROWN"): MLB_BALLS_THROWN,
+    ("MLB", "PLAYER_PLATE_APPEARANCES"): MLB_PLATE_APPEARANCES,
+    ("MLB", "PLAYER_1ST_INNING_PITCHES_THROWN"): MLB_1IP_STAT_TYPE,
+    ("MLB", "PLAYER_HITTER_FANTASY_SCORE"): MLB_HITTER_FANTASY_SCORE,
+    ("MLB", "PLAYER_PITCHER_FANTASY_SCORE"): MLB_PITCHER_FANTASY_SCORE,
     ("WNBA", "PTS"): WNBA_POINTS, ("WNBA", "POINT"): WNBA_POINTS,
+    ("WNBA", "PLAYER_POINTS"): WNBA_POINTS,
     ("WNBA", "REB"): WNBA_REBOUNDS, ("WNBA", "REBOUND"): WNBA_REBOUNDS,
+    ("WNBA", "PLAYER_REBOUNDS"): WNBA_REBOUNDS,
     ("WNBA", "AST"): WNBA_ASSISTS, ("WNBA", "ASSIST"): WNBA_ASSISTS,
+    ("WNBA", "PLAYER_ASSISTS"): WNBA_ASSISTS,
     ("WNBA", "3PM"): WNBA_THREES_MADE, ("WNBA", "3PT_MADE"): WNBA_THREES_MADE,
     ("WNBA", "3_PT_MADE"): WNBA_THREES_MADE, ("WNBA", "THREES_MADE"): WNBA_THREES_MADE,
+    ("WNBA", "MADE_THREES"): WNBA_THREES_MADE,
     ("WNBA", "THREE_POINTERS"): WNBA_THREES_MADE,
+    ("WNBA", "PLAYER_MADE_THREES"): WNBA_THREES_MADE,
+    ("WNBA", "PLAYER_THREES_MADE"): WNBA_THREES_MADE,
+    ("WNBA", "PLAYER_THREE_POINTERS_MADE"): WNBA_THREES_MADE,
+    ("WNBA", "PLAYER_3PM"): WNBA_THREES_MADE,
     ("WNBA", "PTS+REB+AST"): BASKETBALL_PRA, ("WNBA", "POINTS+REBOUNDS+ASSISTS"): BASKETBALL_PRA,
     ("WNBA", "POINTS_REBOUNDS_ASSISTS"): BASKETBALL_PRA, ("WNBA", "PTS_REB_AST"): BASKETBALL_PRA,
+    ("WNBA", "PLAYER_PRA"): BASKETBALL_PRA, ("WNBA", "PLAYER_POINTS_REBOUNDS_ASSISTS"): BASKETBALL_PRA,
     ("WNBA", "PTS+REB"): BASKETBALL_POINTS_REBOUNDS, ("WNBA", "POINTS+REBOUNDS"): BASKETBALL_POINTS_REBOUNDS,
-    ("WNBA", "PTS_REB"): BASKETBALL_POINTS_REBOUNDS,
+    ("WNBA", "PTS_REB"): BASKETBALL_POINTS_REBOUNDS, ("WNBA", "PLAYER_POINTS_REBOUNDS"): BASKETBALL_POINTS_REBOUNDS,
     ("WNBA", "PTS+AST"): BASKETBALL_POINTS_ASSISTS, ("WNBA", "POINTS+ASSISTS"): BASKETBALL_POINTS_ASSISTS,
-    ("WNBA", "PTS_AST"): BASKETBALL_POINTS_ASSISTS,
+    ("WNBA", "PTS_AST"): BASKETBALL_POINTS_ASSISTS, ("WNBA", "PLAYER_POINTS_ASSISTS"): BASKETBALL_POINTS_ASSISTS,
     ("WNBA", "REB+AST"): BASKETBALL_REBOUNDS_ASSISTS, ("WNBA", "REBOUNDS+ASSISTS"): BASKETBALL_REBOUNDS_ASSISTS,
-    ("WNBA", "REB_AST"): BASKETBALL_REBOUNDS_ASSISTS,
+    ("WNBA", "REB_AST"): BASKETBALL_REBOUNDS_ASSISTS, ("WNBA", "PLAYER_REBOUNDS_ASSISTS"): BASKETBALL_REBOUNDS_ASSISTS,
+    ("WNBA", "PLAYER_FANTASY_SCORE"): FANTASY_SCORE,
     ("NFL", "PASS_YDS"): NFL_PASSING_YARDS, ("NFL", "PASSING_YDS"): NFL_PASSING_YARDS,
     ("NFL", "RUSH_YDS"): NFL_RUSHING_YARDS, ("NFL", "REC_YDS"): NFL_RECEIVING_YARDS,
     ("NFL", "ANYTIME_TOUCHDOWN"): NFL_ANYTIME_TD, ("NFL", "ANYTIME_TOUCHDOWN_SCORER"): NFL_ANYTIME_TD,
+    ("NFL", "PLAYER_ANYTIME_TD"): NFL_ANYTIME_TD, ("NFL", "PLAYER_ANYTIME_TOUCHDOWN"): NFL_ANYTIME_TD,
+    ("NFL", "PLAYER_FANTASY_SCORE"): FANTASY_SCORE,
 }
 
 for _basketball_sport in ("NBA", "NCAAB"):
     STAT_ALIASES.update({
         (_basketball_sport, "PTS"): "POINTS", (_basketball_sport, "REB"): "REBOUNDS",
         (_basketball_sport, "AST"): "ASSISTS", (_basketball_sport, "3PM"): "THREE_POINTERS_MADE",
+        (_basketball_sport, "MADE_THREES"): "THREE_POINTERS_MADE",
+        (_basketball_sport, "THREES_MADE"): "THREE_POINTERS_MADE",
+        (_basketball_sport, "PLAYER_POINTS"): "POINTS",
+        (_basketball_sport, "PLAYER_REBOUNDS"): "REBOUNDS",
+        (_basketball_sport, "PLAYER_ASSISTS"): "ASSISTS",
+        (_basketball_sport, "PLAYER_MADE_THREES"): "THREE_POINTERS_MADE",
+        (_basketball_sport, "PLAYER_THREES_MADE"): "THREE_POINTERS_MADE",
+        (_basketball_sport, "PLAYER_THREE_POINTERS_MADE"): "THREE_POINTERS_MADE",
+        (_basketball_sport, "PLAYER_3PM"): "THREE_POINTERS_MADE",
         (_basketball_sport, "PTS+REB+AST"): BASKETBALL_PRA,
         (_basketball_sport, "POINTS+REBOUNDS+ASSISTS"): BASKETBALL_PRA,
         (_basketball_sport, "POINTS_REBOUNDS_ASSISTS"): BASKETBALL_PRA,
+        (_basketball_sport, "PLAYER_PRA"): BASKETBALL_PRA,
+        (_basketball_sport, "PLAYER_POINTS_REBOUNDS_ASSISTS"): BASKETBALL_PRA,
         (_basketball_sport, "PTS+REB"): BASKETBALL_POINTS_REBOUNDS,
         (_basketball_sport, "PTS+AST"): BASKETBALL_POINTS_ASSISTS,
         (_basketball_sport, "REB+AST"): BASKETBALL_REBOUNDS_ASSISTS,
     })
+
+STAT_ALIASES.update({
+    ("NBA", "PLAYER_POINTS_REBOUNDS"): BASKETBALL_POINTS_REBOUNDS,
+    ("NBA", "PLAYER_POINTS_ASSISTS"): BASKETBALL_POINTS_ASSISTS,
+    ("NBA", "PLAYER_REBOUNDS_ASSISTS"): BASKETBALL_REBOUNDS_ASSISTS,
+    ("NBA", "PLAYER_FANTASY_SCORE"): FANTASY_SCORE,
+    ("NBA", "PLAYER_THREE_POINT_ATTEMPTS"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "PLAYER_TURNOVERS"): "TURNOVERS",
+    ("NBA", "PLAYER_PERSONAL_FOULS"): "PERSONAL_FOULS",
+    ("NBA", "PLAYER_FREE_THROW_ATTEMPTS"): "FREE_THROW_ATTEMPTS",
+    ("NBA", "PLAYER_MINUTES"): "MINUTES",
+})
+
+# WOW-SI-20261130 niche aliases — normalize offered shorthand to exact declared lanes.
+# Never map 3PA→3PM or Q1 combo→full-game kicker.
+STAT_ALIASES.update({
+    ("NBA", "3PA"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "THREE_POINT_ATTEMPT"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "THREES_ATTEMPTED"): "THREE_POINT_ATTEMPTS",
+    ("NBA", "TO"): "TURNOVERS",
+    ("NBA", "TURNOVER"): "TURNOVERS",
+    ("NBA", "PF"): "PERSONAL_FOULS",
+    ("NBA", "FOULS"): "PERSONAL_FOULS",
+    ("NBA", "FTA"): "FREE_THROW_ATTEMPTS",
+    ("NBA", "FREE_THROW_ATTEMPT"): "FREE_THROW_ATTEMPTS",
+    ("NBA", "MIN"): "MINUTES",
+    ("NBA", "MINS"): "MINUTES",
+    ("NBA", "MP"): "MINUTES",
+    ("SOCCER", "PASSES"): "PASSES_ATTEMPTED",
+    ("SOCCER", "PASS_ATTEMPTS"): "PASSES_ATTEMPTED",
+    ("SOCCER", "PLAYER_SHOTS"): "SHOTS",
+    ("SOCCER", "PLAYER_SHOTS_ON_TARGET"): "SHOTS_ON_TARGET",
+    ("SOCCER", "PLAYER_GOALS"): "GOALS",
+    ("SOCCER", "PLAYER_ASSISTS"): "ASSISTS",
+    ("SOCCER", "PLAYER_SAVES"): "SAVES",
+    ("SOCCER", "PLAYER_PASSES_ATTEMPTED"): "PASSES_ATTEMPTED",
+    ("NHL", "PLAYER_GOALS"): "GOALS",
+    ("NHL", "PLAYER_ASSISTS"): "ASSISTS",
+    ("NHL", "PLAYER_POINTS"): "POINTS",
+    ("NHL", "PLAYER_SHOTS_ON_GOAL"): "SHOTS_ON_GOAL",
+    ("NHL", "PLAYER_SAVES"): "SAVES",
+    ("NFL", "Q1_COMBINED_FG"): "Q1_COMBINED_KICKER_FGM",
+    ("NFL", "Q1_KICKER_COMBINED_FGM"): "Q1_COMBINED_KICKER_FGM",
+})
 
 for _football_sport in ("NFL", "NCAAF"):
     STAT_ALIASES.update({
@@ -345,7 +479,16 @@ for _football_sport in ("NFL", "NCAAF"):
         (_football_sport, "PASS_TDS"): "PASSING_TOUCHDOWNS", (_football_sport, "PASS_TD"): "PASSING_TOUCHDOWNS",
         (_football_sport, "RUSH_YDS"): "RUSHING_YARDS", (_football_sport, "REC_YDS"): "RECEIVING_YARDS",
         (_football_sport, "REC"): "RECEPTIONS",
+        (_football_sport, "PLAYER_PASSING_YARDS"): "PASSING_YARDS",
+        (_football_sport, "PLAYER_PASSING_TOUCHDOWNS"): "PASSING_TOUCHDOWNS",
+        (_football_sport, "PLAYER_PASS_ATTEMPTS"): "PASS_ATTEMPTS",
+        (_football_sport, "PLAYER_COMPLETIONS"): "COMPLETIONS",
+        (_football_sport, "PLAYER_RUSHING_YARDS"): "RUSHING_YARDS",
+        (_football_sport, "PLAYER_RUSH_ATTEMPTS"): "RUSH_ATTEMPTS",
+        (_football_sport, "PLAYER_RECEIVING_YARDS"): "RECEIVING_YARDS",
     })
+
+STAT_ALIASES[("NCAAF", "PLAYER_RECEPTIONS")] = "RECEPTIONS"
 
 
 def normalize_prop_sport(value: str) -> str:

@@ -145,12 +145,14 @@ def dispatcher_expression():
     return block.split("${{", 1)[1].split("}}", 1)[0]
 
 
-def dispatcher_group(*, event, lease_group, force_provider="auto", workflow_run_name=""):
+def dispatcher_group(*, event, lease_group, force_provider="auto", workflow_run_name="",
+                     cursor_verification_pilot="off"):
     return eval_github(dispatcher_expression(), {
         "github.event_name": event,
         "github.event.workflow_run.name": workflow_run_name,
         "inputs.force_provider": force_provider,
         "inputs.lease_group": lease_group,
+        "inputs.cursor_verification_pilot": cursor_verification_pilot,
     })
 
 
@@ -205,7 +207,10 @@ def writer_blocks():
 
 def test_shared_writer_uses_native_max_queue_and_keeps_one_mutex():
     blocks = writer_blocks()
-    assert [name for name, _ in blocks] == list(WRITER_WORKFLOWS)
+    # The dispatcher holds the mutex in two jobs: the implementation writer and the
+    # read-only Cursor verification pilot, which must queue behind live writers.
+    expected = [WRITER_WORKFLOWS[0], *WRITER_WORKFLOWS]
+    assert [name for name, _ in blocks] == expected
     for name, block in blocks:
         assert block == {
             "group": WRITER_GROUP,
@@ -256,6 +261,25 @@ def test_manifest_sport_rows_remain_independently_leased():
         "P0_LLP_RESTORE", "P0_NBA_RESTORE", "P0_NCAAF_RESTORE", "P0_NHL_RESTORE",
     ]
     assert len(set(planned)) == 4
+
+
+@pytest.mark.parametrize(
+    ("lease", "provider", "pilot", "expected"),
+    [
+        ("P0_NBA_RESTORE", "auto", "preflight", "CURSOR_SINGLE_AGENT"),
+        ("P0_NBA_RESTORE", "auto", "launch", "CURSOR_SINGLE_AGENT"),
+        ("", "auto", "launch", "CURSOR_SINGLE_AGENT"),
+        ("P0_NBA_RESTORE", "auto", "off", "P0_NBA_RESTORE"),
+        ("GLOBAL", "auto", "off", "AUTO"),
+    ],
+)
+def test_cursor_verification_pilot_shares_the_single_cursor_agent_group(
+    lease, provider, pilot, expected,
+):
+    assert dispatcher_group(
+        event="workflow_dispatch", lease_group=lease, force_provider=provider,
+        cursor_verification_pilot=pilot,
+    ) == expected
 
 
 @pytest.mark.parametrize(

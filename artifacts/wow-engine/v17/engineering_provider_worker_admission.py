@@ -233,6 +233,54 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
     return held("PROVIDER_WORKER_INVENTORY_PAGE_CAP")
 
 
+# Project only fields consumed by admission. Preserve malformed containers/rows
+# for the existing fail-closed checks; never slice the array or alter totals.
+_RUN_INVENTORY_JQ = (
+    'if type == "object" then {total_count, workflow_runs: '
+    '(.workflow_runs | if type == "array" then map(if type == "object" '
+    'then {id, status, run_attempt, display_title, conclusion, head_branch, event, path} '
+    'else . end) else . end)} else . end'
+)
+
+
+def _read_github(command: list[str]) -> str:
+    import sys
+
+    is_api = command[:2] == ["gh", "api"]
+    is_inventory = is_api and len(command) == 3 and any(
+        command[2].startswith(f"repos/{REPO}/actions/workflows/{workflow}/runs?")
+        for workflow, _ in WORKFLOWS.values()
+    )
+    kind = "RUN_INVENTORY" if is_inventory else "JOB_EVIDENCE" if is_api else "FAILURE_LOG"
+    argv = [*command, "--jq", _RUN_INVENTORY_JQ] if is_inventory else command
+
+    def fail(reason: str, *, size: int | None = None, returncode: int | None = None):
+        # Fixed fields only: never emit API bodies, stderr, URLs or credentials.
+        print(json.dumps({"provider_worker_read_failure": reason, "kind": kind,
+                          "output_bytes": size, "returncode": returncode,
+                          "can_execute": False}, sort_keys=True), file=sys.stderr)
+        raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
+
+    try:
+        completed = subprocess.run(argv, text=True, capture_output=True,
+                                   check=False, timeout=25)
+    except subprocess.TimeoutExpired:
+        fail("TIMEOUT")
+    except OSError:
+        fail("OS_ERROR")
+    size = len(completed.stdout.encode("utf-8"))
+    if completed.returncode:
+        fail("API_NONZERO", size=size, returncode=completed.returncode)
+    if size > 1048576:
+        fail("OUTPUT_TOO_LARGE", size=size)
+    if is_api:
+        try:
+            json.loads(completed.stdout)
+        except ValueError:
+            fail("INVALID_JSON", size=size)
+    return completed.stdout
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider", choices=sorted(WORKFLOWS), required=True)
@@ -250,14 +298,7 @@ def main() -> int:
                           "can_execute": False}))
         return 1
 
-    def read(command: list[str]) -> str:
-        completed = subprocess.run(command, text=True, capture_output=True,
-                                   check=False, timeout=25)
-        if completed.returncode or len(completed.stdout) > 1048576:
-            raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
-        return completed.stdout
-
-    result = admission(args.provider, int(rid), read,
+    result = admission(args.provider, int(rid), _read_github,
                        run_attempt=int(attempt), target_incident=args.target_incident)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "ADMITTED" else 1

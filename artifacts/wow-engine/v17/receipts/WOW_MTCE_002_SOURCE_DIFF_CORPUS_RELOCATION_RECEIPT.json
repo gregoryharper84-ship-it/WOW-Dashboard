@@ -1,0 +1,33 @@
+{
+  "kind": "WOW_MTCE_002_SOURCE_DIFF_CORPUS_RELOCATION_RECEIPT",
+  "pr": 3039,
+  "objective_issue": 433,
+  "finding_cleared": "SOURCE_DIFF_PATCH_MISSING",
+  "can_execute": false,
+  "automatic_promotion": false,
+  "statistical_certification_claimed": false,
+  "dataset": {
+    "logical_path": "artifacts/wow-engine/v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json",
+    "dataset_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+    "row_count": 3970,
+    "bytes": 1124304,
+    "removed_from_pr_tip": true,
+    "durable_ref": "data/nba-team-event-fixed-window-2024-2026",
+    "durable_commit": "82e236b4ff885413ceeec2a2476aaa80dc12898b",
+    "durable_tag": "corpus/nba-team-event-fixed-window-2024-2026-b4b104bf",
+    "retrieval_verified_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+    "retrieval_byte_identical": true
+  },
+  "release_authority": {
+    "canonical_incident": "Incident: #433",
+    "classification": "Class C",
+    "owner_approval_required": true,
+    "merge_authority": "owner_governed_decision_only"
+  },
+  "safeguards": {
+    "can_execute": false,
+    "no_additional_spending": true,
+    "no_fabricated_evidence": true,
+    "no_automatic_promotion": true
+  }
+}

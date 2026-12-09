@@ -34,6 +34,9 @@ from basketball_training_replay import (
     run_training_replay, verify_training_provenance, verify_training_freshness,
 )
 from github_actions_oidc import scout_route_auth_dependency
+from v17.basketball_team_event_certification_replay import (
+    install_basketball_team_event_certification_replay_route,
+)
 from v17.team_event_model_development_manifest import development_lane
 
 CAN_EXECUTE = False
@@ -701,12 +704,27 @@ def run_basketball_model_maintenance(
     }
 
 
+def nba_lineup_research_after_maintenance(db: Any, event_api: Any) -> dict[str, Any]:
+    """Isolated Native Research hook: never raises, never changes maintenance status."""
+    try:
+        from v17.native_research.runner import nba_lineup_research_after_maintenance as research
+
+        return research(db, event_api=event_api)
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "FAILED", "code": f"NATIVE_RESEARCH_HOOK_{type(exc).__name__.upper()}",
+                "evidence_only": True, "can_execute": False}
+
+
 def install_basketball_model_maintenance_route(
     app: FastAPI,
     *,
     auth_dependency: Any,
     db_client_fn: Any,
+    event_api: Any = None,
 ) -> None:
+    install_basketball_team_event_certification_replay_route(
+        app, auth_dependency=auth_dependency, db_client_fn=db_client_fn
+    )
     path = "/internal/v17/basketball-model-maintenance"
     if any(getattr(route, "path", None) == path for route in app.router.routes):
         return
@@ -719,7 +737,11 @@ def install_basketball_model_maintenance_route(
     def run_maintenance() -> Any:
         """Run authenticated maintenance using the configured database client."""
         try:
-            return run_basketball_model_maintenance(db_client_fn())
+            db = db_client_fn()
+            result = run_basketball_model_maintenance(db)
+            # Evidence-only research for the missing NBA lineup producer.
+            result["native_research"] = nba_lineup_research_after_maintenance(db, event_api)
+            return result
         except Exception:  # noqa: BLE001 - sanitize the authenticated HTTP boundary
             # Never expose database, provider, or stack-trace detail to the
             # caller. A fixed typed hold keeps the route fail-closed.

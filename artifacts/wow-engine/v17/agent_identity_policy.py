@@ -160,6 +160,11 @@ TRUST_ROOT_PREFIXES = (".github/", ".agents/", ".claude/")
 DECLARED_SECURITY_TRUST_ROOTS = (
     "artifacts/wow-engine/github_actions_oidc.py",
     "artifacts/wow-engine/mcp_acceptance_auth.py",
+    # Deploy topology, start commands and env-var declarations for both Render
+    # services. It is not referenced by an artifacts/ or scripts/ path, so the
+    # workflow reference scan never discovers it; it is declared here so the
+    # repair gates refuse it instead of treating it as ordinary source.
+    "render.yaml",
 )
 _REF_RE = re.compile(r"((?:artifacts|scripts|\.agents|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|json|md|sh|ya?ml|txt))")
 _V17_IMPORT_RE = re.compile(r"\b(?:from|import)\s+v17\.([A-Za-z_][A-Za-z0-9_]*)")

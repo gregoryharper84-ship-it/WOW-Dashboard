@@ -108,6 +108,7 @@ def classify_target(
     completed_role_runs: dict[str, str] | None = None,
     ancillary_ci_hold: str | None = None,
     zero_credit_mode: bool = False,
+    provider_advisory_mode: bool = False,
 ) -> dict[str, Any]:
     """Return one next allowlisted role or a typed HOLD/DONE decision."""
     findings: list[str] = []
@@ -162,13 +163,20 @@ def classify_target(
 
     if not isinstance(zero_credit_mode, bool):
         return {"action": "HOLD", "findings": ["ZERO_CREDIT_POLICY_INVALID"], "head_sha": head}
+    if not isinstance(provider_advisory_mode, bool):
+        return {"action": "HOLD", "findings": ["PROVIDER_ADVISORY_POLICY_INVALID"], "head_sha": head}
+    if zero_credit_mode and provider_advisory_mode:
+        return {"action": "HOLD", "findings": ["REVIEW_POLICY_MODES_CONFLICT"], "head_sha": head}
+    # External inference/source-review workflow is advisory under zero-credit and
+    # provider-advisory policy: absence is a typed notice path, not a dispatch HOLD.
+    skip_mandatory_source_review = zero_credit_mode or provider_advisory_mode
     runs = completed_role_runs or {}
     for role, finding in (
         ("source_review", "SOURCE_REVIEW_WORKFLOW_UNAVAILABLE"),
         ("qa", "QA_WORKFLOW_UNAVAILABLE"),
         ("release", "RELEASE_WORKFLOW_UNAVAILABLE"),
     ):
-        if role not in available_roles and not (zero_credit_mode and role == "source_review"):
+        if role not in available_roles and not (skip_mandatory_source_review and role == "source_review"):
             return {"action": "HOLD", "findings": [finding], "head_sha": head}
 
     checks = check_runs if isinstance(check_runs, list) else []
@@ -182,7 +190,7 @@ def classify_target(
             return {"action": "HOLD", "findings": [f"REQUIRED_CHECK_PENDING:{name}"], "head_sha": head}
         if check.get("conclusion") != "success":
             return {"action": "HOLD", "findings": [f"REQUIRED_CHECK_FAILED:{name}"], "head_sha": head}
-    if not zero_credit_mode:
+    if not skip_mandatory_source_review:
         if source_review not in {
             "PASS",
             "MISSING",
@@ -211,6 +219,9 @@ def classify_target(
             if runs.get("source_review") != "success":
                 return {"action": "HOLD", "findings": ["SOURCE_REVIEW_STALE_UNPROVEN"], "head_sha": head}
             return {"action": "DISPATCH", "role": "source_review", "findings": [], "head_sha": head}
+    elif provider_advisory_mode and source_review in {"REJECT", "INVALID"}:
+        # Advisory inference still preserves a genuine semantic security veto.
+        return {"action": "HOLD", "findings": [f"SOURCE_REVIEW_{source_review}"], "head_sha": head}
 
     if ancillary_ci_hold:
         return {"action": "HOLD", "findings": [ancillary_ci_hold], "head_sha": head}
