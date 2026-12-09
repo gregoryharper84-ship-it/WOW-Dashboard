@@ -630,3 +630,50 @@ def test_maintenance_blocks_invalid_candidate_before_persistence(monkeypatch):
     assert result["blocked_stage"] == "CANDIDATE_PREFLIGHT"
     assert result["detail"]["code"] == "NHL_CANDIDATE_PARTITION_MISMATCH"
     assert db.rows == {}
+
+
+def _forward_receipt():
+    return {
+        "schema_version": "V17_FORWARD_EVIDENCE_RECEIPT_V1", "status": "FORWARD_EVIDENCE_UPDATED",
+        "captured": 4, "duplicate": 1, "settled": 3, "registration_id": "reg-1",
+        "bound_calibrator": {"status": "ACTIVE", "bound_calibrator_id": "NHL_SELECTED_WILSON_LB_V1", "_bins": [1]},
+        "holdout_replay": {"status": "ACTIVE", "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1"},
+        "scorecard": {
+            "holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0, "graded_rows": [{"x": 1}],
+            "holdout_replay_check": {"status": "PASS", "graded_n": 1226, "brier": 0.2477},
+            "certification_gate": {"status": "PASS", "graded_n": 1262, "brier": 0.247, "log_loss": 0.688,
+                                   "blockers": [], "minimum_forward_required": 50},
+        },
+        "probability_publishable": False, "can_execute": False,
+    }
+
+
+def test_forward_evidence_log_summary_keeps_gate_and_drops_rows():
+    out = maintenance.forward_evidence_log_summary(_forward_receipt())
+    assert out["status"] == "FORWARD_EVIDENCE_UPDATED" and out["captured"] == 4
+    assert out["certification_gate"]["status"] == "PASS" and out["certification_gate"]["graded_n"] == 1262
+    assert out["holdout_replay_check"]["status"] == "PASS"
+    assert out["scorecard"] == {"holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0}
+    assert out["bound_calibrator"] == {"status": "ACTIVE", "bound_calibrator_id": "NHL_SELECTED_WILSON_LB_V1"}
+    assert "graded_rows" not in str(out) and "_bins" not in str(out)
+    assert out["can_execute"] is False and out["probability_publishable"] is False
+    assert maintenance.forward_evidence_log_summary(None)["status"] == "RECEIPT_NOT_A_DICT"
+
+
+def test_route_logs_forward_evidence_summary_without_changing_response(monkeypatch, caplog):
+    import logging
+    from fastapi.testclient import TestClient
+    import v17.forward_evidence_adapters as adapters
+
+    monkeypatch.setattr(maintenance, "run_nhl_model_maintenance", lambda db: {"status": "OK"})
+    monkeypatch.setattr(adapters, "nhl_forward_evidence_after_maintenance", lambda db: _forward_receipt())
+    app = FastAPI()
+    maintenance.install_nhl_model_maintenance_route(app, auth_dependency=lambda: None, db_client_fn=lambda: object())
+    with caplog.at_level(logging.WARNING, logger="wow.v17.nhl_model_maintenance"):
+        response = TestClient(app).post("/internal/v17/nhl-model-maintenance")
+    assert response.status_code == 200
+    assert response.json()["forward_evidence"]["scorecard"]["certification_gate"]["status"] == "PASS"
+    lines = [r.getMessage() for r in caplog.records if "WOW_V17_NHL_FORWARD_EVIDENCE" in r.getMessage()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0].split(" ", 1)[1])
+    assert payload["certification_gate"]["graded_n"] == 1262 and payload["can_execute"] is False
