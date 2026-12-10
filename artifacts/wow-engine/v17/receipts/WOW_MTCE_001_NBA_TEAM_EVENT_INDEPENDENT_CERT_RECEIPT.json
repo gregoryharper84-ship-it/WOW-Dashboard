@@ -1,0 +1,135 @@
+{
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "certification_eligibility": {
+    "automatic_certification": false,
+    "automatic_promotion": false,
+    "blockers": [
+      "CERT_CODE_HASH_REQUIRED",
+      "CERT_EMPIRICAL_EVIDENCE_REQUIRED",
+      "CERT_INDEPENDENT_REPLAY_REQUIRED",
+      "CERT_CALIBRATION_EVIDENCE_REQUIRED",
+      "CERT_LOWER_BOUND_EVIDENCE_REQUIRED"
+    ],
+    "can_execute": false,
+    "code_hash_present": false,
+    "dataset_hash_present": true,
+    "eligible": false,
+    "evidence_kind": "SYNTHETIC",
+    "note": "Eligibility is not certification, promotion, or publication",
+    "status": "NOT_CERTIFICATION_ELIGIBLE"
+  },
+  "certification_receipt_sha256": "3f466e78a6a728626b490c42519b75e223439e3fc9e1beeef8782d8c99167bf4",
+  "champion_challenger": {
+    "automatic_promotion": false,
+    "can_execute": false,
+    "cohorts": {
+      "HISTORICAL_REPLAY": {
+        "base_rate": 0.6,
+        "brier": {
+          "challenger": 0.2203371303974885,
+          "incumbent": 0.2428863331787678,
+          "paired_diff": {
+            "ci_high": 0.022659817316778488,
+            "ci_low": -0.06587403735878598,
+            "mean": -0.02254920278127929,
+            "sd": 0.13896784677257668
+          }
+        },
+        "calibration": {
+          "challenger": {
+            "bias": -0.0423496498901238,
+            "ece": 0.0836501468757885
+          },
+          "incumbent": {
+            "bias": -0.053724604966139955,
+            "ece": 0.053724604966139955
+          }
+        },
+        "harm": {
+          "flipped_to_wrong": 6,
+          "flipped_to_wrong_rate": 0.25,
+          "harmed_row_ids": [
+            "espn-401810378",
+            "espn-401810382",
+            "espn-401810386",
+            "espn-401810393",
+            "espn-401810395",
+            "espn-401810405"
+          ],
+          "incumbent_correct_rows": 24,
+          "worse_log_loss_on_correct_rows": 8,
+          "wrong_rows_fixed": 8
+        },
+        "log_loss": {
+          "challenger": 0.6283416771335648,
+          "incumbent": 0.6788851711274935,
+          "paired_diff": {
+            "ci_high": 0.04660880222252048,
+            "ci_low": -0.14224503051678175,
+            "mean": -0.0505434939939287,
+            "sd": 0.2981730900519795
+          }
+        },
+        "lower_bound": {
+          "challenger": {
+            "n": 0,
+            "status": "NO_LOWER_BOUNDS"
+          },
+          "incumbent": {
+            "n": 0,
+            "status": "NO_LOWER_BOUNDS"
+          }
+        },
+        "n": 40
+      },
+      "PROSPECTIVE_HOLDOUT": {
+        "n": 0,
+        "status": "EMPTY"
+      }
+    },
+    "evaluator_version": "V17_CHALLENGER_EVALUATOR_V1",
+    "input_hash": "3b40b962d5f61b361711d350106051d48800b605ee3199369a2457505c740e25",
+    "market_family": "NBA_WINNER",
+    "method": {
+      "bins": 10,
+      "bootstrap_resamples": 2000,
+      "ci_level": 0.95,
+      "seed": 17
+    },
+    "policy": {
+      "status": "NONE"
+    },
+    "probability_publishable": false,
+    "promotion_attempted": false,
+    "recommendation": "SHADOW_ONLY_NO_APPROVED_POLICY"
+  },
+  "checks": {
+    "eligibility_blockers": [
+      "CERT_CODE_HASH_REQUIRED",
+      "CERT_EMPIRICAL_EVIDENCE_REQUIRED",
+      "CERT_INDEPENDENT_REPLAY_REQUIRED",
+      "CERT_CALIBRATION_EVIDENCE_REQUIRED",
+      "CERT_LOWER_BOUND_EVIDENCE_REQUIRED"
+    ],
+    "note": "RESEARCH_FIXTURE / SYNTHETIC evidence only; NOT production or prospective certification",
+    "research_fixture_only": true,
+    "sections": {
+      "candidate_receipt": "CANDIDATE_RECEIPT_VERIFIED",
+      "certification_eligibility": "NOT_CERTIFICATION_ELIGIBLE",
+      "comparison": "COMPARISON_COMPLETE",
+      "leakage": null
+    }
+  },
+  "code": null,
+  "probability_publishable": false,
+  "production_acceptance_status": "NOT_PERFORMED",
+  "prospective_certification_eligible": false,
+  "replay": {
+    "status": "NOT_RUN"
+  },
+  "runner_version": "V17_INDEPENDENT_CERTIFICATION_RUNNER_V1",
+  "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+  "terminal_authority": "V17_TERMINAL_REDUCER"
+}

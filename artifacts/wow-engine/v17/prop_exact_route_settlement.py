@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import math
+import re
 from typing import Any, Callable, Iterable, Mapping
 
 import httpx
@@ -452,11 +453,31 @@ def settle_wnba_scalar(
     }
 
 
+_SQLSTATE = re.compile(r"[0-9A-Z]{5}")
+
+
+class SettlementPersistenceError(RuntimeError):
+    """A settlement read/write boundary failed. ``str()`` keeps ``boundary:Type``.
+
+    ``error_code`` is the provider SQLSTATE (e.g. ``57014``) only when it is a
+    well-formed 5-character code; anything else is dropped.
+    """
+
+    def __init__(self, boundary: str, exc: BaseException):
+        self.boundary = boundary
+        self.error_type = type(exc).__name__
+        code = getattr(exc, "code", None)
+        self.error_code = code if isinstance(code, str) and _SQLSTATE.fullmatch(code) else None
+        super().__init__(f"{boundary}:{self.error_type}")
+
+
 def _db_call(boundary: str, call: Callable[[], Any]) -> Any:
     try:
         return call()
+    except SettlementPersistenceError:
+        raise
     except Exception as exc:
-        raise RuntimeError(f"{boundary}:{type(exc).__name__}") from exc
+        raise SettlementPersistenceError(boundary, exc) from exc
 
 
 def _paginate(boundary: str, build: Callable[[], Any]) -> list[dict[str, Any]]:
@@ -603,6 +624,7 @@ __all__ = [
     "ExactRouteSettlementRequest",
     "MLB_SUPPORTED",
     "SUPPORTED_SETTLEMENT_ROUTES",
+    "SettlementPersistenceError",
     "WNBA_SUPPORTED",
     "build_settlement_inventory",
     "run_exact_route_settlement",

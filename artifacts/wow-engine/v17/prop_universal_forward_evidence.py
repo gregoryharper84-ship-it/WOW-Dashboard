@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 from uuid import NAMESPACE_URL, uuid5
@@ -455,6 +455,50 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
     }
 
 
+def _nba_pra_forward_cutoff(snapshot: dict[str, Any], sport: str, stat_type: str) -> datetime | None:
+    # PropLine PRA currently stores the book's scheduled start, not an
+    # independently verified official tip. Preserve the conservative 20-minute
+    # lead (#3095), including older snapshots. This is not official-tip proof.
+    if (sport, stat_type) != ("NBA", "PRA"):
+        return None
+    tip = _aware(snapshot.get("event_start_time"))
+    return tip - timedelta(minutes=20) if tip is not None else None
+
+
+def _eligible_exact_pra_snapshot(db: Any, source_snapshot_id: str, now: datetime) -> list[dict[str, Any]]:
+    """Re-read only the just-confirmed immutable NBA:PRA snapshot, fail closed."""
+    rows = _db_call(
+        "wow_prop_evidence_snapshots.select_exact_nba_pra",
+        lambda: db.table("wow_prop_evidence_snapshots")
+        .select("source_snapshot_id,captured_at,event_id,event_start_time,sport,player,stat_type,line,hydration_status,blockers,role_status,can_execute")
+        .eq("source_snapshot_id", source_snapshot_id)
+        .eq("sport", "NBA").eq("stat_type", "PRA").limit(2).execute().data or [],
+    )
+    if len(rows) != 1 or not isinstance(rows[0], dict):
+        return []
+    row = dict(rows[0])
+    role = row.get("role_status")
+    availability = role.get("availability") if isinstance(role, dict) else None
+    captured = _aware(row.get("captured_at"))
+    lineup_at = _aware(availability.get("captured_at")) if isinstance(availability, dict) else None
+    confirmed_since = _aware(availability.get("lineup_since")) if isinstance(availability, dict) else None
+    cutoff = _nba_pra_forward_cutoff(row, "NBA", "PRA")
+    if (str(row.get("source_snapshot_id")) != source_snapshot_id or row.get("sport") != "NBA"
+            or row.get("stat_type") != "PRA" or row.get("hydration_status") != "PASS"
+            or row.get("blockers") != [] or row.get("can_execute") is not False
+            or thesis_key(row) is None or captured is None or cutoff is None
+            or not captured <= now < cutoff or not isinstance(availability, dict)
+            or availability.get("basis") != "CONFIRMED_STARTER" or availability.get("fresh") is not True
+            or availability.get("lineup_status") != "confirmed"
+            or availability.get("source") != "PROPLINE_NBA_LINEUPS_V1"
+            or not availability.get("event_id") or row.get("event_id") != f"NBA:{availability['event_id']}"
+            or not role.get("player_id") or str(role["player_id"]) != str(availability.get("athlete_id"))
+            or not role.get("team") or role["team"] != availability.get("team")
+            or lineup_at is None or confirmed_since is None or not confirmed_since <= lineup_at <= captured):
+        return []
+    return [row]
+
+
 def run_generic_forward_route(
     *,
     sport: str,
@@ -463,13 +507,30 @@ def run_generic_forward_route(
     db: Any,
     market_api: Any,
     now: datetime,
+    skip_theses: frozenset[tuple[str, str, str, str]] = frozenset(),
+    should_stop: Callable[[], bool] | None = None,
+    source_snapshot_id: str | None = None,
 ) -> dict[str, Any]:
-    snapshots = _eligible_snapshots(
-        db, sport=sport, stat_type=stat_type, limit=max_snapshots, now=now
-    )
+    # skip_theses: theses the caller knows are already captured for the active
+    # artifact, so a bounded run moves on to unscored theses instead of
+    # rescoring the soonest ones. Empty by default (unchanged behaviour).
+    if source_snapshot_id is not None:
+        if (sport, stat_type) != ("NBA", "PRA") or not source_snapshot_id or max_snapshots != 1 or skip_theses:
+            raise ValueError("EXACT_NBA_PRA_SCOPE_REQUIRED")
+        snapshots = _eligible_exact_pra_snapshot(db, source_snapshot_id, now)
+    else:
+        snapshots = _eligible_snapshots(
+            db, sport=sport, stat_type=stat_type, limit=max_snapshots + len(skip_theses), now=now
+        )
+    if skip_theses:
+        snapshots = [row for row in snapshots if thesis_key(row) not in skip_theses][:max_snapshots]
     existing = _existing_thesis_directions(db, sport, stat_type)
     rows: list[dict[str, Any]] = []
-    for snapshot in snapshots:
+    for index, snapshot in enumerate(snapshots):
+        # A caller budget stops between snapshots; the rest stay for the next run.
+        if index and should_stop is not None and should_stop():
+            snapshots = snapshots[:index]
+            break
         thesis = thesis_key(snapshot)
         assert thesis is not None
         for direction in DIRECTIONS:
@@ -480,6 +541,17 @@ def run_generic_forward_route(
                     "direction": direction,
                     "status": "SKIPPED_ALREADY_CAPTURED_THESIS",
                     "can_execute": False,
+                })
+                continue
+            cutoff = _nba_pra_forward_cutoff(snapshot, sport, stat_type)
+            if (sport, stat_type) == ("NBA", "PRA") and (
+                cutoff is None or now >= cutoff or datetime.now(timezone.utc) >= cutoff
+            ):
+                rows.append({
+                    "source_snapshot_id": snapshot["source_snapshot_id"],
+                    "direction": direction, "status": "HELD_FORWARD_PACKAGE_INVALID",
+                    "blockers": ["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
+                    "probability_publishable": False, "can_execute": False,
                 })
                 continue
             identity = {
@@ -534,6 +606,27 @@ def run_generic_forward_route(
                     "probability_publishable": False,
                     "can_execute": False,
                 })
+                continue
+            if cutoff is not None:
+                lock_now = datetime.now(timezone.utc)
+                model_at = _aware(payload.get("model_timestamp"))
+                captured_at = _aware(snapshot.get("captured_at"))
+                if (model_at is None or captured_at is None or
+                        not captured_at <= model_at <= lock_now < cutoff):
+                    rows.append({
+                        "source_snapshot_id": snapshot["source_snapshot_id"],
+                        "direction": direction, "status": "HELD_FORWARD_PACKAGE_INVALID",
+                        "blockers": ["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
+                        "probability_publishable": False, "can_execute": False,
+                    })
+                    continue
+                # The run-start timestamp is not the actual prediction lock time.
+                payload["locked_at"] = lock_now.isoformat()
+            if source_snapshot_id is not None and payload.get("probability_publishable") is not False:
+                rows.append({"source_snapshot_id": source_snapshot_id, "direction": direction,
+                             "status": "HELD_FORWARD_PACKAGE_INVALID",
+                             "blockers": ["NBA_PRA_RESEARCH_AUTHORITY_REQUIRED"],
+                             "probability_publishable": False, "can_execute": False})
                 continue
             _persist_prediction(db, payload)
             existing.add(key)

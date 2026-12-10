@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from urllib import error
 from unittest.mock import patch
 
 import yaml
@@ -49,6 +50,7 @@ class FakeApi:
     def __init__(self, *, global_agents=None, pr_agents=None, global_next=None,
                  pr_next=None, issue_data=None, stale_pr_read=None,
                  malformed_pr_read=None, post_result=None, post_error=None,
+                 moved_branch_read=None,
                  fail_ledger_write=False):
         self.calls = []
         self.comments = []
@@ -60,6 +62,7 @@ class FakeApi:
         self.issue_data = issue_data or issue()
         self.stale_pr_read = stale_pr_read
         self.malformed_pr_read = malformed_pr_read
+        self.moved_branch_read = moved_branch_read
         self.pr_reads = 0
         self.post_result = post_result
         self.post_error = post_error
@@ -71,7 +74,10 @@ class FakeApi:
             self.pr_reads += 1
             if self.pr_reads == self.malformed_pr_read:
                 return []
-            return pr(sha="b" * 40) if self.pr_reads == self.stale_pr_read else pr()
+            response = pr(sha="b" * 40) if self.pr_reads == self.stale_pr_read else pr()
+            if self.pr_reads == self.moved_branch_read:
+                response["head"]["ref"] = "fix/moved"
+            return response
         if "/issues/comments/" in url and kwargs.get("method") == "PATCH":
             self.comments[0]["body"] = kwargs["body"]["body"]
             return self.comments[0]
@@ -229,6 +235,16 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "CURSOR_STALE_PR_HEAD")
         self.assertEqual(api.cursor_posts, [])
 
+    def test_branch_moved_after_reservation_never_posts_and_preserves_hold(self):
+        api = FakeApi(moved_branch_read=3)
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_RESERVATION_BRANCH_MISMATCH")
+        self.assertEqual(api.cursor_posts, [])
+        reservation = remote.reservations(api.comments)[0][1]
+        self.assertEqual(reservation["branch"], "fix/daily")
+        self.assertTrue(reservation["hold"])
+
     def test_malformed_pr_recheck_fails_typed_before_lease_or_create(self):
         api = FakeApi(malformed_pr_read=2)
         with self.assertRaises(mod.HandoffBlocked) as cm:
@@ -272,6 +288,7 @@ class HandoffTests(unittest.TestCase):
         })
         self.assertEqual(result["writer_lease_comment_id"], 55)
         self.assertEqual(result["writer_lease_status"], "CURSOR_AGENT_ENQUEUED")
+        self.assertEqual(remote.reservations(api.comments)[0][1]["branch"], "fix/daily")
         self.assertEqual(len(api.cursor_posts), 1)
         self.assertLess(
             next(i for i, (url, kwargs) in enumerate(api.calls)
@@ -336,55 +353,74 @@ class HandoffTests(unittest.TestCase):
         self.assertLess(script.index("incident_json="), script.index('if [ "$EVENT_NAME"'))
         self.assertIn('-f target_incident="$incident"', script)
 
-    def test_spending_gates_fail_before_python_dispatch(self):
+    def test_cursor_enablement_without_redundant_billing_attestation(self):
+        # The owner confirmed the provider-level $30 cap. GitHub requires only
+        # the explicit handoff enable switch; provider API retains cost refusal.
         workflow = yaml.safe_load(
             (ROOT / ".github/workflows/wow-v17-engineering-provider-dispatcher.yml").read_text()
         )
         steps = workflow["jobs"]["independent-provider"]["steps"]
         step = next(item for item in steps if item.get("name") == "Dispatch scoped Cursor Cloud Agent")
         self.assertIn("cursor_dispatch", step["if"])
-        provider_control = workflow["jobs"]["provider-control"]
-        self.assertIn("steps.remote_fence.outcome == 'success'", provider_control["outputs"]["cursor_dispatch"])
+        self.assertIn("CURSOR_HANDOFF_ENABLED", step["env"])
+        self.assertNotIn("CURSOR_SPEND_CAP_CONFIRMED", step["env"])
+        self.assertNotIn("CURSOR_SPEND_CAP_UNCONFIRMED", step["run"])
+        control = workflow["jobs"]["provider-control"]
+        self.assertIn("steps.remote_fence.outcome == 'success'", control["outputs"]["cursor_dispatch"])
         self.assertEqual(
             workflow["jobs"]["independent-provider"]["concurrency"]["group"],
             "wow-v17-engineering-implementation-single-writer",
         )
-
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
+            bindir = root / "bin"
+            bindir.mkdir()
             marker = root / "python-called"
-            fake_python = bin_dir / "python"
-            fake_python.write_text("#!/bin/sh\n: > \"$CURSOR_PYTHON_CALL_MARKER\"\n")
-            fake_python.chmod(0o755)
-            for enabled, cap, expected in (
-                ("", "true", "CURSOR_HANDOFF_DISABLED"),
-                ("true", "", "CURSOR_SPEND_CAP_UNCONFIRMED"),
-            ):
-                runner_temp = root / expected
-                runner_temp.mkdir()
-                env = os.environ | {
-                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
-                    "RUNNER_TEMP": str(runner_temp),
-                    "GITHUB_REPOSITORY": REPO,
-                    "CURSOR_HANDOFF_ENABLED": enabled,
-                    "CURSOR_SPEND_CAP_CONFIRMED": cap,
-                    "CURSOR_PR_NUMBER": "1948",
-                    "CURSOR_INCIDENT": str(INCIDENT),
-                    "CURSOR_EXPECTED_HEAD": SHA,
-                    "CURSOR_TASK": "Fix existing tests",
-                    "CURSOR_ACTOR": ACTOR,
-                    "CURSOR_PYTHON_CALL_MARKER": str(marker),
-                }
-                proc = subprocess.run(
-                    ["bash", "-c", step["run"]],
-                    env=env, capture_output=True, text=True, check=False,
-                )
-                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                receipt = json.loads((runner_temp / "cursor-handoff.json").read_text())
-                self.assertEqual(receipt["code"], expected)
-                self.assertFalse(marker.exists())
+            stub = bindir / "python"
+            stub.write_text('#!/bin/sh\n: > "$CURSOR_PYTHON_CALL_MARKER"\n')
+            stub.chmod(0o755)
+            runner = root / "runner"
+            runner.mkdir()
+            env = os.environ | {
+                "PATH": f"{bindir}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(runner),
+                "GITHUB_REPOSITORY": REPO,
+                "CURSOR_HANDOFF_ENABLED": "",
+                "CURSOR_PR_NUMBER": "1948",
+                "CURSOR_INCIDENT": str(INCIDENT),
+                "CURSOR_EXPECTED_HEAD": SHA,
+                "CURSOR_TASK": "Fix existing tests",
+                "CURSOR_ACTOR": ACTOR,
+                "CURSOR_PYTHON_CALL_MARKER": str(marker),
+            }
+            env.pop("CURSOR_SPEND_CAP_CONFIRMED", None)
+            disabled = subprocess.run(
+                ["bash", "-c", step["run"]], env=env,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(disabled.returncode, 0)
+            receipt = json.loads((runner / "cursor-handoff.json").read_text())
+            self.assertEqual(receipt["code"], "CURSOR_HANDOFF_DISABLED")
+            self.assertFalse(receipt["can_execute"])
+            self.assertFalse(marker.exists())
+            env["CURSOR_HANDOFF_ENABLED"] = "true"
+            enabled = subprocess.run(
+                ["bash", "-c", step["run"]], env=env,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(enabled.returncode, 0, enabled.stderr)
+            self.assertTrue(marker.exists())
+
+    def test_cursor_provider_billing_and_rate_limits_still_fail_closed(self):
+        for status in (402, 429):
+            with self.subTest(status=status):
+                exc = error.HTTPError("https://api.cursor.com/v1/agents", status, "blocked", {}, None)
+                with patch.object(mod.request, "urlopen", side_effect=exc):
+                    with self.assertRaises(mod.HandoffBlocked) as cm:
+                        mod.api_json("https://api.cursor.com/v1/agents",
+                                     token="fake", basic=True, method="POST",
+                                     body={"agentId": "test"})
+                self.assertEqual(cm.exception.code, "CURSOR_BILLING_OR_RATE_LIMIT_BLOCKED")
 
     def test_cursor_dispatch_requires_remote_writer_fence(self):
         workflow = yaml.safe_load(
@@ -395,7 +431,8 @@ class HandoffTests(unittest.TestCase):
         cursor_job = workflow["jobs"]["independent-provider"]
         self.assertIn("steps.remote_fence.outcome == 'success'", cursor_dispatch)
         self.assertIn("needs.provider-control.outputs.cursor_dispatch == 'true'", cursor_job["if"])
-        self.assertIn("remote_fence.outcome == 'failure'", provider_control["outputs"]["fallback_required"])
+        self.assertIn("steps.remote_fence.outcome == 'success'", provider_control["outputs"]["fallback_required"])
+        self.assertNotIn("remote_fence.outcome == 'failure'", provider_control["outputs"]["fallback_required"])
 
     def test_invalid_agent_receipt_fails_closed(self):
         for response in (
@@ -410,6 +447,22 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(len(api.cursor_posts), 1)
             self.assertEqual(len(api.comments), 1)
             self.assertTrue(remote.reservations(api.comments)[0][1]["hold"])
+
+    def test_failed_cursor_launch_preserves_reconciliation_identity_and_http_status(self):
+        err = mod.HandoffBlocked(
+            "CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS", provider_http_status=400,
+        )
+        api = FakeApi(post_error=err)
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS")
+        self.assertEqual(cm.exception.details["writer_lease_comment_id"], 55)
+        self.assertEqual(cm.exception.details["writer_lease_status"], "CURSOR_LAUNCH_RESERVED")
+        self.assertEqual(cm.exception.details["agent_id"], mod.agent_id(REPO, 1948, SHA))
+        self.assertIsNone(cm.exception.details["run_id"])
+        self.assertEqual(cm.exception.details["main_sha"], MAIN_SHA)
+        self.assertTrue(cm.exception.details["reconciliation_required"])
+        self.assertEqual(cm.exception.details["provider_http_status"], 400)
 
 
 if __name__ == "__main__":

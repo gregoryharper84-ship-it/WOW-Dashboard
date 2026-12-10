@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Keep wow-engineering[bot] PRs current against protected main (#1550/#1663 item 2).
 
-Pure decision logic: no network I/O. The caller supplies the current list of open PRs
+Legacy selectors use pure decision logic. The caller supplies the current list of open PRs
 (as returned by `GET /repos/{repo}/pulls?state=open`) and this module decides which
 ones need `PUT /pulls/{n}/update-branch`, using `expected_head_sha` so GitHub rejects
-the call if the PR moved underneath it. Never touches PRs from any other author, never
-merges, never enables bypass. can_execute=false.
+the call if the PR moved underneath it. The authorized sync-only lane can
+refresh one exact-head same-repository PR regardless of classification, without
+ordinary auto-merge opt-in. Never merges or grants release authority. can_execute=false.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
+import time
+import urllib.error
+import urllib.request
 from typing import Any
 
 ENGINEERING_BOT_LOGIN = "wow-engineering[bot]"
@@ -50,6 +56,33 @@ def select_prs_to_update(
     return plan
 
 
+ORDINARY_OPT_IN = "WOW-Ordinary-Auto-Merge: true"
+MORNING_GREEN_MARKER = "Morning-Green-Autonomous: true"
+
+
+def select_ordinary_pr(pr: dict[str, Any], *, repository: str) -> list[dict[str, Any]]:
+    """Plan an App-token update for one opted-in ordinary PR (#2753 lane).
+
+    The ordinary-lane sweep names a single PR. It is updated only when it is
+    open, non-draft, from this repository, carries the exact opt-in line, is
+    not a Morning-Green PR, and is ``behind``. A GITHUB_TOKEN update would start
+    no QA/Release, so the sweep delegates the update here.
+    """
+    if pr.get("state") != "open" or pr.get("draft"):
+        return []
+    head = pr.get("head") or {}
+    if ((head.get("repo") or {}).get("full_name")) != repository:
+        return []
+    lines = [line.rstrip("\r") for line in str(pr.get("body") or "").split("\n")]
+    if ORDINARY_OPT_IN not in lines or any(MORNING_GREEN_MARKER in line for line in lines):
+        return []
+    if pr.get("mergeable_state") != "behind":
+        return []
+    if not head.get("sha") or pr.get("number") is None:
+        return []
+    return [{"number": pr["number"], "expected_head_sha": head["sha"]}]
+
+
 def conflict_comment(pr_number: int) -> dict[str, Any]:
     body = (
         f"{PR_UPDATE_CONFLICT}: automatic branch-update skipped for PR #{pr_number} "
@@ -78,6 +111,176 @@ def classify_update_result(pr_number: int, *, status_code: int) -> dict[str, Any
     return {"pr_number": pr_number, "outcome": "UNKNOWN_FAILURE", "comment": None}
 
 
+# Targeted path only: a 202 is admission, never synchronization evidence.
+# The legacy sweep/classifier is preserved for separate #1021 follow-through.
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _target_identity(pr: dict, repository: str, number: int) -> bool:
+    return (
+        pr.get("number") == number
+        and pr.get("state") == "open"
+        and pr.get("draft") is False
+        and (pr.get("base") or {}).get("ref") == "main"
+        and ((pr.get("base") or {}).get("repo") or {}).get("full_name") == repository
+        and ((pr.get("head") or {}).get("repo") or {}).get("full_name") == repository
+        and _SHA.fullmatch(str((pr.get("head") or {}).get("sha") or "")) is not None
+    )
+
+
+def select_targeted_app_pr(pr: dict, *, repository: str, number: int) -> list[dict]:
+    if not _target_identity(pr, repository, number):
+        return []
+    if _author_login(pr) != ENGINEERING_BOT_LOGIN or pr.get("auto_merge") is not None:
+        return []
+    return select_prs_to_update([pr])
+
+
+class TargetedSyncError(Exception):
+    def __init__(self, code: str, stage: str, status: int | None = None):
+        self.code, self.stage, self.status = code, stage, status
+        super().__init__(f"{code}:{stage}:{status if status is not None else 'NA'}")
+
+
+def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
+                     attempts: int = 15, expected_head_sha: str | None = None) -> dict:
+    """Mutate at most one requested branch, once; poll and prove current-main ancestry.
+
+    request(method, path, body) returns (HTTP status, parsed JSON). No merge, auto-merge,
+    sibling enumeration, or authorization override. A 409/422 is not itself conflict proof.
+    expected_head_sha is only supplied by the protected-main authenticated sync-only lane;
+    the caller must authenticate that authorization before minting the App token.
+    In that lane prove the resulting merge binds the old head and current main.
+    """
+    path = f"/repos/{repository}/pulls/{number}"
+    def read(endpoint, stage):
+        status, data = request("GET", endpoint, None)
+        if status != 200 or not isinstance(data, dict):
+            raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", stage, status)
+        return data
+
+    pr = read(path, "preflight")
+    for _ in range(3):
+        if pr.get("mergeable_state") != "unknown":
+            break
+        sleep(3)
+        pr = read(path, "mergeability")
+    if not _target_identity(pr, repository, number):
+        raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "identity")
+    app = _author_login(pr) == ENGINEERING_BOT_LOGIN
+    if pr.get("mergeable_state") == "dirty":
+        raise TargetedSyncError("PR_UPDATE_CONFLICT", "preflight")
+    sync_only = expected_head_sha is not None
+    if sync_only:
+        # No merge opt-in or lease is needed to synchronize a pre-existing PR.
+        # The exact expected head is an authorization boundary, not a hint.
+        if (not isinstance(expected_head_sha, str)
+                or _SHA.fullmatch(expected_head_sha) is None
+                or pr["head"]["sha"] != expected_head_sha):
+            raise TargetedSyncError("TARGETED_PR_SYNC_STALE_HEAD", "selection")
+        if (pr.get("mergeable_state") != "behind" or not _author_login(pr)
+                or pr.get("auto_merge") is not None
+                or pr["head"].get("ref") in (None, "", "main")):
+            raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "selection")
+        plan = [{"number": number, "expected_head_sha": expected_head_sha}]
+    else:
+        plan = (select_targeted_app_pr(pr, repository=repository, number=number) if app
+                else select_ordinary_pr(pr, repository=repository))
+    if not plan:
+        raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "selection")
+    old = plan[0]["expected_head_sha"]
+    author, ref = _author_login(pr), (pr.get("head") or {}).get("ref")
+    if not ref:
+        raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "head_ref")
+
+    def same_target(row):
+        return (_target_identity(row, repository, number)
+                and _author_login(row) == author
+                and (row.get("head") or {}).get("ref") == ref
+                and (not (app or sync_only) or row.get("auto_merge") is None))
+
+    status, _ = request("PUT", path + "/update-branch", {"expected_head_sha": old})
+    if status != 202:
+        if status in (409, 422):
+            after = read(path, "conflict_readback")
+            if (same_target(after) and after["head"]["sha"] == old
+                    and after.get("mergeable_state") == "dirty"):
+                raise TargetedSyncError("PR_UPDATE_CONFLICT", "update", status)
+        raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "update", status)
+    for _ in range(attempts):
+        sleep(2)
+        after = read(path, "poll_head")
+        if not same_target(after):
+            raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "changed_identity")
+        new = after["head"]["sha"]
+        if new == old:
+            continue
+        if after.get("mergeable_state") == "dirty":
+            raise TargetedSyncError("PR_UPDATE_CONFLICT", "poll_head")
+        cmp = read(f"/repos/{repository}/compare/main...{new}", "compare_main")
+        base = (cmp.get("base_commit") or {}).get("sha")
+        if type(cmp.get("behind_by")) is not int or cmp["behind_by"] != 0:
+            continue
+        if not _SHA.fullmatch(str(base or "")):
+            raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "compare_evidence", 200)
+        if sync_only:
+            # GitHub update-branch uses a merge commit. An unrelated writer's
+            # changed head is not evidence that this requested sync completed.
+            merge = read(f"/repos/{repository}/commits/{new}", "sync_merge_commit")
+            parents = merge.get("parents")
+            if (merge.get("sha") != new or not isinstance(parents, list)
+                    or len(parents) != 2 or not all(isinstance(p, dict) for p in parents)
+                    or [p.get("sha") for p in parents] != [old, base]):
+                raise TargetedSyncError("BRANCH_SYNC_UNEXPECTED_MERGE", "sync_merge_commit")
+        final = read(path, "final_head")
+        main = read(f"/repos/{repository}/commits/main", "final_main")
+        if not same_target(final):
+            raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "changed_identity")
+        if final.get("mergeable_state") == "dirty":
+            raise TargetedSyncError("PR_UPDATE_CONFLICT", "final_head")
+        if final["head"]["sha"] == new and main.get("sha") == base:
+            return {"pr_number": number, "old_head_sha": old, "new_head_sha": new,
+                    "main_sha": base, "behind_by": 0, "can_execute": False}
+    raise TargetedSyncError("BRANCH_SYNC_TIMEOUT", "poll_head_or_ancestry")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _cmd_sync_targeted(args: argparse.Namespace) -> int:
+    token = os.environ.get("GH_TOKEN")
+    if (not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository)
+            or args.pr_number <= 0):
+        print("TARGETED_PR_SYNC_INELIGIBLE:credentials_or_arguments", file=sys.stderr)
+        return 1
+    opener = urllib.request.build_opener(_NoRedirect())
+
+    def request(method, path, body):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request("https://api.github.com" + path, data=data, method=method,
+                    headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                             "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+        try:
+            with opener.open(req, timeout=15) as response:
+                raw = response.read()
+                return response.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            # Preserve the exact HTTP status without printing untrusted or secret-bearing payloads.
+            return exc.code, {}
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", method + "_transport") from None
+
+    try:
+        print(json.dumps(sync_targeted_pr(request, repository=args.repository, number=args.pr_number,
+                                          expected_head_sha=args.expected_head_sha)))
+        return 0
+    except TargetedSyncError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
 def _read_file(path: str) -> str:
     with open(path, "r", encoding="utf-8") as fh:
         return fh.read()
@@ -87,6 +290,12 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     prs = json.loads(_read_file(args.prs_json))
     plan = select_prs_to_update(prs, bot_login=args.bot_login)
     print(json.dumps(plan))
+    return 0
+
+
+def _cmd_plan_ordinary(args: argparse.Namespace) -> int:
+    pr = json.loads(_read_file(args.pr_json))
+    print(json.dumps(select_ordinary_pr(pr, repository=args.repository)))
     return 0
 
 
@@ -103,6 +312,17 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser.add_argument("--prs-json", required=True)
     plan_parser.add_argument("--bot-login", default=ENGINEERING_BOT_LOGIN)
     plan_parser.set_defaults(func=_cmd_plan)
+
+    ordinary_parser = sub.add_parser("plan-ordinary", help="Plan one opted-in ordinary PR update as JSON.")
+    ordinary_parser.add_argument("--pr-json", required=True)
+    ordinary_parser.add_argument("--repository", required=True)
+    ordinary_parser.set_defaults(func=_cmd_plan_ordinary)
+
+    targeted_parser = sub.add_parser("sync-targeted", help="Synchronize only the named PR; prove changed head and ancestry.")
+    targeted_parser.add_argument("--pr-number", required=True, type=int)
+    targeted_parser.add_argument("--repository", required=True)
+    targeted_parser.add_argument("--expected-head-sha", help="Protected-main authenticated sync-only target")
+    targeted_parser.set_defaults(func=_cmd_sync_targeted)
 
     comment_parser = sub.add_parser(
         "conflict-comment", help="Emit the typed PR_UPDATE_CONFLICT comment as JSON."

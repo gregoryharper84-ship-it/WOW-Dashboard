@@ -1,0 +1,140 @@
+{
+  "inventory_kind": "WOW_MTCE_001_FOUNDATION_COMPONENT_CLASSIFICATION",
+  "objective_id": "WOW-MTCE-001",
+  "owner": "AMRT",
+  "baseline_main_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+  "branch": "cursor/wow-mtce-001-universal-trainer-e77f",
+  "can_execute": false,
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "policy": "Prefer reuse over rewrite. Fail closed. No self-certification. No auto-promotion.",
+  "components": [
+    {
+      "path": "artifacts/wow-engine/v17/refit_scheduler.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Existing governed refit scheduler; universal trainer does not replace it."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/prop_calibrator_candidate_runtime.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Prop calibrator candidate runtime remains authority for prop calibration candidates."
+    },
+    {
+      "path": "artifacts/wow-engine/calibration.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Shared calibration primitives; binary lifecycle already applies Platt-style calibration."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/team_event_certification_replay.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Generic team-event certification replay; optional DB path."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/basketball_team_event_certification_replay.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Basketball team-event certification replay reused for NBA/NCAAB/WNBA lanes."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/nba_team_event_certification_replay.py",
+      "classification": "EXTEND",
+      "notes": "Wired optionally into independent_certification_runner when db is supplied; no promotion."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/nhl_certification_evidence.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "NHL certification evidence package; NHL adapter delegates to certified_model_factory."
+    },
+    {
+      "path": "artifacts/wow-engine/wnba_prop_certification_replay.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "WNBA prop replay inventoried; WNBA.PROP.POINTS remains evidence-gated HOLD."
+    },
+    {
+      "path": "artifacts/wow-engine/prop_fitted_model_registry.sql",
+      "classification": "REUSE_AS_IS",
+      "notes": "Governed prop fitted registry schema; MTCE does not invent a competing registry."
+    },
+    {
+      "path": "artifacts/wow-engine/prop_fitted_provider.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Production prop fitted provider; research candidates must not auto-register."
+    },
+    {
+      "path": "artifacts/wow-engine/ledger.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Prediction/settlement ledger remains authoritative for continuous learning matching."
+    },
+    {
+      "path": "artifacts/wow-engine/api_prod.py",
+      "classification": "REUSE_WITH_REPAIR",
+      "notes": "Production API surface; future route inventory exposure only after governed acceptance. No can_execute change."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/binary_candidate_lifecycle.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Primary deterministic fitting/calibration/holdout contract used by universal trainer."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/certified_model_factory.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Native DB-backed evidence preparation for team-event sports."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/challenger_evaluator.py",
+      "classification": "REUSE_AS_IS",
+      "notes": "Champion/challenger comparison reused by independent certification runner."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/nba_scalar_fitted_candidate.py",
+      "classification": "EXTEND",
+      "notes": "Research scalar joint residual bridge referenced by prop adapter; THREE_POINTERS not in joint components."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/universal_inhouse_trainer.py",
+      "classification": "BUILD_REQUIRED",
+      "notes": "WOW_MODEL_TRAINING_ENGINE thin adapter — implemented this sprint."
+    },
+    {
+      "path": "artifacts/wow-engine/v17/independent_certification_runner.py",
+      "classification": "BUILD_REQUIRED",
+      "notes": "WOW_MODEL_CERTIFICATION_ENGINE independent runner — implemented this sprint."
+    }
+  ],
+  "route_adapters": {
+    "NBA.TEAM_EVENT.WINNER": "OFFLINE_BINARY_LIFECYCLE_OR_NATIVE_FACTORY",
+    "NBA.PROP.POINTS": "RESEARCH_BINARY_OVER_UNDER_OR_SCALAR_BRIDGE",
+    "NBA.PROP.REBOUNDS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NBA.PROP.ASSISTS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NBA.PROP.THREE_POINTERS": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NBA.PROP.PRA": "RESEARCH_BINARY_OVER_UNDER_FIXTURE",
+    "NFL.TEAM_EVENT.WINNER": "REGRESSION_PROTECTION_INVENTORIED",
+    "MLB.TEAM_EVENT.WINNER": "REGRESSION_PROTECTION_INVENTORIED",
+    "NHL.TEAM_EVENT.WINNER": "NATIVE_FACTORY_RECIPE",
+    "NCAAF.TEAM_EVENT.WINNER": "INVENTORIED_EVIDENCE_GATED",
+    "NCAAB.TEAM_EVENT.WINNER": "INVENTORIED_EVIDENCE_GATED",
+    "WNBA.TEAM_EVENT.WINNER": "INVENTORIED_REPLAY_EXISTING",
+    "WNBA.PROP.POINTS": "EXISTING_WNBA_PROP_REPLAY_INVENTORIED"
+  },
+  "blocked": [
+    {
+      "item": "Production Action receipt / governed promotion",
+      "classification": "BLOCKED_WITH_EXACT_REASON",
+      "reason": "Independent certification PASS_RESEARCH is not production acceptance; registry write and Action require existing governed promotion authority with admissible live observations."
+    },
+    {
+      "item": "Authentic historical NBA prop offer corpus",
+      "classification": "BLOCKED_WITH_EXACT_REASON",
+      "reason": "No authorized immutable pregame prop line snapshots bound in this offline path; research fixtures are explicitly labeled non-authentic."
+    },
+    {
+      "item": "NCAAF/NCAAB training cohort reproducibility",
+      "classification": "BLOCKED_WITH_EXACT_REASON",
+      "reason": "Issues #1610/#1349-class evidence gates remain; adapters return TRAINER_EVIDENCE_BLOCKED until cohort pins admit."
+    }
+  ],
+  "states": {
+    "BACKEND_RUNTIME": "UNCHANGED_BY_THIS_DIFF",
+    "MODEL_CAPABILITY": "RESEARCH_ADAPTER_ONLY_NO_PROMOTION",
+    "REPOSITORY_GOVERNANCE": "BRANCH_PR_REQUIRED",
+    "LIVE_GPT_EDITOR_SYNC": "NOT_ATTESTED"
+  }
+}

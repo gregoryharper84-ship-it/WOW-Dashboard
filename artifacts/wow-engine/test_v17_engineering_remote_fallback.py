@@ -110,7 +110,7 @@ class RemoteFallbackTests(unittest.TestCase):
                     "WOW_COPILOT_FALLBACK_REPOSITORY"):
             with self.subTest(key=key):
                 self.assertEqual(self.run_fallback({**ENV, key: ""})["status"],
-                                 "CURSOR_NOT_CONFIGURED")
+                                 "COPILOT_NOT_CONFIGURED")
                 self.assertEqual(self.api.calls, [])
         self.assertEqual(self.run_fallback({**ENV, "ALLOW_NEW_ASSIGNMENT": "false"})["status"],
                          "COPILOT_ADMISSION_NOT_AUTHORIZED")
@@ -119,7 +119,7 @@ class RemoteFallbackTests(unittest.TestCase):
     def test_default_zero_additional_api_spend_preserves_native_detection(self):
         result = self.run_fallback({})
         self.assertEqual(result["action"], "SURVIVAL")
-        self.assertEqual(result["status"], "CURSOR_NOT_CONFIGURED")
+        self.assertEqual(result["status"], "COPILOT_NOT_CONFIGURED")
         self.assertEqual(self.api.calls, [])
         root = Path(__file__).resolve().parents[2]
         dispatcher = (root / ".github/workflows/wow-v17-engineering-provider-dispatcher.yml").read_text()
@@ -129,6 +129,15 @@ class RemoteFallbackTests(unittest.TestCase):
         self.assertIn("name: Deterministic survival checks", dispatcher)
         self.assertIn("engineering_provider_failover.py survival-receipt", dispatcher)
         self.assertIn("vars.WOW_COPILOT_FALLBACK_ENABLED == 'true'", dispatcher)
+
+    def test_unbudgeted_fallback_writes_hold_without_api_spend_or_reservation(self):
+        result = self.run_fallback({
+            **ENV,
+            "WOW_COPILOT_FALLBACK_BUDGET_APPROVED": "false",
+        })
+        self.assertEqual(result["status"], "COPILOT_NOT_CONFIGURED")
+        self.assertEqual(self.api.calls, [])
+        self.assertEqual(self.api.launches, [])
 
     def test_wrong_branch_repo_sha_and_domain(self):
         for key, value in (("GITHUB_REF", "refs/heads/feature"),
@@ -209,13 +218,27 @@ class RemoteFallbackTests(unittest.TestCase):
         with self.assertRaisesRegex(remote.ProviderUnavailable, "^REMOTE_RESERVATION_INVALID$"):
             remote.assert_no_remote_writer(self.api.comments)
 
+    def test_invalid_cursor_reservation_branch_never_writes_ledger(self):
+        for branch in (None, "", " ", "main", "master", 1, "fix bad", "fix\nother"):
+            with self.subTest(branch=branch):
+                with self.assertRaisesRegex(remote.ProviderUnavailable, "^CURSOR_RESERVATION_BRANCH_INVALID$"):
+                    remote.reserve_cursor(
+                        self.api, [], incident="1021", main_sha=MAIN, pr_number=1948,
+                        pr_sha="b" * 40, cursor_agent_id="bc-12345678-1234-5678-1234-567812345678",
+                        worker_id="workflow:run:1", branch=branch,
+                    )
+                self.assertEqual(self.api.comments, [])
+
     def test_cursor_reservation_uses_shared_writer_ledger_and_holds_until_review(self):
         agent = "bc-12345678-1234-5678-1234-567812345678"
         comment_id, lease = remote.reserve_cursor(
             self.api, [], incident="1021", main_sha=MAIN, pr_number=1948,
             pr_sha="b" * 40, cursor_agent_id=agent, worker_id="workflow:run:1",
+            branch="fix/cursor",
         )
         self.assertEqual(comment_id, 55)
+        self.assertEqual(lease["branch"], "fix/cursor")
+        self.assertEqual(remote.reservations(self.api.comments)[0][1]["branch"], "fix/cursor")
         self.assertEqual(lease["provider"], "cursor")
         self.assertTrue(lease["hold"])
         with self.assertRaisesRegex(
@@ -228,6 +251,8 @@ class RemoteFallbackTests(unittest.TestCase):
         )
         self.assertEqual(run["status"], "CURSOR_AGENT_ENQUEUED")
         self.assertEqual(run["cursor_run_id"], "cursor-run-1")
+        self.assertEqual(run["branch"], "fix/cursor")
+        self.assertEqual(remote.reservations(self.api.comments)[0][1]["branch"], "fix/cursor")
         self.assertTrue(remote.reservations(self.api.comments)[0][1]["hold"])
         reconciled = remote.reconcile(self.api, self.api.comments, "1021")
         self.assertEqual(reconciled[0]["status"],
@@ -254,7 +279,7 @@ class RemoteFallbackTests(unittest.TestCase):
                 self.api, self.api.comments, incident="1021", main_sha=MAIN,
                 pr_number=1948, pr_sha="c" * 40,
                 cursor_agent_id="bc-87654321-4321-8765-4321-876543218765",
-                worker_id="workflow:run:2",
+                worker_id="workflow:run:2", branch="fix/cursor",
             )
 
     def test_actual_source_pr_requires_exact_repo_sha_and_independent_bot(self):
@@ -349,6 +374,21 @@ class RemoteFallbackTests(unittest.TestCase):
         claude = (root / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
         self.assertLess(claude.index("engineering_remote_fallback.py guard"),
                         claude.index("git switch --detach"))
+
+    def test_reconcile_identifies_failed_cursor_launch_requiring_negative_proof_and_release(self):
+        failed = remote.receipt(
+            "CURSOR_LAUNCH_RESERVED", provider="cursor", incident_id="101",
+            main_sha=MAIN, hold=True, pr_number="101",
+            pr_sha="d" * 40,
+            cursor_agent_id="bc-11111111-2222-3333-4444-555555555555",
+            cursor_run_id=None, worker_id="github-actions:800001:1",
+        )
+        comments = [{"id": 900001, "body": remote._body(failed)}]
+        observed = remote.reconcile(self.api, comments, "101")
+        self.assertEqual(
+            observed[0]["status"],
+            "CURSOR_FAILED_LAUNCH_REQUIRES_NEGATIVE_PROOF_AND_RELEASE",
+        )
 
 
 if __name__ == "__main__":

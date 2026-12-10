@@ -9,18 +9,37 @@
 /artifacts/flask-scoring-api/requirements.txt @gregoryharper84-ship-it
 /artifacts/wow-engine/requirements.txt @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_manifest.json @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_queue.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_incident_identity.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_effectiveness.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_failover.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_provider_worker_admission.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_inference_independence.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_gemini_headless.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_authorized_adoption.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_targeted_adoption_guard.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_hold_target.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_recovery_planner.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_remote_fallback.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_remote_writer_release.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_terminal_status_receipt.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/cursor_cloud_handoff.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_automation_pilot.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_automation_workflow.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/governance_dispatcher.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/governance_dispatcher_github.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/independent_release_checks.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/persistent_worker_safety.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_authenticated_worker_handoff.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_closure_gate.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_operational_lanes.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_protected_worker_adoption.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_receipt_bridge.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_specialist_agents.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_receipts.py @gregoryharper84-ship-it
 # Protected list mirrored from .github/workflows/wow-v17-existing-pr-governance-review.yml:
 /.github/workflows/wow-verify.yml @gregoryharper84-ship-it
 /.github/workflows/wow-engine-verify.yml @gregoryharper84-ship-it
@@ -38,3 +57,13 @@
 /.github/actions/wow-chatgpt-agent/* @gregoryharper84-ship-it
 /.github/actions/wow-claude-agent/* @gregoryharper84-ship-it
 /.github/CODEOWNERS @gregoryharper84-ship-it
+
+# Render production config (autoDeploy/checksPass): changing it can re-open the deploy path (#1663).
+/render.yaml @gregoryharper84-ship-it
+
+# Auto-computed governance trust-root dependencies: owner approval is required.
+/artifacts/wow-engine/github_actions_oidc.py @gregoryharper84-ship-it
+/artifacts/wow-engine/mcp_acceptance_auth.py @gregoryharper84-ship-it
+# Referenced by the AMRT resolver/bind steps in both protected engineering workers.
+/artifacts/wow-engine/v17/amrt_operating_loop.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/amrt_repair_binding.py @gregoryharper84-ship-it

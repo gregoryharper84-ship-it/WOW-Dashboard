@@ -1,0 +1,7251 @@
+{
+ "binding": {
+  "artifact_checksum": "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b",
+  "candidate_calibrator_method": "IDENTITY_RAW_PROBABILITY_V1",
+  "candidate_id": "d1b3acab-5d69-4b35-9beb-23cc2617a63f",
+  "cohort_role": "EVALUATION",
+  "league": "NCAAF",
+  "market_family": "OUTRIGHT_WINNER",
+  "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_60df3006e7113030_95b9969e143c",
+  "registration_id": "c8eab69f-6c3a-468d-98d0-f3688531f9f9",
+  "sport": "NCAAF"
+ },
+ "block": {
+  "bound_fit_used_block": false,
+  "captured_before_kickoff": false,
+  "corpus": {
+   "dataset_hash_matches_registered": true,
+   "export_sha256": "19078b0b6bbe61cb9213ea2f3125e1d045481973ebd5317aece2b7374bc3908d",
+   "games": 4483,
+   "source": "wow_ncaaf_training_games where created_at <= candidate.created_at, the columns of ncaaf_result_form_candidate._load_games, ordered by (event_start_time, official_event_id)",
+   "training_rows": 4001
+  },
+  "first_event_start": "2026-08-30T02:00:00+00:00",
+  "fit_dataset_hash": "60df3006e7113030210136d4bbadd90d3b572290627c5eb0c28ee4c7f5e8fc5b",
+  "index_end_exclusive": 4001,
+  "index_start": 3200,
+  "last_event_start": "2026-11-25T00:00:00+00:00",
+  "model_fit_used_block": false,
+  "n": 801,
+  "name": "CANDIDATE_CHRONOLOGICAL_UNTOUCHED_TEST_BLOCK",
+  "raw_brier": 0.17694144241673718,
+  "registered_raw_brier": 0.17694144241673718,
+  "registered_training_dataset_hash": "60df3006e7113030210136d4bbadd90d3b572290627c5eb0c28ee4c7f5e8fc5b"
+ },
+ "can_execute": false,
+ "holdout_replay_id": "NCAAF_HOLDOUT_REPLAY_V1",
+ "owner_decision": "GREG_2026_12_08_1958_UTC_HOLDOUT_REPLAY",
+ "probability_publishable": false,
+ "rows": [
+  {
+   "event_start_time_utc": "2026-08-30T02:00:00+00:00",
+   "official_event_id": "401862693",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4042869697132584,
+    "HOME": 0.5957130302867416
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-03T22:00:00+00:00",
+   "official_event_id": "401858423",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.14828012661095413,
+    "HOME": 0.8517198733890459
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-03T23:00:00+00:00",
+   "official_event_id": "401856767",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.010025107413238143,
+    "HOME": 0.9899748925867619
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-03T23:00:00+00:00",
+   "official_event_id": "401858204",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20597987281842622,
+    "HOME": 0.7940201271815738
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-03T23:00:00+00:00",
+   "official_event_id": "401864424",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.14722446990450389,
+    "HOME": 0.8527755300954961
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-03T23:00:00+00:00",
+   "official_event_id": "401866409",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.03862364029416543,
+    "HOME": 0.9613763597058346
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T00:00:00+00:00",
+   "official_event_id": "401856663",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.0025043928988720543,
+    "HOME": 0.997495607101128
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T00:00:00+00:00",
+   "official_event_id": "401856776",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2225285810303277,
+    "HOME": 0.7774714189696723
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T00:00:00+00:00",
+   "official_event_id": "401858422",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.020459730549842958,
+    "HOME": 0.979540269450157
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T01:00:00+00:00",
+   "official_event_id": "401856768",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.09554950370328108,
+    "HOME": 0.9044504962967189
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T01:00:00+00:00",
+   "official_event_id": "401858424",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21061370063143448,
+    "HOME": 0.7893862993685655
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T22:30:00+00:00",
+   "official_event_id": "401864495",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4975807890848861,
+    "HOME": 0.5024192109151139
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T23:00:00+00:00",
+   "official_event_id": "401858435",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.016002736486686264,
+    "HOME": 0.9839972635133137
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-04T23:00:00+00:00",
+   "official_event_id": "401866623",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.02972657062047157,
+    "HOME": 0.9702734293795284
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T00:00:00+00:00",
+   "official_event_id": "401856664",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.13792752583689893,
+    "HOME": 0.8620724741631011
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T00:00:00+00:00",
+   "official_event_id": "401856769",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.021479170727871977,
+    "HOME": 0.978520829272128
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T00:00:00+00:00",
+   "official_event_id": "401858429",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6577047010664452,
+    "HOME": 0.34229529893355487
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T01:00:00+00:00",
+   "official_event_id": "401858206",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7945834779074769,
+    "HOME": 0.20541652209252312
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T01:00:00+00:00",
+   "official_event_id": "401858436",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3475467985186582,
+    "HOME": 0.6524532014813418
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401856634",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1781770317673218,
+    "HOME": 0.8218229682326782
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401856778",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.401554965691435,
+    "HOME": 0.598445034308565
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401856780",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3317268470252047,
+    "HOME": 0.6682731529747953
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401858208",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.047662118809631226,
+    "HOME": 0.9523378811903688
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401858425",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23942905851730767,
+    "HOME": 0.7605709414826923
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401858430",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.44977569320183597,
+    "HOME": 0.550224306798164
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401861962",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.04796469674054871,
+    "HOME": 0.9520353032594513
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401862701",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.06497521144818541,
+    "HOME": 0.9350247885518146
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401866410",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.030348151435817372,
+    "HOME": 0.9696518485641826
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:00:00+00:00",
+   "official_event_id": "401869960",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19249413091935297,
+    "HOME": 0.807505869080647
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:30:00+00:00",
+   "official_event_id": "401858207",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3483861263577753,
+    "HOME": 0.6516138736422247
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:30:00+00:00",
+   "official_event_id": "401858432",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.044323417700377066,
+    "HOME": 0.9556765822996229
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T16:45:00+00:00",
+   "official_event_id": "401856665",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.11205919755755722,
+    "HOME": 0.8879408024424428
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T17:00:00+00:00",
+   "official_event_id": "401856659",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.0232989112639429,
+    "HOME": 0.9767010887360571
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T17:00:00+00:00",
+   "official_event_id": "401856779",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.028147957758135278,
+    "HOME": 0.9718520422418647
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T17:00:00+00:00",
+   "official_event_id": "401864496",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.009657868970204042,
+    "HOME": 0.990342131029796
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T18:00:00+00:00",
+   "official_event_id": "401862698",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.07310919385497683,
+    "HOME": 0.9268908061450232
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401856636",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4439866243039169,
+    "HOME": 0.5560133756960831
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401856666",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.003969374849135843,
+    "HOME": 0.9960306251508642
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401856667",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19431125384058479,
+    "HOME": 0.8056887461594152
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401856777",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2474995020304599,
+    "HOME": 0.7525004979695401
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401858209",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39046248680535456,
+    "HOME": 0.6095375131946454
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401858433",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19934668425203883,
+    "HOME": 0.8006533157479612
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401858434",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.14858913816254227,
+    "HOME": 0.8514108618374577
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401862694",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.03676199862113105,
+    "HOME": 0.963238001378869
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401862696",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.018925261049367537,
+    "HOME": 0.9810747389506325
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401864499",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.08691772600009806,
+    "HOME": 0.9130822739999019
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:30:00+00:00",
+   "official_event_id": "401866627",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.03959194087858142,
+    "HOME": 0.9604080591214186
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T19:45:00+00:00",
+   "official_event_id": "401856772",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.41988751824794845,
+    "HOME": 0.5801124817520515
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T20:15:00+00:00",
+   "official_event_id": "401856635",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.006606147994756673,
+    "HOME": 0.9933938520052433
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T20:15:00+00:00",
+   "official_event_id": "401858426",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2361825215547566,
+    "HOME": 0.7638174784452434
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T21:00:00+00:00",
+   "official_event_id": "401868356",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.016025748902752768,
+    "HOME": 0.9839742510972472
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T22:00:00+00:00",
+   "official_event_id": "401860878",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.43535207638258633,
+    "HOME": 0.5646479236174137
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T22:00:00+00:00",
+   "official_event_id": "401867973",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.008983002578445864,
+    "HOME": 0.9910169974215541
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401856668",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.11201379223235997,
+    "HOME": 0.88798620776764
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401856669",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.0629253313465713,
+    "HOME": 0.9370746686534287
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401856770",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.036922816158615035,
+    "HOME": 0.963077183841385
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401856771",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.022015869422406853,
+    "HOME": 0.9779841305775931
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401860880",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.07188719247393593,
+    "HOME": 0.9281128075260641
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401862695",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1883468888553591,
+    "HOME": 0.8116531111446409
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401862697",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.021640159764203193,
+    "HOME": 0.9783598402357968
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401862699",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20902961784310103,
+    "HOME": 0.790970382156899
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401867866",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.032234651829742944,
+    "HOME": 0.9677653481702571
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401868140",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.039455630104434536,
+    "HOME": 0.9605443698955655
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401868170",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.018303699822386332,
+    "HOME": 0.9816963001776137
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401868316",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.01761744284385458,
+    "HOME": 0.9823825571561454
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:00:00+00:00",
+   "official_event_id": "401870763",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.16082643887003434,
+    "HOME": 0.8391735611299657
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:30:00+00:00",
+   "official_event_id": "401856660",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.33833629676309995,
+    "HOME": 0.6616637032369
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:30:00+00:00",
+   "official_event_id": "401856662",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18001685596457062,
+    "HOME": 0.8199831440354294
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:30:00+00:00",
+   "official_event_id": "401858211",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.012090091761672639,
+    "HOME": 0.9879099082383274
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:30:00+00:00",
+   "official_event_id": "401858428",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.12727012851081232,
+    "HOME": 0.8727298714891877
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:30:00+00:00",
+   "official_event_id": "401869129",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.008568561997731816,
+    "HOME": 0.9914314380022682
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-05T23:45:00+00:00",
+   "official_event_id": "401856637",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.29340707595888604,
+    "HOME": 0.706592924041114
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T00:00:00+00:00",
+   "official_event_id": "401856775",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.013030765373309272,
+    "HOME": 0.9869692346266907
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T00:00:00+00:00",
+   "official_event_id": "401869142",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.031279143291419786,
+    "HOME": 0.9687208567085802
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T01:30:00+00:00",
+   "official_event_id": "401856773",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.03196498900774192,
+    "HOME": 0.9680350109922581
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T01:30:00+00:00",
+   "official_event_id": "401860879",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.019243593454135177,
+    "HOME": 0.9807564065458648
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T02:00:00+00:00",
+   "official_event_id": "401856774",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.035737710055672944,
+    "HOME": 0.9642622899443271
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T02:00:00+00:00",
+   "official_event_id": "401864497",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6516468601440032,
+    "HOME": 0.3483531398559968
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T02:00:00+00:00",
+   "official_event_id": "401864498",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.358684398415671,
+    "HOME": 0.641315601584329
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T02:30:00+00:00",
+   "official_event_id": "401858210",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.360221822262372,
+    "HOME": 0.639778177737628
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T02:30:00+00:00",
+   "official_event_id": "401864432",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6419169457574027,
+    "HOME": 0.35808305424259734
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T20:00:00+00:00",
+   "official_event_id": "401858437",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24853895231535172,
+    "HOME": 0.7514610476846483
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T23:30:00+00:00",
+   "official_event_id": "401856661",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3695937797938974,
+    "HOME": 0.6304062202061026
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-06T23:30:00+00:00",
+   "official_event_id": "401858438",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.179638904448008,
+    "HOME": 0.820361095551992
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-07T23:30:00+00:00",
+   "official_event_id": "401858212",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.480408983554533,
+    "HOME": 0.519591016445467
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-11T00:00:00+00:00",
+   "official_event_id": "401858213",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.015489080961698654,
+    "HOME": 0.9845109190383013
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-11T23:00:00+00:00",
+   "official_event_id": "401858215",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.013966355246599504,
+    "HOME": 0.9860336447534005
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-11T23:00:00+00:00",
+   "official_event_id": "401858220",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.02046030514938668,
+    "HOME": 0.9795396948506133
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-11T23:00:00+00:00",
+   "official_event_id": "401858222",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.038884499062578626,
+    "HOME": 0.9611155009374214
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-11T23:30:00+00:00",
+   "official_event_id": "401858214",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.47653663153371484,
+    "HOME": 0.5234633684662852
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T00:00:00+00:00",
+   "official_event_id": "401856678",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.49040846064180355,
+    "HOME": 0.5095915393581965
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401856679",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3152715815132764,
+    "HOME": 0.6847284184867236
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401856683",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2638483313944937,
+    "HOME": 0.7361516686055063
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401856781",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.303584223173073,
+    "HOME": 0.696415776826927
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401856782",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.8131044700596719,
+    "HOME": 0.18689552994032813
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401858218",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.009931103691621868,
+    "HOME": 0.9900688963083781
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401858221",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.43032952851842,
+    "HOME": 0.56967047148158
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401858224",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6243666641011181,
+    "HOME": 0.375633335898882
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401858439",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.025389747416107555,
+    "HOME": 0.9746102525838924
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401858442",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8422971202922148,
+    "HOME": 0.15770287970778518
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401862702",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.33512777386401305,
+    "HOME": 0.664872226135987
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401864571",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3867747972787624,
+    "HOME": 0.6132252027212376
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401866416",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.09878805588919026,
+    "HOME": 0.9012119441108097
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401867929",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.006429146593563084,
+    "HOME": 0.9935708534064369
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:00:00+00:00",
+   "official_event_id": "401868187",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.07430605478299279,
+    "HOME": 0.9256939452170072
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T16:45:00+00:00",
+   "official_event_id": "401856673",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18248692040091208,
+    "HOME": 0.8175130795990879
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T17:00:00+00:00",
+   "official_event_id": "401856791",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.06891641900204593,
+    "HOME": 0.9310835809979541
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T17:00:00+00:00",
+   "official_event_id": "401866415",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.04239184171350141,
+    "HOME": 0.9576081582864986
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T17:00:00+00:00",
+   "official_event_id": "401866417",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.15802074179859826,
+    "HOME": 0.8419792582014017
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T18:00:00+00:00",
+   "official_event_id": "401866413",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.07525161457155771,
+    "HOME": 0.9247483854284423
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401856674",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6951094232050047,
+    "HOME": 0.3048905767949953
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401856677",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3299658028877406,
+    "HOME": 0.6700341971122594
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401856785",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.12109849152044128,
+    "HOME": 0.8789015084795587
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401856790",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.45624466512280637,
+    "HOME": 0.5437553348771936
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401856810",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.37720846675506914,
+    "HOME": 0.6227915332449309
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401858216",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4066793757455025,
+    "HOME": 0.5933206242544975
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401858217",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.43932357716173265,
+    "HOME": 0.5606764228382674
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401858440",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4963873082608804,
+    "HOME": 0.5036126917391196
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401858444",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.44566043474382067,
+    "HOME": 0.5543395652561793
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401858446",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21387068118479302,
+    "HOME": 0.786129318815207
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401859184",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.10214635595287036,
+    "HOME": 0.8978536440471296
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401860884",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4901895885830081,
+    "HOME": 0.5098104114169919
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401862708",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2827931649339489,
+    "HOME": 0.7172068350660511
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401866412",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.07679486983710271,
+    "HOME": 0.9232051301628973
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:30:00+00:00",
+   "official_event_id": "401866419",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.016370423359975073,
+    "HOME": 0.9836295766400249
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T19:45:00+00:00",
+   "official_event_id": "401862705",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.45965057254342345,
+    "HOME": 0.5403494274565765
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T20:00:00+00:00",
+   "official_event_id": "401858223",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.009004311140798249,
+    "HOME": 0.9909956888592018
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T20:00:00+00:00",
+   "official_event_id": "401864506",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.08165377991112399,
+    "HOME": 0.918346220088876
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T20:15:00+00:00",
+   "official_event_id": "401856684",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.30241526143588493,
+    "HOME": 0.6975847385641151
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T21:30:00+00:00",
+   "official_event_id": "401856672",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.014862850278752116,
+    "HOME": 0.9851371497212479
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T22:00:00+00:00",
+   "official_event_id": "401860881",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4326602520161493,
+    "HOME": 0.5673397479838507
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T22:00:00+00:00",
+   "official_event_id": "401866414",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5718366467108381,
+    "HOME": 0.4281633532891619
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T22:00:00+00:00",
+   "official_event_id": "401866418",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39853041714994697,
+    "HOME": 0.601469582850053
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T22:30:00+00:00",
+   "official_event_id": "401866421",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.15648631367881105,
+    "HOME": 0.843513686321189
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401856680",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.02382576352358967,
+    "HOME": 0.9761742364764103
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401856681",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7036822211905522,
+    "HOME": 0.2963177788094478
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401856786",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.03710370992743539,
+    "HOME": 0.9628962900725646
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401858441",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3771625383550017,
+    "HOME": 0.6228374616449983
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401860882",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.07347748353864003,
+    "HOME": 0.92652251646136
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401862707",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4463062537584972,
+    "HOME": 0.5536937462415028
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401864503",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.02344614845723003,
+    "HOME": 0.97655385154277
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401864575",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.388656022693447,
+    "HOME": 0.611343977306553
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401869955",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.461004992942347,
+    "HOME": 0.538995007057653
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401871045",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2943751239561543,
+    "HOME": 0.7056248760438457
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:00:00+00:00",
+   "official_event_id": "401871046",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.08888614968605524,
+    "HOME": 0.9111138503139448
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:15:00+00:00",
+   "official_event_id": "401858443",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.43806986600140085,
+    "HOME": 0.5619301339985991
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:15:00+00:00",
+   "official_event_id": "401858447",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.011984369753255786,
+    "HOME": 0.9880156302467442
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401856682",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5398886269585474,
+    "HOME": 0.46011137304145255
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401856783",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5781013812750315,
+    "HOME": 0.42189861872496853
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401856788",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3764516517183041,
+    "HOME": 0.6235483482816959
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401858219",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26831261108745763,
+    "HOME": 0.7316873889125424
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401862703",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5313691824983316,
+    "HOME": 0.46863081750166835
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401867796",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24536952908779908,
+    "HOME": 0.7546304709122009
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:30:00+00:00",
+   "official_event_id": "401868008",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.07632339304183378,
+    "HOME": 0.9236766069581662
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:45:00+00:00",
+   "official_event_id": "401856671",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.27191292476659945,
+    "HOME": 0.7280870752334005
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-12T23:45:00+00:00",
+   "official_event_id": "401856676",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.0776355323529,
+    "HOME": 0.9223644676471
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T00:00:00+00:00",
+   "official_event_id": "401856789",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.003445271432094832,
+    "HOME": 0.9965547285679052
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T00:08:00+00:00",
+   "official_event_id": "401856784",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.012531935434825336,
+    "HOME": 0.9874680645651747
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T01:00:00+00:00",
+   "official_event_id": "401864504",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.014042905259767147,
+    "HOME": 0.9859570947402329
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T01:00:00+00:00",
+   "official_event_id": "401864505",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.02528457249734095,
+    "HOME": 0.974715427502659
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T02:00:00+00:00",
+   "official_event_id": "401864502",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3825555118415006,
+    "HOME": 0.6174444881584994
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T02:15:00+00:00",
+   "official_event_id": "401856670",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23978961242178942,
+    "HOME": 0.7602103875782106
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T02:30:00+00:00",
+   "official_event_id": "401860883",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2846770054714255,
+    "HOME": 0.7153229945285745
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T02:30:00+00:00",
+   "official_event_id": "401864500",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.07860466954751921,
+    "HOME": 0.9213953304524808
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T03:00:00+00:00",
+   "official_event_id": "401858445",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2949515676510318,
+    "HOME": 0.7050484323489682
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-13T03:59:00+00:00",
+   "official_event_id": "401864578",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5077315439289705,
+    "HOME": 0.4922684560710295
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-17T23:30:00+00:00",
+   "official_event_id": "401858225",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.34813665965620066,
+    "HOME": 0.6518633403437993
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-18T23:30:00+00:00",
+   "official_event_id": "401858226",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6350804677584347,
+    "HOME": 0.3649195322415652
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T00:00:00+00:00",
+   "official_event_id": "401856811",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26244341600923315,
+    "HOME": 0.7375565839907668
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T02:30:00+00:00",
+   "official_event_id": "401858455",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.00702582416754971,
+    "HOME": 0.9929741758324503
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T15:30:00+00:00",
+   "official_event_id": "401869940",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5260470266863873,
+    "HOME": 0.4739529733136127
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401856686",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7436442946783177,
+    "HOME": 0.2563557053216822
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401856792",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.37937141976535715,
+    "HOME": 0.6206285802346428
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401856798",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.30308361237063974,
+    "HOME": 0.6969163876293603
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401856812",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4836025282925369,
+    "HOME": 0.5163974717074631
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401858228",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.01223330907774256,
+    "HOME": 0.9877666909222574
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401858229",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.31493361996619884,
+    "HOME": 0.6850663800338012
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401858451",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21047770692759182,
+    "HOME": 0.7895222930724082
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401858454",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.03980698992222187,
+    "HOME": 0.9601930100777781
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401858456",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1559477593680345,
+    "HOME": 0.8440522406319655
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:00:00+00:00",
+   "official_event_id": "401860889",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4431503112277704,
+    "HOME": 0.5568496887722296
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:30:00+00:00",
+   "official_event_id": "401858460",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.36182534055668736,
+    "HOME": 0.6381746594433126
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T16:45:00+00:00",
+   "official_event_id": "401856695",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5005238969154455,
+    "HOME": 0.4994761030845545
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T17:00:00+00:00",
+   "official_event_id": "401864508",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.46806440706704544,
+    "HOME": 0.5319355929329546
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T18:00:00+00:00",
+   "official_event_id": "401858227",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.06212745158293009,
+    "HOME": 0.9378725484170699
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T18:00:00+00:00",
+   "official_event_id": "401858448",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.10268177245099042,
+    "HOME": 0.8973182275490096
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:00:00+00:00",
+   "official_event_id": "401862774",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.143320798607937,
+    "HOME": 0.856679201392063
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401856685",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26216444207064615,
+    "HOME": 0.7378355579293538
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401856694",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.260972196077778,
+    "HOME": 0.739027803922222
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401856797",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4237980519924771,
+    "HOME": 0.5762019480075229
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401856801",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.17528108612834747,
+    "HOME": 0.8247189138716525
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401858230",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.46684914011747103,
+    "HOME": 0.533150859882529
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401858233",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.017685152498364443,
+    "HOME": 0.9823148475016356
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401858450",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.12220685952221932,
+    "HOME": 0.8777931404777807
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401858457",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6560139418955981,
+    "HOME": 0.3439860581044019
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T19:30:00+00:00",
+   "official_event_id": "401860890",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.01669798512795817,
+    "HOME": 0.9833020148720418
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:00:00+00:00",
+   "official_event_id": "401858231",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.15623207361290514,
+    "HOME": 0.8437679263870949
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:00:00+00:00",
+   "official_event_id": "401858449",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26905751649517795,
+    "HOME": 0.730942483504822
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:00:00+00:00",
+   "official_event_id": "401858471",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.028084925481188017,
+    "HOME": 0.971915074518812
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:00:00+00:00",
+   "official_event_id": "401866422",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19863754954539448,
+    "HOME": 0.8013624504546055
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:00:00+00:00",
+   "official_event_id": "401867804",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3824522641032232,
+    "HOME": 0.6175477358967768
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:15:00+00:00",
+   "official_event_id": "401856691",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.33466611381102584,
+    "HOME": 0.6653338861889742
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T20:30:00+00:00",
+   "official_event_id": "401868317",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.1198235407507362,
+    "HOME": 0.8801764592492638
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T22:00:00+00:00",
+   "official_event_id": "401862710",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4763512737195288,
+    "HOME": 0.5236487262804712
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T22:00:00+00:00",
+   "official_event_id": "401862771",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3558640683798763,
+    "HOME": 0.6441359316201237
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T22:00:00+00:00",
+   "official_event_id": "401864574",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18219526025411392,
+    "HOME": 0.8178047397458861
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T22:30:00+00:00",
+   "official_event_id": "401871047",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6541675847424654,
+    "HOME": 0.3458324152575346
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401856687",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4128222681332534,
+    "HOME": 0.5871777318667466
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401856689",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3521199610970951,
+    "HOME": 0.6478800389029049
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401856800",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22731277268894523,
+    "HOME": 0.7726872273110548
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401856803",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.04596890725401537,
+    "HOME": 0.9540310927459846
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401861963",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5719795637952167,
+    "HOME": 0.4280204362047833
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401862772",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.02686408580381716,
+    "HOME": 0.9731359141961828
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401862773",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5330228968702109,
+    "HOME": 0.4669771031297891
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401862777",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.022999369254807833,
+    "HOME": 0.9770006307451922
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401864443",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.37544332643978806,
+    "HOME": 0.6245566735602119
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401866423",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39743479693489614,
+    "HOME": 0.6025652030651039
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401869948",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3241067976872123,
+    "HOME": 0.6758932023127877
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:00:00+00:00",
+   "official_event_id": "401870764",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.08381380217224899,
+    "HOME": 0.916186197827751
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:15:00+00:00",
+   "official_event_id": "401858452",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.08118679780280791,
+    "HOME": 0.9188132021971921
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:15:00+00:00",
+   "official_event_id": "401858459",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.015409167639384713,
+    "HOME": 0.9845908323606153
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401856688",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.32943340989364667,
+    "HOME": 0.6705665901063533
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401856690",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22857195562907218,
+    "HOME": 0.7714280443709278
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401856795",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6472541224050488,
+    "HOME": 0.35274587759495124
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401856796",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.35817292464390227,
+    "HOME": 0.6418270753560977
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401856802",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5643160303112693,
+    "HOME": 0.43568396968873074
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401858232",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.40754748822228803,
+    "HOME": 0.592452511777712
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:30:00+00:00",
+   "official_event_id": "401858453",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.0929552268011441,
+    "HOME": 0.9070447731988559
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-19T23:45:00+00:00",
+   "official_event_id": "401856692",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.09708168343216372,
+    "HOME": 0.9029183165678363
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T00:00:00+00:00",
+   "official_event_id": "401856693",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.282965864308685,
+    "HOME": 0.717034135691315
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T00:00:00+00:00",
+   "official_event_id": "401856799",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23817988465387274,
+    "HOME": 0.7618201153461273
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T00:00:00+00:00",
+   "official_event_id": "401862775",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.05342158477221526,
+    "HOME": 0.9465784152277847
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T00:00:00+00:00",
+   "official_event_id": "401862776",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.29749501356132935,
+    "HOME": 0.7025049864386707
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T02:00:00+00:00",
+   "official_event_id": "401860885",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.018229281237749917,
+    "HOME": 0.9817707187622501
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T02:00:00+00:00",
+   "official_event_id": "401860887",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.706792581747506,
+    "HOME": 0.29320741825249397
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T02:30:00+00:00",
+   "official_event_id": "401856793",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3525570112603488,
+    "HOME": 0.6474429887396512
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T02:30:00+00:00",
+   "official_event_id": "401864507",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6092393350134337,
+    "HOME": 0.3907606649865662
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T03:00:00+00:00",
+   "official_event_id": "401858458",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2703477387359309,
+    "HOME": 0.7296522612640691
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-20T03:00:00+00:00",
+   "official_event_id": "401860888",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5336599485182487,
+    "HOME": 0.4663400514817513
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-24T23:30:00+00:00",
+   "official_event_id": "401869941",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5867815610753722,
+    "HOME": 0.41321843892462784
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-25T20:00:00+00:00",
+   "official_event_id": "401862779",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.710294628507161,
+    "HOME": 0.289705371492839
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-25T23:00:00+00:00",
+   "official_event_id": "401858468",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.055813923008527166,
+    "HOME": 0.9441860769914728
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-25T23:00:00+00:00",
+   "official_event_id": "401862778",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5586871054984637,
+    "HOME": 0.44131289450153627
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T00:00:00+00:00",
+   "official_event_id": "401858461",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1751976794968455,
+    "HOME": 0.8248023205031545
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T02:30:00+00:00",
+   "official_event_id": "401858234",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6031595464926394,
+    "HOME": 0.3968404535073606
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401856704",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3683104543404684,
+    "HOME": 0.6316895456595316
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401856805",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1722464782888834,
+    "HOME": 0.8277535217111166
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401856813",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26897335779425613,
+    "HOME": 0.7310266422057439
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401858236",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.01800251100078598,
+    "HOME": 0.981997488999214
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401858242",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5418507143098212,
+    "HOME": 0.4581492856901788
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401858243",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2611873314185488,
+    "HOME": 0.7388126685814512
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401858465",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.15264724767968918,
+    "HOME": 0.8473527523203108
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401860893",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24579984608407102,
+    "HOME": 0.754200153915929
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401860896",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21635936830319813,
+    "HOME": 0.7836406316968019
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401864512",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6981741038386796,
+    "HOME": 0.3018258961613204
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:00:00+00:00",
+   "official_event_id": "401866425",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.564419283471743,
+    "HOME": 0.43558071652825703
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T16:45:00+00:00",
+   "official_event_id": "401864576",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5520801767845775,
+    "HOME": 0.4479198232154225
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T17:00:00+00:00",
+   "official_event_id": "401866427",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.04988511379537208,
+    "HOME": 0.9501148862046279
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T17:30:00+00:00",
+   "official_event_id": "401858462",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.39141141074226105,
+    "HOME": 0.608588589257739
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T18:00:00+00:00",
+   "official_event_id": "401858467",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8696694607073261,
+    "HOME": 0.1303305392926739
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T18:00:00+00:00",
+   "official_event_id": "401864511",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5246304457908055,
+    "HOME": 0.4753695542091945
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:00:00+00:00",
+   "official_event_id": "401858237",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.018413179042702343,
+    "HOME": 0.9815868209572977
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:00:00+00:00",
+   "official_event_id": "401864510",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3852884846045116,
+    "HOME": 0.6147115153954884
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401856699",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6329115693256739,
+    "HOME": 0.367088430674326
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401856700",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2239303603661712,
+    "HOME": 0.7760696396338288
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401856815",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4447875656788304,
+    "HOME": 0.5552124343211696
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401856816",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5527873541520973,
+    "HOME": 0.44721264584790266
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401858244",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.06734847055937643,
+    "HOME": 0.9326515294406236
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401858463",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2928221114168208,
+    "HOME": 0.7071778885831792
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401860897",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6087883347586815,
+    "HOME": 0.39121166524131845
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401861970",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3802078546308705,
+    "HOME": 0.6197921453691295
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401864579",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.40346758871569244,
+    "HOME": 0.5965324112843076
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401866426",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.04194932901543791,
+    "HOME": 0.9580506709845621
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T19:30:00+00:00",
+   "official_event_id": "401868188",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.11040232010833839,
+    "HOME": 0.8895976798916616
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T20:00:00+00:00",
+   "official_event_id": "401856806",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4390163731501422,
+    "HOME": 0.5609836268498578
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T20:00:00+00:00",
+   "official_event_id": "401862781",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.008717945469320254,
+    "HOME": 0.9912820545306797
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T20:15:00+00:00",
+   "official_event_id": "401856698",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.35864375717791896,
+    "HOME": 0.641356242822081
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T21:00:00+00:00",
+   "official_event_id": "401858464",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5974773524356554,
+    "HOME": 0.4025226475643447
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T21:00:00+00:00",
+   "official_event_id": "401858466",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.1664734207170755,
+    "HOME": 0.8335265792829245
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T21:00:00+00:00",
+   "official_event_id": "401862785",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5368939994455116,
+    "HOME": 0.46310600055448836
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T22:00:00+00:00",
+   "official_event_id": "401858239",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3197869153290376,
+    "HOME": 0.6802130846709624
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T22:00:00+00:00",
+   "official_event_id": "401860892",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.10267375010821789,
+    "HOME": 0.8973262498917821
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T22:00:00+00:00",
+   "official_event_id": "401867909",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.058390747808356736,
+    "HOME": 0.9416092521916433
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T22:00:00+00:00",
+   "official_event_id": "401869961",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6919427804931135,
+    "HOME": 0.3080572195068864
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T22:30:00+00:00",
+   "official_event_id": "401858238",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.16589951691146843,
+    "HOME": 0.8341004830885316
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T22:30:00+00:00",
+   "official_event_id": "401862780",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.744867762626243,
+    "HOME": 0.25513223737375706
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:00:00+00:00",
+   "official_event_id": "401856696",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2359870248295911,
+    "HOME": 0.7640129751704089
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:00:00+00:00",
+   "official_event_id": "401856814",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5488256050523952,
+    "HOME": 0.4511743949476048
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:00:00+00:00",
+   "official_event_id": "401856881",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3696567456813964,
+    "HOME": 0.6303432543186036
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:00:00+00:00",
+   "official_event_id": "401862784",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18486184480636347,
+    "HOME": 0.8151381551936365
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:00:00+00:00",
+   "official_event_id": "401869931",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3465726313663372,
+    "HOME": 0.6534273686336628
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:00:00+00:00",
+   "official_event_id": "401871048",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2489921629335401,
+    "HOME": 0.7510078370664599
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:30:00+00:00",
+   "official_event_id": "401856702",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3953474016934496,
+    "HOME": 0.6046525983065504
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:30:00+00:00",
+   "official_event_id": "401856804",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.41427165287818946,
+    "HOME": 0.5857283471218105
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:30:00+00:00",
+   "official_event_id": "401858469",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5617118408449677,
+    "HOME": 0.4382881591550323
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:30:00+00:00",
+   "official_event_id": "401860894",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5862805442540977,
+    "HOME": 0.41371945574590224
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:30:00+00:00",
+   "official_event_id": "401862783",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.015699299685706047,
+    "HOME": 0.984300700314294
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:30:00+00:00",
+   "official_event_id": "401864572",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3913399917359327,
+    "HOME": 0.6086600082640673
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-26T23:45:00+00:00",
+   "official_event_id": "401856703",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5597858877207474,
+    "HOME": 0.44021411227925256
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T00:00:00+00:00",
+   "official_event_id": "401856697",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2906662427657619,
+    "HOME": 0.7093337572342381
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T00:00:00+00:00",
+   "official_event_id": "401862782",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6382497969653353,
+    "HOME": 0.36175020303466465
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T01:00:00+00:00",
+   "official_event_id": "401858241",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.11345212308688346,
+    "HOME": 0.8865478769131165
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T01:00:00+00:00",
+   "official_event_id": "401860895",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.608999711867149,
+    "HOME": 0.39100028813285104
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T01:00:00+00:00",
+   "official_event_id": "401866429",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.33069490098065435,
+    "HOME": 0.6693050990193457
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T02:00:00+00:00",
+   "official_event_id": "401860891",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22109910466129878,
+    "HOME": 0.7789008953387012
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T02:30:00+00:00",
+   "official_event_id": "401858240",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6739209798868188,
+    "HOME": 0.32607902011318124
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T02:30:00+00:00",
+   "official_event_id": "401864509",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6920120228127435,
+    "HOME": 0.3079879771872564
+   }
+  },
+  {
+   "event_start_time_utc": "2026-09-27T03:00:00+00:00",
+   "official_event_id": "401858470",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.330560188626156,
+    "HOME": 0.669439811373844
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-02T00:00:00+00:00",
+   "official_event_id": "401871049",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5594595997743375,
+    "HOME": 0.4405404002256625
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-02T01:00:00+00:00",
+   "official_event_id": "401862786",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6720467470176908,
+    "HOME": 0.32795325298230915
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-02T23:00:00+00:00",
+   "official_event_id": "401858245",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4945669894615853,
+    "HOME": 0.5054330105384147
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-02T23:00:00+00:00",
+   "official_event_id": "401871050",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6904651827258137,
+    "HOME": 0.30953481727418636
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T00:00:00+00:00",
+   "official_event_id": "401858476",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.7778357935437569,
+    "HOME": 0.22216420645624313
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T15:00:00+00:00",
+   "official_event_id": "401862787",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8269575472912165,
+    "HOME": 0.17304245270878346
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401856707",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6976416210134748,
+    "HOME": 0.3023583789865252
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401856807",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2543298207290666,
+    "HOME": 0.7456701792709334
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401856819",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5362928011792489,
+    "HOME": 0.46370719882075107
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401856822",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3100927979472228,
+    "HOME": 0.6899072020527772
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401858246",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.16950441542516104,
+    "HOME": 0.830495584574839
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401858250",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7013561634221124,
+    "HOME": 0.2986438365778877
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401858251",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23162226051851453,
+    "HOME": 0.7683777394814855
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401858252",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3932699429163209,
+    "HOME": 0.6067300570836791
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401858474",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5910329248961614,
+    "HOME": 0.40896707510383856
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:00:00+00:00",
+   "official_event_id": "401862791",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.36707953433585094,
+    "HOME": 0.6329204656641491
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:30:00+00:00",
+   "official_event_id": "401858479",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.30366510768103083,
+    "HOME": 0.6963348923189692
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T16:45:00+00:00",
+   "official_event_id": "401856705",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.12702813171430238,
+    "HOME": 0.8729718682856976
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T17:00:00+00:00",
+   "official_event_id": "401866432",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.43018076981353326,
+    "HOME": 0.5698192301864667
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T18:00:00+00:00",
+   "official_event_id": "401866431",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7842237619424761,
+    "HOME": 0.21577623805752388
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401856708",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.33697228157511094,
+    "HOME": 0.6630277184248891
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401856710",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20443646308938246,
+    "HOME": 0.7955635369106175
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401858247",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.30757308318809584,
+    "HOME": 0.6924269168119042
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401858248",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5308729232112432,
+    "HOME": 0.46912707678875676
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401858253",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2874675227700917,
+    "HOME": 0.7125324772299083
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401858473",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6782867495666873,
+    "HOME": 0.3217132504333126
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401862793",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.03276208522678836,
+    "HOME": 0.9672379147732116
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401864515",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2627798135280819,
+    "HOME": 0.7372201864719181
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401866430",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3622109506344928,
+    "HOME": 0.6377890493655072
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401866433",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6470943664795016,
+    "HOME": 0.3529056335204984
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401866434",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8051083303210149,
+    "HOME": 0.19489166967898508
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401866477",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.31473799294661675,
+    "HOME": 0.6852620070533832
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:30:00+00:00",
+   "official_event_id": "401869956",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5476657652465262,
+    "HOME": 0.45233423475347384
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T19:45:00+00:00",
+   "official_event_id": "401869962",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1912148958939036,
+    "HOME": 0.8087851041060964
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T20:00:00+00:00",
+   "official_event_id": "401858475",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3920707295271274,
+    "HOME": 0.6079292704728726
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T20:00:00+00:00",
+   "official_event_id": "401864514",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3341746490027143,
+    "HOME": 0.6658253509972857
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T20:15:00+00:00",
+   "official_event_id": "401856709",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3491821377036409,
+    "HOME": 0.6508178622963591
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T20:15:00+00:00",
+   "official_event_id": "401858472",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.19631765757839936,
+    "HOME": 0.8036823424216006
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T22:00:00+00:00",
+   "official_event_id": "401860899",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5901671156096239,
+    "HOME": 0.40983288439037613
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T22:00:00+00:00",
+   "official_event_id": "401862790",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.017459227254722487,
+    "HOME": 0.9825407727452775
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:00:00+00:00",
+   "official_event_id": "401856711",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2963705945738144,
+    "HOME": 0.7036294054261856
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:00:00+00:00",
+   "official_event_id": "401856818",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3810391504215832,
+    "HOME": 0.6189608495784168
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:00:00+00:00",
+   "official_event_id": "401862788",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6713460419032153,
+    "HOME": 0.3286539580967847
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:00:00+00:00",
+   "official_event_id": "401869942",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.466616815014531,
+    "HOME": 0.533383184985469
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:00:00+00:00",
+   "official_event_id": "401871089",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.1416591755308233,
+    "HOME": 0.8583408244691767
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:30:00+00:00",
+   "official_event_id": "401856821",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.741419814544715,
+    "HOME": 0.25858018545528505
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:30:00+00:00",
+   "official_event_id": "401858249",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.48129135210622176,
+    "HOME": 0.5187086478937782
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:30:00+00:00",
+   "official_event_id": "401858478",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4110024014212973,
+    "HOME": 0.5889975985787027
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:30:00+00:00",
+   "official_event_id": "401860898",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21377602407299867,
+    "HOME": 0.7862239759270013
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:30:00+00:00",
+   "official_event_id": "401862792",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.23821395565625203,
+    "HOME": 0.761786044343748
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:30:00+00:00",
+   "official_event_id": "401869842",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5498331976813008,
+    "HOME": 0.4501668023186992
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-03T23:45:00+00:00",
+   "official_event_id": "401856706",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.009603811992987876,
+    "HOME": 0.9903961880070121
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T00:00:00+00:00",
+   "official_event_id": "401858477",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6757791764860939,
+    "HOME": 0.32422082351390613
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T00:00:00+00:00",
+   "official_event_id": "401869932",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.29830581992729244,
+    "HOME": 0.7016941800727076
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T01:30:00+00:00",
+   "official_event_id": "401860921",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.47855997804704864,
+    "HOME": 0.5214400219529514
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T02:30:00+00:00",
+   "official_event_id": "401856817",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4489971597953296,
+    "HOME": 0.5510028402046704
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T02:30:00+00:00",
+   "official_event_id": "401860900",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.522465476261536,
+    "HOME": 0.47753452373846395
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T03:00:00+00:00",
+   "official_event_id": "401856820",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4217223490082197,
+    "HOME": 0.5782776509917803
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-04T03:59:00+00:00",
+   "official_event_id": "401864513",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5464494405651509,
+    "HOME": 0.4535505594348491
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-07T00:00:00+00:00",
+   "official_event_id": "401871090",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23211238305645776,
+    "HOME": 0.7678876169435422
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-07T23:00:00+00:00",
+   "official_event_id": "401871051",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6699571193638105,
+    "HOME": 0.3300428806361895
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-07T23:30:00+00:00",
+   "official_event_id": "401871066",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5057288170414522,
+    "HOME": 0.49427118295854783
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-08T23:00:00+00:00",
+   "official_event_id": "401870766",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20956749645632566,
+    "HOME": 0.7904325035436743
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-08T23:00:00+00:00",
+   "official_event_id": "401871052",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20910698745690903,
+    "HOME": 0.790893012543091
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-08T23:30:00+00:00",
+   "official_event_id": "401862794",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.35525054808749645,
+    "HOME": 0.6447494519125035
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-08T23:30:00+00:00",
+   "official_event_id": "401869933",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6346057561148887,
+    "HOME": 0.3653942438851113
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-09T23:00:00+00:00",
+   "official_event_id": "401858254",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39159892616351877,
+    "HOME": 0.6084010738364812
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T01:00:00+00:00",
+   "official_event_id": "401858487",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.37954406426300946,
+    "HOME": 0.6204559357369905
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T01:00:00+00:00",
+   "official_event_id": "401860922",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5660197320571192,
+    "HOME": 0.43398026794288086
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T01:00:00+00:00",
+   "official_event_id": "401864519",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3662991377066108,
+    "HOME": 0.6337008622933892
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T02:15:00+00:00",
+   "official_event_id": "401856826",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4128795295740545,
+    "HOME": 0.5871204704259455
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401856716",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.42436637270700184,
+    "HOME": 0.5756336272929982
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401856823",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5209159036829691,
+    "HOME": 0.47908409631703086
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401856824",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5942272459115756,
+    "HOME": 0.4057727540884244
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401858256",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.36733645647372826,
+    "HOME": 0.6326635435262717
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401858260",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3840083811005308,
+    "HOME": 0.6159916188994692
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401858481",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5947458482256738,
+    "HOME": 0.4052541517743263
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401862795",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4454984420141671,
+    "HOME": 0.5545015579858329
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:00:00+00:00",
+   "official_event_id": "401866436",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2748513517342118,
+    "HOME": 0.7251486482657882
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:30:00+00:00",
+   "official_event_id": "401858482",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3097173610274333,
+    "HOME": 0.6902826389725667
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T16:45:00+00:00",
+   "official_event_id": "401856714",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.45905402351553826,
+    "HOME": 0.5409459764844617
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T17:00:00+00:00",
+   "official_event_id": "401862797",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2397192586681277,
+    "HOME": 0.7602807413318723
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T17:00:00+00:00",
+   "official_event_id": "401869843",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.373604682799648,
+    "HOME": 0.626395317200352
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T18:00:00+00:00",
+   "official_event_id": "401866440",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7563125646516866,
+    "HOME": 0.2436874353483134
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401856717",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6444003997844296,
+    "HOME": 0.35559960021557036
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401856718",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6835945299244693,
+    "HOME": 0.31640547007553066
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401856825",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2398411771554123,
+    "HOME": 0.7601588228445877
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401858255",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5277413368018546,
+    "HOME": 0.4722586631981453
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401858257",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.057837226498110184,
+    "HOME": 0.9421627735018898
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401858259",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4783601579836775,
+    "HOME": 0.5216398420163225
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401858480",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6395195092755757,
+    "HOME": 0.36048049072442434
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401858484",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.14479202213555498,
+    "HOME": 0.855207977864445
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401862796",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.13901407604012095,
+    "HOME": 0.860985923959879
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401862799",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26873063214195225,
+    "HOME": 0.7312693678580477
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401866435",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5681731769051601,
+    "HOME": 0.4318268230948399
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401866437",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.228105118947731,
+    "HOME": 0.771894881052269
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401866438",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24005479043622435,
+    "HOME": 0.7599452095637756
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:30:00+00:00",
+   "official_event_id": "401866439",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20969328499694007,
+    "HOME": 0.7903067150030599
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T19:45:00+00:00",
+   "official_event_id": "401861964",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6137794024293822,
+    "HOME": 0.3862205975706178
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T20:15:00+00:00",
+   "official_event_id": "401856713",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6984233115046626,
+    "HOME": 0.30157668849533736
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T20:15:00+00:00",
+   "official_event_id": "401858483",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.11613898676668011,
+    "HOME": 0.8838610132333199
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T22:00:00+00:00",
+   "official_event_id": "401860902",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3696038289301653,
+    "HOME": 0.6303961710698347
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:00:00+00:00",
+   "official_event_id": "401856715",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.613974863963148,
+    "HOME": 0.38602513603685196
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:00:00+00:00",
+   "official_event_id": "401862798",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19442455579961881,
+    "HOME": 0.8055754442003812
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:00:00+00:00",
+   "official_event_id": "401864517",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4344780200083648,
+    "HOME": 0.5655219799916352
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:00:00+00:00",
+   "official_event_id": "401864518",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.43177271023804176,
+    "HOME": 0.5682272897619582
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:00:00+00:00",
+   "official_event_id": "401869943",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3506074872126017,
+    "HOME": 0.6493925127873983
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:30:00+00:00",
+   "official_event_id": "401856712",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.46635290665235685,
+    "HOME": 0.5336470933476432
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:30:00+00:00",
+   "official_event_id": "401858258",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4301156180587591,
+    "HOME": 0.5698843819412409
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:30:00+00:00",
+   "official_event_id": "401858485",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2861762495255481,
+    "HOME": 0.7138237504744519
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:30:00+00:00",
+   "official_event_id": "401864516",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.534890519958287,
+    "HOME": 0.46510948004171304
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:30:00+00:00",
+   "official_event_id": "401869949",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7210254662416176,
+    "HOME": 0.2789745337583825
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-10T23:30:00+00:00",
+   "official_event_id": "401869965",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5159810949329071,
+    "HOME": 0.48401890506709283
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-11T00:00:00+00:00",
+   "official_event_id": "401856827",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.25058853503951994,
+    "HOME": 0.7494114649604801
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-11T00:00:00+00:00",
+   "official_event_id": "401858486",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.7024499505499725,
+    "HOME": 0.2975500494500275
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-11T02:30:00+00:00",
+   "official_event_id": "401856808",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3465548516422995,
+    "HOME": 0.6534451483577005
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-11T02:30:00+00:00",
+   "official_event_id": "401860901",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.46457009831803964,
+    "HOME": 0.5354299016819604
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-13T23:00:00+00:00",
+   "official_event_id": "401871067",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3744990861507609,
+    "HOME": 0.6255009138492391
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-14T00:00:00+00:00",
+   "official_event_id": "401871053",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24304276785653744,
+    "HOME": 0.7569572321434626
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-14T23:30:00+00:00",
+   "official_event_id": "401871054",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.47684952042003304,
+    "HOME": 0.523150479579967
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-15T00:00:00+00:00",
+   "official_event_id": "401871068",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.655618671219897,
+    "HOME": 0.34438132878010297
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-15T23:30:00+00:00",
+   "official_event_id": "401862800",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.600695729241594,
+    "HOME": 0.3993042707584061
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-15T23:30:00+00:00",
+   "official_event_id": "401869950",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.42615004211379215,
+    "HOME": 0.5738499578862079
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-16T00:00:00+00:00",
+   "official_event_id": "401860923",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22750512608146845,
+    "HOME": 0.7724948739185316
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-16T23:30:00+00:00",
+   "official_event_id": "401862801",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4654047816872149,
+    "HOME": 0.5345952183127851
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T00:00:00+00:00",
+   "official_event_id": "401858493",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7531961487834373,
+    "HOME": 0.24680385121656262
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T00:00:00+00:00",
+   "official_event_id": "401869844",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.514051995302494,
+    "HOME": 0.48594800469750593
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401856720",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24007179151703284,
+    "HOME": 0.7599282084829672
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401856724",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.22288248690467294,
+    "HOME": 0.7771175130953271
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401856829",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5046344422093775,
+    "HOME": 0.4953655577906225
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401856830",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.32004865214762523,
+    "HOME": 0.6799513478523748
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401858261",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.012068135371364641,
+    "HOME": 0.9879318646286354
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401858267",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5850323384735984,
+    "HOME": 0.41496766152640163
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401858268",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.194890197136944,
+    "HOME": 0.805109802863056
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401858488",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5886560393506048,
+    "HOME": 0.4113439606493952
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401858491",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5109359741373469,
+    "HOME": 0.489064025862653
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401862802",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2910142567264503,
+    "HOME": 0.7089857432735497
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401866441",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.29414324991655394,
+    "HOME": 0.7058567500834461
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:00:00+00:00",
+   "official_event_id": "401869957",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.12379555426673017,
+    "HOME": 0.8762044457332698
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T16:30:00+00:00",
+   "official_event_id": "401858489",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.38105596467576164,
+    "HOME": 0.6189440353242384
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T17:00:00+00:00",
+   "official_event_id": "401856725",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.015145222597036767,
+    "HOME": 0.9848547774029632
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T17:00:00+00:00",
+   "official_event_id": "401862803",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.32194778912964706,
+    "HOME": 0.678052210870353
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T17:00:00+00:00",
+   "official_event_id": "401866442",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21871019957959004,
+    "HOME": 0.78128980042041
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T17:30:00+00:00",
+   "official_event_id": "401866443",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5205586097659085,
+    "HOME": 0.47944139023409155
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401856719",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.15857755963954168,
+    "HOME": 0.8414224403604583
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401856721",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3082786932445961,
+    "HOME": 0.6917213067554039
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401856723",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.404369788711177,
+    "HOME": 0.595630211288823
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401856828",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22432569922802625,
+    "HOME": 0.7756743007719737
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401858264",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4031785920986324,
+    "HOME": 0.5968214079013676
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401858266",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.33562024921151157,
+    "HOME": 0.6643797507884884
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401858490",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.41987202631901244,
+    "HOME": 0.5801279736809876
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401864522",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.45371655756641516,
+    "HOME": 0.5462834424335848
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401864524",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4251558172370745,
+    "HOME": 0.5748441827629255
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401866444",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6703180886765538,
+    "HOME": 0.3296819113234462
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T19:30:00+00:00",
+   "official_event_id": "401866478",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21949307980821975,
+    "HOME": 0.7805069201917803
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T20:30:00+00:00",
+   "official_event_id": "401862805",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.41818451735262296,
+    "HOME": 0.581815482647377
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T21:00:00+00:00",
+   "official_event_id": "401869966",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4418351831512868,
+    "HOME": 0.5581648168487132
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T22:00:00+00:00",
+   "official_event_id": "401860903",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.41753953786771414,
+    "HOME": 0.5824604621322859
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:00:00+00:00",
+   "official_event_id": "401856726",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4688135857741371,
+    "HOME": 0.5311864142258629
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:00:00+00:00",
+   "official_event_id": "401856832",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4840340919339854,
+    "HOME": 0.5159659080660146
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:00:00+00:00",
+   "official_event_id": "401858263",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2954966803362239,
+    "HOME": 0.7045033196637761
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:00:00+00:00",
+   "official_event_id": "401862806",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.15818161113508078,
+    "HOME": 0.8418183888649192
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:00:00+00:00",
+   "official_event_id": "401864520",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20227609494367793,
+    "HOME": 0.7977239050563221
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:00:00+00:00",
+   "official_event_id": "401869934",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.48716714662943894,
+    "HOME": 0.5128328533705611
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:30:00+00:00",
+   "official_event_id": "401856722",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.29129607506093047,
+    "HOME": 0.7087039249390695
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:30:00+00:00",
+   "official_event_id": "401856809",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6680204691344086,
+    "HOME": 0.3319795308655914
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:30:00+00:00",
+   "official_event_id": "401856831",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3483239660336779,
+    "HOME": 0.6516760339663221
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:30:00+00:00",
+   "official_event_id": "401858262",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18420576493092977,
+    "HOME": 0.8157942350690702
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:30:00+00:00",
+   "official_event_id": "401858265",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6135022041345282,
+    "HOME": 0.3864977958654719
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-17T23:30:00+00:00",
+   "official_event_id": "401858494",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4263324061266158,
+    "HOME": 0.5736675938733842
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T00:00:00+00:00",
+   "official_event_id": "401862804",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3310048898002296,
+    "HOME": 0.6689951101997704
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T00:00:00+00:00",
+   "official_event_id": "401871091",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6467901496026573,
+    "HOME": 0.3532098503973426
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T01:00:00+00:00",
+   "official_event_id": "401864523",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6093796539649768,
+    "HOME": 0.39062034603502316
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T02:00:00+00:00",
+   "official_event_id": "401866445",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7697659064703432,
+    "HOME": 0.23023409352965685
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T02:15:00+00:00",
+   "official_event_id": "401856833",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7727332040566541,
+    "HOME": 0.22726679594334592
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T02:30:00+00:00",
+   "official_event_id": "401858269",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.47679732296588284,
+    "HOME": 0.5232026770341172
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T02:30:00+00:00",
+   "official_event_id": "401860904",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.578600267572096,
+    "HOME": 0.42139973242790396
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T02:30:00+00:00",
+   "official_event_id": "401864521",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5203719638951814,
+    "HOME": 0.4796280361048186
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-18T03:00:00+00:00",
+   "official_event_id": "401858492",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18401214003485566,
+    "HOME": 0.8159878599651443
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-20T23:00:00+00:00",
+   "official_event_id": "401871055",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.43471963018420656,
+    "HOME": 0.5652803698157934
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-20T23:00:00+00:00",
+   "official_event_id": "401871069",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4086954359275562,
+    "HOME": 0.5913045640724438
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-20T23:30:00+00:00",
+   "official_event_id": "401871092",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.511986557843582,
+    "HOME": 0.48801344215641795
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-22T00:00:00+00:00",
+   "official_event_id": "401871070",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5375466360783989,
+    "HOME": 0.4624533639216011
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-22T23:00:00+00:00",
+   "official_event_id": "401869845",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6898650773555282,
+    "HOME": 0.3101349226444718
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-22T23:00:00+00:00",
+   "official_event_id": "401871056",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6880597582691337,
+    "HOME": 0.3119402417308664
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-22T23:30:00+00:00",
+   "official_event_id": "401862807",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3102707710076501,
+    "HOME": 0.6897292289923499
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-23T23:00:00+00:00",
+   "official_event_id": "401858271",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5748042702360737,
+    "HOME": 0.4251957297639263
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-23T23:00:00+00:00",
+   "official_event_id": "401861965",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.18222960646643827,
+    "HOME": 0.8177703935335617
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T00:30:00+00:00",
+   "official_event_id": "401862808",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.682747051986389,
+    "HOME": 0.31725294801361104
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T01:00:00+00:00",
+   "official_event_id": "401864525",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5907504575379967,
+    "HOME": 0.40924954246200335
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T02:30:00+00:00",
+   "official_event_id": "401858272",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.719914973776905,
+    "HOME": 0.28008502622309495
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401856728",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5708982932188371,
+    "HOME": 0.42910170678116283
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401856840",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5598252323611463,
+    "HOME": 0.4401747676388537
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401856841",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2756635165776389,
+    "HOME": 0.7243364834223611
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401858270",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2018190075311007,
+    "HOME": 0.7981809924688993
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401858274",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2813371119647128,
+    "HOME": 0.7186628880352872
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401858496",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.38092828669738255,
+    "HOME": 0.6190717133026175
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401858498",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4405986963887528,
+    "HOME": 0.5594013036112472
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401862809",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.34665832250756656,
+    "HOME": 0.6533416774924334
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T16:00:00+00:00",
+   "official_event_id": "401866450",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2415912805690451,
+    "HOME": 0.7584087194309549
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T17:00:00+00:00",
+   "official_event_id": "401856834",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39206276742253143,
+    "HOME": 0.6079372325774686
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T17:00:00+00:00",
+   "official_event_id": "401866446",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5611533092532031,
+    "HOME": 0.43884669074679694
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T17:00:00+00:00",
+   "official_event_id": "401866476",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5942658630516322,
+    "HOME": 0.4057341369483678
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:00:00+00:00",
+   "official_event_id": "401858495",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6372559268805268,
+    "HOME": 0.3627440731194732
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401856727",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.28883155749705014,
+    "HOME": 0.7111684425029499
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401856730",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5755986835245944,
+    "HOME": 0.4244013164754056
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401856731",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6005115285453493,
+    "HOME": 0.3994884714546508
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401856835",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4003547827688414,
+    "HOME": 0.5996452172311586
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401858273",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3518704300484615,
+    "HOME": 0.6481295699515385
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401858497",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4477821664503604,
+    "HOME": 0.5522178335496396
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401858499",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.29750805073592157,
+    "HOME": 0.7024919492640784
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401862810",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.48379705041890486,
+    "HOME": 0.5162029495810951
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401864526",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3659630681951406,
+    "HOME": 0.6340369318048594
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401866447",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.34084002897096466,
+    "HOME": 0.6591599710290353
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:30:00+00:00",
+   "official_event_id": "401866448",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4022078451716884,
+    "HOME": 0.5977921548283116
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T19:45:00+00:00",
+   "official_event_id": "401856839",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6277452596226567,
+    "HOME": 0.37225474037734335
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T20:00:00+00:00",
+   "official_event_id": "401866449",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.251231180192103,
+    "HOME": 0.748768819807897
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T20:00:00+00:00",
+   "official_event_id": "401871094",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.16631275182071448,
+    "HOME": 0.8336872481792855
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T21:00:00+00:00",
+   "official_event_id": "401864528",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6085713689936212,
+    "HOME": 0.39142863100637876
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T21:00:00+00:00",
+   "official_event_id": "401869967",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6393374861136225,
+    "HOME": 0.36066251388637754
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T21:00:00+00:00",
+   "official_event_id": "401871093",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4417458621676117,
+    "HOME": 0.5582541378323883
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T22:00:00+00:00",
+   "official_event_id": "401860907",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5396200373715705,
+    "HOME": 0.46037996262842956
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T22:30:00+00:00",
+   "official_event_id": "401860905",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5429386374000014,
+    "HOME": 0.45706136259999863
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:00:00+00:00",
+   "official_event_id": "401856836",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.35766836879034436,
+    "HOME": 0.6423316312096556
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:00:00+00:00",
+   "official_event_id": "401858276",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2983789897998048,
+    "HOME": 0.7016210102001952
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:00:00+00:00",
+   "official_event_id": "401869935",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.40483029209823274,
+    "HOME": 0.5951697079017673
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:30:00+00:00",
+   "official_event_id": "401856729",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.38750250173805856,
+    "HOME": 0.6124974982619414
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:30:00+00:00",
+   "official_event_id": "401856732",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.41192713991340246,
+    "HOME": 0.5880728600865975
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:30:00+00:00",
+   "official_event_id": "401856838",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.40800537455623165,
+    "HOME": 0.5919946254437684
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:30:00+00:00",
+   "official_event_id": "401858275",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3678307917234279,
+    "HOME": 0.6321692082765721
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:30:00+00:00",
+   "official_event_id": "401858500",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5711048106492083,
+    "HOME": 0.4288951893507917
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-24T23:30:00+00:00",
+   "official_event_id": "401860906",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2653253344613703,
+    "HOME": 0.7346746655386297
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-25T00:00:00+00:00",
+   "official_event_id": "401862811",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3878064378619399,
+    "HOME": 0.6121935621380601
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-25T02:00:00+00:00",
+   "official_event_id": "401864527",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5403146327012194,
+    "HOME": 0.4596853672987807
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-25T02:15:00+00:00",
+   "official_event_id": "401856837",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2212441978659987,
+    "HOME": 0.7787558021340013
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-27T23:00:00+00:00",
+   "official_event_id": "401871071",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2254325735227224,
+    "HOME": 0.7745674264772776
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-28T00:00:00+00:00",
+   "official_event_id": "401871072",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.48459525327262465,
+    "HOME": 0.5154047467273754
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-28T23:00:00+00:00",
+   "official_event_id": "401871058",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3860856853744844,
+    "HOME": 0.6139143146255156
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-29T00:00:00+00:00",
+   "official_event_id": "401871057",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5612310199347542,
+    "HOME": 0.4387689800652458
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-29T23:30:00+00:00",
+   "official_event_id": "401862812",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3059557428657208,
+    "HOME": 0.6940442571342792
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-29T23:30:00+00:00",
+   "official_event_id": "401869963",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.21811139142815816,
+    "HOME": 0.7818886085718418
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-30T23:00:00+00:00",
+   "official_event_id": "401862813",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8038478314401701,
+    "HOME": 0.1961521685598299
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-30T23:30:00+00:00",
+   "official_event_id": "401856844",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.36222607748789704,
+    "HOME": 0.637773922512103
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T02:30:00+00:00",
+   "official_event_id": "401866451",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4644964800346747,
+    "HOME": 0.5355035199653253
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401856842",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3225755760519021,
+    "HOME": 0.6774244239480979
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401858277",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3351222426480479,
+    "HOME": 0.6648777573519521
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401858278",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6692839806412498,
+    "HOME": 0.33071601935875017
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401858279",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24547338595843393,
+    "HOME": 0.7545266140415661
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401858502",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.31893523635613363,
+    "HOME": 0.6810647636438664
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401858503",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.48493907581476603,
+    "HOME": 0.515060924185234
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401859185",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8280069506778938,
+    "HOME": 0.1719930493221062
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401862816",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.28004126100063265,
+    "HOME": 0.7199587389993674
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:00:00+00:00",
+   "official_event_id": "401866452",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3975583572490332,
+    "HOME": 0.6024416427509668
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:30:00+00:00",
+   "official_event_id": "401858507",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7103497986393913,
+    "HOME": 0.2896502013606087
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T16:45:00+00:00",
+   "official_event_id": "401856735",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22829500725744023,
+    "HOME": 0.7717049927425598
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T17:00:00+00:00",
+   "official_event_id": "401871096",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4608854546376112,
+    "HOME": 0.5391145453623888
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T18:00:00+00:00",
+   "official_event_id": "401856846",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.7446871677054387,
+    "HOME": 0.25531283229456125
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T18:00:00+00:00",
+   "official_event_id": "401869944",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4789384321312138,
+    "HOME": 0.5210615678687862
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:00:00+00:00",
+   "official_event_id": "401861966",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3517667803423523,
+    "HOME": 0.6482332196576477
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:00:00+00:00",
+   "official_event_id": "401862815",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21941496401427352,
+    "HOME": 0.7805850359857265
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:00:00+00:00",
+   "official_event_id": "401871097",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2926542333329415,
+    "HOME": 0.7073457666670585
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:15:00+00:00",
+   "official_event_id": "401858283",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.11400654181532444,
+    "HOME": 0.8859934581846756
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401856734",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23077225346574326,
+    "HOME": 0.7692277465342567
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401856843",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.30467134206508717,
+    "HOME": 0.6953286579349128
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401856845",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3598378943739299,
+    "HOME": 0.6401621056260701
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401858501",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2790047164474323,
+    "HOME": 0.7209952835525677
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401858505",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.14004057326328478,
+    "HOME": 0.8599594267367152
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401860910",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3757336124593479,
+    "HOME": 0.6242663875406521
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401864531",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20728090198199622,
+    "HOME": 0.7927190980180038
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401871059",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2145421564559178,
+    "HOME": 0.7854578435440822
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:30:00+00:00",
+   "official_event_id": "401871095",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5629061782878972,
+    "HOME": 0.4370938217121027
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:45:00+00:00",
+   "official_event_id": "401856848",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6009442133893921,
+    "HOME": 0.399055786610608
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T19:45:00+00:00",
+   "official_event_id": "401858284",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.34956101748806434,
+    "HOME": 0.6504389825119357
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T20:00:00+00:00",
+   "official_event_id": "401864529",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4048849456241399,
+    "HOME": 0.5951150543758601
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T20:15:00+00:00",
+   "official_event_id": "401856736",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3640727487276435,
+    "HOME": 0.6359272512723565
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T20:15:00+00:00",
+   "official_event_id": "401858506",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.08822467402636602,
+    "HOME": 0.911775325973634
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T20:15:00+00:00",
+   "official_event_id": "401858508",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26348535618376634,
+    "HOME": 0.7365146438162337
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T22:30:00+00:00",
+   "official_event_id": "401869846",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4345653587187597,
+    "HOME": 0.5654346412812403
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:00:00+00:00",
+   "official_event_id": "401856847",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2997354918578391,
+    "HOME": 0.7002645081421609
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:00:00+00:00",
+   "official_event_id": "401858280",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4183749388299649,
+    "HOME": 0.5816250611700351
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:00:00+00:00",
+   "official_event_id": "401860909",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5023387872564149,
+    "HOME": 0.49766121274358516
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:30:00+00:00",
+   "official_event_id": "401856737",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19349386714573324,
+    "HOME": 0.8065061328542668
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:30:00+00:00",
+   "official_event_id": "401858281",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3404804881712058,
+    "HOME": 0.6595195118287942
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:30:00+00:00",
+   "official_event_id": "401858282",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6159308249202234,
+    "HOME": 0.38406917507977656
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:30:00+00:00",
+   "official_event_id": "401858509",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6440001430190728,
+    "HOME": 0.3559998569809272
+   }
+  },
+  {
+   "event_start_time_utc": "2026-10-31T23:45:00+00:00",
+   "official_event_id": "401856733",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5261417462462417,
+    "HOME": 0.47385825375375834
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-01T00:00:00+00:00",
+   "official_event_id": "401858504",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5018509912052116,
+    "HOME": 0.4981490087947884
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-01T00:00:00+00:00",
+   "official_event_id": "401862814",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3447669921455705,
+    "HOME": 0.6552330078544295
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-01T02:00:00+00:00",
+   "official_event_id": "401860908",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.33416381200300116,
+    "HOME": 0.6658361879969988
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-01T02:30:00+00:00",
+   "official_event_id": "401864530",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2621856154781729,
+    "HOME": 0.7378143845218271
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-01T03:00:00+00:00",
+   "official_event_id": "401860924",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.341509914970347,
+    "HOME": 0.658490085029653
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-04T00:00:00+00:00",
+   "official_event_id": "401866453",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7243767260662635,
+    "HOME": 0.27562327393373653
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-04T01:00:00+00:00",
+   "official_event_id": "401866454",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3398647826629141,
+    "HOME": 0.6601352173370859
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-05T00:00:00+00:00",
+   "official_event_id": "401866455",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.513072898388024,
+    "HOME": 0.48692710161197605
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-05T00:00:00+00:00",
+   "official_event_id": "401866457",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.823683963208329,
+    "HOME": 0.17631603679167096
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-05T00:30:00+00:00",
+   "official_event_id": "401866456",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5323944746693061,
+    "HOME": 0.46760552533069394
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-06T00:30:00+00:00",
+   "official_event_id": "401862817",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5823052201096047,
+    "HOME": 0.4176947798903953
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-06T01:00:00+00:00",
+   "official_event_id": "401869964",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8064708127415521,
+    "HOME": 0.19352918725844787
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T00:00:00+00:00",
+   "official_event_id": "401858288",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2371043119014098,
+    "HOME": 0.7628956880985902
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T00:30:00+00:00",
+   "official_event_id": "401862818",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4132135706182277,
+    "HOME": 0.5867864293817723
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T01:00:00+00:00",
+   "official_event_id": "401858510",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39771930317424176,
+    "HOME": 0.6022806968257582
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T02:00:00+00:00",
+   "official_event_id": "401864533",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.583284130003044,
+    "HOME": 0.4167158699969559
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T03:15:00+00:00",
+   "official_event_id": "401856855",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.47011552092401954,
+    "HOME": 0.5298844790759805
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401856743",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5263206999633557,
+    "HOME": 0.47367930003664427
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401856849",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2874191593525596,
+    "HOME": 0.7125808406474404
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401856853",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4490182810900004,
+    "HOME": 0.5509817189099996
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401858285",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5962134183218784,
+    "HOME": 0.40378658167812165
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401858289",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6374038702491214,
+    "HOME": 0.36259612975087857
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401858292",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.44750947821163023,
+    "HOME": 0.5524905217883698
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401858512",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.38147740410283915,
+    "HOME": 0.6185225958971609
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:00:00+00:00",
+   "official_event_id": "401862822",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.1939225636955153,
+    "HOME": 0.8060774363044847
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:30:00+00:00",
+   "official_event_id": "401858286",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5002939621249105,
+    "HOME": 0.4997060378750895
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:30:00+00:00",
+   "official_event_id": "401858515",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6130035259977429,
+    "HOME": 0.3869964740022572
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T17:45:00+00:00",
+   "official_event_id": "401856738",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3951994687343199,
+    "HOME": 0.6048005312656801
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T18:00:00+00:00",
+   "official_event_id": "401856854",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.22522428817683537,
+    "HOME": 0.7747757118231646
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T18:00:00+00:00",
+   "official_event_id": "401869945",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4666214573670039,
+    "HOME": 0.5333785426329961
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T19:30:00+00:00",
+   "official_event_id": "401869927",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3137884608690945,
+    "HOME": 0.6862115391309055
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:00:00+00:00",
+   "official_event_id": "401856744",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.47775818922052005,
+    "HOME": 0.52224181077948
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:00:00+00:00",
+   "official_event_id": "401869936",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2569024951458241,
+    "HOME": 0.7430975048541759
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:00:00+00:00",
+   "official_event_id": "401871073",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.45017047445453806,
+    "HOME": 0.5498295255454619
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401856740",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.460877915946205,
+    "HOME": 0.539122084053795
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401856851",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4389822216269068,
+    "HOME": 0.5610177783730932
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401858290",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.06237866364739619,
+    "HOME": 0.9376213363526038
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401858514",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.31737329611385456,
+    "HOME": 0.6826267038861454
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401858516",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5375619329865862,
+    "HOME": 0.4624380670134138
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401862819",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2599457954640385,
+    "HOME": 0.7400542045359615
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401862820",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26196932692403385,
+    "HOME": 0.7380306730759661
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401869951",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4597481534305047,
+    "HOME": 0.5402518465694953
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:30:00+00:00",
+   "official_event_id": "401871076",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6049400472971324,
+    "HOME": 0.39505995270286764
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T20:45:00+00:00",
+   "official_event_id": "401856850",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.44620159926512326,
+    "HOME": 0.5537984007348767
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T21:00:00+00:00",
+   "official_event_id": "401862821",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22313320329475228,
+    "HOME": 0.7768667967052477
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T21:00:00+00:00",
+   "official_event_id": "401864534",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3733884665622581,
+    "HOME": 0.6266115334377419
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T21:00:00+00:00",
+   "official_event_id": "401871074",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3817585618322209,
+    "HOME": 0.6182414381677791
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T21:00:00+00:00",
+   "official_event_id": "401871098",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.34751001753301547,
+    "HOME": 0.6524899824669845
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T21:15:00+00:00",
+   "official_event_id": "401856742",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4084954711423995,
+    "HOME": 0.5915045288576005
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T21:15:00+00:00",
+   "official_event_id": "401858517",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.36460434706575395,
+    "HOME": 0.635395652934246
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T22:00:00+00:00",
+   "official_event_id": "401869968",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.44614715740188915,
+    "HOME": 0.5538528425981109
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T23:00:00+00:00",
+   "official_event_id": "401860911",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.727638811717362,
+    "HOME": 0.27236118828263794
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-07T23:15:00+00:00",
+   "official_event_id": "401856745",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.16886806958395606,
+    "HOME": 0.8311319304160439
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:00:00+00:00",
+   "official_event_id": "401871075",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2008077445596519,
+    "HOME": 0.7991922554403481
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401856741",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.49670547375293983,
+    "HOME": 0.5032945262470602
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401856852",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3099158859694804,
+    "HOME": 0.6900841140305196
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401858287",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6143711561534995,
+    "HOME": 0.3856288438465005
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401858291",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2841024664052867,
+    "HOME": 0.7158975335947133
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401858511",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.13338270370332161,
+    "HOME": 0.8666172962966784
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401858513",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6062519241305533,
+    "HOME": 0.3937480758694467
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:30:00+00:00",
+   "official_event_id": "401862823",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.40151882772089864,
+    "HOME": 0.5984811722791014
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T00:45:00+00:00",
+   "official_event_id": "401856739",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5225117907339678,
+    "HOME": 0.47748820926603225
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T01:00:00+00:00",
+   "official_event_id": "401870795",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.604896616427749,
+    "HOME": 0.39510338357225105
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T02:30:00+00:00",
+   "official_event_id": "401856856",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.23068388496313508,
+    "HOME": 0.7693161150368649
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T02:30:00+00:00",
+   "official_event_id": "401860913",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6153594120128325,
+    "HOME": 0.3846405879871675
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T02:30:00+00:00",
+   "official_event_id": "401864532",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5066636858871858,
+    "HOME": 0.49333631411281426
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T03:30:00+00:00",
+   "official_event_id": "401860912",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4526201697275051,
+    "HOME": 0.5473798302724949
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-08T03:30:00+00:00",
+   "official_event_id": "401864535",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2784820841809862,
+    "HOME": 0.7215179158190138
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-11T00:00:00+00:00",
+   "official_event_id": "401866458",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6169133288596891,
+    "HOME": 0.38308667114031086
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-11T00:00:00+00:00",
+   "official_event_id": "401866459",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21984140053503232,
+    "HOME": 0.7801585994649677
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-11T01:00:00+00:00",
+   "official_event_id": "401866460",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.48651098884488486,
+    "HOME": 0.5134890111551151
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-12T00:30:00+00:00",
+   "official_event_id": "401866461",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6081649997228558,
+    "HOME": 0.3918350002771442
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-12T00:30:00+00:00",
+   "official_event_id": "401866462",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2858925246073638,
+    "HOME": 0.7141074753926362
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-12T00:30:00+00:00",
+   "official_event_id": "401866463",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.10665223903466448,
+    "HOME": 0.8933477609653355
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-13T01:00:00+00:00",
+   "official_event_id": "401862824",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5537732867519298,
+    "HOME": 0.4462267132480701
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-13T02:00:00+00:00",
+   "official_event_id": "401869969",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7393029722913579,
+    "HOME": 0.2606970277086421
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T00:00:00+00:00",
+   "official_event_id": "401858293",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.43982058403969904,
+    "HOME": 0.560179415960301
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T02:00:00+00:00",
+   "official_event_id": "401858526",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4699204755914098,
+    "HOME": 0.5300795244085902
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T03:15:00+00:00",
+   "official_event_id": "401856860",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6073711854914915,
+    "HOME": 0.3926288145085085
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401856859",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3940557664039118,
+    "HOME": 0.6059442335960882
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401858296",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.33161126257189166,
+    "HOME": 0.6683887374281083
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401858300",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.36577614100005984,
+    "HOME": 0.6342238589999402
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401858301",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.2690492348881157,
+    "HOME": 0.7309507651118843
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401858520",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.44951188170110634,
+    "HOME": 0.5504881182988937
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401858522",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.10522614913801831,
+    "HOME": 0.8947738508619817
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:00:00+00:00",
+   "official_event_id": "401861967",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.6884190688121145,
+    "HOME": 0.31158093118788555
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:30:00+00:00",
+   "official_event_id": "401858297",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.26341699966472854,
+    "HOME": 0.7365830003352715
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:30:00+00:00",
+   "official_event_id": "401858525",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5347264292220515,
+    "HOME": 0.46527357077794856
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T17:45:00+00:00",
+   "official_event_id": "401856889",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7307758136059748,
+    "HOME": 0.2692241863940253
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T18:00:00+00:00",
+   "official_event_id": "401862825",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7675322814684036,
+    "HOME": 0.23246771853159645
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T18:00:00+00:00",
+   "official_event_id": "401862829",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5212171097324979,
+    "HOME": 0.4787828902675021
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T18:00:00+00:00",
+   "official_event_id": "401869937",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.41773877177151775,
+    "HOME": 0.5822612282284823
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T19:00:00+00:00",
+   "official_event_id": "401856862",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.44128946972994443,
+    "HOME": 0.5587105302700556
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T19:00:00+00:00",
+   "official_event_id": "401870769",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.45637624906889385,
+    "HOME": 0.5436237509311062
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:00:00+00:00",
+   "official_event_id": "401856888",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5559758905184795,
+    "HOME": 0.44402410948152043
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:00:00+00:00",
+   "official_event_id": "401870796",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5496298103922774,
+    "HOME": 0.4503701896077226
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:00:00+00:00",
+   "official_event_id": "401871060",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.43275729408891184,
+    "HOME": 0.5672427059110882
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401856861",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5239451844231827,
+    "HOME": 0.4760548155768173
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401856883",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2147539353540171,
+    "HOME": 0.7852460646459829
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401858294",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.10293231573481132,
+    "HOME": 0.8970676842651887
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401858295",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3901881494340673,
+    "HOME": 0.6098118505659327
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401858518",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.331225975754891,
+    "HOME": 0.668774024245109
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401858523",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3339646756376985,
+    "HOME": 0.6660353243623015
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401864536",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.33346778640635066,
+    "HOME": 0.6665322135936493
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401869952",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5358079470842841,
+    "HOME": 0.46419205291571586
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401870752",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4660492451184245,
+    "HOME": 0.5339507548815755
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T20:30:00+00:00",
+   "official_event_id": "401871061",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.21143725056788476,
+    "HOME": 0.7885627494321152
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T21:00:00+00:00",
+   "official_event_id": "401860916",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.44427000494464874,
+    "HOME": 0.5557299950553513
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T21:15:00+00:00",
+   "official_event_id": "401856886",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4833062850297166,
+    "HOME": 0.5166937149702834
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T21:30:00+00:00",
+   "official_event_id": "401862828",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6782813760688254,
+    "HOME": 0.32171862393117456
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T22:00:00+00:00",
+   "official_event_id": "401871099",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.30166834019638,
+    "HOME": 0.69833165980362
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T22:30:00+00:00",
+   "official_event_id": "401856857",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3188474381402342,
+    "HOME": 0.6811525618597658
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T22:30:00+00:00",
+   "official_event_id": "401858521",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7041306592636642,
+    "HOME": 0.2958693407363358
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T23:00:00+00:00",
+   "official_event_id": "401860914",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3002531256854476,
+    "HOME": 0.6997468743145524
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T23:00:00+00:00",
+   "official_event_id": "401869928",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.42785427387865393,
+    "HOME": 0.5721457261213461
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-14T23:15:00+00:00",
+   "official_event_id": "401856884",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4505331868166884,
+    "HOME": 0.5494668131833116
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:00:00+00:00",
+   "official_event_id": "401856858",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.37174716019332776,
+    "HOME": 0.6282528398066722
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:00:00+00:00",
+   "official_event_id": "401858298",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5586719303878933,
+    "HOME": 0.44132806961210674
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:00:00+00:00",
+   "official_event_id": "401858524",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.22463460964635706,
+    "HOME": 0.7753653903536429
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:00:00+00:00",
+   "official_event_id": "401864538",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.33650791968813787,
+    "HOME": 0.6634920803118621
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:00:00+00:00",
+   "official_event_id": "401871100",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3729602460053967,
+    "HOME": 0.6270397539946033
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:15:00+00:00",
+   "official_event_id": "401862826",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5226146848933882,
+    "HOME": 0.47738531510661175
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:30:00+00:00",
+   "official_event_id": "401856885",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4696118596337615,
+    "HOME": 0.5303881403662385
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:30:00+00:00",
+   "official_event_id": "401858299",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.20422190072225888,
+    "HOME": 0.7957780992777411
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:30:00+00:00",
+   "official_event_id": "401858519",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.17101487922878955,
+    "HOME": 0.8289851207712104
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:30:00+00:00",
+   "official_event_id": "401864539",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5325322530469176,
+    "HOME": 0.4674677469530823
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T00:45:00+00:00",
+   "official_event_id": "401856882",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.511434814461466,
+    "HOME": 0.48856518553853406
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T02:00:00+00:00",
+   "official_event_id": "401862827",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4050225602189529,
+    "HOME": 0.5949774397810471
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T02:30:00+00:00",
+   "official_event_id": "401856863",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6468214241236732,
+    "HOME": 0.3531785758763268
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T02:30:00+00:00",
+   "official_event_id": "401860915",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3757251083709745,
+    "HOME": 0.6242748916290255
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T03:00:00+00:00",
+   "official_event_id": "401864540",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5621101520228347,
+    "HOME": 0.4378898479771653
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T03:30:00+00:00",
+   "official_event_id": "401856864",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5715832138253498,
+    "HOME": 0.4284167861746501
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T03:30:00+00:00",
+   "official_event_id": "401860917",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24620277643938393,
+    "HOME": 0.7537972235606161
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T04:00:00+00:00",
+   "official_event_id": "401864537",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6195553047827594,
+    "HOME": 0.38044469521724056
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-15T18:00:00+00:00",
+   "official_event_id": "401856887",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5238879795813112,
+    "HOME": 0.4761120204186889
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-17T23:00:00+00:00",
+   "official_event_id": "401866465",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3556000706670509,
+    "HOME": 0.6443999293329491
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-18T00:00:00+00:00",
+   "official_event_id": "401866464",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.17778379797301103,
+    "HOME": 0.822216202026989
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-18T00:00:00+00:00",
+   "official_event_id": "401866466",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.7655825069001232,
+    "HOME": 0.23441749309987678
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-19T00:00:00+00:00",
+   "official_event_id": "401866467",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5239186582246169,
+    "HOME": 0.4760813417753831
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-19T00:30:00+00:00",
+   "official_event_id": "401866469",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.36239091275009216,
+    "HOME": 0.6376090872499078
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-20T00:30:00+00:00",
+   "official_event_id": "401862830",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.48769667264564087,
+    "HOME": 0.5123033273543591
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-20T23:00:00+00:00",
+   "official_event_id": "401856869",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4187761606262711,
+    "HOME": 0.5812238393737289
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T00:30:00+00:00",
+   "official_event_id": "401858303",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.42514797879162924,
+    "HOME": 0.5748520212083708
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T00:30:00+00:00",
+   "official_event_id": "401866468",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2109582504052382,
+    "HOME": 0.7890417495947618
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T01:00:00+00:00",
+   "official_event_id": "401858529",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.8160188368480727,
+    "HOME": 0.18398116315192728
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T01:00:00+00:00",
+   "official_event_id": "401864545",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20095455193267686,
+    "HOME": 0.7990454480673231
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T02:00:00+00:00",
+   "official_event_id": "401864542",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4708298277889771,
+    "HOME": 0.5291701722110229
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401856748",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.36090794447113483,
+    "HOME": 0.6390920555288652
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401856749",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.012663816707952802,
+    "HOME": 0.9873361832920472
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401856866",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4539832875794988,
+    "HOME": 0.5460167124205012
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401856867",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.26415775788897056,
+    "HOME": 0.7358422421110294
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401858309",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5133937247223437,
+    "HOME": 0.4866062752776563
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401858310",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.529956318161372,
+    "HOME": 0.470043681838628
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401858530",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3251278383918499,
+    "HOME": 0.6748721616081501
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401858531",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.7292660615502162,
+    "HOME": 0.2707339384497837
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401858533",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6355659576714869,
+    "HOME": 0.364434042328513
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401862831",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.36080818662965486,
+    "HOME": 0.6391918133703451
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401862834",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5634029267161668,
+    "HOME": 0.43659707328383324
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:00:00+00:00",
+   "official_event_id": "401862835",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.39976444626805485,
+    "HOME": 0.6002355537319451
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T17:30:00+00:00",
+   "official_event_id": "401858305",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.497733719603926,
+    "HOME": 0.502266280396074
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T18:00:00+00:00",
+   "official_event_id": "401856750",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.028986492002706088,
+    "HOME": 0.9710135079972939
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T18:00:00+00:00",
+   "official_event_id": "401856868",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4732399247791468,
+    "HOME": 0.5267600752208532
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T18:00:00+00:00",
+   "official_event_id": "401871080",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.35095456182319673,
+    "HOME": 0.6490454381768033
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:00:00+00:00",
+   "official_event_id": "401856746",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.006124951656319544,
+    "HOME": 0.9938750483436805
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:00:00+00:00",
+   "official_event_id": "401862832",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.28345444204549686,
+    "HOME": 0.7165455579545031
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:00:00+00:00",
+   "official_event_id": "401871079",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20048598363337689,
+    "HOME": 0.7995140163666231
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:00:00+00:00",
+   "official_event_id": "401871081",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4974998691769249,
+    "HOME": 0.5025001308230751
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:30:00+00:00",
+   "official_event_id": "401858527",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4834219027421919,
+    "HOME": 0.5165780972578081
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:30:00+00:00",
+   "official_event_id": "401862833",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.5086090238948597,
+    "HOME": 0.4913909761051402
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T19:30:00+00:00",
+   "official_event_id": "401869929",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20826647708392265,
+    "HOME": 0.7917335229160773
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:00:00+00:00",
+   "official_event_id": "401869946",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3091013849246008,
+    "HOME": 0.6908986150753992
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:00:00+00:00",
+   "official_event_id": "401871077",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3780106468237555,
+    "HOME": 0.6219893531762445
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:00:00+00:00",
+   "official_event_id": "401871078",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.45319184912228305,
+    "HOME": 0.546808150877717
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401856747",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.024158714513332624,
+    "HOME": 0.9758412854866674
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401856754",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.31428748138017704,
+    "HOME": 0.685712518619823
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401856755",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.20930613203103976,
+    "HOME": 0.7906938679689602
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401856871",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5627116484322996,
+    "HOME": 0.43728835156770046
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401858304",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.34211382913727184,
+    "HOME": 0.6578861708627282
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401858528",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.24397292754027755,
+    "HOME": 0.7560270724597224
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401858532",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.14496485006648274,
+    "HOME": 0.8550351499335173
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401858535",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.47536467992131304,
+    "HOME": 0.524635320078687
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:30:00+00:00",
+   "official_event_id": "401861968",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3868339508699926,
+    "HOME": 0.6131660491300074
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T20:45:00+00:00",
+   "official_event_id": "401856752",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.42570753319374466,
+    "HOME": 0.5742924668062553
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T21:00:00+00:00",
+   "official_event_id": "401864543",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2722144139326842,
+    "HOME": 0.7277855860673158
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T21:00:00+00:00",
+   "official_event_id": "401869953",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.37823157803136276,
+    "HOME": 0.6217684219686372
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T21:00:00+00:00",
+   "official_event_id": "401869958",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.3234128507876256,
+    "HOME": 0.6765871492123744
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T21:00:00+00:00",
+   "official_event_id": "401871101",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6831361809987795,
+    "HOME": 0.31686381900122046
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T23:00:00+00:00",
+   "official_event_id": "401860920",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.38887078942212305,
+    "HOME": 0.611129210577877
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-21T23:15:00+00:00",
+   "official_event_id": "401858534",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2741185428701668,
+    "HOME": 0.7258814571298332
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:00:00+00:00",
+   "official_event_id": "401856865",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3485172410572066,
+    "HOME": 0.6514827589427934
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:00:00+00:00",
+   "official_event_id": "401858302",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2282661252957503,
+    "HOME": 0.7717338747042497
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:00:00+00:00",
+   "official_event_id": "401864544",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5245846816382667,
+    "HOME": 0.4754153183617333
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:00:00+00:00",
+   "official_event_id": "401869938",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.35086718119993,
+    "HOME": 0.64913281880007
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:30:00+00:00",
+   "official_event_id": "401856751",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.301974751859423,
+    "HOME": 0.698025248140577
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:30:00+00:00",
+   "official_event_id": "401856753",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6902625932374443,
+    "HOME": 0.3097374067625557
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:30:00+00:00",
+   "official_event_id": "401858306",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.32165723152982084,
+    "HOME": 0.6783427684701792
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:30:00+00:00",
+   "official_event_id": "401858307",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.2692777737523915,
+    "HOME": 0.7307222262476085
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:30:00+00:00",
+   "official_event_id": "401858308",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.27644080023250317,
+    "HOME": 0.7235591997674968
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T00:30:00+00:00",
+   "official_event_id": "401860918",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.19416378702329273,
+    "HOME": 0.8058362129767073
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T01:00:00+00:00",
+   "official_event_id": "401862836",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.6172714095322817,
+    "HOME": 0.38272859046771834
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T02:00:00+00:00",
+   "official_event_id": "401856872",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.5189254952410679,
+    "HOME": 0.4810745047589321
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T02:30:00+00:00",
+   "official_event_id": "401860925",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.24274431950803033,
+    "HOME": 0.7572556804919697
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T03:15:00+00:00",
+   "official_event_id": "401856870",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.3971656403591921,
+    "HOME": 0.6028343596408079
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T03:30:00+00:00",
+   "official_event_id": "401860919",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.31675710496795717,
+    "HOME": 0.6832428950320428
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-22T03:30:00+00:00",
+   "official_event_id": "401864541",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.4952414830046584,
+    "HOME": 0.5047585169953416
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-25T00:00:00+00:00",
+   "official_event_id": "401866470",
+   "outcome": "HOME",
+   "probabilities": {
+    "AWAY": 0.25215343666804657,
+    "HOME": 0.7478465633319534
+   }
+  },
+  {
+   "event_start_time_utc": "2026-11-25T00:00:00+00:00",
+   "official_event_id": "401866471",
+   "outcome": "AWAY",
+   "probabilities": {
+    "AWAY": 0.4928832449805003,
+    "HOME": 0.5071167550194997
+   }
+  }
+ ],
+ "rows_sha256": "9835e45f45032611d4a3f8ecd35577ff25a9099e9d53e042b523d1cb1d61bee2"
+}
