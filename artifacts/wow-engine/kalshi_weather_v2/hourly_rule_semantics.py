@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from .contract_rule_acquisition import ContractRuleAcquisitionError, FrozenContractRulePackage
 from .contract_resolver import resolve_weather_contract
 from .models import ContractSnapshot
+from .station_registry import MIAMI_INDEX_MEMBER_IDS
 
 
 # Hourly Weather Index contracts are point-in-time index contracts, not daily
@@ -73,6 +74,13 @@ class ParsedHourlyTemperatureRule:
     rule_snapshot_id: str
     ticker: str
     can_execute: bool = False
+    settlement_authority: str = "KALSHI"
+    settlement_source_family: str = "KALSHI_WEATHER_INDEX"
+    upstream_data_provider: str = ""
+    settlement_product_id: str | None = None
+    settlement_member_station_ids: tuple[str, ...] = ()
+    settlement_observation_timestamp_convention: str | None = None
+    settlement_publication_delay_minutes: int | None = None
 
     def to_contract_snapshot(self, package: FrozenContractRulePackage) -> ContractSnapshot:
         market = package.market_rules
@@ -89,6 +97,15 @@ class ParsedHourlyTemperatureRule:
             "observation_window": f"POINT_IN_TIME:{self.observation_time_utc}",
             "timezone": self.timezone,
             "settlement_source": self.settlement_source,
+            "settlement_authority": self.settlement_authority,
+            "settlement_source_family": self.settlement_source_family,
+            "upstream_data_provider": self.upstream_data_provider,
+            "settlement_product_id": self.settlement_product_id,
+            "settlement_member_station_ids": self.settlement_member_station_ids,
+            "settlement_observation_timestamp_convention": self.settlement_observation_timestamp_convention,
+            "settlement_publication_delay_minutes": self.settlement_publication_delay_minutes,
+            "contract_terms_url": package.contract_terms_url,
+            "settlement_source_url": package.settlement_source.url,
             "settlement_location_type": "SOURCE_LOCATION_CODE",
             "settlement_location_code": self.settlement_location_code,
             "settlement_station_id": None,
@@ -125,6 +142,25 @@ def parse_hourly_temperature_rule(
     market = package.market_rules
     raw_market = market.raw_market
     raw_event = package.raw_event
+    raw_series = package.raw_series
+    if index_city == "miami":
+        if "MIAWINDEX.PDF" not in str(package.contract_terms_url or "").upper():
+            raise _ambiguous("MIAMI_INDEX_METHODOLOGY_DOCUMENT_MISSING")
+        if "SYNOPTICDATA.COM" not in str(package.settlement_source.url or "").upper():
+            raise _ambiguous("MIAMI_INDEX_UPSTREAM_SOURCE_URL_MISSING")
+        series_identities = {
+            str(package.series_ticker or "").strip().upper(),
+            str(raw_series.get("ticker") or "").strip().upper(),
+            str(raw_event.get("series_ticker") or "").strip().upper(),
+        }
+        market_ticker = str(market.ticker or "").strip().upper()
+        event_ticker = str(package.event_ticker or "").strip().upper()
+        if (
+            series_identities != {"KXTEMPMIAH"}
+            or not market_ticker.startswith("KXTEMPMIAH-")
+            or not event_ticker.startswith("KXTEMPMIAH-")
+        ):
+            raise _ambiguous("MIAMI_HOURLY_SERIES_IDENTITY_MISMATCH")
     combined = market.combined_rule_text
 
     if not combined:
@@ -143,6 +179,12 @@ def parse_hourly_temperature_rule(
     )
     occurrence = _resolve_occurrence_time_optional(raw_market, raw_event)
     _cross_check_occurrence(observation_utc, occurrence)
+    if (
+        index_city == "miami"
+        and occurrence is not None
+        and occurrence - observation_utc != timedelta(minutes=5)
+    ):
+        raise _ambiguous("MIAMI_INDEX_SETTLEMENT_PUBLICATION_LAG_MISMATCH")
 
     location = _resolve_location(raw_market, raw_event, expected_location=expected_location)
     strike = _resolve_strike(raw_market, combined)
@@ -185,6 +227,15 @@ def parse_hourly_temperature_rule(
         rule_snapshot_id=market.rule_snapshot_id,
         ticker=market.ticker,
         can_execute=False,
+        settlement_authority="KALSHI",
+        settlement_source_family="KALSHI_WEATHER_INDEX",
+        upstream_data_provider="_".join(source.upper().split()),
+        settlement_product_id="MIAWINDEX" if index_city == "miami" else None,
+        settlement_member_station_ids=MIAMI_INDEX_MEMBER_IDS if index_city == "miami" else (),
+        settlement_observation_timestamp_convention=(
+            "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR" if index_city == "miami" else None
+        ),
+        settlement_publication_delay_minutes=5 if index_city == "miami" else None,
     )
 
 
