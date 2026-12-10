@@ -6,7 +6,7 @@ Dedicated live-PDF workflows remain unchanged. Unknown scope runs FULL.
 import os
 import re
 import subprocess
-from pathlib import PurePosixPath
+from pathlib import Path
 
 SAFE_EXACT = frozenset({
     'artifacts/wow-engine/v17/skills/WOW_V17_DAILY_PICKS_SKILL_PACK.md',
@@ -84,17 +84,29 @@ def partition(nodeids, expected_files):
     return deterministic, live
 
 
+def _engine_path(path, anchor):
+    """Bind actual file identity to this engine, not pytest's rootdir string."""
+    engine = Path(__file__).resolve().parents[1]
+    return (anchor / Path(path)).resolve().relative_to(engine).as_posix()
+
+
 def pytest_collection_modifyitems(config, items):
-    """Only explicitly loaded by the scoped workflow; never silently skip."""
-    expected = [PurePosixPath(p).as_posix() for p in config.args]
-    keep, removed = partition([item.nodeid for item in items], expected)
+    """Normalize path identity without changing the original pytest node IDs."""
+    expected = [_engine_path(p, config.invocation_params.dir) for p in config.args]
+    canonical = []
+    for item in items:
+        _, sep, name = item.nodeid.partition('::')
+        if not sep or not name:
+            raise ValueError('INVALID_TEST_NODE')
+        canonical.append(_engine_path(item.path, config.rootpath) + '::' + name)
+    keep, removed = partition(canonical, expected)
     selected = set(removed)
-    excluded = [item for item in items if item.nodeid in selected]
-    items[:] = [item for item in items if item.nodeid not in selected]
+    excluded = [item for item, key in zip(items, canonical) if key in selected]
+    items[:] = [item for item, key in zip(items, canonical) if key not in selected]
     assert len(items) == len(keep)
     if excluded:
         config.hook.pytest_deselected(items=excluded)
-        print('WOW_LIVE_SOURCE_NOT_REQUIRED_FOR_SCOPED_DIFF:' + ','.join(removed))
+        print('WOW_LIVE_SOURCE_NOT_REQUIRED_FOR_SCOPED_DIFF:' + ','.join(item.nodeid for item in excluded))
 
 
 if __name__ == '__main__':

@@ -48,3 +48,36 @@ class Tests(unittest.TestCase):
 
     def test_unexpected(self):
         with self.assertRaises(ValueError): p.partition(NODES, [p.NFL, p.PROPOSAL])
+
+
+def test_collection_with_repo_root_and_engine_invocation(tmp_path):
+    import os
+    import sys
+    from pathlib import Path
+    repo = tmp_path
+    engine = repo / 'artifacts/wow-engine'
+    (engine / 'scripts').mkdir(parents=True)
+    (repo / 'pyproject.toml').write_text('[tool.pytest.ini_options]\naddopts = "-ra"\n')
+    (engine / 'scripts/ci_source_partition.py').write_text(Path(p.__file__).read_text())
+    (engine / p.GSIS).write_text(f'def {p.GSIS_NEW}():\n    raise AssertionError("INJECTED HTTP 502")\n')
+    (engine / p.NFL).write_text(
+        f'def {p.HOST}():\n    assert True\n\n'
+        f'def {p.REGISTRY}():\n    assert True\n\n'
+        f'def {p.NFL_LIVE}():\n    raise AssertionError("INJECTED HTTP 502")\n')
+    (engine / p.PROPOSAL).write_text(
+        'import pytest\n@pytest.mark.parametrize("direction,expected", [("MORE","MISS"),("LESS","HIT")])\n'
+        f'def {p.PROP}(direction,expected):\n    raise AssertionError("INJECTED HTTP 502")\n')
+    env = dict(os.environ, PYTHONPATH=str(engine), PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTEST_ADDOPTS='')
+    files = [p.GSIS,p.NFL,p.PROPOSAL]
+    for cwd, args, root in ((engine, files, []),
+                            (repo, ['artifacts/wow-engine/'+f for f in files], []),
+                            (engine, files, ['--rootdir=.'])):
+        r = subprocess.run([sys.executable,'-m','pytest','-q','-p','scripts.ci_source_partition',*root,*args],
+                           cwd=cwd,env=env,capture_output=True,text=True,timeout=30)
+        assert r.returncode == 0, r.stdout+r.stderr
+        assert '2 passed, 4 deselected' in r.stdout
+        assert 'WOW_LIVE_SOURCE_NOT_REQUIRED_FOR_SCOPED_DIFF:' in r.stdout
+    full = subprocess.run([sys.executable,'-m','pytest','-q',*files],cwd=engine,env=env,
+                          capture_output=True,text=True,timeout=30)
+    assert full.returncode == 1, full.stdout+full.stderr
+    assert '4 failed, 2 passed' in full.stdout
