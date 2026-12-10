@@ -417,6 +417,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_INCIDENT: ${{ inputs.target_incident }}
+          SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
         run: |
           set -euo pipefail
           # This exact workflow owns the existing global single-writer lock.
@@ -425,9 +426,17 @@ jobs:
           # reason to skip every remaining stage: route it, then run either the
           # inference agents or the inference-free deterministic lane.
           admission_receipt="$RUNNER_TEMP/wow-provider-admission.json"
+          # Cross-check the trusted dispatch output against the same packet
+          # consumed by the Lead agent before permitting any provider call.
+          packet_target=$(jq -er '.restoration.incident_id | select(type == "string" and test("^[1-9][0-9]*$"))' artifacts/wow-engine/v17/.agent-handoff/dispatch.json) || {
+            echo "::error::PROVIDER_WORKER_SELECTED_TARGET_INVALID"; exit 1;
+          }
+          [[ "$packet_target" == "$SELECTED_INCIDENT" ]] || {
+            echo "::error::PROVIDER_WORKER_SELECTED_TARGET_MISMATCH"; exit 1;
+          }
           set +e
           python artifacts/wow-engine/v17/engineering_provider_worker_admission.py \
-            --provider anthropic --target-incident "${TARGET_INCIDENT:-}" | tee "$admission_receipt"
+            --provider anthropic --target-incident "${TARGET_INCIDENT:-}" --selected-incident "$SELECTED_INCIDENT" | tee "$admission_receipt"
           admission_status=${PIPESTATUS[0]}
           set -e
           echo "admission_status=$admission_status" >> "$GITHUB_OUTPUT"
