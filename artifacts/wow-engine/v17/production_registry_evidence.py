@@ -245,7 +245,8 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> None:
 
 
 def _verified_reference(snapshot: Mapping[str, Any], route_id: str) -> str:
-    return _text(snapshot["verification_references"].get(route_id))
+    raw_reference = snapshot["verification_references"].get(route_id)
+    return raw_reference.strip() if isinstance(raw_reference, str) else ""
 
 
 def _route_evidence(

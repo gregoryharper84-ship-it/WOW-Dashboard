@@ -109,7 +109,9 @@ TEAM_EVENT_STATUS_STAGE: dict[str, int] = {
     "MODEL_BUILD_REQUIRED": 1,
     "DATA_REFRESH_REQUIRED": 2,
     "CANDIDATE_ONLY": 2,
-    "READY_FOR_LIFECYCLE_REVIEW": 5,
+    # ``assess()`` emits this for a replay-ready candidate with a calibrator.
+    # It is not independent certification, so it stays pre-certification.
+    "READY_FOR_LIFECYCLE_REVIEW": 3,
     "CERTIFIED_ROUTE": 6,
 }
 if not set(get_args(CertificationStatus)) <= set(TEAM_EVENT_STATUS_STAGE):
@@ -445,7 +447,8 @@ def _parse_route_evidence(
             raise ValueError("execution authority forbidden in restoration evidence")
         status = _text(value.get("status")).upper()
         verified_flag = value.get("production_verified") is True
-        reference = _text(value.get("verification_reference")) or None
+        raw_reference = value.get("verification_reference")
+        reference = (raw_reference.strip() or None) if isinstance(raw_reference, str) else None
     elif isinstance(value, str):
         status = value.strip().upper()
     else:
@@ -484,11 +487,52 @@ def _fraction(credited: float, total: int) -> float:
     return round(credited / total, 4) if total else 0.0
 
 
+def _normalize_capability_evidence(
+    evidence: Any, invalid: list[dict[str, Any]],
+) -> dict[str, set[str]]:
+    """Accept exact string keys only; malformed collections earn no credit."""
+    if evidence is None:
+        return {}
+    if not isinstance(evidence, Mapping):
+        invalid.append({
+            "source": "capability_evidence",
+            "reason": "UNSUPPORTED_EVIDENCE_SHAPE",
+        })
+        return {}
+    result: dict[str, set[str]] = {}
+    for name, items in evidence.items():
+        if not isinstance(name, str) or not name.strip():
+            invalid.append({
+                "source": "capability_evidence",
+                "reason": "INVALID_CAPABILITY_NAME",
+            })
+            continue
+        if isinstance(items, str):
+            items = (items,)
+        if isinstance(items, (Mapping, bytes, bytearray)) or not isinstance(items, Iterable):
+            invalid.append({
+                "source": "capability_evidence",
+                "key": name,
+                "reason": "UNSUPPORTED_EVIDENCE_SHAPE",
+            })
+            continue
+        values = list(items)
+        if any(not isinstance(item, str) or not item.strip() for item in values):
+            invalid.append({
+                "source": "capability_evidence",
+                "key": name,
+                "reason": "INVALID_CAPABILITY_ITEM",
+            })
+            continue
+        result[name] = set(values)
+    return result
+
+
 def score_restoration(
     *,
     prop_evidence: Mapping[str, Any] | None = None,
     team_event_evidence: Mapping[str, Any] | None = None,
-    capability_evidence: Mapping[str, Iterable[str]] | None = None,
+    capability_evidence: Any = None,
     scope_changes: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Score the frozen inventory; never raise a capability from evidence alone.
@@ -500,7 +544,9 @@ def score_restoration(
     * ``team_event_evidence``: ``TEAM_EVENT:<SPORT>:<FAMILY>`` -> same shape.
     * ``capability_evidence``: operational capability name -> supplied item keys.
       Milestone keys score engineering progress; acceptance keys score verified
-      production coverage. Unknown names and unknown keys are reported.
+      production coverage. Unknown names and unknown keys are reported. A single
+      string is one exact item; malformed collections are reported as invalid
+      and earn no credit.
 
     A supplied status replaces the declared baseline, so revoked or downgraded
     certification is visible. ``production_verified`` additionally requires a
@@ -509,14 +555,12 @@ def score_restoration(
     """
     prop_evidence = dict(prop_evidence or {})
     team_event_evidence = dict(team_event_evidence or {})
-    capability_evidence = {
-        name: set(items) for name, items in dict(capability_evidence or {}).items()
-    }
+    invalid: list[dict[str, Any]] = []
+    capability_evidence = _normalize_capability_evidence(capability_evidence, invalid)
     scope_changes = [_text(change) for change in scope_changes]
     if any(not change for change in scope_changes):
         raise ValueError("scope_changes entries must be non-empty strings")
 
-    invalid: list[dict[str, Any]] = []
     unregistered: list[dict[str, str]] = []
     supplied: dict[str, Any] = {}
     for source_name, evidence, surface in (

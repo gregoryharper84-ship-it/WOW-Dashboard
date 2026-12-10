@@ -184,6 +184,28 @@ def test_reference_and_stage_six_do_earn_production_credit() -> None:
     assert reading["independently_verified_production_coverage"] == round(0.35 / 80, 4)
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [True, False, 1, {}, [], "", "   ", None],
+    ids=["true", "false", "int", "dict", "list", "empty", "blank", "none"],
+)
+def test_malformed_snapshot_reference_never_earns_credit(reference) -> None:
+    snapshot = _mutated()
+    row = snapshot["prop_registry"]["rows"][0]
+    row["probability_publishable"] = True
+    row["route_lifecycle_status"] = "PRODUCTION_REGISTERED"
+    snapshot["prop_registry"]["publishable_rows"] = 1
+    key = _route_key(snapshot)
+    snapshot["verification_references"][key] = reference
+    mapping = mapper.build_evidence(snapshot)
+    assert mapping["publishable_without_reference"] == [key]
+    assert mapping["production_verified_routes"] == []
+    assert mapping["prop_evidence"][key] == "PRODUCTION_REGISTERED"
+    reading = _reading(snapshot, verify_digest=False)["reading"]
+    assert reading["verified_route_count"] == 0
+    assert reading["independently_verified_production_coverage"] == 0.0
+
+
 def test_unknown_registry_status_is_reported_not_coerced() -> None:
     snapshot = _mutated()
     row = snapshot["prop_registry"]["rows"][0]
@@ -302,6 +324,21 @@ def test_team_event_certified_route_without_reference_is_not_verified() -> None:
     reading = _reading(snapshot, verify_digest=False)["reading"]
     assert reading["verified_route_count"] == 0
     assert reading["independently_verified_production_coverage"] == 0.0
+
+
+def test_team_event_lifecycle_review_is_precertification_and_not_verified() -> None:
+    snapshot = _team_snapshot(status="READY_FOR_LIFECYCLE_REVIEW")
+    key = "TEAM_EVENT:MLB:WINNER"
+    mapping = mapper.build_evidence(snapshot)
+    assert mapping["team_event_evidence"][key] == "READY_FOR_LIFECYCLE_REVIEW"
+    assert key in [item["route_id"] for item in mapping["publishable_wrong_stage"]]
+    assert mapping["production_verified_routes"] == []
+    reading = _reading(snapshot, verify_digest=False)["reading"]
+    route = next(item for item in reading["routes"] if item["route_id"] == key)
+    assert route["stage"] == 3
+    assert route["stage_label"] == "CALIBRATION_EVIDENCE_REQUIRED"
+    assert route["production_verified"] is False
+    assert reading["verified_route_count"] == 0
 
 
 def test_team_event_row_with_execution_authority_is_rejected() -> None:

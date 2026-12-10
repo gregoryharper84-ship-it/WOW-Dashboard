@@ -202,6 +202,30 @@ def test_production_credit_needs_stage_six_and_an_auditable_reference() -> None:
     assert accepted["overall_status"] == "WORKING_NOT_COMPLETE"
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [True, False, 1, {}, [], "", "   ", None],
+    ids=["true", "false", "int", "dict", "list", "empty", "blank", "none"],
+)
+def test_non_string_verification_reference_never_earns_credit(reference) -> None:
+    route = f"{PROP}:MLB:PITCHER_STRIKEOUTS"
+    report = score_restoration(prop_evidence={
+        route: {
+            "status": "PRODUCTION_REGISTERED",
+            "production_verified": True,
+            "verification_reference": reference,
+        },
+    })
+    assert report["verified_route_count"] == 0
+    assert _row(report, route)["production_verified"] is False
+    assert _row(report, route)["verification_reference"] is None
+    assert report["invalid_evidence"] == [{
+        "route_id": route,
+        "reason": "PRODUCTION_VERIFICATION_REFERENCE_REQUIRED",
+        "status": "PRODUCTION_REGISTERED",
+    }]
+
+
 def test_supplied_status_supersedes_the_declared_baseline_both_ways() -> None:
     route = f"{PROP}:NFL:PASSING_YARDS"
     declared = _row(score_restoration(), route)
@@ -307,6 +331,28 @@ def test_team_event_certification_vocabulary_cannot_drift() -> None:
     assert set(get_args(CertificationStatus)) <= set(TEAM_EVENT_STATUS_STAGE)
 
 
+def test_lifecycle_review_is_precertification_and_never_verified() -> None:
+    route = f"{TEAM_EVENT}:NBA:WINNER"
+    assert TEAM_EVENT_STATUS_STAGE["READY_FOR_LIFECYCLE_REVIEW"] == 3
+    report = score_restoration(team_event_evidence={
+        route: {
+            "status": "READY_FOR_LIFECYCLE_REVIEW",
+            "production_verified": True,
+            "verification_reference": "readback:lifecycle-review",
+        },
+    })
+    row = _row(report, route)
+    assert row["stage"] == 3
+    assert row["stage_label"] == "CALIBRATION_EVIDENCE_REQUIRED"
+    assert row["production_verified"] is False
+    assert report["verified_route_count"] == 0
+    assert report["invalid_evidence"] == [{
+        "route_id": route,
+        "reason": "PRODUCTION_VERIFICATION_REQUIRES_STAGE_6",
+        "status": "READY_FOR_LIFECYCLE_REVIEW",
+    }]
+
+
 def test_no_evidence_item_can_credit_two_capabilities() -> None:
     operational = [c for c in CAPABILITIES if c.kind == "OPERATIONAL"]
     credited: dict[str, str] = {}
@@ -334,6 +380,71 @@ def test_operational_items_credit_engineering_and_acceptance_separately() -> Non
     assert row["engineering_progress"] == 0.0
     assert row["verified_production_coverage"] == round(1 / len(capability.acceptance), 4)
     assert row["remaining_milestones"] == list(capability.milestones)
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (None, "UNSUPPORTED_EVIDENCE_SHAPE"),
+        (123, "UNSUPPORTED_EVIDENCE_SHAPE"),
+        (True, "UNSUPPORTED_EVIDENCE_SHAPE"),
+        ({"canonical_action_route": True}, "UNSUPPORTED_EVIDENCE_SHAPE"),
+        ([123, "canonical_action_route"], "INVALID_CAPABILITY_ITEM"),
+        (["", "canonical_action_route"], "INVALID_CAPABILITY_ITEM"),
+        ("", "INVALID_CAPABILITY_ITEM"),
+        ("   ", "INVALID_CAPABILITY_ITEM"),
+    ],
+    ids=["none", "int", "bool", "mapping", "mixed", "blank-item", "blank-string", "blank-space"],
+)
+def test_malformed_capability_values_earn_no_credit(value, reason) -> None:
+    capability = "PLATFORM_INTEGRATION_AND_USER_DELIVERY"
+    report = score_restoration(capability_evidence={capability: value})
+    row = _capability(report, capability)
+    assert row["engineering_progress"] == 0.0
+    assert row["verified_production_coverage"] == 0.0
+    assert report["invalid_evidence"] == [{
+        "source": "capability_evidence",
+        "key": capability,
+        "reason": reason,
+    }]
+
+
+def test_non_mapping_capability_root_and_bad_names_are_typed_invalid() -> None:
+    report = score_restoration(capability_evidence=123)
+    assert report["invalid_evidence"] == [{
+        "source": "capability_evidence",
+        "reason": "UNSUPPORTED_EVIDENCE_SHAPE",
+    }]
+    assert all(
+        row["engineering_progress"] == 0.0
+        for row in report["capabilities"]
+        if row["kind"] == "OPERATIONAL"
+    )
+
+    bad_names = score_restoration(capability_evidence={
+        1: ["canonical_action_route"],
+        "   ": ["canonical_action_route"],
+        "PLATFORM_INTEGRATION_AND_USER_DELIVERY": ["canonical_action_route"],
+    })
+    assert bad_names["invalid_evidence"] == [
+        {"source": "capability_evidence", "reason": "INVALID_CAPABILITY_NAME"},
+        {"source": "capability_evidence", "reason": "INVALID_CAPABILITY_NAME"},
+    ]
+    row = _capability(bad_names, "PLATFORM_INTEGRATION_AND_USER_DELIVERY")
+    assert row["engineering_progress"] == round(1 / 3, 4)
+    assert bad_names["unregistered_evidence"] == []
+
+
+def test_single_string_capability_item_matches_one_item_list() -> None:
+    capability = "PLATFORM_INTEGRATION_AND_USER_DELIVERY"
+    as_string = score_restoration(capability_evidence={capability: "canonical_action_route"})
+    as_list = score_restoration(capability_evidence={capability: ["canonical_action_route"]})
+    expected = round(1 / 3, 4)
+    assert _capability(as_string, capability)["engineering_progress"] == expected
+    assert _capability(as_list, capability)["engineering_progress"] == expected
+    assert as_string["invalid_evidence"] == []
+    assert as_list["invalid_evidence"] == []
+    assert as_string["unregistered_evidence"] == []
 
 
 def test_weighted_totals_equal_manual_calculation() -> None:
