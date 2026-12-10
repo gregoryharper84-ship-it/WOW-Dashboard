@@ -48,6 +48,10 @@ from v17.team_event_probability_preservation import (
 )
 import v17.daily_snapshot_runtime as v17_daily_snapshot_runtime
 from v17.daily_snapshot_runtime import install_daily_snapshot_route
+from v17.runtime_binding_identity import (
+    install_runtime_binding_identity_route,
+    log_runtime_binding_identity,
+)
 from v17_observability import initialize_observability
 
 OBSERVABILITY = initialize_observability()
@@ -228,6 +232,12 @@ def _db_client():
 
 
 install_raw_availability_routes(app, auth_dependency=_auth, db_client_fn=_db_client)
+install_runtime_binding_identity_route(
+    app,
+    auth_dependency=_auth,
+    service=os.getenv("WOW_RUNTIME_SERVICE_NAME", "wow-governed-probability-engine"),
+    db_client_fn=_db_client,
+)
 install_pick_request_routes(app, market_api=base.market_api, auth_dependency=_auth)
 install_team_event_request_routes(
     app,
@@ -628,6 +638,14 @@ async def log_v17_activation():
     _v17_logger.warning(
         "WOW_V17_RUNTIME status=%s global_terminal_authority=V17_TERMINAL_REDUCER can_execute=false",
         "ACTIVE" if V17_ACTIVE else "INACTIVE",
+    )
+
+
+@app.on_event("startup")
+async def log_runtime_database_binding_identity():
+    """Publish a sanitized binding receipt so web/worker identity is comparable."""
+    log_runtime_binding_identity(
+        service=os.getenv("WOW_RUNTIME_SERVICE_NAME", "wow-governed-probability-engine"),
     )
 
 
