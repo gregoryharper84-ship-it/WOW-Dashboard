@@ -305,7 +305,7 @@ def _prop_context_blockers(leg: Mapping[str, Any], as_of: datetime, start: datet
 def _dec09_prop_context_blockers(
     leg: Mapping[str, Any], as_of: datetime, start: datetime,
 ) -> list[str]:
-    """Exact-line NHL SOG and NCAAB PRA context screen, research only.
+    """Exact-line NHL volume/scoring role and NCAAB PRA context screen, research only.
 
     Receipt identifiers are caller claims, not authentication. Missing context
     holds research review; this function never estimates a probability.
@@ -321,6 +321,17 @@ def _dec09_prop_context_blockers(
             "offensive_zone_usage_source_id", "opponent_shot_suppression_source_id",
             "power_play_opportunities_source_id", "rest_travel_source_id",
             "score_state_scenarios_source_id", "zero_shot_tail_source_id",
+        )
+    elif sport == "NHL" and stat in {"POINTS", "ASSISTS"}:
+        prefix = "NHL_SCORING_ROLE"
+        fields = (
+            "active_roster_source_id", "even_strength_role_source_id",
+            "expected_even_strength_minutes_source_id", "rest_days_source_id",
+            "power_play_unit_source_id", "expected_power_play_minutes_source_id",
+            "linemate_shot_rate_source_id", "linemate_finishing_rate_source_id",
+            "opponent_penalty_rate_source_id", "opponent_penalty_kill_source_id",
+            "team_scoring_environment_source_id", "primary_assist_exposure_source_id",
+            "secondary_assist_exposure_source_id",
         )
     elif sport == "NCAAB" and stat in {
         "PRA", "POINTS_REBOUNDS_ASSISTS", "POINTS_PLUS_REBOUNDS_PLUS_ASSISTS",
@@ -355,6 +366,18 @@ def _dec09_prop_context_blockers(
         return [prefix + "_CONTEXT_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
     if any(not _text(evidence.get(k)) for k in fields):
         return [prefix + "_CONTEXT_FEATURES_MISSING"]
+    if prefix == "NHL_SCORING_ROLE":
+        # Caller claims only: a role receipt is not authenticated by this screen.
+        available = _time(evidence.get("available_at_utc"))
+        unit = _text(evidence.get("power_play_unit")).upper()
+        minutes = _number(evidence.get("expected_power_play_minutes"), minimum=0)
+        if (available is None or not observed <= available <= as_of
+                or available >= start
+                or evidence.get("active_roster_confirmed") is not True
+                or evidence.get("source_conflict") is not False
+                or unit not in {"PP1", "PP2", "NONE"} or minutes is None
+                or (unit == "NONE" and minutes != 0)):
+            return [prefix + "_CONTEXT_ROLE_OR_AVAILABILITY_UNVERIFIED"]
     return []
 
 

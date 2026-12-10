@@ -18,6 +18,15 @@ NHL_FIELDS = (
     "power_play_opportunities_source_id", "rest_travel_source_id",
     "score_state_scenarios_source_id", "zero_shot_tail_source_id",
 )
+NHL_ROLE_FIELDS = (
+    "active_roster_source_id", "even_strength_role_source_id",
+    "expected_even_strength_minutes_source_id", "rest_days_source_id",
+    "power_play_unit_source_id", "expected_power_play_minutes_source_id",
+    "linemate_shot_rate_source_id", "linemate_finishing_rate_source_id",
+    "opponent_penalty_rate_source_id", "opponent_penalty_kill_source_id",
+    "team_scoring_environment_source_id", "primary_assist_exposure_source_id",
+    "secondary_assist_exposure_source_id",
+)
 CBB_FIELDS = (
     "conditional_minutes_source_id", "role_stability_source_id",
     "two_point_volume_efficiency_source_id",
@@ -39,6 +48,11 @@ def row(sport, stat, fields):
         source_receipt_id="synthetic-context",
         **{key: "synthetic-" + key for key in fields},
     )
+    if fields == NHL_ROLE_FIELDS:
+        leg["sport_prop_context_evidence"].update(
+            available_at_utc="2026-12-09T20:45:00Z", active_roster_confirmed=True,
+            source_conflict=False, power_play_unit="PP2", expected_power_play_minutes=2,
+        )
     return leg
 
 
@@ -46,6 +60,10 @@ def row(sport, stat, fields):
     ("NHL", "SOG", NHL_FIELDS, "NHL_SOG"),
     ("NHL", "SHOTS_ON_GOAL", NHL_FIELDS, "NHL_SOG"),
     ("NHL", "PLAYER_SHOTS_ON_GOAL", NHL_FIELDS, "NHL_SOG"),
+    ("NHL", "POINTS", NHL_ROLE_FIELDS, "NHL_SCORING_ROLE"),
+    ("NHL", "ASSISTS", NHL_ROLE_FIELDS, "NHL_SCORING_ROLE"),
+    ("NHL", "PLAYER_POINTS", NHL_ROLE_FIELDS, "NHL_SCORING_ROLE"),
+    ("NHL", "PLAYER_ASSISTS", NHL_ROLE_FIELDS, "NHL_SCORING_ROLE"),
     ("NCAAB", "PRA", CBB_FIELDS, "NCAAB_PRA"),
     ("NCAAB", "PLAYER_PRA", CBB_FIELDS, "NCAAB_PRA"),
     ("NCAAB", "PTS+REB+AST", CBB_FIELDS, "NCAAB_PRA"),
@@ -112,3 +130,23 @@ def test_alias_receipt_identity_remains_exact():
     leg["sport_prop_context_evidence"]["stat_type"] = "SHOTS_ON_GOAL"
     assert _dec09_prop_context_blockers(leg, AS_OF, START) == [
         "NHL_SOG_CONTEXT_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("available_at_utc", "2026-12-09T21:01:00Z"),
+    ("available_at_utc", "2026-12-09T20:00:00Z"),
+    ("active_roster_confirmed", False), ("source_conflict", True),
+    ("power_play_unit", "NONE"), ("expected_power_play_minutes", True),
+    ("expected_power_play_minutes", -1),
+])
+def test_nhl_role_rejects_conflict_or_late_availability(key, value):
+    leg = row("NHL", "PLAYER_ASSISTS", NHL_ROLE_FIELDS)
+    leg["sport_prop_context_evidence"][key] = value
+    assert _dec09_prop_context_blockers(leg, AS_OF, START) == [
+        "NHL_SCORING_ROLE_CONTEXT_ROLE_OR_AVAILABILITY_UNVERIFIED"]
+
+
+def test_verified_zero_power_play_minutes_not_missing():
+    leg = row("NHL", "POINTS", NHL_ROLE_FIELDS)
+    leg["sport_prop_context_evidence"].update(power_play_unit="NONE", expected_power_play_minutes=0)
+    assert _dec09_prop_context_blockers(leg, AS_OF, START) == []
