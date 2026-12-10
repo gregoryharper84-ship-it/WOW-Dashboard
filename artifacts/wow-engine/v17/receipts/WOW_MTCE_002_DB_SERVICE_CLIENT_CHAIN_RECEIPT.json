@@ -1,0 +1,42 @@
+{
+  "kind": "WOW_MTCE_002_DB_SERVICE_CLIENT_CHAIN_RECEIPT",
+  "probed_at_utc": "2026-12-05T22:43:16.951161+00:00",
+  "source_head_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "can_execute": false,
+  "chain": {
+    "env_agent": {
+      "SUPABASE_URL": false,
+      "SUPABASE_SERVICE_ROLE_KEY": false,
+      "SUPABASE_SERVICE_KEY": false
+    },
+    "env_render_web_key_names": {
+      "SUPABASE_URL": true,
+      "SUPABASE_SERVICE_KEY": true,
+      "SUPABASE_SERVICE_ROLE_KEY": false
+    },
+    "env_render_worker_key_names": {
+      "SUPABASE_URL": true,
+      "SUPABASE_SERVICE_ROLE_KEY": true,
+      "SUPABASE_SERVICE_KEY": false
+    },
+    "client_init": "CODE_ACCEPTS_SERVICE_ROLE_OR_SERVICE_KEY_ALIAS",
+    "auth": "RENDER_HEALTH_DATABASE_PROVIDER_SUPABASE_STATUS_OK",
+    "project_identity": "wow-engine-validation / iczfhsmjrrafhvcpmqhr",
+    "query_readback_mcp": {
+      "nba_training_games": 9246,
+      "nba_capture_obs": 128,
+      "prop_snapshots_nba": 0,
+      "prop_snapshots_mlb": 20290,
+      "prop_snapshots_nfl": 9643,
+      "wow_release_control": null
+    },
+    "persist_canary_from_agent": "BLOCKED_NO_SERVICE_ROLE_ON_AGENT",
+    "invalid_cred_handling": "NOT_PROBED_WITH_FAKE_CREDS_FROM_AGENT",
+    "idempotency": "NOT_APPLICABLE_WITHOUT_WRITE_PATH"
+  },
+  "prod_vs_validation": "SEPARATE_CONCEPTUALLY; COMMITTED_APP_DB_IS_VALIDATION_PROJECT",
+  "chatgpt_mcp_green_equals_production_service_client": false,
+  "status": "PARTIAL_RENDER_OK_AGENT_WRITE_BLOCKED",
+  "owner": "Cloud agent secrets / Render service env",
+  "receipt_sha256": "c7f1b5a4bf32a5e835fc92cb1baf99f29a2ee2446f68fe9361c9afcee637dd0b"
+}

@@ -161,6 +161,14 @@ def evaluate_portfolio_qualification(
             "sporting_probability_mutated": False,
             "can_execute": False,
         }
+    # WOW-SI-20261130 SI-D: research metadata view; does not alter blockers.
+    try:
+        from v17.si_dependence_adapter import si_dependence_metadata
+    except ImportError:  # pragma: no cover
+        from si_dependence_adapter import si_dependence_metadata
+    si_meta = si_dependence_metadata(legs)
+    for row in result.values():
+        row["si_dependence"] = si_meta
     return result
 
 

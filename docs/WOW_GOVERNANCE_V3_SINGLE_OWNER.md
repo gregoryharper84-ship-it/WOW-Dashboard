@@ -36,16 +36,23 @@ Changes to `.github/**`, reviewer decision behavior, secret/permission boundarie
 ### Category interaction
 A change to probability logic, model artifacts, calibration or thresholds may also be protected engineering, but **model activation is a separate gate**, below. Engineering admission does not authorize probability publication.
 
-## 3. Exactly three required GitHub regression checks
+### Source proposals, synchronization, and mutation authority (owner-directed Dec 7, 2026)
 
-Ruleset `24907422` was observed to require:
-- `WOW required-three regression`
-- `WOW governed probability backend`
-- `WOW additional required regression`
+- Diagnosis, read-only evidence, isolated patch preparation/testing, and QA/release verification never require a source-writer lease.
+- The authenticated repository owner may explicitly authorize an isolated source proposal: create a previously nonexistent, uniquely named candidate branch from a verified protected-main SHA, publish only the scoped proposal on that branch using exact expected-head checks, and open a PR. This is source submission, not Engineering App admission, security clearance, protected acceptance, merge authority, or production authorization. No additional credentials or autonomous writer permissions are granted. Stop on branch collision, unexpected head, or ambiguous identity; no force push, shared-branch edit, or direct main write. Preserve one concurrent engineering execution.
+- Existing shared/provider-owned branches and autonomous implementation mutations retain the existing authenticated single-writer/epoch fencing, conflict checks and atomic eligible claim/reclaim through the existing Conductor. Do not self-grant a lease, infer authority from an empty row, or weaken the durable mutation boundary. Owner-source proposals do not alter these requirements.
+- Existing PR synchronization is a separate operation: use the protected-main keep-current workflow, authenticated owner or existing controller with genuine exact-head evidence, compare-and-set expected head, one update-branch request, conflict/identity/ancestry readback, and fresh CI/QA/Release on the new head. Never opt a protected change into ordinary auto-merge merely to synchronize it.
+- Every proposal, including this governance change, retains applicable protected-change acceptance, actual required checks, authentic distinct QA/Release evidence, substantive security REJECT handling, and production readback. No automatic release from proposal creation. Keep V17 terminal authority and `can_execute=false` unchanged.
 
-The installed ruleset is the source of truth. Verify its live effective requirements and exact-head app provenance at each release; this document does **not** change branch protection. If the ruleset differs, follow the actual GitHub enforcement and record drift.
+## 3. Current GitHub release policy — live checks, not a frozen count
 
-The optional `WOW Independent Security Review` check and legacy QA/Release App checks do not become additional merge gates through documentation alone. An optional review that reports `HOLD` remains `HOLD`; it is not proof of security review or a manufactured `PASS`.
+The original three native regressions are `WOW required-three regression`, `WOW governed probability backend`, and `WOW additional required regression`. **They are not necessarily the entire required check set.** Historical review chains and obsolete three-check snapshots must not become new merge blockers or waive current checks.
+
+**Verified November 4, 2026:** active ruleset `24907422` additionally requires `WOW Independent QA exact-head` (App `5245832`) and `WOW Release Authority exact-head` (App `5245853`), for **five total required checks**, and sets **zero mandatory approving reviews**. These two App checks can be deterministic in zero-credit mode; their success is not evidence of independent semantic review. This is a dated observation, not a permanent policy declaration.
+
+For each PR, run `python artifacts/wow-engine/v17/release_truth_preflight.py --repo gregoryharper84-ship-it/WOW-Dashboard --pr-number <PR>` in a GitHub-authenticated read-only environment, or use the existing Engineering digest's live release-truth section. The classifier reads the current active rulesets, exact-head/App checks and merge conflicts; inaccessible evidence is `UNVERIFIED`. A mandatory human review may only be claimed from current applicable rules or a separately stated, verified organizational acceptance contract, not old comments. Branch protection outside these rulesets, semantic findings, Render deployment and model acceptance remain distinct.
+
+The installed ruleset is the source of truth, not this document. This text **never** changes the ruleset or authorizes merging, publishing probability, deploying or execution. An actual substantive security `HOLD` remains `HOLD`, not a fabricated `PASS`.
 
 ## 4. Release invariant: no semantic security laundering
 

@@ -15,6 +15,14 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
+      cursor_verification_pilot:
+        description: Read-only Cursor verification pilot. Preflight sends no launch.
+        type: choice
+        default: "off"
+        options:
+          - "off"
+          - preflight
+          - launch
       resident_dispatch_id:
         description: Optional resident reservation correlation ID; never provider or spend authorization.
         required: false
@@ -75,6 +83,8 @@ concurrency:
     github.event_name == 'workflow_dispatch' &&
     inputs.force_provider == 'cursor' && 'CURSOR_SINGLE_AGENT' ||
     github.event_name == 'workflow_dispatch' &&
+    (inputs.cursor_verification_pilot == 'preflight' || inputs.cursor_verification_pilot == 'launch') && 'CURSOR_SINGLE_AGENT' ||
+    github.event_name == 'workflow_dispatch' &&
     inputs.lease_group != '' && inputs.lease_group != 'GLOBAL' &&
     inputs.lease_group ||
     github.event_name == 'workflow_dispatch' &&
@@ -87,7 +97,11 @@ jobs:
   provider-control:
     name: WOW V17 engineering provider control plane
     # Schedule/workflow_run use protected main; reject unmerged manual dispatch.
-    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
+      && github.ref == 'refs/heads/main'
+      && (github.event_name != 'workflow_dispatch'
+        || (inputs.cursor_verification_pilot != 'preflight' && inputs.cursor_verification_pilot != 'launch'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -189,17 +203,100 @@ jobs:
           # failures. They follow the same credit-aware admission as cron.
           secondary_usable() {
             { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || return 1
-            local recent conclusion
-            if ! recent=$(gh run list --repo "$GITHUB_REPOSITORY" \
-                --workflow wow-v17-claude-engineering-worker.yml \
-                --status completed --limit 1 \
-                --json databaseId,conclusion 2>/dev/null); then
+            local recent conclusion run_id run_meta jobs attempt previous_log previous_incident classification
+            local runs_today failure_age_minutes
+            # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
+            # owner's Claude subscription, so automatic dispatch is capped at 2
+            # runs per UTC day. An unreadable count fails closed.
+            local claude_daily_cap=2
+            if ! runs_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D$(date -u +%F)&per_page=1" 2>/dev/null \
+                | jq -er '.total_count | select(type == "number" and . >= 0 and . == floor)'); then
               return 1
             fi
+            if [ "$runs_today" -ge "$claude_daily_cap" ]; then
+              echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=${runs_today}:cap=${claude_daily_cap}"
+              return 1
+            fi
+            if ! recent=$(gh run list --repo "$GITHUB_REPOSITORY" \
+                --workflow wow-v17-claude-engineering-worker.yml \
+                --branch main --status completed --limit 1 \
+                --json databaseId,conclusion,updatedAt 2>/dev/null) \
+                || ! jq -e 'type == "array" and length <= 1 and
+                    (length == 0 or ((.[0].databaseId | type) == "number"
+                    and .[0].databaseId > 0 and .[0].databaseId == (.[0].databaseId | floor)))' \
+                    <<<"$recent" >/dev/null 2>&1; then
+              return 1
+            fi
+            [ "$(jq 'length' <<<"$recent")" = "0" ] && return 0
             conclusion=$(jq -r '.[0].conclusion // empty' <<<"$recent") || return 1
-            # Account/structured-output failures require an explicit recovery
-            # probe, never hourly repetition. No prior run permits one probe.
-            [ "$conclusion" != "failure" ] && [ "$conclusion" != "cancelled" ]
+            case "$conclusion" in
+              success) return 0 ;;
+              failure)
+                # GitHub's native step outcomes distinguish a task-level
+                # refusal from a provider outage. No untrusted logs or worker
+                # artifacts can authorize a future provider admission.
+                # A failure at least 24 hours old allows one re-probe under the
+                # daily cap; otherwise any one failed run (a valid NOT_REPAIRABLE
+                # terminal or a reset plan limit) would hold Claude forever (#1021).
+                if failure_age_minutes=$(jq -er '.[0].updatedAt | fromdateiso8601
+                    | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$recent" 2>/dev/null) \
+                    && [ "$failure_age_minutes" -ge 1440 ]; then
+                  echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                  return 0
+                fi
+                [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+                run_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
+                run_meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null) || return 1
+                jq -e --argjson id "$run_id" --arg repo "$GITHUB_REPOSITORY" '
+                  .id == $id and .repository.full_name == $repo
+                  and .path == ".github/workflows/wow-v17-claude-engineering-worker.yml"
+                  and .head_branch == "main" and .event == "workflow_dispatch"
+                  and .status == "completed" and .conclusion == "failure"
+                  and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))
+                  and (.run_attempt | type == "number" and . > 0 and . == floor)
+                ' <<<"$run_meta" >/dev/null 2>&1 || return 1
+                jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || return 1
+                jq -e --argjson id "$run_id" '
+                  . as $root | .total_count == 1 and (.jobs | type == "array" and length == 1)
+                  and .jobs[0].run_id == $id
+                  and .jobs[0].name == "WOW V17 Claude fallback engineering team"
+                  and .jobs[0].status == "completed" and .jobs[0].conclusion == "failure"
+                  and (.jobs[0].steps | type == "array")
+                  and ([.jobs[0].steps[] | select(.conclusion == "failure")] | length) == 1
+                  and ([
+                    ["Verify Anthropic authentication", "success"],
+                    ["Engineering Lead agent", "success"],
+                    ["Research / Root-Cause Triage agent", "success"],
+                    ["Normalize Triage packet", "success"],
+                    ["Specialist diagnostic subagent", "success"],
+                    ["Normalize specialist packet", "success"],
+                    ["Implementation agent", "skipped"],
+                    ["Enforce mutation safety gate", "skipped"],
+                    ["Enforce actionable repair delivery", "failure"]
+                  ] | all(. as $expected |
+                    ([$root.jobs[0].steps[] | select(.name == $expected[0]
+                      and .status == "completed"
+                      and .conclusion == $expected[1])] | length) == 1))
+                ' <<<"$jobs" >/dev/null 2>&1 || return 1
+                # Only a unique GitHub-emitted error proves the previous target.
+                attempt=$(jq -er '.run_attempt | select(type == "number" and . >= 1 and . == floor)' <<<"$run_meta") || return 1
+                previous_log=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
+                  --attempt "$attempt" --log-failed 2>/dev/null) || return 1
+                previous_incident=$(printf '%s\n' "$previous_log" | sed -n -E \
+                  's/^.*##\[error\]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident=([1-9][0-9]*);.*/\1/p') || return 1
+                [[ "$previous_incident" =~ ^[1-9][0-9]*$ \
+                   && "$previous_incident" != "$target_incident" ]] || return 1
+                printf '%s\n' "$previous_log" > "$RUNNER_TEMP/claude-prior-failure-$run_id.log"
+                classification=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
+                  classify --provider anthropic \
+                  --log-file "$RUNNER_TEMP/claude-prior-failure-$run_id.log") || return 1
+                jq -e '.code == "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE"
+                  and .provider_signal == null
+                  and .disposition == "UNRESOLVED_TYPED_FAILURE"' \
+                  <<<"$classification" >/dev/null 2>&1 || return 1
+                ;;
+              *) return 1 ;;
+            esac
           }
 
           gemini_child_held() {
@@ -352,7 +449,21 @@ jobs:
             fi
 
             if [ "$breaker" = "true" ]; then
-              if secondary_usable; then
+              # Stale KEY_MISSING breakers must not deadlock B02 after the OpenAI
+              # secret is restored when Anthropic secondary is also unavailable.
+              # AUTH_FAILED is excluded: a present key is not rotation evidence.
+              openai_key_flag=false
+              [ -n "${OPENAI_API_KEY:-}" ] && openai_key_flag=true
+              credential_probe=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
+                credential-restored-primary-probe \
+                --failure-code "$breaker_code" \
+                --openai-key-present "$openai_key_flag" \
+                --age-minutes "$age_minutes" | jq -r '.allowed')
+              if [ "$credential_probe" = "true" ]; then
+                action=DISPATCH
+                provider=openai
+                reason="${prefix}CREDENTIAL_RESTORED_PRIMARY_PROBE:${breaker_code}"
+              elif secondary_usable; then
                 action=DISPATCH
                 provider=anthropic
                 reason="${prefix}CIRCUIT_BREAKER:${breaker_code}"
@@ -386,6 +497,20 @@ jobs:
             [ "${GEMINI_ENGINEERING_ENABLED:-}" = "true" ] &&
             [ "${GEMINI_SPEND_CAP_CONFIRMED:-}" = "true" ] &&
             [ "${GEMINI_AUTO_ROUTING_ENABLED:-}" = "true" ] || return 1
+            gemini_history_healthy
+          }
+
+          # Owner instruction (#1021, Greg 2026-12-09): Gemini is the backup
+          # when the Claude worker hits a credit, billing or plan/rate limit.
+          # Same enable, spend-cap and 24-hour cost circuit as the canary route.
+          gemini_backup_ready() {
+            [ "${GEMINI_ENGINEERING_ENABLED:-}" = "true" ] &&
+            [ "${GEMINI_SPEND_CAP_CONFIRMED:-}" = "true" ] || return 1
+            gemini_history_healthy || return 1
+            gemini_route_reason="GEMINI_BACKUP_AFTER_CLAUDE_QUOTA:${gemini_route_reason}"
+          }
+
+          gemini_history_healthy() {
             # Use durable worker history to allow one attempt after a reviewed
             # runtime change, without retrying the same failed source revision.
             local recent status conclusion previous_sha current_sha
@@ -455,7 +580,11 @@ jobs:
                 lease_group=$(jq -r '.lease_group' <<<"$gemini_result")
                 route_existing_provider "$gemini_code"
               elif [ "$gemini_status" = "VERIFIED_TESTED_CANDIDATE" ]; then
+                # #2136 provider-advisory: a tested engineering candidate still needs
+                # protected exact-head acceptance, but external Gemini QA reviewer
+                # availability is not a hard gate for further provider dispatch.
                 reason=GEMINI_TESTED_CANDIDATE_REQUIRES_INDEPENDENT_REVIEW
+                echo "::notice::PROVIDER_ADVISORY_REVIEWER_NOT_DISPATCH_GATE:$reason"
               else
                 action=SURVIVAL
                 provider=deterministic
@@ -485,7 +614,15 @@ jobs:
               reason="$code"
               action=SURVIVAL
               provider=deterministic
-              if [[ "$code" == ANTHROPIC_API_* ]]; then
+              case "$code" in
+                ANTHROPIC_API_CREDIT_EXHAUSTED|ANTHROPIC_API_BILLING_REQUIRED|ANTHROPIC_API_RATE_LIMITED)
+                  if gemini_backup_ready; then
+                    action=DISPATCH
+                    provider=gemini
+                    reason="${code}:${gemini_route_reason}"
+                  fi ;;
+              esac
+              if [ "$provider" != "gemini" ] && [[ "$code" == ANTHROPIC_API_* ]]; then
                 independent_fallback_allowed=true
               fi
             else
@@ -1024,5 +1161,54 @@ jobs:
           path: |
             ${{ runner.temp }}/independent-provider-receipt.json
             ${{ runner.temp }}/cursor-handoff.json
+          if-no-files-found: error
+          retention-days: 14
+
+  cursor-verification-pilot:
+    name: WOW V17 Cursor read-only verification pilot
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'workflow_dispatch'
+      && github.actor == 'gregoryharper84-ship-it'
+      && github.triggering_actor == github.actor
+      && (inputs.cursor_verification_pilot == 'preflight' || inputs.cursor_verification_pilot == 'launch')
+    environment: wow-cursor-verification-pilot
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: wow-v17-engineering-implementation-single-writer
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install Redis client
+        run: python -m pip install 'redis>=5.0,<7'
+      - name: Check admission or launch one read-only verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURSOR_INVENTORY_KEY: ${{ secrets.CURSOR_API_KEY }}
+          CURSOR_VERIFICATION_WEBHOOK_KEY: ${{ secrets.CURSOR_VERIFICATION_WEBHOOK_KEY }}
+          CURSOR_VERIFICATION_REDIS_URL: ${{ secrets.CURSOR_VERIFICATION_REDIS_URL }}
+          CURSOR_VERIFICATION_BUDGET_EVIDENCE: ${{ vars.CURSOR_VERIFICATION_BUDGET_EVIDENCE }}
+          CURSOR_VERIFICATION_ENABLED: ${{ vars.CURSOR_VERIFICATION_ENABLED }}
+          CURSOR_VERIFICATION_DURABLE_STORE_VERIFIED: ${{ vars.CURSOR_VERIFICATION_DURABLE_STORE_VERIFIED }}
+          CURSOR_VERIFICATION_MODE: ${{ inputs.cursor_verification_pilot }}
+        run: >-
+          python artifacts/wow-engine/v17/cursor_automation_workflow.py
+          --receipt "$RUNNER_TEMP/cursor-verification-pilot.json"
+      - name: Upload Cursor verification receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-v17-cursor-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-verification-pilot.json
           if-no-files-found: error
           retention-days: 14

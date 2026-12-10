@@ -1,15 +1,17 @@
-"""Public NFL GSIS real-PDF acceptance: NO DATABASE / NO WRITES.
+"""Public NFL.com CAR_PHI real-PDF acceptance: NO DATABASE / NO WRITES.
 
 The PDF is fetched transiently; do not commit or redistribute league document.
+The source URL comes from the same SOURCE_REGISTRY used by runtime evidence.
 Network/source failures are typed acceptance failures, never fake passes.
 """
 from datetime import datetime,timedelta,timezone
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError,URLError
 from v17.nfl_atd_gamebook_evidence import verify_anytime_td_gamebook
+from v17.nfl_atd_historical_source_binding import SOURCE_REGISTRY
 
 EVENT_START=datetime(2026,10,18,17,tzinfo=timezone.utc)
-URL="https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf"
+URL=SOURCE_REGISTRY["2026_06_CAR_PHI"]
 
 def _payload(player):
     return (
@@ -27,16 +29,16 @@ def _payload(player):
          }}
     )
 
-def test_actual_official_nfl_gsis_scoring_pdf_is_parsed_without_writes():
+def test_actual_official_nflcom_car_phi_scoring_pdf_is_parsed_without_writes():
     request=Request(URL,headers={"User-Agent":"WOW-V17-Accuracy-Research/1.0","Accept":"application/pdf"})
     try:
         with urlopen(request,timeout=20) as response:
-            assert response.status==200, f"OFFICIAL_GSIS_HTTP_{response.status}"
+            assert response.status==200, f"OFFICIAL_NFLCOM_HTTP_{response.status}"
             data=response.read(3_000_001)
     except (HTTPError,URLError,TimeoutError) as exc:
-        raise AssertionError(f"OFFICIAL_GSIS_SOURCE_UNAVAILABLE:{type(exc).__name__}") from exc
-    assert data.startswith(b"%PDF-"), "OFFICIAL_GSIS_PDF_INVALID"
-    assert len(data)<3_000_000, "OFFICIAL_GSIS_PDF_OVERSIZED"
+        raise AssertionError(f"OFFICIAL_NFLCOM_SOURCE_UNAVAILABLE:{type(exc).__name__}") from exc
+    assert data.startswith(b"%PDF-"), "OFFICIAL_NFLCOM_PDF_INVALID"
+    assert len(data)<3_000_000, "OFFICIAL_NFLCOM_PDF_OVERSIZED"
     t,s=_payload("Tommy Tremble")
     scored=verify_anytime_td_gamebook(t,s,gamebook_url=URL,pdf_bytes=data,now=datetime.now(timezone.utc))
     assert scored["status"]=="CANDIDATE_ONLY",scored
