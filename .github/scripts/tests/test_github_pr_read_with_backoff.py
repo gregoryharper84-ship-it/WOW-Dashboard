@@ -134,5 +134,44 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), mod.REASON_TOKEN_MISSING)
 
 
+    def test_over_budget_rate_limit_does_not_retry_early(self):
+        for headers in (
+            {"Retry-After":"120"},
+            {"Retry-After":"1","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"9999999999"},
+            {"Retry-After":"invalid"},
+            {},
+        ):
+            with self.subTest(headers=headers):
+                calls=[]; sleeps=[]
+                def opener(request, timeout=30):
+                    calls.append(request.get_method())
+                    raise _FakeHTTPError(403,"API rate limit exceeded for installation",headers)
+                with self.assertRaisesRegex(RuntimeError,mod.REASON_RATE_LIMITED):
+                    mod.read_pull_request(repository="owner/repo",pr_number=1,token="test",
+                        max_attempts=5,max_sleep_seconds=10,total_budget_seconds=20,
+                        opener=opener,sleeper=sleeps.append,clock=lambda:0.0)
+                self.assertEqual(calls,["GET"])
+                self.assertEqual(sleeps,[])
+
+    def test_longer_valid_header_controls_retry(self):
+        now=datetime(2026,12,9,0,0,tzinfo=timezone.utc)
+        reset=str(int(now.timestamp())+8)
+        self.assertEqual(mod.rate_limit_retry_delay(
+            {"retry-after":"2","x-ratelimit-remaining":"0","x-ratelimit-reset":reset},
+            max_sleep_seconds=10,remaining_budget_seconds=20,now=now),8)
+        self.assertIsNone(mod.rate_limit_retry_delay(
+            {"retry-after":"2","x-ratelimit-remaining":"0","x-ratelimit-reset":reset},
+            max_sleep_seconds=10,remaining_budget_seconds=8,now=now))
+
+    def test_permission_denial_remains_nonretryable(self):
+        calls=[]
+        def opener(request,timeout=30):
+            calls.append(request.get_method())
+            raise _FakeHTTPError(403,"Resource not accessible by integration",{})
+        with self.assertRaisesRegex(RuntimeError,"GITHUB_PR_READ_HTTP_FAILED:403"):
+            mod.read_pull_request(repository="owner/repo",pr_number=1,token="test",
+                opener=opener,sleeper=lambda _:self.fail("unexpected retry"))
+        self.assertEqual(calls,["GET"])
+
 if __name__ == "__main__":
     unittest.main()
