@@ -55,6 +55,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
+      pull-requests: read
+      checks: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -281,6 +284,7 @@ jobs:
       actions: write
       contents: read
       issues: read
+      pull-requests: read
     concurrency:
       group: wow-v17-engineering-implementation-single-writer
       cancel-in-progress: false

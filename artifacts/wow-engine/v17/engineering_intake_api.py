@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,10 @@ import time
 
 PAGE_SIZE = 50
 ATTEMPTS = 3
+INVALID_ATTEMPTS = 5
+RETRY_BASE_SECONDS = 1.0
+RETRY_CAP_SECONDS = 8.0
+RETRY_TOTAL_SECONDS = 30.0
 LIMITS = {'issues': 5000, 'prs': 2000, 'runs': 999}
 WORKERS = (
     'wow-v17-chatgpt-engineering-worker.yml',
@@ -43,43 +48,43 @@ def _rows(payload, kind):
     else:
         raise ValueError('missing collection array')
 
-    for item in raw:
+    for index, item in enumerate(raw, 1):
         ident = item.get('id') if kind == 'runs' and isinstance(item, dict) else (
             item.get('number') if isinstance(item, dict) else None)
         if type(ident) is not int or ident < 1:
-            raise ValueError('missing row identity')
+            raise ValueError(f'row={index} missing row identity')
         if kind != 'runs':
             if item.get('state') != 'open' or 'body' not in item:
-                raise ValueError('incomplete row ownership fields')
+                raise ValueError(f'row={ident} incomplete row ownership fields')
             if item['body'] is not None and not isinstance(item['body'], str):
-                raise ValueError('invalid row ownership body')
+                raise ValueError(f'row={ident} invalid row ownership body')
         if kind == 'runs':
             title = item.get('display_title')
             if not isinstance(title, str) or not title.strip():
-                raise ValueError('missing worker ownership title')
+                raise ValueError(f'row={ident} missing worker ownership title')
             status = item.get('status')
             if status not in {'queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested'}:
-                raise ValueError('missing or unknown worker status')
+                raise ValueError(f'row={ident} missing or unknown worker status')
             stamps = []
             for field in ('created_at', 'updated_at'):
                 value = item.get(field)
                 if not isinstance(value, str):
-                    raise ValueError('missing worker timestamp')
+                    raise ValueError(f'row={ident} missing worker timestamp')
                 stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
                 if stamp.tzinfo is None or stamp.utcoffset() is None:
-                    raise ValueError('worker timestamp must include timezone')
+                    raise ValueError(f'row={ident} worker timestamp must include timezone')
                 stamps.append(stamp)
             if stamps[1] < stamps[0]:
-                raise ValueError('worker completion precedes creation')
+                raise ValueError(f'row={ident} worker completion precedes creation')
             if 'conclusion' not in item:
-                raise ValueError('missing worker conclusion')
+                raise ValueError(f'row={ident} missing worker conclusion')
             conclusion = item['conclusion']
             if status == 'completed':
                 if conclusion not in {'success', 'failure', 'neutral', 'cancelled', 'skipped',
                                       'timed_out', 'action_required', 'stale', 'startup_failure'}:
-                    raise ValueError('missing or unknown completed worker conclusion')
+                    raise ValueError(f'row={ident} missing or unknown completed worker conclusion')
             elif conclusion is not None:
-                raise ValueError('active worker cannot have a conclusion')
+                raise ValueError(f'row={ident} active worker cannot have a conclusion')
 
     if kind == 'runs':
         return raw, [
@@ -93,6 +98,28 @@ def _rows(payload, kind):
     return raw, raw
 
 
+def _reason(exc):
+    """Return the bounded underlying cause, never the raw page body."""
+    cause = exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc
+    text = ' '.join(str(cause).split()).replace('%', '%25').replace('::', ':')
+    return text[:100] or 'unspecified'
+
+
+def _page_diagnostic(text):
+    """Return a bounded, raw-body-free fingerprint of a rejected page."""
+    if not isinstance(text, str):
+        return 'bytes=unknown'
+    data = text.encode('utf-8', 'surrogatepass')
+    stripped = text.lstrip()
+    head = stripped[:1]
+    shape = ('empty' if not stripped else
+             'array' if head == '[' else
+             'object' if head == '{' else
+             'markup' if head == '<' else 'other')
+    return (f'bytes={len(data)} sha256={hashlib.sha256(data).hexdigest()[:12]} '
+            f'head={shape}')
+
+
 def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
     """Validate a bounded enumeration; absence still needs reconciliation."""
     if kind not in LIMITS or not (1 <= page_size <= 100):
@@ -104,24 +131,33 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
     seen = set()
     page = 1
     expected_total = None
+    # Per-enumeration backoff cap; the whole-census drift rescan retries separately.
+    retry_budget = RETRY_TOTAL_SECONDS
     while True:
         if (page - 1) * page_size >= LIMITS[kind]:
             raise IntakeFailure(f'ENGINEERING_INTAKE_LIMIT_EXCEEDED {kind} page={page}')
         url = f'/repos/{repo}{endpoint}{"&" if "?" in endpoint else "?"}per_page={page_size}&page={page}'
         page_items = None
         raw_count = None
-        for attempt in range(1, ATTEMPTS + 1):
+        attempt = 0
+        limit = ATTEMPTS
+        while attempt < limit:
+            attempt += 1
             print(f'::notice::ENGINEERING_INTAKE_FETCH {kind} page={page} attempt={attempt}', file=sys.stderr)
+            code = 'ENGINEERING_INTAKE_API_FAILURE'
+            stdout = None
             try:
-                call = runner(['gh', 'api', url], capture_output=True, text=True, check=False)
+                call = runner(['gh', 'api', url], capture_output=True,
+                              encoding='utf-8', errors='replace', check=False)
+                stdout = call.stdout
                 if call.returncode != 0:
-                    code = 'ENGINEERING_INTAKE_API_FAILURE'
                     raise ValueError('nonzero GitHub CLI exit')
                 try:
                     payload = json.loads(call.stdout)
                     raw, page_items = _rows(payload, kind)
                 except (ValueError, TypeError) as exc:
                     code = 'ENGINEERING_INTAKE_JSON_INVALID'
+                    limit = max(limit, INVALID_ATTEMPTS)
                     raise ValueError('invalid or incomplete GitHub page') from exc
                 raw_count = len(raw)
                 if kind == 'runs':
@@ -133,10 +169,22 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
             except (OSError, ValueError) as exc:
                 if isinstance(exc, OSError):
                     code = 'ENGINEERING_INTAKE_API_FAILURE'
-                print(f'::warning::{code} {kind} page={page} attempt={attempt}', file=sys.stderr)
-                if attempt == ATTEMPTS:
-                    raise IntakeFailure(f'{code} {kind} page={page} attempts={ATTEMPTS}') from exc
-                sleep(0.25 * attempt)
+                detail = _reason(exc)
+                diagnostic = f' {_page_diagnostic(stdout)}' if stdout is not None else ''
+                print(f'::warning::{code} {kind} page={page} attempt={attempt} '
+                      f'reason={detail}{diagnostic}', file=sys.stderr)
+                if attempt >= limit:
+                    raise IntakeFailure(
+                        f'{code} {kind} page={page} attempts={attempt} reason={detail}')
+                delay = min(RETRY_CAP_SECONDS,
+                            RETRY_BASE_SECONDS * (2 ** (attempt - 1)),
+                            retry_budget)
+                if delay <= 0:
+                    raise IntakeFailure(
+                        f'{code} {kind} page={page} attempts={attempt} '
+                        f'reason={detail} retry_budget=exhausted')
+                sleep(delay)
+                retry_budget -= delay
         assert page_items is not None and raw_count is not None
         for item in page_items:
             ident = item['databaseId'] if kind == 'runs' else item['number']
