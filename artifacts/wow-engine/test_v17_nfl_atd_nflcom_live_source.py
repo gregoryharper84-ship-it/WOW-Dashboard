@@ -1,14 +1,18 @@
-"""Real NFL.com gamebook acceptance for Bears-Falcons 2026 Week 6.
+"""Real NFL.com gamebook acceptance for 2026 Week 6 CHI_ATL and CAR_PHI.
 
 Runs without Supabase credentials; source content is never saved or redistributed.
+Both events use static.www.nfl.com game-center PDFs — no nflgsis dependency.
 """
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from v17.nfl_atd_gamebook_evidence import _official_url, verify_anytime_td_gamebook
+from v17.nfl_atd_historical_source_binding import SOURCE_REGISTRY
 
-URL="https://static.www.nfl.com/image/upload/v1792409927/gamecenter/aab577eb-4feb-11f1-abca-2c54536568a9.pdf"
+CHI_ATL_URL=SOURCE_REGISTRY["2026_06_CHI_ATL"]
+CAR_PHI_URL=SOURCE_REGISTRY["2026_06_CAR_PHI"]
+URL=CHI_ATL_URL
 START=datetime(2026,10,18,17,tzinfo=timezone.utc)
 
 def payload(player,team):
@@ -30,13 +34,16 @@ def payload(player,team):
     )
 
 def test_nflcom_gamebook_host_allowlist_refuses_spoofed_origins():
-    assert _official_url(URL,2026,6)
+    assert _official_url(CHI_ATL_URL,2026,6)
+    assert _official_url(CAR_PHI_URL,2026,6)
     for bad in (
-        URL.replace("https:", "http:"),
-        URL.replace("static.www.nfl.com", "static.www.nfl.com.evil.invalid"),
-        URL+"?redirect=1",
-        URL.replace("/image/upload/", "/image/"),
+        CHI_ATL_URL.replace("https:", "http:"),
+        CHI_ATL_URL.replace("static.www.nfl.com", "static.www.nfl.com.evil.invalid"),
+        CHI_ATL_URL+"?redirect=1",
+        CHI_ATL_URL.replace("/image/upload/", "/image/"),
         "https://static.www.nfl.com/image/upload/v1792409927/gamecenter/not-a-uuid.pdf",
+        CAR_PHI_URL.replace("https:", "http:"),
+        CAR_PHI_URL+"?redirect=1",
     ):
         assert not _official_url(bad,2026,6)
 
@@ -62,3 +69,9 @@ def test_real_nflcom_bears_falcons_pdf_scoring_identity_is_read_only():
     p,s=payload("Austin Hooper","ATL")
     s["event_id"]="2026_06_CAR_PHI"
     assert verify_anytime_td_gamebook(p,s,gamebook_url=URL,pdf_bytes=data,now=now)["blocker"]=="EVENT_IDENTITY_MISMATCH"
+
+def test_car_phi_registry_url_is_nflcom_gamecenter_identity():
+    assert CAR_PHI_URL.startswith("https://static.www.nfl.com/image/upload/")
+    assert "/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf" in CAR_PHI_URL
+    assert "nflgsis.com" not in CAR_PHI_URL
+    assert _official_url(CAR_PHI_URL,2026,6)
