@@ -301,6 +301,62 @@ def _prop_context_blockers(leg: Mapping[str, Any], as_of: datetime, start: datet
     return []
 
 
+def _dec09_prop_context_blockers(
+    leg: Mapping[str, Any], as_of: datetime, start: datetime,
+) -> list[str]:
+    """Exact-line NHL SOG and NCAAB PRA context screen, research only.
+
+    Receipt identifiers are caller claims, not authentication. Missing context
+    holds research review; this function never estimates a probability.
+    """
+    sport = _text(leg.get("sport")).upper()
+    stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
+    if sport == "NHL" and stat in {"SOG", "SHOTS_ON_GOAL"}:
+        prefix = "NHL_SOG"
+        fields = (
+            "shot_attempts_source_id", "unblocked_attempts_source_id",
+            "on_net_conversion_source_id", "shots_per_60_source_id",
+            "strength_state_toi_source_id", "line_deployment_source_id",
+            "offensive_zone_usage_source_id", "opponent_shot_suppression_source_id",
+            "power_play_opportunities_source_id", "rest_travel_source_id",
+            "score_state_scenarios_source_id", "zero_shot_tail_source_id",
+        )
+    elif sport == "NCAAB" and stat in {
+        "PRA", "POINTS_REBOUNDS_ASSISTS", "POINTS_PLUS_REBOUNDS_PLUS_ASSISTS",
+        "PTS_REBS_ASTS",
+    }:
+        prefix = "NCAAB_PRA"
+        fields = (
+            "conditional_minutes_source_id", "role_stability_source_id",
+            "two_point_volume_efficiency_source_id",
+            "three_point_volume_efficiency_source_id",
+            "free_throw_volume_efficiency_source_id",
+            "rebound_chances_source_id", "potential_assists_source_id",
+            "opponent_pace_source_id", "tail_scenarios_source_id",
+            "component_dependence_source_id",
+        )
+    else:
+        return []
+    evidence = leg.get("sport_prop_context_evidence")
+    if not isinstance(evidence, Mapping):
+        return [prefix + "_CONTEXT_MISSING"]
+    observed = _time(evidence.get("observed_at_utc"))
+    identity_fields = ("sport", "official_event_id", "official_player_id",
+                       "stat_type", "side", "market_period", "settlement_basis")
+    if (observed is None or observed > as_of or observed >= start
+            or any(not _text(leg.get(k)) or not _text(evidence.get(k))
+                   for k in identity_fields)
+            or any(_text(evidence.get(k)) != _text(leg.get(k))
+                   for k in identity_fields)
+            or _number(leg.get("exact_line")) is None
+            or _line_key(evidence.get("exact_line")) != _line_key(leg.get("exact_line"))
+            or not _text(evidence.get("source_receipt_id"))):
+        return [prefix + "_CONTEXT_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
+    if any(not _text(evidence.get(k)) for k in fields):
+        return [prefix + "_CONTEXT_FEATURES_MISSING"]
+    return []
+
+
 def _nfl_opportunity_downside_blockers(
     leg: Mapping[str, Any], as_of: datetime, start: datetime,
 ) -> list[str]:
@@ -811,6 +867,7 @@ def audit_research_slips(
                 if market in _PROPS:
                     reasons.extend(_player_blockers(leg, at, start))
                     reasons.extend(_prop_context_blockers(leg, at, start))
+                    reasons.extend(_dec09_prop_context_blockers(leg, at, start))
                     nfl_context_findings = _nfl_opportunity_downside_blockers(leg, at, start)
                     high_confidence_claim = (
                         _text(slip.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS
