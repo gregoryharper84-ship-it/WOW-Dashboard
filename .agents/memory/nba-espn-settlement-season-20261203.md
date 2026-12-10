@@ -1,0 +1,7 @@
+- date: 2026-12-03
+- typed_reason: NBA_TEAM_PROVIDER_CROSSWALK_UNVERIFIED (existing guard; not cleared)
+- mechanism: ESPN scoreboard settlement normalizer emits calendar year, but canonical NBA SDV corpus uses ending year. October-December games receive the wrong season; correcting this is necessary, not sufficient for a provider crosswalk.
+- detection point: #1950 Dec 2 stale settlement diagnosis; source blob 922bd80748f9d2215770adcda4c744ea809f21bb; SDV asset 822280261 updated Dec 2 13:02:43Z before games. Existing write guards remain mandatory.
+- fix: NBA October-December ET date maps to ending year, same convention as existing maintenance. WNBA unchanged. No fallback enablement, rights grant, final score write, fit or certification.
+- prevention artifact: existing test_v17_basketball_hydration_fallback.py, seven new date-boundary cases; isolated copied normalizer excerpt red 3 failed/4 passed, green 7 passed; full suite and independent acceptance pending.
+- link: https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1950

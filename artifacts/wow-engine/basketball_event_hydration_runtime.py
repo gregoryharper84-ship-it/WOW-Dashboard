@@ -533,7 +533,7 @@ def normalize_espn_game(raw: dict[str, Any], sport: str, retrieved_at: str) -> d
     ).hexdigest()
     return {
         "game_id": f"espn-{event_id}",
-        "season": int(date_text[:4]),
+        "season": int(date_text[:4]) + (1 if sport == "NBA" and int(date_text[5:7]) >= 10 else 0),
         "game_date": date_text,
         "status": str(status_type.get("description") or status_type.get("name") or "Final"),
         "home_team_id": f"espn-{home_id}",

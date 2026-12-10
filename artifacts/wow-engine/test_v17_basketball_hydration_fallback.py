@@ -1321,3 +1321,21 @@ def test_nba_recent_source_lag_uses_only_completed_eastern_days(
     assert result["fresh_acquisition_new_settled_games"] == 0
     assert written_batches == [[]]
     assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize(('sport','tip','game_day','expected'), [
+    ('NBA','2026-10-21T01:00:00Z','2026-10-20',2027),
+    ('NBA','2026-12-03T01:00:00Z','2026-12-02',2027),
+    ('NBA','2027-01-01T02:00:00Z','2026-12-31',2027),
+    ('NBA','2027-01-02T02:00:00Z','2027-01-01',2027),
+    ('NBA','2026-06-05T01:00:00Z','2026-06-04',2026),
+    ('WNBA','2026-09-21T01:00:00Z','2026-09-20',2026),
+    ('WNBA','2026-10-03T01:00:00Z','2026-10-02',2026),
+])
+def test_espn_settlement_season_matches_canonical_ending_year(sport,tip,game_day,expected):
+    raw={'id':'401','date':tip,'status':{'type':{'completed':True,'description':'Final'}},'season':{'year':expected,'type':2,'slug':'regular-season'},'competitions':[{'type':{'abbreviation':'STD'},'competitors':[{'homeAway':'home','score':'110','team':{'id':'10'}},{'homeAway':'away','score':'100','team':{'id':'20'}}]}]}
+    row=hydration.normalize_espn_game(raw,sport,'2027-07-01T00:00:00Z')
+    assert row['game_date']==game_day
+    assert row['season']==expected
+    assert row['game_id']=='espn-401'
+    assert row['home_team_id']=='espn-10'
