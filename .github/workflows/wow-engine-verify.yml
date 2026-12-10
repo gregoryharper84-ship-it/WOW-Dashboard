@@ -35,7 +35,7 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -48,7 +48,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: public.ecr.aws/docker/library/redis:7-alpine
         ports:
           - 6379:6379
         options: >-
@@ -57,7 +57,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       postgrest:
-        image: postgrest/postgrest:v12.2.3
+        image: ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401
         env:
           PGRST_DB_URI: postgres://wow_agent_ci:wow_agent_ci@postgres:5432/wow_agent_ci
           PGRST_DB_SCHEMAS: public
@@ -110,7 +110,7 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -123,7 +123,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: public.ecr.aws/docker/library/redis:7-alpine
         ports:
           - 6379:6379
         options: >-
@@ -132,7 +132,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       postgrest:
-        image: postgrest/postgrest:v12.2.3
+        image: ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401
         env:
           PGRST_DB_URI: postgres://wow_agent_ci:wow_agent_ci@postgres:5432/wow_agent_ci
           PGRST_DB_SCHEMAS: public
