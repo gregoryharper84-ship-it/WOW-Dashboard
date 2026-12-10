@@ -18,6 +18,7 @@ from v17.team_event_capability_manifest import (
     EXPECTED_TEAM_EVENT_SPORTS,
     TEAM_EVENT_INPUT_CONTRACTS,
 )
+from v17.team_event_artifact_chain import NOT_DECLARED
 
 CAN_EXECUTE = False
 READINESS_CONTRACT_VERSION = "V17_TEAM_EVENT_OPERATIONAL_READINESS_V1"
@@ -166,8 +167,17 @@ def _readiness(
         operational_status = "UNAVAILABLE"
         operational_certification = certification
 
+    artifact_chain_resolution = dict(health.get("artifact_chain_resolution") or {})
+
     return {
         "readiness_contract_version": READINESS_CONTRACT_VERSION,
+        # Artifact chain: declared / resolved at runtime / promotion-proven.
+        # Diagnostic only; no gate below consumes it and it never enables
+        # execution or publication.
+        "artifact_chain_status": str(
+            health.get("artifact_chain_status") or NOT_DECLARED
+        ),
+        "artifact_chain_resolution": artifact_chain_resolution,
         "certification_identity_status": certification,
         "runtime_artifact_certification_status": str(
             health.get("runtime_artifact_certification_status") or "NOT_APPLICABLE"
@@ -289,6 +299,12 @@ def install_all_sport_capability_readiness() -> dict[str, Any]:
                     "hydration_dependency_satisfied"
                 ],
                 "calibration_mode": readiness["calibration_mode"],
+                "artifact_chain_status": str(
+                    readiness.get("artifact_chain_status") or NOT_DECLARED
+                ),
+                "artifact_chain_resolution": dict(
+                    readiness.get("artifact_chain_resolution") or {}
+                ),
                 "request_evidence_injection_supported": readiness[
                     "request_evidence_injection_supported"
                 ],

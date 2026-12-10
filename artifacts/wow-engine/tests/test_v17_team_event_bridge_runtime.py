@@ -525,3 +525,56 @@ def test_registered_scorer_invalid_context_timestamp_holds_instead_of_publishing
     assert scored["probability_publishable"] is False
     assert scored["rank_eligible"] is False
     assert scored["can_execute"] is False
+
+
+def test_artifact_presence_is_one_definition_for_health_and_audit():
+    """Health and the audit must not answer artifact presence differently.
+
+    Both fields were computed separately: health required a resolvable scorer
+    while the audit required a declared artifact resolver. A fitted module with
+    no resolver could therefore read as present in one view and absent in the
+    other. Both now report ``fitted_artifact_backed``.
+    """
+    from v17.team_event_bridge_runtime import team_event_bridge_health
+    from v17.team_event_model_registry_audit import (
+        CapabilityProbe,
+        audit_table,
+        fitted_artifact_backed,
+    )
+
+    audit = {row["sport"]: row for row in audit_table()}
+    health = team_event_bridge_health()
+    for sport, row in audit.items():
+        assert health[sport]["model_artifact_present"] is row["fitted_artifact_backed"]
+
+    # NBA chooses this field independently of champion promotion; it must keep
+    # reporting the same chain presence it reported before the unification.
+    for sport in ("MLB", "NFL", "NBA"):
+        assert health[sport]["model_artifact_present"] is True
+    for sport in (
+        "WNBA", "NHL", "SOCCER", "TENNIS", "MMA",
+        "NCAAF", "NCAAB", "PGA", "BOXING", "CRICKET",
+    ):
+        assert health[sport]["model_artifact_present"] is False
+
+    def _probe(fitted_module, loader, scorer_resolvable):
+        return CapabilityProbe(
+            sport="TEST",
+            fitted_module=fitted_module,
+            adapter_module=None,
+            scorer_symbol=None,
+            adapter_importable=False,
+            scorer_resolvable=scorer_resolvable,
+            model_artifact_loader=loader,
+            notes="",
+        )
+
+    # A module name alone is not an artifact, a resolver alone is not a fitted
+    # model, and scorer resolvability never substitutes for either.
+    assert fitted_artifact_backed(_probe("fitted_module", None, True)) is False
+    assert fitted_artifact_backed(_probe(None, "fitted_module:resolve", True)) is False
+    assert fitted_artifact_backed(_probe("fitted_module", "fitted_module:resolve", False)) is True
+
+    for row in health.values():
+        assert row["can_execute"] is False
+        assert row["probability_publishable"] is False

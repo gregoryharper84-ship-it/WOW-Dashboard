@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from fastapi import HTTPException
 
@@ -24,6 +24,35 @@ from v17.team_event_capability_manifest import team_event_capability
 
 CAN_EXECUTE = False
 _LOGGER = logging.getLogger("wow.v17.mlb.event_bridge")
+
+MLB_CERTIFIED_ARTIFACT_RPC = "wow_mlb_event_certified_model_artifact"
+MLB_ELIGIBLE_ARTIFACT_LIFECYCLES = frozenset({"PROSPECTIVE_CERTIFIED", "CHAMPION"})
+
+
+def resolve_mlb_certified_artifact(client: Any) -> Mapping[str, Any] | None:
+    """Read the governed MLB certified-artifact row without executing the model.
+
+    This is the same registry contract the in-process specialist consumes in
+    ``mlb_event_specialist_v16._load_evidence``.  Health reuses it so artifact
+    presence is resolved from the registry instead of inferred from a module
+    name.  A missing, ineligible or unreadable row resolves to ``None``; it is
+    never converted into a scoring outcome.
+    """
+    from mlb_event_specialist_v16 import FEATURE_SCHEMA_VERSION
+
+    payload = (
+        client.rpc(
+            MLB_CERTIFIED_ARTIFACT_RPC,
+            {"p_feature_schema_version": FEATURE_SCHEMA_VERSION},
+        )
+        .execute()
+        .data
+    )
+    if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+        return None
+    if str(payload.get("lifecycle_state") or "").upper() not in MLB_ELIGIBLE_ARTIFACT_LIFECYCLES:
+        return None
+    return dict(payload)
 
 _REQUIRED_MODEL_FIELDS = (
     "raw_home_probability",
