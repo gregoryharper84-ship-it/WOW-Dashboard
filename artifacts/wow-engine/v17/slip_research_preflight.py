@@ -13,6 +13,7 @@ from math import isfinite
 from typing import Any, Mapping, Sequence
 
 from v17.niche_prop_research import classify_niche_prop
+from v17.prop_capability_manifest import normalize_prop_sport, normalize_prop_stat
 
 CAN_EXECUTE = False
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
@@ -309,8 +310,8 @@ def _dec09_prop_context_blockers(
     Receipt identifiers are caller claims, not authentication. Missing context
     holds research review; this function never estimates a probability.
     """
-    sport = _text(leg.get("sport")).upper()
-    stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
+    sport = normalize_prop_sport(_text(leg.get("sport")))
+    stat = normalize_prop_stat(sport, _text(leg.get("stat_type")))
     if sport == "NHL" and stat in {"SOG", "SHOTS_ON_GOAL"}:
         prefix = "NHL_SOG"
         fields = (

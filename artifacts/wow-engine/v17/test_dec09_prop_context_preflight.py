@@ -45,7 +45,10 @@ def row(sport, stat, fields):
 @pytest.mark.parametrize("sport,stat,fields,prefix", [
     ("NHL", "SOG", NHL_FIELDS, "NHL_SOG"),
     ("NHL", "SHOTS_ON_GOAL", NHL_FIELDS, "NHL_SOG"),
+    ("NHL", "PLAYER_SHOTS_ON_GOAL", NHL_FIELDS, "NHL_SOG"),
     ("NCAAB", "PRA", CBB_FIELDS, "NCAAB_PRA"),
+    ("NCAAB", "PLAYER_PRA", CBB_FIELDS, "NCAAB_PRA"),
+    ("NCAAB", "PTS+REB+AST", CBB_FIELDS, "NCAAB_PRA"),
     ("NCAAB", "POINTS_REBOUNDS_ASSISTS", CBB_FIELDS, "NCAAB_PRA"),
 ])
 def test_exact_context_and_each_missing_feature(sport, stat, fields, prefix):
@@ -102,3 +105,10 @@ def test_research_gate_holds_missing_context_and_never_certifies():
     assert result["can_execute"] is False
     assert result["joint_probability"] is None
     assert result["certified_sporting_probability"] is None
+
+
+def test_alias_receipt_identity_remains_exact():
+    leg = row("NHL", "PLAYER_SHOTS_ON_GOAL", NHL_FIELDS)
+    leg["sport_prop_context_evidence"]["stat_type"] = "SHOTS_ON_GOAL"
+    assert _dec09_prop_context_blockers(leg, AS_OF, START) == [
+        "NHL_SOG_CONTEXT_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
