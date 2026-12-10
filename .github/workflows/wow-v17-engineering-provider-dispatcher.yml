@@ -204,10 +204,23 @@ jobs:
           secondary_usable() {
             { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || return 1
             local recent conclusion run_id run_meta jobs attempt previous_log previous_incident classification
+            local runs_today failure_age_minutes
+            # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
+            # owner's Claude subscription, so automatic dispatch is capped at 2
+            # runs per UTC day. An unreadable count fails closed.
+            local claude_daily_cap=2
+            if ! runs_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D$(date -u +%F)&per_page=1" 2>/dev/null \
+                | jq -er '.total_count | select(type == "number" and . >= 0 and . == floor)'); then
+              return 1
+            fi
+            if [ "$runs_today" -ge "$claude_daily_cap" ]; then
+              echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=${runs_today}:cap=${claude_daily_cap}"
+              return 1
+            fi
             if ! recent=$(gh run list --repo "$GITHUB_REPOSITORY" \
                 --workflow wow-v17-claude-engineering-worker.yml \
                 --branch main --status completed --limit 1 \
-                --json databaseId,conclusion 2>/dev/null) \
+                --json databaseId,conclusion,updatedAt 2>/dev/null) \
                 || ! jq -e 'type == "array" and length <= 1 and
                     (length == 0 or ((.[0].databaseId | type) == "number"
                     and .[0].databaseId > 0 and .[0].databaseId == (.[0].databaseId | floor)))' \
@@ -222,6 +235,15 @@ jobs:
                 # GitHub's native step outcomes distinguish a task-level
                 # refusal from a provider outage. No untrusted logs or worker
                 # artifacts can authorize a future provider admission.
+                # A failure at least 24 hours old allows one re-probe under the
+                # daily cap; otherwise any one failed run (a valid NOT_REPAIRABLE
+                # terminal or a reset plan limit) would hold Claude forever (#1021).
+                if failure_age_minutes=$(jq -er '.[0].updatedAt | fromdateiso8601
+                    | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$recent" 2>/dev/null) \
+                    && [ "$failure_age_minutes" -ge 1440 ]; then
+                  echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                  return 0
+                fi
                 [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]] || return 1
                 run_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
                 run_meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null) || return 1
@@ -475,6 +497,20 @@ jobs:
             [ "${GEMINI_ENGINEERING_ENABLED:-}" = "true" ] &&
             [ "${GEMINI_SPEND_CAP_CONFIRMED:-}" = "true" ] &&
             [ "${GEMINI_AUTO_ROUTING_ENABLED:-}" = "true" ] || return 1
+            gemini_history_healthy
+          }
+
+          # Owner instruction (#1021, Greg 2026-12-09): Gemini is the backup
+          # when the Claude worker hits a credit, billing or plan/rate limit.
+          # Same enable, spend-cap and 24-hour cost circuit as the canary route.
+          gemini_backup_ready() {
+            [ "${GEMINI_ENGINEERING_ENABLED:-}" = "true" ] &&
+            [ "${GEMINI_SPEND_CAP_CONFIRMED:-}" = "true" ] || return 1
+            gemini_history_healthy || return 1
+            gemini_route_reason="GEMINI_BACKUP_AFTER_CLAUDE_QUOTA:${gemini_route_reason}"
+          }
+
+          gemini_history_healthy() {
             # Use durable worker history to allow one attempt after a reviewed
             # runtime change, without retrying the same failed source revision.
             local recent status conclusion previous_sha current_sha
@@ -578,7 +614,15 @@ jobs:
               reason="$code"
               action=SURVIVAL
               provider=deterministic
-              if [[ "$code" == ANTHROPIC_API_* ]]; then
+              case "$code" in
+                ANTHROPIC_API_CREDIT_EXHAUSTED|ANTHROPIC_API_BILLING_REQUIRED|ANTHROPIC_API_RATE_LIMITED)
+                  if gemini_backup_ready; then
+                    action=DISPATCH
+                    provider=gemini
+                    reason="${code}:${gemini_route_reason}"
+                  fi ;;
+              esac
+              if [ "$provider" != "gemini" ] && [[ "$code" == ANTHROPIC_API_* ]]; then
                 independent_fallback_allowed=true
               fi
             else

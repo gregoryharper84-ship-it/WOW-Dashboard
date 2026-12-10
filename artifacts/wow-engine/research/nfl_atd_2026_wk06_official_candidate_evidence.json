@@ -6,7 +6,7 @@
   "persisted_outcomes": 0,
   "can_execute": false,
   "official_settlement_authority": false,
-  "notes": "Five distinct exact-player, line-0.5 markets produced 10 opposing-direction pregame predictions. Game scores/scorer lists and participation verified from official league or official-team sources. Independent official-stat finalization, any-TD offer rules, exact immutable prediction-ID pairing, possible corrections, and protected release must be accepted before database settlement. Do not use as a fitted-model forecast. The CHI_ATL official gamebook is hosted by NFL.com; live byte parsing acceptance is separate and must pass. This file is only a source-bound candidate, not an authenticated NFL settlement receipt.",
+  "notes": "Five distinct exact-player, line-0.5 markets produced 10 opposing-direction pregame predictions. Game scores/scorer lists and participation verified from official NFL.com-hosted gamebook PDFs for both CAR_PHI and CHI_ATL. Independent official-stat finalization, any-TD offer rules, exact immutable prediction-ID pairing, possible corrections, and protected release must be accepted before database settlement. Do not use as a fitted-model forecast. Live byte parsing acceptance is separate and must pass. This file is only a source-bound candidate, not an authenticated NFL settlement receipt.",
   "events": [
     {
       "canonical_event_id": "2026_06_CAR_PHI",
@@ -14,9 +14,11 @@
       "home": "PHI",
       "event_date": "2026-10-18",
       "final_score": "CAR 25, PHI 14",
-      "scoring_evidence_url": "https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf",
-      "participation_evidence_url": "https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf",
-      "scoring_source_location": "GSIS gamebook p1 scoring plays, p2 individual player stats",
+      "scoring_evidence_url": "https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf",
+      "participation_evidence_url": "https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf",
+      "scoring_source_location": "Official NFL.com gamebook PDF p1 scoring plays and lineups, p2 final individual receiving/return statistics, October 18, 2026",
+      "scoring_evidence_sha256": "24d779905a8ffb0cf8823dc1ed1a6766484eefb9af690fd11d4270ca3aeffd4a",
+      "participation_evidence_sha256": "24d779905a8ffb0cf8823dc1ed1a6766484eefb9af690fd11d4270ca3aeffd4a",
       "players": [
         {
           "name": "Bryce Young",
@@ -66,6 +68,8 @@
       "scoring_evidence_url": "https://static.www.nfl.com/image/upload/v1792409927/gamecenter/aab577eb-4feb-11f1-abca-2c54536568a9.pdf",
       "participation_evidence_url": "https://static.www.nfl.com/image/upload/v1792409927/gamecenter/aab577eb-4feb-11f1-abca-2c54536568a9.pdf",
       "scoring_source_location": "Official NFL.com gamebook PDF p1 scoring plays and lineups, p2 final individual receiving/return statistics, October 18, 2026",
+      "scoring_evidence_sha256": "321bd0ac177cba708c8dffb682030bca8ef0a2311de1fdc74e2fcf038564efc8",
+      "participation_evidence_sha256": "321bd0ac177cba708c8dffb682030bca8ef0a2311de1fdc74e2fcf038564efc8",
       "players": [
         {
           "name": "Austin Hooper",
