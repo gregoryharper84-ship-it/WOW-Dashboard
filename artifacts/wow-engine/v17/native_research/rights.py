@@ -139,13 +139,18 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
     # Explicit source terms override generic license heuristics. This handles
     # API terms that grant model-building rights without a named data license,
     # and terms that expressly prohibit AI training or automated extraction.
-    if storage_explicitly_allowed and not training_blocked and not storage_blocked:
+    if (
+        storage_explicitly_allowed
+        and not training_blocked
+        and not storage_blocked
+        and not multiple_data_licenses
+    ):
         storage = "YES"
     if training_blocked:
         storage = "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
         training = "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
         production = "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
-    elif training_explicitly_allowed:
+    elif training_explicitly_allowed and not multiple_data_licenses:
         # Internal model-building permission does not grant production-use rights.
         training = "YES"
     if storage_blocked:
@@ -168,6 +173,8 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
 
     restrictions = []
     licensed_data_context_evidence = None
+    if multiple_data_licenses:
+        restrictions.append("MULTIPLE_DATA_LICENSES_UNRESOLVED")
     if non_commercial:
         restrictions.append("NON_COMMERCIAL_ONLY")
     if data_label in {"ODbL-1.0", "CC-BY-SA-4.0"}:
