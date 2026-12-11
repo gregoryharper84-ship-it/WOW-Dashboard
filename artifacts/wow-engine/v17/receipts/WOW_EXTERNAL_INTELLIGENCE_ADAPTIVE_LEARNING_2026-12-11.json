@@ -1,0 +1,737 @@
+{
+  "as_of": "2026-12-11T17:13:34.331769+00:00",
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "completed_in_model_lanes": [
+    "NBA_PLAYER_PROPS",
+    "NBA_MONEYLINE",
+    "NFL_PROPS_AND_MONEYLINE",
+    "OTHER_SPORTS",
+    "CAPPER_INTELLIGENCE",
+    "INDEPENDENT_RESEARCH"
+  ],
+  "lanes": [
+    {
+      "blockers": [
+        "NBA_PROP_FORWARD_CALIBRATION_EVIDENCE_REQUIRED",
+        "NBA_PROP_PRODUCTION_CERTIFICATION_NOT_ACTIVE",
+        "REVIEWED_ROUTE_POLICY_REQUIRED",
+        "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+        "NBA_CDN_SCHEDULE_HTTP_403",
+        "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
+        "NBA_FORWARD_EVIDENCE_CAPTURES_ABSENT",
+        "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT",
+        "NBA_SCALAR_FORWARD_COHORT_NOT_CERTIFIED",
+        "NBA_SCALAR_EXACT_LINE_CALIBRATION_MISSING",
+        "NBA_SCALAR_CANONICAL_ACTION_CANARY_MISSING"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "declared_nba_prop_lanes": [
+          "ASSISTS",
+          "BLOCKS",
+          "FANTASY_SCORE",
+          "FIRST_HALF",
+          "FIRST_QUARTER",
+          "FREE_THROW_ATTEMPTS",
+          "MINUTES",
+          "PERSONAL_FOULS",
+          "POINTS",
+          "POINTS_ASSISTS",
+          "POINTS_REBOUNDS",
+          "PRA",
+          "REBOUNDS",
+          "REBOUNDS_ASSISTS",
+          "STEALS",
+          "THREE_POINTERS_MADE",
+          "THREE_POINT_ATTEMPTS",
+          "TURNOVERS"
+        ],
+        "forward_evidence_receipt": {
+          "probability_publishable": false,
+          "prospective_certification_eligible": false,
+          "receipt": "WOW_MTCE_001_NBA_PROP_POINTS_FORWARD_EVIDENCE_STATUS.json",
+          "status": "BLOCKED_WITH_EXACT_REASON",
+          "typed_blockers": [
+            "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+            "NBA_CDN_SCHEDULE_HTTP_403",
+            "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
+            "NBA_FORWARD_EVIDENCE_CAPTURES_ABSENT",
+            "NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT",
+            "NBA_SCALAR_FORWARD_COHORT_NOT_CERTIFIED",
+            "NBA_SCALAR_EXACT_LINE_CALIBRATION_MISSING",
+            "NBA_SCALAR_CANONICAL_ACTION_CANARY_MISSING",
+            "NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS"
+          ]
+        },
+        "independent_cert_receipt": {
+          "probability_publishable": false,
+          "prospective_certification_eligible": false,
+          "receipt": "WOW_MTCE_001_NBA_PROP_POINTS_INDEPENDENT_CERT_RECEIPT.json",
+          "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+          "typed_blockers": []
+        },
+        "pra_independent_cert_receipt": {
+          "probability_publishable": false,
+          "prospective_certification_eligible": false,
+          "receipt": "WOW_MTCE_001_NBA_PROP_PRA_INDEPENDENT_CERT_RECEIPT.json",
+          "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+          "typed_blockers": []
+        },
+        "research_training_receipt": {
+          "probability_publishable": false,
+          "prospective_certification_eligible": false,
+          "receipt": "WOW_MTCE_001_NBA_PROP_POINTS_RESEARCH_TRAINING_RECEIPT.json",
+          "status": "RESEARCH_CANDIDATE_TRAINED",
+          "typed_blockers": []
+        },
+        "route_lifecycle_statuses": [
+          "CALIBRATION_EVIDENCE_REQUIRED"
+        ],
+        "snapshot_prop_rows": 8
+      },
+      "family": "MODEL",
+      "key": "NBA_PLAYER_PROPS",
+      "label": "NBA player props",
+      "next_action": "Keep research PASS receipts; obtain official source rights + authentic pregame lines + forward cohort; do not invent offers or auto-promote.",
+      "notes": "NBA prop candidates exist in the production registry snapshot and MTCE research receipts. Independent research certification is not production certification.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "NBA",
+      "status": "RESEARCH_VERIFIED_HOLD",
+      "surface": "PROP",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    {
+      "blockers": [
+        "TEAM_EVENT_CERTIFICATION_REGISTRY_EMPTY",
+        "NBA_MONEYLINE_PRODUCTION_ACCEPTANCE_REQUIRED",
+        "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+        "CERT_NUMERICAL_REPLAY_BLOCKED",
+        "CERT_COMPARISON_NO_APPROVED_POLICY"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "certified_model_factory_recipe": [
+          "NBA",
+          "WINNER"
+        ],
+        "empirical_independent_cert_receipt": {
+          "probability_publishable": false,
+          "prospective_certification_eligible": false,
+          "receipt": "WOW_MTCE_001_NBA_TEAM_EVENT_EMPIRICAL_INDEPENDENT_CERT_RECEIPT.json",
+          "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+          "typed_blockers": []
+        },
+        "independent_cert_receipt": {
+          "probability_publishable": false,
+          "prospective_certification_eligible": false,
+          "receipt": "WOW_MTCE_001_NBA_TEAM_EVENT_INDEPENDENT_CERT_RECEIPT.json",
+          "status": "INDEPENDENT_CERTIFICATION_PASS_RESEARCH",
+          "typed_blockers": []
+        },
+        "multi_sport_route": {
+          "blocked": [
+            "CERTIFICATION_ELIGIBLE",
+            "CERTIFIED",
+            "PRODUCTION_ACCEPTED"
+          ],
+          "codes": [
+            "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+            "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+            "CERT_NUMERICAL_REPLAY_BLOCKED",
+            "CERT_COMPARISON_NO_APPROVED_POLICY"
+          ],
+          "live_render": {
+            "model_capability_ready": false,
+            "operational_certification_status": "CANDIDATE_REGISTERED_UNCERTIFIED",
+            "operational_readiness_status": "REGISTERED_NOT_READY",
+            "status": "BLOCKED"
+          },
+          "states": [
+            "IMPLEMENTED",
+            "TRAINING_EXECUTED",
+            "REPLAY_EXECUTED",
+            "REGISTERED_NOT_READY"
+          ]
+        },
+        "team_event_certification_row_count": 0
+      },
+      "family": "MODEL",
+      "key": "NBA_MONEYLINE",
+      "label": "NBA moneyline",
+      "next_action": "Reuse nba_team_event_certification_replay + independent_certification_runner with live hydration; record independent principal PASS into wow_team_event_specialist_certifications only after scientific acceptance.",
+      "notes": "Research independent-cert receipts exist; live hydration and G7 registry remain open.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "NBA",
+      "status": "RESEARCH_VERIFIED_HOLD",
+      "surface": "TEAM_EVENT",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    {
+      "blockers": [
+        "NFL_PROP_ROUTE_CALIBRATION_EVIDENCE_REQUIRED",
+        "REVIEWED_ROUTE_POLICY_REQUIRED",
+        "NFL_TEAM_EVENT_CERTIFICATION_IDENTITY_UNCERTIFIED",
+        "NFL_FORWARD_CERTIFICATION_UNPROVEN"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "moneyline_route": {
+          "codes": [
+            "TRAINER_REGRESSION_PROTECTION_ONLY"
+          ],
+          "live_render": {
+            "model_capability_ready": true,
+            "operational_certification_status": "CERTIFIED_OPERATIONAL",
+            "operational_readiness_status": "READY",
+            "status": "UP"
+          },
+          "states": [
+            "IMPLEMENTED",
+            "CERTIFIED_OPERATIONAL",
+            "READY"
+          ],
+          "status": "LIVE_PRESERVED"
+        },
+        "offline_nfl_artifact_files": [
+          {
+            "blockers": [],
+            "ok": true,
+            "path": "data/wow_nfl_prop_artifacts_v1.json",
+            "row_count": 4,
+            "rows": [
+              {
+                "blockers": [],
+                "certification_eligible": true,
+                "lifecycle_state": "CANDIDATE",
+                "model_artifact_version": "NFL_PASSYDS_ROLLING_FITTED_V1_2026_09_20",
+                "ok": true,
+                "sport": "NFL",
+                "stat_type": "PASSING_YARDS"
+              },
+              {
+                "blockers": [],
+                "certification_eligible": true,
+                "lifecycle_state": "CANDIDATE",
+                "model_artifact_version": "NFL_RUSHYDS_ROLLING_FITTED_V1_2026_09_20",
+                "ok": true,
+                "sport": "NFL",
+                "stat_type": "RUSHING_YARDS"
+              },
+              {
+                "blockers": [],
+                "certification_eligible": true,
+                "lifecycle_state": "CANDIDATE",
+                "model_artifact_version": "NFL_RECYDS_ROLLING_FITTED_V1_2026_09_20",
+                "ok": true,
+                "sport": "NFL",
+                "stat_type": "RECEIVING_YARDS"
+              },
+              {
+                "blockers": [],
+                "certification_eligible": true,
+                "lifecycle_state": "CANDIDATE",
+                "model_artifact_version": "NFL_ATTD_ROLLING_FITTED_V1_2026_09_20",
+                "ok": true,
+                "sport": "NFL",
+                "stat_type": "ANYTIME_TD"
+              }
+            ],
+            "sport": "NFL",
+            "verified_rows": 4
+          }
+        ],
+        "offline_verified_artifact_rows": 4,
+        "snapshot_prop_lifecycle": [
+          "ANYTIME_TD:PROSPECTIVE_CERTIFIED",
+          "FANTASY_SCORE:CANDIDATE",
+          "PASSING_YARDS:PROSPECTIVE_CERTIFIED",
+          "RECEIVING_YARDS:PROSPECTIVE_CERTIFIED",
+          "RUSHING_YARDS:PROSPECTIVE_CERTIFIED"
+        ],
+        "snapshot_prop_rows": 5
+      },
+      "family": "MODEL",
+      "key": "NFL_PROPS_AND_MONEYLINE",
+      "label": "NFL props and moneyline",
+      "next_action": "Offline NFL prop artifacts integrity-verified. Complete reviewed route policies + forward calibration cohort + independent certification release; keep moneyline operational readiness separate from certification identity.",
+      "notes": "Easy path complete for in-model fit integrity. Production publication remains blocked by universal prop lifecycle and empty certification releases.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "NFL",
+      "status": "FITTED_AND_INTEGRITY_VERIFIED",
+      "surface": "MIXED",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    {
+      "blockers": [
+        "NHL_TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+        "NHL_SOURCE_RIGHTS_REVIEW_REQUIRED",
+        "NHL_FITTED_SPECIALIST_NOT_PRODUCTION_CERTIFIED",
+        "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+        "TEAM_EVENT_CERTIFICATION_REGISTRY_EMPTY"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "certified_model_factory_recipe": [
+          "NHL",
+          "WINNER"
+        ],
+        "multi_sport_route": {
+          "codes": [
+            "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+            "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+          ],
+          "live_render": {
+            "model_capability_ready": false,
+            "operational_readiness_status": "REGISTERED_NOT_READY",
+            "status": "UP"
+          },
+          "states": [
+            "IMPLEMENTED",
+            "REGISTERED_NOT_READY"
+          ],
+          "status": "BLOCKED_WITH_EXACT_REASON"
+        },
+        "reuse_modules": [
+          "v17.nhl_fitted_specialist",
+          "v17.nhl_certification_evidence",
+          "v17.nhl_corpus_certification_readiness",
+          "v17.certified_model_factory"
+        ],
+        "team_event_certification_row_count": 0
+      },
+      "family": "MODEL",
+      "key": "NHL_PREDICTIONS",
+      "label": "NHL predictions",
+      "next_action": "Reuse NHL corpus readiness \u2192 nhl_certification_evidence \u2192 certified_model_factory(NHL, WINNER) \u2192 independent_certification_runner; resolve first-party source rights before production certification.",
+      "notes": "Fitted candidate pipeline exists; registry certification rows are still empty.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "NHL",
+      "status": "FIT_UNVERIFIED",
+      "surface": "TEAM_EVENT",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    {
+      "blockers": [
+        "OTHER_SPORTS_PRODUCTION_CERTIFICATION_INCOMPLETE",
+        "CROSS_SPORT_FORWARD_EVIDENCE_REQUIRED",
+        "TEAM_EVENT_CERTIFICATION_REGISTRY_EMPTY"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "declared_prop_lane_count": 93,
+        "mlb_snapshot_prop_rows": [
+          {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "1ST_INNING_PITCHES_THROWN"
+          },
+          {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "BALLS_THROWN"
+          },
+          {
+            "lifecycle_state": "CANDIDATE",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "HITTER_FANTASY_SCORE"
+          },
+          {
+            "lifecycle_state": "CANDIDATE",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "PITCHER_FANTASY_SCORE"
+          },
+          {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "PITCHER_STRIKEOUTS"
+          },
+          {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "PITCHING_OUTS"
+          },
+          {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "PLATE_APPEARANCES"
+          },
+          {
+            "lifecycle_state": "CANDIDATE",
+            "route_lifecycle_status": null,
+            "stat_type": "PLAYER_DOUBLES"
+          },
+          {
+            "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+            "route_lifecycle_status": "CALIBRATION_EVIDENCE_REQUIRED",
+            "stat_type": "STRIKES_THROWN"
+          }
+        ],
+        "non_focus_matrix_routes": [
+          {
+            "codes": [
+              "TRAINER_REGRESSION_PROTECTION_ONLY"
+            ],
+            "route": "MLB.TEAM_EVENT.WINNER",
+            "status": "LIVE_PRESERVED"
+          },
+          {
+            "codes": [
+              "TEAM_EVENT_SCORER_NOT_RESOLVABLE",
+              "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+              "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+            ],
+            "route": "NCAAF.TEAM_EVENT.WINNER",
+            "status": "BLOCKED_WITH_EXACT_REASON"
+          },
+          {
+            "codes": [
+              "TEAM_EVENT_SCORER_NOT_RESOLVABLE",
+              "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+              "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE",
+              "NCAAB_400_FG_RESEARCH_PRIORITY"
+            ],
+            "route": "NCAAB.TEAM_EVENT.WINNER",
+            "status": "BLOCKED_WITH_EXACT_REASON"
+          },
+          {
+            "codes": [
+              "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE",
+              "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+            ],
+            "route": "WNBA.TEAM_EVENT.WINNER",
+            "status": "BLOCKED_WITH_EXACT_REASON"
+          },
+          {
+            "codes": [
+              "ROUTE_UNSUPPORTED_OR_UNREGISTERED"
+            ],
+            "route": "SOCCER.TEAM_EVENT.WINNER",
+            "status": "RESEARCH_PRIORITY_NOT_CERT"
+          },
+          {
+            "codes": [
+              "ROUTE_UNSUPPORTED_OR_UNREGISTERED"
+            ],
+            "route": "TENNIS.MATCH.WINNER",
+            "status": "RESEARCH_PRIORITY_NOT_CERT"
+          },
+          {
+            "codes": [
+              "ROUTE_UNSUPPORTED_OR_UNREGISTERED"
+            ],
+            "route": "MMA_BOXING_GOLF",
+            "status": "RESEARCH_PRIORITY_NOT_CERT"
+          }
+        ],
+        "offline_verified_rows_by_sport": {
+          "NFL": 4,
+          "WNBA": 4
+        },
+        "snapshot_prop_sports": [
+          "MLB",
+          "NBA",
+          "NFL",
+          "WNBA"
+        ]
+      },
+      "family": "MODEL",
+      "key": "OTHER_SPORTS",
+      "label": "Other sports",
+      "next_action": "Reuse sport-native maintenance + cross_sport_certification_inventory; advance one sport/surface at a time with independent review receipts.",
+      "notes": "WNBA offline prop packages are integrity-verified; MLB uses the dated production registry snapshot for fitted presence. Production certification remains incomplete across other sports.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "MULTI",
+      "status": "FITTED_AND_INTEGRITY_VERIFIED",
+      "surface": "MIXED",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    {
+      "blockers": [
+        "CAPPER_REUSE_RIGHTS_UNRESOLVED",
+        "CAPPER_PERFORMANCE_LEDGER_INDEPENDENT_VERIFICATION_REQUIRED",
+        "NO_EXTERNAL_PROBABILITY_PROMOTION"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "access_contract": "contracts/CAPPER_RESEARCH_ACCEPTANCE.md",
+        "adaptive_learning_lanes": [
+          {
+            "family": "ADAPTIVE",
+            "key": "wow_capper_adaptive_learning",
+            "label": "WOW Capper Adaptive Learning"
+          }
+        ],
+        "authorized_capper_lanes": [
+          {
+            "family": "CAPPER",
+            "key": "elite",
+            "label": "Elite"
+          },
+          {
+            "family": "CAPPER",
+            "key": "suave",
+            "label": "Suave"
+          },
+          {
+            "family": "CAPPER",
+            "key": "ziaxhardlocks",
+            "label": "Ziaxhardlocks"
+          },
+          {
+            "family": "CAPPER",
+            "key": "jaysmoke",
+            "label": "JaySmoke"
+          },
+          {
+            "family": "CAPPER",
+            "key": "jaylockz",
+            "label": "Jaylockz"
+          },
+          {
+            "family": "CAPPER",
+            "key": "vip_picks_daft",
+            "label": "VIP Picks / DAFT"
+          }
+        ],
+        "direct_probability_weight": 0.0,
+        "research_vendor_lanes": [
+          {
+            "family": "RESEARCH_VENDOR",
+            "key": "propsmadness",
+            "label": "PropsMadness"
+          }
+        ],
+        "retrieval_module": "v17.nba_pra_external_intelligence"
+      },
+      "family": "EXTERNAL",
+      "key": "CAPPER_INTELLIGENCE",
+      "label": "Capper intelligence",
+      "next_action": "Keep access lanes; resolve reuse rights + independently verified performance ledger (\u226530 decided samples) before any historical weight.",
+      "notes": "Access is verified through the authorized external-source registry. Reuse rights and independent track-record verification remain open.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "MULTI",
+      "status": "ACCESS_VERIFIED_RIGHTS_UNRESOLVED",
+      "surface": "RESEARCH",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    {
+      "blockers": [
+        "INDEPENDENT_RESEARCH_NOT_PRODUCTION_CERTIFIED",
+        "REGISTERED_FITTED_MODELS_EMPTY",
+        "NO_RESEARCH_TO_PROBABILITY_PROMOTION"
+      ],
+      "can_execute": false,
+      "evidence": {
+        "inventory": {
+          "can_execute": false,
+          "production_capability_attested": false,
+          "registered_fitted_models": [],
+          "schema": "WOW_V17_UNIVERSAL_SPORT_INTELLIGENCE_RESEARCH_V1",
+          "sport_count": 13,
+          "sport_domains": {
+            "BOXING": [
+              "punching",
+              "defense",
+              "stance",
+              "conditioning",
+              "durability",
+              "judging",
+              "training",
+              "finish_methods"
+            ],
+            "CRICKET": [
+              "batting",
+              "bowling",
+              "powerplay",
+              "middle_overs",
+              "death_overs",
+              "pitch",
+              "toss",
+              "chase",
+              "format_settlement"
+            ],
+            "MLB": [
+              "starting_pitcher",
+              "pitcher_workload",
+              "lineup",
+              "platoon",
+              "bullpen",
+              "defense",
+              "park",
+              "run_distribution"
+            ],
+            "MMA": [
+              "striking",
+              "grappling",
+              "stance",
+              "conditioning",
+              "durability",
+              "training",
+              "weight_cut",
+              "finish_methods"
+            ],
+            "NBA": [
+              "adjusted_net_rating",
+              "five_man_lineups",
+              "star_impact",
+              "shot_quality",
+              "pick_and_roll",
+              "rotation",
+              "pace",
+              "late_game"
+            ],
+            "NCAAB": [
+              "adjusted_efficiency",
+              "tempo",
+              "guard_play",
+              "interior_play",
+              "three_point_profile",
+              "turnovers",
+              "rebounding",
+              "rotation"
+            ],
+            "NCAAF": [
+              "program_power",
+              "recruiting_transfers",
+              "quarterback",
+              "scheme",
+              "havoc",
+              "depth",
+              "tempo",
+              "finishing_drives"
+            ],
+            "NFL": [
+              "quarterback",
+              "passing_offense",
+              "rushing_offense",
+              "pass_defense",
+              "run_defense",
+              "trenches",
+              "situational",
+              "special_teams",
+              "pace"
+            ],
+            "NHL": [
+              "starting_goalie",
+              "expected_goals",
+              "shot_quality",
+              "slot_defense",
+              "special_teams",
+              "line_pairings",
+              "overtime_shootout",
+              "empty_net"
+            ],
+            "PGA": [
+              "strokes_gained",
+              "ball_striking",
+              "short_game",
+              "driving",
+              "course_fit",
+              "weather_wave",
+              "cut_line",
+              "field_simulation"
+            ],
+            "SOCCER": [
+              "expected_goals",
+              "pressing",
+              "tactical_system",
+              "goalkeeping",
+              "confirmed_xi",
+              "set_pieces",
+              "red_cards",
+              "three_way_outcomes"
+            ],
+            "TENNIS": [
+              "surface",
+              "serve",
+              "return",
+              "style_matchup",
+              "fitness",
+              "tiebreak",
+              "format",
+              "retirement"
+            ],
+            "WNBA": [
+              "adjusted_net_rating",
+              "star_impact",
+              "rotation_depth",
+              "paint",
+              "perimeter",
+              "transition",
+              "foul_trouble",
+              "international_absences"
+            ]
+          },
+          "universal_domains": [
+            "quality",
+            "recent_form",
+            "strength_of_schedule",
+            "venue_splits",
+            "matchup",
+            "availability",
+            "news",
+            "game_scripts",
+            "coaching",
+            "rest_travel",
+            "environment",
+            "head_to_head",
+            "advanced_metrics",
+            "volatility",
+            "incentives",
+            "personnel_chemistry",
+            "data_quality",
+            "scenario_uncertainty",
+            "model_validation"
+          ]
+        },
+        "mtce_foundation_inventory": "v17/WOW_MTCE_001_FOUNDATION_INVENTORY.json",
+        "research_module": "v17.universal_sports_intelligence_research"
+      },
+      "family": "EXTERNAL",
+      "key": "INDEPENDENT_RESEARCH",
+      "label": "Independent research",
+      "next_action": "Use research snapshots as evidence inputs only; route any model change through sport-native fit \u2192 independent certification \u2192 governed release.",
+      "notes": "Independent research contract is available and explicitly non-production.",
+      "probability_publishable": false,
+      "production_certified": false,
+      "sport": "MULTI",
+      "status": "RESEARCH_AVAILABLE_NOT_PRODUCTION_CERTIFIED",
+      "surface": "RESEARCH",
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    }
+  ],
+  "offline_artifact_verification": {
+    "file_count": 2,
+    "ok_files": 2,
+    "verified_artifact_rows": 8
+  },
+  "policy": "Complete fit+verify with existing in-model evidence only. Never auto-promote. Capper/research never become controlling probability.",
+  "probability_publishable": false,
+  "production_certified_lanes": [],
+  "receipt_sha256": "a8ab19563301a98b1e9ce814b5cc90fa3c40391d616f67d1d358e9a3b861598f",
+  "registry_version": "WOW_EXTERNAL_INTELLIGENCE_ADAPTIVE_LEARNING_REGISTRY_V1",
+  "research_update": "2026-12-11",
+  "snapshot_as_of": "2026-12-10T16:49:04.085056Z",
+  "snapshot_path": "data/wow_production_registry_snapshot_2026-12-10.json",
+  "status_counts": {
+    "ACCESS_VERIFIED_RIGHTS_UNRESOLVED": 1,
+    "FITTED_AND_INTEGRITY_VERIFIED": 2,
+    "FIT_UNVERIFIED": 1,
+    "RESEARCH_AVAILABLE_NOT_PRODUCTION_CERTIFIED": 1,
+    "RESEARCH_VERIFIED_HOLD": 2
+  },
+  "still_fit_unverified": [
+    "NHL_PREDICTIONS"
+  ],
+  "terminal_authority": "V17_TERMINAL_REDUCER"
+}
