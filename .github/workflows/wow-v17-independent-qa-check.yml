@@ -377,7 +377,7 @@ jobs:
             reuse_exit=$?
           fi
           if [ -z "${summary:-}" ]; then
-            reason=$(grep -E '^(SOURCE_REVIEW|QA_WORKFLOW)_[A-Z0-9_]+' "$err" | tail -n 1 | tr -d '\r')
+            reason=$(grep -Eo '(SOURCE_REVIEW|QA_WORKFLOW)_[A-Z0-9_]+' "$err" | tail -n 1 | tr -d '\r')
             reason=${reason:-SOURCE_REVIEW_REUSE_SUMMARY_MISSING}
             echo "disposition=hold" >> "$GITHUB_OUTPUT"
             echo "reason=$reason" >> "$GITHUB_OUTPUT"
