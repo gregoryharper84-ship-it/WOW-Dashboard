@@ -269,8 +269,9 @@ jobs:
           pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "Model experiment: $EXPERIMENT_ID" --body-file "$body")
           pr_number=${pr_url##*/}
-          # Exact-head wow-verify/wow-engine-verify completion wakes the one
-          # global Morning-Green queue; this workflow never enables auto-merge.
+          # Exact-head CI completion wakes the single protected merge queue:
+          # .github/workflows/wow-v17-morning-green-continuation.yml
+          # This workflow never enables GitHub server-side auto-merge.
           echo "Experiment PR #$pr_number created; serialized Morning-Green owns merge." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Return repaired experiment PR to serialized merge coordinator
