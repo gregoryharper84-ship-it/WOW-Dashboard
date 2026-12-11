@@ -82,3 +82,45 @@ def test_integrity_and_conflicting_receipt(tmp_path):
     path.write_text("corrupt")
     assert invoke(export(), tmp_path)["blocker"] == "RECEIPT_PERSISTENCE_FAILED"
     assert path.read_text() == "corrupt"
+
+
+def test_repeat_does_not_call_native_fitter(tmp_path, monkeypatch):
+    import v17.experiments.mtce_offline_refit as module
+    first = invoke(export(), tmp_path)
+    assert first["status"] == "CANDIDATE_DIAGNOSTIC_FITTED"
+    def forbidden(*args, **kwargs):
+        raise AssertionError("refit repeated")
+    monkeypatch.setattr(module, "build_recalibration_candidate", forbidden)
+    second = invoke(export(), tmp_path)
+    assert second["persistence"] == "REUSED"
+    assert first["receipt_sha256"] == second["receipt_sha256"]
+
+
+def test_local_lock_rejects_overlapping_run(tmp_path):
+    import fcntl
+    import os
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert invoke(export(), tmp_path)["blocker"] == "REFIT_LOCAL_WORKER_BUSY"
+        assert not list(tmp_path.iterdir())
+    finally:
+        os.close(fd)
+
+
+def test_cache_candidate_authority_tamper_fails_closed(tmp_path):
+    a = invoke(export(), tmp_path)
+    path = tmp_path / (a["receipt_id"] + ".json")
+    payload = json.loads(path.read_bytes())
+    payload["candidate"]["automatic_promotion"] = True
+    path.write_text(json.dumps(payload))
+    assert invoke(export(), tmp_path)["blocker"] == "RECEIPT_PERSISTENCE_FAILED"
+
+
+def test_different_export_is_not_reused(tmp_path):
+    a = invoke(export(), tmp_path)
+    b = export()
+    b["rows"][0]["probability"] = .7
+    other = invoke(b, tmp_path)
+    assert a["receipt_id"] != other["receipt_id"]
+    assert other["persistence"] == "WRITTEN"
