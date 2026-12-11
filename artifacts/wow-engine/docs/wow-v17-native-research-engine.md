@@ -41,6 +41,8 @@ specialist blocker (assess() + lane receipt)
   themselves block an evidence-only handoff; all other restrictions and unresolved upstream rights hold.
 - Explicit AI-training and automated-extraction prohibitions override generic public-access or
   non-commercial heuristics. ESPN/Disney and MLBAM terms remain held absent written authorization.
+- Share-alike obligations (including CC-BY-SA and ODbL) remain a hold for factory handoff until the
+  derivative-model/database obligations have been independently reviewed.
 - PropLine internal model-building permission is conditional on the exact sportsbook/plan; its
   bulk-redistribution and API-key restrictions remain in force. The current BetMGM/BetRivers snapshot
   subset does not establish rights for other books or future captures.
