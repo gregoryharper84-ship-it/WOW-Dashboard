@@ -6,10 +6,13 @@ from v17.prop_capability_manifest import (
     CERTIFIED_PRODUCTION,
     FANTASY_SCORE,
     MLB_1IP_STAT_TYPE,
+    MLB_EARNED_RUNS,
     MLB_HITS,
     MLB_HITS_ALLOWED,
+    MLB_HITS_RUNS_RBI,
     MLB_HITTER_FANTASY_SCORE,
     MLB_PITCHER_FANTASY_SCORE,
+    MLB_TOTAL_BASES,
     MLB_TOTAL_PITCHES,
     NBA_PLAYER_PROP_EXPERT,
     NOT_DECLARED,
@@ -55,6 +58,35 @@ def test_mlb_gap_batch_lanes_are_build_required_without_alias_or_publication():
     # No alias is invented for the new lanes.
     assert normalize_prop_stat("MLB", "PLAYER_HITS") == "PLAYER_HITS"
     assert prop_capability("MLB", "PLAYER_HITS").lane_status == NOT_DECLARED
+
+
+def test_mlb_gap_batch_2_lanes_are_build_required_without_alias_or_publication():
+    for stat, blocker in (
+        (MLB_EARNED_RUNS, "MLB_EARNED_RUNS_BUILD_REQUIRED"),
+        (MLB_TOTAL_BASES, "MLB_TOTAL_BASES_BUILD_REQUIRED"),
+        (MLB_HITS_RUNS_RBI, "MLB_HITS_RUNS_RBI_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability("MLB", stat)
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No shorthand, adjacent-stat or composite alias is invented. Only exact
+    # case folding may resolve the three new identities.
+    for alias in (
+        "ER", "PLAYER_EARNED_RUNS", "EARNED_RUNS_ALLOWED",
+        "TB", "PLAYER_TOTAL_BASES", "TOTAL_BASES_ALLOWED",
+        "HRR", "H+R+RBI", "H_R_RBI", "PLAYER_HITS_RUNS_RBI",
+    ):
+        assert normalize_prop_stat("MLB", alias) == alias
+        assert prop_capability("MLB", alias).lane_status == NOT_DECLARED
+    assert prop_capability("MLB", "total_bases").stat_type == MLB_TOTAL_BASES
+    assert prop_capability("MLB", "earned_runs").stat_type == MLB_EARNED_RUNS
+    # HITS is a different model from TOTAL_BASES.
+    assert prop_capability("MLB", MLB_TOTAL_BASES).stat_type != MLB_HITS
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():

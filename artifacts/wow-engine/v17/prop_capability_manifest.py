@@ -47,6 +47,9 @@ MLB_PLATE_APPEARANCES = "PLATE_APPEARANCES"
 MLB_HITS = "HITS"
 MLB_TOTAL_PITCHES = "TOTAL_PITCHES"
 MLB_HITS_ALLOWED = "HITS_ALLOWED"
+MLB_EARNED_RUNS = "EARNED_RUNS"
+MLB_TOTAL_BASES = "TOTAL_BASES"
+MLB_HITS_RUNS_RBI = "HITS_RUNS_RBI"
 WNBA_POINTS = "POINTS"
 WNBA_REBOUNDS = "REBOUNDS"
 WNBA_ASSISTS = "ASSISTS"
@@ -244,6 +247,38 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
         MLB_HITS_ALLOWED,
         blocker="MLB_HITS_ALLOWED_BUILD_REQUIRED",
         notes="Exact pitcher hits-allowed route; PITCHING_OUTS and PITCHER_STRIKEOUTS never certify it.",
+    ),
+    # MLB gap batch 2: exact route names only. A composite total is one joint
+    # model, never the sum of separate component models, and no adjacent stat
+    # may substitute for these identities.
+    ("MLB", MLB_EARNED_RUNS): _build_required(
+        "MLB",
+        MLB_EARNED_RUNS,
+        blocker="MLB_EARNED_RUNS_BUILD_REQUIRED",
+        notes=(
+            "Exact pitcher earned-runs route; HITS_ALLOWED, PITCHING_OUTS, PITCHER_STRIKEOUTS "
+            "and team runs never certify it. The earned/unearned split and the official-scorer "
+            "decision are required model inputs."
+        ),
+    ),
+    ("MLB", MLB_TOTAL_BASES): _build_required(
+        "MLB",
+        MLB_TOTAL_BASES,
+        blocker="MLB_TOTAL_BASES_BUILD_REQUIRED",
+        notes=(
+            "Exact batter total-bases route; HITS is a separate model and cannot be scaled "
+            "into total bases because singles, doubles, triples and home runs weigh 1/2/3/4."
+        ),
+    ),
+    ("MLB", MLB_HITS_RUNS_RBI): _build_required(
+        "MLB",
+        MLB_HITS_RUNS_RBI,
+        blocker="MLB_HITS_RUNS_RBI_BUILD_REQUIRED",
+        notes=(
+            "Exact combined hits+runs+RBI route; one joint model is required because the three "
+            "outcomes are dependent. Summed independent marginals are not a valid probability. "
+            "HITS and TOTAL_BASES never certify it."
+        ),
     ),
     ("MLB", MLB_PLATE_APPEARANCES): _certified_mlb(MLB_PLATE_APPEARANCES, MLB_PLATE_APPEARANCES_EXPERT, notes="Certified batter plate-appearances route."),
     ("MLB", MLB_1IP_STAT_TYPE): PropCapability(
@@ -573,7 +608,9 @@ __all__ = [
     "BUILD_REQUIRED", "CAN_EXECUTE", "CANDIDATE_ONLY", "CERTIFIED_PRODUCTION", "CONTINUOUS_LINE_SUPPORT",
     "DECLARED_PROP_LANES", "EXACT_CERTIFIED_LINES_ONLY", "FANTASY_SCORE",
     "MLB_1IP_STAT_TYPE", "MLB_BALLS_THROWN", "MLB_FIRST_INNING_PITCH_COUNT_EXPERT",
-    "MLB_HITTER_FANTASY_SCORE", "MLB_HITTER_FANTASY_SCORE_EXPERT", "MLB_HITS", "MLB_HITS_ALLOWED",
+    "MLB_EARNED_RUNS", "MLB_HITS", "MLB_HITS_ALLOWED", "MLB_HITS_RUNS_RBI",
+    "MLB_HITTER_FANTASY_SCORE", "MLB_HITTER_FANTASY_SCORE_EXPERT",
+    "MLB_TOTAL_BASES",
     "MLB_PITCHER_FANTASY_SCORE",
     "MLB_PITCHER_FANTASY_SCORE_EXPERT", "MLB_PITCHING_OUTS", "MLB_PITCHING_OUTS_EXPERT",
     "MLB_PITCHER_STRIKEOUTS", "MLB_PLATE_APPEARANCES", "MLB_PLATE_APPEARANCES_EXPERT",
