@@ -46,6 +46,8 @@ REASON_UNREACHABLE = "GITHUB_PR_READ_UNREACHABLE"
 REASON_INVALID = "GITHUB_PR_READ_RESPONSE_INVALID"
 REASON_TOKEN_MISSING = "GITHUB_PR_READ_TOKEN_MISSING"
 REASON_IDENTITY_INVALID = "GITHUB_PR_READ_IDENTITY_INVALID"
+REASON_ANONYMOUS_REPOSITORY_NOT_ALLOWED = "GITHUB_PR_READ_ANONYMOUS_REPOSITORY_NOT_ALLOWED"
+CANONICAL_PUBLIC_REPOSITORY = "gregoryharper84-ship-it/WOW-Dashboard"
 
 
 def read_pull_request(
@@ -60,10 +62,16 @@ def read_pull_request(
     sleeper: Callable[[float], None] | None = None,
     opener: Callable[..., Any] | None = None,
     clock: Callable[[], float] | None = None,
+    allow_anonymous_public_read: bool = False,
 ) -> dict[str, Any]:
-    """GET /repos/{repository}/pulls/{pr_number} with bounded rate-limit backoff."""
-    if not token.strip():
+    """GET live PR metadata; anonymous reads are restricted to the canonical public repo."""
+    token = token.strip()
+    if not token and not allow_anonymous_public_read:
         raise RuntimeError(REASON_TOKEN_MISSING)
+    if not token and repository != CANONICAL_PUBLIC_REPOSITORY:
+        raise RuntimeError(REASON_ANONYMOUS_REPOSITORY_NOT_ALLOWED)
+    if not isinstance(allow_anonymous_public_read, bool):
+        raise RuntimeError(REASON_IDENTITY_INVALID)
     if "/" not in repository or not repository.strip():
         raise RuntimeError(REASON_IDENTITY_INVALID)
     if pr_number < 1:
@@ -76,10 +84,11 @@ def read_pull_request(
     url = f"https://api.github.com/repos/{repository}/pulls/{pr_number}"
     headers = {
         "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
         "User-Agent": "wow-v17-github-pr-read-with-backoff",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
 
     attempts = max(1, min(int(max_attempts), 8))
     last_reason = REASON_HTTP
@@ -144,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
     parser.add_argument("--max-sleep-seconds", type=float, default=DEFAULT_MAX_SLEEP_SECONDS)
     parser.add_argument("--total-budget-seconds", type=float, default=DEFAULT_TOTAL_BUDGET_SECONDS)
+    parser.add_argument("--allow-anonymous-public-read", action="store_true",
+                        help="allow an unauthenticated GET only for the canonical public WOW repository")
     args = parser.parse_args(argv)
 
     token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
@@ -156,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
             max_attempts=args.max_attempts,
             max_sleep_seconds=args.max_sleep_seconds,
             total_budget_seconds=args.total_budget_seconds,
+            allow_anonymous_public_read=args.allow_anonymous_public_read,
         )
     except RuntimeError as exc:
         reason = str(exc) or REASON_HTTP
