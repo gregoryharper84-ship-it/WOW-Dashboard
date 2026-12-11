@@ -464,12 +464,33 @@ def test_forced_redeploy_never_mistakes_the_old_live_deploy_for_the_new_one():
     assert deployer.progress(deploys, SHA, "new") == "failed"
 
 
-def test_forced_redeploy_is_refused_while_a_build_of_the_sha_runs():
+def test_forced_redeploy_never_adopts_a_build_it_did_not_start():
     deploys = {role: [{"id": f"dep-run-{role}", "status": "build_in_progress",
                        "commit": {"id": SHA}}, _live(role, OLD)] for role in SERVICES}
     fake = Fake(deploys=deploys)
+    with pytest.raises(deployer.DeployHold, match="FORCED_REDEPLOY_BUILD_IN_PROGRESS"):
+        _run(fake, force_redeploy=True, release_request=_secret_sync())
+    assert fake.posts == []
+
+
+def test_forced_redeploy_with_failed_required_checks_is_red_not_green(monkeypatch, tmp_path):
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES},
+                checks=[_check(n, ident=i + 1, conclusion="failure")
+                        for i, n in enumerate(REQUIRED_REGRESSION_CHECKS)])
     out = _run(fake, force_redeploy=True, release_request=_secret_sync())
-    assert out["status"] == "DEPLOY_LIVE_AND_HEALTHY" and fake.posts == []
+    assert out["status"] == "REQUIRED_CHECKS_FAILED_NO_DEPLOY" and fake.posts == []
+
+    receipt = _env(monkeypatch, tmp_path, FORCE_REDEPLOY="true",
+                   RELEASE_REQUEST_RUN_ID=SECRET_RUN_ID,
+                   RELEASE_REQUEST_RUN_ATTEMPT=SECRET_ATTEMPT,
+                   RELEASE_REQUEST_SHA=SHA, RELEASE_REQUEST_RECEIPT="")
+    monkeypatch.setattr(deployer, "run", lambda **_: {**out, "can_execute": False})
+    assert deployer.main() == 1
+    body = json.loads(receipt.read_text())
+    assert body["status"] == "DEPLOY_HOLD"
+    assert body["reason"] == "FORCED_REDEPLOY_NOT_ADVANCING"
+    assert body["previous_status"] == "REQUIRED_CHECKS_FAILED_NO_DEPLOY"
+    assert body["can_execute"] is False
 
 
 def test_forced_redeploy_keeps_the_exact_main_and_required_check_gates():
@@ -577,10 +598,21 @@ def test_forced_redeploy_holds_when_the_source_sha_is_not_the_deploy_target():
 
 
 def test_the_workflow_downloads_the_exact_artifact_the_module_requires():
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert deployer.SECRET_SYNC_ARTIFACT_PREFIX in workflow
-    assert ("wow-v17-secret-env-release-request-${{ inputs.secret_sync_run_id }}"
-            "-${{ inputs.secret_sync_run_attempt }}") in workflow
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["deploy"]["steps"]
+                if "gh run download" in str(s.get("run")))
+    assert step["env"]["RUN_ID"] == "${{ inputs.secret_sync_run_id }}"
+    assert step["env"]["RUN_ATTEMPT"] == "${{ inputs.secret_sync_run_attempt }}"
+    assert '--name "wow-v17-secret-env-release-request-$RUN_ID-$RUN_ATTEMPT"' in step["run"]
+    assert "${{ inputs.secret_sync" not in step["run"]
+
+
+def test_forced_redeploy_holds_when_the_receipt_names_a_foreign_service():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    receipt = dict(_secret_sync()["receipt"], service_id="srv-foreign")
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_RELEASE_REQUEST_MISMATCH"):
+        _run(fake, force_redeploy=True, release_request=_secret_sync(receipt=receipt))
+    assert fake.posts == []
 
 
 def test_forced_dispatch_read_failure_is_red_not_green(monkeypatch, tmp_path):

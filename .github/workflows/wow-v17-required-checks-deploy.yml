@@ -105,13 +105,17 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
+          # Inputs reach the shell only through env, never interpolated into
+          # the script, so a quote or a command can never run here.
+          RUN_ID: ${{ inputs.secret_sync_run_id }}
+          RUN_ATTEMPT: ${{ inputs.secret_sync_run_attempt }}
         run: |
           set -euo pipefail
-          test -n "${{ inputs.secret_sync_run_id }}"
-          test -n "${{ inputs.secret_sync_run_attempt }}"
-          gh run download "${{ inputs.secret_sync_run_id }}" \
+          test -n "$RUN_ID"
+          test -n "$RUN_ATTEMPT"
+          gh run download "$RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
-            --name "wow-v17-secret-env-release-request-${{ inputs.secret_sync_run_id }}-${{ inputs.secret_sync_run_attempt }}" \
+            --name "wow-v17-secret-env-release-request-$RUN_ID-$RUN_ATTEMPT" \
             --dir wow-v17-secret-sync-receipt
 
       - name: Deploy exact current main SHA once required checks are green

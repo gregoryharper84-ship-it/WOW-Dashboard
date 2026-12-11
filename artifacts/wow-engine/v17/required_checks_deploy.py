@@ -328,9 +328,17 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
         sleep(poll_seconds)
         waited_for_checks += poll_seconds
         checks_state = required_checks_state(check_runs(), target_sha)
+    deploy_map = {role: deploys(role) for role in SERVICES}
+    if force_redeploy and any(
+            isinstance(deploy, dict)
+            and (deploy.get("commit") or {}).get("id") == target_sha
+            and deploy.get("status") in IN_PROGRESS
+            for role in SERVICES for deploy in deploy_map[role]):
+        # A build that started before the secret write cannot prove the new
+        # value, so a forced run never adopts one it did not start.
+        raise DeployHold("FORCED_REDEPLOY_BUILD_IN_PROGRESS")
     decision = plan(target_sha=target_sha, main_sha=main_sha(),
-                    checks_state=checks_state,
-                    deploys={role: deploys(role) for role in SERVICES},
+                    checks_state=checks_state, deploys=deploy_map,
                     force_redeploy=force_redeploy)
     if release_request_verified:
         decision["release_request"] = release_request_verified
@@ -449,6 +457,13 @@ def main() -> int:
             outcome = {"status": "DEPLOY_HOLD", "reason": reason, "target_sha": target,
                        "production_verified": False, "can_execute": False}
             code = 1
+    if force and outcome["status"] in NON_ADVANCING:
+        # A forced dispatch exists to rebuild after a secret write. Any result
+        # that did not advance must stay visible to its caller, never green.
+        outcome = {**outcome, "previous_status": outcome["status"],
+                   "status": "DEPLOY_HOLD", "reason": "FORCED_REDEPLOY_NOT_ADVANCING",
+                   "production_verified": False, "can_execute": False}
+        code = 1
     receipt.write_text(json.dumps(outcome, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(outcome, sort_keys=True))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
