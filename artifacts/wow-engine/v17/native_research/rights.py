@@ -131,6 +131,7 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
         research_access = "PUBLIC_NO_AUTH" if robots_permitted else "NOT_PERMITTED"
 
     restrictions = []
+    licensed_data_context_evidence = None
     if non_commercial:
         restrictions.append("NON_COMMERCIAL_ONLY")
     if data_label in {"ODbL-1.0", "CC-BY-SA-4.0"}:
@@ -155,6 +156,11 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
         } if isinstance(books, (list, tuple, set)) else set()
         licensed_books = {"caesars", "bet365", "circa"}
         licensed_books_in_scope = normalized_books & licensed_books
+        licensed_data_context_evidence = {
+            "books": sorted(normalized_books),
+            "plan_price_usd": context.get("plan_price_usd"),
+            "licensed_books_in_scope": sorted(licensed_books_in_scope),
+        }
         if not normalized_books:
             restrictions.append("LICENSED_DATA_BOOK_SCOPE_UNVERIFIED")
         elif licensed_books_in_scope:
@@ -180,6 +186,8 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
     ):
         if pattern is not None and (snippet := _found(pattern, text)):
             evidence.append({"kind": label, "excerpt": snippet[:600]})
+    if licensed_data_context_evidence is not None:
+        evidence.append({"kind": "licensed_data_context", **licensed_data_context_evidence})
     record = {
         "source_id": source_id,
         "assessed_at": assessed_at.isoformat(),
