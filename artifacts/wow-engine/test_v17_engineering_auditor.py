@@ -427,8 +427,12 @@ def test_lifecycle_audit_reads_live_exact_head_metadata_not_stale_event():
     text = WORKFLOW.read_text()
     assert "PR_BODY: ${{ github.event.pull_request.body" not in text
     assert "github_pr_read_with_backoff.py" in text
-    assert "steps.pr_read.outputs.token || github.token" in text
-    assert "permission-pull-requests: read" in text
+    assert "--allow-anonymous-public-read" in text
+    assert "GH_TOKEN: ''" in text
+    assert "steps.pr_read.outputs.token" not in text
+    assert "github.token" not in text
+    assert "WOW_QA_APP_PRIVATE_KEY" not in text
+    assert "create-github-app-token" not in text
     assert "permission-checks: write" not in text
     assert ".base.repo.full_name == $repo and .head.sha == $sha" in text
     assert "LIFECYCLE_PR_STALE_OR_WRONG_TARGET" in text
