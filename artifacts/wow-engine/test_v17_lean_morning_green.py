@@ -37,7 +37,7 @@ def _gate_script():
 
 
 def _run(tmp_path, *, changed_name=None, changed_app=None, changed_status=None,
-         moved_head=False, omit=None, lane=None, mergeable_state=None):
+         moved_head=False, omit=None, omit_checks=None, lane=None, mergeable_state=None):
     pr = {
         "state": "open", "draft": False,
         "head": {"sha": "b" * 40 if moved_head else HEAD,
@@ -52,7 +52,7 @@ def _run(tmp_path, *, changed_name=None, changed_app=None, changed_status=None,
             "app": {"id": app}, "status": "completed", "conclusion": "success",
         }
         for i, (name, app) in enumerate(CHECKS)
-        if name != omit
+        if name != omit and name not in set(omit_checks or [])
     ]
     if changed_name:
         check = next(c for c in checks if c["name"] == changed_name)
@@ -97,11 +97,11 @@ def _run(tmp_path, *, changed_name=None, changed_app=None, changed_status=None,
     return proc, output.read_text(encoding="utf-8"), summary.read_text(encoding="utf-8")
 
 
-def test_all_five_authentic_latest_checks_approve_only_routine_transition(tmp_path):
-    proc, output, summary = _run(tmp_path)
+def test_morning_green_requires_five_authentic_latest_checks(tmp_path):
+    proc, output, summary = _run(tmp_path, lane="morning-green")
     assert proc.returncode == 0, proc.stderr
     assert output.splitlines()[-1] == "approved=true"
-    assert "routine scope only" in summary
+    assert "Five pinned exact-head checks verified" in summary
 
 
 @pytest.mark.parametrize("failure", [
@@ -114,7 +114,7 @@ def test_all_five_authentic_latest_checks_approve_only_routine_transition(tmp_pa
     {"moved_head": True},
 ])
 def test_missing_foreign_failed_or_moved_head_never_approves(tmp_path, failure):
-    proc, output, summary = _run(tmp_path, **failure)
+    proc, output, summary = _run(tmp_path, lane="morning-green", **failure)
     assert proc.returncode == 0, proc.stderr
     assert "approved=true" not in output
     assert output.splitlines()[-1] == "approved=false"
@@ -122,20 +122,34 @@ def test_missing_foreign_failed_or_moved_head_never_approves(tmp_path, failure):
 
 
 def test_ordinary_lane_merges_only_on_clean_current_branch(tmp_path):
-    proc, output, summary = _run(tmp_path, lane="ordinary", mergeable_state="clean")
+    proc, output, summary = _run(tmp_path, lane="ordinary",
+                                 omit_checks=[CHECKS[3][0], CHECKS[4][0]],
+                                 mergeable_state="clean")
     assert proc.returncode == 0, proc.stderr
     assert output.splitlines()[-1] == "approved=true"
+    assert "Three pinned exact-head checks verified" in summary
 
 
 @pytest.mark.parametrize("state", ["behind", "dirty", "blocked", "unstable", "unknown", None])
 def test_ordinary_lane_holds_when_branch_not_clean(tmp_path, state):
-    proc, output, summary = _run(tmp_path, lane="ordinary", mergeable_state=state)
+    proc, output, summary = _run(tmp_path, lane="ordinary",
+                                 omit_checks=[CHECKS[3][0], CHECKS[4][0]],
+                                 mergeable_state=state)
     assert proc.returncode == 0, proc.stderr
     assert output.splitlines()[-1] == "approved=false"
-    assert f"ORDINARY_BRANCH_NOT_CURRENT:{state or 'unknown'}" in summary
+    assert f"BRANCH_NOT_CURRENT:{state or 'unknown'}" in summary
 
 
-def test_morning_green_lane_unchanged_by_mergeable_state(tmp_path):
-    proc, output, _ = _run(tmp_path, lane="morning-green", mergeable_state="behind")
+def test_morning_green_lane_holds_when_branch_not_clean(tmp_path):
+    proc, output, summary = _run(tmp_path, lane="morning-green", mergeable_state="behind")
+    assert proc.returncode == 0, proc.stderr
+    assert output.splitlines()[-1] == "approved=false"
+    assert "BRANCH_NOT_CURRENT:behind" in summary
+
+
+def test_experiment_lane_requires_only_three_protected_checks(tmp_path):
+    proc, output, _ = _run(tmp_path, lane="experiment",
+                           omit_checks=[CHECKS[3][0], CHECKS[4][0]],
+                           mergeable_state="clean")
     assert proc.returncode == 0, proc.stderr
     assert output.splitlines()[-1] == "approved=true"

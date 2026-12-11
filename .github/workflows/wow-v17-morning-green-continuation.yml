@@ -247,7 +247,7 @@ jobs:
           echo "guard_exit_code=0" >> "$GITHUB_OUTPUT"
 
       - name: Wait for exact-head QA and Release to finish (ordinary lane only)
-        if: steps.resolve.outputs.eligible == 'true' && steps.resolve.outputs.lane == 'ordinary' && steps.gates.outputs.ready == 'true' && steps.scope.outputs.approved == 'true'
+        if: steps.resolve.outputs.eligible == 'true' && steps.resolve.outputs.lane == 'morning-green' && steps.gates.outputs.ready == 'true' && steps.scope.outputs.approved == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -316,7 +316,7 @@ jobs:
             "WOW governed probability backend|15368"
             "WOW additional required regression|15368"
           )
-          if [ "${LANE:-}" != "experiment" ]; then
+          if [ "${LANE:-morning-green}" = "morning-green" ]; then
             expected+=(
               "WOW Independent QA exact-head|5245832"
               "WOW Release Authority exact-head|5245853"
@@ -342,20 +342,19 @@ jobs:
           jq -e --arg sha "$HEAD_SHA" '.head.sha == $sha and .state == "open" and .draft == false' <<<"$live" >/dev/null || {
             echo "V4_FINAL_HEAD_CHANGED" >> "$GITHUB_STEP_SUMMARY"; exit 0;
           }
-          if [ "${LANE:-}" = "ordinary" ] || [ "${LANE:-}" = "experiment" ]; then
-            # Strict ruleset: a behind/dirty/unknown branch would fail the
-            # merge and redden a check attached to main. Only merge when clean.
-            mergeable_state=$(jq -r '.mergeable_state // "unknown"' <<<"$live")
-            if [[ "$mergeable_state" == "clean" ]]; then :; else
-              echo "ORDINARY_BRANCH_NOT_CURRENT:${mergeable_state}" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+          # Every lane must be current before the serialized merge operation.
+          mergeable_state=$(jq -r '.mergeable_state // "unknown"' <<<"$live")
+          if [[ "$mergeable_state" != "clean" ]]; then
+            echo "BRANCH_NOT_CURRENT:${mergeable_state}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           echo "approved=true" >> "$GITHUB_OUTPUT"
           if [ "${LANE:-}" = "experiment" ]; then
             echo "Three pinned exact-head checks verified; non-serving experiment scope only." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${LANE:-}" = "ordinary" ]; then
+            echo "Three pinned exact-head checks verified; Class A/B routine scope only." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Five pinned exact-head checks verified; routine scope only." >> "$GITHUB_STEP_SUMMARY"
+            echo "Five pinned exact-head checks verified; restorative scope only." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Persist machine-readable closure state
