@@ -369,6 +369,8 @@ def test_prop_line_terms_allow_internal_model_training_but_restrict_redistributi
     assert rec["commercial_restrictions"] == [
         "BULK_REDISTRIBUTION_PROHIBITED", "API_KEY_NONTRANSFERABLE"
     ]
+    evidence_kinds = {item["kind"] for item in rec["evidence"]}
+    assert "api_key_nontransferable" in evidence_kinds
     context_evidence = next(item for item in rec["evidence"] if item["kind"] == "licensed_data_context")
     assert context_evidence["books"] == ["betmgm", "betrivers"]
     assert context_evidence["licensed_books_in_scope"] == []
@@ -434,6 +436,8 @@ def test_mlb_stats_api_noncommercial_nonbulk_terms_remain_held():
     assert rec["model_training_permitted"] == "NON_COMMERCIAL_ONLY"
     assert rec["production_use_permitted"] == "NO_WITHOUT_PRIOR_WRITTEN_AUTHORIZATION"
     assert "NON_BULK_USE_ONLY" in rec["commercial_restrictions"]
+    evidence_kinds = {item["kind"] for item in rec["evidence"]}
+    assert "non_bulk_use_only" in evidence_kinds
     assert "PRIOR_WRITTEN_AUTHORIZATION_REQUIRED" in rec["commercial_restrictions"]
     assert rights.training_permitted(rec) is False
 
