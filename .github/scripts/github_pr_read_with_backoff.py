@@ -167,6 +167,7 @@ def read_pull_request(
     repository: str,
     pr_number: int,
     token: str,
+    allow_anonymous_public_pr_read: bool = False,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     max_sleep_seconds: float = DEFAULT_MAX_SLEEP_SECONDS,
     total_budget_seconds: float = DEFAULT_TOTAL_BUDGET_SECONDS,
@@ -176,7 +177,7 @@ def read_pull_request(
     clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """GET /repos/{repository}/pulls/{pr_number} with bounded rate-limit backoff."""
-    if not token.strip():
+    if not token.strip() and not allow_anonymous_public_pr_read:
         raise RuntimeError(REASON_TOKEN_MISSING)
     if "/" not in repository or not repository.strip():
         raise RuntimeError(REASON_IDENTITY_INVALID)
@@ -190,10 +191,12 @@ def read_pull_request(
     url = f"https://api.github.com/repos/{repository}/pulls/{pr_number}"
     headers = {
         "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
         "User-Agent": "wow-v17-github-pr-read-with-backoff",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+
+    if token.strip():
+        headers["Authorization"] = f"Bearer {token}"
 
     attempts = max(1, min(int(max_attempts), 8))
     last_reason = REASON_HTTP
@@ -254,6 +257,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repository", required=True, help="owner/name")
     parser.add_argument("--pr-number", required=True, type=int)
     parser.add_argument("--output", required=True, help="path to write PR JSON")
+    parser.add_argument(
+        "--allow-anonymous-public-pr-read", action="store_true",
+        help="Permit an unauthenticated GET for a public PR when no App token is available.",
+    )
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
     parser.add_argument("--max-sleep-seconds", type=float, default=DEFAULT_MAX_SLEEP_SECONDS)
     parser.add_argument("--total-budget-seconds", type=float, default=DEFAULT_TOTAL_BUDGET_SECONDS)
@@ -266,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             repository=args.repository,
             pr_number=args.pr_number,
             token=token,
+            allow_anonymous_public_pr_read=args.allow_anonymous_public_pr_read,
             max_attempts=args.max_attempts,
             max_sleep_seconds=args.max_sleep_seconds,
             total_budget_seconds=args.total_budget_seconds,
