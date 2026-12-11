@@ -181,7 +181,181 @@ BEGIN
  IF l.branch=p_branch THEN
    RETURN jsonb_build_object('status','BOUND','branch',p_branch);
  END IF;
- IF l.branch NOT IN ('','pending') OR EXISTS (
+ IF l.branch ~ ('^wow-engineering/fenced-' || p_incident_id::text ||
+                       '-' || p_epoch::text || '-[a-z0-9-]{8,64}
+ UPDATE public.wow_engineering_incident_writer_leases
+ SET branch=p_branch,updated_at=clock_timestamp()
+ WHERE incident_id=p_incident_id AND owner_id=p_owner_id AND epoch=p_epoch
+   AND lease_group=p_lease_group AND state='HELD' AND branch IN ('','pending');
+ IF NOT FOUND THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ RETURN jsonb_build_object('status','BOUND','branch',p_branch);
+END $$;
+
+CREATE OR REPLACE FUNCTION public.wow_engineering_begin_writer_mutation(
+ p_mutation_id uuid, p_incident_id bigint, p_owner_id text, p_epoch bigint,
+ p_lease_group text, p_operation text, p_branch text, p_sha text, p_digest text,
+ p_source_pr bigint DEFAULT NULL, p_source_sha text DEFAULT '', p_draft boolean DEFAULT true
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+ SET search_path=pg_catalog AS $$
+DECLARE l public.wow_engineering_incident_writer_leases%rowtype;
+        m public.wow_engineering_writer_mutation_intents%rowtype;
+BEGIN
+ -- A nullable predicate must never skip a denial in PL/pgSQL IF.
+ IF (p_mutation_id IS NOT NULL AND p_incident_id>0 AND p_epoch>0
+    AND p_owner_id ~ '^[A-Za-z0-9:._/-]+$' AND length(p_owner_id) BETWEEN 8 AND 256
+    AND p_lease_group ~ '^(GLOBAL|P0_[A-Z0-9_]+)$'
+    AND p_operation IN ('CREATE_BRANCH','PUSH_REF','CREATE_PR')
+    AND p_source_sha IS NOT NULL AND p_draft IS NOT NULL
+    AND (
+       (p_source_pr IS NULL AND p_source_sha='' AND p_draft IS TRUE
+         AND p_branch ~ ('^wow-engineering/fenced-' || p_incident_id::text ||
+                         '-' || p_epoch::text || '-[a-z0-9-]{8,64}$'))
+       OR
+       (p_source_pr > 0 AND p_source_sha ~ '^[0-9a-f]{40}$'
+         AND p_draft IS FALSE AND p_operation IN ('PUSH_REF','CREATE_PR')
+         AND p_branch = ('wow-engineering/exact-replay-' || p_source_pr::text ||
+                         '-' || left(p_source_sha,12)))
+    ) AND
+    p_sha ~ '^[0-9a-f]{40}$' AND p_digest ~ '^[0-9a-f]{64}$') IS NOT TRUE THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ -- Serialize across different incident IDs before taking an incident row lock.
+ PERFORM pg_catalog.pg_advisory_xact_lock(901734,1739);
+ SELECT * INTO l FROM public.wow_engineering_incident_writer_leases
+ WHERE incident_id=p_incident_id FOR UPDATE;
+ -- Existing pending/confirmed intent is reconciliation-only, never re-POST.
+ SELECT * INTO m FROM public.wow_engineering_writer_mutation_intents
+ WHERE mutation_id=p_mutation_id FOR UPDATE;
+ IF FOUND THEN
+   IF m.incident_id IS DISTINCT FROM p_incident_id OR m.owner_id IS DISTINCT FROM p_owner_id OR
+      m.epoch IS DISTINCT FROM p_epoch OR m.lease_group IS DISTINCT FROM p_lease_group OR
+      m.operation IS DISTINCT FROM p_operation OR m.branch IS DISTINCT FROM p_branch OR m.sha IS DISTINCT FROM p_sha OR
+      m.payload_digest IS DISTINCT FROM p_digest OR m.source_pr IS DISTINCT FROM p_source_pr OR
+      m.source_sha IS DISTINCT FROM p_source_sha OR m.draft IS DISTINCT FROM p_draft THEN
+     RETURN jsonb_build_object('status','DENIED');
+   END IF;
+   RETURN jsonb_build_object('status',m.state);
+ END IF;
+ IF (l.incident_id=p_incident_id AND l.owner_id=p_owner_id AND l.epoch=p_epoch
+    AND l.lease_group=p_lease_group AND l.state='HELD'
+    AND l.branch=p_branch AND l.expires_at>clock_timestamp()) IS NOT TRUE THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.wow_engineering_closed_writer_epochs c
+            WHERE c.incident_id=p_incident_id AND c.epoch>=p_epoch) THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.wow_engineering_incident_writer_leases other
+            WHERE other.incident_id<>p_incident_id AND other.state='HELD'
+              AND other.expires_at>clock_timestamp()
+              AND (l.lease_group='GLOBAL' OR other.lease_group='GLOBAL'
+                   OR other.lease_group=l.lease_group)) THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.wow_engineering_writer_mutation_intents y
+            WHERE y.incident_id<>p_incident_id AND y.state='PENDING'
+              AND (l.lease_group='GLOBAL' OR y.lease_group='GLOBAL'
+                   OR y.lease_group=l.lease_group)) THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.wow_engineering_writer_mutation_intents x
+            WHERE x.incident_id=p_incident_id AND x.state='PENDING') THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ INSERT INTO public.wow_engineering_writer_mutation_intents
+  (mutation_id,incident_id,owner_id,epoch,lease_group,operation,branch,sha,
+   payload_digest,source_pr,source_sha,draft,state)
+ VALUES (p_mutation_id,p_incident_id,p_owner_id,p_epoch,p_lease_group,p_operation,
+         p_branch,p_sha,p_digest,p_source_pr,p_source_sha,p_draft,'PENDING');
+ RETURN jsonb_build_object('status','STARTED');
+END $$;
+
+-- Close admission BEFORE observing provider termination. Both close and begin
+-- serialize before locking the row, so a concurrent write is either durably
+-- PENDING or denied. DRAINED never releases the lease by itself.
+CREATE OR REPLACE FUNCTION public.wow_engineering_close_writer_epoch(
+ p_incident_id bigint,p_owner_id text,p_epoch bigint,p_lease_group text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+ SET search_path=pg_catalog AS $$
+DECLARE l public.wow_engineering_incident_writer_leases%rowtype;
+BEGIN
+ IF (p_incident_id>0 AND p_epoch>0
+     AND p_owner_id ~ '^[A-Za-z0-9:._/-]+$' AND length(p_owner_id) BETWEEN 8 AND 256
+     AND p_lease_group ~ '^(GLOBAL|P0_[A-Z0-9_]+)$') IS NOT TRUE THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ PERFORM pg_catalog.pg_advisory_xact_lock(901734,1739);
+ SELECT * INTO l FROM public.wow_engineering_incident_writer_leases
+ WHERE incident_id=p_incident_id FOR UPDATE;
+ IF (l.incident_id=p_incident_id AND l.owner_id=p_owner_id AND l.epoch=p_epoch
+     AND l.lease_group=p_lease_group AND l.state='HELD') IS NOT TRUE THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ INSERT INTO public.wow_engineering_closed_writer_epochs
+   (incident_id,epoch,owner_id,lease_group)
+ VALUES (p_incident_id,p_epoch,p_owner_id,p_lease_group)
+ ON CONFLICT (incident_id,epoch) DO NOTHING;
+ IF NOT EXISTS (SELECT 1 FROM public.wow_engineering_closed_writer_epochs c
+                WHERE c.incident_id=p_incident_id AND c.epoch=p_epoch
+                  AND c.owner_id=p_owner_id AND c.lease_group=p_lease_group) THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.wow_engineering_writer_mutation_intents m
+            WHERE m.incident_id=p_incident_id AND m.state='PENDING') THEN
+   RETURN jsonb_build_object('status','DRAINING');
+ END IF;
+ RETURN jsonb_build_object('status','DRAINED');
+END $$;
+
+-- Caller must independently read GitHub exact branch/head/body before
+-- completing; verified audit evidence is immutable.
+CREATE OR REPLACE FUNCTION public.wow_engineering_confirm_writer_mutation(
+ p_mutation_id uuid,p_incident_id bigint,p_owner_id text,p_epoch bigint,p_digest text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+ SET search_path=pg_catalog AS $$
+BEGIN
+ UPDATE public.wow_engineering_writer_mutation_intents
+ SET state='CONFIRMED',confirmed_at=clock_timestamp()
+ WHERE mutation_id=p_mutation_id AND incident_id=p_incident_id
+   AND owner_id=p_owner_id AND epoch=p_epoch
+   AND payload_digest=p_digest AND state='PENDING';
+ RETURN FOUND;
+END $$;
+
+REVOKE ALL ON FUNCTION public.wow_engineering_enforce_lease_fence() FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.wow_engineering_preserve_closed_epoch() FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) TO service_role;
+REVOKE ALL ON FUNCTION public.wow_engineering_bind_writer_branch(bigint,text,bigint,text,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_bind_writer_branch(bigint,text,bigint,text,text) TO service_role;
+REVOKE ALL ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean) TO service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) TO service_role;
+-- Review production lease identity, full privilege inventory, legacy CLAIM
+-- paths, live HELD rows, bounded 55P03 retries and rollback before activation.
+
+-- Fail closed if the definer principal differs from the audited migration role.
+-- This is a REVIEW_ONLY candidate; migration execution requires independent approval.
+DO $wow_owner_guard$
+DECLARE f regprocedure;
+BEGIN
+ FOREACH f IN ARRAY ARRAY[
+  'public.wow_engineering_bind_writer_branch(bigint,text,bigint,text,text)'::regprocedure,
+  'public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean)'::regprocedure,
+  'public.wow_engineering_close_writer_epoch(bigint,text,bigint,text)'::regprocedure,
+  'public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text)'::regprocedure
+ ] LOOP
+  IF (SELECT pg_catalog.pg_get_userbyid(proowner)
+      FROM pg_catalog.pg_proc WHERE oid=f::oid) IS DISTINCT FROM 'postgres' THEN
+    RAISE EXCEPTION 'WRITER_RPC_OWNER_UNTRUSTED: %', f USING ERRCODE='42501';
+  END IF;
+ END LOOP;
+END $wow_owner_guard$;
+)
+    OR EXISTS (
       SELECT 1 FROM public.wow_engineering_writer_mutation_intents m
       WHERE m.incident_id=p_incident_id AND m.state='PENDING') THEN
    RETURN jsonb_build_object('status','DENIED');
