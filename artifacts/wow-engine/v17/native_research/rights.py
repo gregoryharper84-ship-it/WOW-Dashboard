@@ -105,6 +105,7 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
     if storage_explicitly_allowed and not training_blocked:
         storage = "YES"
     if training_blocked:
+        storage = "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
         training = "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
         production = "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
     elif training_explicitly_allowed:
@@ -127,6 +128,8 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
     restrictions = []
     if non_commercial:
         restrictions.append("NON_COMMERCIAL_ONLY")
+    if data_label in {"ODbL-1.0", "CC-BY-SA-4.0"}:
+        restrictions.append("SHARE_ALIKE_REVIEW_REQUIRED")
     if training_blocked:
         restrictions.append("AI_TRAINING_TESTING_BENCHMARKING_VALIDATION_PROHIBITED")
     if automated_blocked:
