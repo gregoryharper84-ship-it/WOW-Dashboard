@@ -174,8 +174,9 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
         self.assertEqual(calls,["GET"])
 
     def test_default_bounds_drive_a_real_retry(self):
-        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
-        reset = str(int(now.timestamp()) + 200)
+        # read_pull_request does not take a clock for the header math, so use a
+        # reset relative to the real clock and allow for the elapsed second.
+        reset = str(int(datetime.now(timezone.utc).timestamp()) + 200)
         headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}
         calls = []
         sleeps = []
@@ -196,7 +197,9 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
         )
         self.assertEqual(payload["number"], 1)
         self.assertEqual(calls, ["GET", "GET"])
-        self.assertEqual(sleeps, [200.0])
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreaterEqual(sleeps[0], 195.0)
+        self.assertLessEqual(sleeps[0], 200.0)
 
     def test_default_bounds_honor_an_installation_reset(self):
         now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
