@@ -366,13 +366,31 @@ jobs:
             echo "::error::SOURCE_REVIEW_HEAD_REF_MISMATCH"; exit 1;
           }
           mkdir -p "$RUNNER_TEMP/reuse"
-          summary=$(python .github/scripts/independent_source_review_receipt.py \
+          err="$RUNNER_TEMP/reuse/discover-reuse.err"
+          if summary=$(python .github/scripts/independent_source_review_receipt.py \
             --discover-reuse --repository "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" --head-ref "$head_ref" --base-sha "$base_sha" \
             --diff-sha256 "$diff_sha" --policy-mode "$POLICY_MODE" \
-            --current-run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/reuse")
+            --current-run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/reuse" 2>"$err"); then
+            reuse_exit=0
+          else
+            reuse_exit=$?
+          fi
+          if [ -z "${summary:-}" ]; then
+            reason=$(grep -E '^(SOURCE_REVIEW|QA_WORKFLOW)_[A-Z0-9_]+' "$err" | tail -n 1 | tr -d '\r')
+            reason=${reason:-SOURCE_REVIEW_REUSE_SUMMARY_MISSING}
+            echo "disposition=hold" >> "$GITHUB_OUTPUT"
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "artifact_id=" >> "$GITHUB_OUTPUT"
+            echo "::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:$reason"
+            exit 1
+          fi
           disposition=$(jq -er '.disposition' <<<"$summary")
-          reason=$(jq -er '.reason' <<<"$summary")
+          reason=$(jq -er '.reason // "SOURCE_REVIEW_REUSE_REASON_MISSING"' <<<"$summary")
+          if [ "$reuse_exit" -ne 0 ] && [ "$disposition" != "hold" ]; then
+            disposition=hold
+            reason=SOURCE_REVIEW_REUSE_EXIT_STATUS_INVALID
+          fi
           echo "disposition=$disposition" >> "$GITHUB_OUTPUT"
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
           echo "diff_sha=$diff_sha" >> "$GITHUB_OUTPUT"
@@ -380,6 +398,10 @@ jobs:
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           case "$disposition" in
             reuse)
+              [ "$reuse_exit" -eq 0 ] || {
+                echo "artifact_id=" >> "$GITHUB_OUTPUT"
+                echo "::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:$reason"; exit 1;
+              }
               artifact_id=$(jq -er '.artifact_id' <<<"$summary")
               [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
                 echo "::error::SOURCE_REVIEW_ARTIFACT_ID_INVALID"; exit 1;
