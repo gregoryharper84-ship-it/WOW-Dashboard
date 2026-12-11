@@ -52,6 +52,8 @@ WNBA_REBOUNDS = "REBOUNDS"
 WNBA_ASSISTS = "ASSISTS"
 WNBA_THREES_MADE = "THREE_POINTERS_MADE"
 BASKETBALL_PRA = "PRA"
+BASKETBALL_STEALS = "STEALS"
+BASKETBALL_BLOCKS = "BLOCKS"
 BASKETBALL_POINTS_REBOUNDS = "POINTS_REBOUNDS"
 BASKETBALL_POINTS_ASSISTS = "POINTS_ASSISTS"
 BASKETBALL_REBOUNDS_ASSISTS = "REBOUNDS_ASSISTS"
@@ -272,6 +274,34 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
     ("NBA", BASKETBALL_POINTS_REBOUNDS): _nba_scalar_candidate(BASKETBALL_POINTS_REBOUNDS),
     ("NBA", BASKETBALL_POINTS_ASSISTS): _nba_scalar_candidate(BASKETBALL_POINTS_ASSISTS),
     ("NBA", BASKETBALL_REBOUNDS_ASSISTS): _nba_scalar_candidate(BASKETBALL_REBOUNDS_ASSISTS),
+
+    # Basketball defensive counting lanes. Each sport keeps its own exact route
+    # identity; an NBA lane never certifies the WNBA lane, and no aggregate or
+    # adjacent stat (for example TURNOVERS) may substitute for STEALS.
+    ("NBA", BASKETBALL_STEALS): _build_required(
+        "NBA",
+        BASKETBALL_STEALS,
+        blocker="NBA_STEALS_BUILD_REQUIRED",
+        notes="Exact NBA steals route; any candidate still passes the existing NBA candidate promotion gate.",
+    ),
+    ("NBA", BASKETBALL_BLOCKS): _build_required(
+        "NBA",
+        BASKETBALL_BLOCKS,
+        blocker="NBA_BLOCKS_BUILD_REQUIRED",
+        notes="Exact NBA blocks route; any candidate still passes the existing NBA candidate promotion gate.",
+    ),
+    ("WNBA", BASKETBALL_STEALS): _build_required(
+        "WNBA",
+        BASKETBALL_STEALS,
+        blocker="WNBA_STEALS_BUILD_REQUIRED",
+        notes="Exact WNBA steals route; publication stays behind the existing WNBA forward calibration gate.",
+    ),
+    ("WNBA", BASKETBALL_BLOCKS): _build_required(
+        "WNBA",
+        BASKETBALL_BLOCKS,
+        blocker="WNBA_BLOCKS_BUILD_REQUIRED",
+        notes="Exact WNBA blocks route; publication stays behind the existing WNBA forward calibration gate.",
+    ),
 
     # NFL direct-prop production routes from the governed NFL build.
     ("NFL", NFL_PASSING_YARDS): _certified("NFL", NFL_PASSING_YARDS, NFL_PLAYER_PROP_EXPERT, "Validated rolling fitted NFL passing-yards route; runtime artifact/input/calibration gates remain mandatory."),
@@ -569,7 +599,8 @@ def declared_prop_lane_manifest() -> dict[str, Any]:
 
 
 __all__ = [
-    "BASKETBALL_PRA", "BASKETBALL_POINTS_ASSISTS", "BASKETBALL_POINTS_REBOUNDS", "BASKETBALL_REBOUNDS_ASSISTS",
+    "BASKETBALL_BLOCKS", "BASKETBALL_PRA", "BASKETBALL_POINTS_ASSISTS", "BASKETBALL_POINTS_REBOUNDS",
+    "BASKETBALL_REBOUNDS_ASSISTS", "BASKETBALL_STEALS",
     "BUILD_REQUIRED", "CAN_EXECUTE", "CANDIDATE_ONLY", "CERTIFIED_PRODUCTION", "CONTINUOUS_LINE_SUPPORT",
     "DECLARED_PROP_LANES", "EXACT_CERTIFIED_LINES_ONLY", "FANTASY_SCORE",
     "MLB_1IP_STAT_TYPE", "MLB_BALLS_THROWN", "MLB_FIRST_INNING_PITCH_COUNT_EXPERT",

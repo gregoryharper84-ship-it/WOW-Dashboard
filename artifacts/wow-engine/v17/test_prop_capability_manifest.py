@@ -1,6 +1,8 @@
 from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
 from v17.prop_capability_manifest import (
+    BASKETBALL_BLOCKS,
     BASKETBALL_PRA,
+    BASKETBALL_STEALS,
     BUILD_REQUIRED,
     CANDIDATE_ONLY,
     CERTIFIED_PRODUCTION,
@@ -55,6 +57,35 @@ def test_mlb_gap_batch_lanes_are_build_required_without_alias_or_publication():
     # No alias is invented for the new lanes.
     assert normalize_prop_stat("MLB", "PLAYER_HITS") == "PLAYER_HITS"
     assert prop_capability("MLB", "PLAYER_HITS").lane_status == NOT_DECLARED
+
+
+def test_basketball_defensive_lanes_are_build_required_without_cross_sport_alias():
+    for sport, stat, blocker in (
+        ("NBA", BASKETBALL_STEALS, "NBA_STEALS_BUILD_REQUIRED"),
+        ("NBA", BASKETBALL_BLOCKS, "NBA_BLOCKS_BUILD_REQUIRED"),
+        ("WNBA", BASKETBALL_STEALS, "WNBA_STEALS_BUILD_REQUIRED"),
+        ("WNBA", BASKETBALL_BLOCKS, "WNBA_BLOCKS_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability(sport, stat)
+        assert lane.sport == sport
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No shorthand or adjacent-stat alias is invented for the new lanes in
+    # either sport; only exact case folding may resolve them.
+    for sport in ("NBA", "WNBA"):
+        for alias in ("STL", "BLK", "STEAL", "BLOCK", "PLAYER_STEALS", "PLAYER_BLOCKS"):
+            assert normalize_prop_stat(sport, alias) == alias
+            assert prop_capability(sport, alias).lane_status == NOT_DECLARED
+        # The exact words still resolve per sport, not across sports.
+        assert prop_capability(sport, BASKETBALL_STEALS).sport == sport
+        assert prop_capability(sport, "steals").stat_type == BASKETBALL_STEALS
+    # NBA TURNOVERS is a separate declared lane and never resolves to STEALS.
+    assert prop_capability("NBA", "TURNOVERS").stat_type == "TURNOVERS"
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():
