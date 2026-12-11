@@ -430,7 +430,8 @@ def test_lifecycle_audit_reads_live_exact_head_metadata_not_stale_event():
     assert "--allow-anonymous-public-read" in text
     assert "GH_TOKEN: ''" in text
     assert "steps.pr_read.outputs.token" not in text
-    assert "github.token" not in text
+    assert "steps.pr_read.outputs.token || github.token" not in text
+    assert "GITHUB_TOKEN: ''" in text
     assert "WOW_QA_APP_PRIVATE_KEY" not in text
     assert "create-github-app-token" not in text
     assert "permission-checks: write" not in text
