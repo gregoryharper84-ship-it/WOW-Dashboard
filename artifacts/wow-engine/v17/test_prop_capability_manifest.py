@@ -1,13 +1,21 @@
 from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
 from v17.prop_capability_manifest import (
+    BASKETBALL_BLOCKS,
     BASKETBALL_PRA,
+    BASKETBALL_STEALS,
     BUILD_REQUIRED,
     CANDIDATE_ONLY,
     CERTIFIED_PRODUCTION,
     FANTASY_SCORE,
     MLB_1IP_STAT_TYPE,
+    MLB_EARNED_RUNS,
+    MLB_HITS,
+    MLB_HITS_ALLOWED,
+    MLB_HITS_RUNS_RBI,
     MLB_HITTER_FANTASY_SCORE,
     MLB_PITCHER_FANTASY_SCORE,
+    MLB_TOTAL_BASES,
+    MLB_TOTAL_PITCHES,
     NBA_PLAYER_PROP_EXPERT,
     NOT_DECLARED,
     SUPPORTED_HOLD_ONLY,
@@ -33,6 +41,83 @@ def test_certified_mlb_lanes_remain_production_capable():
         assert lane.publication_allowed is True
         assert lane.blocker is None
         assert lane.can_execute is False
+
+
+def test_mlb_gap_batch_lanes_are_build_required_without_alias_or_publication():
+    for stat, blocker in (
+        (MLB_HITS, "MLB_HITS_BUILD_REQUIRED"),
+        (MLB_TOTAL_PITCHES, "MLB_TOTAL_PITCHES_BUILD_REQUIRED"),
+        (MLB_HITS_ALLOWED, "MLB_HITS_ALLOWED_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability("MLB", stat)
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No alias is invented for the new lanes.
+    assert normalize_prop_stat("MLB", "PLAYER_HITS") == "PLAYER_HITS"
+    assert prop_capability("MLB", "PLAYER_HITS").lane_status == NOT_DECLARED
+
+
+def test_mlb_gap_batch_2_lanes_are_build_required_without_alias_or_publication():
+    for stat, blocker in (
+        (MLB_EARNED_RUNS, "MLB_EARNED_RUNS_BUILD_REQUIRED"),
+        (MLB_TOTAL_BASES, "MLB_TOTAL_BASES_BUILD_REQUIRED"),
+        (MLB_HITS_RUNS_RBI, "MLB_HITS_RUNS_RBI_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability("MLB", stat)
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No shorthand, adjacent-stat or composite alias is invented. Only exact
+    # case folding may resolve the three new identities.
+    for alias in (
+        "ER", "PLAYER_EARNED_RUNS", "EARNED_RUNS_ALLOWED",
+        "TB", "PLAYER_TOTAL_BASES", "TOTAL_BASES_ALLOWED",
+        "HRR", "H+R+RBI", "H_R_RBI", "PLAYER_HITS_RUNS_RBI",
+    ):
+        assert normalize_prop_stat("MLB", alias) == alias
+        assert prop_capability("MLB", alias).lane_status == NOT_DECLARED
+    assert prop_capability("MLB", "total_bases").stat_type == MLB_TOTAL_BASES
+    assert prop_capability("MLB", "earned_runs").stat_type == MLB_EARNED_RUNS
+    # HITS is a different model from TOTAL_BASES.
+    assert prop_capability("MLB", MLB_TOTAL_BASES).stat_type != MLB_HITS
+
+
+def test_basketball_defensive_lanes_are_build_required_without_cross_sport_alias():
+    for sport, stat, blocker in (
+        ("NBA", BASKETBALL_STEALS, "NBA_STEALS_BUILD_REQUIRED"),
+        ("NBA", BASKETBALL_BLOCKS, "NBA_BLOCKS_BUILD_REQUIRED"),
+        ("WNBA", BASKETBALL_STEALS, "WNBA_STEALS_BUILD_REQUIRED"),
+        ("WNBA", BASKETBALL_BLOCKS, "WNBA_BLOCKS_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability(sport, stat)
+        assert lane.sport == sport
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No shorthand or adjacent-stat alias is invented for the new lanes in
+    # either sport; only exact case folding may resolve them.
+    for sport in ("NBA", "WNBA"):
+        for alias in ("STL", "BLK", "STEAL", "BLOCK", "PLAYER_STEALS", "PLAYER_BLOCKS"):
+            assert normalize_prop_stat(sport, alias) == alias
+            assert prop_capability(sport, alias).lane_status == NOT_DECLARED
+        # The exact words still resolve per sport, not across sports.
+        assert prop_capability(sport, BASKETBALL_STEALS).sport == sport
+        assert prop_capability(sport, "steals").stat_type == BASKETBALL_STEALS
+    # NBA TURNOVERS is a separate declared lane and never resolves to STEALS.
+    assert prop_capability("NBA", "TURNOVERS").stat_type == "TURNOVERS"
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():

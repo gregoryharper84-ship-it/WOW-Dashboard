@@ -406,10 +406,10 @@ def test_daily_pass_wiring_is_isolated(monkeypatch, caplog):
     def boom(_db):
         raise ImportError("missing")
     monkeypatch.setattr(intake, "capture_nba_pra_offer", boom)
-    daily._run_nba_pra_offer_intake(_DB())  # must not raise into Daily
+    daily._run_nba_pra_offer_intake(_DB(), object())  # must not raise into Daily
     assert "status=INTAKE_UNAVAILABLE error_type=ImportError" in caplog.text
     source = inspect.getsource(daily._run_daily_snapshot_impl)
-    call = source.index("_run_nba_pra_offer_intake(db)")
+    call = source.index("_run_nba_pra_offer_intake(db, market_api)")
     # After rows are scored, before the response, and on every pass: the hourly internal
     # Daily caller sends max_props=0 (team events only), which must not skip the intake.
     assert source.rindex("for row in prop_rows:", 0, call) < call < source.index("response = {")
