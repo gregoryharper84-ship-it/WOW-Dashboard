@@ -24,6 +24,16 @@ so this job never becomes another failing check on ``main``. A genuine deploy
 failure, timeout, service-identity drift, credential gap or health failure
 exits 1. The only write is POST /v1/services/<id>/deploys; redirects are refused.
 
+``FORCE_REDEPLOY=true`` adds one bounded case: a governed secret or environment
+change needs the exact current main SHA rebuilt even though it is already live.
+It is bound to the secret-sync run, attempt and SHA, and to that run's archived
+``SECRET_ENV_CHANGED_RELEASE_REQUEST`` receipt; a missing or mismatched receipt
+is a typed hold before any write. It keeps the exact-main and required-check
+gates, waits a bounded time for pending checks instead of exiting with no
+deploy, never duplicates a build that is still running, and follows only the
+deploy ids it created. A POST ack with no deploy id is a typed hold, so an older
+live deploy of the same SHA can never be reported as the new one.
+
 Never touches Render env vars, plans or services. Never merges, approves, or
 certifies production or model readiness. ``can_execute=false``.
 """
@@ -31,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -51,11 +62,17 @@ from v17.lean_production_readback import (
 from v17.live_deploy_ancestry import AncestryHold, assert_service
 
 GITHUB_ACTIONS_APP_ID = 15368
+SECRET_SYNC_WORKFLOW = ".github/workflows/wow-v17-secret-sync.yml"
+SECRET_SYNC_REQUEST_STATUS = "SECRET_ENV_CHANGED_RELEASE_REQUEST"
+SECRET_SYNC_ARTIFACT_PREFIX = "wow-v17-secret-env-release-request"
+SECRET_SYNC_ARTIFACT_LIMIT = 100
 # Render deploy states that already cover the target SHA: do not POST again.
 ACTIVE_OR_LIVE = frozenset({
     "created", "queued", "build_in_progress", "update_in_progress",
     "pre_deploy_in_progress", "live",
 })
+# A build of the target SHA that is still running: never duplicate it.
+IN_PROGRESS = ACTIVE_OR_LIVE - {"live"}
 FAILED = frozenset({"build_failed", "update_failed", "pre_deploy_failed", "canceled"})
 NON_ADVANCING = frozenset({
     "SUPERSEDED_NO_DEPLOY",
@@ -114,26 +131,110 @@ def deploy_covering(deploys: list[dict[str, Any]], sha: str) -> dict[str, Any] |
 
 
 def plan(*, target_sha: str, main_sha: str, checks_state: str,
-         deploys: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """Pure decision: which services (if any) need a deploy POST."""
+         deploys: dict[str, list[dict[str, Any]]],
+         force_redeploy: bool = False) -> dict[str, Any]:
+    """Pure decision: which services (if any) need a deploy POST.
+
+    ``force_redeploy`` exists only for a governed secret/environment change:
+    the SHA is already live, but the new values need a rebuild. Every other
+    gate stays, and a build that is still running is never duplicated.
+    """
     if not SHA.fullmatch(target_sha or "") or not SHA.fullmatch(main_sha or ""):
         raise DeployHold("SHA_INVALID")
-    base = {"target_sha": target_sha, "main_sha": main_sha, "can_execute": False}
+    base = {"target_sha": target_sha, "main_sha": main_sha,
+            "force_redeploy": bool(force_redeploy), "can_execute": False}
     if target_sha != main_sha:
         return {**base, "status": "SUPERSEDED_NO_DEPLOY", "trigger": []}
     if checks_state == "pending":
         return {**base, "status": "REQUIRED_CHECKS_PENDING_NO_DEPLOY", "trigger": []}
     if checks_state != "success":
         return {**base, "status": "REQUIRED_CHECKS_FAILED_NO_DEPLOY", "trigger": []}
+    if force_redeploy:
+        trigger = [
+            role for role in SERVICES
+            if not any(
+                isinstance(deploy, dict)
+                and (deploy.get("commit") or {}).get("id") == target_sha
+                and deploy.get("status") in IN_PROGRESS
+                for deploy in deploys[role]
+            )
+        ]
+        return {**base, "status": "REDEPLOY_NEEDED" if trigger else "DEPLOY_IN_PROGRESS",
+                "trigger": trigger}
     trigger = [role for role in SERVICES if deploy_covering(deploys[role], target_sha) is None]
     return {**base, "status": "DEPLOY_NEEDED" if trigger else "DEPLOY_ALREADY_PRESENT",
             "trigger": trigger}
 
 
-def progress(deploys: list[dict[str, Any]], sha: str) -> str:
+def validate_secret_sync_release_request(*, run_id: str, run_attempt: str,
+                                         source_sha: str, target_sha: str,
+                                         run: Any, artifacts_body: Any,
+                                         receipt: Any) -> None:
+    """A forced rebuild must prove the secret-sync run that asked for it.
+
+    Every field is checked; a missing, foreign or mismatched receipt raises a
+    ``DeployHold`` before any Render write can happen.
+    """
+    if source_sha != target_sha:
+        raise DeployHold("SECRET_SYNC_REQUEST_SHA_MISMATCH")
+    if not isinstance(run, dict):
+        raise DeployHold("SECRET_SYNC_RUN_UNREADABLE")
+    if (str(run.get("id") or "") != run_id
+            or str(run.get("run_attempt") or "") != run_attempt
+            or str(run.get("path") or "").split("@", 1)[0] != SECRET_SYNC_WORKFLOW
+            or str((run.get("repository") or {}).get("full_name") or "") != REPO
+            or str(run.get("head_branch") or "") != "main"
+            or str(run.get("head_sha") or "") != source_sha
+            or str(run.get("status") or "") != "completed"
+            or str(run.get("conclusion") or "") not in {"success", "failure"}
+            or str(run.get("event") or "") not in {"workflow_dispatch", "schedule", "push"}):
+        raise DeployHold("SECRET_SYNC_RUN_IDENTITY_MISMATCH")
+    if not isinstance(artifacts_body, dict):
+        raise DeployHold("SECRET_SYNC_ARTIFACT_INVENTORY_INVALID")
+    total, artifacts = artifacts_body.get("total_count"), artifacts_body.get("artifacts")
+    if (not isinstance(total, int) or not isinstance(artifacts, list)
+            or total < 1 or total > SECRET_SYNC_ARTIFACT_LIMIT
+            or len(artifacts) != total):
+        raise DeployHold("SECRET_SYNC_ARTIFACT_INVENTORY_INVALID")
+    expected = f"{SECRET_SYNC_ARTIFACT_PREFIX}-{run_id}-{run_attempt}"
+    matching = [
+        artifact for artifact in artifacts
+        if isinstance(artifact, dict) and artifact.get("name") == expected
+        and artifact.get("expired") is False
+    ]
+    if len(matching) != 1:
+        raise DeployHold("SECRET_SYNC_RELEASE_REQUEST_ARTIFACT_MISSING")
+    if not isinstance(receipt, dict):
+        raise DeployHold("SECRET_SYNC_RELEASE_REQUEST_MISSING")
+    if (receipt.get("status") != SECRET_SYNC_REQUEST_STATUS
+            or receipt.get("request_type") != SECRET_SYNC_REQUEST_STATUS):
+        raise DeployHold("SECRET_SYNC_RELEASE_REQUEST_INVALID")
+    if receipt.get("secret_values_exposed") is not False or receipt.get("can_execute") is not False:
+        raise DeployHold("SECRET_SYNC_RELEASE_REQUEST_UNSAFE")
+    if (str(receipt.get("workflow_run_id") or "") != run_id
+            or str(receipt.get("workflow_run_attempt") or "") != run_attempt
+            or str(receipt.get("source_sha") or "") != source_sha
+            or str(receipt.get("repository") or "") != REPO
+            or str(receipt.get("service_id") or "") not in SERVICES.values()):
+        raise DeployHold("SECRET_SYNC_RELEASE_REQUEST_MISMATCH")
+
+
+def progress(deploys: list[dict[str, Any]], sha: str, deploy_id: str | None = None) -> str:
     """``live`` if any deploy of ``sha`` is live, ``pending`` while one is still
     active (a cancelled duplicate of the same SHA is not a failure), otherwise
-    ``failed`` when the newest deploy of ``sha`` ended in a failed state."""
+    ``failed`` when the newest deploy of ``sha`` ended in a failed state.
+
+    With ``deploy_id`` the answer is about that one deploy, so a POSTed rebuild
+    is never reported live just because the older deploy of the same SHA is.
+    """
+    if deploy_id:
+        for deploy in deploys:
+            if isinstance(deploy, dict) and str(deploy.get("id") or "") == deploy_id:
+                state = deploy.get("status")
+                if state == "live":
+                    return "live"
+                return "failed" if state in FAILED else "pending"
+        return "pending"
     states = [d.get("status") for d in deploys if (d.get("commit") or {}).get("id") == sha]
     if "live" in states:
         return "live"
@@ -163,7 +264,10 @@ def _http(method: str, url: str, headers: dict[str, str], body: Any = None) -> A
 
 def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.sleep,
         health: Callable[[], bool], poll_seconds: int = 20,
-        deploy_timeout_seconds: int = 1800) -> dict[str, Any]:
+        deploy_timeout_seconds: int = 1800,
+        force_redeploy: bool = False,
+        force_check_timeout_seconds: int = 900,
+        secret_sync: dict[str, Any] | None = None) -> dict[str, Any]:
     gh = "https://api.github.com/repos/" + REPO
     render = "https://api.render.com/v1/services/"
 
@@ -196,9 +300,40 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
         except AncestryHold as exc:
             raise DeployHold(str(exc)) from exc
 
+    secret_sync_verified = None
+    if force_redeploy:
+        sync = secret_sync or {}
+        run_id = str(sync.get("run_id") or "")
+        run_attempt = str(sync.get("run_attempt") or "")
+        source_sha = str(sync.get("source_sha") or "")
+        if not (re.fullmatch(r"[1-9][0-9]*", run_id)
+                and re.fullmatch(r"[1-9][0-9]*", run_attempt)
+                and SHA.fullmatch(source_sha or "")):
+            raise DeployHold("SECRET_SYNC_REQUEST_IDENTITY_INVALID")
+        validate_secret_sync_release_request(
+            run_id=run_id, run_attempt=run_attempt, source_sha=source_sha,
+            target_sha=target_sha,
+            run=fetch("GET", gh + "/actions/runs/" + run_id, None),
+            artifacts_body=fetch(
+                "GET", gh + "/actions/runs/" + run_id + "/artifacts?per_page=100&page=1", None),
+            receipt=sync.get("receipt"),
+        )
+        secret_sync_verified = {"run_id": run_id, "run_attempt": run_attempt,
+                                "source_sha": source_sha}
+    checks_state = required_checks_state(check_runs(), target_sha)
+    waited_for_checks = 0
+    while force_redeploy and checks_state == "pending" and target_sha == main_sha():
+        if waited_for_checks >= force_check_timeout_seconds:
+            raise DeployHold("FORCED_REDEPLOY_CHECKS_TIMEOUT")
+        sleep(poll_seconds)
+        waited_for_checks += poll_seconds
+        checks_state = required_checks_state(check_runs(), target_sha)
     decision = plan(target_sha=target_sha, main_sha=main_sha(),
-                    checks_state=required_checks_state(check_runs(), target_sha),
-                    deploys={role: deploys(role) for role in SERVICES})
+                    checks_state=checks_state,
+                    deploys={role: deploys(role) for role in SERVICES},
+                    force_redeploy=force_redeploy)
+    if secret_sync_verified:
+        decision["secret_sync"] = secret_sync_verified
     if decision["status"] in NON_ADVANCING:
         return decision
     # No grace wait for Render's native deploy: Render waits for every check
@@ -212,13 +347,17 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
         sid = urllib.parse.quote(SERVICES[role], safe="")
         created = fetch("POST", render + sid + "/deploys",
                         {"commitId": target_sha, "clearCache": "do_not_clear"})
-        posted[role] = str((created or {}).get("id") or "")
+        deploy_id = str((created or {}).get("id") or "")
+        if not deploy_id:
+            raise DeployHold("RENDER_DEPLOY_POST_ACK_WITHOUT_ID")
+        posted[role] = deploy_id
     waited, latest = 0, {}
     while True:
         if main_sha() != target_sha:  # a newer main supersedes (Render may cancel this build)
             return {**decision, "status": "SUPERSEDED_NO_DEPLOY", "posted": posted}
         latest = {role: deploys(role) for role in SERVICES}
-        states = {role: progress(latest[role], target_sha) for role in SERVICES}
+        states = {role: progress(latest[role], target_sha, posted.get(role) or None)
+                  for role in SERVICES}
         if any(s == "failed" for s in states.values()):
             raise DeployHold("RENDER_DEPLOY_FAILED:" + ",".join(
                 r for r, s in sorted(states.items()) if s == "failed"))
@@ -248,6 +387,7 @@ def main() -> int:
     receipt = Path(os.environ.get("DEPLOY_RECEIPT", "wow-v17-required-checks-deploy.json"))
     target = os.environ.get("TARGET_SHA", "")
     wrote = {"post": False}
+    force = False
     try:
         if os.environ.get("WOW_CAN_EXECUTE") != "false" or os.environ.get("WOW_DRY_RUN_ONLY") != "true":
             raise DeployHold("EXECUTION_INVARIANT_MISMATCH")
@@ -276,12 +416,31 @@ def main() -> int:
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
                 return False
 
-        outcome = run(target_sha=target, fetch=fetch, health=health)
+        force = os.environ.get("FORCE_REDEPLOY", "").strip().lower() == "true"
+        secret_sync = None
+        if force:
+            receipt_body: Any = None
+            receipt_path = os.environ.get("SECRET_SYNC_RECEIPT", "")
+            if receipt_path:
+                try:
+                    receipt_body = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    receipt_body = None
+            secret_sync = {
+                "run_id": os.environ.get("SECRET_SYNC_RUN_ID", "").strip(),
+                "run_attempt": os.environ.get("SECRET_SYNC_RUN_ATTEMPT", "").strip(),
+                "source_sha": os.environ.get("SECRET_SYNC_SHA", "").strip(),
+                "receipt": receipt_body,
+            }
+        outcome = run(target_sha=target, fetch=fetch, health=health,
+                      force_redeploy=force, secret_sync=secret_sync)
         code = 0
     except Exception as exc:  # every failure leaves a typed, credential-free receipt
-        if not wrote["post"] and not isinstance(exc, DeployHold):
+        if not wrote["post"] and not force and not isinstance(exc, DeployHold):
             # A transient read failure before any write must not become one more
-            # failing check on the main commit the deploy gate acts on.
+            # failing check on the main commit the deploy gate acts on. A forced
+            # dispatch is different: it must prove the secret change, so an
+            # unreadable evidence source is a red hold, never a green skip.
             outcome = {"status": "PRE_WRITE_SOURCE_UNAVAILABLE_NO_DEPLOY", "target_sha": target,
                        "production_verified": False, "can_execute": False}
             code = 0

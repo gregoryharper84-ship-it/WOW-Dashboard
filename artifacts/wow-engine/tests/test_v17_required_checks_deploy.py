@@ -33,10 +33,26 @@ def _check(name: str, *, conclusion: str = "success", status: str = "completed",
             "conclusion": conclusion if status == "completed" else None, "app": {"id": app}}
 
 
+SECRET_RUN_ID = "48830000001"
+SECRET_ATTEMPT = "1"
+SECRET_ARTIFACT = f"wow-v17-secret-env-release-request-{SECRET_RUN_ID}-{SECRET_ATTEMPT}"
+
+
+def _secret_run(**overrides) -> dict:
+    run = {"id": int(SECRET_RUN_ID), "run_attempt": int(SECRET_ATTEMPT),
+           "path": ".github/workflows/wow-v17-secret-sync.yml@refs/heads/main",
+           "repository": {"full_name": REPO}, "head_branch": "main",
+           "head_sha": SHA, "status": "completed", "conclusion": "success",
+           "event": "workflow_dispatch"}
+    run.update(overrides)
+    return run
+
+
 class Fake:
     """GitHub + Render double. Each sleep advances in-progress deploys one step."""
 
-    def __init__(self, *, checks=None, deploys=None, main=SHA, services=None, outcome="live"):
+    def __init__(self, *, checks=None, deploys=None, main=SHA, services=None, outcome="live",
+                 secret_run=None, secret_artifacts=None):
         self.checks = [_check(n, ident=i + 1) for i, n in enumerate(REQUIRED_REGRESSION_CHECKS)] \
             if checks is None else checks
         self.deploys = deploys or {
@@ -48,6 +64,10 @@ class Fake:
         self.posts: list[tuple[str, dict]] = []
         self.sleeps = 0
         self.main_after_posts: str | None = None
+        self.secret_run = _secret_run() if secret_run is None else secret_run
+        self.secret_artifacts = (
+            [{"id": 1, "name": SECRET_ARTIFACT, "expired": False}]
+            if secret_artifacts is None else secret_artifacts)
 
     def _role(self, url: str) -> str:
         return next(r for r, sid in SERVICES.items() if "/services/" + sid in url)
@@ -55,6 +75,11 @@ class Fake:
     def fetch(self, method, url, body):
         if url.endswith("/branches/main"):
             return {"commit": {"sha": self.main}}
+        if "/actions/runs/" in url:
+            if "/artifacts" in url:
+                return {"total_count": len(self.secret_artifacts),
+                        "artifacts": self.secret_artifacts}
+            return self.secret_run
         if "/check-runs" in url:
             name = urllib.parse.unquote(url.split("check_name=", 1)[1])
             return {"check_runs": [c for c in self.checks if c["name"] == name]}
@@ -362,6 +387,18 @@ def test_workflow_binds_trigger_environment_and_least_privilege():
     assert run_step["working-directory"] == "artifacts/wow-engine"
     assert run_step["run"] == "python -m v17.required_checks_deploy"
     assert set(run_step["env"]) == {"GH_TOKEN", "RENDER_API_KEY"}
+    inputs = on["workflow_dispatch"]["inputs"]
+    assert inputs["force_redeploy"]["default"] is False
+    for name in ("secret_sync_run_id", "secret_sync_run_attempt", "secret_sync_sha"):
+        assert inputs[name]["required"] is False
+    assert job["env"]["FORCE_REDEPLOY"] == "${{ inputs.force_redeploy == true && 'true' || 'false' }}"
+    assert job["timeout-minutes"] == 60
+    assert job["env"]["SECRET_SYNC_RUN_ID"] == "${{ inputs.secret_sync_run_id || '' }}"
+    assert job["env"]["SECRET_SYNC_RECEIPT"].endswith(
+        "wow-v17-secret-sync-receipt/wow-v17-secret-env-release-request.json")
+    fetch_step = next(s for s in job["steps"] if "gh run download" in str(s.get("run")))
+    assert "wow-v17-secret-env-release-request-" in fetch_step["run"]
+    assert "inputs.force_redeploy == true" in fetch_step["if"]
     secret_steps = [s for s in job["steps"] if "secrets." in json.dumps(s)]
     assert secret_steps == [run_step]
     checkout = job["steps"][0]
@@ -380,3 +417,198 @@ def test_recovery_workflow_is_a_detected_and_sanctioned_render_writer():
     # Any other workflow that starts posting deploys is still foreign.
     texts["rogue.yml"] = 'run: curl -X "POST" https://api.render.com/v1/services/x/deploys'
     assert inventory_render_writers(texts)["foreign_posts"] == ["rogue.yml"]
+
+
+def _live(role: str, sha: str = SHA) -> dict:
+    return {"id": f"dep-live-{role}", "status": "live", "commit": {"id": sha}}
+
+
+def _secret_sync(**overrides) -> dict:
+    sync = {
+        "run_id": SECRET_RUN_ID,
+        "run_attempt": SECRET_ATTEMPT,
+        "source_sha": SHA,
+        "receipt": {
+            "status": "SECRET_ENV_CHANGED_RELEASE_REQUEST",
+            "request_type": "SECRET_ENV_CHANGED_RELEASE_REQUEST",
+            "workflow_run_id": SECRET_RUN_ID,
+            "workflow_run_attempt": SECRET_ATTEMPT,
+            "source_sha": SHA,
+            "repository": REPO,
+            "service_id": SERVICES["web"],
+            "can_execute": False,
+            "secret_values_exposed": False,
+        },
+    }
+    sync.update(overrides)
+    return sync
+
+
+def test_forced_redeploy_rebuilds_an_already_live_sha_once_per_service():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    out = _run(fake, force_redeploy=True, secret_sync=_secret_sync())
+    assert out["status"] == "DEPLOY_LIVE_AND_HEALTHY"
+    assert out["force_redeploy"] is True
+    assert sorted(role for role, _ in fake.posts) == ["web", "worker"]
+    assert out["readback"]["web_deploy_id"] == "dep-new-web"
+    assert out["readback"]["worker_deploy_id"] == "dep-new-worker"
+
+
+def test_forced_redeploy_never_mistakes_the_old_live_deploy_for_the_new_one():
+    deploys = [{"id": "new", "status": "build_in_progress", "commit": {"id": SHA}},
+               {"id": "old", "status": "live", "commit": {"id": SHA}}]
+    assert deployer.progress(deploys, SHA) == "live"
+    assert deployer.progress(deploys, SHA, "new") == "pending"
+    assert deployer.progress(deploys, SHA, "missing") == "pending"
+    deploys[0]["status"] = "build_failed"
+    assert deployer.progress(deploys, SHA, "new") == "failed"
+
+
+def test_forced_redeploy_is_refused_while_a_build_of_the_sha_runs():
+    deploys = {role: [{"id": f"dep-run-{role}", "status": "build_in_progress",
+                       "commit": {"id": SHA}}, _live(role, OLD)] for role in SERVICES}
+    fake = Fake(deploys=deploys)
+    out = _run(fake, force_redeploy=True, secret_sync=_secret_sync())
+    assert out["status"] == "DEPLOY_LIVE_AND_HEALTHY" and fake.posts == []
+
+
+def test_forced_redeploy_keeps_the_exact_main_and_required_check_gates():
+    empty = {role: [] for role in SERVICES}
+    assert deployer.plan(target_sha=SHA, main_sha=NEWER, checks_state="success",
+                         deploys=empty, force_redeploy=True)["status"] == "SUPERSEDED_NO_DEPLOY"
+    assert deployer.plan(target_sha=SHA, main_sha=SHA, checks_state="pending",
+                         deploys=empty, force_redeploy=True)["status"] == "REQUIRED_CHECKS_PENDING_NO_DEPLOY"
+    assert deployer.plan(target_sha=SHA, main_sha=SHA, checks_state="failure",
+                         deploys=empty, force_redeploy=True)["status"] == "REQUIRED_CHECKS_FAILED_NO_DEPLOY"
+
+
+def test_a_post_ack_without_a_deploy_id_is_a_hold_not_a_false_live():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    real = fake.fetch
+
+    def fetch(method, url, body):
+        return {} if method == "POST" else real(method, url, body)
+
+    with pytest.raises(deployer.DeployHold, match="RENDER_DEPLOY_POST_ACK_WITHOUT_ID"):
+        deployer.run(target_sha=SHA, fetch=fetch, sleep=fake.sleep, health=lambda: True,
+                     poll_seconds=20, force_redeploy=True, secret_sync=_secret_sync())
+
+
+def test_forced_redeploy_waits_for_pending_checks_before_posting():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    fake.checks = [_check(n, ident=i + 1, status="in_progress")
+                   for i, n in enumerate(REQUIRED_REGRESSION_CHECKS)]
+    real = fake.fetch
+    reads = {"n": 0}
+
+    def fetch(method, url, body):
+        if "/check-runs" in url:
+            reads["n"] += 1
+            if reads["n"] > len(REQUIRED_REGRESSION_CHECKS):
+                return {"check_runs": [_check(n, ident=50 + i)
+                                       for i, n in enumerate(REQUIRED_REGRESSION_CHECKS)]}
+        return real(method, url, body)
+
+    out = deployer.run(target_sha=SHA, fetch=fetch, sleep=fake.sleep,
+                       health=lambda: True, poll_seconds=20, force_redeploy=True,
+                       secret_sync=_secret_sync())
+    assert out["status"] == "DEPLOY_LIVE_AND_HEALTHY"
+    assert sorted(role for role, _ in fake.posts) == ["web", "worker"]
+
+
+def test_forced_redeploy_times_out_when_required_checks_stay_pending():
+    fake = Fake(checks=[_check(n, ident=i + 1, status="in_progress")
+                        for i, n in enumerate(REQUIRED_REGRESSION_CHECKS)])
+    with pytest.raises(deployer.DeployHold, match="FORCED_REDEPLOY_CHECKS_TIMEOUT"):
+        _run(fake, force_redeploy=True, force_check_timeout_seconds=40,
+             secret_sync=_secret_sync())
+    assert fake.posts == []
+
+
+def test_forced_redeploy_without_the_secret_sync_identity_is_a_hold():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_REQUEST_IDENTITY_INVALID"):
+        _run(fake, force_redeploy=True)
+    assert fake.posts == []
+
+
+def test_forced_redeploy_holds_when_the_receipt_is_missing():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_RELEASE_REQUEST_MISSING"):
+        _run(fake, force_redeploy=True, secret_sync=_secret_sync(receipt=None))
+    assert fake.posts == []
+
+
+def test_forced_redeploy_holds_when_the_receipt_is_for_another_run():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    receipt = dict(_secret_sync()["receipt"], workflow_run_id="48830000002")
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_RELEASE_REQUEST_MISMATCH"):
+        _run(fake, force_redeploy=True, secret_sync=_secret_sync(receipt=receipt))
+    assert fake.posts == []
+
+
+def test_forced_redeploy_holds_when_the_receipt_status_is_not_a_secret_change():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    receipt = dict(_secret_sync()["receipt"], status="NOT_REQUIRED")
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_RELEASE_REQUEST_INVALID"):
+        _run(fake, force_redeploy=True, secret_sync=_secret_sync(receipt=receipt))
+    assert fake.posts == []
+
+
+def test_forced_redeploy_holds_when_the_run_or_artifact_disagrees():
+    other_sha = Fake(deploys={role: [_live(role)] for role in SERVICES},
+                     secret_run=_secret_run(head_sha=NEWER))
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_RUN_IDENTITY_MISMATCH"):
+        _run(other_sha, force_redeploy=True, secret_sync=_secret_sync())
+    assert other_sha.posts == []
+
+    expired = Fake(deploys={role: [_live(role)] for role in SERVICES},
+                   secret_artifacts=[{"id": 1, "name": SECRET_ARTIFACT, "expired": True}])
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_RELEASE_REQUEST_ARTIFACT_MISSING"):
+        _run(expired, force_redeploy=True, secret_sync=_secret_sync())
+    assert expired.posts == []
+
+
+def test_forced_redeploy_holds_when_the_source_sha_is_not_the_deploy_target():
+    fake = Fake(deploys={role: [_live(role)] for role in SERVICES})
+    with pytest.raises(deployer.DeployHold, match="SECRET_SYNC_REQUEST_SHA_MISMATCH"):
+        _run(fake, force_redeploy=True, secret_sync=_secret_sync(source_sha=NEWER))
+    assert fake.posts == []
+
+
+def test_the_workflow_downloads_the_exact_artifact_the_module_requires():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert deployer.SECRET_SYNC_ARTIFACT_PREFIX in workflow
+    assert ("wow-v17-secret-env-release-request-${{ inputs.secret_sync_run_id }}"
+            "-${{ inputs.secret_sync_run_attempt }}") in workflow
+
+
+def test_forced_dispatch_read_failure_is_red_not_green(monkeypatch, tmp_path):
+    receipt = _env(monkeypatch, tmp_path, FORCE_REDEPLOY="true",
+                   SECRET_SYNC_RUN_ID=SECRET_RUN_ID,
+                   SECRET_SYNC_RUN_ATTEMPT=SECRET_ATTEMPT,
+                   SECRET_SYNC_SHA=SHA, SECRET_SYNC_RECEIPT="")
+
+    def run(**_):
+        raise urllib.error.URLError("503 from api.github.com")
+
+    monkeypatch.setattr(deployer, "run", run)
+    assert deployer.main() == 1
+    body = json.loads(receipt.read_text())
+    assert body["status"] == "DEPLOY_HOLD"
+    assert body["reason"] == "DEPLOY_SOURCE_UNAVAILABLE_OR_INVALID"
+
+
+def test_force_redeploy_env_is_opt_in_only(monkeypatch, tmp_path):
+    seen = {}
+
+    def run(**kwargs):
+        seen.update(kwargs)
+        return {"status": "DEPLOY_ALREADY_PRESENT", "can_execute": False}
+
+    monkeypatch.setattr(deployer, "run", run)
+    for value, expected in (("", False), ("false", False), ("true", True), ("yes", False)):
+        seen.clear()
+        _env(monkeypatch, tmp_path, FORCE_REDEPLOY=value)
+        assert deployer.main() == 0
+        assert seen["force_redeploy"] is expected
