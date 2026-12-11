@@ -6,8 +6,11 @@ from v17.prop_capability_manifest import (
     CERTIFIED_PRODUCTION,
     FANTASY_SCORE,
     MLB_1IP_STAT_TYPE,
+    MLB_HITS,
+    MLB_HITS_ALLOWED,
     MLB_HITTER_FANTASY_SCORE,
     MLB_PITCHER_FANTASY_SCORE,
+    MLB_TOTAL_PITCHES,
     NBA_PLAYER_PROP_EXPERT,
     NOT_DECLARED,
     SUPPORTED_HOLD_ONLY,
@@ -33,6 +36,25 @@ def test_certified_mlb_lanes_remain_production_capable():
         assert lane.publication_allowed is True
         assert lane.blocker is None
         assert lane.can_execute is False
+
+
+def test_mlb_gap_batch_lanes_are_build_required_without_alias_or_publication():
+    for stat, blocker in (
+        (MLB_HITS, "MLB_HITS_BUILD_REQUIRED"),
+        (MLB_TOTAL_PITCHES, "MLB_TOTAL_PITCHES_BUILD_REQUIRED"),
+        (MLB_HITS_ALLOWED, "MLB_HITS_ALLOWED_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability("MLB", stat)
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No alias is invented for the new lanes.
+    assert normalize_prop_stat("MLB", "PLAYER_HITS") == "PLAYER_HITS"
+    assert prop_capability("MLB", "PLAYER_HITS").lane_status == NOT_DECLARED
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():
