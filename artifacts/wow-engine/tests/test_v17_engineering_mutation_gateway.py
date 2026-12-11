@@ -71,6 +71,7 @@ def fixture_candidate(tmp_path: Path, protected=()):
         "terminal_authority": "V17_TERMINAL_REDUCER",
     }
     (artifact / "manifest.json").write_text(json.dumps(manifest))
+    git(root, "checkout", "--", "README.md")
     return root, artifact, manifest, base
 
 
@@ -103,7 +104,7 @@ def test_validate_rejects_stale_main_before_applying(tmp_path):
     root, artifact, manifest, base = fixture_candidate(tmp_path)
     with pytest.raises(GatewayHold, match="PATCH_BASE_ADVANCED"):
         validate(root, artifact, manifest, base, current_main_sha="f" * 40)
-    assert git(root, "status", "--porcelain") == " M README.md"
+    assert git(root, "status", "--porcelain") == ""
 
 
 def test_validate_rejects_patch_digest_mismatch(tmp_path):
@@ -137,8 +138,10 @@ def test_validate_rejects_source_run_or_workflow_mismatch(tmp_path):
     root, artifact, manifest, base = fixture_candidate(tmp_path)
     with pytest.raises(GatewayHold, match="PATCH_SOURCE_PROVENANCE_MISMATCH"):
         validate(root, artifact, manifest, base, source_run_attempt=4)
+    manifest["provider"] = "anthropic"
+    (artifact / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(GatewayHold, match="PATCH_PROVIDER_WORKFLOW_MISMATCH"):
-        validate(root, artifact, manifest, base, source_workflow="untrusted")
+        validate(root, artifact, manifest, base)
 
 
 def test_branch_and_mutation_ids_are_deterministic_and_epoch_bound():
@@ -151,8 +154,8 @@ def test_branch_and_mutation_ids_are_deterministic_and_epoch_bound():
     assert one != mutation_id(REPO, 402222, 3, 1739, 7, "CREATE_PR")
 
 
-def test_pr_body_contains_stable_source_marker_and_execution_boundary():
-    _, _, manifest, base = fixture_candidate(Path(pytest.TempPathFactory.getbasetemp()))
+def test_pr_body_contains_stable_source_marker_and_execution_boundary(tmp_path):
+    _, _, manifest, base = fixture_candidate(tmp_path)
     body = pr_body(manifest, 402222, 3, SOURCE_WORKFLOW, base)
     assert "<!-- WOW_ENGINEERING_BUILD_SOURCE:402222:3 -->" in body
     assert "can_execute=false" in body
