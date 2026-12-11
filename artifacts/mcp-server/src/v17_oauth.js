@@ -191,7 +191,7 @@ export async function verifyOAuthAccessToken(token, {
   if (!issuer || !audience || !jwksUrl || !(allowedClientIds instanceof Set) || allowedClientIds.size === 0) {
     throw new V17OAuthError(
       "MCP_OAUTH_NOT_CONFIGURED",
-      "OAuth mode requires issuer, protected-resource audience, JWKS, and an explicit allowed client allowlist.",
+      "OAuth mode requires issuer, protected-resource audience, JWKS, and an explicit allowed client allowlist for WOW/LLP V17.",
       { status: 503 },
     );
   }
@@ -219,7 +219,7 @@ export async function verifyOAuthAccessToken(token, {
     throw new V17OAuthError("MCP_OAUTH_ISSUER_INVALID", "OAuth access token issuer is not trusted.");
   }
   if (!audienceMatches(payload?.aud, audience)) {
-    throw new V17OAuthError("MCP_OAUTH_AUDIENCE_INVALID", "OAuth access token was not minted for the WOW MCP protected resource.");
+    throw new V17OAuthError("MCP_OAUTH_AUDIENCE_INVALID", "OAuth access token was not minted for the V17 MCP protected resource.");
   }
   if (!Number.isFinite(payload?.exp) || nowSeconds >= payload.exp + clockSkewSeconds) {
     throw new V17OAuthError("MCP_OAUTH_TOKEN_EXPIRED", "OAuth access token is expired or missing expiration.");
@@ -234,7 +234,7 @@ export async function verifyOAuthAccessToken(token, {
     throw new V17OAuthError("MCP_OAUTH_SUBJECT_MISSING", "OAuth access token is missing subject identity.");
   }
   if (typeof payload?.client_id !== "string" || !allowedClientIds.has(payload.client_id)) {
-    throw new V17OAuthError("MCP_OAUTH_CLIENT_NOT_ALLOWED", "OAuth client is not authorized for WOW MCP.");
+    throw new V17OAuthError("MCP_OAUTH_CLIENT_NOT_ALLOWED", "OAuth client is not authorized for V17 MCP.");
   }
 
   return {
@@ -294,7 +294,7 @@ export function buildProtectedResourceMetadata({ resourceUrl, authorizationServe
     authorization_servers: authorizationServers,
     bearer_methods_supported: ["header"],
     scopes_supported: scopesSupported,
-    resource_name: "WOW V17 MCP",
+    resource_name: "WOW + LLP V17 MCP",
     wow_permissions_supported: WOW_PERMISSION_SET,
   };
 }

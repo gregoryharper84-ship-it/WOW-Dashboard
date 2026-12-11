@@ -46,6 +46,14 @@ def test_oauth_permission_allowlist_matches_governed_v17_operations():
         "wow.daily.run",
         "wow.recommendations.write",
         "wow.settlements.write",
+        "llp.runtime.read",
+        "llp.governance.read",
+        "llp.evidence.read",
+        "llp.predictions.read",
+        "llp.predictions.score",
+        "llp.daily.run",
+        "llp.recommendations.write",
+        "llp.settlements.write",
     }
     for permission in expected:
         assert f"'{permission}'" in sql

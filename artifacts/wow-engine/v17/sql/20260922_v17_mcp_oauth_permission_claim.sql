@@ -42,7 +42,15 @@ create table if not exists wow_private.wow_mcp_oauth_client_permissions (
                 'wow.predictions.score',
                 'wow.daily.run',
                 'wow.recommendations.write',
-                'wow.settlements.write'
+                'wow.settlements.write',
+                'llp.runtime.read',
+                'llp.governance.read',
+                'llp.evidence.read',
+                'llp.predictions.read',
+                'llp.predictions.score',
+                'llp.daily.run',
+                'llp.recommendations.write',
+                'llp.settlements.write'
             ]::text[]
         )
 );
@@ -112,6 +120,6 @@ revoke execute on function wow_private.wow_mcp_custom_access_token_hook(jsonb) f
 grant execute on function wow_private.wow_mcp_custom_access_token_hook(jsonb) to supabase_auth_admin;
 
 comment on table wow_private.wow_mcp_oauth_client_permissions is
-    'Server-controlled allowlist mapping OAuth client_id to the exact MCP resource audience and least-privilege WOW V17 operation permissions.';
+    'Server-controlled allowlist mapping OAuth client_id to the exact MCP resource audience and least-privilege WOW and LLP V17 operation permissions.';
 comment on function wow_private.wow_mcp_custom_access_token_hook(jsonb) is
     'Supabase Custom Access Token Hook candidate. Approved clients receive resource-restricted aud plus app_metadata.wow_permissions; unknown clients fail closed with no WOW permissions.';

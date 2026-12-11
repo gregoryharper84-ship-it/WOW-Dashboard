@@ -27,3 +27,29 @@ def test_llp_full_stack_fixed_verified_requires_editor_sync():
 def test_llp_editor_source_remains_pasteable_under_eight_thousand_characters():
     source = SOURCE.read_text()
     assert len(source) < 8000
+
+
+KNOWLEDGE = SOURCE.with_name("LLP_V17_GOVERNANCE_KNOWLEDGE.txt")
+ROOT_INSTRUCTIONS = Path(__file__).resolve().parents[3] / "LLP-TEAM-BETTING-GPT-INSTRUCTIONS.md"
+
+
+def test_llp_three_evidence_tiers_are_canonical_and_fail_closed():
+    source = SOURCE.read_text(encoding="utf-8")
+    knowledge = KNOWLEDGE.read_text(encoding="utf-8")
+    for token in ("LLP_V17_GOVERNANCE_KNOWLEDGE.txt", "MODEL_QUALIFIED", "INTELLIGENCE_QUALIFIED", "PROVISIONAL"):
+        assert token in source
+    for token in ("exact immutable pregame receipt", "calibrated lower confidence bound", "display_authorized=true",
+                  "independent non-market publisher", "watchlist annotation only",
+                  "INTELLIGENCE_QUALIFIED and PROVISIONAL never enter model rankings", "V17_TERMINAL_REDUCER", "can_execute=false"):
+        assert token in knowledge
+    assert "Both research tiers" in source
+
+
+def test_pasteable_llp_instructions_and_source_files_remain_under_editor_limits():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert len(source.encode("utf-8")) <= 7500
+    text = ROOT_INSTRUCTIONS.read_text(encoding="utf-8")
+    block = text.split("```", 1)[1].split("```", 1)[0]
+    assert len(block) < 8000
+    assert "LLP_V17_GOVERNANCE_KNOWLEDGE.txt" in text
+    assert all(token in block for token in ("MODEL_QUALIFIED", "INTELLIGENCE_QUALIFIED", "PROVISIONAL"))

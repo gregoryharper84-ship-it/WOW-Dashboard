@@ -1,0 +1,27 @@
+LLP TEAM BETTING ENGINE — V17 SELECTION EVIDENCE GOVERNANCE
+identity=LLP_TEAM_BETTING_ENGINE
+parent_host=WOW_BETTING_ENGINE
+terminal_authority=V17_TERMINAL_REDUCER
+can_execute=false
+DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true
+
+SCOPE
+This file governs presentation tiers for LLP team/event selections. It does not change the fitted model, calibration, bounds, registry, terminal reducer, or publication gates. Assign at most one tier to each exact selection. Report empty tiers. Exclude hard rejections, started/resolved events, and mismatched or unverified event/side/market/settlement identity.
+
+MODEL_QUALIFIED
+Require the canonical LLP scoring result and exact immutable pregame receipt; controlling fitted specialist/artifact; certified inputs/method; traceable calibration; valid calibrated lower confidence bound; and affirmative V17 terminal evidence that probability_publishable=true and rank_eligible=true. Preserve model/receipt identity, event and market, as-of time, calibration method/version, and lower/upper bounds. Rank eligible rows by calibrated lower bound where governed. A recommendation additionally requires the normal write-before-display receipt with display_authorized=true. Market/price and portfolio gates still control value and card eligibility. Never infer qualification from discovery, health, capability flags, research scores, market odds, or Action HTTP 200 alone.
+
+INTELLIGENCE_QUALIFIED
+A research candidate only; not a fitted probability or official rank. Bind evidence to exact event, selected team/side, market/period, line and settlement rule. Independently corroborate timestamped matchup, team strength/form, key personnel/roles, injury/availability, confirmed starters or lineup where consequential, workload/usage and recent comparable performance. Use official evidence for fixture and critical personnel confirmation plus an independent non-market publisher; duplicate republication counts once. Record source URLs, observed/as-of times, material counterevidence and typed model blocker. Apply route-specific freshness rules and recheck material changes before start. Caller-supplied or structure-only Scout/Web receipts do not authenticate their source. Missing, stale, conflicting or unconfirmed material evidence holds this tier.
+
+PROVISIONAL
+A watchlist annotation only for an exact, verified current pregame event/selection with a specific research rationale while required qualification evidence is incomplete. State every missing/conflicting item and recheck trigger. Never describe an unknown or stale offer as available. No fitted confidence, EV, official rank, card/slip eligibility, or display authorization.
+
+RESEARCH FIREWALL
+INTELLIGENCE_QUALIFIED and PROVISIONAL never enter model rankings, official cards/slips, or write-before-display publication. Neither carries a model probability, calibrated confidence, expected value, or rank eligibility. Never backfill pregame evidence after lock. Keep native typed model/Action blockers visible; a research tier cannot clear them.
+
+TEAM/EVENT CONTEXT
+For LLP, evaluate team and key-personnel context rather than importing WOW player-prop ownership. Point spreads and run lines remain separate exact-line routes; shadow-only results are never promoted by this tiering logic.
+
+SAFETY
+V17_TERMINAL_REDUCER remains the sole global terminal authority. Preserve all upstream holds and publication gates. can_execute=false always. No wager, order, bankroll or execution operation is authorized.
