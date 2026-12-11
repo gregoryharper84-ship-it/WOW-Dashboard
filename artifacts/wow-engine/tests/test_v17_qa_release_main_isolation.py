@@ -167,6 +167,21 @@ def test_all_qa_evidence_reads_use_the_dedicated_read_token():
     assert publish["env"]["GH_TOKEN"] == "${{ steps.app_token.outputs.token }}"
 
 
+
+def test_source_review_reuse_preserves_typed_hold_reason_on_nonzero_exit():
+    reuse = next(s for s in _steps(QA, "qa") if s.get("id") == "reuse")
+    run = reuse["run"]
+    assert "if summary=$(python .github/scripts/independent_source_review_receipt.py" in run
+    assert "reuse_exit=$?" in run
+    assert "SOURCE_REVIEW_REUSE_SUMMARY_MISSING" in run
+    assert "SOURCE_REVIEW_REUSE_REASON_MISSING" in run
+    assert 'jq -er \' .reason' not in run
+    assert 'jq -er \' .reason' not in run
+    assert 'echo "reason=$reason" >> "$GITHUB_OUTPUT"' in run
+    assert "SOURCE_REVIEW_RECEIPT_REUSE_HOLD:$reason" in run
+    assert "disposition=hold" in run
+
+
 def test_publish_step_rechecks_live_state_immediately_before_the_post():
     """#2837: resolved open at 02:30:08, merged at 02:31:01, and the publish step
     stamped QA_REVIEW_EXECUTION_FAILED:recheck on the merged commit at 02:32:34.
