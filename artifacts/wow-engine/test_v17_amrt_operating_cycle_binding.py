@@ -19,6 +19,8 @@ OWNER = "gregoryharper84-ship-it"
 URL = "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1021"
 REPO_FULL = "gregoryharper84-ship-it/WOW-Dashboard"
 HEAD_SHA = "579c2d4f0eb7c12c6df5b4f358d5b2a76d0a346c"
+BASE_SHA = "9c1f0a4b6d2e8f3a5b7c9d1e2f4a6b8c0d2e4f6a"
+MAIN_SHA = BASE_SHA
 NOW = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
 EXPIRES = (NOW + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -78,7 +80,10 @@ def open_pr(
             "body": body if body is not None else f"Incident: #{ISSUE}",
             "changed_files": len(paths),
             "user": {"login": login},
-            "base": {"ref": "main", "repo": {"full_name": REPO_FULL}},
+            "base": {
+                "ref": "main", "sha": BASE_SHA,
+                "repo": {"full_name": REPO_FULL},
+            },
             "head": {
                 "sha": HEAD_SHA, "ref": f"engineering/app-{number}",
                 "repo": {"full_name": REPO_FULL},
@@ -88,9 +93,23 @@ def open_pr(
     }
 
 
-def read_from(rows, *, files=None):
-    """Serve the one inventory the worker and its resolver both use."""
+def required_checks(sha=HEAD_SHA, *, status="completed", conclusion="success"):
+    from v17.agent_identity_policy import REQUIRED_REGRESSION_CHECKS
+
+    return [
+        {"id": index + 1, "name": name, "head_sha": sha, "status": status,
+         "conclusion": conclusion, "app": {"id": 15368}}
+        for index, name in enumerate(REQUIRED_REGRESSION_CHECKS)
+    ]
+
+
+def read_from(
+    rows, *, files=None, checks=None, reviews=None, main_sha=MAIN_SHA,
+):
+    """Serve the one inventory, plus the bound target's stage evidence."""
     by_number = files or {}
+    stage_checks = required_checks() if checks is None else checks
+    stage_reviews = [] if reviews is None else reviews
 
     def read(path):
         if "/pulls?" in path:
@@ -99,6 +118,19 @@ def read_from(rows, *, files=None):
         if "/pulls/" in path and "/files?" in path:
             number = int(path.rsplit("/pulls/", 1)[1].split("/", 1)[0])
             return [{"filename": p} for p in by_number.get(number, [])]
+        if "/check-runs?check_name=" in path:
+            from urllib.parse import unquote
+
+            name = unquote(path.split("check_name=", 1)[1].split("&", 1)[0])
+            return {"check_runs": [row for row in stage_checks if row["name"] == name]}
+        if "/reviews?" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            return stage_reviews if page == 1 else []
+        if path.endswith("/branches/main"):
+            return {"commit": {"sha": main_sha}}
+        if "/pulls/" in path:
+            number = int(path.rsplit("/pulls/", 1)[1])
+            return next(row["pr"] for row in rows if row["pr"]["number"] == number)
         return fake_read(path)
 
     return read
@@ -240,17 +272,135 @@ def test_two_bindable_prs_require_owner_selection_live(tmp_path, monkeypatch):
     assert "OPEN_SOURCE_PR_COUNT:2" in decision.reasons
 
 
-def test_single_bindable_pr_is_adopted_live(tmp_path, monkeypatch):
+def test_single_bindable_pr_binds_its_exact_head_live(tmp_path, monkeypatch):
+    """Adoption alone was the dead end: the bound head must reach the loop."""
     monkeypatch.chdir(tmp_path)
     decision = run_operating_cycle(
         read=read_from([open_pr(2845)], files={2845: ["docs/note.md"]}),
         manifest=manifest(), lease_data=lease_data(),
         issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
     )
-    assert decision.action == "ADOPT_EXISTING_SOURCE_PR"
-    assert decision.evidence_refs == ("pr:2845",)
+    payload = json.loads(
+        Path("artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json").read_text()
+    )
+    assert decision.evidence_refs == (HEAD_SHA,)
     assert decision.requires_owner_action is False
-    assert decision.next_owner == "CODE_CI_ENGINEER"
+    # Green required checks on the bound head move the incident to its next
+    # unmet governed stage instead of restating adoption forever.
+    assert decision.action == "REQUEST_INDEPENDENT_QA"
+    assert decision.next_owner == "INDEPENDENT_QA"
+    assert payload["action"] == "REQUEST_INDEPENDENT_QA"
+    assert payload["can_execute"] is False
+
+
+def test_bound_head_with_pending_checks_awaits_ci(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    decision = run_operating_cycle(
+        read=read_from(
+            [open_pr(2845)], files={2845: ["docs/note.md"]},
+            checks=required_checks(status="in_progress", conclusion=None),
+        ),
+        manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.action == "AWAIT_EXACT_HEAD_CI"
+    assert decision.evidence_refs == (HEAD_SHA,)
+
+
+def test_bound_head_with_failed_checks_is_a_repair(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    decision = run_operating_cycle(
+        read=read_from(
+            [open_pr(2845)], files={2845: ["docs/note.md"]},
+            checks=required_checks(conclusion="failure"),
+        ),
+        manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.action == "REPAIR_CI_FAILURE"
+    assert decision.stage == "REPAIR"
+
+
+def test_bound_head_with_a_standing_block_requests_rework(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    decision = run_operating_cycle(
+        read=read_from(
+            [open_pr(2845)], files={2845: ["docs/note.md"]},
+            reviews=[{"id": 1, "state": "CHANGES_REQUESTED", "user": {"login": "reviewer"}}],
+        ),
+        manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.action == "REWORK_EXACT_HEAD"
+
+
+def test_bound_branch_behind_main_is_refreshed_not_dispatched(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    decision = run_operating_cycle(
+        read=read_from(
+            [open_pr(2845)], files={2845: ["docs/note.md"]},
+            main_sha="d" * 40,
+        ),
+        manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.action == "REFRESH_STALE_BRANCH"
+
+
+def test_unreadable_stage_evidence_never_advances_the_cycle(tmp_path, monkeypatch):
+    """A failed read is a hold, never an adoption and never a dispatch."""
+    monkeypatch.chdir(tmp_path)
+    base = read_from([open_pr(2845)], files={2845: ["docs/note.md"]})
+
+    def read(path):
+        if "/check-runs?" in path:
+            raise OSError("checks unavailable")
+        return base(path)
+
+    decision = run_operating_cycle(
+        read=read, manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.stage == "REGRESSION"
+    assert decision.action == "COLLECT_STAGE_EVIDENCE"
+    assert decision.requires_owner_action is False
+    assert "AMRT_REPAIR_TARGET_EVIDENCE_UNAVAILABLE" in decision.reasons
+    assert "AMRT_BOUND_TARGET_EVIDENCE_UNREAD" in decision.reasons
+    payload = json.loads(
+        Path("artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json").read_text()
+    )
+    assert payload["action"] == "COLLECT_STAGE_EVIDENCE"
+
+
+def test_a_typed_stage_evidence_refusal_survives_into_the_cycle(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    base = read_from([open_pr(2845)], files={2845: ["docs/note.md"]})
+
+    def read(path):
+        if path.endswith("/pulls/2845"):
+            raise ValueError("AMRT_REPAIR_PULL_NOT_OPEN")
+        return base(path)
+
+    decision = run_operating_cycle(
+        read=read, manifest=manifest(), lease_data=lease_data(),
+        issue_number=ISSUE, lease_group=GROUP, worker_id=WORKER, now=NOW,
+    )
+    assert decision.action == "COLLECT_STAGE_EVIDENCE"
+    assert decision.reasons[0] == "AMRT_REPAIR_PULL_NOT_OPEN"
+
+
+def test_worker_prompts_do_not_authorize_an_unread_adoption():
+    """The prompt may only authorize actions that carry a read exact head."""
+    root = Path(__file__).resolve().parents[2]
+    for name in (
+        "wow-v17-chatgpt-engineering-worker.yml",
+        "wow-v17-claude-engineering-worker.yml",
+    ):
+        text = (root / ".github" / "workflows" / name).read_text()
+        assert "REPAIR_CI_FAILURE" in text
+        assert "REWORK_EXACT_HEAD" in text
+        assert "including COLLECT_STAGE_EVIDENCE and ADOPT_EXISTING_SOURCE_PR" in text
+        assert "or one of ADOPT_EXISTING_SOURCE_PR" not in text
 
 
 def test_trust_root_pr_live_is_not_announced_as_adopted(tmp_path, monkeypatch):
@@ -337,3 +487,18 @@ def test_allowlist_admits_exactly_the_shared_inventory_reads():
     assert not ALLOWED_GITHUB_PATH.fullmatch(
         f"/repos/{REPO_FULL}/issues/1021/timeline?per_page=100&page=1"
     )
+    # The bound repair target's stage evidence: exactly four more reads.
+    assert ALLOWED_GITHUB_PATH.fullmatch(f"/repos/{REPO_FULL}/pulls/2845")
+    assert ALLOWED_GITHUB_PATH.fullmatch(
+        f"/repos/{REPO_FULL}/pulls/2845/reviews?per_page=100&page=1"
+    )
+    assert ALLOWED_GITHUB_PATH.fullmatch(
+        f"/repos/{REPO_FULL}/commits/{HEAD_SHA}/check-runs"
+        "?check_name=WOW%20required-three%20regression&filter=latest&per_page=100&page=1"
+    )
+    assert ALLOWED_GITHUB_PATH.fullmatch(f"/repos/{REPO_FULL}/branches/main")
+    assert not ALLOWED_GITHUB_PATH.fullmatch(
+        f"/repos/{REPO_FULL}/commits/{HEAD_SHA}/check-runs"
+        "?check_name=WOW%20required-three%20regression&filter=latest&per_page=100&page=2"
+    )
+    assert not ALLOWED_GITHUB_PATH.fullmatch(f"/repos/{REPO_FULL}/branches/main/protection")

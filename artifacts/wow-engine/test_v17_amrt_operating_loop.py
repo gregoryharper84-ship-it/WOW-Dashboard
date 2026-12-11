@@ -414,6 +414,67 @@ def test_single_open_source_pr_is_adopted_by_the_worker():
     assert "AMRT_SINGLE_SOURCE_PR_BINDS_EXISTING_REPAIR_TARGET" in decision.reasons
 
 
+def test_unread_bound_target_evidence_is_a_hold_not_an_adoption():
+    """An unread check/review state must never reach a dispatching action.
+
+    Falling through to ADOPT_EXISTING_SOURCE_PR here would let fresh callers
+    read an unread (or red) CI state as authorization to repair.
+    """
+    decision = next_cycle(evidence(
+        source_pr_numbers=[2845], bindable_source_prs=[2845],
+        stage_evidence_hold="AMRT_REPAIR_HEAD_SHA_INVALID",
+    ))
+    assert decision.action == "COLLECT_STAGE_EVIDENCE"
+    assert decision.stage == "REGRESSION"
+    assert decision.requires_owner_action is False
+    assert decision.reasons[0] == "AMRT_REPAIR_HEAD_SHA_INVALID"
+    assert "AMRT_BOUND_TARGET_EVIDENCE_UNREAD" in decision.reasons
+    assert "exact_head_required_checks" in decision.required_evidence
+    # The PR is named as the target whose evidence is missing, not as adopted.
+    assert decision.evidence_refs == ("pr:2845",)
+
+
+def test_an_evidence_hold_cannot_override_admission():
+    decision = next_cycle(evidence(
+        manifest_entry=entry(amrt_owned=False),
+        source_pr_numbers=[2845], bindable_source_prs=[2845],
+        stage_evidence_hold="AMRT_REPAIR_HEAD_SHA_INVALID",
+    ))
+    assert decision.action == "REPAIR_ADMISSION"
+    assert "AMRT_OWNERSHIP_NOT_DECLARED" in decision.reasons
+
+
+def test_an_untyped_evidence_hold_code_is_refused():
+    with pytest.raises(ValueError, match="AMRT_EVIDENCE_HOLD_CODE_INVALID"):
+        next_cycle(evidence(
+            source_pr_numbers=[2845], bindable_source_prs=[2845],
+            stage_evidence_hold="bash: python: command not found",
+        ))
+
+
+def test_a_repeated_evidence_hold_escalates_to_the_owner():
+    rows = [
+        {
+            "receipt_id": f"r{index}",
+            "recorded_at": (NOW - timedelta(minutes=5 * index)).isoformat(),
+            "tests": [{
+                "amrt_role": "CODE_CI_ENGINEER",
+                "amrt_state": "HELD",
+                "reason_codes": ["AMRT_REPAIR_HEAD_SHA_INVALID"],
+            }],
+        }
+        for index in range(3)
+    ]
+    decision = bounded_cycle(evidence(
+        source_pr_numbers=[2845], bindable_source_prs=[2845],
+        stage_evidence_hold="AMRT_REPAIR_HEAD_SHA_INVALID",
+        receipts=rows,
+    ))
+    assert decision.action == "ESCALATE_OWNER_TRIAGE"
+    assert decision.requires_owner_action is True
+    assert "AMRT_STALL_ESCALATED" in decision.reasons
+
+
 def test_a_single_but_unrepairable_source_pr_is_not_announced_as_adopted():
     # The only App-authored PR for #1021 touches .github/workflows, which the
     # worker's repair-diff policy refuses. Do not claim an adoption it must hold.
