@@ -143,9 +143,10 @@ def test_declarations_are_capped_and_never_earn_verified_production() -> None:
 
 def test_uncovered_declared_target_scope_is_reported_and_caps_the_verdict() -> None:
     gaps = target_scope_gaps()
-    assert gaps["prop_target_scope_gaps"]["NBA"] == ["STEALS", "BLOCKS", "FIRST_QUARTER", "FIRST_HALF"]
+    assert gaps["prop_target_scope_gaps"]["NBA"] == ["FIRST_QUARTER", "FIRST_HALF"]
+    assert "WNBA" not in gaps["prop_target_scope_gaps"]
     assert "MLB" not in gaps["prop_target_scope_gaps"]
-    assert gaps["total_gap_count"] == 33
+    assert gaps["total_gap_count"] == 29
     assert "TEAM_TOTAL" in gaps["team_event_target_scope_gaps"]
     assert gaps["sports_without_declared_route"] == ["LPGA"]
     assert gaps["total_gap_count"] == (
