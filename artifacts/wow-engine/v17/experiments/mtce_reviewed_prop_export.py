@@ -156,18 +156,13 @@ def _feature_available_at(snapshot: Mapping[str, Any], model_at: Any) -> tuple[A
     return available, keys
 
 
-def _verify_adapters(
-    *,
+def _verify_review_pin(
     manifest_bytes: bytes,
     expected_sha256: str,
     manifest: Mapping[str, Any],
-    db: Any,
-    source_keys: set[str],
     verify_review_pin: Callable[..., Mapping[str, Any]] | None,
-    verify_source_rights: Callable[..., Mapping[str, Any]] | None,
 ) -> None:
-    _require(callable(verify_review_pin) and callable(verify_source_rights),
-             "EXPORT_TRUSTED_REVIEW_ADAPTER_REQUIRED")
+    _require(callable(verify_review_pin), "EXPORT_TRUSTED_REVIEW_ADAPTER_REQUIRED")
     try:
         review = verify_review_pin(manifest_bytes, expected_sha256, manifest)
     except Exception as exc:
@@ -182,6 +177,14 @@ def _verify_adapters(
              and review.get("can_execute") is False,
              "EXPORT_INDEPENDENT_REVIEW_UNVERIFIED")
 
+
+def _verify_source_rights(
+    db: Any,
+    manifest: Mapping[str, Any],
+    source_keys: set[str],
+    verify_source_rights: Callable[..., Mapping[str, Any]] | None,
+) -> None:
+    _require(callable(verify_source_rights), "EXPORT_TRUSTED_REVIEW_ADAPTER_REQUIRED")
     _require(all(isinstance(key, str) and bool(key.strip()) for key in source_keys),
              "EXPORT_SOURCE_RIGHTS_EVIDENCE_MISSING")
     rights_map = manifest.get("source_rights_by_key")
@@ -240,6 +243,11 @@ def build_reviewed_export(
                  "EXPORT_SOURCE_REVIEW_REQUIRED")
         _sha(manifest.get("rights_receipt_sha256"))
         _sha(manifest.get("independent_review_receipt_sha256"))
+        _require(callable(verify_review_pin) and callable(verify_source_rights),
+                 "EXPORT_TRUSTED_REVIEW_ADAPTER_REQUIRED")
+        _verify_review_pin(
+            manifest_bytes, expected_manifest_sha256, manifest, verify_review_pin
+        )
         cutoff = _instant(manifest["export_as_of"])
         proposal_id = _uuid(manifest["proposal_id"])
         entries = manifest["entries"]
@@ -283,15 +291,7 @@ def build_reviewed_export(
             _require(isinstance(times, dict) and bool(times),
                      "EXPORT_SOURCE_TIMESTAMPS_MISSING")
             source_keys.update(times.keys())
-        _verify_adapters(
-            manifest_bytes=manifest_bytes,
-            expected_sha256=expected_manifest_sha256,
-            manifest=manifest,
-            db=db,
-            source_keys=source_keys,
-            verify_review_pin=verify_review_pin,
-            verify_source_rights=verify_source_rights,
-        )
+        _verify_source_rights(db, manifest, source_keys, verify_source_rights)
 
         rows: list[dict[str, Any]] = []
         theses: set[str] = set()
