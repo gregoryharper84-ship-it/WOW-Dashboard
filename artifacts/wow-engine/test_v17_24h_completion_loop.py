@@ -18,13 +18,9 @@ def _text(path: Path) -> str:
     return path.read_text()
 
 
-def _assert_experiment_auto_merge_contract(text: str) -> None:
-    pattern = re.compile(
-        r'gh\s+pr\s+merge\s+"\$PR_NUMBER"\s+'
-        r'--repo\s+"\$GITHUB_REPOSITORY"\s+'
-        r'--auto\s+--merge(?:\s+\|\|\s+true)?'
-    )
-    assert pattern.search(text), "experiment PR must remain on protected GitHub auto-merge"
+def _assert_experiment_merge_handoff_contract(text: str) -> None:
+    assert "wow-v17-morning-green-continuation.yml" in text
+    assert "gh pr merge" not in text, "experiment PRs must use the serialized merge coordinator"
 
 
 def test_24h_loop_runs_hourly_and_advances_real_work() -> None:
@@ -100,7 +96,7 @@ def test_open_experiment_pr_is_actively_advanced_only_after_product_health_pass(
     assert "Resume governed model-experiment PR" in text
     assert 'elif [ -n "$experiment_pr" ] && [ "$frontier_allowed" = "true" ]; then' in text
     assert text.index('product_health" != "PASS"') < text.index('elif [ -n "$experiment_pr" ] && [ "$frontier_allowed" = "true" ]; then')
-    _assert_experiment_auto_merge_contract(text)
+    _assert_experiment_merge_handoff_contract(text)
     assert 'repair_pr="$PR_NUMBER"' in text
     assert "Failed experiment CI routed to bounded ChatGPT experiment repair." in text
     assert "Experiment PR escaped non-serving boundary" in text
@@ -149,8 +145,9 @@ def test_model_experiment_requires_tests_regression_and_repair_mode() -> None:
     assert "Experiment repair run produced no corrective change." in text
     assert "python -m pytest -q artifacts/wow-engine/v17/experiments" in text
     assert "python -m pytest -q artifacts/wow-engine" in text
-    assert 'gh pr merge "$pr_number" --repo "$GITHUB_REPOSITORY" --auto --merge' in text
-    _assert_experiment_auto_merge_contract(_text(LOOP))
+    assert "wow-v17-morning-green-continuation.yml" in text
+    assert "gh pr merge" not in text
+    _assert_experiment_merge_handoff_contract(_text(LOOP))
 
 
 def test_new_workflows_parse_as_yaml() -> None:
@@ -294,3 +291,17 @@ def test_rapid_p0_intake_remains_independent_of_pm_severity() -> None:
     assert 'gh workflow run wow-v17-engineering-provider-dispatcher.yml' in rapid
     assert '-f target_incident="$incident"' in rapid
     assert '-f lease_group="$lease_group"' in rapid
+
+
+def test_all_autonomous_main_merges_share_one_bounded_global_queue() -> None:
+    morning = yaml.safe_load(_text(ROOT / ".github/workflows/wow-v17-morning-green-continuation.yml"))
+    assert morning["concurrency"] == {
+        "group": "wow-v17-main-merge-coordinator",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+    text = _text(ROOT / ".github/workflows/wow-v17-morning-green-continuation.yml")
+    assert "Model-Experiment-Autonomous: true" in text
+    assert "artifacts/wow-engine/v17/experiments/*" in text
+    assert "gh pr merge" not in _text(LOOP)
+    assert "gh pr merge" not in _text(EXPERIMENT)

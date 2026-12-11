@@ -238,7 +238,7 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "experiment_id=$experiment_id" >> "$GITHUB_OUTPUT"
 
-      - name: Open governed experiment PR and enable auto-merge
+      - name: Open governed experiment PR for serialized protected merge
         if: steps.scope.outputs.changed == 'true' && steps.mode.outputs.mode == 'new'
         shell: bash
         env:
@@ -269,10 +269,11 @@ jobs:
           pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "Model experiment: $EXPERIMENT_ID" --body-file "$body")
           pr_number=${pr_url##*/}
-          gh pr merge "$pr_number" --repo "$GITHUB_REPOSITORY" --auto --merge
-          echo "Experiment PR #$pr_number created with auto-merge after protected checks." >> "$GITHUB_STEP_SUMMARY"
+          # Exact-head wow-verify/wow-engine-verify completion wakes the one
+          # global Morning-Green queue; this workflow never enables auto-merge.
+          echo "Experiment PR #$pr_number created; serialized Morning-Green owns merge." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Restore auto-merge after experiment repair
+      - name: Return repaired experiment PR to serialized merge coordinator
         if: steps.scope.outputs.changed == 'true' && steps.mode.outputs.mode == 'repair'
         shell: bash
         env:
@@ -280,8 +281,9 @@ jobs:
           PR_NUMBER: ${{ steps.mode.outputs.pr_number }}
         run: |
           set -euo pipefail
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --merge
-          echo "Repaired experiment PR #$PR_NUMBER pushed and returned to protected CI/auto-merge." >> "$GITHUB_STEP_SUMMARY"
+          # The repaired exact head triggers normal protected CI and the
+          # global Morning-Green workflow_run merge queue.
+          echo "Repaired experiment PR #$PR_NUMBER returned to exact-head CI and serialized Morning-Green." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record experiment receipt
         if: always()

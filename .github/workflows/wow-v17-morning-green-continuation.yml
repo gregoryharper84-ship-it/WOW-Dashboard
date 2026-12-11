@@ -22,8 +22,10 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: wow-v17-morning-green-${{ github.event.workflow_run.head_sha || inputs.pr_number || github.run_id }}
+  # One bounded FIFO queue owns every autonomous main merge.
+  group: wow-v17-main-merge-coordinator
   cancel-in-progress: false
+  queue: max
 
 jobs:
   continue-repair:
@@ -79,6 +81,14 @@ jobs:
             case "$risk" in R0|R1|R2-restorative) ;; *) echo "eligible=false" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
             acceptance=$(sed -n 's/^Morning-Green-Acceptance-Workflow:[[:space:]]*//p' <<<"$body" | head -n1 | tr -d '\r')
             case "${acceptance:-none}" in none|wow-v17-nightly-multiscout.yml|wow-v17-nightly-engineering-scan.yml) ;; *) echo "eligible=false" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
+          elif grep -Fxq 'Model-Experiment-Autonomous: true' <<<"$(tr -d '\r' <<<"$body")"; then
+            if ! grep -Fxq 'Production-Behavior-Change: false' <<<"$(tr -d '\r' <<<"$body")" ||
+               ! grep -Fxq 'Class-C-Promotion: false' <<<"$(tr -d '\r' <<<"$body")"; then
+              echo "eligible=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            lane="experiment"
+            risk="experiment-non-serving"
+            acceptance="none"
           elif grep -Fxq 'WOW-Ordinary-Auto-Merge: true' <<<"$(tr -d '\r' <<<"$body")"; then
             # Ordinary lane: author opts in and declares Class A or B. The
             # diff guard (trusted main) may only deny; trust-root, release,
@@ -191,6 +201,26 @@ jobs:
             echo "guard_exit_code=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if [ "${LANE:-}" = "experiment" ]; then
+            pr_json=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+            actual_head=$(jq -r '.head.sha' <<<"$pr_json")
+            body=$(jq -r '.body // ""' <<<"$pr_json" | tr -d '\r')
+            [ "$actual_head" = "$EXPECTED_HEAD_SHA" ] || { echo "EXPERIMENT_HEAD_CHANGED" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            grep -Fxq 'Model-Experiment-Autonomous: true' <<<"$body" || { echo "EXPERIMENT_MARKER_MISSING" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            grep -Fxq 'Production-Behavior-Change: false' <<<"$body" || { echo "EXPERIMENT_PRODUCTION_SCOPE_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            grep -Fxq 'Class-C-Promotion: false' <<<"$body" || { echo "EXPERIMENT_PROMOTION_SCOPE_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/wow-scope/experiment-files.txt"
+            [ -s "$RUNNER_TEMP/wow-scope/experiment-files.txt" ] || { echo "EXPERIMENT_FILE_INVENTORY_EMPTY" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            while IFS= read -r file; do
+              case "$file" in
+                artifacts/wow-engine/v17/experiments/*) ;;
+                *) echo "EXPERIMENT_SCOPE_DENIED:$file" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              esac
+            done < "$RUNNER_TEMP/wow-scope/experiment-files.txt"
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+            echo "Experiment scope restricted to non-serving artifacts/wow-engine/v17/experiments/**." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           pr_json=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
           actual_head=$(jq -r '.head.sha' <<<"$pr_json")
           jq -r '.body // ""' <<<"$pr_json" > "$RUNNER_TEMP/wow-scope/pr-body.md"
@@ -287,9 +317,13 @@ jobs:
             "WOW required-three regression|15368"
             "WOW governed probability backend|15368"
             "WOW additional required regression|15368"
-            "WOW Independent QA exact-head|5245832"
-            "WOW Release Authority exact-head|5245853"
           )
+          if [ "${LANE:-}" != "experiment" ]; then
+            expected+=(
+              "WOW Independent QA exact-head|5245832"
+              "WOW Release Authority exact-head|5245853"
+            )
+          fi
           for entry in "${expected[@]}"; do
             name="${entry%%|*}"
             app="${entry#*|}"
@@ -310,7 +344,7 @@ jobs:
           jq -e --arg sha "$HEAD_SHA" '.head.sha == $sha and .state == "open" and .draft == false' <<<"$live" >/dev/null || {
             echo "V4_FINAL_HEAD_CHANGED" >> "$GITHUB_STEP_SUMMARY"; exit 0;
           }
-          if [ "${LANE:-}" = "ordinary" ]; then
+          if [ "${LANE:-}" = "ordinary" ] || [ "${LANE:-}" = "experiment" ]; then
             # Strict ruleset: a behind/dirty/unknown branch would fail the
             # merge and redden a check attached to main. Only merge when clean.
             mergeable_state=$(jq -r '.mergeable_state // "unknown"' <<<"$live")
@@ -320,7 +354,7 @@ jobs:
             fi
           fi
           echo "approved=true" >> "$GITHUB_OUTPUT"
-          echo "Five pinned exact-head checks verified; routine scope only." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pinned exact-head checks verified for lane ${LANE}; scope approved." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Persist machine-readable closure state
         id: closure
