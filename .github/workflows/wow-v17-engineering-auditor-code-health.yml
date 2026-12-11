@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
@@ -50,58 +51,39 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python -m unittest discover -s .github/scripts/tests -p test_github_pr_read_with_backoff.py -q
 
-      - name: Mint least-privilege PR-read App token
-        # github.token shares one installation API allowance with sibling
-        # workflows; exhausted allowance surfaced as LIFECYCLE_PR_READ_FAILED
-        # via HTTP 403 "API rate limit exceeded for installation". Prefer a
-        # dedicated App read identity (contents/pull-requests/checks:read only).
-        # Mint failure falls back to github.token; exhausted retries still fail
-        # closed.
-        if: github.event_name == 'pull_request'
-        id: pr_read
-        continue-on-error: true
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
-        with:
-          app-id: ${{ vars.WOW_QA_APP_ID }}
-          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
-          repositories: WOW-Dashboard
-          permission-contents: read
-          permission-pull-requests: read
-          permission-checks: read
-
       - name: Enforce lifecycle change-class boundary
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.pr_read.outputs.token || github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # An old Actions event can hold a stale PR body after a metadata edit.
-          # Read the current trusted body, but only if the PR head is unchanged.
+          # The webhook body is an authenticated GitHub event snapshot. Subscribe
+          # to edited events and serialize/cancel by PR ref so a newer body event
+          # supersedes an older run. Bind every decision to this event's exact PR,
+          # base repository, open state and head SHA; no API token or network read.
           [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] &&
             [[ "${EXPECTED_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] || {
               echo "::error::LIFECYCLE_PR_IDENTITY_INVALID"; exit 1;
             }
-          live_path="$RUNNER_TEMP/lifecycle-live-pr.json"
-          if ! python .github/scripts/github_pr_read_with_backoff.py \
-              --repository "$GITHUB_REPOSITORY" \
-              --pr-number "$PR_NUMBER" \
-              --output "$live_path"; then
-            reason=$(jq -r '.reason // "GITHUB_PR_READ_HTTP_FAILED"' "$live_path")
-            if [ "$reason" = "GITHUB_PR_READ_RATE_LIMITED" ]; then
-              echo "::error::LIFECYCLE_PR_READ_RATE_LIMITED"; exit 1;
-            fi
-            echo "::error::LIFECYCLE_PR_READ_FAILED"; exit 1;
-          fi
-          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$EXPECTED_HEAD_SHA" '
-            .state == "open" and .base.ref == "main" and
-            .base.repo.full_name == $repo and .head.sha == $sha
-          ' "$live_path" >/dev/null || {
-            echo "::error::LIFECYCLE_PR_STALE_OR_WRONG_TARGET"; exit 1;
+          [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] &&
+            [[ "${EXPECTED_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] || {
+              echo "::error::LIFECYCLE_PR_IDENTITY_INVALID"; exit 1;
+            }
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$EXPECTED_HEAD_SHA" --argjson pr "$PR_NUMBER" '
+            .repository.full_name == $repo and
+            .pull_request.number == $pr and
+            .pull_request.state == "open" and
+            .pull_request.base.ref == "main" and
+            .pull_request.base.repo.full_name == $repo and
+            .pull_request.head.sha == $sha and
+            (.action == "opened" or .action == "synchronize" or
+             .action == "reopened" or .action == "edited")
+          ' "$GITHUB_EVENT_PATH" >/dev/null || {
+            echo "::error::LIFECYCLE_PR_EVENT_IDENTITY_INVALID"; exit 1;
           }
-          jq -r '.body // ""' "$live_path" > "$RUNNER_TEMP/lifecycle-pr-body.md"
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/lifecycle-pr-body.md"
           git diff --name-only HEAD^1 HEAD^2 > "$RUNNER_TEMP/lifecycle-changed-paths.txt"
           python artifacts/wow-engine/v17/engineering_agent_team.py lifecycle-classify \
             --pr-body-file "$RUNNER_TEMP/lifecycle-pr-body.md" \
