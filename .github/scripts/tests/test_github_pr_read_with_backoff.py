@@ -173,5 +173,18 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
                 opener=opener,sleeper=lambda _:self.fail("unexpected retry"))
         self.assertEqual(calls,["GET"])
 
+    def test_default_bounds_honor_an_installation_reset(self):
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        reset = str(int(now.timestamp()) + 240)
+        self.assertEqual(
+            mod.rate_limit_retry_delay(
+                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset},
+                max_sleep_seconds=mod.DEFAULT_MAX_SLEEP_SECONDS,
+                remaining_budget_seconds=mod.DEFAULT_TOTAL_BUDGET_SECONDS,
+                now=now,
+            ),
+            240,
+        )
+
 if __name__ == "__main__":
     unittest.main()

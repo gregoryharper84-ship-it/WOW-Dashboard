@@ -21,9 +21,13 @@ from typing import Any, Callable, Mapping
 
 CAN_EXECUTE = False
 
+# A GitHub installation rate-limit window is normally far longer than one
+# minute, so the old 60s ceiling turned a temporary allowance shortage into a
+# permanent gate failure. Wait for the advertised reset inside the caller's
+# job budget; an exhausted, malformed or over-budget wait still fails closed.
 DEFAULT_MAX_ATTEMPTS = 5
-DEFAULT_MAX_SLEEP_SECONDS = 60.0
-DEFAULT_TOTAL_BUDGET_SECONDS = 180.0
+DEFAULT_MAX_SLEEP_SECONDS = 300.0
+DEFAULT_TOTAL_BUDGET_SECONDS = 420.0
 DEFAULT_FALLBACK_BACKOFF_SECONDS = 2.0
 
 REASON_OK = "GITHUB_PR_READ_OK"
