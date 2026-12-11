@@ -125,6 +125,38 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
             mod.read_pull_request(repository="owner/repo", pr_number=1, token="")
         self.assertEqual(str(ctx.exception), mod.REASON_TOKEN_MISSING)
 
+    def test_anonymous_read_is_allowed_only_for_canonical_public_repository(self):
+        calls = []
+
+        def opener(request, timeout=30):
+            calls.append(request)
+            return _FakeResponse({"number": 1, "state": "open", "head": {"sha": "a" * 40}})
+
+        payload = mod.read_pull_request(
+            repository=mod.CANONICAL_PUBLIC_REPOSITORY,
+            pr_number=1,
+            token="",
+            allow_anonymous_public_read=True,
+            opener=opener,
+        )
+        self.assertEqual(payload["number"], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0].get_header("Authorization"))
+        self.assertEqual(
+            calls[0].full_url,
+            "https://api.github.com/repos/gregoryharper84-ship-it/WOW-Dashboard/pulls/1",
+        )
+
+    def test_anonymous_read_rejects_every_other_repository(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            mod.read_pull_request(
+                repository="someone/private-repo",
+                pr_number=1,
+                token="",
+                allow_anonymous_public_read=True,
+            )
+        self.assertEqual(str(ctx.exception), mod.REASON_ANONYMOUS_REPOSITORY_NOT_ALLOWED)
+
 
     def test_over_budget_rate_limit_does_not_retry_early(self):
         for headers in (
