@@ -1,4 +1,4 @@
-# WOW V17 Actions -> MCP/Plugin Migration
+# WOW + LLP V17 Actions -> MCP/Plugin Migration
 
 Status: `IMPLEMENTATION / ACCEPTANCE_PENDING`
 
@@ -18,16 +18,18 @@ Change class: **Class B** probability-adjacent integration infrastructure. This 
 ## Architecture
 
 ```text
-ChatGPT / WOW Plugin
+ChatGPT / WOW or LLP Plugin
         |
         | OAuth 2.1 + PKCE in the final production integration
         v
-WOW V17 MCP gateway
+Shared WOW + LLP V17 MCP gateway
         |
-        | Authorization: Bearer $WOW_ACTION_API_KEY
-        | credential remains server-side only
-        v
-wow-governed-probability-engine.onrender.com
+        |-- WOW operations -> wow-governed-probability-engine.onrender.com
+        |
+        `-- LLP operations -> Supabase Edge /functions/v1/wow-llp-action-gateway
+                              -> wow-governed-probability-engine.onrender.com
+
+        Authorization: Bearer $WOW_ACTION_API_KEY (server-side only)
         |
         +-- V17_TERMINAL_REDUCER
         +-- governed fitted specialists
@@ -37,13 +39,13 @@ wow-governed-probability-engine.onrender.com
         +-- Daily orchestration
 ```
 
-The MCP layer is intentionally a thin adapter. It does not calculate sporting probabilities, calibrate outputs, own terminal decisions, or reconstruct Daily in the conversational layer.
+The MCP layer is intentionally a thin adapter. WOW routes directly to the Render runtime; LLP routes through its canonical Supabase Edge allowlist before the same runtime. It does not calculate sporting probabilities, calibrate outputs, own terminal decisions, or reconstruct Daily in the conversational layer.
 
 The pre-existing `src/index.js` server remains a legacy WOW Data Hub compatibility surface. It is **not** the production V17 plugin replacement. The V17 migration uses the dedicated files prefixed `v17_` so generic/legacy tools cannot accidentally become probability authority.
 
 ## Governed tool surface
 
-The migration preserves the existing Action operation IDs:
+The original WOW 16-tool list below is retained as a historical subset. The current canonical MCP surface is **48 operations**: all 31 WOW Action IDs plus all 17 LLP Action IDs. CI compares the MCP registry against both OpenAPI schemas; no Action operation is silently dropped.
 
 | MCP tool | Backend route | State |
 | --- | --- | --- |
@@ -66,7 +68,54 @@ The migration preserves the existing Action operation IDs:
 
 There is deliberately no tool for placing, approving, modifying, routing, canceling, or executing a wager or market order.
 
-The existing `V17_OPERATIONS` map remains the sole MCP operation-permission map:
+### Additional 15 WOW operations now mapped
+
+| MCP operation | Backend route |
+|---|---|
+| getWowV17OfflinePropsHealth | GET /api/v17/offline-props/health |
+| scoreWowV17OfflineProp | POST /api/v17/offline-props/score |
+| submitWowV17DailySnapshot | POST /v17/daily-snapshot-submit |
+| getWowV17DailySnapshotRun | GET /v17/daily-snapshot-run/{run_id} |
+| submitWowV17NFLPickemBoard | POST /v17/nfl-pickem-submit |
+| getWowV17NFLPickemRun | GET /v17/nfl-pickem-run/{run_id} |
+| scoreWowTeamEventRequest | POST /score-team-event-request |
+| scoreV17WebIntelligenceResearchFallback | POST /v17/research/web-intelligence-fallback |
+| scoreV17MultiSportResearchFromScoutEvidence | POST /v17/research/web-intelligence-fallback/from-scout |
+| scoreWowV17SpreadForwardShadow | POST /internal/v17/spread-forward-shadow |
+| scoreWowV17NFLSpreadForwardShadow | POST /internal/v17/nfl-spread-forward-shadow |
+| scoreWowV17MLBRunLineForwardShadow | POST /internal/v17/mlb-run-line-forward-shadow |
+| getWowV17PickRequestRunState | GET /v17/pick-request-runs/{request_id} |
+| runWowV17ResumablePickRequest | POST /v17/pick-request-runs/resumable |
+| closeWowV17PickRequestRun | POST /v17/pick-request-runs/{request_id}/close |
+
+
+## LLP Action-to-MCP routing — 17 operations
+
+All LLP operation paths are prefixed by `/functions/v1/wow-llp-action-gateway` and sent to the Supabase origin `https://iczfhsmjrrafhvcpmqhr.supabase.co`. The gateway forwards the existing server-held `WOW_ACTION_API_KEY` to the governed Render runtime. Do not bypass this Edge allowlist.
+
+| LLP MCP operation | Edge route |
+|---|---|
+| getLlpV17BackendHealth | GET /health |
+| getLlpV17Governance | GET /governance |
+| getLlpV17LiveProbabilityHealth | GET /live-probability/health |
+| captureLlpV17LiveEventState | POST /capture-live-event-state |
+| scoreLlpV17LiveEvent | POST /score-live-event |
+| getLlpV17HostContract | GET /v17/host-contract |
+| runLlpV17FullSlate | POST /v17/daily-snapshot-run |
+| readLlpV17FullSlateRows | GET /v17/daily-snapshot-run/{run_id}/rows |
+| readLlpV17TeamIntelligenceEvents | GET /v17/llp-team-intelligence/{run_id}/events |
+| scoreLlpV17TeamEvent | POST /score-team-event |
+| scoreLlpV17TeamEventBatch | POST /score-team-event-request |
+| scoreLlpV17SpreadForwardShadow | POST /internal/v17/spread-forward-shadow |
+| scoreLlpV17NFLSpreadForwardShadow | POST /internal/v17/nfl-spread-forward-shadow |
+| scoreLlpV17WNBASpreadForwardShadow | POST /internal/v17/wnba-spread-forward-shadow |
+| scoreLlpV17MLBRunLineForwardShadow | POST /internal/v17/mlb-run-line-forward-shadow |
+| recordLlpV17Recommendations | POST /record-recommendations |
+| settleLlpV17Recommendations | POST /settle-recommendations |
+
+
+
+The expanded `V17_OPERATIONS` map remains the sole MCP operation-permission map. WOW uses `wow.*`; LLP uses `llp.*`. Session-level tools/list also requires the common `wow.runtime.read` permission:
 
 ```text
 wow.runtime.read
@@ -77,6 +126,14 @@ wow.predictions.score
 wow.daily.run
 wow.recommendations.write
 wow.settlements.write
+llp.runtime.read
+llp.governance.read
+llp.evidence.read
+llp.predictions.read
+llp.predictions.score
+llp.daily.run
+llp.recommendations.write
+llp.settlements.write
 ```
 
 ## Exact-once / receipt recovery
@@ -123,23 +180,23 @@ Endpoints:
 
 The shared-token mode is an **acceptance scaffold**, not the final ChatGPT production authentication design.
 
-Before the production WOW GPT is migrated, the remote MCP gateway must be bound as an OAuth 2.1 protected resource suitable for ChatGPT, including Authorization Code + PKCE, protected-resource metadata, authorization-server metadata, asymmetric JWT validation, issuer/audience/expiry validation, explicit OAuth client allowlisting, refresh-token support, and least-privilege operation authorization.
+Before the production WOW and LLP GPTs are migrated, the remote MCP gateway must be bound as an OAuth 2.1 protected resource suitable for ChatGPT, including Authorization Code + PKCE, protected-resource metadata, authorization-server metadata, asymmetric JWT validation, issuer/audience/expiry validation, explicit OAuth client allowlisting, refresh-token support, and least-privilege operation authorization.
 
 The gateway supports `WOW_MCP_AUTH_MODE=oauth` as the protected-resource side of that design. It validates RS256/ES256 access-token signatures against the configured JWKS, requires an audience restricted to the exact protected MCP resource, binds 2025-era MCP sessions to the authenticated subject/client/session tuple, and maps each `tools/call` request to the existing `V17_OPERATIONS[*].scope` permission. An unknown JWT `kid` forces one JWKS refresh before the request fails closed, so signing-key rotation does not depend on cache expiry.
 
-The final ChatGPT OAuth acceptance must verify that the authorization server accepts Authorization Code + PKCE with `S256`, supports a ChatGPT-compatible client-registration mode, returns refresh tokens, and mints a token whose `aud` identifies the exact WOW MCP protected resource. A generic Supabase `aud=authenticated` token is not acceptable for production WOW MCP.
+The final ChatGPT OAuth acceptance must verify that the authorization server accepts Authorization Code + PKCE with `S256`, supports a ChatGPT-compatible client-registration mode, returns refresh tokens, and mints a token whose `aud` identifies the exact V17 MCP protected resource. A generic Supabase `aud=authenticated` token is not acceptable for production WOW MCP.
 
 ### Supabase OAuth provider note
 
 Supabase Auth can act as an OAuth 2.1 / OIDC authorization server and supports Authorization Code + PKCE, refresh tokens, dynamic client registration, discovery, JWKS, and Custom Access Token Hooks. As of this implementation, Supabase's OAuth server supports the standard OIDC scopes (`openid`, `email`, `profile`, `phone`) but does **not** support arbitrary custom OAuth scopes.
 
-That provider limitation must not silently weaken WOW authorization. When Supabase is the authorization server:
+That provider limitation must not silently weaken V17 authorization. When Supabase is the authorization server:
 
 - standard OIDC scopes are used only for OAuth/OIDC identity data;
-- WOW operation authorization is carried in the signed server-controlled `app_metadata.wow_permissions` access-token claim;
+- WOW/LLP operation authorization is carried in the signed server-controlled `app_metadata.wow_permissions` access-token claim;
 - the claim is populated only for explicitly approved OAuth `client_id` values by the reviewed Custom Access Token Hook candidate;
 - an approved client is also bound to an exact HTTPS `resource_audience`, and the hook changes `aud` from the generic Supabase audience to that protected resource;
-- an unknown or disabled client receives an empty WOW permission set and keeps the ordinary Supabase audience, so it cannot satisfy the WOW resource-server audience check;
+- an unknown or disabled client receives an empty V17 permission set and keeps the ordinary Supabase audience, so it cannot satisfy the WOW resource-server audience check;
 - the MCP gateway also honors native `scope` / `scp` permission claims if a future authorization server supports the WOW permission names directly;
 - `user_metadata` is never used for authorization.
 
@@ -156,7 +213,7 @@ Creating that database function alone does not activate it. Supabase Auth Hook c
 The current acceptance server is still built on the TypeScript MCP SDK v1 line and therefore exercises the established initialize/session era. MCP `2026-07-28` is now the current protocol and the TypeScript SDK v2 line can serve both the new stateless era and legacy 2025-era traffic. Production cutover must therefore prove one of the following rather than assume compatibility:
 
 - the target ChatGPT plugin connection negotiates the current v1 server successfully through its supported legacy path; or
-- a separately tested v2 transport upgrade passes the same 16-tool parity, exact-once, typed-failure, authorization, and regression gates before cutover.
+- a separately tested v2 transport upgrade passes the same 48-operation parity, exact-once, typed-failure, authorization, and regression gates before cutover.
 
 Do not combine an SDK-major/protocol rewrite with sporting probability changes.
 
@@ -164,7 +221,7 @@ Do not combine an SDK-major/protocol rewrite with sporting probability changes.
 
 All gates are mandatory:
 
-1. CI proves the MCP package loads and exposes exactly the 16 governed operation IDs above.
+1. CI proves the MCP package loads and exposes exactly the 48 governed operation IDs above.
 2. Streamable HTTP `/mcp` initializes successfully on the deployed candidate gateway, and the target ChatGPT client proves a supported protocol negotiation path rather than relying on an assumed legacy fallback.
 3. Auth fails closed for anonymous/invalid callers; OAuth JWT signature/issuer/resource-audience/expiry/client validation and least-privilege WOW operation authorization are verified. If the authorization server supports native custom scopes, verify those scopes directly. If it does not, verify the signed server-controlled permission claim and do not misrepresent standard OIDC scopes as WOW authorization.
 4. `getWowV17BackendHealth` reaches the production backend and returns `can_execute=false`.
@@ -186,3 +243,9 @@ All gates are mandatory:
 Do **not** replace or migrate the production WOW GPT merely because this code merges. Code merge, remote gateway deployment, OAuth provider provisioning, plugin installation, and production GPT migration are separate promotion stages.
 
 A candidate gateway may be deployed for acceptance once CI is green and its backend credential and authentication boundary are safely provisioned. Production GPT migration remains blocked until the full acceptance matrix above is complete.
+
+## Dual-engine acceptance boundary
+
+WOW and LLP have independent acceptance tracks: 31 WOW operations through the Render backend, and 17 LLP operations through the Supabase Edge gateway. Each GPT requires its own least-privilege OAuth client and fresh-conversation canaries. The signed app_metadata.wow_permissions claim carries both permission families; LLP clients receive the LLP scopes plus common wow.runtime.read for tools/list. The SQL permission allowlist is a candidate migration only until separately applied through the governed Supabase process.
+
+The current Render MCP service is an acceptance candidate with auto-deploy disabled. This source change does not deploy it, configure Auth Hooks or OAuth clients, install the plugin, or synchronize either live GPT editor. Production cutover remains blocked until both independent acceptance tracks pass and the target ChatGPT account confirms support for the required stateful/write operations.

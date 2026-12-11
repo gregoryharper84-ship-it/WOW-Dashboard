@@ -22,8 +22,10 @@ The LLP Probability Claim Auditor and Event Decision Governor remain controlling
 
 ```text
 schema = artifacts/wow-engine/v17/openapi.llp-team-engine.v17.yaml
-server = https://wow-governed-probability-engine.onrender.com
+server = https://iczfhsmjrrafhvcpmqhr.supabase.co
+action_path_prefix = /functions/v1/wow-llp-action-gateway
 auth = Bearer/API key using WOW_ACTION_API_KEY
+upstream_runtime = https://wow-governed-probability-engine.onrender.com
 schema_status = PRODUCTION_SOURCE_CONTRACT
 spread_shadow_operation = scoreLlpV17SpreadForwardShadow
 spread_shadow_route = /internal/v17/spread-forward-shadow
@@ -43,7 +45,7 @@ recommendation settlement
 host-contract inspection
 ```
 
-The canonical LLP V17 Action contains **no player-prop scoring operation**. The existing `/score-team-event` request remains `OUTRIGHT_WINNER`-only. Point spread uses the distinct shadow operation until governed certification/promotion is separately earned.
+Attach `LLP_V17_GOVERNANCE_KNOWLEDGE.txt` as a Knowledge file and verify all three evidence tiers in a fresh conversation. The canonical LLP V17 Action contains **no player-prop scoring operation**. The existing `/score-team-event` request remains `OUTRIGHT_WINNER`-only. Point spread uses the distinct shadow operation until governed certification/promotion is separately earned.
 
 ## Point-spread contract
 
@@ -134,7 +136,8 @@ can_execute:
 
 ```text
 custom_gpt_identity = LLP_TEAM_BETTING_ENGINE
-action_server_origin = https://wow-governed-probability-engine.onrender.com
+action_server_origin = https://iczfhsmjrrafhvcpmqhr.supabase.co
+action_path_prefix = /functions/v1/wow-llp-action-gateway
 canonical v17 LLP Action schema installed
 auth configured without exposing credential
 scoreLlpV17SpreadForwardShadow visible in same canonical Action group
@@ -155,3 +158,8 @@ LLP_CUSTOM_GPT_EDITOR_SYNC = EXTERNAL_SYNC_REQUIRED
 V17_BACKEND_CUTOVER_ALLOWED = true
 can_execute = false
 ```
+
+
+## Shared MCP plugin migration boundary
+
+The shared V17 MCP candidate exposes 31 WOW and 17 LLP Action operations with separate engine routing and OAuth permissions. LLP tools continue through the Supabase Edge gateway; they must not call Render directly. This repository change does not deploy the candidate, provision OAuth clients, install the plugin, or update the live editor. Record those as separate acceptance gates.
