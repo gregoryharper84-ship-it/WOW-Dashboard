@@ -2,8 +2,10 @@
 """Least-privilege GitHub PR read with Retry-After / rate-limit-reset backoff.
 
 Used by CI to re-read the live PR body/head without trusting a stale Actions
-event payload. This is infrastructure only: it never authorizes merge, release,
-or probability publication. can_execute=false.
+event payload. The parsing, fallback and bounds live in the shared engine
+module ``github_read_backoff`` so the V17 agent policy and this helper cannot
+drift. This is infrastructure only: it never authorizes merge, release, or
+probability publication. can_execute=false.
 """
 
 from __future__ import annotations
@@ -15,22 +17,27 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from typing import Any, Callable, Mapping
+from pathlib import Path
+from typing import Any, Callable
 
-CAN_EXECUTE = False
+_ENGINE_ROOT = Path(__file__).resolve().parents[2] / "artifacts" / "wow-engine"
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
 
-# A GitHub installation rate-limit window is normally far longer than one
-# minute, so the old 60s ceiling turned a temporary allowance shortage into a
-# permanent gate failure. Wait for the advertised reset inside the caller's
-# job budget; an exhausted, malformed or over-budget wait still fails closed.
-DEFAULT_MAX_ATTEMPTS = 5
-DEFAULT_MAX_SLEEP_SECONDS = 240.0
-# Kept under the caller's remaining job time so a long wait still ends in the
-# typed HOLD rather than a job timeout.
-DEFAULT_TOTAL_BUDGET_SECONDS = 300.0
-DEFAULT_FALLBACK_BACKOFF_SECONDS = 2.0
+from github_read_backoff import (  # noqa: E402
+    CAN_EXECUTE,
+    DEFAULT_FALLBACK_BACKOFF_SECONDS,
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_MAX_SLEEP_SECONDS,
+    DEFAULT_TOTAL_BUDGET_SECONDS,
+    _as_float,
+    compute_backoff_seconds,
+    is_rate_limit_response,
+    normalize_headers,
+    parse_rate_limit_reset_delay,
+    parse_retry_after_seconds,
+    retry_delay,
+)
 
 REASON_OK = "GITHUB_PR_READ_OK"
 REASON_RATE_LIMITED = "GITHUB_PR_READ_RATE_LIMITED"
@@ -41,99 +48,9 @@ REASON_TOKEN_MISSING = "GITHUB_PR_READ_TOKEN_MISSING"
 REASON_IDENTITY_INVALID = "GITHUB_PR_READ_IDENTITY_INVALID"
 
 
-def _as_float(value: object) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def parse_retry_after_seconds(value: object, *, now: datetime | None = None) -> float | None:
-    """Parse Retry-After as delta-seconds or HTTP-date. Bounded by caller."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    try:
-        return float(int(text))
-    except ValueError:
-        pass
-    try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError, IndexError):
-        return None
-    if when is None:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    clock = now or datetime.now(timezone.utc)
-    return max(0.0, (when - clock).total_seconds())
-
-
-def parse_rate_limit_reset_delay(headers: Mapping[str, str], *, now: datetime | None = None) -> float | None:
-    """Seconds until X-RateLimit-Reset (unix epoch)."""
-    raw = headers.get("x-ratelimit-reset") or headers.get("X-RateLimit-Reset")
-    reset_at = _as_float(raw)
-    if reset_at is None:
-        return None
-    clock = now or datetime.now(timezone.utc)
-    return max(0.0, reset_at - clock.timestamp())
-
-
-def normalize_headers(headers: Any) -> dict[str, str]:
-    if headers is None:
-        return {}
-    if hasattr(headers, "items"):
-        items = headers.items()
-    elif isinstance(headers, (list, tuple)):
-        items = headers
-    else:
-        return {}
-    out: dict[str, str] = {}
-    for key, value in items:
-        out[str(key).lower()] = str(value)
-    return out
-
-
-def is_rate_limit_response(status: int, body_text: str, headers: Mapping[str, str]) -> bool:
-    if status == 429:
-        return True
-    if status != 403:
-        return False
-    lowered = (body_text or "").lower()
-    if "rate limit" in lowered or "secondary rate" in lowered:
-        return True
-    remaining = headers.get("x-ratelimit-remaining")
-    return remaining == "0"
-
-
-def compute_backoff_seconds(
-    *,
-    headers: Mapping[str, str],
-    attempt: int,
-    max_sleep_seconds: float = DEFAULT_MAX_SLEEP_SECONDS,
-    fallback_backoff_seconds: float = DEFAULT_FALLBACK_BACKOFF_SECONDS,
-    now: datetime | None = None,
-) -> float:
-    """Prefer Retry-After, then X-RateLimit-Reset, else exponential fallback."""
-    ceiling = max(0.0, float(max_sleep_seconds))
-    retry_after = parse_retry_after_seconds(
-        headers.get("retry-after") or headers.get("Retry-After"),
-        now=now,
-    )
-    if retry_after is not None:
-        return max(0.0, min(retry_after, ceiling))
-    reset_delay = parse_rate_limit_reset_delay(headers, now=now)
-    if reset_delay is not None:
-        return max(0.0, min(reset_delay, ceiling))
-    base = max(0.0, float(fallback_backoff_seconds)) * (2 ** max(0, attempt))
-    return max(0.0, min(base, ceiling))
-
-
 def rate_limit_retry_delay(
-    headers: Mapping[str, str], *, max_sleep_seconds: float,
-    remaining_budget_seconds: float, now: datetime | None = None,
+    headers: dict[str, str], *, max_sleep_seconds: float,
+    remaining_budget_seconds: float, now: Any = None,
 ) -> float | None:
     """Never issue a GET before GitHub's advertised retry/reset time.
 
@@ -141,31 +58,15 @@ def rate_limit_retry_delay(
     retry earlier. If both headers apply, honor the longer wait. This helper
     does not add identities, change permissions, or synthesize evidence.
     """
-    import math
-    hints = []
-    retry = headers.get("retry-after")
-    if retry is not None:
-        if not isinstance(retry, str) or retry.strip().startswith("-"):
-            return None
-        delay = parse_retry_after_seconds(retry, now=now)
-        if delay is None or not math.isfinite(delay) or delay < 0:
-            return None
-        hints.append(delay)
-    if headers.get("x-ratelimit-remaining") == "0":
-        delay = parse_rate_limit_reset_delay(headers, now=now)
-        if delay is None or not math.isfinite(delay):
-            # An explicit Retry-After is sufficient when reset is absent,
-            # but a supplied malformed reset must not be ignored.
-            if "x-ratelimit-reset" in headers or not hints:
-                return None
-        else:
-            hints.append(delay)
-    if not hints:
-        return None
-    delay = max(1.0, max(hints))
-    if delay > max_sleep_seconds or delay >= remaining_budget_seconds:
-        return None
-    return delay
+    return retry_delay(
+        headers,
+        attempt=0,
+        max_sleep_seconds=max_sleep_seconds,
+        remaining_budget_seconds=remaining_budget_seconds,
+        fallback_sleeps=None,
+        minimum_delay=1.0,
+        now=now,
+    )
 
 
 def read_pull_request(

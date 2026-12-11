@@ -731,6 +731,23 @@ def test_gh_fetch_returns_typed_failure_after_bounded_retries(monkeypatch):
     assert len(sleeps) == subject.RATE_LIMIT_MAX_ATTEMPTS - 1
 
 
+def test_gh_fetch_classifies_through_the_shared_helper(monkeypatch):
+    subject = _load()
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc("HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}")
+
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject, "is_rate_limit_response", lambda *_a, **_k: False)
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/1")[0] == 403
+    assert calls["n"] == 1
+    assert sleeps == []
+
+
 def test_gh_fetch_does_not_retry_other_failures(monkeypatch):
     subject = _load()
     calls = {"n": 0}
