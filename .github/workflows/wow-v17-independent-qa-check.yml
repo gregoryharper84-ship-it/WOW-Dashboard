@@ -162,7 +162,8 @@ jobs:
 
       - name: Enforce lifecycle change-class boundary on protected main
         id: lifecycle
-        if: steps.target.outputs.pr_number != '' && steps.target.outcome == 'success'
+        if: steps.target.outputs.pr_number != '' && steps.target.outcome == 'success' && !contains(steps.*.outcome, 'failure')
+        continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
           GH_TOKEN: ${{ steps.read_app.outputs.token }}

@@ -30,10 +30,10 @@ ADVISORY_OR_AUTO = (
     "github.event_name == 'workflow_run' }}"
 )
 GUARD = "!contains(steps.*.outcome, 'failure')"
-EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "reuse", "review_credential",
+EVALUATION = ("lifecycle", "policy", "policy_receipt", "policy_artifact", "readiness", "reuse", "review_credential",
               "preflight", "capture", "review", "recheck", "source_review", "source_review_artifact",
               "reviewer_app", "reviewer_attest", "reviewer_verify", "decide")
-HARD_EVALUATION = ("policy", "policy_receipt", "policy_artifact", "readiness", "decide")
+HARD_EVALUATION = ("lifecycle", "policy", "policy_receipt", "policy_artifact", "readiness", "decide")
 ADVISORY_OPTIONAL = tuple(sid for sid in EVALUATION if sid not in HARD_EVALUATION)
 
 
@@ -74,7 +74,7 @@ def test_terminal_decision_reads_pre_isolation_outcomes_and_still_holds():
     terminal = next(s for s in _steps(QA, "qa") if s.get("id") == "terminal_decision")
     assert terminal["if"].startswith("always()")
     env = terminal["env"]
-    for key in ("POLICY_OUTCOME", "REUSE_OUTCOME", "REVIEW_CREDENTIAL_OUTCOME", "PREFLIGHT_OUTCOME",
+    for key in ("LIFECYCLE_OUTCOME", "POLICY_OUTCOME", "REUSE_OUTCOME", "REVIEW_CREDENTIAL_OUTCOME", "PREFLIGHT_OUTCOME",
                 "CAPTURE_OUTCOME", "REVIEW_OUTCOME", "RECHECK_OUTCOME", "SOURCE_REVIEW_OUTCOME",
                 "REVIEWER_APP_OUTCOME", "REVIEWER_ATTEST_OUTCOME", "REVIEWER_VERIFY_OUTCOME",
                 "DECIDE_OUTCOME"):
@@ -134,10 +134,10 @@ def test_publish_step_rechecks_live_state_immediately_before_the_post():
     assert env["PR_NUMBER"] == "${{ steps.target.outputs.pr_number }}"
     assert env["HEAD_SHA"] == "${{ steps.target.outputs.head_sha }}"
     run = publish["run"]
-    # The state read must not ride the checks-only App token (no pull_requests
-    # scope): that read 403s and the gate would silently fall back to publish.
+    # The state read must use the dedicated QA read token, not the checks-only
+    # publisher token (which has no pull_requests scope).
     assert env["GH_TOKEN"] == "${{ steps.app_token.outputs.token }}"
-    assert env["PR_READ_TOKEN"] == "${{ github.token }}"
+    assert env["PR_READ_TOKEN"] == "${{ steps.read_app.outputs.token }}"
     assert 'GH_TOKEN="${PR_READ_TOKEN:-}" gh api' in run
     mint = next(s for s in _steps(QA, "qa") if s["name"] == "Mint checks-only App token")
     assert mint["with"]["permission-checks"] == "write"
