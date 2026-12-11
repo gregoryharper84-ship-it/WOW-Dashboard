@@ -177,6 +177,7 @@ def test_source_review_reuse_preserves_typed_hold_reason_on_nonzero_exit():
     assert "SOURCE_REVIEW_REUSE_REASON_MISSING" in run
     assert '2>"$err"' in run
     assert "grep -Eo '(SOURCE_REVIEW|QA_WORKFLOW)_[A-Z0-9_]+'" in run
+    assert "|| true)" in run
     assert '.reason // "SOURCE_REVIEW_REUSE_REASON_MISSING"' in run
     assert "SOURCE_REVIEW_REUSE_EXIT_STATUS_INVALID" in run
     assert 'echo "reason=$reason" >> "$GITHUB_OUTPUT"' in run
