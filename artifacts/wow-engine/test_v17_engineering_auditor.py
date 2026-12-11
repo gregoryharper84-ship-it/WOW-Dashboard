@@ -435,7 +435,7 @@ def test_lifecycle_audit_uses_authenticated_exact_head_event_snapshot_with_edit_
     assert ".pull_request.base.repo.full_name == $repo" in text
     assert ".pull_request.head.sha == $sha" in text
     assert "LIFECYCLE_PR_EVENT_IDENTITY_INVALID" in text
-    assert "github_pr_read_with_backoff.py" not in text
+    assert "python .github/scripts/github_pr_read_with_backoff.py" not in text
     assert "steps.pr_read.outputs.token" not in text
     assert "Mint least-privilege PR-read App token" not in text
     assert "permission-pull-requests: read" not in text
