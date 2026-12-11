@@ -183,6 +183,8 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
         ("automated_extraction_prohibited", AUTOMATED_EXTRACTION_PROHIBITED),
         ("storage_allowed", API_STORAGE_ALLOWED),
         ("bulk_redistribution_prohibited", BULK_REDISTRIBUTION_PROHIBITED),
+        ("api_key_nontransferable", API_KEY_NONTRANSFERABLE),
+        ("non_bulk_use_only", NON_BULK_USE),
         ("prior_written_authorization", PRIOR_WRITTEN_AUTHORIZATION),
         ("licensed_data_tier_condition", LICENSED_DATA_TIER_CONDITION),
     ):
