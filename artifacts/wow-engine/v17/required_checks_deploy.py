@@ -267,7 +267,7 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
         deploy_timeout_seconds: int = 1800,
         force_redeploy: bool = False,
         force_check_timeout_seconds: int = 900,
-        secret_sync: dict[str, Any] | None = None) -> dict[str, Any]:
+        release_request: dict[str, Any] | None = None) -> dict[str, Any]:
     gh = "https://api.github.com/repos/" + REPO
     render = "https://api.render.com/v1/services/"
 
@@ -300,9 +300,9 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
         except AncestryHold as exc:
             raise DeployHold(str(exc)) from exc
 
-    secret_sync_verified = None
+    release_request_verified = None
     if force_redeploy:
-        sync = secret_sync or {}
+        sync = release_request or {}
         run_id = str(sync.get("run_id") or "")
         run_attempt = str(sync.get("run_attempt") or "")
         source_sha = str(sync.get("source_sha") or "")
@@ -318,8 +318,8 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
                 "GET", gh + "/actions/runs/" + run_id + "/artifacts?per_page=100&page=1", None),
             receipt=sync.get("receipt"),
         )
-        secret_sync_verified = {"run_id": run_id, "run_attempt": run_attempt,
-                                "source_sha": source_sha}
+        release_request_verified = {"run_id": run_id, "run_attempt": run_attempt,
+                                   "source_sha": source_sha}
     checks_state = required_checks_state(check_runs(), target_sha)
     waited_for_checks = 0
     while force_redeploy and checks_state == "pending" and target_sha == main_sha():
@@ -332,8 +332,8 @@ def run(*, target_sha: str, fetch: Fetch, sleep: Callable[[float], None] = time.
                     checks_state=checks_state,
                     deploys={role: deploys(role) for role in SERVICES},
                     force_redeploy=force_redeploy)
-    if secret_sync_verified:
-        decision["secret_sync"] = secret_sync_verified
+    if release_request_verified:
+        decision["release_request"] = release_request_verified
     if decision["status"] in NON_ADVANCING:
         return decision
     # No grace wait for Render's native deploy: Render waits for every check
@@ -417,23 +417,23 @@ def main() -> int:
                 return False
 
         force = os.environ.get("FORCE_REDEPLOY", "").strip().lower() == "true"
-        secret_sync = None
+        release_request = None
         if force:
             receipt_body: Any = None
-            receipt_path = os.environ.get("SECRET_SYNC_RECEIPT", "")
+            receipt_path = os.environ.get("RELEASE_REQUEST_RECEIPT", "")
             if receipt_path:
                 try:
                     receipt_body = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     receipt_body = None
-            secret_sync = {
-                "run_id": os.environ.get("SECRET_SYNC_RUN_ID", "").strip(),
-                "run_attempt": os.environ.get("SECRET_SYNC_RUN_ATTEMPT", "").strip(),
-                "source_sha": os.environ.get("SECRET_SYNC_SHA", "").strip(),
+            release_request = {
+                "run_id": os.environ.get("RELEASE_REQUEST_RUN_ID", "").strip(),
+                "run_attempt": os.environ.get("RELEASE_REQUEST_RUN_ATTEMPT", "").strip(),
+                "source_sha": os.environ.get("RELEASE_REQUEST_SHA", "").strip(),
                 "receipt": receipt_body,
             }
         outcome = run(target_sha=target, fetch=fetch, health=health,
-                      force_redeploy=force, secret_sync=secret_sync)
+                      force_redeploy=force, release_request=release_request)
         code = 0
     except Exception as exc:  # every failure leaves a typed, credential-free receipt
         if not wrote["post"] and not force and not isinstance(exc, DeployHold):

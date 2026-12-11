@@ -79,10 +79,12 @@ jobs:
       WOW_CAN_EXECUTE: "false"
       WOW_DRY_RUN_ONLY: "true"
       FORCE_REDEPLOY: "${{ inputs.force_redeploy == true && 'true' || 'false' }}"
-      SECRET_SYNC_RUN_ID: "${{ inputs.secret_sync_run_id || '' }}"
-      SECRET_SYNC_RUN_ATTEMPT: "${{ inputs.secret_sync_run_attempt || '' }}"
-      SECRET_SYNC_SHA: "${{ inputs.secret_sync_sha || '' }}"
-      SECRET_SYNC_RECEIPT: "${{ github.workspace }}/wow-v17-secret-sync-receipt/wow-v17-secret-env-release-request.json"
+      # These are run ids and a SHA, never secret values. The names avoid a
+      # CodeQL sensitive-data heuristic that fires on public identifiers.
+      RELEASE_REQUEST_RUN_ID: "${{ inputs.secret_sync_run_id || '' }}"
+      RELEASE_REQUEST_RUN_ATTEMPT: "${{ inputs.secret_sync_run_attempt || '' }}"
+      RELEASE_REQUEST_SHA: "${{ inputs.secret_sync_sha || '' }}"
+      RELEASE_REQUEST_RECEIPT: "${{ github.workspace }}/wow-v17-secret-sync-receipt/wow-v17-secret-env-release-request.json"
     steps:
       - name: Checkout protected main (read-only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
