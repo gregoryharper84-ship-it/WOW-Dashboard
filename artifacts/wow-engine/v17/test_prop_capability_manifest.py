@@ -19,6 +19,7 @@ from v17.prop_capability_manifest import (
     NBA_FIRST_HALF,
     NBA_FIRST_QUARTER,
     NBA_PLAYER_PROP_EXPERT,
+    NFL_TARGETS,
     NOT_DECLARED,
     SUPPORTED_HOLD_ONLY,
     WNBA_COMPOSITE_PROP_EXPERT,
@@ -156,6 +157,27 @@ def test_nba_segment_lanes_are_build_required_without_alias_or_publication():
         assert prop_capability("WNBA", stat).lane_status == NOT_DECLARED
     assert prop_capability("WNBA", "first quarter").lane_status == NOT_DECLARED
     assert prop_capability("WNBA", "first_half").lane_status == NOT_DECLARED
+
+
+def test_nfl_targets_lane_is_build_required_without_alias_or_publication():
+    lane = prop_capability("NFL", NFL_TARGETS)
+    assert lane.stat_type == NFL_TARGETS
+    assert lane.lane_status == BUILD_REQUIRED
+    assert lane.controlling_specialist is None
+    assert lane.route_active is False
+    assert lane.publication_allowed is False
+    assert lane.blocker == "NFL_TARGETS_BUILD_REQUIRED"
+    assert lane.can_execute is False
+    assert prop_capability("NFL", "targets").stat_type == NFL_TARGETS
+    # Receptions measure the outcome, not the opportunity. They never resolve
+    # to the targets lane, and targets never resolve to receptions.
+    assert prop_capability("NFL", "RECEPTIONS").stat_type == "RECEPTIONS"
+    for alias in ("TGT", "TRG", "TARGET", "PLAYER_TARGETS", "RECEIVING_TARGETS"):
+        assert normalize_prop_stat("NFL", alias) == alias
+        assert prop_capability("NFL", alias).lane_status == NOT_DECLARED
+    # The NFL lane does not leak to another sport.
+    for sport in ("NBA", "NCAAF", "NCAAB"):
+        assert prop_capability(sport, NFL_TARGETS).lane_status == NOT_DECLARED
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():
