@@ -44,6 +44,9 @@ MLB_PITCHING_OUTS = "PITCHING_OUTS"
 MLB_STRIKES_THROWN = "STRIKES_THROWN"
 MLB_BALLS_THROWN = "BALLS_THROWN"
 MLB_PLATE_APPEARANCES = "PLATE_APPEARANCES"
+MLB_HITS = "HITS"
+MLB_TOTAL_PITCHES = "TOTAL_PITCHES"
+MLB_HITS_ALLOWED = "HITS_ALLOWED"
 WNBA_POINTS = "POINTS"
 WNBA_REBOUNDS = "REBOUNDS"
 WNBA_ASSISTS = "ASSISTS"
@@ -221,6 +224,27 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
     ("MLB", MLB_PITCHING_OUTS): _certified_mlb(MLB_PITCHING_OUTS, MLB_PITCHING_OUTS_EXPERT, notes="Certified pitcher workload/outs route."),
     ("MLB", MLB_STRIKES_THROWN): _certified_mlb(MLB_STRIKES_THROWN, MLB_PITCH_COMPOSITION_EXPERT, notes="Certified pitcher pitch-composition strikes-thrown route."),
     ("MLB", MLB_BALLS_THROWN): _certified_mlb(MLB_BALLS_THROWN, MLB_PITCH_COMPOSITION_EXPERT, notes="Certified pitcher pitch-composition balls-thrown route."),
+    # MLB gap batch 1: exact route names only. No stat alias, no adjacent-line
+    # substitution, and no publication until each exact fitted specialist,
+    # calibrator and production registry row exist.
+    ("MLB", MLB_HITS): _build_required(
+        "MLB",
+        MLB_HITS,
+        blocker="MLB_HITS_BUILD_REQUIRED",
+        notes="Exact batter hits route; TOTAL_BASES and HITS_RUNS_RBI are separate models and cannot substitute.",
+    ),
+    ("MLB", MLB_TOTAL_PITCHES): _build_required(
+        "MLB",
+        MLB_TOTAL_PITCHES,
+        blocker="MLB_TOTAL_PITCHES_BUILD_REQUIRED",
+        notes="Exact total pitches equals balls thrown plus strikes thrown; the joint count model and push rule are required.",
+    ),
+    ("MLB", MLB_HITS_ALLOWED): _build_required(
+        "MLB",
+        MLB_HITS_ALLOWED,
+        blocker="MLB_HITS_ALLOWED_BUILD_REQUIRED",
+        notes="Exact pitcher hits-allowed route; PITCHING_OUTS and PITCHER_STRIKEOUTS never certify it.",
+    ),
     ("MLB", MLB_PLATE_APPEARANCES): _certified_mlb(MLB_PLATE_APPEARANCES, MLB_PLATE_APPEARANCES_EXPERT, notes="Certified batter plate-appearances route."),
     ("MLB", MLB_1IP_STAT_TYPE): PropCapability(
         sport="MLB", stat_type=MLB_1IP_STAT_TYPE, lane_status=SUPPORTED_HOLD_ONLY,
@@ -549,10 +573,11 @@ __all__ = [
     "BUILD_REQUIRED", "CAN_EXECUTE", "CANDIDATE_ONLY", "CERTIFIED_PRODUCTION", "CONTINUOUS_LINE_SUPPORT",
     "DECLARED_PROP_LANES", "EXACT_CERTIFIED_LINES_ONLY", "FANTASY_SCORE",
     "MLB_1IP_STAT_TYPE", "MLB_BALLS_THROWN", "MLB_FIRST_INNING_PITCH_COUNT_EXPERT",
-    "MLB_HITTER_FANTASY_SCORE", "MLB_HITTER_FANTASY_SCORE_EXPERT", "MLB_PITCHER_FANTASY_SCORE",
+    "MLB_HITTER_FANTASY_SCORE", "MLB_HITTER_FANTASY_SCORE_EXPERT", "MLB_HITS", "MLB_HITS_ALLOWED",
+    "MLB_PITCHER_FANTASY_SCORE",
     "MLB_PITCHER_FANTASY_SCORE_EXPERT", "MLB_PITCHING_OUTS", "MLB_PITCHING_OUTS_EXPERT",
     "MLB_PITCHER_STRIKEOUTS", "MLB_PLATE_APPEARANCES", "MLB_PLATE_APPEARANCES_EXPERT",
-    "MLB_PITCH_COMPOSITION_EXPERT", "MLB_STRIKES_THROWN", "MLB_STRIKEOUT_EXPERT",
+    "MLB_PITCH_COMPOSITION_EXPERT", "MLB_STRIKES_THROWN", "MLB_STRIKEOUT_EXPERT", "MLB_TOTAL_PITCHES",
     "NBA_FANTASY_SCORE_EXPERT", "NBA_PLAYER_PROP_EXPERT", "NFL_ANYTIME_TD", "NFL_FANTASY_SCORE_EXPERT", "NFL_PASSING_YARDS",
     "NFL_PLAYER_PROP_EXPERT", "NFL_RECEIVING_YARDS", "NFL_RUSHING_YARDS", "NOT_DECLARED",
     "PUBLICATION_ALLOWED_LANES", "STAT_ALIASES", "SUPPORTED_HOLD_ONLY", "TEST_ONLY",
