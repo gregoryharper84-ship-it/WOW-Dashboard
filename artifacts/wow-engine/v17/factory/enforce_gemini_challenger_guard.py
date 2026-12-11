@@ -1,0 +1,421 @@
+"""
+WOW V17 Pipe 2 Guard: Deterministic Input Sanitizer, HTTP 402 Receipt Inspector,
+Write-Boundary Enforcer, and Provenance-Manifest Validator.
+
+Destination in repo:
+    artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py
+
+GOVERNANCE INVARIANTS:
+- custom_gpt_identity = WOW_BETTING_ENGINE
+- runtime_generation = V17_ACTIVE
+- terminal_authority = V17_TERMINAL_REDUCER
+- can_execute = False
+- DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS = True
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+ALLOWED_WRITE_PREFIX = "artifacts/wow-engine/v17/experiments/"
+ALLOWED_SPORTS = frozenset({
+    "nfl", "nba", "nhl", "mlb", "wnba", "ncaaf", "ncaab",
+    "soccer", "tennis", "golf", "mma", "boxing", "cricket",
+})
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+DATASET_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+PR_NUMBER_RE = re.compile(r"^[1-9][0-9]{0,7}$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+TRUST_ROOT_PREFIXES = (
+    ".github/",
+    ".agents/",
+)
+TRUST_ROOT_EXACT = frozenset({
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "GEMINI.md",
+})
+
+HTTP_402_PATTERNS = (
+    re.compile(r"\bhttp\s*402\b", re.IGNORECASE),
+    re.compile(r"\bstatus(?:\s*code)?\s*[:=]\s*402\b", re.IGNORECASE),
+    re.compile(r"\bpayment\s+required\b", re.IGNORECASE),
+    re.compile(r"\bcredit(?:s)?\s+exhausted\b", re.IGNORECASE),
+    re.compile(r"\bbilling\s+(?:required|disabled|not\s+enabled)\b", re.IGNORECASE),
+)
+
+QUOTA_PATTERNS = (
+    re.compile(r"\bresource_exhausted\b", re.IGNORECASE),
+    re.compile(r"\bstatus(?:\s*code)?\s*[:=]\s*429\b", re.IGNORECASE),
+    re.compile(r"\bquota\s+exceeded\b", re.IGNORECASE),
+)
+
+
+class GuardViolation(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+def sanitize_inputs(
+    sport: str,
+    market: str,
+    dataset_key: str = "",
+    repair_pr: str = "",
+    model: str = "auto",
+) -> Dict[str, str]:
+    """Strictly validate workflow_dispatch inputs before shell/branch/prompt use."""
+    s = sport.strip().lower()
+    m = market.strip().lower()
+    dk = dataset_key.strip().lower()
+    pr = repair_pr.strip()
+    mdl = (model or "auto").strip()
+
+    if pr:
+        if not PR_NUMBER_RE.match(pr):
+            raise GuardViolation("INVALID_REPAIR_PR", f"repair_pr must be positive integer, got {pr!r}")
+    else:
+        if s not in ALLOWED_SPORTS:
+            raise GuardViolation(
+                "INVALID_SPORT",
+                f"sport {s!r} not in governed 13-sport allowlist: {sorted(ALLOWED_SPORTS)}",
+            )
+        if not SLUG_RE.match(m):
+            raise GuardViolation(
+                "INVALID_MARKET",
+                f"market {m!r} must match {SLUG_RE.pattern}",
+            )
+
+    if dk and not DATASET_KEY_RE.match(dk):
+        raise GuardViolation("INVALID_DATASET_KEY", f"dataset_key {dk!r} contains disallowed characters")
+
+    if mdl and not MODEL_NAME_RE.match(mdl):
+        raise GuardViolation("INVALID_MODEL_NAME", f"model {mdl!r} contains disallowed characters")
+
+    return {
+        "sport": s,
+        "market": m,
+        "dataset_key": dk,
+        "repair_pr": pr,
+        "model": mdl or "auto",
+        "experiment_slug": f"{s}_{m}" if (s and m) else "repair",
+    }
+
+
+def inspect_gemini_receipt(
+    receipt_path: Path,
+    stderr_path: Optional[Path] = None,
+    exit_code: int = 0,
+) -> Dict[str, object]:
+    """
+    Fail closed on HTTP 402 / billing / quota faults or malformed headless receipts.
+    Never triggers retries; returns structured telemetry for GitHub step summaries.
+    """
+    raw_out = receipt_path.read_text(encoding="utf-8", errors="replace") if receipt_path.exists() else ""
+    raw_err = stderr_path.read_text(encoding="utf-8", errors="replace") if (stderr_path and stderr_path.exists()) else ""
+    combined = f"{raw_out}\n{raw_err}"
+
+    for pat in HTTP_402_PATTERNS:
+        if pat.search(combined):
+            raise GuardViolation(
+                "GEMINI_PROVIDER_HTTP_402_BLOCKED",
+                "Detected HTTP 402 / billing / credit exhaustion in Gemini CLI output; halting fail-closed without retry.",
+            )
+
+    for pat in QUOTA_PATTERNS:
+        if pat.search(combined):
+            raise GuardViolation(
+                "GEMINI_PROVIDER_QUOTA_BLOCKED",
+                "Detected HTTP 429 / RESOURCE_EXHAUSTED quota fault in Gemini CLI output; halting fail-closed.",
+            )
+
+    if exit_code != 0:
+        raise GuardViolation(
+            "GEMINI_CLI_EXECUTION_FAILED",
+            f"Gemini CLI exited with non-zero code {exit_code}.",
+        )
+
+    parsed: Optional[dict] = None
+    stripped = raw_out.strip()
+    if stripped:
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict):
+                parsed = obj
+        except json.JSONDecodeError:
+            # Handle trailing/leading log lines around final JSON payload
+            start = stripped.find("{")
+            end = stripped.rfind("}")
+            if start != -1 and end > start:
+                try:
+                    obj = json.loads(stripped[start : end + 1])
+                    if isinstance(obj, dict):
+                        parsed = obj
+                except json.JSONDecodeError:
+                    parsed = None
+
+    if parsed is None:
+        raise GuardViolation(
+            "GEMINI_RECEIPT_MALFORMED_JSON",
+            "Headless Gemini CLI output did not contain a valid JSON receipt object.",
+        )
+
+    if parsed.get("error"):
+        err_text = json.dumps(parsed["error"])
+        for pat in HTTP_402_PATTERNS:
+            if pat.search(err_text):
+                raise GuardViolation("GEMINI_PROVIDER_HTTP_402_BLOCKED", err_text)
+        raise GuardViolation("GEMINI_CLI_REPORTED_ERROR", err_text)
+
+    return {
+        "status": "RECEIPT_OK",
+        "has_response": bool(parsed.get("response")),
+        "has_stats": isinstance(parsed.get("stats"), dict),
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+
+
+def _normalize_rel_path(path_str: str) -> str:
+    """Normalize a git-reported relative path without silently stripping traversal."""
+    p = path_str.strip().replace("\\", "/")
+    if p.startswith('"') and p.endswith('"'):
+        p = p[1:-1]
+    return p
+
+
+def is_path_within_experiments(rel_path: str, repo_root: Path) -> Tuple[bool, str]:
+    """
+    Validate that rel_path:
+      1. Is strictly relative with no '..' segments or leading '/'
+      2. Does not touch any trust root (.github/, .agents/, CODEOWNERS, GEMINI.md)
+      3. Starts with artifacts/wow-engine/v17/experiments/
+      4. If present on disk, is NOT a symlink escaping the allowed root
+    """
+    norm_p = _normalize_rel_path(rel_path)
+    if not norm_p:
+        return False, "EMPTY_PATH"
+    if norm_p.startswith("/") or norm_p.startswith("./"):
+        return False, f"NON_CANONICAL_PATH({norm_p})"
+    segments = norm_p.split("/")
+    if ".." in segments or "." in segments:
+        return False, f"PATH_TRAVERSAL_REJECTED({norm_p})"
+    if norm_p in TRUST_ROOT_EXACT or any(norm_p.startswith(pref) for pref in TRUST_ROOT_PREFIXES):
+        return False, f"TRUST_ROOT_TOUCH_FORBIDDEN({norm_p})"
+    if not norm_p.startswith(ALLOWED_WRITE_PREFIX):
+        return False, f"OUTSIDE_EXPERIMENTS_SANDBOX({norm_p})"
+
+    allowed_root_resolved = (repo_root / ALLOWED_WRITE_PREFIX).resolve()
+    candidate = repo_root / norm_p
+    if candidate.is_symlink():
+        target_resolved = candidate.resolve()
+        try:
+            target_resolved.relative_to(allowed_root_resolved)
+        except ValueError:
+            return False, f"SYMLINK_ESCAPE_REJECTED({norm_p}->{target_resolved})"
+        return False, f"SYMLINK_FORBIDDEN_IN_EXPERIMENTS({norm_p})"
+
+    if candidate.exists():
+        resolved = candidate.resolve()
+        try:
+            resolved.relative_to(allowed_root_resolved)
+        except ValueError:
+            return False, f"RESOLVED_PATH_ESCAPE({norm_p}->{resolved})"
+
+    return True, "OK"
+
+
+def parse_git_status_porcelain_z(raw_bytes: bytes) -> List[str]:
+    """
+    Parse `git status --porcelain=v1 -z --untracked-files=all` reliably,
+    handling renames/copies (which emit both destination and source paths).
+    """
+    if not raw_bytes:
+        return []
+    tokens = raw_bytes.decode("utf-8", errors="strict").split("\0")
+    paths: List[str] = []
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        if not entry:
+            i += 1
+            continue
+        status = entry[:2]
+        path_a = entry[3:]
+        paths.append(path_a)
+        # Renames/copies emit an extra NUL-terminated original path right after
+        if status[0] in ("R", "C") or status[1] in ("R", "C"):
+            if i + 1 < len(tokens) and tokens[i + 1]:
+                paths.append(tokens[i + 1])
+                i += 1
+        i += 1
+    return paths
+
+
+def validate_provenance_manifest(manifest_path: Path) -> Dict[str, object]:
+    """Validate mandatory WOW V17 invariants on any emitted provenance_manifest.json."""
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise GuardViolation("PROVENANCE_MANIFEST_INVALID_JSON", f"{manifest_path}: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise GuardViolation("PROVENANCE_MANIFEST_NOT_OBJECT", str(manifest_path))
+
+    if data.get("can_execute") is not False:
+        raise GuardViolation(
+            "INVARIANT_CAN_EXECUTE_VIOLATION",
+            f"{manifest_path}: can_execute must be boolean false, got {data.get('can_execute')!r}",
+        )
+    if data.get("production_change", False) is not False:
+        raise GuardViolation(
+            "INVARIANT_PRODUCTION_CHANGE_VIOLATION",
+            f"{manifest_path}: production_change must be boolean false",
+        )
+    if data.get("terminal_authority") != "V17_TERMINAL_REDUCER":
+        raise GuardViolation(
+            "INVARIANT_TERMINAL_AUTHORITY_VIOLATION",
+            f"{manifest_path}: terminal_authority must be 'V17_TERMINAL_REDUCER', got {data.get('terminal_authority')!r}",
+        )
+
+    # Validate any SHA-256 digest fields present are genuine 64-hex lowercase digests
+    for key, val in data.items():
+        if key.endswith("_sha256") and val is not None:
+            if not isinstance(val, str) or not HEX64_RE.match(val):
+                raise GuardViolation(
+                    "INVALID_SHA256_DIGEST",
+                    f"{manifest_path}: field {key!r} must be 64-char lowercase hex, got {val!r}",
+                )
+
+    return {"manifest": str(manifest_path), "verified": True}
+
+
+def verify_workspace(
+    repo_root: Path,
+    changed_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, object]:
+    """
+    Verify:
+      1. At least one file changed under artifacts/wow-engine/v17/experiments/
+      2. Zero files modified/added/deleted/renamed outside experiments/
+      3. Zero symlinks or trust-root touches
+      4. Every changed provenance_manifest.json passes WOW V17 invariant checks
+    """
+    if changed_paths is None:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            cwd=str(repo_root),
+            capture_output=True,
+            check=True,
+        )
+        paths = parse_git_status_porcelain_z(proc.stdout)
+    else:
+        paths = list(changed_paths)
+
+    if not paths:
+        raise GuardViolation(
+            "EXPERIMENT_NO_CHANGES_PRODUCED",
+            "Gemini produced no file changes under artifacts/wow-engine/v17/experiments/.",
+        )
+
+    violations: List[str] = []
+    manifest_checks: List[Dict[str, object]] = []
+
+    for rel in paths:
+        ok, reason = is_path_within_experiments(rel, repo_root=repo_root)
+        if not ok:
+            violations.append(reason)
+            continue
+        full = repo_root / rel
+        if full.name == "provenance_manifest.json" and full.exists():
+            manifest_checks.append(validate_provenance_manifest(full))
+
+    if violations:
+        raise GuardViolation(
+            "WRITE_BOUNDARY_VIOLATION",
+            "Forbidden modifications detected: " + "; ".join(violations),
+        )
+
+    return {
+        "status": "WORKSPACE_VERIFIED",
+        "changed_count": len(paths),
+        "changed_paths": paths,
+        "verified_manifests": manifest_checks,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+
+
+def _write_github_outputs(outputs: Dict[str, str], github_output_env: Optional[str]) -> None:
+    if not github_output_env:
+        return
+    with open(github_output_env, "a", encoding="utf-8") as fh:
+        for k, v in outputs.items():
+            fh.write(f"{k}={v}\n")
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="WOW V17 Gemini Challenger Guard (Pipe 2)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_san = sub.add_parser("sanitize-inputs")
+    p_san.add_argument("--sport", default="")
+    p_san.add_argument("--market", default="")
+    p_san.add_argument("--dataset-key", default="")
+    p_san.add_argument("--repair-pr", default="")
+    p_san.add_argument("--model", default="auto")
+
+    p_rec = sub.add_parser("inspect-receipt")
+    p_rec.add_argument("--receipt", required=True)
+    p_rec.add_argument("--stderr", default="")
+    p_rec.add_argument("--exit-code", type=int, default=0)
+
+    p_ws = sub.add_parser("verify-workspace")
+    p_ws.add_argument("--repo-root", default=".")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "sanitize-inputs":
+            res = sanitize_inputs(
+                sport=args.sport,
+                market=args.market,
+                dataset_key=args.dataset_key,
+                repair_pr=args.repair_pr,
+                model=args.model,
+            )
+            _write_github_outputs(res, os.environ.get("GITHUB_OUTPUT"))
+            print(json.dumps(res, indent=2))
+            return 0
+
+        if args.cmd == "inspect-receipt":
+            res = inspect_gemini_receipt(
+                receipt_path=Path(args.receipt),
+                stderr_path=Path(args.stderr) if args.stderr else None,
+                exit_code=args.exit_code,
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+
+        if args.cmd == "verify-workspace":
+            res = verify_workspace(repo_root=Path(args.repo_root))
+            print(json.dumps(res, indent=2))
+            return 0
+    except GuardViolation as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 1
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
