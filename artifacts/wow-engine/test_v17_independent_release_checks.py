@@ -1199,6 +1199,13 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
     assert steps["Mint least-privilege QA read token"]["id"] == "read_app"
     assert steps["Mint least-privilege QA read token"]["with"]["permission-actions"] == "read"
     assert steps["Resolve one exact-head QA target"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
+    assert steps["Enforce lifecycle change-class boundary on protected main"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
+    lifecycle = steps["Enforce lifecycle change-class boundary on protected main"]["run"]
+    assert "github_pr_read_with_backoff.py" in lifecycle
+    assert "pulls/$PR_NUMBER/files?per_page=100" in lifecycle
+    assert "lifecycle-classify" in lifecycle
+    assert "steps.lifecycle.outcome != 'failure'" in steps["Decide at exact head (read-only)"]["if"]
+    assert "LIFECYCLE_OUTCOME" in steps["Preserve terminal QA decision for every resolved target"]["env"]
     for name in (
         "Select exact-head review policy",
         "Build immutable QA review-policy receipt",
@@ -3044,7 +3051,6 @@ def test_each_app_secret_is_isolated_by_main_only_environment():
     for workflow, environment, app_id, secret in (
         (QA_WF, "wow-qa", "WOW_QA_APP_ID", "WOW_QA_APP_PRIVATE_KEY"),
         (REL_WF, "wow-release", "WOW_RELEASE_APP_ID", "WOW_RELEASE_APP_PRIVATE_KEY"),
-        (HEALTH_WF, "wow-qa", "WOW_QA_APP_ID", "WOW_QA_APP_PRIVATE_KEY"),
     ):
         source = workflow.read_text()
         assert ("    environment: " + environment) in source
@@ -3056,18 +3062,20 @@ def test_each_app_secret_is_isolated_by_main_only_environment():
 
 
 
-def test_code_health_uses_environment_scoped_qa_identity_without_shared_token_fallback():
+def test_code_health_does_not_request_qa_app_secret_for_untrusted_pr_code():
     workflow = yaml.load(HEALTH_WF.read_text(), Loader=yaml.BaseLoader)
     job = workflow["jobs"]["code-health"]
-    assert job["environment"] == "wow-qa"
+    assert "environment" not in job
     steps = {step["name"]: step for step in job["steps"]}
     checkout = steps["Checkout"]["with"]
     assert checkout["ref"] == "${{ github.sha }}"
     assert checkout["persist-credentials"] == "false"
-    mint = steps["Mint least-privilege PR-read App token"]
-    assert "continue-on-error" not in mint
-    assert steps["Enforce lifecycle change-class boundary"]["env"]["GH_TOKEN"] == "${{ steps.pr_read.outputs.token }}"
-    assert "github.token" not in steps["Enforce lifecycle change-class boundary"]["env"]["GH_TOKEN"]
+    assert "Mint least-privilege PR-read App token" not in steps
+    assert "Enforce lifecycle change-class boundary" not in steps
+    assert "Defer lifecycle change-class gate to protected Independent QA" in steps
+    source = HEALTH_WF.read_text(encoding="utf-8")
+    assert "WOW_QA_APP_PRIVATE_KEY" not in source
+    assert steps["Report live release truth without gating this PR"]["env"]["GH_TOKEN"] == "${{ github.token }}"
 
 @pytest.mark.parametrize("wf, var", [(QA_WF, "WOW_QA_APP_ID"), (REL_WF, "WOW_RELEASE_APP_ID")])
 def test_unactivated_role_is_skipped_not_red(wf, var):

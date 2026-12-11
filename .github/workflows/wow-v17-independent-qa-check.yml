@@ -160,6 +160,45 @@ jobs:
           echo "head_sha=$(jq -r .head <<<"$target")" >> "$GITHUB_OUTPUT"
           echo "head_ref=$(jq -r .head_ref <<<"$target")" >> "$GITHUB_OUTPUT"
 
+      - name: Enforce lifecycle change-class boundary on protected main
+        id: lifecycle
+        if: steps.target.outputs.pr_number != '' && steps.target.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] &&
+            [[ "${EXPECTED_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] || {
+              echo "::error::LIFECYCLE_PR_IDENTITY_INVALID"; exit 1;
+            }
+          live_path="$RUNNER_TEMP/lifecycle-live-pr.json"
+          if ! python .github/scripts/github_pr_read_with_backoff.py \
+              --repository "$GITHUB_REPOSITORY" \
+              --pr-number "$PR_NUMBER" \
+              --output "$live_path"; then
+            reason=$(jq -r '.reason // "GITHUB_PR_READ_HTTP_FAILED"' "$live_path")
+            if [ "$reason" = "GITHUB_PR_READ_RATE_LIMITED" ]; then
+              echo "::error::LIFECYCLE_PR_READ_RATE_LIMITED"; exit 1;
+            fi
+            echo "::error::LIFECYCLE_PR_READ_FAILED"; exit 1;
+          fi
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$EXPECTED_HEAD_SHA" '
+            .state == "open" and .base.ref == "main" and
+            .base.repo.full_name == $repo and .head.sha == $sha
+          ' "$live_path" >/dev/null || {
+            echo "::error::LIFECYCLE_PR_STALE_OR_WRONG_TARGET"; exit 1;
+          }
+          jq -r '.body // ""' "$live_path" > "$RUNNER_TEMP/lifecycle-pr-body.md"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)' \
+            > "$RUNNER_TEMP/lifecycle-changed-paths.txt"
+          python artifacts/wow-engine/v17/engineering_agent_team.py lifecycle-classify \
+            --pr-body-file "$RUNNER_TEMP/lifecycle-pr-body.md" \
+            --changed-paths-file "$RUNNER_TEMP/lifecycle-changed-paths.txt"
+
       - name: Preserve automatic QA target resolution HOLD
         if: always() && github.event_name == 'workflow_run' && steps.target.outcome == 'failure'
         shell: bash
@@ -676,6 +715,7 @@ jobs:
           steps.policy_receipt.outcome != 'failure' &&
           steps.policy_artifact.outcome != 'failure' &&
           steps.readiness.outcome != 'failure' &&
+          steps.lifecycle.outcome != 'failure' &&
           (steps.policy.outputs.mode == 'provider_advisory' ||
            !contains(steps.*.outcome, 'failure'))
         shell: bash
@@ -794,6 +834,7 @@ jobs:
           POLICY_RECEIPT_OUTCOME: ${{ steps.policy_receipt.outcome }}
           POLICY_ARTIFACT_OUTCOME: ${{ steps.policy_artifact.outcome }}
           READINESS_OUTCOME: ${{ steps.readiness.outcome }}
+          LIFECYCLE_OUTCOME: ${{ steps.lifecycle.outcome }}
           REUSE_OUTCOME: ${{ steps.reuse.outcome }}
           REVIEW_CREDENTIAL_OUTCOME: ${{ steps.review_credential.outcome }}
           PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
@@ -823,8 +864,9 @@ jobs:
               echo "::error::QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING"
               failed_step=decide
             else
-              for step in readiness reuse review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
+              for step in lifecycle readiness reuse review_credential policy preflight capture review recheck source_review reviewer_app reviewer_attest reviewer_verify decide; do
                 case "$step" in
+                  lifecycle) outcome="${LIFECYCLE_OUTCOME:-skipped}" ;;
                   readiness) outcome="${READINESS_OUTCOME:-skipped}" ;;
                   reuse) outcome="${REUSE_OUTCOME:-skipped}" ;;
                   review_credential) outcome="${REVIEW_CREDENTIAL_OUTCOME:-skipped}" ;;
