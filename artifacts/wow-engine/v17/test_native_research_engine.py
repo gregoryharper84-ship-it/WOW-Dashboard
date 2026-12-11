@@ -369,6 +369,9 @@ def test_prop_line_terms_allow_internal_model_training_but_restrict_redistributi
     assert rec["commercial_restrictions"] == [
         "BULK_REDISTRIBUTION_PROHIBITED", "API_KEY_NONTRANSFERABLE"
     ]
+    context_evidence = next(item for item in rec["evidence"] if item["kind"] == "licensed_data_context")
+    assert context_evidence["books"] == ["betmgm", "betrivers"]
+    assert context_evidence["licensed_books_in_scope"] == []
     assert rights.training_permitted(rec) is True
     unverified_scope = rights.assess_source_rights(
         "prop-line:unknown-book-scope", software_spdx=None, terms_text=terms,
