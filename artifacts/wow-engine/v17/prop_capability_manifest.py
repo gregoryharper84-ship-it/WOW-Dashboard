@@ -62,6 +62,7 @@ NBA_FIRST_HALF = "FIRST_HALF"
 BASKETBALL_POINTS_REBOUNDS = "POINTS_REBOUNDS"
 BASKETBALL_POINTS_ASSISTS = "POINTS_ASSISTS"
 BASKETBALL_REBOUNDS_ASSISTS = "REBOUNDS_ASSISTS"
+NFL_TARGETS = "TARGETS"
 NFL_PASSING_YARDS = "PASSING_YARDS"
 NFL_RUSHING_YARDS = "RUSHING_YARDS"
 NFL_RECEIVING_YARDS = "RECEIVING_YARDS"
@@ -362,6 +363,14 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
     ("NFL", NFL_RUSHING_YARDS): _certified("NFL", NFL_RUSHING_YARDS, NFL_PLAYER_PROP_EXPERT, "Validated rolling fitted NFL rushing-yards route; runtime artifact/input/calibration gates remain mandatory."),
     ("NFL", NFL_RECEIVING_YARDS): _certified("NFL", NFL_RECEIVING_YARDS, NFL_PLAYER_PROP_EXPERT, "Validated rolling fitted NFL receiving-yards route; runtime artifact/input/calibration gates remain mandatory."),
     ("NFL", NFL_ANYTIME_TD): _certified("NFL", NFL_ANYTIME_TD, NFL_PLAYER_PROP_EXPERT, "Validated fitted NFL anytime-TD Bernoulli route; runtime artifact/input/calibration gates remain mandatory."),
+    # NFL targets are a distinct opportunity lane. Receptions measure the
+    # outcome; targets measure the opportunity. Neither model certifies the other.
+    ("NFL", NFL_TARGETS): _build_required(
+        "NFL",
+        NFL_TARGETS,
+        blocker="NFL_TARGETS_BUILD_REQUIRED",
+        notes="Exact NFL targets route; a receptions model never certifies targets.",
+    ),
 
     # Fitted research candidates: explicit, nonpublishable until exact-route lifecycle graduation.
     ("NFL", FANTASY_SCORE): _fantasy_candidate("NFL", FANTASY_SCORE, NFL_FANTASY_SCORE_EXPERT, source="services/nfl_dfs_fitted_simulator.py"),
@@ -666,7 +675,7 @@ __all__ = [
     "MLB_PITCHER_STRIKEOUTS", "MLB_PLATE_APPEARANCES", "MLB_PLATE_APPEARANCES_EXPERT",
     "MLB_PITCH_COMPOSITION_EXPERT", "MLB_STRIKES_THROWN", "MLB_STRIKEOUT_EXPERT", "MLB_TOTAL_PITCHES",
     "NBA_FANTASY_SCORE_EXPERT", "NBA_FIRST_HALF", "NBA_FIRST_QUARTER", "NBA_PLAYER_PROP_EXPERT", "NFL_ANYTIME_TD", "NFL_FANTASY_SCORE_EXPERT", "NFL_PASSING_YARDS",
-    "NFL_PLAYER_PROP_EXPERT", "NFL_RECEIVING_YARDS", "NFL_RUSHING_YARDS", "NOT_DECLARED",
+    "NFL_PLAYER_PROP_EXPERT", "NFL_RECEIVING_YARDS", "NFL_RUSHING_YARDS", "NFL_TARGETS", "NOT_DECLARED",
     "PUBLICATION_ALLOWED_LANES", "STAT_ALIASES", "SUPPORTED_HOLD_ONLY", "TEST_ONLY",
     "WNBA_ASSISTS", "WNBA_COMPOSITE_PROP_EXPERT", "WNBA_FANTASY_SCORE_EXPERT", "WNBA_PLAYER_PROP_EXPERT",
     "WNBA_POINTS", "WNBA_REBOUNDS", "WNBA_THREES_MADE", "PropCapability", "declared_prop_lane_manifest",
