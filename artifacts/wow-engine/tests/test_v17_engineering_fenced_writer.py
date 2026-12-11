@@ -306,6 +306,8 @@ def test_database_branch_identity_matches_gateway_incident_and_epoch():
     assert "p_incident_id::text" in sql
     assert "p_epoch::text" in sql
     assert "p_branch ~ ('^wow-engineering/fenced-'" in sql
+    assert "l.branch=p_branch" in sql
+    assert "CREATE OR REPLACE FUNCTION public.wow_engineering_bind_writer_branch(" in sql
     assert "p_branch !~ '^wow-engineering/fenced-[0-9]+-[0-9]+" not in sql
     store, github = Store(), GitHub()
     wrong = replace(make(), branch=make(incident_id=1740).branch)
@@ -371,7 +373,7 @@ def test_review_only_migration_creates_all_columns_referenced_by_cas():
     assert "REVOKE ALL ON public.wow_engineering_closed_writer_epochs FROM service_role;" in sql
     assert "GRANT SELECT ON public.wow_engineering_writer_mutation_intents TO service_role;" in sql
     assert "GRANT SELECT ON public.wow_engineering_closed_writer_epochs TO service_role;" in sql
-    assert sql.count("LANGUAGE plpgsql SECURITY DEFINER\\n SET search_path=pg_catalog".replace("\\n", "\n")) == 3
+    assert sql.count("LANGUAGE plpgsql SECURITY DEFINER\\n SET search_path=pg_catalog".replace("\\n", "\n")) == 4
 
 
 @pytest.mark.parametrize("status", ["DRAINING", "DRAINED", "DENIED"])

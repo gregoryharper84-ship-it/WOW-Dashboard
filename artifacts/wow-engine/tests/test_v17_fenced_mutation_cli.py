@@ -147,6 +147,42 @@ def test_store_not_attested_cannot_be_skipped_with_real_writer(tmp_path):
         deliver(args(receipt(tmp_path)),env,github=Mock())
 
 
+
+def test_mutation_gateway_accepts_only_source_run_bound_lease_receipt(tmp_path):
+    env = context()
+    env.update(
+        GITHUB_WORKFLOW="wow-v17-engineering-mutation-gateway",
+        WOW_ENGINEERING_OWNER_RUN_ID="402222",
+        WOW_ENGINEERING_OWNER_RUN_ATTEMPT="3",
+        WOW_ENGINEERING_SOURCE_RUN_ID="402222",
+        WOW_ENGINEERING_SOURCE_RUN_ATTEMPT="3",
+    )
+    p = receipt(tmp_path, owner="github-actions:402222:3:mutation-gateway")
+    store = Mock()
+    store.begin.return_value = "STARTED"
+    store.confirm.return_value = True
+    github = Mock()
+    github.exact_readback.return_value = True
+    assert deliver(args(p), env, store=store, github=github) == "EXACT_GITHUB_WRITE_CONFIRMED"
+    assert store.begin.call_args.args[0].owner_id == "github-actions:402222:3:mutation-gateway"
+
+
+def test_mutation_gateway_cannot_substitute_a_different_source_run(tmp_path):
+    env = context()
+    env.update(
+        GITHUB_WORKFLOW="wow-v17-engineering-mutation-gateway",
+        WOW_ENGINEERING_OWNER_RUN_ID="402222",
+        WOW_ENGINEERING_OWNER_RUN_ATTEMPT="3",
+        WOW_ENGINEERING_SOURCE_RUN_ID="402223",
+        WOW_ENGINEERING_SOURCE_RUN_ATTEMPT="3",
+    )
+    store = Mock()
+    with pytest.raises(FencingHold, match="UNTRUSTED_ENGINEERING_SOURCE_RUN_IDENTITY"):
+        deliver(args(receipt(tmp_path, owner="github-actions:402222:3:mutation-gateway")),
+                env, store=store, github=Mock())
+    store.begin.assert_not_called()
+
+
 def test_boolean_or_duplicate_lease_receipts_rejected(tmp_path):
     path=receipt(tmp_path)
     path.write_text(json.dumps([
@@ -162,6 +198,8 @@ def test_fenced_writer_and_sql_are_explicitly_codeowned():
     for path in (
         "/artifacts/wow-engine/v17/engineering_fenced_writer.py",
         "/artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py",
+        "/artifacts/wow-engine/v17/engineering_fenced_lease.py",
+        "/artifacts/wow-engine/v17/engineering_fenced_lease_cli.py",
         "/artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql",
     ):
         assert f"{path} {owner}" in text

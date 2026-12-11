@@ -64,11 +64,20 @@ def clean_isolated_rows():
         db.execute("TRUNCATE public.wow_engineering_incident_writer_leases CASCADE")
 
 
+def bind_branch(db, branch, incident=1739, epoch=1, owner=OWNER, group="GLOBAL"):
+    return db.execute(
+        "SELECT public.wow_engineering_bind_writer_branch(%s,%s,%s,%s,%s)",
+        (incident, owner, epoch, group, branch),
+    ).fetchone()[0]["status"]
+
+
 def claim(db, incident=1739, epoch=1, owner=OWNER, group="GLOBAL"):
     db.execute("""INSERT INTO public.wow_engineering_incident_writer_leases
-        (incident_id,owner_id,epoch,lease_group,state,acquired_at,expires_at,updated_at)
-        VALUES (%s,%s,%s,%s,'HELD',clock_timestamp(),clock_timestamp()+interval '1 hour',clock_timestamp())""",
+        (incident_id,owner_id,epoch,lease_group,branch,state,acquired_at,expires_at,updated_at)
+        VALUES (%s,%s,%s,%s,'pending','HELD',clock_timestamp(),clock_timestamp()+interval '1 hour',clock_timestamp())""",
         (incident, owner, epoch, group))
+    branch = f"wow-engineering/fenced-{incident}-{epoch}-12345678"
+    assert bind_branch(db, branch, incident, epoch, owner, group) == "BOUND"
 
 
 def begin(db, *, incident=1739, epoch=1, owner=OWNER, group="GLOBAL", mutation=None, **overrides):
@@ -95,6 +104,39 @@ def confirm(db, mutation):
 def release(db):
     # Exercise the exact UPDATE used by the live legacy release RPC.
     db.execute("UPDATE public.wow_engineering_incident_writer_leases SET state='RELEASED',expires_at=clock_timestamp() WHERE incident_id=1739")
+
+
+
+def test_branch_binding_is_exact_and_immutable_after_pending_mutation():
+    with connection() as db:
+        claim(db)
+        branch = "wow-engineering/fenced-1739-1-12345678"
+        assert bind_branch(db, branch) == "BOUND"
+        assert begin(db) == "STARTED"
+        assert bind_branch(db, "wow-engineering/fenced-1739-1-abcdefgh") == "DENIED"
+        assert bind_branch(db, branch) == "BOUND"
+        assert close(db) == "DRAINING"
+
+
+@pytest.mark.parametrize("branch", [
+    "main",
+    "wow-engineering/fenced-1739-2-12345678",
+    "wow-engineering/fenced-1740-1-12345678",
+    "wow-engineering/fenced-1739-1-short",
+    "wow-engineering/fenced-1739-1-12345678/../main",
+])
+def test_branch_binding_rejects_invalid_epoch_or_branch(branch):
+    with connection() as db:
+        claim(db)
+        assert bind_branch(db, branch) == "DENIED"
+        assert begin(db) == "STARTED"
+
+
+def test_trusted_gateway_role_can_idempotently_bind_branch():
+    with connection() as db:
+        claim(db)
+        db.execute("SET ROLE service_role")
+        assert bind_branch(db, "wow-engineering/fenced-1739-1-12345678") == "BOUND"
 
 
 def test_close_blocks_new_ids_but_allows_pending_readback_confirmation():
@@ -124,6 +166,7 @@ def test_legacy_release_requires_close_and_epoch_cannot_be_reopened():
         with pytest.raises(psycopg.Error, match="WRITER_EPOCH_NOT_MONOTONIC|WRITER_EPOCH_CLOSED"):
             db.execute("UPDATE public.wow_engineering_incident_writer_leases SET state='HELD' WHERE incident_id=1739")
         db.execute("UPDATE public.wow_engineering_incident_writer_leases SET state='HELD', epoch=2, owner_id='github-actions:new-worker',expires_at=clock_timestamp()+interval '1 hour' WHERE incident_id=1739")
+        assert bind_branch(db, "wow-engineering/fenced-1739-2-12345678", owner="github-actions:new-worker", epoch=2) == "BOUND"
         assert begin(db, epoch=2, owner="github-actions:new-worker") == "STARTED"
         assert begin(db) == "DENIED"
 
@@ -242,9 +285,9 @@ def test_writer_rpc_definers_are_attested_and_search_path_pinned():
                 pg_catalog.pg_get_userbyid(p.proowner), p.proconfig
             FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='public' AND p.proname IN
-              ('wow_engineering_begin_writer_mutation','wow_engineering_close_writer_epoch',
-               'wow_engineering_confirm_writer_mutation')""").fetchall()
-        assert len(rows) == 3
+              ('wow_engineering_bind_writer_branch','wow_engineering_begin_writer_mutation',
+               'wow_engineering_close_writer_epoch','wow_engineering_confirm_writer_mutation')""").fetchall()
+        assert len(rows) == 4
         for name, is_definer, owner, settings in rows:
             assert is_definer is True, name
             assert owner == 'postgres', name
@@ -280,4 +323,5 @@ def test_legacy_claim_upsert_checks_actual_incremented_epoch():
           ON CONFLICT (incident_id) DO UPDATE SET
           owner_id=excluded.owner_id,epoch=l.epoch+1,state='HELD',
           expires_at=excluded.expires_at WHERE l.state='RELEASED' OR l.expires_at<=clock_timestamp()""")
+        assert bind_branch(db, "wow-engineering/fenced-1739-2-12345678", owner="github-actions:new-worker", epoch=2) == "BOUND"
         assert begin(db, epoch=2, owner="github-actions:new-worker") == "STARTED"

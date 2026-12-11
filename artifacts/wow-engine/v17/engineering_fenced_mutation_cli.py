@@ -31,8 +31,8 @@ def receipt_identity(path: Path, env: dict) -> tuple[int, str, int, str]:
         owner = row["owner_id"]
         epoch = row["epoch"]
         group = env["WOW_ENGINEERING_LEASE_GROUP"]
-        run = env["GITHUB_RUN_ID"]
-        attempt = env["GITHUB_RUN_ATTEMPT"]
+        run = env.get("WOW_ENGINEERING_OWNER_RUN_ID") or env["GITHUB_RUN_ID"]
+        attempt = env.get("WOW_ENGINEERING_OWNER_RUN_ATTEMPT") or env["GITHUB_RUN_ATTEMPT"]
         if (type(incident) is not int or incident <= 0 or
                 type(epoch) is not int or epoch <= 0 or
                 not isinstance(owner, str) or
@@ -50,10 +50,17 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
     # This can never be invoked as provider-supplied code or on a PR checkout.
     if (env.get("GITHUB_REPOSITORY") != REPO
             or env.get("GITHUB_REF") != "refs/heads/main"
-            or env.get("GITHUB_WORKFLOW") != "wow-v17-engineering-auto-repair"
+            or env.get("GITHUB_WORKFLOW") not in {
+                "wow-v17-engineering-auto-repair",
+                "wow-v17-engineering-mutation-gateway",
+            }
             or env.get("WOW_CAN_EXECUTE") != "false"
             or env.get("WOW_DRY_RUN_ONLY") != "true"):
         raise FencingHold("UNTRUSTED_ENGINEERING_WORKFLOW_CONTEXT")
+    if env.get("GITHUB_WORKFLOW") == "wow-v17-engineering-mutation-gateway":
+        if (env.get("WOW_ENGINEERING_SOURCE_RUN_ID") != env.get("WOW_ENGINEERING_OWNER_RUN_ID")
+                or env.get("WOW_ENGINEERING_SOURCE_RUN_ATTEMPT") != env.get("WOW_ENGINEERING_OWNER_RUN_ATTEMPT")):
+            raise FencingHold("UNTRUSTED_ENGINEERING_SOURCE_RUN_IDENTITY")
     app = env.get("APP_TOKEN", "")
     readonly = env.get("GH_TOKEN", "")
     if not app or not readonly or app == readonly:

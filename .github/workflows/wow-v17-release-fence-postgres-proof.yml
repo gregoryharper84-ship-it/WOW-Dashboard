@@ -20,6 +20,10 @@ on:
       - 'artifacts/wow-engine/v17/test_render_deployment_pointer.py'
       - 'artifacts/wow-engine/v17/engineering_fenced_writer.py'
       - 'artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py'
+      - 'artifacts/wow-engine/v17/engineering_fenced_lease.py'
+      - 'artifacts/wow-engine/v17/engineering_fenced_lease_cli.py'
+      - 'artifacts/wow-engine/tests/test_v17_engineering_fenced_lease.py'
+      - 'artifacts/wow-engine/tests/test_v17_engineering_fenced_lease_cli.py'
       - 'artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql'
       - 'artifacts/wow-engine/tests/test_v17_engineering_fenced_writer.py'
       - 'artifacts/wow-engine/tests/test_v17_fenced_mutation_cli.py'
@@ -154,6 +158,10 @@ jobs:
             artifacts/wow-engine/v17/test_render_deployment_pointer.py \
             artifacts/wow-engine/v17/engineering_fenced_writer.py \
             artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py \
+            artifacts/wow-engine/v17/engineering_fenced_lease.py \
+            artifacts/wow-engine/v17/engineering_fenced_lease_cli.py \
+            artifacts/wow-engine/tests/test_v17_engineering_fenced_lease.py \
+            artifacts/wow-engine/tests/test_v17_engineering_fenced_lease_cli.py \
             artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql \
             artifacts/wow-engine/tests/test_v17_engineering_fenced_writer.py \
             artifacts/wow-engine/tests/test_v17_fenced_mutation_cli.py \
