@@ -1184,6 +1184,7 @@ def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
     posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
     assert len(posted) == 1
     assert posted[0]["payload"]["conclusion"] == "failure"
+    assert posted[0]["payload"]["external_id"] == m.QA_CHECK_POLICY_VERSION
     reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
     assert reads[0]["path"] == f"repos/{REPO}/pulls/7"
     assert reads[0]["token"] == "workflow-read-token"
@@ -2267,7 +2268,8 @@ def test_qa_workflow_end_to_end_publishes_success_with_its_own_token(fake_gh, ev
     posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
     assert len(posted) == 1
     assert posted[0]["args"][:3] == ["api", "--method", "POST"] and posted[0]["args"][3] == f"repos/{REPO}/check-runs"
-    assert posted[0]["payload"] == {"name": m.QA_CHECK, "head_sha": HEAD, "status": "completed", "conclusion": "success",
+    assert posted[0]["payload"] == {"name": m.QA_CHECK, "head_sha": HEAD, "external_id": m.QA_CHECK_POLICY_VERSION,
+                                    "status": "completed", "conclusion": "success",
                                     "output": {"title": decision["title"], "summary": decision["summary"]}}
 
 
@@ -2571,6 +2573,7 @@ def test_provider_failure_publishes_exact_head_qa_app_failure_after_prior_pass(f
     assert len(posted) == 1
     assert posted[0]["payload"]["head_sha"] == HEAD
     assert posted[0]["payload"]["conclusion"] == "failure"
+    assert posted[0]["payload"]["external_id"] == m.QA_CHECK_POLICY_VERSION
 
 
 def test_qa_workflow_resolves_minimal_workflow_run_repositories_against_live_pr(fake_gh):
