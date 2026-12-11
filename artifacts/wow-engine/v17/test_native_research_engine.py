@@ -410,8 +410,7 @@ def test_mlb_stats_api_noncommercial_nonbulk_terms_remain_held():
 def test_nflverse_cc_by_weekly_player_stats_requires_attribution():
     terms = """
     The stats_player release contains player summary statistics created by
-    nflfastR::calculate_stats(). The majority of nflverse-data releases, except FTN data,
-    are licensed CC BY 4.0. FTN charting data is separately licensed CC BY-SA 4.0.
+    nflfastR::calculate_stats() and is licensed CC BY 4.0.
     """
     rec = rights.assess_source_rights(
         "nflverse:nflverse-data:stats_player", software_spdx=None, terms_text=terms,
