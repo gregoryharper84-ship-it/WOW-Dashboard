@@ -1,8 +1,4 @@
-"""Lease lifecycle controller for the protected Engineering mutation gateway.
-
-This module is never loaded by provider agents. It uses the service-role key
-only in the trusted mutation-gateway runner and never performs GitHub writes.
-"""
+"""Lease lifecycle controller for the protected Engineering mutation gateway."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -17,7 +13,7 @@ BRANCH = re.compile(r"^wow-engineering/fenced-([1-9][0-9]*)-([1-9][0-9]*)-([a-z0
 
 
 class SupabaseLeaseController:
-    """Narrow claim/bind/close/release adapter around the existing lease RPCs."""
+    """Narrow claim/bind/close/release adapter around existing lease RPCs."""
 
     def __init__(self, base_url: str, service_role_key: str, expected_project_id: str):
         self.store = SupabaseRpcStore(base_url, service_role_key, expected_project_id)
@@ -25,8 +21,7 @@ class SupabaseLeaseController:
         self.key = self.store.key
 
     def _get(self, table: str, query: dict[str, str]) -> list[dict]:
-        params = urlencode(query)
-        url = f"{self.base_url}/rest/v1/{table}?{params}"
+        url = f"{self.base_url}/rest/v1/{table}?{urlencode(query)}"
         class NoRedirect(HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
@@ -50,8 +45,8 @@ class SupabaseLeaseController:
         try:
             return (int(row["incident_id"]), int(row["epoch"]),
                     str(row["owner_id"]), str(row["lease_group"]))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise FencingHold("WRITER_EPOCH_INVENTORY_INVALID") from exc
+        except (KeyError, TypeError, ValueError):
+            raise FencingHold("WRITER_EPOCH_INVENTORY_INVALID") from None
 
     def _lease_row(self, incident_id: int) -> dict | None:
         rows = self._get("wow_engineering_incident_writer_leases", {
@@ -64,10 +59,7 @@ class SupabaseLeaseController:
         return rows[0] if rows else None
 
     def _closed_rows(self, incident_id: int | None = None) -> list[dict]:
-        query = {
-            "select": "incident_id,epoch,owner_id,lease_group",
-            "limit": "5000",
-        }
+        query = {"select": "incident_id,epoch,owner_id,lease_group", "limit": "5000"}
         if incident_id is not None:
             query["incident_id"] = f"eq.{incident_id}"
         return self._get("wow_engineering_closed_writer_epochs", query)
@@ -76,14 +68,14 @@ class SupabaseLeaseController:
     def _is_expired(row: dict) -> bool:
         try:
             expires = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise FencingHold("WRITER_LEASE_EXPIRY_UNVERIFIED") from exc
+        except (KeyError, TypeError, ValueError):
+            raise FencingHold("WRITER_LEASE_EXPIRY_UNVERIFIED") from None
         if expires.tzinfo is None:
             raise FencingHold("WRITER_LEASE_EXPIRY_UNVERIFIED")
         return expires <= datetime.now(timezone.utc)
 
     def preflight(self) -> dict:
-        """Prove the mutation schema exists using invalid, non-mutating RPC calls."""
+        """Prove the mutation schema and legacy epoch inventory without claiming a lease."""
         try:
             begin = self.store._rpc("wow_engineering_begin_writer_mutation", {
                 "p_mutation_id": "00000000-0000-0000-0000-000000000001",
@@ -123,8 +115,7 @@ class SupabaseLeaseController:
         if len(released) >= 1000 or len(closed) >= 5000:
             raise FencingHold("WRITER_EPOCH_INVENTORY_OVERFLOW")
         closed_keys = {self._closed_key(row) for row in closed}
-        unreconciled = [row for row in released if self._closed_key(row) not in closed_keys]
-        if unreconciled:
+        if any(self._closed_key(row) not in closed_keys for row in released):
             raise FencingHold("WRITER_LEGACY_EPOCHS_NOT_RECONCILED")
         return {"status": "READY", "released_rows": len(released), "closed_epochs": len(closed)}
 
@@ -180,7 +171,8 @@ class SupabaseLeaseController:
         return {
             "incident_id": incident_id, "owner_id": owner_id,
             "epoch": value["epoch"], "lease_group": lease_group,
-            "branch": "pending", "expires_at": value.get("expires_at"), "reused": False,
+            "branch": str(value.get("branch") or "pending"),
+            "expires_at": value.get("expires_at"), "reused": False,
         }
 
     def bind_branch(self, receipt: dict, branch: str) -> dict:

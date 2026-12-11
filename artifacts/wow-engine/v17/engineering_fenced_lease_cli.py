@@ -1,9 +1,4 @@
-"""Trusted CLI for claim/bind/release of a durable writer lease.
-
-The CLI is permitted only in the protected mutation gateway on main. It does
-not grant execution authority and never exposes service-role credentials to an
-implementation provider.
-"""
+"""Trusted CLI for claim/bind/release of a durable writer lease."""
 from __future__ import annotations
 
 import argparse
@@ -26,6 +21,9 @@ def trusted_context(env: dict) -> tuple[str, str]:
     attempt = env.get("WOW_ENGINEERING_OWNER_RUN_ATTEMPT") or env.get("GITHUB_RUN_ATTEMPT", "")
     if not run_id.isdigit() or int(run_id) <= 0 or not attempt.isdigit() or int(attempt) <= 0:
         raise FencingHold("WRITER_OWNER_RUN_IDENTITY_INVALID")
+    if (env.get("WOW_ENGINEERING_SOURCE_RUN_ID") != run_id
+            or env.get("WOW_ENGINEERING_SOURCE_RUN_ATTEMPT") != attempt):
+        raise FencingHold("UNTRUSTED_ENGINEERING_SOURCE_RUN_IDENTITY")
     return run_id, attempt
 
 
@@ -91,7 +89,7 @@ def main() -> None:
             owner = f"github-actions:{run_id}:{attempt}:mutation-gateway"
             row = api.claim(args.incident, owner, group, args.ttl_seconds)
             write_receipt(Path(args.receipt), row)
-            result = {"status": "CLAIMED", "epoch": row["epoch"], "branch": row["branch"]}
+            result = {"status": "CLAIMED", "epoch": row["epoch"]}
         elif args.command == "bind":
             path = Path(args.receipt)
             row = read_receipt(path, env)
