@@ -50,32 +50,24 @@ class _FakeHTTPError(urllib.error.HTTPError):
 
 
 class GithubPrReadWithBackoffTests(unittest.TestCase):
-    def test_retry_after_delta_preferred_over_reset(self):
-        delay = mod.compute_backoff_seconds(
-            headers={"retry-after": "12", "x-ratelimit-reset": "9999999999"},
-            attempt=0,
-            max_sleep_seconds=60,
-        )
+    def test_retry_after_delta_is_honored(self):
+        delay = mod.retry_delay(headers={"retry-after": "12"}, max_sleep_seconds=60)
         self.assertEqual(delay, 12.0)
 
     def test_rate_limit_reset_used_when_retry_after_absent(self):
         now = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
         reset = int(now.timestamp()) + 25
-        delay = mod.compute_backoff_seconds(
-            headers={"x-ratelimit-reset": str(reset)},
-            attempt=0,
+        delay = mod.retry_delay(
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
             max_sleep_seconds=60,
             now=now,
         )
         self.assertEqual(delay, 25.0)
 
-    def test_backoff_is_capped(self):
-        delay = mod.compute_backoff_seconds(
-            headers={"retry-after": "999"},
-            attempt=0,
-            max_sleep_seconds=30,
-        )
-        self.assertEqual(delay, 30.0)
+    def test_wait_over_the_cap_fails_closed_instead_of_retrying_early(self):
+        # The removed variant clamped this to 30 and retried early. The shared
+        # decision refuses it, so the caller keeps its typed failure.
+        self.assertIsNone(mod.retry_delay(headers={"retry-after": "999"}, max_sleep_seconds=30))
 
     def test_read_retries_rate_limit_then_succeeds(self):
         sleeps: list[float] = []
@@ -128,57 +120,16 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
             )
         self.assertEqual(str(ctx.exception), mod.REASON_RATE_LIMITED)
 
-    def test_missing_token_fails_closed_without_explicit_public_read_opt_in(self):
+    def test_missing_token_fails_closed(self):
         with self.assertRaises(RuntimeError) as ctx:
             mod.read_pull_request(repository="owner/repo", pr_number=1, token="")
         self.assertEqual(str(ctx.exception), mod.REASON_TOKEN_MISSING)
-
-    def test_anonymous_public_pr_read_omits_authorization_header(self):
-        observed = {}
-
-        def opener(request, timeout=30):
-            observed["url"] = request.full_url
-            observed["authorization"] = request.get_header("Authorization")
-            observed["method"] = request.get_method()
-            return _FakeResponse({
-                "number": 7,
-                "state": "open",
-                "base": {"ref": "main", "repo": {"full_name": "owner/repo"}},
-                "head": {"sha": "a" * 40},
-            })
-
-        payload = mod.read_pull_request(
-            repository="owner/repo",
-            pr_number=7,
-            token="",
-            allow_anonymous_public_pr_read=True,
-            opener=opener,
-        )
-        self.assertEqual(payload["number"], 7)
-        self.assertEqual(observed["method"], "GET")
-        self.assertEqual(observed["url"], "https://api.github.com/repos/owner/repo/pulls/7")
-        self.assertIsNone(observed["authorization"])
-
-    def test_authenticated_token_is_retained_when_available(self):
-        observed = {}
-
-        def opener(request, timeout=30):
-            observed["authorization"] = request.get_header("Authorization")
-            return _FakeResponse({"number": 1, "state": "open"})
-
-        mod.read_pull_request(
-            repository="owner/repo",
-            pr_number=1,
-            token="least-privilege-token",
-            allow_anonymous_public_pr_read=True,
-            opener=opener,
-        )
-        self.assertEqual(observed["authorization"], "Bearer least-privilege-token")
 
 
     def test_over_budget_rate_limit_does_not_retry_early(self):
         for headers in (
             {"Retry-After":"120"},
+            {"Retry-After":"9999"},
             {"Retry-After":"1","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"9999999999"},
             {"Retry-After":"invalid"},
             {},
@@ -198,10 +149,10 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
     def test_longer_valid_header_controls_retry(self):
         now=datetime(2026,12,9,0,0,tzinfo=timezone.utc)
         reset=str(int(now.timestamp())+8)
-        self.assertEqual(mod.rate_limit_retry_delay(
+        self.assertEqual(mod.retry_delay(
             {"retry-after":"2","x-ratelimit-remaining":"0","x-ratelimit-reset":reset},
             max_sleep_seconds=10,remaining_budget_seconds=20,now=now),8)
-        self.assertIsNone(mod.rate_limit_retry_delay(
+        self.assertIsNone(mod.retry_delay(
             {"retry-after":"2","x-ratelimit-remaining":"0","x-ratelimit-reset":reset},
             max_sleep_seconds=10,remaining_budget_seconds=8,now=now))
 
@@ -214,6 +165,56 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
             mod.read_pull_request(repository="owner/repo",pr_number=1,token="test",
                 opener=opener,sleeper=lambda _:self.fail("unexpected retry"))
         self.assertEqual(calls,["GET"])
+
+    def test_default_bounds_drive_a_real_retry(self):
+        # read_pull_request does not take a clock for the header math, so use a
+        # reset relative to the real clock and allow for the elapsed second.
+        reset = str(int(datetime.now(timezone.utc).timestamp()) + 200)
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}
+        calls = []
+        sleeps = []
+
+        def opener(request, timeout=30):
+            calls.append(request.get_method())
+            if len(calls) == 1:
+                raise _FakeHTTPError(403, "API rate limit exceeded for installation", headers)
+            return _FakeResponse({"number": 1, "head": {"sha": "a" * 40}})
+
+        payload = mod.read_pull_request(
+            repository="owner/repo",
+            pr_number=1,
+            token="test",
+            opener=opener,
+            sleeper=sleeps.append,
+            clock=lambda: 0.0,
+        )
+        self.assertEqual(payload["number"], 1)
+        self.assertEqual(calls, ["GET", "GET"])
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreaterEqual(sleeps[0], 195.0)
+        self.assertLessEqual(sleeps[0], 200.0)
+
+    def test_default_bounds_honor_an_installation_reset(self):
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        reset = str(int(now.timestamp()) + 240)
+        self.assertEqual(
+            mod.retry_delay(
+                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset},
+                max_sleep_seconds=mod.DEFAULT_MAX_SLEEP_SECONDS,
+                remaining_budget_seconds=mod.DEFAULT_TOTAL_BUDGET_SECONDS,
+                now=now,
+            ),
+            240,
+        )
+
+    def test_delay_decision_is_the_shared_one(self):
+        from github_read_backoff import retry_delay
+
+        self.assertIs(mod.retry_delay, retry_delay)
+        # The legacy clamped variant and the local adapter are gone, so the
+        # shared decision is the only place the bounds are applied.
+        self.assertFalse(hasattr(mod, "compute_backoff_seconds"))
+        self.assertFalse(hasattr(mod, "rate_limit_retry_delay"))
 
 if __name__ == "__main__":
     unittest.main()
