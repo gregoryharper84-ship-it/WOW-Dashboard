@@ -7,6 +7,7 @@
 # Files executed or read by governance workflows (changing them changes how the gates decide):
 /artifacts/flask-scoring-api/requirements.txt @gregoryharper84-ship-it
 /artifacts/wow-engine/requirements.txt @gregoryharper84-ship-it
+/artifacts/wow-engine/github_read_backoff.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
