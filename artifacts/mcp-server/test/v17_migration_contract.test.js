@@ -167,6 +167,7 @@ test("Action operation IDs map to the existing V17 backend routes", () => {
   assert.equal(V17_OPERATIONS.scoreV17MultiSportResearchFromScoutEvidence.path, "/v17/research/web-intelligence-fallback/from-scout");
   assert.equal(V17_OPERATIONS.getWowV17PickRequestRunState.path, "/v17/pick-request-runs/{request_id}");
   assert.equal(V17_OPERATIONS.closeWowV17PickRequestRun.path, "/v17/pick-request-runs/{request_id}/close");
+  assert.equal(V17_OPERATIONS.runWowV17ResumablePickRequest.path, "/v17/pick-request-runs/resumable");
   assert.equal(V17_OPERATIONS.scoreLlpV17TeamEvent.target, "llp");
   assert.equal(V17_OPERATIONS.recordWowV17Recommendations.path, "/record-recommendations");
   assert.equal(V17_OPERATIONS.settleWowV17Recommendations.path, "/settle-recommendations");
@@ -390,4 +391,16 @@ test("POST path parameters are interpolated into URL and removed from the JSON b
   });
   assert.equal(observed.url, "https://backend.example/v17/pick-request-runs/run%2Fabc/close");
   assert.deepEqual(observed.body, { closure_code: "CLOSED" });
+});
+
+
+test("LLP full-slate and recommendation tool schemas match the canonical required envelopes", () => {
+  const byName = Object.fromEntries(V17_TOOLS.map((entry) => [entry.name, entry]));
+  assert.deepEqual(byName.runLlpV17FullSlate.inputSchema.required, [
+    "requested_slate_date", "requested_timezone", "lanes", "max_props", "max_team_events", "response_mode",
+  ]);
+  assert.deepEqual(byName.recordLlpV17Recommendations.inputSchema.required, [
+    "research_run_id", "host_identity", "model_identity", "source_type", "rows",
+  ]);
+  assert.deepEqual(byName.settleLlpV17Recommendations.inputSchema.required, ["rows"]);
 });
