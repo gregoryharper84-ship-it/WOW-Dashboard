@@ -192,8 +192,12 @@ def test_secret_sync_request_enters_only_protected_controller_after_durable_arti
     assert "SECRET_ENV_CHANGED_RELEASE_REQUEST_HOLD_NO_DEPLOY" in text
     assert "source_sha != target_sha" in text
     assert sync_workflow.index("Persist typed secret-change release request") < sync_workflow.index(
-        "Dispatch protected Render release controller"
+        "Dispatch governed Render redeploy for the secret change"
     )
+    # The durable request still comes first, then the one writer that runs.
+    assert "gh workflow run wow-v17-required-checks-deploy.yml" in sync_workflow
+    assert "-f force_redeploy=true" in sync_workflow
+    assert "gh workflow run wow-v17-render-production-deploy.yml" not in sync_workflow
 
 
 def test_preflight_distinguishes_blueprint_from_live_render_writer_state():
