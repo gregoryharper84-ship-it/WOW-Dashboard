@@ -36,6 +36,14 @@ specialist blocker (assess() + lane receipt)
   can authorize a source; research only prepares the evidence.
 - A software licence is never read as a data licence. A compilation of third-party sources (ESPN, FotMob,
   Soccerway, ...) is marked `unresolved_upstream_rights`.
+- Explicit source terms can grant internal model-building rights while separately restricting bulk
+  redistribution or API-key transfer. Those non-training restrictions remain recorded and do not by
+  themselves block an evidence-only handoff; all other restrictions and unresolved upstream rights hold.
+- Explicit AI-training and automated-extraction prohibitions override generic public-access or
+  non-commercial heuristics. ESPN/Disney and MLBAM terms remain held absent written authorization.
+- PropLine internal model-building permission is conditional on the exact sportsbook/plan; its
+  bulk-redistribution and API-key restrictions remain in force. The current BetMGM/BetRivers snapshot
+  subset does not establish rights for other books or future captures.
 - Document bodies are stored only when the source's terms permit storage (table check constraint).
 - Research never clears the originating blocker; `remaining_blockers` always contains it.
 - Unverified, stale or conflicting evidence cannot be handed off (table check constraint + factory receiver).
