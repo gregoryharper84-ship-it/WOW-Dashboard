@@ -880,7 +880,7 @@ jobs:
       - name: Enforce mutation safety gate
         id: mutation_gate
         if: >-
-          inputs.build_only != true &&
+          inputs.build_only != true && (
           steps.patch_candidate.outputs.ready == 'true' &&
           steps.triage.outputs.repairable == 'true' &&
           (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
@@ -888,6 +888,7 @@ jobs:
           (steps.triage.outputs.risk == 'R0' ||
            steps.triage.outputs.risk == 'R1' ||
            steps.triage.outputs.risk == 'R2-restorative')
+          )
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
