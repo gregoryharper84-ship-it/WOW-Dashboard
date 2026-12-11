@@ -26,8 +26,10 @@ CAN_EXECUTE = False
 # permanent gate failure. Wait for the advertised reset inside the caller's
 # job budget; an exhausted, malformed or over-budget wait still fails closed.
 DEFAULT_MAX_ATTEMPTS = 5
-DEFAULT_MAX_SLEEP_SECONDS = 300.0
-DEFAULT_TOTAL_BUDGET_SECONDS = 420.0
+DEFAULT_MAX_SLEEP_SECONDS = 240.0
+# Kept under the caller's remaining job time so a long wait still ends in the
+# typed HOLD rather than a job timeout.
+DEFAULT_TOTAL_BUDGET_SECONDS = 300.0
 DEFAULT_FALLBACK_BACKOFF_SECONDS = 2.0
 
 REASON_OK = "GITHUB_PR_READ_OK"

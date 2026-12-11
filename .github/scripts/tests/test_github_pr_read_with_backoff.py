@@ -173,6 +173,31 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
                 opener=opener,sleeper=lambda _:self.fail("unexpected retry"))
         self.assertEqual(calls,["GET"])
 
+    def test_default_bounds_drive_a_real_retry(self):
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        reset = str(int(now.timestamp()) + 200)
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}
+        calls = []
+        sleeps = []
+
+        def opener(request, timeout=30):
+            calls.append(request.get_method())
+            if len(calls) == 1:
+                raise _FakeHTTPError(403, "API rate limit exceeded for installation", headers)
+            return _FakeResponse({"number": 1, "head": {"sha": "a" * 40}})
+
+        payload = mod.read_pull_request(
+            repository="owner/repo",
+            pr_number=1,
+            token="test",
+            opener=opener,
+            sleeper=sleeps.append,
+            clock=lambda: 0.0,
+        )
+        self.assertEqual(payload["number"], 1)
+        self.assertEqual(calls, ["GET", "GET"])
+        self.assertEqual(sleeps, [200.0])
+
     def test_default_bounds_honor_an_installation_reset(self):
         now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
         reset = str(int(now.timestamp()) + 240)
