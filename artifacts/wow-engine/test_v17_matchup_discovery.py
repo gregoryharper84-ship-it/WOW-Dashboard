@@ -198,6 +198,160 @@ def test_nhl_goalie_confirmation_requires_two_distinct_official_providers():
     assert reviewed["prediction_authority"] is False
 
 
+def _goalie_row(**kwargs):
+    base = row(
+        source_class="TEAM_OFFICIAL",
+        value={"home": "HomeStarter", "away": "AwayStarter"},
+    )
+    base["evidence_type"] = "STARTING_GOALIE_STATUS"
+    base.update(kwargs)
+    return base
+
+
+def test_conflicting_goalie_pairs_with_different_subject_scopes_are_quarantined():
+    # Differently scoped subjects must not evade same-tier pair conflict.
+    c = candidate()
+    c["matchup_metric_evidence"] = {
+        "confirmed_starting_goalies": [
+            {**_goalie_row(), "subject_id": "home-scope"},
+            {
+                **_goalie_row(
+                    source_class="LEAGUE_OFFICIAL",
+                    source_id="league-2",
+                    value={"home": "OtherHome", "away": "OtherAway"},
+                ),
+                "subject_id": "away-scope",
+            },
+        ]
+    }
+    report = discover_matchup(c, now=NOW)
+    assert report["review_status"] == "CONFLICT_QUARANTINED"
+    assert report["invalid_or_stale_features"]["confirmed_starting_goalies"] == (
+        "CONFLICT_QUARANTINED"
+    )
+    assert "confirmed_starting_goalies" not in report["screened_features"]
+    assert report["prediction_authority"] is False
+
+
+def test_goalie_source_ids_differing_only_by_case_or_whitespace_are_one_source():
+    c = candidate()
+    c["matchup_metric_evidence"] = {
+        "confirmed_starting_goalies": [
+            _goalie_row(source_id="League-1"),
+            _goalie_row(source_class="LEAGUE_OFFICIAL", source_id="  league-1  "),
+        ]
+    }
+    report = discover_matchup(c, now=NOW)
+    assert report["invalid_or_stale_features"]["confirmed_starting_goalies"] == (
+        "TWO_INDEPENDENT_OFFICIAL_GOALIE_SOURCES_REQUIRED"
+    )
+    assert "confirmed_starting_goalies" not in report["screened_features"]
+
+
+def test_boolean_and_placeholder_goalie_identities_never_confirm_starters():
+    for bad in (
+        {"home": True, "away": True},
+        {"home": "TBD", "away": "unknown"},
+        {"home": 0, "away": False},
+        {"home": "n/a", "away": "AwayStarter"},
+    ):
+        c = candidate()
+        c["matchup_metric_evidence"] = {
+            "confirmed_starting_goalies": [
+                _goalie_row(value=bad),
+                _goalie_row(
+                    source_class="LEAGUE_OFFICIAL",
+                    source_id="league-2",
+                    value=bad,
+                ),
+            ]
+        }
+        report = discover_matchup(c, now=NOW)
+        assert "confirmed_starting_goalies" not in report["screened_features"]
+        assert report["invalid_or_stale_features"]["confirmed_starting_goalies"] == (
+            "TWO_INDEPENDENT_OFFICIAL_GOALIE_SOURCES_REQUIRED"
+        )
+
+
+def test_numeric_and_nested_goalie_identities_screen_when_two_official_sources_agree():
+    for values in (
+        {"home": 8471234, "away": 8479999},
+        {
+            "home": {"player_id": 1, "name": "A"},
+            "away": {"goalie_id": 2, "name": "B"},
+        },
+    ):
+        c = candidate()
+        c["matchup_metric_evidence"] = {
+            "confirmed_starting_goalies": [
+                _goalie_row(value=values),
+                _goalie_row(
+                    source_class="LEAGUE_OFFICIAL",
+                    source_id="league-2",
+                    value=values,
+                ),
+            ]
+        }
+        report = discover_matchup(c, now=NOW)
+        assert "confirmed_starting_goalies" in report["screened_features"]
+        assert report["prediction_authority"] is False
+
+
+def test_cross_shape_and_casing_goalie_identities_agree_after_normalization():
+    # Raw JSON differs; canonical identity must still dual-source screen.
+    for left, right in (
+        (
+            {"home": "Shesterkin", "away": "AwayStarter"},
+            {"home": "shesterkin", "away": " AwayStarter "},
+        ),
+        (
+            {"home": 8471234, "away": 8479999},
+            {
+                "home": {"player_id": 8471234},
+                "away": {"player_id": 8479999},
+            },
+        ),
+    ):
+        c = candidate()
+        c["matchup_metric_evidence"] = {
+            "confirmed_starting_goalies": [
+                _goalie_row(value=left),
+                _goalie_row(
+                    source_class="LEAGUE_OFFICIAL",
+                    source_id="league-2",
+                    value=right,
+                ),
+            ]
+        }
+        report = discover_matchup(c, now=NOW)
+        assert "confirmed_starting_goalies" in report["screened_features"], (
+            left, right, report.get("invalid_or_stale_features")
+        )
+        assert report["review_status"] != "CONFLICT_QUARANTINED"
+        assert report["prediction_authority"] is False
+
+
+def test_unresolved_nested_goalie_identity_shape_disagreement_holds_closed():
+    # player_id vs name-only shapes remain distinct pending canonical resolver.
+    c = candidate()
+    c["matchup_metric_evidence"] = {
+        "confirmed_starting_goalies": [
+            _goalie_row(value={"home": {"player_id": 1}, "away": {"player_id": 2}}),
+            _goalie_row(
+                source_class="LEAGUE_OFFICIAL",
+                source_id="league-2",
+                value={"home": {"name": "A"}, "away": {"name": "B"}},
+            ),
+        ]
+    }
+    report = discover_matchup(c, now=NOW)
+    assert "confirmed_starting_goalies" not in report["screened_features"]
+    assert report["invalid_or_stale_features"]["confirmed_starting_goalies"] == (
+        "CONFLICT_QUARANTINED"
+    )
+    assert report["prediction_authority"] is False
+
+
 def test_shared_registered_sport_bridge_adds_audit_without_changing_scorer(monkeypatch):
     from v17 import team_event_bridge_runtime as bridge
     from v17 import team_event_request_runtime as runtime
