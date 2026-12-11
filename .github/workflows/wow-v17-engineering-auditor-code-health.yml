@@ -50,30 +50,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python -m unittest discover -s .github/scripts/tests -p test_github_pr_read_with_backoff.py -q
 
-      - name: Mint least-privilege PR-read App token
-        # github.token shares one installation API allowance with sibling
-        # workflows; exhausted allowance surfaced as LIFECYCLE_PR_READ_FAILED
-        # via HTTP 403 "API rate limit exceeded for installation". Prefer a
-        # dedicated App read identity (contents/pull-requests/checks:read only).
-        # Mint failure falls back to github.token; exhausted retries still fail
-        # closed.
-        if: github.event_name == 'pull_request'
-        id: pr_read
-        continue-on-error: true
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
-        with:
-          app-id: ${{ vars.WOW_QA_APP_ID }}
-          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
-          repositories: WOW-Dashboard
-          permission-contents: read
-          permission-pull-requests: read
-          permission-checks: read
-
       - name: Enforce lifecycle change-class boundary
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.pr_read.outputs.token || github.token }}
+          GH_TOKEN: ''
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -88,6 +69,7 @@ jobs:
           if ! python .github/scripts/github_pr_read_with_backoff.py \
               --repository "$GITHUB_REPOSITORY" \
               --pr-number "$PR_NUMBER" \
+              --allow-anonymous-public-read \
               --output "$live_path"; then
             reason=$(jq -r '.reason // "GITHUB_PR_READ_HTTP_FAILED"' "$live_path")
             if [ "$reason" = "GITHUB_PR_READ_RATE_LIMITED" ]; then
