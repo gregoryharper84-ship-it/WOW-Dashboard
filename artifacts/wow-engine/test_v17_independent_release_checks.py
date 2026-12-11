@@ -1233,7 +1233,7 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
     steps = {step["name"]: step for step in workflow["jobs"]["qa"]["steps"]}
     assert "--neutral-superseded" in steps["Resolve one exact-head QA target"]["run"]
     assert "QA_SOURCE_PR_HEAD_SUPERSEDED" in steps["Resolve one exact-head QA target"]["run"]
-    assert "--qa-app-id \"$QA_APP_ID\"" in steps["Resolve one exact-head QA target"]["run"]
+    assert "--qa-app-id \"${QA_APP_ID:-}\"" in steps["Resolve one exact-head QA target"]["run"]
     assert steps["Mint least-privilege QA read token"]["id"] == "read_app"
     assert steps["Mint least-privilege QA read token"]["with"]["permission-actions"] == "read"
     assert steps["Resolve one exact-head QA target"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"

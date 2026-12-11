@@ -140,7 +140,7 @@ jobs:
           # State-gated for every event: a proved closed, moved or draft exact head
           # resolves neutral (QA_SOURCE_PR_HEAD_SUPERSEDED / QA_SOURCE_PR_CLOSED /
           # QA_SOURCE_PR_DRAFT), so no check is published and absence still blocks.
-          resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" "${selector[@]}" --neutral-superseded --qa-app-id "$QA_APP_ID")
+          resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" "${selector[@]}" --neutral-superseded --qa-app-id "${QA_APP_ID:-}")
           if [ "$(jq -r '.disposition // empty' <<<"$resolved")" = "neutral" ]; then
             echo "::notice::$(jq -r .reason <<<"$resolved"): no QA check published."
             exit 0
