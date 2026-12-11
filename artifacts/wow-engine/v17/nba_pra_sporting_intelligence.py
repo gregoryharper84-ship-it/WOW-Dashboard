@@ -12,6 +12,8 @@ from __future__ import annotations
 from statistics import mean, pstdev
 from typing import Any, Mapping, Sequence
 
+from v17.basketball_pra_context_research import build_basketball_pra_context_pack
+
 CAN_EXECUTE = False
 VERSION = "WOW_NBA_PRA_SPORTING_INTELLIGENCE_V1"
 PROBABILITY_AUTHORITY = "CONTROLLING_SPECIALIST_ONLY"
@@ -678,6 +680,12 @@ def build_sporting_intelligence_pack(bundle: Mapping[str, Any]) -> dict[str, Any
         )
     )
     layers["points_rebounds_assists_covariance"] = build_pra_covariance_layer(games)
+
+    # Optional cross-league context contract; absent inputs preserve legacy callers.
+    basketball_context = payload.get("basketball_context")
+    if isinstance(basketball_context, Mapping):
+        context_pack = build_basketball_pra_context_pack(basketball_context, expected_league="NBA")
+        layers.update(context_pack["layers"])
 
     # Identity / schedule layers are caller-affirmed when bundle marks them complete.
     if payload.get("player_identity_verified") is True and payload.get("exact_pra_line_verified") is True:
