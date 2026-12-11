@@ -149,6 +149,53 @@ CREATE TRIGGER wow_engineering_atomic_group_fence
  BEFORE INSERT OR UPDATE OR DELETE ON public.wow_engineering_incident_writer_leases
  FOR EACH ROW EXECUTE FUNCTION public.wow_engineering_enforce_lease_fence();
 
+
+-- Bind the branch only after the atomic lease claim returns its epoch. This
+-- avoids predicting an epoch with a racy read before claim_writer_lease().
+CREATE OR REPLACE FUNCTION public.wow_engineering_bind_writer_branch(
+ p_incident_id bigint,p_owner_id text,p_epoch bigint,p_lease_group text,p_branch text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+ SET search_path=pg_catalog AS $$
+DECLARE l public.wow_engineering_incident_writer_leases%rowtype;
+BEGIN
+ IF (p_incident_id>0 AND p_epoch>0
+     AND p_owner_id ~ '^[A-Za-z0-9:._/-]+$' AND length(p_owner_id) BETWEEN 8 AND 256
+     AND p_lease_group ~ '^(GLOBAL|P0_[A-Z0-9_]+)$'
+     AND p_branch ~ ('^wow-engineering/fenced-' || p_incident_id::text ||
+                     '-' || p_epoch::text || '-[a-z0-9-]{8,64}$')
+     AND length(p_branch)<=150) IS NOT TRUE THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ PERFORM pg_catalog.pg_advisory_xact_lock(901734,1739);
+ SELECT * INTO l FROM public.wow_engineering_incident_writer_leases
+ WHERE incident_id=p_incident_id FOR UPDATE;
+ IF (l.incident_id=p_incident_id AND l.owner_id=p_owner_id AND l.epoch=p_epoch
+     AND l.lease_group=p_lease_group AND l.state='HELD'
+     AND l.expires_at>clock_timestamp()) IS NOT TRUE THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.wow_engineering_closed_writer_epochs c
+            WHERE c.incident_id=p_incident_id AND c.epoch>=p_epoch) THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ IF l.branch=p_branch THEN
+   RETURN jsonb_build_object('status','BOUND','branch',p_branch);
+ END IF;
+ IF l.branch NOT IN ('','pending') OR EXISTS (
+      SELECT 1 FROM public.wow_engineering_writer_mutation_intents m
+      WHERE m.incident_id=p_incident_id AND m.state='PENDING') THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ UPDATE public.wow_engineering_incident_writer_leases
+ SET branch=p_branch,updated_at=clock_timestamp()
+ WHERE incident_id=p_incident_id AND owner_id=p_owner_id AND epoch=p_epoch
+   AND lease_group=p_lease_group AND state='HELD' AND branch IN ('','pending');
+ IF NOT FOUND THEN
+   RETURN jsonb_build_object('status','DENIED');
+ END IF;
+ RETURN jsonb_build_object('status','BOUND','branch',p_branch);
+END $$;
+
 CREATE OR REPLACE FUNCTION public.wow_engineering_begin_writer_mutation(
  p_mutation_id uuid, p_incident_id bigint, p_owner_id text, p_epoch bigint,
  p_lease_group text, p_operation text, p_branch text, p_sha text, p_digest text,
@@ -196,7 +243,7 @@ BEGIN
  END IF;
  IF (l.incident_id=p_incident_id AND l.owner_id=p_owner_id AND l.epoch=p_epoch
     AND l.lease_group=p_lease_group AND l.state='HELD'
-    AND l.expires_at>clock_timestamp()) IS NOT TRUE THEN
+    AND l.branch=p_branch AND l.expires_at>clock_timestamp()) IS NOT TRUE THEN
    RETURN jsonb_build_object('status','DENIED');
  END IF;
  IF EXISTS (SELECT 1 FROM public.wow_engineering_closed_writer_epochs c
@@ -284,6 +331,8 @@ REVOKE ALL ON FUNCTION public.wow_engineering_enforce_lease_fence() FROM PUBLIC,
 REVOKE ALL ON FUNCTION public.wow_engineering_preserve_closed_epoch() FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.wow_engineering_close_writer_epoch(bigint,text,bigint,text) TO service_role;
+REVOKE ALL ON FUNCTION public.wow_engineering_bind_writer_branch(bigint,text,bigint,text,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.wow_engineering_bind_writer_branch(bigint,text,bigint,text,text) TO service_role;
 REVOKE ALL ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
 REVOKE ALL ON FUNCTION public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean) TO service_role;
@@ -297,6 +346,7 @@ DO $wow_owner_guard$
 DECLARE f regprocedure;
 BEGIN
  FOREACH f IN ARRAY ARRAY[
+  'public.wow_engineering_bind_writer_branch(bigint,text,bigint,text,text)'::regprocedure,
   'public.wow_engineering_begin_writer_mutation(uuid,bigint,text,bigint,text,text,text,text,text,bigint,text,boolean)'::regprocedure,
   'public.wow_engineering_close_writer_epoch(bigint,text,bigint,text)'::regprocedure,
   'public.wow_engineering_confirm_writer_mutation(uuid,bigint,text,bigint,text)'::regprocedure
