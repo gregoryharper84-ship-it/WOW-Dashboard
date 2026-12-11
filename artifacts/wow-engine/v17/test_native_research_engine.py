@@ -413,6 +413,7 @@ def test_disney_espn_terms_explicitly_hold_ai_training_and_automated_extraction(
     assert rec["storage_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
     assert rec["model_training_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
     assert rec["automated_acquisition_permitted"] == "NO"
+    assert rec["research_access"] == "TERMS_RESTRICTED"
     assert "AI_TRAINING_TESTING_BENCHMARKING_VALIDATION_PROHIBITED" in rec["commercial_restrictions"]
     assert "AUTOMATED_EXTRACTION_PROHIBITED" in rec["commercial_restrictions"]
     assert rights.training_permitted(rec) is False
