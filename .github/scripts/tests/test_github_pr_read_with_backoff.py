@@ -128,10 +128,52 @@ class GithubPrReadWithBackoffTests(unittest.TestCase):
             )
         self.assertEqual(str(ctx.exception), mod.REASON_RATE_LIMITED)
 
-    def test_missing_token_fails_closed(self):
+    def test_missing_token_fails_closed_without_explicit_public_read_opt_in(self):
         with self.assertRaises(RuntimeError) as ctx:
             mod.read_pull_request(repository="owner/repo", pr_number=1, token="")
         self.assertEqual(str(ctx.exception), mod.REASON_TOKEN_MISSING)
+
+    def test_anonymous_public_pr_read_omits_authorization_header(self):
+        observed = {}
+
+        def opener(request, timeout=30):
+            observed["url"] = request.full_url
+            observed["authorization"] = request.get_header("Authorization")
+            observed["method"] = request.get_method()
+            return _FakeResponse({
+                "number": 7,
+                "state": "open",
+                "base": {"ref": "main", "repo": {"full_name": "owner/repo"}},
+                "head": {"sha": "a" * 40},
+            })
+
+        payload = mod.read_pull_request(
+            repository="owner/repo",
+            pr_number=7,
+            token="",
+            allow_anonymous_public_pr_read=True,
+            opener=opener,
+        )
+        self.assertEqual(payload["number"], 7)
+        self.assertEqual(observed["method"], "GET")
+        self.assertEqual(observed["url"], "https://api.github.com/repos/owner/repo/pulls/7")
+        self.assertIsNone(observed["authorization"])
+
+    def test_authenticated_token_is_retained_when_available(self):
+        observed = {}
+
+        def opener(request, timeout=30):
+            observed["authorization"] = request.get_header("Authorization")
+            return _FakeResponse({"number": 1, "state": "open"})
+
+        mod.read_pull_request(
+            repository="owner/repo",
+            pr_number=1,
+            token="least-privilege-token",
+            allow_anonymous_public_pr_read=True,
+            opener=opener,
+        )
+        self.assertEqual(observed["authorization"], "Bearer least-privilege-token")
 
 
     def test_over_budget_rate_limit_does_not_retry_early(self):
