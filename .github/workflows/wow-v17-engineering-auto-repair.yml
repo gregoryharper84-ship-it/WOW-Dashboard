@@ -156,11 +156,16 @@ jobs:
           fi
           inventory=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces '
             if length == 0 or any(.[]; type != "array") then error("invalid PR inventory") else add end')
-          candidates=$(jq -c --arg repo "$GITHUB_REPOSITORY" '
+          # Rotate bounded read-only candidate scans on each controller run.
+          # Stable inventory cannot starve solely because a PR number is old.
+          rotation="${GITHUB_RUN_NUMBER:-0}"
+          [[ "$rotation" =~ ^(0|[1-9][0-9]{0,14})$ ]] || { echo "::error::SYNC_SCAN_ROTATION_INVALID"; exit 1; }
+          candidates=$(jq -c --arg repo "$GITHUB_REPOSITORY" --argjson rotation "$rotation" '
+              def rotate($n): if length == 0 then . else ($n % length) as $i | .[$i:] + .[:$i] end;
               map(select(.user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
                 .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
                 (.head.ref | startswith("wow-engineering/exact-replay-")) and .auto_merge == null and
-                (.number | type == "number" and . > 0 and . == floor))) | sort_by(.number) | reverse | .[:3] | map(.number)
+                (.number | type == "number" and . > 0 and . == floor))) | sort_by(.number) | reverse | rotate($rotation) | .[:3] | map(.number)
             ' <<<"$inventory")
           for pr_number in $(jq -r '.[]' <<<"$candidates"); do
             detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
@@ -192,7 +197,8 @@ jobs:
           # Existing protected candidates may need sync without ordinary auto-merge.
           # Read-only selection; the protected sync workflow independently repeats
           # the exact-head evidence check before acquiring its App token.
-          other=$(jq -c --arg repo "$GITHUB_REPOSITORY" '
+          other=$(jq -c --arg repo "$GITHUB_REPOSITORY" --argjson rotation "$rotation" '
+            def rotate($n): if length == 0 then . else ($n % length) as $i | .[$i:] + .[:$i] end;
             map(select(.state == "open" and .draft == false and .auto_merge == null and
               .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
               (.user.login | type == "string" and length > 0) and
@@ -200,7 +206,7 @@ jobs:
               (.head.sha | type == "string" and test("^[0-9a-f]{40}$")) and
               (.number | type == "number" and . > 0 and . == floor) and
               ((.user.login != "wow-engineering[bot]") or (.head.ref | startswith("wow-engineering/exact-replay-") | not)))) |
-              sort_by(.number) | reverse | .[:6] | map({number, author: .user.login, sha: .head.sha, ref: .head.ref})' <<<"$inventory")
+              sort_by(.number) | reverse | rotate($rotation) | .[:6] | map({number, author: .user.login, sha: .head.sha, ref: .head.ref})' <<<"$inventory")
           while IFS= read -r candidate; do
             [ -n "$candidate" ] || continue
             pr_number=$(jq -r '.number' <<<"$candidate")
