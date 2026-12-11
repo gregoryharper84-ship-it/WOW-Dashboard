@@ -630,3 +630,86 @@ def test_maintenance_blocks_invalid_candidate_before_persistence(monkeypatch):
     assert result["blocked_stage"] == "CANDIDATE_PREFLIGHT"
     assert result["detail"]["code"] == "NHL_CANDIDATE_PARTITION_MISMATCH"
     assert db.rows == {}
+
+
+def _forward_receipt():
+    return {
+        "schema_version": "V17_FORWARD_EVIDENCE_RECEIPT_V1", "status": "FORWARD_EVIDENCE_UPDATED",
+        "captured": 4, "duplicate": 1, "settled": 3, "registration_id": "reg-1",
+        "bound_calibrator": {"status": "ACTIVE", "bound_calibrator_id": "NHL_SELECTED_WILSON_LB_V1", "_bins": [1]},
+        "holdout_replay": {"status": "ACTIVE", "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1"},
+        "scorecard": {
+            "graded_rows": [{"x": 1}],
+            "certification_gate": {"status": "PASS", "graded_n": 1262, "brier": 0.247, "log_loss": 0.688,
+                                   "blockers": [], "minimum_forward_required": 50,
+                                   "holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0,
+                                   "holdout_replay_full_n": 1226, "holdout_replay_resolver_status": "ACTIVE",
+                                   "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1",
+                                   "holdout_replay_check": {"status": "PASS", "graded_n": 1226, "brier": 0.2477},
+                                   "live_check": {"status": "FAIL", "graded_n": 36, "minimum_forward_required": 50}},
+        },
+        "probability_publishable": False, "can_execute": False,
+    }
+
+
+def test_forward_evidence_log_summary_keeps_gate_and_drops_rows():
+    out = maintenance.forward_evidence_log_summary(_forward_receipt())
+    assert out["status"] == "FORWARD_EVIDENCE_UPDATED" and out["captured"] == 4
+    assert out["certification_gate"]["status"] == "PASS" and out["certification_gate"]["graded_n"] == 1262
+    assert out["holdout_replay_check"]["status"] == "PASS"
+    assert out["scorecard"] == {"holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0,
+                                "holdout_replay_full_n": 1226, "holdout_replay_resolver_status": "ACTIVE",
+                                "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1"}
+    assert out["live_check"]["graded_n"] == 36 and out["live_check"]["status"] == "FAIL"
+    assert out["bound_calibrator"] == {"status": "ACTIVE", "bound_calibrator_id": "NHL_SELECTED_WILSON_LB_V1"}
+    assert "graded_rows" not in str(out) and "_bins" not in str(out)
+    assert out["can_execute"] is False and out["probability_publishable"] is False
+    assert maintenance.forward_evidence_log_summary(None)["status"] == "RECEIPT_NOT_A_DICT"
+
+
+def test_route_logs_forward_evidence_summary_without_changing_response(monkeypatch, caplog):
+    import logging
+    from fastapi.testclient import TestClient
+    import v17.forward_evidence_adapters as adapters
+
+    monkeypatch.setattr(maintenance, "run_nhl_model_maintenance", lambda db: {"status": "OK"})
+    monkeypatch.setattr(adapters, "nhl_forward_evidence_after_maintenance", lambda db: _forward_receipt())
+    app = FastAPI()
+    maintenance.install_nhl_model_maintenance_route(app, auth_dependency=lambda: None, db_client_fn=lambda: object())
+    with caplog.at_level(logging.WARNING, logger="wow.v17.nhl_model_maintenance"):
+        response = TestClient(app).post("/internal/v17/nhl-model-maintenance")
+    assert response.status_code == 200
+    assert response.json()["forward_evidence"]["scorecard"]["certification_gate"]["status"] == "PASS"
+    lines = [r.getMessage() for r in caplog.records if "WOW_V17_NHL_FORWARD_EVIDENCE" in r.getMessage()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0].split(" ", 1)[1])
+    assert payload["certification_gate"]["graded_n"] == 1262 and payload["can_execute"] is False
+
+
+def test_forward_evidence_summary_nested_gate_is_authoritative():
+    receipt = _forward_receipt()
+    card = receipt["scorecard"]
+    card.update(holdout_replay_n=99999, holdout_replay_check={"status": "PASS"})
+    gate = card["certification_gate"]
+    gate["holdout_replay_check"].update(status="FAIL", blockers=["REPLAY_FAILED"], _bins=[1])
+    gate["holdout_replay_overlap_excluded"] = 5
+    out = maintenance.forward_evidence_log_summary(receipt)
+    assert out["scorecard"]["holdout_replay_n"] == 1226
+    assert out["scorecard"]["holdout_replay_overlap_excluded"] == 5
+    assert out["holdout_replay_check"]["status"] == "FAIL"
+    assert out["holdout_replay_check"]["blockers"] == ["REPLAY_FAILED"]
+    assert "_bins" not in str(out)
+    assert out["can_execute"] is False and out["probability_publishable"] is False
+
+
+def test_forward_evidence_summary_does_not_invent_missing_gate_or_replay():
+    receipt = _forward_receipt()
+    gate = receipt["scorecard"]["certification_gate"]
+    del gate["holdout_replay_check"]
+    del gate["holdout_replay_n"]
+    out = maintenance.forward_evidence_log_summary(receipt)
+    assert "holdout_replay_check" not in out and "holdout_replay_n" not in out["scorecard"]
+    receipt["scorecard"] = {"holdout_replay_n": 1226, "holdout_replay_check": {"status": "PASS"}}
+    out = maintenance.forward_evidence_log_summary(receipt)
+    assert "scorecard" not in out and "holdout_replay_check" not in out
+    assert out["can_execute"] is False
