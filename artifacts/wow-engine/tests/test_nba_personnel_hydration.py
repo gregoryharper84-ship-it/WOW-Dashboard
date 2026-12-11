@@ -485,8 +485,25 @@ def test_assemble_hydration_with_authorized_personnel_and_fail_closed_fallback()
     }
 
 
+@pytest.fixture
+def isolated_install_state(monkeypatch):
+    monkeypatch.setattr(
+        install_mod,
+        "_INSTALL_STATE",
+        {
+            "installed": False,
+            "personnel_authorized": False,
+            "reason": "NBA_SERVER_HYDRATION_NOT_INSTALLED",
+            "can_execute": False,
+        },
+    )
+    monkeypatch.setattr(install_mod, "_BOUND_EVENT_API", None)
+
+
 @pytest.mark.parametrize("personnel_val", [None, "", "false", "TRUE", "1", "yes", "true "])
-def test_install_without_personnel_env_never_sets_lineup_source_authorized(monkeypatch, personnel_val):
+def test_install_without_personnel_env_never_sets_lineup_source_authorized(
+    monkeypatch, personnel_val, isolated_install_state
+):
     monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
     if personnel_val is None:
         monkeypatch.delenv(install_mod.PERSONNEL_AUTHORIZATION_ENV, raising=False)
@@ -504,7 +521,7 @@ def test_install_without_personnel_env_never_sets_lineup_source_authorized(monke
     assert nba_lineup_source_bound(api) is False
 
 
-def test_install_personnel_env_alone_without_scoreboard_env_is_dormant(monkeypatch):
+def test_install_personnel_env_alone_without_scoreboard_env_is_dormant(monkeypatch, isolated_install_state):
     monkeypatch.delenv(install_mod.AUTHORIZATION_ENV, raising=False)
     monkeypatch.setenv(install_mod.PERSONNEL_AUTHORIZATION_ENV, "true")
 
@@ -516,7 +533,7 @@ def test_install_personnel_env_alone_without_scoreboard_env_is_dormant(monkeypat
     assert nba_lineup_source_bound(api) is False
 
 
-def test_install_with_both_env_grants_binds_lineup_source_and_rechecks_per_call(monkeypatch):
+def test_install_with_both_env_grants_binds_lineup_source_and_rechecks_per_call(monkeypatch, isolated_install_state):
     monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
     monkeypatch.setenv(install_mod.PERSONNEL_AUTHORIZATION_ENV, "true")
 

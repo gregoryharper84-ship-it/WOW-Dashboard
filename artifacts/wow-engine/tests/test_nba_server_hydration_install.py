@@ -28,6 +28,24 @@ PACKAGE = {"status": "PASS", "sport": "NBA", "official_event_id": "espn-40199999
 HTTP_DATE = "Tue, 01 Dec 2026 22:00:00 GMT"
 
 
+@pytest.fixture(autouse=True)
+def _reset_nba_hydration_install_state():
+    def _clear():
+        install_mod._INSTALL_STATE.update(
+            {
+                "installed": False,
+                "personnel_authorized": False,
+                "reason": "NBA_SERVER_HYDRATION_NOT_INSTALLED",
+                "can_execute": False,
+            }
+        )
+        install_mod._BOUND_EVENT_API = None
+
+    _clear()
+    yield
+    _clear()
+
+
 def _body() -> bytes:
     comp = {"id": "401999999", "date": TIP.isoformat(), "status": {"type": {"state": "pre", "completed": False}},
             "competitors": [{"homeAway": "home", "team": {"id": "1"}}, {"homeAway": "away", "team": {"id": "2"}}]}
@@ -111,6 +129,8 @@ def test_install_binds_server_producer_with_server_dependencies(monkeypatch):
     db, api, req = object(), SimpleNamespace(), SimpleNamespace(official_event_id="espn-1")
     out = install_mod.install_nba_server_hydration(api, db_client_fn=lambda: db)
     assert out == {"installed": True, "producer": "v17.nba_server_hydration.hydrate_nba_features", "can_execute": False}
+    assert install_mod.nba_server_hydration_installed() is True
+    assert install_mod.nba_server_hydration_install_state()["reason"] == "NBA_SERVER_HYDRATION_INSTALLED"
     assert api.hydrate_nba_features(req) == "hydrated"
     assert seen == {"db": db, "req": req, "source_authorized": True, "load_capture": load_nba_scoreboard_capture}
     # The grant is re-read per call: revoking it disables the producer without a restart.
@@ -119,12 +139,96 @@ def test_install_binds_server_producer_with_server_dependencies(monkeypatch):
     assert seen["source_authorized"] is False
 
 
+def test_install_state_drives_bridge_health_hydration_blocker(monkeypatch):
+    from v17 import team_event_bridge_runtime as bridges
+
+    monkeypatch.setattr(bridges, "TEAM_EVENT_BRIDGES", dict(bridges.TEAM_EVENT_BRIDGES))
+    assert bridges._register_nba_bridge_if_available() is True
+    blocked = bridges.team_event_bridge_health()["NBA"]
+    assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" in blocked["readiness_blockers"]
+    assert blocked["request_scoring_path_ready"] is False
+
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.setattr(
+        install_mod,
+        "hydrate_nba_features",
+        lambda *a, **k: {"status": "unused"},
+    )
+    out = install_mod.install_nba_server_hydration(SimpleNamespace(), db_client_fn=lambda: object())
+    assert out["installed"] is True
+    ready = bridges.team_event_bridge_health()["NBA"]
+    assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" not in ready["readiness_blockers"]
+    # Certification may still hold request_scoring_path_ready false via the
+    # readiness overlay; hydration itself must no longer be the blocker.
+    assert ready["can_execute"] is False
+    if ready.get("hydration_dependency_satisfied") is not None:
+        assert ready["hydration_dependency_satisfied"] is True
+
+
 def test_install_never_overwrites_an_existing_producer(monkeypatch):
     monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
     existing = lambda req: "existing"
     api = SimpleNamespace(hydrate_nba_features=existing)
     assert install_mod.install_nba_server_hydration(api, db_client_fn=lambda: None)["installed"] is False
     assert api.hydrate_nba_features is existing
+
+
+def test_process_local_install_flag_does_not_accept_foreign_producer_on_second_api(monkeypatch):
+    """PR #3036 regression: installed=True must not bless an unrelated callable."""
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.setattr(
+        install_mod,
+        "hydrate_nba_features",
+        lambda *a, **k: {"status": "owned"},
+    )
+    api_one = SimpleNamespace()
+    first = install_mod.install_nba_server_hydration(api_one, db_client_fn=lambda: object())
+    assert first["installed"] is True
+    assert install_mod.nba_server_hydration_installed() is True
+    assert getattr(api_one.hydrate_nba_features, install_mod._PRODUCER_MARK, False) is True
+
+    foreign = lambda req: "foreign"
+    api_two = SimpleNamespace(hydrate_nba_features=foreign)
+    second = install_mod.install_nba_server_hydration(api_two, db_client_fn=lambda: object())
+    assert second == {
+        "installed": False,
+        "reason": "NBA_HYDRATION_PRODUCER_IDENTITY_MISMATCH",
+        "can_execute": False,
+    }
+    assert api_two.hydrate_nba_features is foreign
+    # Original binding remains the process-owned producer.
+    assert install_mod.nba_server_hydration_installed() is True
+    assert api_one.hydrate_nba_features is not foreign
+
+
+def test_same_api_reentry_and_grant_revocation_keep_identity(monkeypatch):
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    seen = {}
+
+    def fake_hydrate(db, req, *, source_authorized, load_capture):
+        seen["source_authorized"] = source_authorized
+        return "hydrated"
+
+    monkeypatch.setattr(install_mod, "hydrate_nba_features", fake_hydrate)
+    api = SimpleNamespace()
+    first = install_mod.install_nba_server_hydration(api, db_client_fn=lambda: object())
+    assert first["installed"] is True
+    owned = api.hydrate_nba_features
+
+    reentry = install_mod.install_nba_server_hydration(api, db_client_fn=lambda: object())
+    assert reentry["installed"] is True
+    assert reentry["reason"] == "NBA_HYDRATION_PRODUCER_ALREADY_INSTALLED"
+    assert api.hydrate_nba_features is owned
+
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "false")
+    api.hydrate_nba_features(SimpleNamespace())
+    assert seen["source_authorized"] is False
+    # Replacing the stamped callable drops install identity for health.
+    api.hydrate_nba_features = lambda req: "replaced"
+    assert install_mod.nba_server_hydration_installed() is False
+    assert install_mod.nba_server_hydration_install_state()["reason"] == (
+        "NBA_HYDRATION_PRODUCER_IDENTITY_LOST"
+    )
 
 
 def _fake_app():
