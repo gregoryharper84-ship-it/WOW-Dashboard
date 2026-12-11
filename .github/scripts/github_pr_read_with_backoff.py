@@ -125,6 +125,43 @@ def compute_backoff_seconds(
     return max(0.0, min(base, ceiling))
 
 
+def rate_limit_retry_delay(
+    headers: Mapping[str, str], *, max_sleep_seconds: float,
+    remaining_budget_seconds: float, now: datetime | None = None,
+) -> float | None:
+    """Never issue a GET before GitHub's advertised retry/reset time.
+
+    A long, missing, or malformed wait is a typed hold, not permission to
+    retry earlier. If both headers apply, honor the longer wait. This helper
+    does not add identities, change permissions, or synthesize evidence.
+    """
+    import math
+    hints = []
+    retry = headers.get("retry-after")
+    if retry is not None:
+        if not isinstance(retry, str) or retry.strip().startswith("-"):
+            return None
+        delay = parse_retry_after_seconds(retry, now=now)
+        if delay is None or not math.isfinite(delay) or delay < 0:
+            return None
+        hints.append(delay)
+    if headers.get("x-ratelimit-remaining") == "0":
+        delay = parse_rate_limit_reset_delay(headers, now=now)
+        if delay is None or not math.isfinite(delay):
+            # An explicit Retry-After is sufficient when reset is absent,
+            # but a supplied malformed reset must not be ignored.
+            if "x-ratelimit-reset" in headers or not hints:
+                return None
+        else:
+            hints.append(delay)
+    if not hints:
+        return None
+    delay = max(1.0, max(hints))
+    if delay > max_sleep_seconds or delay >= remaining_budget_seconds:
+        return None
+    return delay
+
+
 def read_pull_request(
     *,
     repository: str,
@@ -177,16 +214,15 @@ def read_pull_request(
                 last_reason = REASON_RATE_LIMITED
                 if attempt >= attempts - 1:
                     break
-                delay = compute_backoff_seconds(
-                    headers=response_headers,
-                    attempt=attempt,
-                    max_sleep_seconds=max_sleep_seconds,
-                    fallback_backoff_seconds=fallback_backoff_seconds,
-                )
                 remaining_budget = float(total_budget_seconds) - (now_fn() - started)
-                if remaining_budget <= 0:
+                delay = rate_limit_retry_delay(
+                    response_headers,
+                    max_sleep_seconds=float(max_sleep_seconds),
+                    remaining_budget_seconds=remaining_budget,
+                )
+                if delay is None:
                     break
-                sleep_fn(min(delay, remaining_budget, float(max_sleep_seconds)))
+                sleep_fn(delay)
                 continue
             last_reason = f"{REASON_HTTP}:{exc.code}"
             break
