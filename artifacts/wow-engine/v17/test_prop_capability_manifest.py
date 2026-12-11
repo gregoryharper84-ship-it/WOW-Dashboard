@@ -20,7 +20,11 @@ from v17.prop_capability_manifest import (
     NBA_FIRST_QUARTER,
     NBA_PLAYER_PROP_EXPERT,
     NFL_TARGETS,
+    NHL_BLOCKED_SHOTS,
     NOT_DECLARED,
+    SOCCER_CLEARANCES,
+    SOCCER_INTERCEPTIONS,
+    SOCCER_TACKLES,
     SUPPORTED_HOLD_ONLY,
     WNBA_COMPOSITE_PROP_EXPERT,
     WNBA_PLAYER_PROP_EXPERT,
@@ -178,6 +182,40 @@ def test_nfl_targets_lane_is_build_required_without_alias_or_publication():
     # The NFL lane does not leak to another sport.
     for sport in ("NBA", "NCAAF", "NCAAB"):
         assert prop_capability(sport, NFL_TARGETS).lane_status == NOT_DECLARED
+
+
+def test_nhl_and_soccer_defensive_lanes_are_build_required_without_alias_or_publication():
+    for sport, stat, blocker in (
+        ("NHL", NHL_BLOCKED_SHOTS, "NHL_BLOCKED_SHOTS_BUILD_REQUIRED"),
+        ("SOCCER", SOCCER_CLEARANCES, "SOCCER_CLEARANCES_BUILD_REQUIRED"),
+        ("SOCCER", SOCCER_TACKLES, "SOCCER_TACKLES_BUILD_REQUIRED"),
+        ("SOCCER", SOCCER_INTERCEPTIONS, "SOCCER_INTERCEPTIONS_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability(sport, stat)
+        assert lane.sport == sport
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # Exact names resolve by case folding only.
+    assert prop_capability("NHL", "blocked_shots").stat_type == NHL_BLOCKED_SHOTS
+    assert prop_capability("SOCCER", "clearances").stat_type == SOCCER_CLEARANCES
+    assert prop_capability("SOCCER", "tackles").stat_type == SOCCER_TACKLES
+    assert prop_capability("SOCCER", "interceptions").stat_type == SOCCER_INTERCEPTIONS
+    # No shorthand alias is invented for either sport.
+    for sport, aliases in (
+        ("NHL", ("BS", "BLK", "BLOCKS", "PLAYER_BLOCKED_SHOTS")),
+        ("SOCCER", ("CLR", "TKL", "INT", "PLAYER_CLEARANCES", "PLAYER_TACKLES", "PLAYER_INTERCEPTIONS")),
+    ):
+        for alias in aliases:
+            assert normalize_prop_stat(sport, alias) == alias
+            assert prop_capability(sport, alias).lane_status == NOT_DECLARED
+    # The lanes do not leak across sports.
+    assert prop_capability("NBA", NHL_BLOCKED_SHOTS).lane_status == NOT_DECLARED
+    assert prop_capability("NFL", SOCCER_TACKLES).lane_status == NOT_DECLARED
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():
