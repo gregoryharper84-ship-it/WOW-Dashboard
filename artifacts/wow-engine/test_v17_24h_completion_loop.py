@@ -295,11 +295,23 @@ def test_rapid_p0_intake_remains_independent_of_pm_severity() -> None:
 
 def test_all_autonomous_main_merges_share_one_bounded_global_queue() -> None:
     morning = yaml.safe_load(_text(ROOT / ".github/workflows/wow-v17-morning-green-continuation.yml"))
-    assert morning["concurrency"] == {
-        "group": "wow-v17-main-merge-coordinator",
-        "cancel-in-progress": False,
-        "queue": "max",
-    }
+    global_group = "wow-v17-engineering-implementation-single-writer"
+    for path in (
+        ".github/workflows/wow-v17-morning-green-continuation.yml",
+        ".github/workflows/wow-v17-engineering-pr-keep-current.yml",
+        ".github/workflows/wow-v17-model-improvement-experiment.yml",
+        ".github/workflows/wow-v17-engineering-probe-cleanup.yml",
+        ".github/workflows/wow-v17-chatgpt-engineering-worker.yml",
+        ".github/workflows/wow-v17-claude-engineering-worker.yml",
+    ):
+        concurrency = yaml.safe_load(_text(ROOT / path))["concurrency"]
+        assert concurrency["group"] == global_group
+        assert concurrency["cancel-in-progress"] is False
+        assert concurrency["queue"] == "max"
+    auto_repair = yaml.safe_load(_text(ROOT / ".github/workflows/wow-v17-engineering-auto-repair.yml"))
+    assert auto_repair["jobs"]["adopt-reviewed-owner-source"]["concurrency"]["group"] == global_group
+    remote_finalize = yaml.safe_load(_text(ROOT / ".github/workflows/wow-v17-remote-writer-finalize.yml"))
+    assert remote_finalize["jobs"]["finalize-original-cursor"]["concurrency"]["group"] == global_group
     text = _text(ROOT / ".github/workflows/wow-v17-morning-green-continuation.yml")
     assert "Model-Experiment-Autonomous: true" in text
     assert "artifacts/wow-engine/v17/experiments/*" in text

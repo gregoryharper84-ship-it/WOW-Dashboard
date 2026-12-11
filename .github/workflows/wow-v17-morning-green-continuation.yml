@@ -22,8 +22,9 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # One bounded FIFO queue owns every autonomous main merge.
-  group: wow-v17-main-merge-coordinator
+  # Reuse the existing global implementation mutex across every trusted
+  # GitHub branch writer, sync, cleanup and merge path.
+  group: wow-v17-engineering-implementation-single-writer
   cancel-in-progress: false
   queue: max
 

@@ -37,7 +37,7 @@ permissions:
   checks: read
 
 concurrency:
-  group: wow-v17-engineering-pr-keep-current
+  group: wow-v17-engineering-implementation-single-writer
   cancel-in-progress: false
   queue: max
 
