@@ -9,6 +9,7 @@ Extend the existing NBA PRA research intelligence and add an equivalent CBB cont
 ## Implemented scope
 
 - League-specific opponent efficiency and tempo features: NBA pace/offensive/defensive ratings; NCAAB adjusted offense, defense and tempo. No generic opponent multiplier or fitted coefficient is invented.
+- Exact event binding: all context layers must identify the same target event, team, opponent and current role; historical box-score rows require source verification and availability timestamps.
 - Symmetric team availability: both teams need fresh, source-verified reports and confirmed lineups. Unresolved major-usage questionable/doubtful players hold the game's rotation-linked research.
 - Role-regime segmentation: starter and bench cohorts remain separate; teammate on/off cohorts are reported separately. Thin current-role samples do not fall back to pooled history. Empirical-Bayes shrinkage is emitted only with an explicitly verified prior artifact.
 - Component-budget reconciliation: PTS, REB and AST are checked separately, only with complete roster coverage. PRA is never compared directly with team points.

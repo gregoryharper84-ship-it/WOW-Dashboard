@@ -285,6 +285,9 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
         return _layer("Role-regime and teammate cohorts", "NOT_VERIFIED", blocker="ROLE_HISTORY_MISSING")
     try:
         as_of = _utc(payload.get("decision_as_of_utc"))
+        target_event_id = str(payload.get("target_event_id") or "").strip()
+        if not target_event_id:
+            raise ValueError("ROLE_HISTORY_TARGET_EVENT_ID_MISSING")
         current_role = str(payload.get("current_role") or "").upper()
         if current_role not in ROLE_NAMES:
             raise ValueError("CURRENT_ROLE_UNCONFIRMED")
@@ -301,6 +304,10 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
                 raise ValueError("ROLE_HISTORY_ROW_INVALID")
             event = str(row.get("event_id") or "").strip()
             role = str(row.get("role") or "").upper()
+            if (not str(row.get("source_id") or "").strip()
+                    or row.get("verification_status") != "PASS"
+                    or row.get("source_use_authorized") is not True):
+                raise ValueError("ROLE_HISTORY_SOURCE_UNVERIFIED")
             start = _utc(row.get("event_start_utc"))
             available = _utc(row.get("available_at_utc"))
             if not event or event in seen or role not in ROLE_NAMES or not start < available <= as_of or start >= as_of:
@@ -358,7 +365,7 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
         return _layer(
             "Role-regime and teammate cohorts", status,
             evidence={
-                "current_role": current_role, "current_role_cohort": current,
+                "target_event_id": target_event_id, "current_role": current_role, "current_role_cohort": current,
                 "role_cohorts": cohorts, "current_role_sample_size": len(current_rows),
                 "minimum_role_games": minimum, "teammate_id": teammate_id or None,
                 "current_role_teammate_on_off": teammate_splits,
@@ -471,20 +478,79 @@ def build_basketball_pra_context_pack(bundle: Mapping[str, Any], *, expected_lea
     league = canonical_league(bundle.get("league"))
     if expected_league and league != canonical_league(expected_league):
         raise BasketballPraContextError("BASKETBALL_PRA_CONTEXT_LEAGUE_MISMATCH")
+    event_id = str(bundle.get("event_id") or "").strip()
+    if not event_id:
+        raise BasketballPraContextError("BASKETBALL_PRA_EVENT_ID_MISSING")
     layers = {
         "opponent_adjusted_environment": build_opponent_environment_layer(bundle.get("opponent_environment")),
         "symmetric_team_availability": build_symmetric_team_availability_layer(bundle.get("team_availability")),
         "role_regime_cohorts": build_role_regime_layer(bundle.get("role_history")),
         "team_component_budget_reconciliation": build_component_budget_layer(bundle.get("team_component_budget")),
     }
+
+    def invalidate(layer_key: str, code: str, **extra: Any) -> None:
+        current = layers[layer_key]
+        evidence = dict(current.get("evidence") or {})
+        evidence.update(extra)
+        layers[layer_key] = _layer(
+            str(current.get("intelligence") or layer_key),
+            "NOT_VERIFIED",
+            evidence=evidence,
+            blocker=code,
+        )
+
+    event_bindings = {
+        "opponent_adjusted_environment": "event_id",
+        "symmetric_team_availability": "event_id",
+        "role_regime_cohorts": "target_event_id",
+        "team_component_budget_reconciliation": "event_id",
+    }
+    for layer_key, evidence_key in event_bindings.items():
+        observed = layers[layer_key]["evidence"].get(evidence_key)
+        if not observed:
+            invalidate(layer_key, "SUBPACK_EVENT_ID_MISSING", expected_event_id=event_id)
+        elif str(observed) != event_id:
+            invalidate(layer_key, "CROSS_LAYER_EVENT_ID_MISMATCH",
+                       expected_event_id=event_id, observed_event_id=str(observed))
+
+    availability = layers["symmetric_team_availability"]["evidence"]
+    candidate_team = availability.get("candidate_team_id")
+    candidate_role = availability.get("candidate_role")
+    expected_teams = availability.get("expected_teams") or []
+    opponent_team = next((team for team in expected_teams if team != candidate_team), None)
+    opponent = layers["opponent_adjusted_environment"]["evidence"]
+    budget = layers["team_component_budget_reconciliation"]["evidence"]
+    role = layers["role_regime_cohorts"]["evidence"]
+    if candidate_team and opponent.get("team_id") and opponent.get("team_id") != candidate_team:
+        invalidate("opponent_adjusted_environment", "OPPONENT_TEAM_ID_MISMATCH",
+                   expected_team_id=candidate_team, observed_team_id=opponent.get("team_id"))
+    if opponent_team and opponent.get("opponent_id") and opponent.get("opponent_id") != opponent_team:
+        invalidate("opponent_adjusted_environment", "OPPONENT_IDENTITY_MISMATCH",
+                   expected_opponent_id=opponent_team, observed_opponent_id=opponent.get("opponent_id"))
+    if candidate_team and budget.get("team_id") and budget.get("team_id") != candidate_team:
+        invalidate("team_component_budget_reconciliation", "COMPONENT_BUDGET_TEAM_ID_MISMATCH",
+                   expected_team_id=candidate_team, observed_team_id=budget.get("team_id"))
+    if candidate_role and role.get("current_role") and candidate_role != role.get("current_role"):
+        invalidate("role_regime_cohorts", "ROLE_AVAILABILITY_ROLE_MISMATCH",
+                   availability_role=candidate_role, history_role=role.get("current_role"))
+
     line_context = bundle.get("line_context")
     if isinstance(line_context, Mapping):
-        layers["exact_line_freshness"] = audit_exact_line_freshness(
-            line_context.get("uploaded_line"), line_context.get("current_line")
-        )
+        if str(line_context.get("event_id") or "") != event_id:
+            layers["exact_line_freshness"] = _layer(
+                "Exact-line freshness", "NOT_VERIFIED",
+                evidence={"expected_event_id": event_id,
+                          "observed_event_id": line_context.get("event_id")},
+                blocker="EXACT_LINE_EVENT_ID_MISMATCH",
+            )
+        else:
+            layers["exact_line_freshness"] = audit_exact_line_freshness(
+                line_context.get("uploaded_line"), line_context.get("current_line")
+            )
     complete = sum(1 for layer in layers.values() if layer["status"] == "COMPLETE")
     return {
-        "version": VERSION, "league": league, "domain": "BASKETBALL_PRA_CONTEXT_RESEARCH",
+        "version": VERSION, "league": league, "event_id": event_id,
+        "domain": "BASKETBALL_PRA_CONTEXT_RESEARCH",
         "status": "CONTEXT_READY_RESEARCH_ONLY" if complete == len(layers) else "HOLD",
         "layers": layers, "layer_count": len(layers), "complete_count": complete,
         "all_complete": complete == len(layers), "governed_probability": None,
@@ -493,7 +559,6 @@ def build_basketball_pra_context_pack(bundle: Mapping[str, Any], *, expected_lea
         "probability_authority": PROBABILITY_AUTHORITY,
         "terminal_authority": TERMINAL_AUTHORITY, "can_execute": False,
     }
-
 
 def build_ncaab_pra_sporting_intelligence_pack(bundle: Mapping[str, Any]) -> dict[str, Any]:
     """NCAAB/CBB research wrapper; it does not create a fitted college prop specialist."""

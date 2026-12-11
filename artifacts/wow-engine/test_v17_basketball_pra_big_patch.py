@@ -66,13 +66,15 @@ def role_history():
         start = as_of - timedelta(days=2 * (i + 1))
         role = "BENCH" if i < 8 else "STARTER"
         rows.append({
-            "event_id": f"hist-{i}", "event_start_utc": start.isoformat(),
+            "event_id": f"hist-{i}", "source_id": f"boxscore-{i}",
+            "verification_status": "PASS", "source_use_authorized": True,
+            "event_start_utc": start.isoformat(),
             "available_at_utc": (start + timedelta(hours=3)).isoformat(),
             "role": role, "minutes": 22 + i % 5,
             "components": {"PTS": 10 + i % 4, "REB": 4 + i % 2, "AST": 2 + i % 3},
             "teammate_states": {"star-1": "ON" if i % 2 else "OFF"},
         })
-    return {"decision_as_of_utc": ASOF, "current_role": "BENCH",
+    return {"decision_as_of_utc": ASOF, "target_event_id": "evt-1", "current_role": "BENCH",
             "minimum_role_games": 5, "history": rows, "teammate_id": "star-1"}
 
 
@@ -198,7 +200,7 @@ def test_team_implied_points_and_exact_line_freshness():
 
 
 def test_context_pack_and_ncaab_wrapper_are_research_only():
-    payload = {"league": "CBB", "opponent_environment": opponent_payload("CBB"),
+    payload = {"league": "CBB", "event_id": "evt-1", "opponent_environment": opponent_payload("CBB"),
                "team_availability": availability_payload(), "role_history": role_history(),
                "team_component_budget": budget_payload()}
     pack = build_ncaab_pra_sporting_intelligence_pack(payload)
@@ -215,6 +217,19 @@ def test_context_pack_and_ncaab_wrapper_are_research_only():
     assert "symmetric_team_availability" in sporting["layers"]
     assert sporting["can_execute"] is False
 
+
+
+def test_context_pack_rejects_cross_event_mixed_evidence():
+    payload = {"league": "CBB", "event_id": "evt-1",
+               "opponent_environment": opponent_payload("CBB"),
+               "team_availability": availability_payload(),
+               "role_history": role_history(),
+               "team_component_budget": budget_payload()}
+    payload["opponent_environment"]["event_id"] = "evt-2"
+    payload["opponent_environment"]["source_record"]["event_id"] = "evt-2"
+    result = build_ncaab_pra_sporting_intelligence_pack(payload)
+    assert result["status"] == "HOLD"
+    assert result["layers"]["opponent_adjusted_environment"]["blocker"] == "CROSS_LAYER_EVENT_ID_MISMATCH"
 
 def test_regime_nb_copula_emits_three_way_integer_line_probabilities():
     artifact = make_artifact()
