@@ -289,9 +289,11 @@ jobs:
           # Expected provider-unavailable conditions (missing key, exhausted quota,
           # persistent or cooldown circuit breaker, listed explicitly) are typed SUPPORT HOLDS: the paid
           # specialist is not invoked, the exact reason is recorded and annotated, and
-          # this support-only job does not attach a failing check to protected main
-          # (Render After CI Checks Pass blocks on any failed check). Any other
-          # admission reason, such as unverified inventory or unavailable breaker
+          # this support-only job does not attach a failing check to protected main.
+          # Render's "After CI Checks Pass" auto-deploy, which skipped a deploy
+          # while any check on the commit was red, was retired 2026-11-25; the
+          # isolation is kept as defence in depth. Any other admission reason,
+          # such as unverified inventory or unavailable breaker
           # evidence, is unexpected and still fails closed.
           case "$PROVIDER_REASON" in
             OPENAI_API_KEY_MISSING|\

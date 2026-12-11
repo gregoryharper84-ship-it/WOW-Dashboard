@@ -14,10 +14,10 @@
 ## Expected Behavior
 
 Automatic `workflow_run` Release admission on protected `main` must not publish a
-failing check on the tip Render evaluates under `autoDeployTrigger=checksPass`
-when an upstream Independent QA producer fails before uploading
-`wow-v17-qa-policy-{run}-{attempt}`. Such cases must exit neutral with no
-Release check and no PASS assertion. Strict/manual policy resolution remains
+failing check on the tip Render evaluated under `autoDeployTrigger=checksPass`
+(retired 2026-11-25) when an upstream Independent QA producer fails before
+uploading `wow-v17-qa-policy-{run}-{attempt}`. Such cases must exit neutral with
+no Release check and no PASS assertion. Strict/manual policy resolution remains
 fail-closed.
 
 ## Actual Behavior
