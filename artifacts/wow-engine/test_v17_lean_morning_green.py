@@ -98,7 +98,7 @@ def _run(tmp_path, *, changed_name=None, changed_app=None, changed_status=None,
 
 
 def test_morning_green_requires_five_authentic_latest_checks(tmp_path):
-    proc, output, summary = _run(tmp_path, lane="morning-green")
+    proc, output, summary = _run(tmp_path, lane="morning-green", mergeable_state="clean")
     assert proc.returncode == 0, proc.stderr
     assert output.splitlines()[-1] == "approved=true"
     assert "Five pinned exact-head checks verified" in summary
