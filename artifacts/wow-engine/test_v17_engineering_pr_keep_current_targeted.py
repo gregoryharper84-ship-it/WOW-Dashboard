@@ -156,7 +156,7 @@ def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
 
 
 @pytest.mark.parametrize('case,expected,code', [
-    ('green', 2985, 0), ('wrong_author', 2953, 0), ('clean', 2953, 0),
+    ('green', 2985, 0), ('rotated', 2953, 0), ('wrong_author', 2953, 0), ('clean', 2953, 0),
     ('dirty', 2953, 0), ('foreign_app', 2953, 0), ('pending', 2953, 0),
     ('auto_merge', 2953, 0), ('incomplete_checks', 2953, 0),
     ('empty', None, 0), ('dispatch_failed', 2985, 1), ('bad_inventory', None, 5),
@@ -217,7 +217,7 @@ print(json.dumps(dict(total_count=len(checks)+(1 if sha=='a'*40 and case=='incom
 ''')
     gh.chmod(0o755)
     log=tmp_path/'calls'; summary=tmp_path/'summary'
-    result=subprocess.run(['bash','-c',step['run']],env={**os.environ,'PATH':str(tmp_path)+':'+os.environ['PATH'],'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary)},capture_output=True,text=True)
+    result=subprocess.run(['bash','-c',step['run']],env={**os.environ,'PATH':str(tmp_path)+':'+os.environ['PATH'],'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary),'GITHUB_RUN_NUMBER':'1' if case=='rotated' else '0'},capture_output=True,text=True)
     assert result.returncode==code, result.stderr
     calls=[json.loads(x) for x in log.read_text().splitlines()]
     writes=[a for a in calls if a[0]=='workflow']
