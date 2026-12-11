@@ -23,6 +23,7 @@ MODULE = ROOT / "artifacts/wow-engine/v17/independent_release_checks.py"
 SOURCE_REVIEW_MODULE = ROOT / ".github/scripts/independent_source_review_receipt.py"
 QA_WF = ROOT / ".github/workflows/wow-v17-independent-qa-check.yml"
 REL_WF = ROOT / ".github/workflows/wow-v17-release-authority-check.yml"
+HEALTH_WF = ROOT / ".github/workflows/wow-v17-engineering-auditor-code-health.yml"
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 OWNER = "gregoryharper84-ship-it"
 HEAD = "a" * 40
@@ -834,8 +835,10 @@ def test_provider_advisory_allowed_in_release_policy_set():
 class Fake:
     def __init__(self, routes):
         self.routes = routes
+        self.calls = []
 
     def __call__(self, path):
+        self.calls.append(path)
         return self.routes.get(path, (404, {"message": "Not Found"}))
 
 
@@ -858,6 +861,116 @@ def test_workflow_run_targets_use_each_prs_own_head_not_the_base():
     assert out["targets"] == [{"pr": 7, "head": HEAD, "head_ref": "fix/issue-1830"}]
     assert out["errors"] == ["TARGET_HEAD_INVALID:9"]
 
+
+
+def test_duplicate_workflow_run_reuses_exact_head_qa_pass_without_live_pr_read():
+    event_pr = [{
+        "number": 7,
+        "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }]
+    check_path = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&page=1"
+    qa_pass = {
+        "name": m.QA_CHECK,
+        "head_sha": HEAD,
+        "status": "completed",
+        "conclusion": "success",
+        "external_id": m.QA_CHECK_POLICY_VERSION,
+        "app": {"id": int(QA_APP)},
+    }
+    routes = Fake({
+        check_path: (200, {"total_count": 1, "check_runs": [qa_pass]}),
+    })
+
+    out = m.targets(
+        REPO,
+        workflow_run_prs=event_pr,
+        neutral_superseded=True,
+        qa_app_id=QA_APP,
+        fetch=routes,
+    )
+
+    assert out == {
+        "targets": [],
+        "errors": [],
+        "disposition": "neutral",
+        "reason": "QA_SOURCE_EXACT_HEAD_ALREADY_PASSED",
+    }
+    assert routes.calls == [check_path]
+
+
+def test_duplicate_workflow_run_does_not_reuse_another_apps_qa_named_check():
+    event_pr = [{
+        "number": 7,
+        "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }]
+    check_path = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&page=1"
+    pr_path = f"repos/{REPO}/pulls/7"
+    wrong_app = {
+        "name": m.QA_CHECK,
+        "head_sha": HEAD,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"id": int(REL_APP)},
+    }
+    live = {
+        "number": 7,
+        "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }
+    routes = Fake({
+        check_path: (200, {"total_count": 1, "check_runs": [wrong_app]}),
+        pr_path: (200, live),
+    })
+
+    out = m.targets(
+        REPO,
+        workflow_run_prs=event_pr,
+        neutral_superseded=True,
+        qa_app_id=QA_APP,
+        fetch=routes,
+    )
+
+    assert out["targets"] == [{"pr": 7, "head": HEAD, "head_ref": "fix/issue-1830"}]
+    assert routes.calls == [check_path, pr_path]
+
+
+def test_duplicate_workflow_run_does_not_reuse_legacy_qa_pass_without_policy_marker():
+    event_pr = [{
+        "number": 7,
+        "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }]
+    check_path = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&page=1"
+    pr_path = f"repos/{REPO}/pulls/7"
+    legacy_pass = {
+        "name": m.QA_CHECK,
+        "head_sha": HEAD,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"id": int(QA_APP)},
+    }
+    live = {
+        "number": 7,
+        "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }
+    routes = Fake({
+        check_path: (200, {"total_count": 1, "check_runs": [legacy_pass]}),
+        pr_path: (200, live),
+    })
+
+    out = m.targets(
+        REPO,
+        workflow_run_prs=event_pr,
+        neutral_superseded=True,
+        qa_app_id=QA_APP,
+        fetch=routes,
+    )
+
+    assert out["targets"] == [{"pr": 7, "head": HEAD, "head_ref": "fix/issue-1830"}]
+    assert routes.calls == [check_path, pr_path]
 
 def test_workflow_run_target_holds_when_live_pr_is_stale_or_foreign():
     event_pr = [{"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}}]
@@ -1071,6 +1184,7 @@ def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
     posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
     assert len(posted) == 1
     assert posted[0]["payload"]["conclusion"] == "failure"
+    assert posted[0]["payload"]["external_id"] == m.QA_CHECK_POLICY_VERSION
     reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
     assert reads[0]["path"] == f"repos/{REPO}/pulls/7"
     assert reads[0]["token"] == "workflow-read-token"
@@ -1120,6 +1234,17 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
     steps = {step["name"]: step for step in workflow["jobs"]["qa"]["steps"]}
     assert "--neutral-superseded" in steps["Resolve one exact-head QA target"]["run"]
     assert "QA_SOURCE_PR_HEAD_SUPERSEDED" in steps["Resolve one exact-head QA target"]["run"]
+    assert "--qa-app-id \"${QA_APP_ID:-}\"" in steps["Resolve one exact-head QA target"]["run"]
+    assert steps["Mint least-privilege QA read token"]["id"] == "read_app"
+    assert steps["Mint least-privilege QA read token"]["with"]["permission-actions"] == "read"
+    assert steps["Resolve one exact-head QA target"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
+    assert steps["Enforce lifecycle change-class boundary on protected main"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
+    lifecycle = steps["Enforce lifecycle change-class boundary on protected main"]["run"]
+    assert "github_pr_read_with_backoff.py" in lifecycle
+    assert "pulls/$PR_NUMBER/files?per_page=100" in lifecycle
+    assert "lifecycle-classify" in lifecycle
+    assert "steps.lifecycle.outcome != 'failure'" in steps["Decide at exact head (read-only)"]["if"]
+    assert "LIFECYCLE_OUTCOME" in steps["Preserve terminal QA decision for every resolved target"]["env"]
     for name in (
         "Select exact-head review policy",
         "Build immutable QA review-policy receipt",
@@ -1653,7 +1778,11 @@ def test_release_skips_policy_resolution_until_upstream_qa_is_applicable():
     assert admission["outputs"]["pr_number"] == "${{ steps.target.outputs.pr_number }}"
     assert admission["outputs"]["head_sha"] == "${{ steps.target.outputs.head_sha }}"
     assert admission["outputs"]["applicable"] == "${{ steps.target.outputs.applicable }}"
+    assert admission["environment"] == "wow-release"
     read_only = {step["name"]: step for step in admission["steps"]}
+    assert read_only["Mint least-privilege Release read token"]["id"] == "read_app"
+    assert read_only["Mint least-privilege Release read token"]["with"]["permission-checks"] == "read"
+    assert read_only["Resolve authenticated exact-PR release lane"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
     assert all("APP_TOKEN" not in str(step) for step in read_only.values())
     script = read_only["Resolve authenticated exact-PR release lane"]["run"]
     assert "classify-upstream-qa" in script
@@ -1669,6 +1798,9 @@ def test_release_skips_policy_resolution_until_upstream_qa_is_applicable():
     assert "applicable=true" in script
     assert "permission-checks: write" not in str(admission)
     steps = {step["name"]: step for step in job["steps"]}
+    assert steps["Mint least-privilege Release read token"]["id"] == "read_app"
+    assert steps["Classify upstream QA applicability"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
+    assert steps["Decide at exact head (read-only)"]["env"]["GH_TOKEN"] == "${{ steps.read_app.outputs.token }}"
     assert steps["Classify upstream QA applicability"]["if"] == "success() && github.event_name == 'workflow_run'"
     assert steps["Decide at exact head (read-only)"]["if"] == (
         "success() && (github.event_name != 'workflow_run' || steps.upstream.outputs.applicable == 'true')"
@@ -2136,7 +2268,8 @@ def test_qa_workflow_end_to_end_publishes_success_with_its_own_token(fake_gh, ev
     posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
     assert len(posted) == 1
     assert posted[0]["args"][:3] == ["api", "--method", "POST"] and posted[0]["args"][3] == f"repos/{REPO}/check-runs"
-    assert posted[0]["payload"] == {"name": m.QA_CHECK, "head_sha": HEAD, "status": "completed", "conclusion": "success",
+    assert posted[0]["payload"] == {"name": m.QA_CHECK, "head_sha": HEAD, "external_id": m.QA_CHECK_POLICY_VERSION,
+                                    "status": "completed", "conclusion": "success",
                                     "output": {"title": decision["title"], "summary": decision["summary"]}}
 
 
@@ -2192,6 +2325,9 @@ def _qa_target_output_enables_publish(pr_number):
     assert steps["Mint checks-only App token"]["if"] == (
         "steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')")
     assert steps["Publish exact-head check"]["if"] == "always() && steps.target.outputs.pr_number != ''"
+    assert steps["Publish exact-head check"]["env"]["QA_CHECK_POLICY_VERSION"] == "wow-v17-qa-policy-v2"
+    assert "external_id: $policy_version" in steps["Publish exact-head check"]["run"]
+    assert "${QA_CHECK_POLICY_VERSION:-wow-v17-qa-policy-v2}" in steps["Publish exact-head check"]["run"]
     return pr_number != ""
 
 
@@ -2437,6 +2573,7 @@ def test_provider_failure_publishes_exact_head_qa_app_failure_after_prior_pass(f
     assert len(posted) == 1
     assert posted[0]["payload"]["head_sha"] == HEAD
     assert posted[0]["payload"]["conclusion"] == "failure"
+    assert posted[0]["payload"]["external_id"] == m.QA_CHECK_POLICY_VERSION
 
 
 def test_qa_workflow_resolves_minimal_workflow_run_repositories_against_live_pr(fake_gh):
@@ -2967,6 +3104,22 @@ def test_each_app_secret_is_isolated_by_main_only_environment():
         other_secret = "WOW_RELEASE_APP_PRIVATE_KEY" if environment == "wow-qa" else "WOW_QA_APP_PRIVATE_KEY"
         assert "secrets." + other_secret not in source
 
+
+
+def test_code_health_does_not_request_qa_app_secret_for_untrusted_pr_code():
+    workflow = yaml.load(HEALTH_WF.read_text(), Loader=yaml.BaseLoader)
+    job = workflow["jobs"]["code-health"]
+    assert "environment" not in job
+    steps = {step["name"]: step for step in job["steps"]}
+    checkout = steps["Checkout"]["with"]
+    assert checkout["ref"] == "${{ github.sha }}"
+    assert checkout["persist-credentials"] == "false"
+    assert "Mint least-privilege PR-read App token" not in steps
+    assert "Enforce lifecycle change-class boundary" not in steps
+    assert "Defer lifecycle change-class gate to protected Independent QA" in steps
+    source = HEALTH_WF.read_text(encoding="utf-8")
+    assert "WOW_QA_APP_PRIVATE_KEY" not in source
+    assert steps["Report live release truth without gating this PR"]["env"]["GH_TOKEN"] == "${{ github.token }}"
 
 @pytest.mark.parametrize("wf, var", [(QA_WF, "WOW_QA_APP_ID"), (REL_WF, "WOW_RELEASE_APP_ID")])
 def test_unactivated_role_is_skipped_not_red(wf, var):
