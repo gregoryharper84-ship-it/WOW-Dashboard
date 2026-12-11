@@ -5,7 +5,7 @@ name: wow-v17-independent-qa-check
 run-name: wow-v17-independent-qa-check
 
 # Phase C of #1550. Runs from protected main only and never checks out or executes
-# PR code. Evidence is read with the read-only GITHUB_TOKEN; the check is published
+# PR code. Evidence is read with a downscoped read-only QA App token; the check is published
 # with this role's own GitHub App token, downscoped to checks:write. The ruleset pins
 # the check to this App's integration_id. A pass is evidence, never merge, deploy or
 # probability authority. can_execute=false.
@@ -93,8 +93,31 @@ jobs:
             exit 1
           fi
 
+      - name: Mint read-only QA App token
+        id: qa_read
+        # Use this role's own read permissions for every PR/evidence read. Do not
+        # fall back to the shared Actions installation token on rate-limit failure.
+        continue-on-error: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Preserve automatic QA read-token mint HOLD
+        if: always() && github.event_name == 'workflow_run' && steps.qa_read.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning::QA_READ_TOKEN_MINT_HOLD: QA App read token unavailable; no independent QA App check published."
+          echo "QA_READ_TOKEN_MINT_HOLD production_verified=false can_execute=false (no exact-head QA PASS)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Resolve one exact-head QA target
         id: target
+        if: ${{ !contains(steps.*.outcome, 'failure') }}
         # Automatic callbacks are checks on protected main, not the PR head.
         # An unreadable/invalid source publishes no QA check and must not
         # fail main (Render's checksPass trigger, retired 2026-11-25, no longer
@@ -103,7 +126,7 @@ jobs:
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.qa_read.outputs.token }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr_number }}
           INPUT_HEAD_SHA: ${{ inputs.head_sha }}
@@ -283,7 +306,7 @@ jobs:
           !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.qa_read.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
@@ -316,7 +339,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.qa_read.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           HEAD_REF: ${{ steps.target.outputs.head_ref }}
@@ -451,7 +474,7 @@ jobs:
            steps.preflight.outcome == 'success')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.qa_read.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
@@ -521,7 +544,7 @@ jobs:
            steps.review.outcome == 'success')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.qa_read.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           EXPECTED_HEAD_REF: ${{ steps.capture.outputs.head_ref }}
@@ -627,7 +650,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.qa_read.outputs.token }}
           REVIEWER_APP_TOKEN: ${{ steps.reviewer_app.outputs.token }}
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
         run: |
@@ -646,7 +669,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.qa_read.outputs.token }}
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
         run: |
           set -euo pipefail
@@ -667,7 +690,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.qa_read.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           REVIEW_ACTIVE: ${{ steps.policy.outputs.review_active }}
@@ -867,11 +890,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          # The minted App token is checks-only and cannot read a pull request.
-          # Read the live state with the workflow token, the same credential the
-          # resolve/readiness steps already read pulls with; otherwise the gate
-          # 403s and silently falls back to publishing the HOLD.
-          PR_READ_TOKEN: ${{ github.token }}
+          # Recheck live PR state with the separate read-only QA App token. The
+          # checks-only publisher token cannot read PR metadata and stays isolated.
+          PR_READ_TOKEN: ${{ steps.qa_read.outputs.token }}
           DECIDE_OUTCOME: ${{ steps.decide.outcome }}
           DECIDE_COUNT: ${{ steps.decide.outputs.count }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
