@@ -93,6 +93,8 @@ jobs:
             exit 1
           fi
 
+      # Incident #2136: the shared Actions installation API allowance was exhausted;
+      # use the QA App installation's separate allowance for exact-head evidence reads.
       - name: Mint read-only QA App token
         id: qa_read
         # Use this role's own read permissions for every PR/evidence read. Do not
