@@ -28,8 +28,8 @@ jobs:
       # Public GDELT Project research needs no API key, license flag or DB.
       WOW_CAN_EXECUTE: "false"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
           cache: pip
@@ -82,7 +82,7 @@ jobs:
           PY
       - name: Upload public news evidence receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-gdelt-public-news-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -131,7 +131,7 @@ jobs:
           cat "$RUNNER_TEMP/scout-source-refresh/receipt.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload source refresh receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-scout-source-refresh-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scout-source-refresh/receipt.json

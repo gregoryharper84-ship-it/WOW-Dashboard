@@ -43,8 +43,8 @@ jobs:
       run:
         working-directory: artifacts/wow-engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
       - name: Test parser and source boundaries
@@ -62,8 +62,8 @@ jobs:
       run:
         working-directory: artifacts/wow-engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
       - name: Install pinned research-only reader
@@ -72,7 +72,7 @@ jobs:
         run: |
           python -m v17.ncaaf_sdv_player_history_acquisition --season 2024 --output-dir ncaaf-sdv-research
       - name: Archive source bytes and provenance manifest with attribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ncaaf-sdv-player-history-2024-research-${{ github.run_id }}
           path: artifacts/wow-engine/ncaaf-sdv-research/
@@ -89,8 +89,8 @@ jobs:
       run:
         working-directory: artifacts/wow-engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
       - name: Install pinned offline Parquet reader
@@ -120,7 +120,7 @@ jobs:
             --manifest ncaaf-crosswalk-research/ncaaf_national_espn_crosswalk_manifest.json
       - name: Archive source-hashed manifest and public stat candidate cohort
 
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ncaaf-ncaa-espn-reconciliation-${{ github.run_id }}
           path: artifacts/wow-engine/ncaaf-crosswalk-research/

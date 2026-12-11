@@ -146,7 +146,7 @@ def test_terminal_probe_bootstrap_requires_protected_main_and_no_write_permissio
     assert "refs/heads/copilot/" not in workflow
     assert "permissions:\n  contents: read\n  pull-requests: read" in workflow
     assert "cursor_terminal_status_receipt.py" in workflow
-    assert "actions/upload-artifact@v4" in workflow
+    assert "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0" in workflow
     assert "cancel-in-progress: false" in workflow
     # Read-only GET probes must not be blocked by a held global writer lease.
     assert "group: wow-v17-cursor-terminal-status-probe-${{ github.ref }}" in workflow

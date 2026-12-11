@@ -28,8 +28,8 @@ jobs:
       WOW_CAN_EXECUTE: "false"
       WOW_DRY_RUN_ONLY: "true"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - name: Assert governance invariants
@@ -46,7 +46,7 @@ jobs:
           python -m pytest artifacts/wow-engine/v17/test_gpt_editor_sync_packet.py \
             --confcutdir=artifacts/wow-engine/v17 -q
       - name: Upload sync packet
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-gpt-editor-sync-packet
           path: ${{ runner.temp }}/wow-gpt-editor-sync/

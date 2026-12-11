@@ -149,7 +149,7 @@ jobs:
 
       - name: Checkout trusted Morning-Green guard from protected main
         if: steps.resolve.outputs.eligible == 'true' && steps.gates.outputs.ready == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
           persist-credentials: false
@@ -355,7 +355,7 @@ jobs:
 
       - name: Upload closure state evidence
         if: always() && steps.resolve.outputs.eligible == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-closure-state-${{ steps.resolve.outputs.pr_number }}-${{ steps.resolve.outputs.head_sha }}
           path: ${{ runner.temp }}/wow-closure/closure-state.json
