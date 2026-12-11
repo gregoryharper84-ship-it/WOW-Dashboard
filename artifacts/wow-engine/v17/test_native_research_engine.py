@@ -336,6 +336,12 @@ def test_software_license_is_never_a_data_license():
                                       terms_url=None, robots_permitted=True, assessed_at=NOW)
     assert cc0["production_use_permitted"] == "UPSTREAM_RIGHTS_UNRESOLVED"  # compilation of a third party
     assert rights.training_permitted(cc0) is False
+    share_alike = rights.assess_source_rights(
+        "ftn", software_spdx=None, terms_text="FTN data is licensed CC BY-SA 4.0.",
+        terms_url=None, robots_permitted=True, assessed_at=NOW,
+    )
+    assert "SHARE_ALIKE_REVIEW_REQUIRED" in share_alike["commercial_restrictions"]
+    assert rights.training_permitted(share_alike) is False
 
 
 def test_prop_line_terms_allow_internal_model_training_but_restrict_redistribution():
@@ -381,6 +387,7 @@ def test_disney_espn_terms_explicitly_hold_ai_training_and_automated_extraction(
         "espn:disney-us-terms", software_spdx=None, terms_text=terms,
         terms_url="https://disneytermsofuse.com/english/", robots_permitted=True, assessed_at=NOW,
     )
+    assert rec["storage_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
     assert rec["model_training_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
     assert rec["automated_acquisition_permitted"] == "NO"
     assert "AI_TRAINING_TESTING_BENCHMARKING_VALIDATION_PROHIBITED" in rec["commercial_restrictions"]
