@@ -360,6 +360,7 @@ def test_prop_line_terms_allow_internal_model_training_but_restrict_redistributi
     rec = rights.assess_source_rights(
         "prop-line:betmgm-betrivers-subset", software_spdx=None, terms_text=terms,
         terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+        source_context={"books": ["BetMGM", "BetRivers"]},
     )
     assert rec["model_training_permitted"] == "YES"
     assert rec["storage_permitted"] == "YES"
@@ -369,6 +370,25 @@ def test_prop_line_terms_allow_internal_model_training_but_restrict_redistributi
         "BULK_REDISTRIBUTION_PROHIBITED", "API_KEY_NONTRANSFERABLE"
     ]
     assert rights.training_permitted(rec) is True
+    unverified_scope = rights.assess_source_rights(
+        "prop-line:unknown-book-scope", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert "LICENSED_DATA_BOOK_SCOPE_UNVERIFIED" in unverified_scope["commercial_restrictions"]
+    assert rights.training_permitted(unverified_scope) is False
+    under_tier = rights.assess_source_rights(
+        "prop-line:caesars-under-tier", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+        source_context={"books": ["Caesars"], "plan_price_usd": 29},
+    )
+    assert "LICENSED_DATA_PLAN_MINIMUM_NOT_MET" in under_tier["commercial_restrictions"]
+    assert rights.training_permitted(under_tier) is False
+    licensed_tier = rights.assess_source_rights(
+        "prop-line:caesars-licensed-tier", software_spdx=None, terms_text=terms,
+        terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
+        source_context={"books": ["Caesars"], "plan_price_usd": 39},
+    )
+    assert rights.training_permitted(licensed_tier) is True
     assert rec["production_use_authorized"] is False
     assert rec["review_status"] == "PENDING_INDEPENDENT_REVIEW"
 
