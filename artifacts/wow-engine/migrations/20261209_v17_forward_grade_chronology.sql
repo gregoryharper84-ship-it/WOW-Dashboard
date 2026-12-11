@@ -44,7 +44,10 @@ select
   case
  when l.event_start_time_utc is distinct from s.event_start_time_utc then 'START_TIME_CONFLICT'
  when l.sport is distinct from r.sport or l.league is distinct from r.league or l.model_artifact_version is distinct from r.model_artifact_version then 'IDENTITY_CONFLICT'
- when l.created_at is null or l.event_start_time_utc is null or s.created_at is null or s.source_retrieved_at is null or l.created_at>=s.event_start_time_utc or s.created_at<s.event_start_time_utc or s.source_retrieved_at<s.event_start_time_utc then 'CHRONOLOGY_CONFLICT'
+ when l.created_at is null or l.event_start_time_utc is null or s.event_start_time_utc is null or s.created_at is null or s.source_retrieved_at is null
+   or not isfinite(l.created_at) or not isfinite(l.event_start_time_utc) or not isfinite(s.event_start_time_utc)
+   or not isfinite(s.created_at) or not isfinite(s.source_retrieved_at)
+   or l.created_at>=s.event_start_time_utc or s.created_at<=s.event_start_time_utc or s.source_retrieved_at<=s.event_start_time_utc then 'CHRONOLOGY_CONFLICT'
  when l.can_execute is distinct from false or l.probability_publishable is distinct from false or l.rank_eligible is distinct from false or r.can_execute is distinct from false or r.probability_publishable is distinct from false or s.can_execute is distinct from false then 'AUTHORITY_CONFLICT'
  else 'PASS' end as grade_audit_status
 from latest l
