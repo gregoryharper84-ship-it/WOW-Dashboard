@@ -673,6 +673,19 @@ def test_rate_limit_delay_honors_headers_and_clamps():
     assert subject._rate_limit_delay({}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
     assert subject._rate_limit_delay({}, 5) == subject.RATE_LIMIT_FALLBACK_SLEEPS[-1]
     assert subject._rate_limit_delay({"retry-after": "0"}, 0) == 0.0
+    # A negative or malformed hint is never read as permission to retry now.
+    assert subject._rate_limit_delay({"retry-after": "-5"}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
+    assert subject._rate_limit_delay({"retry-after": "junk"}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
+
+
+def test_rate_limit_delay_reads_the_reset_header_without_crashing():
+    subject = _load()
+    headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"}
+    assert subject._rate_limit_delay(headers, 0, now=1000.0) == 100.0
+    stale = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "900"}
+    assert subject._rate_limit_delay(stale, 0, now=1000.0) == 0.0
+    malformed = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "junk"}
+    assert subject._rate_limit_delay(malformed, 0, now=1000.0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
 
 
 class _Proc:

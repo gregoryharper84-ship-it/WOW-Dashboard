@@ -507,9 +507,9 @@ Fetch = Callable[[str], tuple[int, Any]]
 # retries only that status and never changes the fail-closed result: when the
 # budget or the attempts run out the original typed failure is returned.
 RATE_LIMIT_MAX_ATTEMPTS = 3
-RATE_LIMIT_MAX_SLEEP_SECONDS = 20.0
-RATE_LIMIT_TOTAL_BUDGET_SECONDS = 30.0
-RATE_LIMIT_FALLBACK_SLEEPS = (2.0, 8.0)
+RATE_LIMIT_MAX_SLEEP_SECONDS = 120.0
+RATE_LIMIT_TOTAL_BUDGET_SECONDS = 180.0
+RATE_LIMIT_FALLBACK_SLEEPS = (5.0, 20.0)
 
 
 def _parse_gh_headers(raw: str) -> dict[str, str]:
@@ -539,12 +539,14 @@ def _rate_limit_delay(headers: dict[str, str], attempt: int, *, now: float | Non
     A missing, malformed or negative hint is never read as permission to retry
     sooner; the exponential fallback is used instead and every wait is clamped.
     """
-    clock = time.time if now is None else now
+    clock = time.time() if now is None else now
     hints: list[float] = []
     retry_after = headers.get("retry-after")
     if retry_after:
         try:
-            hints.append(float(int(retry_after.strip())))
+            seconds = float(int(retry_after.strip()))
+            if seconds >= 0:
+                hints.append(seconds)
         except ValueError:
             try:
                 when = parsedate_to_datetime(retry_after)
