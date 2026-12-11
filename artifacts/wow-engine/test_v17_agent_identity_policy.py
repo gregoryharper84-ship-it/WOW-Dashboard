@@ -664,3 +664,71 @@ def test_live_trust_roots_keep_gate_code_and_drop_sport_model_code():
         "artifacts/wow-engine/mcp_acceptance_auth.py",
     ):
         assert path in gov, path
+
+
+def test_rate_limit_delay_honors_headers_and_clamps():
+    subject = _load()
+    assert subject._rate_limit_delay({"retry-after": "7"}, 0) == 7.0
+    assert subject._rate_limit_delay({"retry-after": "9999"}, 0) == subject.RATE_LIMIT_MAX_SLEEP_SECONDS
+    assert subject._rate_limit_delay({}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
+    assert subject._rate_limit_delay({}, 5) == subject.RATE_LIMIT_FALLBACK_SLEEPS[-1]
+    assert subject._rate_limit_delay({"retry-after": "0"}, 0) == 0.0
+
+
+class _Proc:
+    def __init__(self, stdout: str) -> None:
+        self.stdout = stdout
+
+
+def test_gh_fetch_retries_a_rate_limit_then_succeeds(monkeypatch):
+    subject = _load()
+    responses = [
+        "HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}",
+        "HTTP/2.0 200 OK\n\n{\"ok\": true}",
+    ]
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        index = min(calls["n"], len(responses) - 1)
+        calls["n"] += 1
+        return _Proc(responses[index])
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/1") == (200, {"ok": True})
+    assert calls["n"] == 2
+    assert sleeps == [1.0]
+
+
+def test_gh_fetch_returns_typed_failure_after_bounded_retries(monkeypatch):
+    subject = _load()
+    body = "HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}"
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc(body)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/1") == (403, {"message": "API rate limit exceeded"})
+    assert calls["n"] == subject.RATE_LIMIT_MAX_ATTEMPTS
+    assert len(sleeps) == subject.RATE_LIMIT_MAX_ATTEMPTS - 1
+
+
+def test_gh_fetch_does_not_retry_other_failures(monkeypatch):
+    subject = _load()
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc("HTTP/2.0 404 Not Found\n\n{\"message\": \"Not Found\"}")
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/999") == (404, {"message": "Not Found"})
+    assert calls["n"] == 1
+    assert sleeps == []

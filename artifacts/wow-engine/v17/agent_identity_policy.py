@@ -28,8 +28,10 @@ import json
 import re
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -500,11 +502,90 @@ def evaluate(owner: dict[str, Any], *, principals: list[dict] | None = None,
 
 Fetch = Callable[[str], tuple[int, Any]]
 
+# Bounded retry for the shared GitHub installation allowance. A rate-limited
+# read is a temporary resource state, not evidence of a bad target, so the read
+# retries only that status and never changes the fail-closed result: when the
+# budget or the attempts run out the original typed failure is returned.
+RATE_LIMIT_MAX_ATTEMPTS = 3
+RATE_LIMIT_MAX_SLEEP_SECONDS = 20.0
+RATE_LIMIT_TOTAL_BUDGET_SECONDS = 30.0
+RATE_LIMIT_FALLBACK_SLEEPS = (2.0, 8.0)
+
+
+def _parse_gh_headers(raw: str) -> dict[str, str]:
+    """Lower-cased response headers from a ``gh api -i`` dump. Never trusted input."""
+    sep = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+    head, _, _body = raw.partition(sep)
+    headers: dict[str, str] = {}
+    for line in head.replace("\r\n", "\n").split("\n")[1:]:
+        name, sep_char, value = line.partition(":")
+        if sep_char and name.strip():
+            headers[name.strip().lower()] = value.strip()
+    return headers
+
+
+def _is_rate_limited(status: int, payload: Any) -> bool:
+    if status == 429:
+        return True
+    if status != 403 or not isinstance(payload, dict):
+        return False
+    message = str(payload.get("message") or "").lower()
+    return "rate limit" in message or "abuse detection" in message
+
+
+def _rate_limit_delay(headers: dict[str, str], attempt: int, *, now: float | None = None) -> float:
+    """Honor Retry-After then X-RateLimit-Reset, else a bounded backoff.
+
+    A missing, malformed or negative hint is never read as permission to retry
+    sooner; the exponential fallback is used instead and every wait is clamped.
+    """
+    clock = time.time if now is None else now
+    hints: list[float] = []
+    retry_after = headers.get("retry-after")
+    if retry_after:
+        try:
+            hints.append(float(int(retry_after.strip())))
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(retry_after)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                hints.append(max(0.0, (when - datetime.now(timezone.utc)).total_seconds()))
+            except (TypeError, ValueError, IndexError):
+                pass
+    reset_at = headers.get("x-ratelimit-reset")
+    if headers.get("x-ratelimit-remaining") == "0" and reset_at:
+        try:
+            hints.append(max(0.0, float(reset_at) - clock))
+        except ValueError:
+            pass
+    fallback = RATE_LIMIT_FALLBACK_SLEEPS[min(attempt, len(RATE_LIMIT_FALLBACK_SLEEPS) - 1)]
+    delay = max(hints) if hints else fallback
+    return max(0.0, min(float(delay), RATE_LIMIT_MAX_SLEEP_SECONDS))
+
 
 def gh_fetch(path: str) -> tuple[int, Any]:
-    """GET via the gh CLI. Returns (HTTP status, parsed JSON or None). Prints nothing."""
-    proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
-    return _parse_gh_response(proc.stdout)
+    """GET via the gh CLI with a bounded rate-limit retry.
+
+    Returns (HTTP status, parsed JSON or None). Prints nothing. Only a proven
+    rate-limit response is retried; every other status is returned at once. On
+    exhaustion the last real status and payload are returned unchanged, so
+    callers keep their existing fail-closed behaviour.
+    """
+    started = time.monotonic()
+    last: tuple[int, Any] = (0, None)
+    for attempt in range(RATE_LIMIT_MAX_ATTEMPTS):
+        proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
+        last = _parse_gh_response(proc.stdout)
+        if not _is_rate_limited(last[0], last[1]):
+            return last
+        if attempt == RATE_LIMIT_MAX_ATTEMPTS - 1:
+            return last
+        delay = _rate_limit_delay(_parse_gh_headers(proc.stdout), attempt)
+        if time.monotonic() - started + delay > RATE_LIMIT_TOTAL_BUDGET_SECONDS:
+            return last
+        time.sleep(delay)
+    return last
 
 
 def _parse_gh_response(raw: str) -> tuple[int, Any]:
