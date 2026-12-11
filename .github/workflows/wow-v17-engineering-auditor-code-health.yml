@@ -73,7 +73,7 @@ jobs:
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.pr_read.outputs.token || github.token }}
+          GH_TOKEN: ${{ steps.pr_read.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -88,6 +88,7 @@ jobs:
           if ! python .github/scripts/github_pr_read_with_backoff.py \
               --repository "$GITHUB_REPOSITORY" \
               --pr-number "$PR_NUMBER" \
+              --allow-anonymous-public-pr-read \
               --output "$live_path"; then
             reason=$(jq -r '.reason // "GITHUB_PR_READ_HTTP_FAILED"' "$live_path")
             if [ "$reason" = "GITHUB_PR_READ_RATE_LIMITED" ]; then
