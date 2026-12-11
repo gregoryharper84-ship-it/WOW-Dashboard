@@ -189,10 +189,9 @@ def verify_offline_prop_artifact_row(row: Mapping[str, Any]) -> dict[str, Any]:
     for field in ("training_dataset_hash",):
         if field in row and not _is_sha256(row.get(field)):
             blockers.append(f"ARTIFACT_HASH_INVALID:{field}")
-    training_sha = str(row.get("training_code_sha") or "").strip().lower()
-    if training_sha and (
-        len(training_sha) != 40 or any(ch not in _SHA256 for ch in training_sha)
-    ):
+    training_code_value = row.get("training_code_sha")
+    training_sha = training_code_value.strip().lower() if isinstance(training_code_value, str) else ""
+    if len(training_sha) != 40 or any(ch not in _SHA256 for ch in training_sha):
         blockers.append("ARTIFACT_TRAINING_CODE_SHA_INVALID")
 
     metrics = row.get("validation_metrics")
@@ -213,11 +212,21 @@ def verify_offline_prop_artifact_row(row: Mapping[str, Any]) -> dict[str, Any]:
 def verify_offline_prop_artifact_file(path: Path) -> dict[str, Any]:
     """Load and integrity-verify one offline artifact JSON file."""
     raw = json.loads(path.read_text(encoding="utf-8"))
-    rows: list[Mapping[str, Any]]
+    verified: list[dict[str, Any]] = []
     if isinstance(raw, list):
-        rows = [row for row in raw if isinstance(row, Mapping)]
+        for index, row in enumerate(raw):
+            if isinstance(row, Mapping):
+                result = verify_offline_prop_artifact_row(row)
+                result["row_index"] = index
+                verified.append(result)
+            else:
+                verified.append({
+                    "row_index": index,
+                    "ok": False,
+                    "blockers": ["ARTIFACT_ROW_SCHEMA_INVALID"],
+                })
     elif isinstance(raw, Mapping):
-        rows = [raw]
+        verified = [verify_offline_prop_artifact_row(raw)]
     else:
         return {
             "path": str(path),
@@ -228,12 +237,22 @@ def verify_offline_prop_artifact_file(path: Path) -> dict[str, Any]:
             "rows": [],
         }
 
-    verified = [verify_offline_prop_artifact_row(row) for row in rows]
-    blockers = [code for row in verified for code in row["blockers"]]
+    blockers = [
+        code
+        for row in verified
+        for code in row["blockers"]
+    ]
+    row_count = len(raw) if isinstance(raw, list) else 1
+    if isinstance(raw, list):
+        blockers.extend(
+            f"ARTIFACT_ROW_SCHEMA_INVALID:{index}"
+            for index, row in enumerate(raw)
+            if not isinstance(row, Mapping)
+        )
     return {
         "path": str(path.relative_to(_ENGINE_ROOT) if path.is_relative_to(_ENGINE_ROOT) else path),
         "ok": all(row["ok"] for row in verified) and bool(verified),
-        "row_count": len(verified),
+        "row_count": row_count,
         "verified_rows": sum(1 for row in verified if row["ok"]),
         "blockers": blockers,
         "rows": verified,

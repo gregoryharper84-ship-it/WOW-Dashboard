@@ -19,13 +19,16 @@ concurrency:
 jobs:
   code-health:
     name: Continuous code-health audit
+    environment: wow-qa
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -54,12 +57,11 @@ jobs:
         # github.token shares one installation API allowance with sibling
         # workflows; exhausted allowance surfaced as LIFECYCLE_PR_READ_FAILED
         # via HTTP 403 "API rate limit exceeded for installation". Prefer a
-        # dedicated App read identity (contents/pull-requests/checks:read only).
-        # Mint failure falls back to github.token; exhausted retries still fail
-        # closed.
+        # dedicated App read identity (contents/pull-requests/checks/actions:read only).
+        # The PR-read App identity is mandatory; never fall back to the shared
+        # workflow installation allowance after a token-mint failure.
         if: github.event_name == 'pull_request'
         id: pr_read
-        continue-on-error: true
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.WOW_QA_APP_ID }}
@@ -68,12 +70,13 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
           permission-checks: read
+          permission-actions: read
 
       - name: Enforce lifecycle change-class boundary
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.pr_read.outputs.token || github.token }}
+          GH_TOKEN: ${{ steps.pr_read.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -137,7 +140,7 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.pr_read.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail

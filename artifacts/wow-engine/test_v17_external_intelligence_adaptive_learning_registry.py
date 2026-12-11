@@ -55,6 +55,31 @@ def test_publishable_or_executable_artifact_is_rejected() -> None:
     assert "ARTIFACT_CAN_EXECUTE_FORBIDDEN" in verified["blockers"]
 
 
+
+def test_empty_training_code_sha_fails_closed() -> None:
+    path = Path(__file__).resolve().parent / "data" / "wow_nfl_prop_artifacts_v1.json"
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    bad = copy.deepcopy(rows[0])
+    bad["training_code_sha"] = ""
+    verified = subject.verify_offline_prop_artifact_row(bad)
+    assert verified["ok"] is False
+    assert "ARTIFACT_TRAINING_CODE_SHA_INVALID" in verified["blockers"]
+
+
+def test_malformed_artifact_file_rows_are_not_silently_discarded(tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parent / "data" / "wow_nfl_prop_artifacts_v1.json"
+    rows = json.loads(source.read_text(encoding="utf-8"))
+    target = tmp_path / "malformed-artifacts.json"
+    target.write_text(json.dumps([rows[0], None]), encoding="utf-8")
+
+    result = subject.verify_offline_prop_artifact_file(target)
+
+    assert result["ok"] is False
+    assert result["row_count"] == 2
+    assert result["verified_rows"] == 1
+    assert "ARTIFACT_ROW_SCHEMA_INVALID:1" in result["blockers"]
+    assert result["rows"][1]["ok"] is False
+
 def test_build_registry_report_advances_what_existing_evidence_allows() -> None:
     report = subject.build_registry_report()
     assert report["registry_version"] == subject.REGISTRY_VERSION

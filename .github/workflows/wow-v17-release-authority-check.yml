@@ -2,7 +2,7 @@ name: wow-v17-release-authority-check
 run-name: wow-v17-release-authority-check event=${{ github.event_name }} pr=${{ inputs.pr_number || 'AUTO' }} head=${{ inputs.head_sha || 'AUTO' }}
 
 # Phase C of #1550. Runs from protected main only and never checks out or executes
-# PR code. Evidence is read with the read-only GITHUB_TOKEN; the check is published
+# PR code. Evidence is read with role-scoped App read tokens; the check is published
 # with this role's own GitHub App token, downscoped to checks:write. The ruleset pins
 # the check to this App's integration_id. A pass is evidence, never merge, deploy or
 # probability authority. can_execute=false.
@@ -41,6 +41,7 @@ jobs:
     # key. Admission verifies the actual QA run and immutable policy receipt
     # using read-only identity *before* assigning a PR-scoped release writer.
     if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && vars.WOW_RELEASE_APP_ID != '' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')
+    environment: wow-release
     runs-on: ubuntu-latest
     timeout-minutes: 7
     outputs:
@@ -57,6 +58,30 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
+      - name: Require Release read identity
+        shell: bash
+        env:
+          APP_ID: ${{ vars.WOW_RELEASE_APP_ID }}
+          KEY_PRESENT: ${{ secrets.WOW_RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${APP_ID:-}" =~ ^[0-9]+$ ]] || [ "${KEY_PRESENT:-false}" != "true" ]; then
+            echo "::error::RELEASE_APP_CREDENTIAL_MISSING: WOW_RELEASE_APP_ID / WOW_RELEASE_APP_PRIVATE_KEY not configured; no check published."
+            exit 1
+          fi
+
+      - name: Mint least-privilege Release read token
+        id: read_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_RELEASE_APP_ID }}
+          private-key: ${{ secrets.WOW_RELEASE_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-contents: read
+          permission-pull-requests: read
+          permission-actions: read
+          permission-checks: read
+
       - name: Resolve authenticated exact-PR release lane
         id: target
         # Automatic QA callbacks are checks on protected main, not authority
@@ -68,7 +93,7 @@ jobs:
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr_number }}
           INPUT_HEAD_SHA: ${{ inputs.head_sha }}
@@ -200,12 +225,24 @@ jobs:
             exit 1
           fi
 
+      - name: Mint least-privilege Release read token
+        id: read_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_RELEASE_APP_ID }}
+          private-key: ${{ secrets.WOW_RELEASE_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-contents: read
+          permission-pull-requests: read
+          permission-actions: read
+          permission-checks: read
+
       - name: Classify upstream QA applicability
         id: upstream
         if: success() && github.event_name == 'workflow_run'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
           SOURCE_QA_RUN_ID: ${{ github.event.workflow_run.id }}
           SOURCE_QA_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
@@ -243,7 +280,7 @@ jobs:
         if: success() && (github.event_name != 'workflow_run' || steps.upstream.outputs.applicable == 'true')
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr_number }}
           INPUT_HEAD_SHA: ${{ inputs.head_sha }}

@@ -93,6 +93,18 @@ jobs:
             exit 1
           fi
 
+      - name: Mint least-privilege QA read token
+        id: read_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-contents: read
+          permission-pull-requests: read
+          permission-actions: read
+          permission-checks: read
+
       - name: Resolve one exact-head QA target
         id: target
         # Automatic callbacks are checks on protected main, not the PR head.
@@ -103,11 +115,12 @@ jobs:
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr_number }}
           INPUT_HEAD_SHA: ${{ inputs.head_sha }}
           WR_PRS: ${{ toJson(github.event.workflow_run.pull_requests) }}
+          QA_APP_ID: ${{ vars.WOW_QA_APP_ID }}
         run: |
           set -euo pipefail
           tool=artifacts/wow-engine/v17/independent_release_checks.py
@@ -127,7 +140,7 @@ jobs:
           # State-gated for every event: a proved closed, moved or draft exact head
           # resolves neutral (QA_SOURCE_PR_HEAD_SUPERSEDED / QA_SOURCE_PR_CLOSED /
           # QA_SOURCE_PR_DRAFT), so no check is published and absence still blocks.
-          resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" "${selector[@]}" --neutral-superseded)
+          resolved=$(python "$tool" targets --repo "$GITHUB_REPOSITORY" "${selector[@]}" --neutral-superseded --qa-app-id "$QA_APP_ID")
           if [ "$(jq -r '.disposition // empty' <<<"$resolved")" = "neutral" ]; then
             echo "::notice::$(jq -r .reason <<<"$resolved"): no QA check published."
             exit 0
@@ -283,7 +296,7 @@ jobs:
           !contains(steps.*.outcome, 'failure')
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
@@ -316,7 +329,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           HEAD_REF: ${{ steps.target.outputs.head_ref }}
@@ -451,7 +464,7 @@ jobs:
            steps.preflight.outcome == 'success')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
@@ -521,7 +534,7 @@ jobs:
            steps.review.outcome == 'success')
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           EXPECTED_HEAD_REF: ${{ steps.capture.outputs.head_ref }}
@@ -627,7 +640,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           REVIEWER_APP_TOKEN: ${{ steps.reviewer_app.outputs.token }}
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
         run: |
@@ -646,7 +659,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           WOW_REVIEWER_APP_ID: ${{ vars.WOW_REVIEWER_APP_ID }}
         run: |
           set -euo pipefail
@@ -667,7 +680,7 @@ jobs:
            !contains(steps.*.outcome, 'failure'))
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_app.outputs.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           REVIEW_ACTIVE: ${{ steps.policy.outputs.review_active }}
@@ -868,10 +881,10 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           # The minted App token is checks-only and cannot read a pull request.
-          # Read the live state with the workflow token, the same credential the
-          # resolve/readiness steps already read pulls with; otherwise the gate
+          # Read the live state with the dedicated QA read token used by
+          # target resolution and evidence gathering; otherwise the gate
           # 403s and silently falls back to publishing the HOLD.
-          PR_READ_TOKEN: ${{ github.token }}
+          PR_READ_TOKEN: ${{ steps.read_app.outputs.token }}
           DECIDE_OUTCOME: ${{ steps.decide.outcome }}
           DECIDE_COUNT: ${{ steps.decide.outputs.count }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
