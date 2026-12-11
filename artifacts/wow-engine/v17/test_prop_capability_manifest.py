@@ -151,6 +151,11 @@ def test_nba_segment_lanes_are_build_required_without_alias_or_publication():
     ):
         assert normalize_prop_stat("NBA", alias) == alias
         assert prop_capability("NBA", alias).lane_status == NOT_DECLARED
+    # WNBA has no declared segment lane; the NBA segment route never leaks.
+    for stat in (NBA_FIRST_QUARTER, NBA_FIRST_HALF):
+        assert prop_capability("WNBA", stat).lane_status == NOT_DECLARED
+    assert prop_capability("WNBA", "first quarter").lane_status == NOT_DECLARED
+    assert prop_capability("WNBA", "first_half").lane_status == NOT_DECLARED
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():
