@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import json
 import re
 import subprocess
@@ -31,7 +32,6 @@ import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -506,9 +506,10 @@ Fetch = Callable[[str], tuple[int, Any]]
 # read is a temporary resource state, not evidence of a bad target, so the read
 # retries only that status and never changes the fail-closed result: when the
 # budget or the attempts run out the original typed failure is returned.
-RATE_LIMIT_MAX_ATTEMPTS = 3
-RATE_LIMIT_MAX_SLEEP_SECONDS = 120.0
-RATE_LIMIT_TOTAL_BUDGET_SECONDS = 180.0
+# These mirror the tested CI helper's defaults so both lanes share one bound.
+RATE_LIMIT_MAX_ATTEMPTS = 5
+RATE_LIMIT_MAX_SLEEP_SECONDS = 240.0
+RATE_LIMIT_TOTAL_BUDGET_SECONDS = 300.0
 RATE_LIMIT_FALLBACK_SLEEPS = (5.0, 20.0)
 
 
@@ -524,43 +525,59 @@ def _parse_gh_headers(raw: str) -> dict[str, str]:
     return headers
 
 
+_BACKOFF_HELPER: Any = None
+_BACKOFF_HELPER_LOADED = False
+
+
+def _backoff_helper() -> Any:
+    """Load the tested CI backoff helper so one place owns header parsing.
+
+    The helper is CI-only, so a checkout without it degrades to no retry rather
+    than turning every read into an import failure. A read that stays limited
+    still returns its real status, so callers keep their fail-closed result.
+    """
+    global _BACKOFF_HELPER, _BACKOFF_HELPER_LOADED
+    if _BACKOFF_HELPER_LOADED:
+        return _BACKOFF_HELPER
+    _BACKOFF_HELPER_LOADED = True
+    path = Path(__file__).resolve().parents[3] / ".github" / "scripts" / "github_pr_read_with_backoff.py"
+    try:
+        spec = importlib.util.spec_from_file_location("wow_github_pr_read_backoff", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _BACKOFF_HELPER = module
+    except (OSError, ImportError, AttributeError, SyntaxError):
+        _BACKOFF_HELPER = None
+    return _BACKOFF_HELPER
+
+
 def _is_rate_limited(status: int, payload: Any) -> bool:
-    if status == 429:
-        return True
-    if status != 403 or not isinstance(payload, dict):
-        return False
-    message = str(payload.get("message") or "").lower()
-    return "rate limit" in message or "abuse detection" in message
+    helper = _backoff_helper()
+    if helper is None:
+        return status == 429
+    body = json.dumps(payload, sort_keys=True) if isinstance(payload, (dict, list)) else str(payload or "")
+    return bool(helper.is_rate_limit_response(status, body, {}))
 
 
 def _rate_limit_delay(headers: dict[str, str], attempt: int, *, now: float | None = None) -> float:
-    """Honor Retry-After then X-RateLimit-Reset, else a bounded backoff.
+    """Ask the shared helper for the advertised wait, then clamp it.
 
     A missing, malformed or negative hint is never read as permission to retry
-    sooner; the exponential fallback is used instead and every wait is clamped.
+    sooner; the fallback is used instead and every wait is clamped.
     """
-    clock = time.time() if now is None else now
+    helper = _backoff_helper()
     hints: list[float] = []
-    retry_after = headers.get("retry-after")
-    if retry_after:
-        try:
-            seconds = float(int(retry_after.strip()))
-            if seconds >= 0:
-                hints.append(seconds)
-        except ValueError:
-            try:
-                when = parsedate_to_datetime(retry_after)
-                if when.tzinfo is None:
-                    when = when.replace(tzinfo=timezone.utc)
-                hints.append(max(0.0, (when - datetime.now(timezone.utc)).total_seconds()))
-            except (TypeError, ValueError, IndexError):
-                pass
-    reset_at = headers.get("x-ratelimit-reset")
-    if headers.get("x-ratelimit-remaining") == "0" and reset_at:
-        try:
-            hints.append(max(0.0, float(reset_at) - clock))
-        except ValueError:
-            pass
+    if helper is not None:
+        clock = datetime.now(timezone.utc) if now is None else datetime.fromtimestamp(float(now), timezone.utc)
+        retry_after = helper.parse_retry_after_seconds(headers.get("retry-after"), now=clock)
+        if retry_after is not None and retry_after >= 0:
+            hints.append(retry_after)
+        if headers.get("x-ratelimit-remaining") == "0":
+            reset = helper.parse_rate_limit_reset_delay(headers, now=clock)
+            if reset is not None:
+                hints.append(reset)
     fallback = RATE_LIMIT_FALLBACK_SLEEPS[min(attempt, len(RATE_LIMIT_FALLBACK_SLEEPS) - 1)]
     delay = max(hints) if hints else fallback
     return max(0.0, min(float(delay), RATE_LIMIT_MAX_SLEEP_SECONDS))
