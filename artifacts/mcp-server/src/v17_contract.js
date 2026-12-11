@@ -1,6 +1,7 @@
 export const CAN_EXECUTE = false;
 export const TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER";
 export const BACKEND_DEFAULT = "https://wow-governed-probability-engine.onrender.com";
+export const LLP_GATEWAY_DEFAULT = "https://iczfhsmjrrafhvcpmqhr.supabase.co";
 
 const objectOutputSchema = {
   type: "object",
@@ -332,6 +333,38 @@ export const V17_TOOLS = [
       properties: { rows: { type: "array", items: { type: "object", additionalProperties: true } } },
     },
   }),
+  tool({name:"getWowV17OfflinePropsHealth",title:"WOW Offline Props Health",description:"Read offline-prop producer and enrollment health.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
+  tool({name:"scoreWowV17OfflineProp",title:"WOW Offline Prop Score",description:"Dry-run offline calibrated prop scoring; backend gates remain authoritative.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"submitWowV17DailySnapshot",title:"WOW Submit Daily Snapshot",description:"Submit durable asynchronous WOW Daily work.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["requested_slate_date","requested_timezone"],"properties":{"requested_slate_date":{"type":"string","format":"date"},"requested_timezone":{"type":"string"}}}}),
+  tool({name:"getWowV17DailySnapshotRun",title:"WOW Daily Run State",description:"Read durable Daily run state by run_id.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}}),
+  tool({name:"submitWowV17NFLPickemBoard",title:"WOW Submit NFL Pick'em Board",description:"Queue a durable governed NFL Pick'em board.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"getWowV17NFLPickemRun",title:"WOW NFL Pick'em Run State",description:"Read durable NFL Pick'em run state by run_id.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}}),
+  tool({name:"scoreWowTeamEventRequest",title:"WOW Score Team Event Batch",description:"Score a bounded batch through the governed LLP specialist route.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["rows"],"properties":{"rows":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","additionalProperties":true}}}}}),
+  tool({name:"scoreV17WebIntelligenceResearchFallback",title:"WOW Web Intelligence Research Fallback",description:"Submit evidence-only web research; no fitted probability or rank authority.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreV17MultiSportResearchFromScoutEvidence",title:"WOW Multi-Sport Scout Research",description:"Submit Scout evidence for research review only.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreWowV17SpreadForwardShadow",title:"WOW NCAAF Spread Forward Shadow",description:"Research-only NCAAF exact-line shadow; no certification or publication.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreWowV17NFLSpreadForwardShadow",title:"WOW NFL Spread Forward Shadow",description:"Research-only NFL exact-line shadow; no certification or publication.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreWowV17MLBRunLineForwardShadow",title:"WOW MLB Run-Line Forward Shadow",description:"Research-only MLB run-line shadow from immutable pregame state.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"getWowV17PickRequestRunState",title:"WOW Pick Request Run State",description:"Read durable resumable Pick Request state by run_id.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}}),
+  tool({name:"runWowV17ResumablePickRequest",title:"WOW Resumable Pick Request",description:"Run or continue a durable bounded prop Pick Request.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"closeWowV17PickRequestRun",title:"WOW Close Pick Request Run",description:"Close a durable Pick Request run with an explicit closure code.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id","closure_code"],"properties":{"run_id":{"type":"string","minLength":1},"closure_code":{"type":"string","minLength":1}}}}),
+  tool({name:"getLlpV17BackendHealth",title:"LLP Backend Health",description:"Read LLP runtime health through its canonical Supabase Edge gateway.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
+  tool({name:"getLlpV17Governance",title:"LLP Governance",description:"Read LLP V17 governance and capability state.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
+  tool({name:"getLlpV17LiveProbabilityHealth",title:"LLP Live Probability Health",description:"Read governed live-event capability; route presence never implies certification.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
+  tool({name:"captureLlpV17LiveEventState",title:"LLP Capture Live Event State",description:"Capture immutable server-owned raw state; this operation never produces probability.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreLlpV17LiveEvent",title:"LLP Score Live Event",description:"Score only from the exact immutable server-owned live snapshot.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"getLlpV17HostContract",title:"LLP Host Contract",description:"Read the canonical LLP host and lane-routing contract.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
+  tool({name:"runLlpV17FullSlate",title:"LLP Full-Slate Moneyline",description:"Run the governed all-sports LLP moneyline slate; preserve typed holds.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["requested_slate_date","requested_timezone"],"properties":{"requested_slate_date":{"type":"string","format":"date"},"requested_timezone":{"type":"string"}}}}),
+  tool({name:"readLlpV17FullSlateRows",title:"LLP Full-Slate Row Readback",description:"Read a bounded page of persisted LLP full-slate evidence.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}}),
+  tool({name:"readLlpV17TeamIntelligenceEvents",title:"LLP Team Intelligence Readback",description:"Read-only projection of saved Daily team-event receipts.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}}),
+  tool({name:"scoreLlpV17TeamEvent",title:"LLP Score Team Event",description:"Score an exact team/event outright-winner request through LLP.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreLlpV17TeamEventBatch",title:"LLP Score Team Event Batch",description:"Dispatch a bounded batch of team/event rows.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["rows"],"properties":{"rows":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","additionalProperties":true}}}}}),
+  tool({name:"scoreLlpV17SpreadForwardShadow",title:"LLP NCAAF Spread Forward Shadow",description:"Research-only NCAAF exact-line spread shadow.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreLlpV17NFLSpreadForwardShadow",title:"LLP NFL Spread Forward Shadow",description:"Research-only NFL exact-line spread shadow.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreLlpV17WNBASpreadForwardShadow",title:"LLP WNBA Spread Forward Shadow",description:"Research-only WNBA exact-line spread shadow.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"scoreLlpV17MLBRunLineForwardShadow",title:"LLP MLB Run-Line Forward Shadow",description:"Research-only MLB exact run-line shadow.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
+  tool({name:"recordLlpV17Recommendations",title:"LLP Record Recommendations",description:"Persist LLP recommendation records before display; never execute wagers.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true,"required":["records"],"properties":{"records":{"type":"array","items":{"type":"object","additionalProperties":true}}}}}),
+  tool({name:"settleLlpV17Recommendations",title:"LLP Settle Recommendations",description:"Record settlement against linked LLP recommendation records.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
 ];
 
 export const V17_OPERATIONS = Object.freeze({
@@ -351,17 +384,55 @@ export const V17_OPERATIONS = Object.freeze({
   lookupWowV17PredictionReceipts: { method: "POST", path: "/v17/prediction-receipts/lookup", scope: "wow.predictions.read", timeoutMs: 30000 },
   recordWowV17Recommendations: { method: "POST", path: "/record-recommendations", scope: "wow.recommendations.write", timeoutMs: 30000 },
   settleWowV17Recommendations: { method: "POST", path: "/settle-recommendations", scope: "wow.settlements.write", timeoutMs: 30000 },
+
+  getWowV17OfflinePropsHealth:{method:"GET",path:"/api/v17/offline-props/health",scope:"wow.evidence.read",target:"wow"},
+  scoreWowV17OfflineProp:{method:"POST",path:"/api/v17/offline-props/score",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
+  submitWowV17DailySnapshot:{method:"POST",path:"/v17/daily-snapshot-submit",scope:"wow.daily.run",target:"wow",timeoutMs:30000},
+  getWowV17DailySnapshotRun:{method:"GET",path:"/v17/daily-snapshot-run/{run_id}",scope:"wow.predictions.read",target:"wow",pathParams:["run_id"]},
+  submitWowV17NFLPickemBoard:{method:"POST",path:"/v17/nfl-pickem-submit",scope:"wow.daily.run",target:"wow",timeoutMs:330000},
+  getWowV17NFLPickemRun:{method:"GET",path:"/v17/nfl-pickem-run/{run_id}",scope:"wow.predictions.read",target:"wow",pathParams:["run_id"]},
+  scoreWowTeamEventRequest:{method:"POST",path:"/score-team-event-request",scope:"wow.predictions.score",target:"wow",timeoutMs:330000},
+  scoreV17WebIntelligenceResearchFallback:{method:"POST",path:"/v17/intelligence/web-research-fallback",scope:"wow.evidence.read",target:"wow",timeoutMs:180000},
+  scoreV17MultiSportResearchFromScoutEvidence:{method:"POST",path:"/v17/intelligence/multisport-scout-research",scope:"wow.evidence.read",target:"wow",timeoutMs:180000},
+  scoreWowV17SpreadForwardShadow:{method:"POST",path:"/internal/v17/spread-forward-shadow",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
+  scoreWowV17NFLSpreadForwardShadow:{method:"POST",path:"/internal/v17/nfl-spread-forward-shadow",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
+  scoreWowV17MLBRunLineForwardShadow:{method:"POST",path:"/internal/v17/mlb-run-line-forward-shadow",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
+  getWowV17PickRequestRunState:{method:"GET",path:"/v17/pick-request-run/{run_id}",scope:"wow.predictions.read",target:"wow",pathParams:["run_id"]},
+  runWowV17ResumablePickRequest:{method:"POST",path:"/v17/pick-request-run",scope:"wow.predictions.score",target:"wow",timeoutMs:330000},
+  closeWowV17PickRequestRun:{method:"POST",path:"/v17/pick-request-run/{run_id}/close",scope:"wow.predictions.score",target:"wow",pathParams:["run_id"],timeoutMs:30000},
+  getLlpV17BackendHealth:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/health",scope:"llp.runtime.read",target:"llp"},
+  getLlpV17Governance:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/governance",scope:"llp.governance.read",target:"llp"},
+  getLlpV17LiveProbabilityHealth:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/live-probability/health",scope:"llp.governance.read",target:"llp"},
+  captureLlpV17LiveEventState:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/capture-live-event-state",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  scoreLlpV17LiveEvent:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/score-live-event",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  getLlpV17HostContract:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/v17/host-contract",scope:"llp.governance.read",target:"llp"},
+  runLlpV17FullSlate:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/v17/daily-snapshot-run",scope:"llp.daily.run",target:"llp",timeoutMs:330000},
+  readLlpV17FullSlateRows:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/v17/daily-snapshot-run/{run_id}/rows",scope:"llp.predictions.read",target:"llp",pathParams:["run_id"],query:["offset","limit"]},
+  readLlpV17TeamIntelligenceEvents:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/v17/llp-team-intelligence/{run_id}/events",scope:"llp.predictions.read",target:"llp",pathParams:["run_id"],query:["offset","limit"]},
+  scoreLlpV17TeamEvent:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/score-team-event",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  scoreLlpV17TeamEventBatch:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/score-team-event-request",scope:"llp.predictions.score",target:"llp",timeoutMs:330000},
+  scoreLlpV17SpreadForwardShadow:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/internal/v17/spread-forward-shadow",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  scoreLlpV17NFLSpreadForwardShadow:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/internal/v17/nfl-spread-forward-shadow",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  scoreLlpV17WNBASpreadForwardShadow:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/internal/v17/wnba-spread-forward-shadow",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  scoreLlpV17MLBRunLineForwardShadow:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/internal/v17/mlb-run-line-forward-shadow",scope:"llp.predictions.score",target:"llp",timeoutMs:180000},
+  recordLlpV17Recommendations:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/record-recommendations",scope:"llp.recommendations.write",target:"llp",timeoutMs:30000},
+  settleLlpV17Recommendations:{method:"POST",path:"/functions/v1/wow-llp-action-gateway/settle-recommendations",scope:"llp.settlements.write",target:"llp",timeoutMs:30000},
 });
 
+export const WOW_ACTION_OPERATION_IDS=Object.freeze(["getWowV17BackendHealth","getWowV17Governance","getWowV17OfflinePropsHealth","scoreWowV17OfflineProp","getWowV17HostContract","getWowV17DetailedEvidenceContract","getWowV17Capabilities","getWowV17RundownMarketHealth","getWowV17OddsApiMarketHealth","getWowV17CompactEspnDiscovery","scoreWowProp","submitWowV17DailySnapshot","getWowV17DailySnapshotRun","runWowV17DailySnapshot","readWowV17DailySnapshotRowDetail","submitWowV17NFLPickemBoard","getWowV17NFLPickemRun","scoreWowPickRequest","scoreWowV17TeamEventFromWowHost","scoreWowTeamEventRequest","scoreV17WebIntelligenceResearchFallback","scoreV17MultiSportResearchFromScoutEvidence","scoreWowV17SpreadForwardShadow","scoreWowV17NFLSpreadForwardShadow","scoreWowV17MLBRunLineForwardShadow","lookupWowV17PredictionReceipts","recordWowV17Recommendations","settleWowV17Recommendations","getWowV17PickRequestRunState","runWowV17ResumablePickRequest","closeWowV17PickRequestRun"]);
+export const LLP_ACTION_OPERATION_IDS=Object.freeze(["getLlpV17BackendHealth","getLlpV17Governance","getLlpV17LiveProbabilityHealth","captureLlpV17LiveEventState","scoreLlpV17LiveEvent","getLlpV17HostContract","runLlpV17FullSlate","readLlpV17FullSlateRows","readLlpV17TeamIntelligenceEvents","scoreLlpV17TeamEvent","scoreLlpV17TeamEventBatch","scoreLlpV17SpreadForwardShadow","scoreLlpV17NFLSpreadForwardShadow","scoreLlpV17WNBASpreadForwardShadow","scoreLlpV17MLBRunLineForwardShadow","recordLlpV17Recommendations","settleLlpV17Recommendations"]);
 export const V17_TOOL_NAMES = Object.freeze(V17_TOOLS.map((entry) => entry.name));
 
 export function assertV17Contract() {
   const tools = new Set(V17_TOOL_NAMES);
   const ops = new Set(Object.keys(V17_OPERATIONS));
   if (tools.size !== V17_TOOLS.length) throw new Error("DUPLICATE_MCP_TOOL_NAME");
-  if (tools.size !== ops.size || [...tools].some((name) => !ops.has(name))) {
+  if (tools.size !== 48 || ops.size !== 48 || tools.size !== ops.size || [...tools].some((name) => !ops.has(name))) {
     throw new Error("MCP_OPERATION_MAP_MISMATCH");
   }
+  if (WOW_ACTION_OPERATION_IDS.length !== 31 || LLP_ACTION_OPERATION_IDS.length !== 17) throw new Error("MCP_CANONICAL_ACTION_COUNT_MISMATCH");
+  if ([...WOW_ACTION_OPERATION_IDS, ...LLP_ACTION_OPERATION_IDS].some((name) => !tools.has(name))) throw new Error("MCP_CANONICAL_ACTION_OPERATION_MISSING");
+  if (LLP_ACTION_OPERATION_IDS.some((name) => V17_OPERATIONS[name]?.target !== "llp")) throw new Error("LLP_OPERATION_TARGET_MISMATCH");
   if (CAN_EXECUTE !== false || TERMINAL_AUTHORITY !== "V17_TERMINAL_REDUCER") {
     throw new Error("V17_GOVERNANCE_INVARIANT_BROKEN");
   }
