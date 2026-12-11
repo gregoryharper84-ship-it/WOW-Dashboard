@@ -68,6 +68,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -92,14 +94,26 @@ jobs:
             --output "$RUNNER_TEMP/wow-engine-shard.txt"
           echo "shard ${{ matrix.shard }} file count=$(wc -l < "$RUNNER_TEMP/wow-engine-shard.txt")"
           cat "$RUNNER_TEMP/wow-engine-shard.txt"
-      - name: Run full-coverage shard
+      - name: Run governed scope-verified shard
+        env:
+          WOW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          WOW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mapfile -t tests < "$RUNNER_TEMP/wow-engine-shard.txt"
           if [ "${#tests[@]}" -eq 0 ]; then
             echo "No files assigned to shard; fail closed."
             exit 1
           fi
-          python -m pytest -q --tb=short -rs "${tests[@]}"
+          # Only reviewed research-skill changes may omit exact live-PDF cases.
+          # All runtime, trust-root, unknown or unverified diffs run FULL.
+          mode=$(python -m scripts.ci_source_partition) || mode=FULL
+          echo "WOW_CI_SOURCE_SCOPE=$mode" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$mode" = "DETERMINISTIC_ONLY" ]; then
+            echo "Live NFL PDF acceptance not required for this exact scope; no live-source pass asserted." >> "$GITHUB_STEP_SUMMARY"
+            python -m pytest -q --tb=short -rs -p scripts.ci_source_partition "${tests[@]}"
+          else
+            python -m pytest -q --tb=short -rs "${tests[@]}"
+          fi
 
   agent-runtime-integration:
     name: WOW durable Agent Runtime integration
