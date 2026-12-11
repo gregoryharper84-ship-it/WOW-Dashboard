@@ -12,9 +12,13 @@ import json
 import math
 import numpy as np
 
+from .nba_scalar_fitted_candidate import COMPONENTS_BY_STAT
+
 VERSION = 'NBA_CONTEXT_JOINT_RIDGE_RESEARCH_V1'
 COMPONENTS = ('PTS', 'REB', 'AST')
-STATS = {'POINTS': (0,), 'REBOUNDS': (1,), 'ASSISTS': (2,), 'PRA': (0,1,2)}
+_COMPONENT_INDEX = {'points': 0, 'rebounds': 1, 'assists': 2}
+STATS = {stat: tuple(_COMPONENT_INDEX[c] for c in components)
+         for stat, components in COMPONENTS_BY_STAT.items()}
 FEATURE_NAMES = tuple(
     f'{window}.{field}' for window in ('L3','L5','L10','SEASON')
     for field in ('minutes','PTS_per_min','REB_per_min','AST_per_min','2PA','3PA','FTA','2P_pct','3P_pct','FT_pct')

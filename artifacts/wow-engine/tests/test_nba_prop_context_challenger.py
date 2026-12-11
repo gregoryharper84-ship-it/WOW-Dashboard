@@ -131,3 +131,28 @@ def test_training_artifact_binds_full_cohort_and_is_order_invariant():
     # Test labels affect provenance/evaluation, not the fitted coefficients.
     assert c['artifact']['beta']==a['artifact']['beta']
     assert c['artifact']['joint_residuals']==a['artifact']['joint_residuals']
+
+
+@pytest.mark.parametrize(('stat','keys'), [
+    ('POINTS_REBOUNDS',('PTS','REB')),
+    ('POINTS_ASSISTS',('PTS','AST')),
+    ('REBOUNDS_ASSISTS',('REB','AST')),
+])
+def test_composite_fit_exact_outcome_replay_and_route_isolation(stat,keys):
+    rows=cohort()
+    for row in rows:
+        row.update(stat_type=stat,line=20.5)
+        row['context'].update(stat_type=stat,exact_line='20.5')
+        row['incumbent_receipt'].update(stat_type=stat,line=20.5)
+    fitted=fit(rows); artifact=fitted['artifact']
+    assert artifact['stat_type']==stat
+    for row, pair in zip(rows[-4:],fitted['paired_test']):
+        assert pair['outcome']==int(sum(row['outcome'][k] for k in keys)>20.5)
+        more=score_context(artifact,row['context'],line=20.5,stat_type=stat,direction='MORE',fixture_mode=True)
+        less=score_context(artifact,row['context'],line=20.5,stat_type=stat,direction='LESS',fixture_mode=True)
+        assert more['raw_research_probability']==pair['probability']
+        assert more['raw_research_probability']+less['raw_research_probability']==pytest.approx(1)
+        assert more['rank_eligible'] is False and more['calibrated_probability'] is None
+        wrong=copy.deepcopy(row['context']); wrong['stat_type']='PRA'
+        with pytest.raises(ValueError,match='ROUTE_MISMATCH'):
+            score_context(artifact,wrong,line=20.5,stat_type='PRA',direction='MORE',fixture_mode=True)
