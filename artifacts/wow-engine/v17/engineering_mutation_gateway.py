@@ -17,9 +17,9 @@ from pathlib import Path, PurePosixPath
 from uuid import NAMESPACE_URL, uuid5
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
-WORKFLOWS = {
-    "wow-v17-chatgpt-engineering-worker": "openai",
-    "wow-v17-claude-engineering-worker": "anthropic",
+PROVIDER_WORKFLOWS = {
+    "openai": "wow-v17-chatgpt-engineering-worker",
+    "anthropic": "wow-v17-claude-engineering-worker",
 }
 LEASE_GROUP = re.compile(r"^(GLOBAL|P0_[A-Z0-9_]+)$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -120,7 +120,7 @@ def validate_artifact(
             or manifest.get("workflow_run_id") != source_run_id
             or manifest.get("workflow_attempt") != source_run_attempt):
         raise GatewayHold("PATCH_SOURCE_PROVENANCE_MISMATCH")
-    if provider not in WORKFLOWS or WORKFLOWS[provider] != source_workflow:
+    if provider not in PROVIDER_WORKFLOWS or PROVIDER_WORKFLOWS[provider] != source_workflow:
         raise GatewayHold("PATCH_PROVIDER_WORKFLOW_MISMATCH")
     if not SHA.fullmatch(source_sha or "") or manifest.get("base_sha") != source_sha:
         raise GatewayHold("PATCH_BASE_SHA_MISMATCH")
@@ -189,7 +189,7 @@ def branch_name(incident: int, epoch: int, source_run_id: int,
     if (type(incident) is not int or incident <= 0 or type(epoch) is not int or epoch <= 0
             or type(source_run_id) is not int or source_run_id <= 0
             or type(source_run_attempt) is not int or source_run_attempt <= 0
-            or provider not in WORKFLOWS):
+            or provider not in PROVIDER_WORKFLOWS):
         raise GatewayHold("MUTATION_BRANCH_IDENTITY_INVALID")
     branch = f"wow-engineering/fenced-{incident}-{epoch}-r{source_run_id}-a{source_run_attempt}-{provider}"
     if len(branch) > 150:
