@@ -1,6 +1,6 @@
 name: wow-v17-claude-engineering-worker
 run-name: >-
-  wow-v17-claude-engineering-worker lease=${{ inputs.lease_group || 'GLOBAL' }} incident=${{ inputs.target_incident || 'AUTO' }}
+  mode=${{ inputs.build_only && 'BUILD_ONLY' || 'LEGACY_MUTATION' }} wow-v17-claude-engineering-worker lease=${{ inputs.lease_group || 'GLOBAL' }} incident=${{ inputs.target_incident || 'AUTO' }}
 
 on:
   workflow_dispatch:
@@ -21,6 +21,11 @@ on:
         description: Expected exact PR head SHA for a guarded same-branch repair.
         required: false
         default: ""
+      build_only:
+        description: Prepare a read-only patch artifact; source mutation is delegated to the fenced gateway.
+        required: false
+        type: boolean
+        default: false
       target_incident:
         description: Optional exact P0 incident selected by domain-scoped rapid dispatch.
         required: false
@@ -40,7 +45,10 @@ permissions:
 concurrency:
   # Same global writer mutex. queue: max is GitHub's native pending cap
   # (100), not a second controller or a per-sport writer lane.
-  group: wow-v17-engineering-implementation-single-writer
+  group: >-
+    ${{ inputs.build_only == true &&
+        format('wow-v17-engineering-build-{0}-{1}', inputs.lease_group || 'GLOBAL', inputs.target_incident || 'AUTO') ||
+        'wow-v17-engineering-implementation-single-writer' }}
   cancel-in-progress: false
   queue: max
 
@@ -651,6 +659,7 @@ jobs:
           REPAIR_BOUND: ${{ steps.repair_target.outputs.bound }}
           LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
           PROVIDER: anthropic
+          BUILD_ONLY: ${{ inputs.build_only }}
         run: |
           set -euo pipefail
           changed=$(jq -er '.changed | select(type == "boolean")' <<<"$RESULT")
@@ -676,7 +685,7 @@ jobs:
           }
           printf '%s\n' "$RESULT" > "$RUNNER_TEMP/wow-engineering-patch-candidate/implementation.json"
           python - "$RUNNER_TEMP/wow-engineering-patch-candidate" "$PATCH_BASE_SHA" "$incident" "$risk" "$REPAIR_PR" "$REPAIR_SHA" "$REPAIR_BOUND" "$LEASE_GROUP" "$PROVIDER" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
-          import hashlib, json, sys
+          import hashlib, json, os, sys
           from pathlib import Path
           root = Path(sys.argv[1])
           patch = (root / "patch.diff").read_bytes()
@@ -684,6 +693,11 @@ jobs:
           manifest = {
               "schema_version": 1,
               "status": "ISOLATED_PATCH_PREPARED",
+              "build_only": os.environ.get("BUILD_ONLY", "false").lower() == "true",
+              "repository": os.environ.get("GITHUB_REPOSITORY"),
+              "source_sha": os.environ.get("GITHUB_SHA"),
+              "source_workflow": os.environ.get("GITHUB_WORKFLOW"),
+              "source_event": os.environ.get("GITHUB_EVENT_NAME"),
               "base_sha": sys.argv[2],
               "incident_id": int(sys.argv[3]),
               "risk_class": sys.argv[4],
@@ -713,12 +727,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Complete read-only build stage
+        if: inputs.build_only == true
+        env:
+          PATCH_READY: ${{ steps.patch_candidate.outputs.ready }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$PATCH_READY" = "true" ]; then
+            echo "Read-only build complete. The SHA-bound patch artifact is ready for the serialized mutation gateway." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Read-only build complete. No source patch was produced; no mutation is required." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Fence unresolved remote writers
+        if: inputs.build_only != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: python artifacts/wow-engine/v17/engineering_remote_fallback.py guard
 
       - name: Mint wow-engineering App token
+        if: inputs.build_only != true
         id: eng_token
         uses: ./.github/actions/wow-engineering-token
         with:
@@ -726,6 +755,7 @@ jobs:
           app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
 
       - name: Require Engineering App identity for PR authoring
+        if: inputs.build_only != true
         shell: bash
         env:
           KEY_PRESENT: ${{ steps.eng_token.outputs.key-present }}
@@ -737,6 +767,7 @@ jobs:
           fi
 
       - name: Initialize persistent-worker safety state
+        if: inputs.build_only != true
         id: safety
         shell: bash
         env:
@@ -849,6 +880,7 @@ jobs:
       - name: Enforce mutation safety gate
         id: mutation_gate
         if: >-
+          inputs.build_only != true &&
           steps.patch_candidate.outputs.ready == 'true' &&
           steps.triage.outputs.repairable == 'true' &&
           (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
@@ -901,7 +933,7 @@ jobs:
       # Use a separate authenticated protected-main checkout: Claude's repair
       # worktree can be detached at an untrusted PR head at this point.
       - name: Checkout protected AMRT integration source
-        if: steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main'
+        if: inputs.build_only != true && (steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main')
         uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -909,7 +941,7 @@ jobs:
           persist-credentials: false
 
       - name: Record lease-fenced AMRT specialist decisions
-        if: steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main'
+        if: inputs.build_only != true && (steps.mutation_gate.outputs.allowed == 'true' && github.ref == 'refs/heads/main')
         shell: bash
         env:
           GH_TOKEN: ${{ steps.eng_token.outputs.token }}
@@ -928,7 +960,7 @@ jobs:
 
       - name: Normalize Implementation result
         id: impl
-        if: steps.mutation_gate.outputs.allowed == 'true' && steps.implementation_agent.outcome == 'success'
+        if: inputs.build_only != true && (steps.mutation_gate.outputs.allowed == 'true' && steps.implementation_agent.outcome == 'success')
         shell: bash
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
@@ -1044,14 +1076,14 @@ jobs:
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
       - name: Checkout implementation branch
-        if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'
+        if: inputs.build_only != true && (steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true')
         run: |
           git fetch origin "${{ steps.impl.outputs.branch }}"
           git switch "${{ steps.impl.outputs.branch }}"
 
       - name: Independent Review agent
         id: review_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true'
+        if: inputs.build_only != true && (steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true')
         uses: ./.github/actions/wow-claude-agent
         env:
           CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
@@ -1070,7 +1102,7 @@ jobs:
 
       - name: Normalize Review
         id: review
-        if: steps.impl.outputs.changed == 'true'
+        if: inputs.build_only != true && (steps.impl.outputs.changed == 'true')
         env:
           RESULT: ${{ steps.review_agent.outputs.structured_output }}
         run: |
@@ -1079,7 +1111,7 @@ jobs:
 
       - name: System Architect agent
         id: architect_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true'
+        if: inputs.build_only != true && (steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true')
         uses: ./.github/actions/wow-claude-agent
         env:
           CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
@@ -1097,7 +1129,7 @@ jobs:
 
       - name: Normalize Architect decision
         id: architect
-        if: steps.review.outputs.decision == 'PASS'
+        if: inputs.build_only != true && (steps.review.outputs.decision == 'PASS')
         shell: bash
         env:
           REQUIRED: ${{ steps.review.outputs.architect }}
@@ -1111,7 +1143,7 @@ jobs:
 
       - name: Deterministic QA regression
         id: regression
-        if: steps.review.outputs.decision == 'PASS' && (steps.architect.outputs.decision == 'PASS' || steps.architect.outputs.decision == 'NOT_APPLICABLE')
+        if: inputs.build_only != true && (steps.review.outputs.decision == 'PASS' && (steps.architect.outputs.decision == 'PASS' || steps.architect.outputs.decision == 'NOT_APPLICABLE'))
         shell: bash
         working-directory: ${{ steps.repair_target.outputs.bound == 'true' && '.wow-repair-target/artifacts/wow-engine' || 'artifacts/wow-engine' }}
         run: |
@@ -1123,7 +1155,7 @@ jobs:
 
       - name: QA Verification agent
         id: qa_agent
-        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
+        if: inputs.build_only != true && (steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0')
         uses: ./.github/actions/wow-claude-agent
         env:
           CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
@@ -1142,14 +1174,14 @@ jobs:
 
       - name: Normalize QA
         id: qa
-        if: steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
+        if: inputs.build_only != true && (steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0')
         env:
           RESULT: ${{ steps.qa_agent.outputs.structured_output }}
         run: echo "decision=$(jq -r '.decision' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
 
 
       - name: Write exact-head governance receipt
-        if: steps.impl.outputs.changed == 'true'
+        if: inputs.build_only != true && (steps.impl.outputs.changed == 'true')
         shell: bash
         env:
           IMPLEMENTATION_BRANCH: ${{ steps.impl.outputs.branch }}
@@ -1245,7 +1277,7 @@ jobs:
           sha256sum "$receipt" | awk '{print $1}' > "$RUNNER_TEMP/wow-engineering-governance-receipt.sha256"
 
       - name: Upload exact-head governance receipt
-        if: steps.impl.outputs.changed == 'true'
+        if: inputs.build_only != true && (steps.impl.outputs.changed == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: wow-v17-engineering-governance-${{ steps.impl.outputs.head_sha }}
@@ -1256,7 +1288,7 @@ jobs:
             ${{ runner.temp }}/wow-engineering-governance-receipt.sha256
 
       - name: Open governed engineering PR
-        if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'
+        if: inputs.build_only != true && (steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true')
         shell: bash
         env:
           GH_TOKEN: ${{ steps.eng_token.outputs.token }}
@@ -1331,7 +1363,7 @@ jobs:
       # Runs before heartbeat persistence so the typed outcome reaches the durable record.
       - name: Enforce actionable repair delivery
         id: delivery
-        if: always() && steps.lead.outputs.action == 'REPAIR'
+        if: inputs.build_only != true && (always() && steps.lead.outputs.action == 'REPAIR')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1469,7 +1501,7 @@ jobs:
           echo "Repair artifact: PR #$pr at $EXPECTED_HEAD for ${INCIDENT:-UNKNOWN} (delivery=$delivery)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Persist dual-stream heartbeat and receipt
-        if: always()
+        if: inputs.build_only != true && (always())
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1618,7 +1650,7 @@ jobs:
       # the working tree is agent-authored after "Checkout implementation branch", so no repository
       # script may construct or influence this record. It is not QA or trust-root approval.
       - name: Append incident delivery receipt
-        if: always() && steps.lead.outputs.action == 'REPAIR'
+        if: inputs.build_only != true && (always() && steps.lead.outputs.action == 'REPAIR')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1685,7 +1717,7 @@ jobs:
           echo "Incident #$INCIDENT receipt appended: ${DISPOSITION:-UNRESOLVED_TYPED_FAILURE} / ${CODE}." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload dual-stream dispatch receipt
-        if: always()
+        if: inputs.build_only != true && (always())
         uses: actions/upload-artifact@v4
         with:
           name: wow-v17-dual-stream-receipt-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1694,7 +1726,7 @@ jobs:
           path: ${{ runner.temp }}/wow-dual-stream-receipt.json
 
       - name: Record team receipt
-        if: always()
+        if: inputs.build_only != true && (always())
         run: |
           {
             echo "# WOW V17 Claude Fallback Engineering Team"

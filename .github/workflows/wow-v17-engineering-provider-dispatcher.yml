@@ -726,13 +726,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_INCIDENT: ${{ steps.route.outputs.target_incident }}
           LEASE_GROUP: ${{ steps.route.outputs.lease_group }}
+          BUILD_ONLY: ${{ vars.WOW_ENGINEERING_MUTATION_GATEWAY_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           gh workflow run wow-v17-chatgpt-engineering-worker.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref main \
             -f target_incident="$TARGET_INCIDENT" \
-            -f lease_group="$LEASE_GROUP"
+            -f lease_group="$LEASE_GROUP" \
+            -f build_only="$BUILD_ONLY"
 
       - name: Dispatch Anthropic fallback worker
         id: dispatch_anthropic
@@ -743,6 +745,7 @@ jobs:
           PARENT_RUN_ID: ${{ steps.route.outputs.parent_run_id }}
           TARGET_INCIDENT: ${{ steps.route.outputs.target_incident }}
           LEASE_GROUP: ${{ steps.route.outputs.lease_group }}
+          BUILD_ONLY: ${{ vars.WOW_ENGINEERING_MUTATION_GATEWAY_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           gh workflow run wow-v17-claude-engineering-worker.yml \
@@ -751,7 +754,8 @@ jobs:
             -f fallback_reason="$FALLBACK_REASON" \
             -f parent_run_id="$PARENT_RUN_ID" \
             -f target_incident="$TARGET_INCIDENT" \
-            -f lease_group="$LEASE_GROUP"
+            -f lease_group="$LEASE_GROUP" \
+            -f build_only="$BUILD_ONLY"
 
       - name: Dispatch opt-in Gemini headless worker
         id: dispatch_gemini
