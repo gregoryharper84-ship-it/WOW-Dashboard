@@ -54,6 +54,9 @@ PRIOR_WRITTEN_AUTHORIZATION = re.compile(
     r"\bother use\b[\s\S]{0,120}\bprohibited without prior written authorization\b", re.I
 )
 NON_BULK_USE = re.compile(r"\bnon[- ]bulk use\b", re.I)
+LICENSED_DATA_TIER_CONDITION = re.compile(
+    r"\bLicensed Data\b[\s\S]{0,220}\bUSD\s*39\b[\s\S]{0,220}\b(?:Caesars|bet365|Circa)\b", re.I
+)
 ATTRIBUTION = re.compile(r"\battribut(e|ion)\b", re.I)
 # Upstream providers whose data terms a compilation cannot re-license.
 THIRD_PARTY_UPSTREAMS = ("ESPN", "FotMob", "Soccerway", "Opta", "Sofascore", "Transfermarkt", "FBref",
@@ -70,7 +73,8 @@ def _found(pattern: re.Pattern[str], text: str) -> str | None:
 
 
 def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_text: str | None,
-                         terms_url: str | None, robots_permitted: bool, assessed_at: datetime) -> dict[str, Any]:
+                         terms_url: str | None, robots_permitted: bool, assessed_at: datetime,
+                         source_context: Mapping[str, Any] | None = None) -> dict[str, Any]:
     text = terms_text or ""
     data_label = next((label for label, pat in DATA_LICENSES if pat.search(text)), None)
     non_commercial = bool(NON_COMMERCIAL.search(text)) or data_label == "CC-BY-NC"
@@ -89,6 +93,7 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
     api_key_nontransferable = bool(API_KEY_NONTRANSFERABLE.search(text))
     prior_authorization_required = bool(PRIOR_WRITTEN_AUTHORIZATION.search(text))
     non_bulk_only = bool(NON_BULK_USE.search(text))
+    licensed_data_tier_condition = bool(LICENSED_DATA_TIER_CONDITION.search(text))
 
     if data_label is None:
         storage = training = production = "UNRESOLVED"
@@ -142,6 +147,22 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
         restrictions.append("PRIOR_WRITTEN_AUTHORIZATION_REQUIRED")
     if non_bulk_only:
         restrictions.append("NON_BULK_USE_ONLY")
+    if licensed_data_tier_condition:
+        context = source_context if isinstance(source_context, Mapping) else {}
+        books = context.get("books")
+        normalized_books = {
+            str(book).strip().casefold() for book in books
+        } if isinstance(books, (list, tuple, set)) else set()
+        licensed_books = {"caesars", "bet365", "circa"}
+        licensed_books_in_scope = normalized_books & licensed_books
+        if not normalized_books:
+            restrictions.append("LICENSED_DATA_BOOK_SCOPE_UNVERIFIED")
+        elif licensed_books_in_scope:
+            price = context.get("plan_price_usd")
+            if not isinstance(price, (int, float)) or isinstance(price, bool):
+                restrictions.append("LICENSED_DATA_PLAN_UNVERIFIED")
+            elif price < 39:
+                restrictions.append("LICENSED_DATA_PLAN_MINIMUM_NOT_MET")
 
     evidence = []
     label_pattern = next((pat for label, pat in DATA_LICENSES if label == data_label), None)
@@ -155,6 +176,7 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
         ("storage_allowed", API_STORAGE_ALLOWED),
         ("bulk_redistribution_prohibited", BULK_REDISTRIBUTION_PROHIBITED),
         ("prior_written_authorization", PRIOR_WRITTEN_AUTHORIZATION),
+        ("licensed_data_tier_condition", LICENSED_DATA_TIER_CONDITION),
     ):
         if pattern is not None and (snippet := _found(pattern, text)):
             evidence.append({"kind": label, "excerpt": snippet[:600]})
