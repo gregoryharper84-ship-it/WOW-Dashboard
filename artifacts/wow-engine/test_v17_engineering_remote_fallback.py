@@ -373,7 +373,9 @@ class RemoteFallbackTests(unittest.TestCase):
                 self.assertIn("group: wow-v17-engineering-implementation-single-writer", independent)
         claude = (root / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
         self.assertLess(claude.index("engineering_remote_fallback.py guard"),
-                        claude.index("git switch --detach"))
+                        claude.index("git worktree add --detach"))
+        self.assertIn("REPAIR_REMOTE_HEAD_MOVED", claude)
+        self.assertNotIn("git push --force", claude)
 
     def test_reconcile_identifies_failed_cursor_launch_requiring_negative_proof_and_release(self):
         failed = remote.receipt(
