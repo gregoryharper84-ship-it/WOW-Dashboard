@@ -205,18 +205,16 @@ jobs:
             pr_json=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
             actual_head=$(jq -r '.head.sha' <<<"$pr_json")
             body=$(jq -r '.body // ""' <<<"$pr_json" | tr -d '\r')
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.state == "open" and .draft == false and .user.login == "wow-engineering[bot]" and .head.repo.full_name == $repo and .base.repo.full_name == $repo and .base.ref == "main"' <<<"$pr_json" >/dev/null || { echo "EXPERIMENT_PR_IDENTITY_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
             [ "$actual_head" = "$EXPECTED_HEAD_SHA" ] || { echo "EXPERIMENT_HEAD_CHANGED" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
             grep -Fxq 'Model-Experiment-Autonomous: true' <<<"$body" || { echo "EXPERIMENT_MARKER_MISSING" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
             grep -Fxq 'Production-Behavior-Change: false' <<<"$body" || { echo "EXPERIMENT_PRODUCTION_SCOPE_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
             grep -Fxq 'Class-C-Promotion: false' <<<"$body" || { echo "EXPERIMENT_PROMOTION_SCOPE_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
-            gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/wow-scope/experiment-files.txt"
-            [ -s "$RUNNER_TEMP/wow-scope/experiment-files.txt" ] || { echo "EXPERIMENT_FILE_INVENTORY_EMPTY" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
-            while IFS= read -r file; do
-              case "$file" in
-                artifacts/wow-engine/v17/experiments/*) ;;
-                *) echo "EXPERIMENT_SCOPE_DENIED:$file" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
-              esac
-            done < "$RUNNER_TEMP/wow-scope/experiment-files.txt"
+            gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.' | jq -s 'add' > "$RUNNER_TEMP/wow-scope/experiment-files.json"
+            jq -e 'type == "array" and length > 0 and length <= 300 and all(.[];
+              (.filename | type == "string" and startswith("artifacts/wow-engine/v17/experiments/")) and
+              ((.previous_filename // .filename) | type == "string" and startswith("artifacts/wow-engine/v17/experiments/"))
+            )' "$RUNNER_TEMP/wow-scope/experiment-files.json" >/dev/null || { echo "EXPERIMENT_SCOPE_DENIED" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
             echo "approved=true" >> "$GITHUB_OUTPUT"
             echo "Experiment scope restricted to non-serving artifacts/wow-engine/v17/experiments/**." >> "$GITHUB_STEP_SUMMARY"
             exit 0

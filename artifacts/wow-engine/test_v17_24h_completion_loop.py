@@ -305,5 +305,7 @@ def test_all_autonomous_main_merges_share_one_bounded_global_queue() -> None:
     assert "artifacts/wow-engine/v17/experiments/*" in text
     assert "gh pr merge" not in _text(LOOP)
     assert "gh pr merge" not in _text(EXPERIMENT)
+    keep_current = yaml.safe_load(_text(ROOT / ".github/workflows/wow-v17-engineering-pr-keep-current.yml"))
+    assert keep_current["concurrency"]["queue"] == "max"
     assert "wow-v17-engineering-pr-keep-current.yml" in _text(LOOP)
     assert "EXPERIMENT_SWEEP_SYNC" in _text(ROOT / ".github/workflows/wow-v17-morning-green-continuation.yml")
