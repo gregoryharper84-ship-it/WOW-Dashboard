@@ -125,7 +125,9 @@ def assess_source_rights(source_id: str, *, software_spdx: str | None, terms_tex
     automated = "NO" if automated_blocked else (
         "YES" if api_access_explicitly_allowed or robots_permitted else "NO"
     )
-    if api_access_explicitly_allowed:
+    if automated_blocked or training_blocked:
+        research_access = "TERMS_RESTRICTED"
+    elif api_access_explicitly_allowed:
         research_access = "AUTHENTICATED_API_KEY_REQUIRED"
     else:
         research_access = "PUBLIC_NO_AUTH" if robots_permitted else "NOT_PERMITTED"
