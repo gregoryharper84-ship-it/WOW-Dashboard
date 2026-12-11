@@ -666,26 +666,40 @@ def test_live_trust_roots_keep_gate_code_and_drop_sport_model_code():
         assert path in gov, path
 
 
-def test_rate_limit_delay_honors_headers_and_clamps():
+def test_shared_retry_delay_honors_headers_and_refuses_unsafe_waits():
     subject = _load()
-    assert subject._rate_limit_delay({"retry-after": "7"}, 0) == 7.0
-    assert subject._rate_limit_delay({"retry-after": "9999"}, 0) == subject.RATE_LIMIT_MAX_SLEEP_SECONDS
-    assert subject._rate_limit_delay({}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
-    assert subject._rate_limit_delay({}, 5) == subject.RATE_LIMIT_FALLBACK_SLEEPS[-1]
-    assert subject._rate_limit_delay({"retry-after": "0"}, 0) == 0.0
-    # A negative or malformed hint is never read as permission to retry now.
-    assert subject._rate_limit_delay({"retry-after": "-5"}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
-    assert subject._rate_limit_delay({"retry-after": "junk"}, 0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
+    import github_read_backoff
+
+    assert subject.retry_delay({"retry-after": "7"}) == 7.0
+    # A wait over the shared cap is refused, never clamped into an early retry.
+    assert subject.retry_delay({"retry-after": "9999"}) is None
+    # No usable header evidence means no retry: the caller keeps its typed failure.
+    assert subject.retry_delay({}) is None
+    assert subject.retry_delay({"retry-after": "0"}) == github_read_backoff.DEFAULT_MINIMUM_DELAY_SECONDS
+    assert subject.retry_delay({"retry-after": "-5"}) is None
+    assert subject.retry_delay({"retry-after": "junk"}) is None
+    # Unbounded limits would defeat the one shared bound, so they are refused.
+    assert subject.retry_delay({"retry-after": "7"}, max_sleep_seconds=float("inf")) is None
+    assert subject.retry_delay({"retry-after": "7"}, remaining_budget_seconds=float("inf")) is None
+    assert subject.retry_delay({"retry-after": "7"}, remaining_budget_seconds=7.0) is None
 
 
-def test_rate_limit_delay_reads_the_reset_header_without_crashing():
+def test_shared_retry_delay_reads_the_reset_header():
     subject = _load()
+    import github_read_backoff
+
+    clock = datetime.fromtimestamp(1000, timezone.utc)
     headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"}
-    assert subject._rate_limit_delay(headers, 0, now=1000.0) == 100.0
+    assert subject.retry_delay(headers, now=clock) == 100.0
     stale = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "900"}
-    assert subject._rate_limit_delay(stale, 0, now=1000.0) == 0.0
+    assert subject.retry_delay(stale, now=clock) == github_read_backoff.DEFAULT_MINIMUM_DELAY_SECONDS
     malformed = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "junk"}
-    assert subject._rate_limit_delay(malformed, 0, now=1000.0) == subject.RATE_LIMIT_FALLBACK_SLEEPS[0]
+    assert subject.retry_delay(malformed, now=clock) is None
+    not_a_number = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "nan"}
+    assert subject.retry_delay(not_a_number, now=clock) is None
+    # Header parsing belongs to the shared decision, not to each lane.
+    mixed_case = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1100"}
+    assert subject.retry_delay(mixed_case, now=clock) == 100.0
 
 
 class _Proc:
@@ -727,8 +741,84 @@ def test_gh_fetch_returns_typed_failure_after_bounded_retries(monkeypatch):
     monkeypatch.setattr(subject.subprocess, "run", fake_run)
     monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
     assert subject.gh_fetch("repos/o/r/pulls/1") == (403, {"message": "API rate limit exceeded"})
-    assert calls["n"] == subject.RATE_LIMIT_MAX_ATTEMPTS
-    assert len(sleeps) == subject.RATE_LIMIT_MAX_ATTEMPTS - 1
+    assert calls["n"] == subject.DEFAULT_MAX_ATTEMPTS
+    assert len(sleeps) == subject.DEFAULT_MAX_ATTEMPTS - 1
+
+
+def test_gh_fetch_does_not_retry_an_unusable_or_over_limit_wait(monkeypatch):
+    subject = _load()
+    for stdout in (
+        "HTTP/2.0 403 Forbidden\nRetry-After: 9999\n\n{\"message\": \"API rate limit exceeded\"}",
+        "HTTP/2.0 429 Too Many Requests\n\n{\"message\": \"API rate limit exceeded\"}",
+    ):
+        calls = {"n": 0}
+
+        def fake_run(*_args, **_kwargs):
+            calls["n"] += 1
+            return _Proc(stdout)
+
+        sleeps: list[float] = []
+        monkeypatch.setattr(subject.subprocess, "run", fake_run)
+        monkeypatch.setattr(subject.time, "sleep", sleeps.append)
+        assert subject.gh_fetch("repos/o/r/pulls/1")[0] in (403, 429)
+        assert calls["n"] == 1
+        assert sleeps == []
+
+
+def test_gh_fetch_stops_when_the_shared_budget_cannot_hold_the_wait(monkeypatch):
+    subject = _load()
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc("HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}")
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject, "DEFAULT_TOTAL_BUDGET_SECONDS", 0.5)
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", sleeps.append)
+    assert subject.gh_fetch("repos/o/r/pulls/1")[0] == 403
+    assert calls["n"] == 1
+    assert sleeps == []
+
+
+def test_gh_fetch_waits_through_the_shared_decision(monkeypatch):
+    subject = _load()
+    responses = [
+        "HTTP/2.0 403 Forbidden\nRetry-After: 7\n\n{\"message\": \"API rate limit exceeded\"}",
+        "HTTP/2.0 200 OK\n\n{\"ok\": true}",
+    ]
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        index = min(calls["n"], len(responses) - 1)
+        calls["n"] += 1
+        return _Proc(responses[index])
+
+    seen: dict[str, object] = {}
+
+    def fake_delay(headers, **kwargs):
+        seen["headers"] = headers
+        seen.update(kwargs)
+        return 3.0
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject, "retry_delay", fake_delay)
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", sleeps.append)
+    assert subject.gh_fetch("repos/o/r/pulls/1") == (200, {"ok": True})
+    assert sleeps == [3.0]
+    assert seen["headers"]["retry-after"] == "7"
+    assert seen["max_sleep_seconds"] == subject.DEFAULT_MAX_SLEEP_SECONDS
+    assert 0 < seen["remaining_budget_seconds"] <= subject.DEFAULT_TOTAL_BUDGET_SECONDS
+
+
+def test_both_read_lanes_share_the_one_delay_decision():
+    subject = _load()
+    import github_read_backoff
+
+    assert subject.retry_delay is github_read_backoff.retry_delay
+    assert subject.DEFAULT_MAX_ATTEMPTS == github_read_backoff.DEFAULT_MAX_ATTEMPTS
 
 
 def test_gh_fetch_classifies_through_the_shared_helper(monkeypatch):

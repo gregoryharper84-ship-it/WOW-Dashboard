@@ -39,7 +39,6 @@ if str(_ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_ENGINE_ROOT))
 
 from github_read_backoff import (  # noqa: E402
-    DEFAULT_FALLBACK_SLEEPS,
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_MAX_SLEEP_SECONDS,
     DEFAULT_TOTAL_BUDGET_SECONDS,
@@ -517,12 +516,8 @@ Fetch = Callable[[str], tuple[int, Any]]
 # Bounded retry for the shared GitHub installation allowance. A rate-limited
 # read is a temporary resource state, not evidence of a bad target, so the read
 # retries only that status and never changes the fail-closed result: when the
-# budget or the attempts run out the original typed failure is returned.
-# Bounds come from the shared helper so the two lanes cannot drift.
-RATE_LIMIT_MAX_ATTEMPTS = DEFAULT_MAX_ATTEMPTS
-RATE_LIMIT_MAX_SLEEP_SECONDS = DEFAULT_MAX_SLEEP_SECONDS
-RATE_LIMIT_TOTAL_BUDGET_SECONDS = DEFAULT_TOTAL_BUDGET_SECONDS
-RATE_LIMIT_FALLBACK_SLEEPS = DEFAULT_FALLBACK_SLEEPS
+# attempts run out or the shared decision refuses the wait, the original typed
+# failure is returned.
 
 
 def _parse_gh_headers(raw: str) -> dict[str, str]:
@@ -543,44 +538,32 @@ def _is_rate_limited(status: int, payload: Any) -> bool:
     return bool(is_rate_limit_response(status, body, {}))
 
 
-def _rate_limit_delay(headers: dict[str, str], attempt: int, *, now: float | None = None) -> float:
-    """Ask the shared helper for the advertised wait, then clamp it.
-
-    A missing, malformed or negative hint is never read as permission to retry
-    sooner; the fallback is used instead and every wait is clamped.
-    """
-    clock = datetime.now(timezone.utc) if now is None else datetime.fromtimestamp(float(now), timezone.utc)
-    delay = retry_delay(
-        headers,
-        attempt=attempt,
-        max_sleep_seconds=float("inf"),
-        remaining_budget_seconds=float("inf"),
-        fallback_sleeps=RATE_LIMIT_FALLBACK_SLEEPS,
-        minimum_delay=0.0,
-        now=clock,
-    )
-    return max(0.0, min(delay if delay is not None else 0.0, RATE_LIMIT_MAX_SLEEP_SECONDS))
-
-
 def gh_fetch(path: str) -> tuple[int, Any]:
-    """GET via the gh CLI with a bounded rate-limit retry.
+    """GET via the gh CLI with the shared bounded rate-limit retry.
 
     Returns (HTTP status, parsed JSON or None). Prints nothing. Only a proven
-    rate-limit response is retried; every other status is returned at once. On
-    exhaustion the last real status and payload are returned unchanged, so
-    callers keep their existing fail-closed behaviour.
+    rate-limit response is retried, and only when the same ``retry_delay``
+    decision the CI PR-read helper uses returns a wait inside the shared sleep
+    cap and the remaining job budget. A refused wait (missing, malformed or
+    too long) ends the retry, so the last real status and payload are returned
+    unchanged and callers keep their fail-closed behaviour.
     """
     started = time.monotonic()
     last: tuple[int, Any] = (0, None)
-    for attempt in range(RATE_LIMIT_MAX_ATTEMPTS):
+    for attempt in range(DEFAULT_MAX_ATTEMPTS):
         proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
         last = _parse_gh_response(proc.stdout)
         if not _is_rate_limited(last[0], last[1]):
             return last
-        if attempt == RATE_LIMIT_MAX_ATTEMPTS - 1:
+        if attempt == DEFAULT_MAX_ATTEMPTS - 1:
             return last
-        delay = _rate_limit_delay(_parse_gh_headers(proc.stdout), attempt)
-        if time.monotonic() - started + delay > RATE_LIMIT_TOTAL_BUDGET_SECONDS:
+        remaining_budget = DEFAULT_TOTAL_BUDGET_SECONDS - (time.monotonic() - started)
+        delay = retry_delay(
+            _parse_gh_headers(proc.stdout),
+            max_sleep_seconds=DEFAULT_MAX_SLEEP_SECONDS,
+            remaining_budget_seconds=remaining_budget,
+        )
+        if delay is None:
             return last
         time.sleep(delay)
     return last

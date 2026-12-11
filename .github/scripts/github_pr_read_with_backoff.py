@@ -2,10 +2,11 @@
 """Least-privilege GitHub PR read with Retry-After / rate-limit-reset backoff.
 
 Used by CI to re-read the live PR body/head without trusting a stale Actions
-event payload. The parsing, fallback and bounds live in the shared engine
-module ``github_read_backoff`` so the V17 agent policy and this helper cannot
-drift. This is infrastructure only: it never authorizes merge, release, or
-probability publication. can_execute=false.
+event payload. The one bounded wait decision lives in the shared engine module
+``github_read_backoff`` so the V17 agent policy and this helper cannot drift.
+A wait the shared decision refuses is a typed hold, never an early retry. This
+is infrastructure only: it never authorizes merge, release, or probability
+publication. can_execute=false.
 """
 
 from __future__ import annotations
@@ -26,18 +27,17 @@ if str(_ENGINE_ROOT) not in sys.path:
 
 from github_read_backoff import (  # noqa: E402
     CAN_EXECUTE,
-    DEFAULT_FALLBACK_BACKOFF_SECONDS,
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_MAX_SLEEP_SECONDS,
     DEFAULT_TOTAL_BUDGET_SECONDS,
-    _as_float,
-    compute_backoff_seconds,
     is_rate_limit_response,
     normalize_headers,
-    parse_rate_limit_reset_delay,
-    parse_retry_after_seconds,
     retry_delay,
 )
+
+# First step of the separate network-error backoff. It is not a rate-limit wait
+# decision, so it stays in this lane.
+DEFAULT_FALLBACK_BACKOFF_SECONDS = 2.0
 
 REASON_OK = "GITHUB_PR_READ_OK"
 REASON_RATE_LIMITED = "GITHUB_PR_READ_RATE_LIMITED"
@@ -46,27 +46,6 @@ REASON_UNREACHABLE = "GITHUB_PR_READ_UNREACHABLE"
 REASON_INVALID = "GITHUB_PR_READ_RESPONSE_INVALID"
 REASON_TOKEN_MISSING = "GITHUB_PR_READ_TOKEN_MISSING"
 REASON_IDENTITY_INVALID = "GITHUB_PR_READ_IDENTITY_INVALID"
-
-
-def rate_limit_retry_delay(
-    headers: dict[str, str], *, max_sleep_seconds: float,
-    remaining_budget_seconds: float, now: Any = None,
-) -> float | None:
-    """Never issue a GET before GitHub's advertised retry/reset time.
-
-    A long, missing, or malformed wait is a typed hold, not permission to
-    retry earlier. If both headers apply, honor the longer wait. This helper
-    does not add identities, change permissions, or synthesize evidence.
-    """
-    return retry_delay(
-        headers,
-        attempt=0,
-        max_sleep_seconds=max_sleep_seconds,
-        remaining_budget_seconds=remaining_budget_seconds,
-        fallback_sleeps=None,
-        minimum_delay=1.0,
-        now=now,
-    )
 
 
 def read_pull_request(
@@ -122,7 +101,7 @@ def read_pull_request(
                 if attempt >= attempts - 1:
                     break
                 remaining_budget = float(total_budget_seconds) - (now_fn() - started)
-                delay = rate_limit_retry_delay(
+                delay = retry_delay(
                     response_headers,
                     max_sleep_seconds=float(max_sleep_seconds),
                     remaining_budget_seconds=remaining_budget,
@@ -137,6 +116,7 @@ def read_pull_request(
             last_reason = REASON_UNREACHABLE
             if attempt >= attempts - 1:
                 break
+            # Separate network-error backoff, not the shared rate-limit wait.
             delay = min(
                 float(fallback_backoff_seconds) * (2 ** attempt),
                 float(max_sleep_seconds),
@@ -179,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     except RuntimeError as exc:
         reason = str(exc) or REASON_HTTP
-        hold = {"status": "HOLD", "reason": reason, "can_execute": False}
+        hold = {"status": "HOLD", "reason": reason, "can_execute": CAN_EXECUTE}
         with open(out_path, "w", encoding="utf-8") as handle:
             json.dump(hold, handle, indent=2, sort_keys=True)
             handle.write("\n")
@@ -190,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     with open(out_path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
-    print(json.dumps({"status": REASON_OK, "pr_number": args.pr_number, "can_execute": False}, sort_keys=True))
+    print(json.dumps({"status": REASON_OK, "pr_number": args.pr_number, "can_execute": CAN_EXECUTE}, sort_keys=True))
     return 0
 
 
