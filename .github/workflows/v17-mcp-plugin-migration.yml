@@ -10,12 +10,20 @@ on:
       - "artifacts/wow-engine/v17/sql/20260922_v17_mcp_oauth_permission_claim.sql"
       - "artifacts/wow-engine/LLP_V17_CUSTOM_GPT_INSTRUCTIONS.txt"
       - "artifacts/wow-engine/LLP_V17_GOVERNANCE_KNOWLEDGE.txt"
+      - "artifacts/wow-engine/v17/openapi.llp-team-engine.v17.yaml"
+      - "artifacts/wow-engine/v17/sql/20260922_v17_mcp_oauth_permission_claim.sql"
+      - "artifacts/wow-engine/LLP_V17_CUSTOM_GPT_INSTRUCTIONS.txt"
+      - "artifacts/wow-engine/LLP_V17_GOVERNANCE_KNOWLEDGE.txt"
       - ".github/workflows/v17-mcp-plugin-migration.yml"
   push:
     branches: [main]
     paths:
       - "artifacts/mcp-server/**"
       - "artifacts/wow-engine/v17/openapi.wow-betting-engine.v17.yaml"
+      - "artifacts/wow-engine/v17/openapi.llp-team-engine.v17.yaml"
+      - "artifacts/wow-engine/v17/sql/20260922_v17_mcp_oauth_permission_claim.sql"
+      - "artifacts/wow-engine/LLP_V17_CUSTOM_GPT_INSTRUCTIONS.txt"
+      - "artifacts/wow-engine/LLP_V17_GOVERNANCE_KNOWLEDGE.txt"
       - ".github/workflows/v17-mcp-plugin-migration.yml"
   workflow_dispatch:
 
@@ -136,6 +144,8 @@ jobs:
           assert 'MCP_OAUTH_PERMISSION_DENIED' in oauth
           assert 'MCP_OAUTH_CLIENT_NOT_ALLOWED' in oauth
           assert 'WOW_PERMISSION_SET' in oauth
+          assert 'llp.predictions.score' in oauth
+          assert 'LLP_V17_GATEWAY_URL' in backend
           assert 'llp.predictions.score' in oauth
           assert 'LLP_V17_GATEWAY_URL' in backend
           assert 'user_metadata' not in oauth

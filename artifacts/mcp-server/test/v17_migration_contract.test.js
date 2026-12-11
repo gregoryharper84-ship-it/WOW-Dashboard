@@ -163,6 +163,11 @@ test("Action operation IDs map to the existing V17 backend routes", () => {
   assert.equal(V17_OPERATIONS.lookupWowV17PredictionReceipts.path, "/v17/prediction-receipts/lookup");
   assert.equal(V17_OPERATIONS.runWowV17DailySnapshot.path, "/v17/daily-snapshot-run");
   assert.equal(V17_OPERATIONS.scoreWowV17TeamEventFromWowHost.path, "/score-team-event");
+  assert.equal(V17_OPERATIONS.scoreV17WebIntelligenceResearchFallback.path, "/v17/research/web-intelligence-fallback");
+  assert.equal(V17_OPERATIONS.scoreV17MultiSportResearchFromScoutEvidence.path, "/v17/research/web-intelligence-fallback/from-scout");
+  assert.equal(V17_OPERATIONS.getWowV17PickRequestRunState.path, "/v17/pick-request-runs/{request_id}");
+  assert.equal(V17_OPERATIONS.closeWowV17PickRequestRun.path, "/v17/pick-request-runs/{request_id}/close");
+  assert.equal(V17_OPERATIONS.scoreLlpV17TeamEvent.target, "llp");
   assert.equal(V17_OPERATIONS.recordWowV17Recommendations.path, "/record-recommendations");
   assert.equal(V17_OPERATIONS.settleWowV17Recommendations.path, "/settle-recommendations");
 });
@@ -335,7 +340,7 @@ test("MCP operation registry exactly matches both canonical OpenAPI Action schem
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
   const wowSchema = readFileSync(path.join(root, "artifacts/wow-engine/v17/openapi.wow-betting-engine.v17.yaml"), "utf8");
   const llpSchema = readFileSync(path.join(root, "artifacts/wow-engine/v17/openapi.llp-team-engine.v17.yaml"), "utf8");
-  const ids = (source) => [...source.matchAll(/operationId:\\s*([A-Za-z0-9_]+)/g)].map((match) => match[1]);
+  const ids = (source) => [...source.matchAll(/operationId:\s*([A-Za-z0-9_]+)/g)].map((match) => match[1]);
   assert.deepEqual([...ids(wowSchema)].sort(), [...WOW_ACTION_OPERATION_IDS].sort());
   assert.deepEqual([...ids(llpSchema)].sort(), [...LLP_ACTION_OPERATION_IDS].sort());
   assert.equal(new Set([...ids(wowSchema), ...ids(llpSchema)]).size, 48);
@@ -375,7 +380,7 @@ test("LLP public health read does not require or forward a backend key", async (
 
 test("POST path parameters are interpolated into URL and removed from the JSON body", async () => {
   let observed;
-  await invokeV17Operation("closeWowV17PickRequestRun", { run_id: "run/abc", closure_code: "CLOSED" }, {
+  await invokeV17Operation("closeWowV17PickRequestRun", { request_id: "run/abc", closure_code: "CLOSED" }, {
     fetchImpl: async (url, request) => {
       observed = { url, body: JSON.parse(request.body) };
       return new Response(JSON.stringify({ ok: true, can_execute: false }), { status: 200 });
@@ -383,6 +388,6 @@ test("POST path parameters are interpolated into URL and removed from the JSON b
     backendKey: "secret",
     baseUrl: "https://backend.example",
   });
-  assert.equal(observed.url, "https://backend.example/v17/pick-request-run/run%2Fabc/close");
+  assert.equal(observed.url, "https://backend.example/v17/pick-request-runs/run%2Fabc/close");
   assert.deepEqual(observed.body, { closure_code: "CLOSED" });
 });

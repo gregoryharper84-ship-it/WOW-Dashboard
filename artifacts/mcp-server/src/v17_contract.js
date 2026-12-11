@@ -345,9 +345,9 @@ export const V17_TOOLS = [
   tool({name:"scoreWowV17SpreadForwardShadow",title:"WOW NCAAF Spread Forward Shadow",description:"Research-only NCAAF exact-line shadow; no certification or publication.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
   tool({name:"scoreWowV17NFLSpreadForwardShadow",title:"WOW NFL Spread Forward Shadow",description:"Research-only NFL exact-line shadow; no certification or publication.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
   tool({name:"scoreWowV17MLBRunLineForwardShadow",title:"WOW MLB Run-Line Forward Shadow",description:"Research-only MLB run-line shadow from immutable pregame state.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
-  tool({name:"getWowV17PickRequestRunState",title:"WOW Pick Request Run State",description:"Read durable resumable Pick Request state by run_id.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}}),
+  tool({name:"getWowV17PickRequestRunState",title:"WOW Pick Request Run State",description:"Read durable resumable Pick Request state by request_id.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"required":["request_id"],"properties":{"request_id":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":250},"include_outcomes":{"type":"boolean"}}}}),
   tool({name:"runWowV17ResumablePickRequest",title:"WOW Resumable Pick Request",description:"Run or continue a durable bounded prop Pick Request.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":true}}),
-  tool({name:"closeWowV17PickRequestRun",title:"WOW Close Pick Request Run",description:"Close a durable Pick Request run with an explicit closure code.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["run_id","closure_code"],"properties":{"run_id":{"type":"string","minLength":1},"closure_code":{"type":"string","minLength":1}}}}),
+  tool({name:"closeWowV17PickRequestRun",title:"WOW Close Pick Request Run",description:"Close a durable Pick Request run with an explicit closure code.",readOnly:false,idempotent:false,inputSchema:{"type":"object","additionalProperties":false,"required":["request_id","closure_code"],"properties":{"request_id":{"type":"string","minLength":1},"closure_code":{"type":"string","minLength":1}}}}),
   tool({name:"getLlpV17BackendHealth",title:"LLP Backend Health",description:"Read LLP runtime health through its canonical Supabase Edge gateway.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
   tool({name:"getLlpV17Governance",title:"LLP Governance",description:"Read LLP V17 governance and capability state.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
   tool({name:"getLlpV17LiveProbabilityHealth",title:"LLP Live Probability Health",description:"Read governed live-event capability; route presence never implies certification.",readOnly:true,idempotent:true,inputSchema:{"type":"object","additionalProperties":false,"properties":{}}}),
@@ -392,14 +392,14 @@ export const V17_OPERATIONS = Object.freeze({
   submitWowV17NFLPickemBoard:{method:"POST",path:"/v17/nfl-pickem-submit",scope:"wow.daily.run",target:"wow",timeoutMs:330000},
   getWowV17NFLPickemRun:{method:"GET",path:"/v17/nfl-pickem-run/{run_id}",scope:"wow.predictions.read",target:"wow",pathParams:["run_id"]},
   scoreWowTeamEventRequest:{method:"POST",path:"/score-team-event-request",scope:"wow.predictions.score",target:"wow",timeoutMs:330000},
-  scoreV17WebIntelligenceResearchFallback:{method:"POST",path:"/v17/intelligence/web-research-fallback",scope:"wow.evidence.read",target:"wow",timeoutMs:180000},
-  scoreV17MultiSportResearchFromScoutEvidence:{method:"POST",path:"/v17/intelligence/multisport-scout-research",scope:"wow.evidence.read",target:"wow",timeoutMs:180000},
+  scoreV17WebIntelligenceResearchFallback:{method:"POST",path:"/v17/research/web-intelligence-fallback",scope:"wow.evidence.read",target:"wow",timeoutMs:180000},
+  scoreV17MultiSportResearchFromScoutEvidence:{method:"POST",path:"/v17/research/web-intelligence-fallback/from-scout",scope:"wow.evidence.read",target:"wow",timeoutMs:180000},
   scoreWowV17SpreadForwardShadow:{method:"POST",path:"/internal/v17/spread-forward-shadow",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
   scoreWowV17NFLSpreadForwardShadow:{method:"POST",path:"/internal/v17/nfl-spread-forward-shadow",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
   scoreWowV17MLBRunLineForwardShadow:{method:"POST",path:"/internal/v17/mlb-run-line-forward-shadow",scope:"wow.predictions.score",target:"wow",timeoutMs:180000},
-  getWowV17PickRequestRunState:{method:"GET",path:"/v17/pick-request-run/{run_id}",scope:"wow.predictions.read",target:"wow",pathParams:["run_id"]},
+  getWowV17PickRequestRunState:{method:"GET",path:"/v17/pick-request-runs/{request_id}",scope:"wow.predictions.read",target:"wow",pathParams:["request_id"],query:["offset","limit","include_outcomes"]},
   runWowV17ResumablePickRequest:{method:"POST",path:"/v17/pick-request-run",scope:"wow.predictions.score",target:"wow",timeoutMs:330000},
-  closeWowV17PickRequestRun:{method:"POST",path:"/v17/pick-request-run/{run_id}/close",scope:"wow.predictions.score",target:"wow",pathParams:["run_id"],timeoutMs:30000},
+  closeWowV17PickRequestRun:{method:"POST",path:"/v17/pick-request-runs/{request_id}/close",scope:"wow.predictions.score",target:"wow",pathParams:["request_id"],timeoutMs:30000},
   getLlpV17BackendHealth:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/health",scope:"llp.runtime.read",target:"llp"},
   getLlpV17Governance:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/governance",scope:"llp.governance.read",target:"llp"},
   getLlpV17LiveProbabilityHealth:{method:"GET",path:"/functions/v1/wow-llp-action-gateway/live-probability/health",scope:"llp.governance.read",target:"llp"},
@@ -433,6 +433,7 @@ export function assertV17Contract() {
   if (WOW_ACTION_OPERATION_IDS.length !== 31 || LLP_ACTION_OPERATION_IDS.length !== 17) throw new Error("MCP_CANONICAL_ACTION_COUNT_MISMATCH");
   if ([...WOW_ACTION_OPERATION_IDS, ...LLP_ACTION_OPERATION_IDS].some((name) => !tools.has(name))) throw new Error("MCP_CANONICAL_ACTION_OPERATION_MISSING");
   if (LLP_ACTION_OPERATION_IDS.some((name) => V17_OPERATIONS[name]?.target !== "llp")) throw new Error("LLP_OPERATION_TARGET_MISMATCH");
+  if (WOW_ACTION_OPERATION_IDS.some((name) => (V17_OPERATIONS[name]?.target || "wow") !== "wow")) throw new Error("WOW_OPERATION_TARGET_MISMATCH");
   if (CAN_EXECUTE !== false || TERMINAL_AUTHORITY !== "V17_TERMINAL_REDUCER") {
     throw new Error("V17_GOVERNANCE_INVARIANT_BROKEN");
   }
