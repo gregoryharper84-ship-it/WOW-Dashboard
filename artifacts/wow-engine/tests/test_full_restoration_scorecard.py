@@ -84,7 +84,7 @@ def _capability(report, name):
 def test_inventory_digest_weights_and_rules_are_frozen() -> None:
     verify_inventory_freeze()
     assert inventory_digest() == INVENTORY_DIGEST
-    assert INVENTORY_VERSION == "WOW_V17_FULL_RESTORATION_INVENTORY_V1"
+    assert INVENTORY_VERSION == "WOW_V17_FULL_RESTORATION_INVENTORY_V2"
     assert {c.name: c.weight for c in CAPABILITIES} == SECTION_13_WEIGHTS
     assert round(sum(c.weight for c in CAPABILITIES), 10) == 1.0
     report = score_restoration()
@@ -144,6 +144,8 @@ def test_declarations_are_capped_and_never_earn_verified_production() -> None:
 def test_uncovered_declared_target_scope_is_reported_and_caps_the_verdict() -> None:
     gaps = target_scope_gaps()
     assert gaps["prop_target_scope_gaps"]["NBA"] == ["STEALS", "BLOCKS", "FIRST_QUARTER", "FIRST_HALF"]
+    assert gaps["prop_target_scope_gaps"]["MLB"] == ["EARNED_RUNS", "TOTAL_BASES", "HITS_RUNS_RBI"]
+    assert gaps["total_gap_count"] == 36
     assert "TEAM_TOTAL" in gaps["team_event_target_scope_gaps"]
     assert gaps["sports_without_declared_route"] == ["LPGA"]
     assert gaps["total_gap_count"] == (
