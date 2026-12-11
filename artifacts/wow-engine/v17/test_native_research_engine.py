@@ -375,12 +375,15 @@ def test_prop_line_terms_allow_internal_model_training_but_restrict_redistributi
     assert context_evidence["books"] == ["betmgm", "betrivers"]
     assert context_evidence["licensed_books_in_scope"] == []
     assert rights.training_permitted(rec) is True
+    # Internal model-building permission is not a production-use grant.
+    assert rec["production_use_permitted"] == "UNRESOLVED"
     unverified_scope = rights.assess_source_rights(
         "prop-line:unknown-book-scope", software_spdx=None, terms_text=terms,
         terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
     )
     assert "LICENSED_DATA_BOOK_SCOPE_UNVERIFIED" in unverified_scope["commercial_restrictions"]
     assert rights.training_permitted(unverified_scope) is False
+    assert rights.storage_status(unverified_scope) == "METADATA_ONLY_RIGHTS_UNRESOLVED"
     under_tier = rights.assess_source_rights(
         "prop-line:caesars-under-tier", software_spdx=None, terms_text=terms,
         terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
@@ -388,12 +391,14 @@ def test_prop_line_terms_allow_internal_model_training_but_restrict_redistributi
     )
     assert "LICENSED_DATA_PLAN_MINIMUM_NOT_MET" in under_tier["commercial_restrictions"]
     assert rights.training_permitted(under_tier) is False
+    assert rights.storage_status(under_tier) == "METADATA_ONLY_RIGHTS_UNRESOLVED"
     licensed_tier = rights.assess_source_rights(
         "prop-line:caesars-licensed-tier", software_spdx=None, terms_text=terms,
         terms_url="https://prop-line.com/terms", robots_permitted=True, assessed_at=NOW,
         source_context={"books": ["Caesars"], "plan_price_usd": 39},
     )
     assert rights.training_permitted(licensed_tier) is True
+    assert rights.storage_status(licensed_tier) == "STORAGE_PERMITTED"
     assert rec["production_use_authorized"] is False
     assert rec["review_status"] == "PENDING_INDEPENDENT_REVIEW"
 
@@ -442,20 +447,71 @@ def test_mlb_stats_api_noncommercial_nonbulk_terms_remain_held():
     assert rights.training_permitted(rec) is False
 
 
-def test_nflverse_cc_by_weekly_player_stats_requires_attribution():
+def test_nflverse_stats_player_general_repository_license_does_not_clear_release_scope():
     terms = """
-    The stats_player release contains player summary statistics created by
-    nflfastR::calculate_stats() and is licensed CC BY 4.0.
+    Most nflverse data releases are licensed CC BY 4.0. FTN data are licensed
+    CC BY-SA 4.0. The stats_player release contains player summary statistics
+    created by nflfastR::calculate_stats().
     """
     rec = rights.assess_source_rights(
-        "nflverse:nflverse-data:stats_player", software_spdx=None, terms_text=terms,
+        "github:nflverse/nflverse-data:release:stats_player", software_spdx=None, terms_text=terms,
         terms_url="https://github.com/nflverse/nflverse-data/releases/tag/stats_player",
         robots_permitted=True, assessed_at=NOW,
+        source_context={"release_specific_license_verified": False},
+    )
+    assert rec["data_license_label"] == "MULTIPLE_LICENSES_UNRESOLVED"
+    assert rec["model_training_permitted"] == "UNRESOLVED_RELEASE_SPECIFIC_LICENSE"
+    assert rec["storage_permitted"] == "UNRESOLVED_RELEASE_SPECIFIC_LICENSE"
+    assert rec["production_use_permitted"] == "UNRESOLVED_RELEASE_SPECIFIC_LICENSE"
+    assert "RELEASE_SPECIFIC_LICENSE_UNVERIFIED" in rec["commercial_restrictions"]
+    assert rec["unresolved_upstream_rights"] is True
+    assert rights.training_permitted(rec) is False
+
+
+def test_hypothetical_nflverse_release_specific_license_evidence_can_enable_research_only():
+    # Hypothetical positive fixture only; it is not evidence that the current
+    # stats_player release has been independently cleared.
+    terms = "This hypothetical stats_player release is explicitly licensed CC BY 4.0."
+    rec = rights.assess_source_rights(
+        "github:nflverse/nflverse-data:release:stats_player", software_spdx=None, terms_text=terms,
+        terms_url="https://github.com/nflverse/nflverse-data/releases/tag/stats_player",
+        robots_permitted=True, assessed_at=NOW,
+        source_context={
+            "release_specific_license_verified": True,
+            "release_commit_sha": "a" * 40,
+            "release_license_evidence_sha256": "b" * 64,
+            "upstream_rights_reviewed": True,
+        },
     )
     assert rec["data_license_label"] == "CC-BY-4.0"
-    assert rec["attribution_required"] is True
     assert rec["model_training_permitted"] == "YES"
     assert rights.training_permitted(rec) is True
+
+
+def test_negated_model_training_and_storage_language_overrides_affirmative_phrases():
+    terms = """
+    Data licensed CC BY 4.0.
+    You may not build models and use AI tools on the data.
+    You may not store data locally for research and backtests.
+    """
+    rec = rights.assess_source_rights(
+        "test:negated-training-storage", software_spdx=None, terms_text=terms,
+        terms_url="https://example.invalid/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["model_training_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
+    assert rec["storage_permitted"] == "NO_WITHOUT_EXPRESS_WRITTEN_PERMISSION"
+    assert rights.training_permitted(rec) is False
+    assert rights.storage_status(rec) == "METADATA_ONLY_RIGHTS_UNRESOLVED"
+
+
+def test_affirmative_script_access_is_not_automated_extraction_prohibited():
+    terms = "Data licensed CC BY 4.0. You may access the data using a script."
+    rec = rights.assess_source_rights(
+        "test:affirmative-script-access", software_spdx=None, terms_text=terms,
+        terms_url="https://example.invalid/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["automated_acquisition_permitted"] == "YES"
+    assert "AUTOMATED_EXTRACTION_PROHIBITED" not in rec["commercial_restrictions"]
 
 
 def test_freshness_cross_check_and_league_file_selection():
