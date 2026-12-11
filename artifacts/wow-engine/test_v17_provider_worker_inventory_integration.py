@@ -69,3 +69,19 @@ def test_oversized_inventory_admits_healthy_previous_worker(monkeypatch, capsys)
 def test_admission_negative_controls(monkeypatch, capsys, rows, total, job, reason):
     rc, result = _run(monkeypatch, capsys, rows, total=total, job=job)
     assert (rc, result['status'], result['code'], result['can_execute']) == (1, 'HELD', reason, False)
+
+@pytest.mark.parametrize('sibling_status', ['queued', 'pending', 'waiting', 'requested'])
+def test_non_running_sibling_does_not_block_current_worker(monkeypatch, capsys, sibling_status):
+    rows = [_row(100, 'in_progress'), _row(99, sibling_status)]
+    rc, result = _run(monkeypatch, capsys, rows)
+    assert (rc, result['status'], result['code'], result['can_execute']) == (
+        0, 'ADMITTED', 'NO_PREVIOUS_PROVIDER_INVOCATION', False
+    )
+
+
+def test_unknown_sibling_status_remains_fail_closed(monkeypatch, capsys):
+    rows = [_row(100, 'in_progress'), _row(99, 'unknown')]
+    rc, result = _run(monkeypatch, capsys, rows)
+    assert (rc, result['status'], result['code'], result['can_execute']) == (
+        1, 'HELD', 'PROVIDER_WORKER_OTHER_INFLIGHT', False
+    )
