@@ -7,6 +7,8 @@ matching digest is integrity, NOT independent provenance or source permission.
 from __future__ import annotations
 
 import hashlib
+import fcntl
+import stat
 import json
 import os
 import re
@@ -14,10 +16,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from v17.refit_scheduler import RefitEvidenceError, build_recalibration_candidate
+from v17.refit_scheduler import SCHEMA_VERSION, RefitEvidenceError, build_recalibration_candidate
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 5000
+MAX_RECEIPT_BYTES = 1024 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 
@@ -49,7 +52,7 @@ def _unique_object(pairs):
 
 
 def _receipt(status, blocker=None, **fields):
-    return {"schema": "WOW_MTCE_OFFLINE_REFIT_V1", "status": status,
+    return {"schema": "WOW_MTCE_OFFLINE_REFIT_V2", "status": status,
             "blocker": blocker, **fields, "authority": "ADVISORY_ONLY",
             "can_execute": False, "probability_publishable": False,
             "automatic_promotion": False, "automatic_certification": False,
@@ -122,31 +125,105 @@ def run_experiment(snapshot: bytes, expected_sha256: str, code_sha: str, output_
             start = _instant(row["event_start_time"])
             if (start != _instant(row["official_event_start_time"])
                     or not _instant(row["feature_available_at"]) <= _instant(row["model_timestamp"]) < start
-                    or not start <= _instant(row["settlement_timestamp"]) <= cutoff
+                    or not start < _instant(row["settlement_timestamp"]) <= cutoff
                     or row.get("source_rights_verified") is not True
                     or row.get("can_execute") is not False):
                 raise ValueError("invalid source or chronology")
         if len(artifacts) != 1:
             raise ValueError("mixed artifact versions")
-        candidate = build_recalibration_candidate(proposal, rows)
-        if (candidate.get("status") != "RETROSPECTIVE_DIAGNOSTIC_ONLY"
-                or candidate.get("can_execute") is not False
-                or candidate.get("automatic_promotion") is not False
-                or candidate.get("probability_publishable") is not False):
-            raise ValueError("unsafe candidate")
-        # Identity includes exact export bytes and implementation pin. This does
-        # not claim an unchanged proposal with a different export is new evidence.
-        identity = _digest(_json([candidate["candidate_id"], expected_sha256, code_sha]))
-        receipt = _receipt("CANDIDATE_DIAGNOSTIC_FITTED", receipt_id=identity,
-                           export_sha256=expected_sha256, training_code_sha=code_sha,
-                           canonical_thesis_n=len(theses), candidate=candidate)
-        data = _json(receipt)
-    except RefitEvidenceError as exc:
-        return _receipt("BLOCKED", exc.code)
+        if (proposal.get("proposal_type") != "RECALIBRATION_CHALLENGER"
+                or proposal.get("automatic_promotion") is not False
+                or proposal.get("can_execute") is not False):
+            raise ValueError("unsafe proposal")
+        # Request identity is knowable BEFORE fitting; versioned separately from
+        # the native candidate identity. Byte-identical exports only, no fuzzy reuse.
+        identity = _digest(_json(["WOW_MTCE_OFFLINE_REFIT_V2", expected_sha256, code_sha]))
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return _receipt("BLOCKED", "EXPORT_EVIDENCE_INVALID")
+
+    # Existing authorized experiment worker owns this private directory.
+    # Advisory flock on the directory serializes cooperative local invocations;
+    # this is NOT a distributed writer lease or external receipt attestation.
+    directory = Path(output_dir)
     try:
-        disposition = _persist(Path(output_dir) / (identity + ".json"), data)
-    except (OSError, ValueError):
+        directory.mkdir(parents=True, exist_ok=True)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
         return _receipt("BLOCKED", "RECEIPT_PERSISTENCE_FAILED", receipt_id=identity)
-    return {**receipt, "persistence": disposition, "receipt_sha256": _digest(data)}
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _receipt("BLOCKED", "REFIT_LOCAL_WORKER_BUSY", receipt_id=identity)
+        path = directory / (identity + ".json")
+        try:
+            receipt, data = _read_cached(path, identity, expected_sha256, code_sha,
+                                         proposal, len(theses))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return _receipt("BLOCKED", "RECEIPT_PERSISTENCE_FAILED", receipt_id=identity)
+        else:
+            return {**receipt, "persistence": "REUSED", "receipt_sha256": _digest(data)}
+        try:
+            candidate = build_recalibration_candidate(proposal, rows)
+            if not _valid_candidate(candidate, proposal):
+                raise ValueError("unsafe candidate")
+            receipt = _receipt("CANDIDATE_DIAGNOSTIC_FITTED", receipt_id=identity,
+                               export_sha256=expected_sha256, training_code_sha=code_sha,
+                               canonical_thesis_n=len(theses), candidate=candidate,
+                               candidate_sha256=_digest(_json(candidate)))
+            data = _json(receipt)
+        except RefitEvidenceError as exc:
+            return _receipt("BLOCKED", exc.code)
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            return _receipt("BLOCKED", "EXPORT_EVIDENCE_INVALID")
+        try:
+            disposition = _persist(path, data)
+            os.fsync(fd)
+        except (OSError, ValueError):
+            return _receipt("BLOCKED", "RECEIPT_PERSISTENCE_FAILED", receipt_id=identity)
+        return {**receipt, "persistence": disposition, "receipt_sha256": _digest(data)}
+    except OSError:
+        return _receipt("BLOCKED", "RECEIPT_PERSISTENCE_FAILED", receipt_id=identity)
+    finally:
+        os.close(fd)
+
+
+def _valid_candidate(candidate, proposal):
+    return (isinstance(candidate, dict)
+            and candidate.get("schema_version") == SCHEMA_VERSION
+            and candidate.get("status") == "RETROSPECTIVE_DIAGNOSTIC_ONLY"
+            and candidate.get("proposal_id") == proposal.get("proposal_id")
+            and candidate.get("target_key") == proposal.get("target_key")
+            and isinstance(candidate.get("candidate_id"), str)
+            and SHA256.fullmatch(candidate["candidate_id"]) is not None
+            and candidate.get("authority") == "ADVISORY_ONLY"
+            and candidate.get("terminal_authority") == "V17_TERMINAL_REDUCER"
+            and candidate.get("prospective_holdout_required") is True
+            and all(candidate.get(key) is False for key in (
+                "can_execute", "automatic_promotion", "automatic_certification",
+                "probability_publishable", "eligible_for_governed_review",
+                "certification_replay_pass", "model_parameters_changed")))
+
+
+def _read_cached(path, identity, export_sha, code_sha, proposal, n):
+    # Only a regular file in the worker-owned receipt directory is accepted.
+    # A checksum is local integrity evidence, not independent authenticity.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        meta = os.fstat(handle.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_RECEIPT_BYTES:
+            raise ValueError("invalid receipt file")
+        data = handle.read(MAX_RECEIPT_BYTES + 1)
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise ValueError("receipt too large")
+    result = json.loads(data, object_pairs_hook=_unique_object)
+    candidate = result["candidate"]
+    expected = _receipt("CANDIDATE_DIAGNOSTIC_FITTED", receipt_id=identity,
+                        export_sha256=export_sha, training_code_sha=code_sha,
+                        canonical_thesis_n=n, candidate=candidate,
+                        candidate_sha256=_digest(_json(candidate)))
+    if not _valid_candidate(candidate, proposal) or data != _json(expected):
+        raise ValueError("receipt binding or safety mismatch")
+    return expected, data
