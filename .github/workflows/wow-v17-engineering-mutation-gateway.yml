@@ -1,0 +1,451 @@
+name: wow-v17-engineering-mutation-gateway
+run-name: >-
+  wow-v17-engineering-mutation-gateway source=${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.source_run_id || 'AUTO' }}
+
+on:
+  workflow_run:
+    workflows:
+      - wow-v17-chatgpt-engineering-worker
+      - wow-v17-claude-engineering-worker
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Exact successful provider build-only workflow run to deliver.
+        required: true
+        type: string
+      source_run_attempt:
+        description: Exact source workflow run attempt (not this gateway run attempt).
+        required: true
+        type: string
+
+# The workflow token is read-only. Source writes require the separate
+# wow-engineering App token and a live durable writer epoch.
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  verify:
+    name: Verify isolated build artifact (read-only)
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      candidate: ${{ steps.validate.outputs.candidate }}
+      source_run_id: ${{ steps.source.outputs.source_run_id }}
+      source_run_attempt: ${{ steps.source.outputs.source_run_attempt }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      source_workflow: ${{ steps.source.outputs.source_workflow }}
+      source_event: ${{ steps.source.outputs.source_event }}
+      provider: ${{ steps.source.outputs.provider }}
+      artifact_name: ${{ steps.source.outputs.artifact_name }}
+      incident_id: ${{ steps.validate.outputs.incident_id }}
+      risk_class: ${{ steps.validate.outputs.risk_class }}
+      lease_group: ${{ steps.validate.outputs.lease_group }}
+    steps:
+      - name: Resolve exact successful source run
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || inputs.source_run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID_INVALID"; exit 1; }
+          [[ "$SOURCE_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ATTEMPT_INVALID"; exit 1; }
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")
+          repo=$(jq -r '.repository.full_name // ""' <<<"$meta")
+          branch=$(jq -r '.head_branch // ""' <<<"$meta")
+          event=$(jq -r '.event // ""' <<<"$meta")
+          status=$(jq -r '.status // ""' <<<"$meta")
+          conclusion=$(jq -r '.conclusion // ""' <<<"$meta")
+          attempt=$(jq -r '.run_attempt // 0' <<<"$meta")
+          sha=$(jq -r '.head_sha // ""' <<<"$meta")
+          name=$(jq -r '.name // ""' <<<"$meta")
+          workflow_path=$(jq -r '.path // ""' <<<"$meta")
+          workflow_path="${workflow_path%%@*}"
+          test "$repo" = "$GITHUB_REPOSITORY" || { echo "::error::SOURCE_REPOSITORY_MISMATCH"; exit 1; }
+          test "$branch" = "main" || { echo "::error::SOURCE_RUN_NOT_FROM_MAIN"; exit 1; }
+          test "$event" = "workflow_dispatch" || { echo "::error::SOURCE_RUN_EVENT_NOT_ALLOWED"; exit 1; }
+          test "$status" = "completed" && test "$conclusion" = "success" || {
+            echo "::error::SOURCE_RUN_NOT_SUCCESSFUL"; exit 1;
+          }
+          test "$attempt" = "$SOURCE_RUN_ATTEMPT" || { echo "::error::SOURCE_RUN_ATTEMPT_MISMATCH"; exit 1; }
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_RUN_SHA_INVALID"; exit 1; }
+          case "$workflow_path" in
+            .github/workflows/wow-v17-chatgpt-engineering-worker.yml) provider=openai ;;
+            .github/workflows/wow-v17-claude-engineering-worker.yml) provider=anthropic ;;
+            *) echo "::error::SOURCE_WORKFLOW_NOT_ALLOWED"; exit 1 ;;
+          esac
+          echo "source_run_id=$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "source_run_attempt=$attempt" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "source_workflow=$name" >> "$GITHUB_OUTPUT"
+          echo "source_event=$event" >> "$GITHUB_OUTPUT"
+          echo "provider=$provider" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=wow-engineering-patch-$SOURCE_RUN_ID-$attempt" >> "$GITHUB_OUTPUT"
+
+      - name: Locate exact source-run patch artifact
+        id: artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          ARTIFACT_NAME: ${{ steps.source.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?per_page=100")
+          artifact_id=$(jq -r --arg name "$ARTIFACT_NAME"             '[.artifacts[]? | select(.name == $name and .expired == false)] | first | .id // empty' <<<"$artifacts")
+          if [ -z "$artifact_id" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No patch artifact exists for this source run (normal for no-change builds)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Download exact source-run patch artifact
+        if: steps.artifact.outputs.found == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.source.outputs.artifact_name }}
+          run-id: ${{ steps.source.outputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wow-engineering-patch-candidate
+
+      - name: Checkout exact source SHA (read-only verification)
+        if: steps.artifact.outputs.found == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.source.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify artifact mode
+        id: classify
+        if: steps.artifact.outputs.found == 'true'
+        shell: bash
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/wow-engineering-patch-candidate
+        run: |
+          set -euo pipefail
+          test -s "$ARTIFACT_DIR/manifest.json" || { echo "::error::PATCH_MANIFEST_MISSING"; exit 1; }
+          if ! jq -e 'type == "object" and .schema_version == 1' "$ARTIFACT_DIR/manifest.json" >/dev/null; then
+            echo "::error::PATCH_MANIFEST_SCHEMA_INVALID"; exit 1
+          fi
+          if [ "$(jq -r '.build_only' "$ARTIFACT_DIR/manifest.json")" != "true" ]; then
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            echo "reason=LEGACY_RUN_NOT_BUILD_ONLY" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$(jq -r '.repair_bound' "$ARTIFACT_DIR/manifest.json")" = "true" ] ||
+             [ "$(jq -r '.repair_pr // empty' "$ARTIFACT_DIR/manifest.json")" != "" ]; then
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            echo "reason=REPAIR_REPLAY_REQUIRES_SEPARATE_GATE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+
+      - name: Validate provenance, trust roots, and patch (no credentials)
+        id: validate
+        if: steps.classify.outputs.eligible == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_DIR: ${{ runner.temp }}/wow-engineering-patch-candidate
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.source_run_attempt }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          SOURCE_WORKFLOW: ${{ steps.source.outputs.source_workflow }}
+          SOURCE_EVENT: ${{ steps.source.outputs.source_event }}
+          CURRENT_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          current_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          export PYTHONPATH=artifacts/wow-engine
+          python artifacts/wow-engine/v17/engineering_mutation_gateway.py validate             --artifact-dir "$ARTIFACT_DIR"             --worktree "$GITHUB_WORKSPACE"             --source-run-id "$SOURCE_RUN_ID"             --source-run-attempt "$SOURCE_RUN_ATTEMPT"             --source-sha "$SOURCE_SHA"             --source-workflow "$SOURCE_WORKFLOW"             --source-event "$SOURCE_EVENT"             --repository "$CURRENT_REPOSITORY"             --current-main-sha "$current_main" > "$RUNNER_TEMP/validated-patch-manifest.json"
+          echo "candidate=true" >> "$GITHUB_OUTPUT"
+          for key in incident_id risk_class lease_group; do
+            echo "$key=$(jq -r --arg key "$key" '.[$key]' "$RUNNER_TEMP/validated-patch-manifest.json")" >> "$GITHUB_OUTPUT"
+          done
+          echo "Verified source run $SOURCE_RUN_ID/$SOURCE_RUN_ATTEMPT at exact base $SOURCE_SHA." >> "$GITHUB_STEP_SUMMARY"
+
+  mutation:
+    name: Serialized durable-fenced source mutation
+    needs: verify
+    if: needs.verify.outputs.candidate == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: wow-engineering
+    concurrency:
+      group: wow-v17-engineering-implementation-single-writer
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Checkout exact validated source SHA
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download exact source-run patch artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.verify.outputs.artifact_name }}
+          run-id: ${{ needs.verify.outputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wow-engineering-patch-candidate
+
+      - name: Detect an already delivered source run
+        id: existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+        run: |
+          set -euo pipefail
+          marker="<!-- WOW_ENGINEERING_BUILD_SOURCE:$SOURCE_RUN_ID:$SOURCE_RUN_ATTEMPT -->"
+          prs=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=all&per_page=100")
+          number=$(jq -r --arg marker "$marker"             '[.[] | select((.body // "") | contains($marker))] | first | .number // empty' <<<"$prs")
+          if [ -n "$number" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "number=$number" >> "$GITHUB_OUTPUT"
+            echo "Source run already delivered as PR #$number; no duplicate write will be attempted." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Revalidate exact artifact and apply patch
+        id: validate_patch
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_DIR: ${{ runner.temp }}/wow-engineering-patch-candidate
+          SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          SOURCE_WORKFLOW: ${{ needs.verify.outputs.source_workflow }}
+          SOURCE_EVENT: workflow_dispatch
+        run: |
+          set -euo pipefail
+          current_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          export PYTHONPATH=artifacts/wow-engine
+          python artifacts/wow-engine/v17/engineering_mutation_gateway.py validate             --artifact-dir "$ARTIFACT_DIR"             --worktree "$GITHUB_WORKSPACE"             --source-run-id "$SOURCE_RUN_ID"             --source-run-attempt "$SOURCE_RUN_ATTEMPT"             --source-sha "$SOURCE_SHA"             --source-workflow "$SOURCE_WORKFLOW"             --source-event "$SOURCE_EVENT"             --repository "$GITHUB_REPOSITORY"             --current-main-sha "$current_main" > "$RUNNER_TEMP/validated-patch-manifest.json"
+          echo "incident_id=$(jq -r '.incident_id' "$RUNNER_TEMP/validated-patch-manifest.json")" >> "$GITHUB_OUTPUT"
+          echo "risk_class=$(jq -r '.risk_class' "$RUNNER_TEMP/validated-patch-manifest.json")" >> "$GITHUB_OUTPUT"
+          echo "lease_group=$(jq -r '.lease_group' "$RUNNER_TEMP/validated-patch-manifest.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Commit verified patch locally (no remote write)
+        id: commit_patch
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          INCIDENT_ID: ${{ steps.validate_patch.outputs.incident_id }}
+          RISK_CLASS: ${{ steps.validate_patch.outputs.risk_class }}
+          PYTHONPATH: artifacts/wow-engine
+        run: |
+          set -euo pipefail
+          sha=$(python artifacts/wow-engine/v17/engineering_mutation_gateway.py commit             --worktree "$GITHUB_WORKSPACE" --incident "$INCIDENT_ID" --risk "$RISK_CLASS")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Preflight durable mutation schema and legacy epoch inventory
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          PYTHONPATH: artifacts/wow-engine
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_OWNER_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_OWNER_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          python artifacts/wow-engine/v17/engineering_fenced_lease_cli.py preflight
+
+      - name: Claim durable writer lease for exact source run
+        id: claim_lease
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          PYTHONPATH: artifacts/wow-engine
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_OWNER_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_OWNER_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.verify.outputs.lease_group }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          LEASE_RECEIPT: ${{ runner.temp }}/wow-writer-lease.json
+          INCIDENT_ID: ${{ needs.verify.outputs.incident_id }}
+          LEASE_GROUP: ${{ needs.verify.outputs.lease_group }}
+        run: |
+          set -euo pipefail
+          python artifacts/wow-engine/v17/engineering_fenced_lease_cli.py claim             --incident "$INCIDENT_ID" --lease-group "$LEASE_GROUP"             --receipt "$LEASE_RECEIPT" --ttl-seconds 1800
+
+      - name: Bind exact branch to the claimed writer epoch
+        id: bind_branch
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          PYTHONPATH: artifacts/wow-engine
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_OWNER_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_OWNER_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.verify.outputs.lease_group }}
+          LEASE_RECEIPT: ${{ runner.temp }}/wow-writer-lease.json
+          INCIDENT_ID: ${{ needs.verify.outputs.incident_id }}
+          SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          PROVIDER: ${{ needs.verify.outputs.provider }}
+        run: |
+          set -euo pipefail
+          epoch=$(jq -er '.[0].epoch' "$LEASE_RECEIPT")
+          branch=$(python artifacts/wow-engine/v17/engineering_mutation_gateway.py branch             --incident "$INCIDENT_ID" --epoch "$epoch"             --source-run-id "$SOURCE_RUN_ID" --source-run-attempt "$SOURCE_RUN_ATTEMPT"             --provider "$PROVIDER")
+          python artifacts/wow-engine/v17/engineering_fenced_lease_cli.py bind             --receipt "$LEASE_RECEIPT" --branch "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Mint short-lived Engineering App write token
+        id: eng_token
+        if: steps.existing.outputs.found != 'true'
+        uses: ./.github/actions/wow-engineering-token
+        with:
+          app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
+          app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
+
+      - name: Require independent App write identity
+        if: steps.existing.outputs.found != 'true' && steps.eng_token.outputs.key-present != 'true'
+        shell: bash
+        run: |
+          echo "::error::ENGINEERING_APP_WRITE_IDENTITY_UNAVAILABLE"
+          exit 1
+
+      - name: Push exact commit through durable mutation intent
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          PYTHONPATH: artifacts/wow-engine
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_OWNER_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_OWNER_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.verify.outputs.lease_group }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          LEASE_RECEIPT: ${{ runner.temp }}/wow-writer-lease.json
+          INCIDENT_ID: ${{ needs.verify.outputs.incident_id }}
+          EPOCH: ${{ steps.claim_lease.outputs.epoch }}
+          BRANCH: ${{ steps.bind_branch.outputs.branch }}
+          COMMIT_SHA: ${{ steps.commit_patch.outputs.sha }}
+          SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+        run: |
+          set -euo pipefail
+          epoch=$(jq -er '.[0].epoch' "$LEASE_RECEIPT")
+          mutation_id=$(python artifacts/wow-engine/v17/engineering_mutation_gateway.py mutation-id             --source-run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_RUN_ATTEMPT"             --incident "$INCIDENT_ID" --epoch "$epoch" --operation PUSH_REF)
+          python artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py             --receipt "$LEASE_RECEIPT" --mutation-id "$mutation_id"             --operation PUSH_REF --branch "$BRANCH" --sha "$COMMIT_SHA"
+
+      - name: Create exact-readback draft PR through durable mutation intent
+        if: steps.existing.outputs.found != 'true'
+        shell: bash
+        env:
+          PYTHONPATH: artifacts/wow-engine
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_OWNER_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_OWNER_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.verify.outputs.lease_group }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          LEASE_RECEIPT: ${{ runner.temp }}/wow-writer-lease.json
+          INCIDENT_ID: ${{ needs.verify.outputs.incident_id }}
+          BRANCH: ${{ steps.bind_branch.outputs.branch }}
+          COMMIT_SHA: ${{ steps.commit_patch.outputs.sha }}
+          SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          SOURCE_WORKFLOW: ${{ needs.verify.outputs.source_workflow }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          MANIFEST: ${{ runner.temp }}/wow-engineering-patch-candidate/manifest.json
+        run: |
+          set -euo pipefail
+          epoch=$(jq -er '.[0].epoch' "$LEASE_RECEIPT")
+          python artifacts/wow-engine/v17/engineering_mutation_gateway.py pr-body             --manifest "$MANIFEST" --source-run-id "$SOURCE_RUN_ID"             --source-run-attempt "$SOURCE_RUN_ATTEMPT"             --source-workflow "$SOURCE_WORKFLOW" --source-sha "$SOURCE_SHA"             > "$RUNNER_TEMP/wow-engineering-pr-body.md"
+          mutation_id=$(python artifacts/wow-engine/v17/engineering_mutation_gateway.py mutation-id             --source-run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_RUN_ATTEMPT"             --incident "$INCIDENT_ID" --epoch "$epoch" --operation CREATE_PR)
+          python artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py             --receipt "$LEASE_RECEIPT" --mutation-id "$mutation_id"             --operation CREATE_PR --branch "$BRANCH" --sha "$COMMIT_SHA"             --payload-file "$RUNNER_TEMP/wow-engineering-pr-body.md"
+
+      - name: Close and release writer epoch only after all intents drain
+        if: always()
+        shell: bash
+        env:
+          PYTHONPATH: artifacts/wow-engine
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+          WOW_ENGINEERING_OWNER_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_OWNER_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_SOURCE_RUN_ID: ${{ needs.verify.outputs.source_run_id }}
+          WOW_ENGINEERING_SOURCE_RUN_ATTEMPT: ${{ needs.verify.outputs.source_run_attempt }}
+          WOW_ENGINEERING_LEASE_GROUP: ${{ needs.verify.outputs.lease_group }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          LEASE_RECEIPT: ${{ runner.temp }}/wow-writer-lease.json
+        run: |
+          set -euo pipefail
+          if [ -f "$LEASE_RECEIPT" ]; then
+            python artifacts/wow-engine/v17/engineering_fenced_lease_cli.py release --receipt "$LEASE_RECEIPT"
+          else
+            echo "No writer lease was acquired; nothing to release."
+          fi
