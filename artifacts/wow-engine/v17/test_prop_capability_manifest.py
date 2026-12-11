@@ -8,11 +8,16 @@ from v17.prop_capability_manifest import (
     CERTIFIED_PRODUCTION,
     FANTASY_SCORE,
     MLB_1IP_STAT_TYPE,
+    MLB_EARNED_RUNS,
     MLB_HITS,
     MLB_HITS_ALLOWED,
+    MLB_HITS_RUNS_RBI,
     MLB_HITTER_FANTASY_SCORE,
     MLB_PITCHER_FANTASY_SCORE,
+    MLB_TOTAL_BASES,
     MLB_TOTAL_PITCHES,
+    NBA_FIRST_HALF,
+    NBA_FIRST_QUARTER,
     NBA_PLAYER_PROP_EXPERT,
     NOT_DECLARED,
     SUPPORTED_HOLD_ONLY,
@@ -59,6 +64,35 @@ def test_mlb_gap_batch_lanes_are_build_required_without_alias_or_publication():
     assert prop_capability("MLB", "PLAYER_HITS").lane_status == NOT_DECLARED
 
 
+def test_mlb_gap_batch_2_lanes_are_build_required_without_alias_or_publication():
+    for stat, blocker in (
+        (MLB_EARNED_RUNS, "MLB_EARNED_RUNS_BUILD_REQUIRED"),
+        (MLB_TOTAL_BASES, "MLB_TOTAL_BASES_BUILD_REQUIRED"),
+        (MLB_HITS_RUNS_RBI, "MLB_HITS_RUNS_RBI_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability("MLB", stat)
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # No shorthand, adjacent-stat or composite alias is invented. Only exact
+    # case folding may resolve the three new identities.
+    for alias in (
+        "ER", "PLAYER_EARNED_RUNS", "EARNED_RUNS_ALLOWED",
+        "TB", "PLAYER_TOTAL_BASES", "TOTAL_BASES_ALLOWED",
+        "HRR", "H+R+RBI", "H_R_RBI", "PLAYER_HITS_RUNS_RBI",
+    ):
+        assert normalize_prop_stat("MLB", alias) == alias
+        assert prop_capability("MLB", alias).lane_status == NOT_DECLARED
+    assert prop_capability("MLB", "total_bases").stat_type == MLB_TOTAL_BASES
+    assert prop_capability("MLB", "earned_runs").stat_type == MLB_EARNED_RUNS
+    # HITS is a different model from TOTAL_BASES.
+    assert prop_capability("MLB", MLB_TOTAL_BASES).stat_type != MLB_HITS
+
+
 def test_basketball_defensive_lanes_are_build_required_without_cross_sport_alias():
     for sport, stat, blocker in (
         ("NBA", BASKETBALL_STEALS, "NBA_STEALS_BUILD_REQUIRED"),
@@ -86,6 +120,42 @@ def test_basketball_defensive_lanes_are_build_required_without_cross_sport_alias
         assert prop_capability(sport, "steals").stat_type == BASKETBALL_STEALS
     # NBA TURNOVERS is a separate declared lane and never resolves to STEALS.
     assert prop_capability("NBA", "TURNOVERS").stat_type == "TURNOVERS"
+
+
+def test_nba_segment_lanes_are_build_required_without_alias_or_publication():
+    for stat, blocker in (
+        (NBA_FIRST_QUARTER, "NBA_FIRST_QUARTER_BUILD_REQUIRED"),
+        (NBA_FIRST_HALF, "NBA_FIRST_HALF_BUILD_REQUIRED"),
+    ):
+        lane = prop_capability("NBA", stat)
+        assert lane.sport == "NBA"
+        assert lane.stat_type == stat
+        assert lane.lane_status == BUILD_REQUIRED
+        assert lane.controlling_specialist is None
+        assert lane.route_active is False
+        assert lane.publication_allowed is False
+        assert lane.blocker == blocker
+        assert lane.can_execute is False
+    # Only exact case and separator folding may resolve the segment names.
+    assert prop_capability("NBA", "first_quarter").stat_type == NBA_FIRST_QUARTER
+    assert prop_capability("NBA", "first quarter").stat_type == NBA_FIRST_QUARTER
+    assert prop_capability("NBA", "first-quarter").stat_type == NBA_FIRST_QUARTER
+    assert prop_capability("NBA", "first_half").stat_type == NBA_FIRST_HALF
+    assert prop_capability("NBA", "first half").stat_type == NBA_FIRST_HALF
+    # No shorthand, player prefix or widened segment alias is invented.
+    for alias in (
+        "1Q", "Q1", "1ST_QUARTER", "PLAYER_FIRST_QUARTER", "FIRST_QUARTER_POINTS",
+        "1Q_POINTS", "Q1_POINTS",
+        "1H", "H1", "1ST_HALF", "PLAYER_FIRST_HALF", "FIRST_HALF_POINTS",
+        "1H_POINTS", "HALF_POINTS",
+    ):
+        assert normalize_prop_stat("NBA", alias) == alias
+        assert prop_capability("NBA", alias).lane_status == NOT_DECLARED
+    # WNBA has no declared segment lane; the NBA segment route never leaks.
+    for stat in (NBA_FIRST_QUARTER, NBA_FIRST_HALF):
+        assert prop_capability("WNBA", stat).lane_status == NOT_DECLARED
+    assert prop_capability("WNBA", "first quarter").lane_status == NOT_DECLARED
+    assert prop_capability("WNBA", "first_half").lane_status == NOT_DECLARED
 
 
 def test_mlb_1ip_remains_hold_only_and_exact_line_governed():
