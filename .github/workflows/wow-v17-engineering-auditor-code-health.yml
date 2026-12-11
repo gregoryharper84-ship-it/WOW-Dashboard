@@ -55,6 +55,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ''
+          GITHUB_TOKEN: ''
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
