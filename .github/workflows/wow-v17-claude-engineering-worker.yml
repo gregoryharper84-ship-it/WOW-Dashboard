@@ -33,8 +33,8 @@ on:
 permissions:
   actions: read
   checks: read
-  contents: write
-  pull-requests: write
+  contents: read
+  pull-requests: read
   issues: write
 
 concurrency:
@@ -75,24 +75,6 @@ jobs:
             echo "::error::PROVIDER_WORKER_PROTECTED_MAIN_ADVANCED"
             exit 1
           }
-
-      - name: Mint wow-engineering App token
-        id: eng_token
-        uses: ./.github/actions/wow-engineering-token
-        with:
-          app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
-          app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
-
-      - name: Require Engineering App identity for PR authoring
-        shell: bash
-        env:
-          KEY_PRESENT: ${{ steps.eng_token.outputs.key-present }}
-        run: |
-          set -euo pipefail
-          if [ "${KEY_PRESENT:-false}" != "true" ]; then
-            echo "::error::ENGINEERING_APP_CREDENTIAL_MISSING: WOW_ENGINEERING_APP_ID / WOW_ENGINEERING_APP_PRIVATE_KEY not configured; this worker never authors PRs under an owner-scoped credential."
-            exit 1
-          fi
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -270,135 +252,44 @@ jobs:
           echo "queue_depth=$queue_depth" >> "$GITHUB_OUTPUT"
           echo "lease_group=$lease_group" >> "$GITHUB_OUTPUT"
 
-      - name: Fence unresolved remote writers
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python artifacts/wow-engine/v17/engineering_remote_fallback.py guard
-
-      - name: Checkout exact existing repair head under fence
+      - name: Materialize isolated repair worktree (trusted checkout unchanged)
         if: steps.repair_target.outputs.bound == 'true'
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.repair_target.outputs.pr_number }}
           REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
           REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
         run: |
           set -euo pipefail
-          git fetch origin "refs/heads/${REPAIR_BRANCH}:refs/remotes/origin/${REPAIR_BRANCH}"
-          test "$(git rev-parse "refs/remotes/origin/${REPAIR_BRANCH}")" = "$REPAIR_SHA" || {
-            echo "::error::CLAUDE_REPAIR_HEAD_MOVED"; exit 1;
+          # A PR carrying arbitrary action/agent instruction files is never eligible
+          # for automatic repair. Verify complete GitHub inventory before checkout.
+          metadata=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          files=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" | jq -s 'add')
+          expected=$(jq -er '.changed_files | select(type == "number" and . >= 1 and . <= 1000)' <<<"$metadata") || {
+            echo "::error::REPAIR_PR_FILE_INVENTORY_INVALID"; exit 1;
           }
-          git switch --detach "$REPAIR_SHA"
-          echo "Same-branch Claude repair bound to ${REPAIR_BRANCH}@${REPAIR_SHA}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Initialize persistent-worker safety state
-        id: safety
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESTORATION: ${{ steps.dispatch.outputs.restoration }}
-          ACCELERATION: ${{ steps.dispatch.outputs.acceleration }}
-          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
-        run: |
-          set -euo pipefail
-          marker="<!-- WOW_DUAL_STREAM_HEARTBEAT:${LEASE_GROUP:-GLOBAL} -->"
-          comments=$(gh api "/repos/${GITHUB_REPOSITORY}/issues/1138/comments?per_page=100")
-          previous_body=$(jq -r --arg marker "$marker" '[.[] | select(.body | contains($marker))][0].body // ""' <<<"$comments")
-          previous_epoch=$(sed -n 's/^- lease_epoch: \([0-9][0-9]*\)$/\1/p' <<<"$previous_body" | head -1)
-          previous_epoch=${previous_epoch:-0}
-          lease_epoch=$((previous_epoch + 1))
-          worker_id="github-actions:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:anthropic"
-          expires_at=$(date -u -d '+180 minutes' +%Y-%m-%dT%H:%M:%SZ)
-
-          PYTHONPATH=artifacts/wow-engine python - "$RUNNER_TEMP/wow-dispatch-queue.json" "$RESTORATION" "$ACCELERATION" "$worker_id" "$lease_epoch" "$expires_at" "$LEASE_GROUP" <<'PY'
-          import json, sys
-          from pathlib import Path
-          from v17.persistent_worker_safety import Lease, build_ticket_context, circuit_mode, CircuitState
-
-          queue_path, restoration, acceleration, worker_id, epoch, expires_at, lease_group = sys.argv[1:]
-          queue = json.loads(Path(queue_path).read_text())
-          by_id = {str(row["incident_id"]): row for row in queue["records"]}
-          out = Path("artifacts/wow-engine/v17/.agent-handoff")
-          out.mkdir(parents=True, exist_ok=True)
-
-          def write_context(name, incident_id):
-              if not incident_id:
-                  return
-              record = by_id[incident_id]
-              context = build_ticket_context(
-                  {
-                      "incident_id": incident_id,
-                      "severity": record.get("severity"),
-                      "state": record.get("state"),
-                      "defect_contract": record.get("body"),
-                      "reproduction_evidence": [],
-                      "acceptance_criteria": [],
-                      "relevant_paths": [],
-                      "governance_invariants": {
-                          "can_execute": False,
-                          "terminal_authority": "V17_TERMINAL_REDUCER",
-                      },
-                      "same_ticket_attempts": [],
-                      "branch": "",
-                      "commit_sha": "",
-                  },
-                  execution_id=f"{worker_id}:{incident_id}:{epoch}",
-              )
-              (out / name).write_text(json.dumps(context, indent=2, sort_keys=True) + "\n")
-
-          write_context("restoration-context.json", restoration)
-          write_context("acceleration-context.json", acceleration)
-          mode = circuit_mode(CircuitState(
-              total_recent_items=0,
-              systemic_failures=0,
-              rollback_failures=0,
-              provider_failures=0,
-          )).value
-          lease = Lease(restoration or "NONE", worker_id, int(epoch), expires_at)
-          (out / "lease.json").write_text(json.dumps({
-              "work_item_id": lease.work_item_id,
-              "worker_id": lease.worker_id,
-              "lease_epoch": lease.lease_epoch,
-              "expires_at": lease.expires_at,
-              "worker_mode": mode,
-              "lease_group": lease_group or "GLOBAL",
-              "can_execute": False,
-              "terminal_authority": "V17_TERMINAL_REDUCER",
-          }, indent=2, sort_keys=True) + "\n")
-          PY
-
-          body=$(cat <<EOF
-          $marker
-          ### WOW V17 dual-stream dispatcher heartbeat
-          - workflow_run_id: $GITHUB_RUN_ID
-          - provider: Anthropic fallback
-          - queue_depth: ${{ steps.dispatch.outputs.queue_depth }}
-          - current_restoration_target: ${RESTORATION:-NONE}
-          - current_acceleration_target: ${ACCELERATION:-NONE}
-          - lease_group: ${LEASE_GROUP:-GLOBAL}
-          - lease_epoch: $lease_epoch
-          - worker_id: $worker_id
-          - lease_expires_at: $expires_at
-          - worker_mode: RUNNING
-          - restoration_action: CLAIMED
-          - last_acceleration_advancement: CLAIMED
-          - acceleration_next_action: TRIAGE
-          - retry_dlq_state: NONE
-          - safe_hold_state: RUNNING
-          - duplicate_incident_created: false
-          - can_execute: false
-          - terminal_authority: V17_TERMINAL_REDUCER
-          EOF
-          )
-          comment_id=$(jq -r --arg marker "$marker" '[.[] | select(.body | contains($marker))][0].id // empty' <<<"$comments")
-          if [ -n "$comment_id" ]; then
-            gh api --method PATCH "/repos/${GITHUB_REPOSITORY}/issues/comments/$comment_id" -f body="$body" >/dev/null
-          else
-            gh api --method POST "/repos/${GITHUB_REPOSITORY}/issues/1138/comments" -f body="$body" >/dev/null
-          fi
-          echo "lease_epoch=$lease_epoch" >> "$GITHUB_OUTPUT"
-          echo "worker_id=$worker_id" >> "$GITHUB_OUTPUT"
-          echo "expires_at=$expires_at" >> "$GITHUB_OUTPUT"
-          echo "worker_mode=RUNNING" >> "$GITHUB_OUTPUT"
+          jq -e --argjson count "$expected" '
+            length == $count and
+            all(.[]; (.filename | type) == "string" and
+              (.filename | test("(^|/)(AGENTS[.]md|CODEOWNERS|[.]gitmodules|[.]gitattributes|render[.]ya?ml)$|^[.]github/|^[.]agents/|^[.]codex/|^scripts/") | not) and
+              (.previous_filename == null or
+                (.previous_filename | test("(^|/)(AGENTS[.]md|CODEOWNERS|[.]gitmodules|[.]gitattributes|render[.]ya?ml)$|^[.]github/|^[.]agents/|^[.]codex/|^scripts/") | not)))
+          ' <<<"$files" >/dev/null || {
+            echo "::error::REPAIR_UNTRUSTED_PR_INSTRUCTION_OR_TRUST_ROOT_CHANGED"; exit 1;
+          }
+          git fetch origin "refs/heads/${REPAIR_BRANCH}:refs/remotes/origin/${REPAIR_BRANCH}"
+          [ "$(git rev-parse "refs/remotes/origin/${REPAIR_BRANCH}")" = "$REPAIR_SHA" ] || { echo "::error::REPAIR_HEAD_MOVED"; exit 1; }
+          # Keep the trusted protected-main checkout in GITHUB_WORKSPACE. GitHub
+          # local actions and privileged scripts MUST NOT resolve from PR content.
+          target="$GITHUB_WORKSPACE/.wow-repair-target"
+          [ ! -e "$target" ] || { echo "::error::REPAIR_WORKTREE_EXISTS"; exit 1; }
+          git worktree add --detach "$target" "$REPAIR_SHA"
+          [ "$(git -C "$target" rev-parse HEAD)" = "$REPAIR_SHA" ] || {
+            echo "::error::REPAIR_WORKTREE_HEAD_MISMATCH"; exit 1;
+          }
+          echo "/.wow-repair-target/" >> "$(git rev-parse --git-path info/exclude)"
+          echo "Isolated repair branch ${REPAIR_BRANCH} SHA ${REPAIR_SHA}; workflow actions remain pinned to protected main." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Classify exact restoration selection before provider authentication
         id: selection
@@ -704,9 +595,261 @@ jobs:
         if: steps.lead.outputs.action == 'REPAIR' && (steps.triage.outputs.risk == 'R2-repair-policy' || steps.triage.outputs.risk == 'R3')
         run: echo "Governed hard boundary; implementation lease denied." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Implementation agent
+        id: implementation_agent
+        if: >-
+          steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' &&
+          steps.triage.outputs.repairable == 'true' &&
+          (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
+           steps.specialist.outputs.hypothesis == 'NARROWED') &&
+          (steps.triage.outputs.risk == 'R0' ||
+           steps.triage.outputs.risk == 'R1' ||
+           steps.triage.outputs.risk == 'R2-restorative')
+        uses: ./.github/actions/wow-claude-agent
+        env:
+          CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          permission_profile: ":workspace"
+          prompt: |
+            You are the WOW V17 ENGINEERING_AGENT running on Anthropic/Claude fallback tooling.
+            Prepare an isolated local patch for domain group ${{ steps.dispatch.outputs.lease_group }}; you do NOT hold the single implementation lease yet. The workflow acquires that lease after local patch preparation and immediately before shared writes.
+            Do not push branches, create/update PRs, write issue comments, or mutate shared resources. Only edit the isolated local worktree; the post-implementation mutation gate owns every shared write.
+            Read .agents/skills/wow-engineering-implementation-agent/SKILL.md,
+            .agents/skills/wow-replit-patch-governor/SKILL.md,
+            artifacts/wow-engine/v17/.agent-handoff/triage.json, and
+            artifacts/wow-engine/v17/.agent-handoff/specialist.json.
+            If artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json exists (read it from the
+            trusted parent handoff path during a repair), it states the governed AMRT stage,
+            action and missing evidence for this incident. Proceed only when its action is
+            DISPATCH_IMPLEMENTATION; otherwise report its stated blocking reason and required
+            evidence instead of writing code.
+            Implement only the proven root cause and acceptance criteria. Do not diagnose another
+            incident, edit .github/workflows/**, or touch .agent-handoff/**.
+            If repair target is bound (${{ steps.repair_target.outputs.bound }}), edit the
+            existing original PR #${{ steps.repair_target.outputs.pr_number }} at exact
+            head ${{ steps.repair_target.outputs.head_sha }}. Keep its original branch;
+            never replace the PR, alter another incident, or delete/skip failing tests.
+            Run the narrowest reproduction first and relevant regressions. Preserve can_execute=false,
+            DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true, exact typed failures, exact-once
+            behavior, V17_TERMINAL_REDUCER, and all probability governance. No Class C change is authorized.
+          output_schema: '{"type":"object","properties":{"changed":{"type":"boolean"},"incident_id":{"type":"string"},"risk_class":{"type":"string","enum":["R0","R1","R2-restorative","R2-repair-policy","R3","NONE"]},"summary":{"type":"string"},"tests":{"type":"string"},"hard_boundary":{"type":"string"}},"required":["changed","incident_id","risk_class","summary","tests","hard_boundary"],"additionalProperties":false}'
+
+      - name: Persist isolated patch candidate before writer admission
+        id: patch_candidate
+        if: steps.implementation_agent.outcome == 'success'
+        shell: bash
+        env:
+          RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
+          PATCH_ROOT: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
+          PATCH_BASE_SHA: ${{ steps.repair_target.outputs.bound == 'true' && steps.repair_target.outputs.head_sha || github.sha }}
+          EXPECTED_INCIDENT: ${{ steps.triage.outputs.incident }}
+          EXPECTED_RISK: ${{ steps.triage.outputs.risk }}
+          REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}
+          REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
+          REPAIR_BOUND: ${{ steps.repair_target.outputs.bound }}
+          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+          PROVIDER: anthropic
+        run: |
+          set -euo pipefail
+          changed=$(jq -er '.changed | select(type == "boolean")' <<<"$RESULT")
+          if [ "$changed" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          incident=$(jq -er '.incident_id | select(type == "string" and test("^[1-9][0-9]*$"))' <<<"$RESULT")
+          risk=$(jq -er '.risk_class' <<<"$RESULT")
+          test "$incident" = "$EXPECTED_INCIDENT" || { echo "::error::PATCH_CANDIDATE_INCIDENT_MISMATCH"; exit 1; }
+          test "$risk" = "$EXPECTED_RISK" || { echo "::error::PATCH_CANDIDATE_RISK_MISMATCH"; exit 1; }
+          test -d "$PATCH_ROOT/.git" -o -f "$PATCH_ROOT/.git" || { echo "::error::PATCH_CANDIDATE_WORKTREE_INVALID"; exit 1; }
+          test "$(git -C "$PATCH_ROOT" rev-parse HEAD)" = "$PATCH_BASE_SHA" || {
+            echo "::error::PATCH_CANDIDATE_BASE_SHA_MISMATCH"; exit 1;
+          }
+          # Include newly created files but exclude trusted handoff artifacts.
+          git -C "$PATCH_ROOT" add -N -- . ':(exclude)artifacts/wow-engine/v17/.agent-handoff/**'
+          mkdir -p "$RUNNER_TEMP/wow-engineering-patch-candidate"
+          git -C "$PATCH_ROOT" diff --binary "$PATCH_BASE_SHA" -- . ':(exclude)artifacts/wow-engine/v17/.agent-handoff/**' > "$RUNNER_TEMP/wow-engineering-patch-candidate/patch.diff"
+          git -C "$PATCH_ROOT" diff --name-only "$PATCH_BASE_SHA" -- . ':(exclude)artifacts/wow-engine/v17/.agent-handoff/**' > "$RUNNER_TEMP/wow-engineering-patch-candidate/changed-files.txt"
+          test -s "$RUNNER_TEMP/wow-engineering-patch-candidate/patch.diff" || {
+            echo "::error::PATCH_CANDIDATE_EMPTY"; exit 1;
+          }
+          printf '%s\n' "$RESULT" > "$RUNNER_TEMP/wow-engineering-patch-candidate/implementation.json"
+          python - "$RUNNER_TEMP/wow-engineering-patch-candidate" "$PATCH_BASE_SHA" "$incident" "$risk" "$REPAIR_PR" "$REPAIR_SHA" "$REPAIR_BOUND" "$LEASE_GROUP" "$PROVIDER" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          patch = (root / "patch.diff").read_bytes()
+          files = (root / "changed-files.txt").read_text().splitlines()
+          manifest = {
+              "schema_version": 1,
+              "status": "ISOLATED_PATCH_PREPARED",
+              "base_sha": sys.argv[2],
+              "incident_id": int(sys.argv[3]),
+              "risk_class": sys.argv[4],
+              "repair_pr": int(sys.argv[5]) if sys.argv[5] else None,
+              "repair_head_sha": sys.argv[6] or None,
+              "repair_bound": sys.argv[7] == "true",
+              "lease_group": sys.argv[8],
+              "provider": sys.argv[9],
+              "workflow_run_id": int(sys.argv[10]),
+              "workflow_attempt": int(sys.argv[11]),
+              "patch_sha256": hashlib.sha256(patch).hexdigest(),
+              "changed_files": files,
+              "can_execute": False,
+              "terminal_authority": "V17_TERMINAL_REDUCER",
+          }
+          (root / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "Persisted isolated patch candidate before writer admission: $incident ($risk)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload isolated patch candidate
+        if: steps.patch_candidate.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-engineering-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wow-engineering-patch-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Fence unresolved remote writers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python artifacts/wow-engine/v17/engineering_remote_fallback.py guard
+
+      - name: Mint wow-engineering App token
+        id: eng_token
+        uses: ./.github/actions/wow-engineering-token
+        with:
+          app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
+          app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
+
+      - name: Require Engineering App identity for PR authoring
+        shell: bash
+        env:
+          KEY_PRESENT: ${{ steps.eng_token.outputs.key-present }}
+        run: |
+          set -euo pipefail
+          if [ "${KEY_PRESENT:-false}" != "true" ]; then
+            echo "::error::ENGINEERING_APP_CREDENTIAL_MISSING: WOW_ENGINEERING_APP_ID / WOW_ENGINEERING_APP_PRIVATE_KEY not configured; this worker never authors PRs under an owner-scoped credential."
+            exit 1
+          fi
+
+      - name: Initialize persistent-worker safety state
+        id: safety
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESTORATION: ${{ steps.dispatch.outputs.restoration }}
+          ACCELERATION: ${{ steps.dispatch.outputs.acceleration }}
+          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+        run: |
+          set -euo pipefail
+          marker="<!-- WOW_DUAL_STREAM_HEARTBEAT:${LEASE_GROUP:-GLOBAL} -->"
+          comments=$(gh api "/repos/${GITHUB_REPOSITORY}/issues/1138/comments?per_page=100")
+          previous_body=$(jq -r --arg marker "$marker" '[.[] | select(.body | contains($marker))][0].body // ""' <<<"$comments")
+          previous_epoch=$(sed -n 's/^- lease_epoch: \([0-9][0-9]*\)$/\1/p' <<<"$previous_body" | head -1)
+          previous_epoch=${previous_epoch:-0}
+          lease_epoch=$((previous_epoch + 1))
+          worker_id="github-actions:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:anthropic"
+          expires_at=$(date -u -d '+180 minutes' +%Y-%m-%dT%H:%M:%SZ)
+
+          PYTHONPATH=artifacts/wow-engine python - "$RUNNER_TEMP/wow-dispatch-queue.json" "$RESTORATION" "$ACCELERATION" "$worker_id" "$lease_epoch" "$expires_at" "$LEASE_GROUP" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from v17.persistent_worker_safety import Lease, build_ticket_context, circuit_mode, CircuitState
+
+          queue_path, restoration, acceleration, worker_id, epoch, expires_at, lease_group = sys.argv[1:]
+          queue = json.loads(Path(queue_path).read_text())
+          by_id = {str(row["incident_id"]): row for row in queue["records"]}
+          out = Path("artifacts/wow-engine/v17/.agent-handoff")
+          out.mkdir(parents=True, exist_ok=True)
+
+          def write_context(name, incident_id):
+              if not incident_id:
+                  return
+              record = by_id[incident_id]
+              context = build_ticket_context(
+                  {
+                      "incident_id": incident_id,
+                      "severity": record.get("severity"),
+                      "state": record.get("state"),
+                      "defect_contract": record.get("body"),
+                      "reproduction_evidence": [],
+                      "acceptance_criteria": [],
+                      "relevant_paths": [],
+                      "governance_invariants": {
+                          "can_execute": False,
+                          "terminal_authority": "V17_TERMINAL_REDUCER",
+                      },
+                      "same_ticket_attempts": [],
+                      "branch": "",
+                      "commit_sha": "",
+                  },
+                  execution_id=f"{worker_id}:{incident_id}:{epoch}",
+              )
+              (out / name).write_text(json.dumps(context, indent=2, sort_keys=True) + "\n")
+
+          write_context("restoration-context.json", restoration)
+          write_context("acceleration-context.json", acceleration)
+          mode = circuit_mode(CircuitState(
+              total_recent_items=0,
+              systemic_failures=0,
+              rollback_failures=0,
+              provider_failures=0,
+          )).value
+          lease = Lease(restoration or "NONE", worker_id, int(epoch), expires_at)
+          (out / "lease.json").write_text(json.dumps({
+              "work_item_id": lease.work_item_id,
+              "worker_id": lease.worker_id,
+              "lease_epoch": lease.lease_epoch,
+              "expires_at": lease.expires_at,
+              "worker_mode": mode,
+              "lease_group": lease_group or "GLOBAL",
+              "can_execute": False,
+              "terminal_authority": "V17_TERMINAL_REDUCER",
+          }, indent=2, sort_keys=True) + "\n")
+          PY
+
+          body=$(cat <<EOF
+          $marker
+          ### WOW V17 dual-stream dispatcher heartbeat
+          - workflow_run_id: $GITHUB_RUN_ID
+          - provider: Anthropic fallback
+          - queue_depth: ${{ steps.dispatch.outputs.queue_depth }}
+          - current_restoration_target: ${RESTORATION:-NONE}
+          - current_acceleration_target: ${ACCELERATION:-NONE}
+          - lease_group: ${LEASE_GROUP:-GLOBAL}
+          - lease_epoch: $lease_epoch
+          - worker_id: $worker_id
+          - lease_expires_at: $expires_at
+          - worker_mode: RUNNING
+          - restoration_action: CLAIMED
+          - last_acceleration_advancement: CLAIMED
+          - acceleration_next_action: TRIAGE
+          - retry_dlq_state: NONE
+          - safe_hold_state: RUNNING
+          - duplicate_incident_created: false
+          - can_execute: false
+          - terminal_authority: V17_TERMINAL_REDUCER
+          EOF
+          )
+          comment_id=$(jq -r --arg marker "$marker" '[.[] | select(.body | contains($marker))][0].id // empty' <<<"$comments")
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "/repos/${GITHUB_REPOSITORY}/issues/comments/$comment_id" -f body="$body" >/dev/null
+          else
+            gh api --method POST "/repos/${GITHUB_REPOSITORY}/issues/1138/comments" -f body="$body" >/dev/null
+          fi
+          echo "lease_epoch=$lease_epoch" >> "$GITHUB_OUTPUT"
+          echo "worker_id=$worker_id" >> "$GITHUB_OUTPUT"
+          echo "expires_at=$expires_at" >> "$GITHUB_OUTPUT"
+          echo "worker_mode=RUNNING" >> "$GITHUB_OUTPUT"
+
       - name: Enforce mutation safety gate
         id: mutation_gate
         if: >-
+          steps.patch_candidate.outputs.ready == 'true' &&
           steps.triage.outputs.repairable == 'true' &&
           (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
            steps.specialist.outputs.hypothesis == 'NARROWED') &&
@@ -783,48 +926,9 @@ jobs:
           PYTHONPATH=".wow-v17-protected-amrt/artifacts/wow-engine" \
             python .wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_protected_worker_adoption.py
 
-      - name: Implementation agent
-        id: implementation_agent
-        if: >-
-          steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' &&
-          steps.mutation_gate.outputs.allowed == 'true' &&
-          steps.triage.outputs.repairable == 'true' &&
-          (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
-           steps.specialist.outputs.hypothesis == 'NARROWED') &&
-          (steps.triage.outputs.risk == 'R0' ||
-           steps.triage.outputs.risk == 'R1' ||
-           steps.triage.outputs.risk == 'R2-restorative')
-        uses: ./.github/actions/wow-claude-agent
-        with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          permission_profile: ":workspace"
-          prompt: |
-            You are the WOW V17 ENGINEERING_AGENT running on Anthropic/Claude fallback tooling
-            and hold the single implementation lease for domain group ${{ steps.dispatch.outputs.lease_group }}.
-            Read .agents/skills/wow-engineering-implementation-agent/SKILL.md,
-            .agents/skills/wow-replit-patch-governor/SKILL.md,
-            artifacts/wow-engine/v17/.agent-handoff/triage.json, and
-            artifacts/wow-engine/v17/.agent-handoff/specialist.json.
-            If artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json exists (read it from the
-            trusted parent handoff path during a repair), it states the governed AMRT stage,
-            action and missing evidence for this incident. Proceed only when its action is
-            DISPATCH_IMPLEMENTATION; otherwise report its stated blocking reason and required
-            evidence instead of writing code.
-            Implement only the proven root cause and acceptance criteria. Do not diagnose another
-            incident, edit .github/workflows/**, or touch .agent-handoff/**.
-            If repair target is bound (${{ steps.repair_target.outputs.bound }}), edit the
-            existing original PR #${{ steps.repair_target.outputs.pr_number }} at exact
-            head ${{ steps.repair_target.outputs.head_sha }}. Keep its original branch;
-            never replace the PR, alter another incident, or delete/skip failing tests.
-            Run the narrowest reproduction first and relevant regressions. Preserve can_execute=false,
-            DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true, exact typed failures, exact-once
-            behavior, V17_TERMINAL_REDUCER, and all probability governance. No Class C change is authorized.
-          output_schema: '{"type":"object","properties":{"changed":{"type":"boolean"},"incident_id":{"type":"string"},"risk_class":{"type":"string","enum":["R0","R1","R2-restorative","R2-repair-policy","R3","NONE"]},"summary":{"type":"string"},"tests":{"type":"string"},"hard_boundary":{"type":"string"}},"required":["changed","incident_id","risk_class","summary","tests","hard_boundary"],"additionalProperties":false}'
-
       - name: Normalize Implementation result
         id: impl
-        if: steps.implementation_agent.outcome == 'success'
+        if: steps.mutation_gate.outputs.allowed == 'true' && steps.implementation_agent.outcome == 'success'
         shell: bash
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
@@ -834,6 +938,7 @@ jobs:
           REPAIR_BOUND: ${{ steps.repair_target.outputs.bound }}
           REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
           REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
+          PATCH_ROOT: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
         run: |
           set -euo pipefail
           changed=$(jq -r '.changed' <<<"$RESULT")
@@ -849,33 +954,88 @@ jobs:
           fi
           branch=""
           head_sha=""
+          target="${PATCH_ROOT:-$GITHUB_WORKSPACE}"
           rm -f artifacts/wow-engine/v17/.agent-handoff/lead.json \
             artifacts/wow-engine/v17/.agent-handoff/triage.json \
             artifacts/wow-engine/v17/.agent-handoff/specialist.json \
             artifacts/wow-engine/v17/.agent-handoff/specialist-route.json
           if [ "$changed" = "true" ]; then
-            # git diff ignores untracked files; a repair that only adds files is a real change (#1021).
-            [ -z "$(git status --porcelain)" ] && { echo "::error::Claude reported changes but returned no working-tree diff."; exit 1; }
-            git config user.name "wow-engineering[bot]"
-            git config user.email "339932922+wow-engineering[bot]@users.noreply.github.com"
+            [ -n "$(git -C "$target" status --porcelain)" ] || {
+              echo "::error::Claude reported changes but returned no working-tree diff."; exit 1;
+            }
+            git -C "$target" add --all
+            # Enforce changed-file policy using ONLY trusted protected-main code.
+            WOW_PATCH_TARGET="$target" python - <<'PY'
+          import os, pathlib, subprocess, sys
+          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          target = pathlib.Path(os.environ["WOW_PATCH_TARGET"])
+          sys.path.insert(0, str(root / "artifacts/wow-engine/v17"))
+          from agent_identity_policy import governance_trust_roots
+          protected = set(governance_trust_roots(root))
+          blocked_prefixes = (".github/", ".agents/", ".codex/", ".git/", ".wow-repair-target/",
+                              "artifacts/wow-engine/v17/.agent-handoff/")
+          blocked_exact = {".gitmodules", ".gitattributes", ".gitignore", "CODEOWNERS"}
+          def git(*args):
+              return subprocess.run(["git", "-C", str(target), *args], check=True,
+                                    stdout=subprocess.PIPE).stdout
+          paths = [p.decode("utf-8", errors="strict")
+                   for p in git("diff", "--cached", "--name-only", "--no-renames", "-z").split(b"\0") if p]
+          if not paths or len(paths) > 24:
+              raise SystemExit("REPAIR_STAGED_FILE_COUNT_INVALID")
+          modes = {}
+          for item in git("ls-files", "-s", "-z").split(b"\0"):
+              if not item:
+                  continue
+              metadata, name = item.split(b"\t", 1)
+              modes[name.decode("utf-8", errors="strict")] = metadata.split()[0].decode()
+          for path in paths:
+              pure = pathlib.PurePosixPath(path)
+              if (not path or path.startswith("/") or ".." in pure.parts or
+                      path in blocked_exact or pure.name in {"CODEOWNERS", "AGENTS.md", ".gitattributes", ".gitmodules"} or
+                      path in protected or path.startswith(blocked_prefixes) or
+                      path.startswith("scripts/")):
+                  raise SystemExit("REPAIR_PROTECTED_PATH_DENIED:" + path)
+              if path in modes and modes[path] != "100644":
+                  raise SystemExit("REPAIR_UNSAFE_FILE_MODE:" + path)
+          if len(git("diff", "--cached", "--binary")) > 1024 * 1024:
+              raise SystemExit("REPAIR_DIFF_SIZE_EXCEEDED")
+          git("diff", "--cached", "--check")
+          print("REPAIR_STAGED_DIFF_GUARD_PASS", len(paths))
+          PY
+            git -C "$target" config user.name "wow-engineering[bot]"
+            git -C "$target" config user.email "339932922+wow-engineering[bot]@users.noreply.github.com"
             if [ "${REPAIR_BOUND:-false}" = "true" ]; then
               branch="$REPAIR_BRANCH"
-              test "$(git rev-parse HEAD)" = "$REPAIR_SHA" || {
+              test "$(git -C "$target" rev-parse HEAD)" = "$REPAIR_SHA" || {
                 echo "::error::CLAUDE_REPAIR_CHECKOUT_STALE"; exit 1;
+              }
+              test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA" || {
+                echo "::error::TRUSTED_CHECKOUT_HEAD_MOVED"; exit 1;
               }
             else
               branch="claude/engineering/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-              git switch -c "$branch"
+              git -C "$target" switch -c "$branch"
             fi
-            git add --all
-            git commit -m "Claude Engineering: ${incident:-fallback-repair}"
-            git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git -C "$target" commit -m "Claude Engineering: ${incident:-fallback-repair}"
             if [ "${REPAIR_BOUND:-false}" = "true" ]; then
-              git push --force-with-lease="refs/heads/$branch:$REPAIR_SHA" origin "HEAD:refs/heads/$branch"
-            else
-              git push --set-upstream origin "$branch"
+              [ "$(git -C "$target" rev-parse HEAD^)" = "$REPAIR_SHA" ] || {
+                echo "::error::REPAIR_PARENT_SHA_MISMATCH"; exit 1;
+              }
             fi
-            head_sha=$(git rev-parse HEAD)
+            git -C "$target" remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            trap 'git -C "$target" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' EXIT
+            if [ "${REPAIR_BOUND:-false}" = "true" ]; then
+              remote_sha=$(git -C "$target" ls-remote origin "refs/heads/$branch" | awk '{print $1}')
+              [ "$remote_sha" = "$REPAIR_SHA" ] || {
+                echo "::error::REPAIR_REMOTE_HEAD_MOVED"; exit 1;
+              }
+              git -C "$target" push origin "HEAD:refs/heads/$branch"
+            else
+              git -C "$target" push --set-upstream origin "$branch"
+            fi
+            head_sha=$(git -C "$target" rev-parse HEAD)
+            git -C "$target" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            trap - EXIT
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "risk=$risk" >> "$GITHUB_OUTPUT"
@@ -884,7 +1044,7 @@ jobs:
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
       - name: Checkout implementation branch
-        if: steps.impl.outputs.changed == 'true'
+        if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'
         run: |
           git fetch origin "${{ steps.impl.outputs.branch }}"
           git switch "${{ steps.impl.outputs.branch }}"
@@ -893,6 +1053,8 @@ jobs:
         id: review_agent
         if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true'
         uses: ./.github/actions/wow-claude-agent
+        env:
+          CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -919,6 +1081,8 @@ jobs:
         id: architect_agent
         if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true'
         uses: ./.github/actions/wow-claude-agent
+        env:
+          CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -949,7 +1113,7 @@ jobs:
         id: regression
         if: steps.review.outputs.decision == 'PASS' && (steps.architect.outputs.decision == 'PASS' || steps.architect.outputs.decision == 'NOT_APPLICABLE')
         shell: bash
-        working-directory: artifacts/wow-engine
+        working-directory: ${{ steps.repair_target.outputs.bound == 'true' && '.wow-repair-target/artifacts/wow-engine' || 'artifacts/wow-engine' }}
         run: |
           set +e
           python -m pytest -q 2>&1 | tee "$RUNNER_TEMP/qa-regression.log"
@@ -961,6 +1125,8 @@ jobs:
         id: qa_agent
         if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
         uses: ./.github/actions/wow-claude-agent
+        env:
+          CLAUDE_WORKING_DIR: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

@@ -34,11 +34,12 @@ def test_claude_requires_exact_bound_app_pr_and_same_head():
         'CLAUDE_REPAIR_TARGET_INCOMPLETE_OR_INVALID',
         'CLAUDE_REPAIR_TARGET_STALE_OR_UNTRUSTED',
         'CLAUDE_REPAIR_INCIDENT_MISMATCH',
-        'CLAUDE_REPAIR_HEAD_MOVED',
+        'REPAIR_HEAD_MOVED',
+        'REPAIR_WORKTREE_HEAD_MISMATCH',
         '.user.login == "wow-engineering[bot]"',
         '.draft == false',
-        'git switch --detach "$REPAIR_SHA"',
-        '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"',
+        'git worktree add --detach "$target" "$REPAIR_SHA"',
+        'git push origin "HEAD:refs/heads/$branch"',
     ):
         assert item in s, item
 

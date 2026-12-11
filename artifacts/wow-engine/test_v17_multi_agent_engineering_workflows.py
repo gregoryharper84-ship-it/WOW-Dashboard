@@ -102,7 +102,9 @@ def test_qa_agent_requires_actual_implementation_change() -> None:
 def test_worker_full_regression_runs_from_wow_engine_root() -> None:
     for path in (WORKER, CLAUDE_WORKER):
         text = path.read_text()
-        assert "working-directory: artifacts/wow-engine" in text
+        assert "working-directory:" in text
+        assert ".wow-repair-target/artifacts/wow-engine" in text
+        assert "artifacts/wow-engine" in text
         assert 'python -m pytest -q 2>&1 | tee "$RUNNER_TEMP/qa-regression.log"' in text
         assert "python -m pytest -q artifacts/wow-engine" not in text
 
