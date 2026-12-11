@@ -15,8 +15,8 @@ from v17.full_restoration_scorecard import (
 )
 
 
-ENGINEERING = 0.0594
-PROP_ENGINEERING = 0.155
+ENGINEERING = 0.0574
+PROP_ENGINEERING = 0.1494
 TEAM_ENGINEERING = 0.0205
 SECTION_13_WEIGHTS = {
     "ALL_SPORT_PLAYER_PROP_MODELS": 0.35,
@@ -90,7 +90,7 @@ def test_reading_reproduces_the_reported_numbers() -> None:
         "UNCOVERED_TARGET_SCOPE",
     ]
     assert reading["verified_route_count"] == 0
-    assert reading["inventory"]["route_count"] == 119
+    assert reading["inventory"]["route_count"] == 122
     assert reading["measurement_rules"]["weight_total"] == 1.0
     assert reading["can_execute"] is False
     assert reading["terminal_authority"] == "V17_TERMINAL_REDUCER"
@@ -98,7 +98,7 @@ def test_reading_reproduces_the_reported_numbers() -> None:
 
 def test_inventory_and_weights_are_unchanged() -> None:
     assert inventory_digest() == INVENTORY_DIGEST
-    assert len(ROUTES) == 119
+    assert len(ROUTES) == 122
     report = _reading()["reading"]
     assert report["measurement_rules"]["weights"] == SECTION_13_WEIGHTS
     assert report["inventory"]["inventory_digest"] == INVENTORY_DIGEST
@@ -125,7 +125,7 @@ def test_prop_bucket_stages_and_weighted_contribution() -> None:
     reading = _reading()["reading"]
     prop = _capability(reading, PROP_BUCKET)
     assert prop["stage_counts"]["CALIBRATION_EVIDENCE_REQUIRED"] == 31
-    assert prop["stage_counts"]["DECLARED_ONLY"] == 49
+    assert prop["stage_counts"]["DECLARED_ONLY"] == 52
     assert prop["engineering_progress"] == PROP_ENGINEERING
     assert prop["verified_production_coverage"] == 0.0
 
@@ -181,7 +181,7 @@ def test_reference_and_stage_six_do_earn_production_credit() -> None:
     assert mapping["production_verified_routes"] == [key]
     reading = _reading(snapshot, verify_digest=False)["reading"]
     assert reading["verified_route_count"] == 1
-    assert reading["independently_verified_production_coverage"] == round(0.35 / 80, 4)
+    assert reading["independently_verified_production_coverage"] == round(0.35 / 83, 4)
 
 
 @pytest.mark.parametrize(
