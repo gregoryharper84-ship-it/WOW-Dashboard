@@ -35,3 +35,16 @@ def test_existing_no_pick_and_blocker_contract_preserved():
 
 def test_instructions_keep_editor_headroom():
     assert len(_text().encode("utf-8")) <= 7500
+
+
+def test_live_host_requires_three_evidence_tiers_without_promoting_research():
+    text = _text()
+    model, research = text.split("- MODEL_QUALIFIED:", 1)[1].split("- INTELLIGENCE_QUALIFIED:", 1)
+    intelligence, provisional = research.split("- PROVISIONAL:", 1)
+    provisional = provisional.split("\n\n", 1)[0]
+    for requirement in ("fitted", "calibrated lower bound", "pregame receipt", "publishable", "rank-eligible", "display_authorized=true"):
+        assert requirement in model
+    for requirement in ("independently verify", "matchup", "role", "injuries", "lineups", "usage", "recent form"):
+        assert requirement in intelligence
+    assert "watchlist" in provisional and "typed blockers" in provisional
+    assert "Neither research tier may enter rankings or slips" in provisional
