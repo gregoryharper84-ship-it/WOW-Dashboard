@@ -965,7 +965,7 @@ jobs:
           for decision in "$RUNNER_TEMP"/wow-v17-qa-terminal-decision.json; do
             jq -e '.can_execute == false and .merge_or_release_authorized == false' "$decision" >/dev/null || {
               echo "::error::QA_DECISION_INVARIANT_VIOLATED: $decision"; exit 1; }
-            payload=$(jq --arg policy_version "$QA_CHECK_POLICY_VERSION" '{name: .check_name, head_sha: .head_sha, external_id: $policy_version, status: "completed",
+            payload=$(jq --arg policy_version "${QA_CHECK_POLICY_VERSION:-wow-v17-qa-policy-v2}" '{name: .check_name, head_sha: .head_sha, external_id: $policy_version, status: "completed",
               conclusion: .conclusion, output: {title: .title, summary: .summary}}' "$decision")
             if ! gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - <<<"$payload" >/dev/null; then
               echo "::error::QA_CHECK_PUBLISH_FAILED: $(jq -r '.head_sha' "$decision")"

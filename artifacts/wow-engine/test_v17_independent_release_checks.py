@@ -2325,6 +2325,7 @@ def _qa_target_output_enables_publish(pr_number):
     assert steps["Publish exact-head check"]["if"] == "always() && steps.target.outputs.pr_number != ''"
     assert steps["Publish exact-head check"]["env"]["QA_CHECK_POLICY_VERSION"] == "wow-v17-qa-policy-v2"
     assert "external_id: $policy_version" in steps["Publish exact-head check"]["run"]
+    assert "${QA_CHECK_POLICY_VERSION:-wow-v17-qa-policy-v2}" in steps["Publish exact-head check"]["run"]
     return pr_number != ""
 
 
