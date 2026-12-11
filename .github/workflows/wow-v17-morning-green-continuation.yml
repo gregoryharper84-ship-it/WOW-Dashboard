@@ -352,7 +352,11 @@ jobs:
             fi
           fi
           echo "approved=true" >> "$GITHUB_OUTPUT"
-          echo "Pinned exact-head checks verified for lane ${LANE:-morning-green}; scope approved." >> "$GITHUB_STEP_SUMMARY"
+          if [ "${LANE:-}" = "experiment" ]; then
+            echo "Three pinned exact-head checks verified; non-serving experiment scope only." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Five pinned exact-head checks verified; routine scope only." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Persist machine-readable closure state
         id: closure
