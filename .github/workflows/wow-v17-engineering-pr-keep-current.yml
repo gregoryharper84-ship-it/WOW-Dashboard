@@ -39,6 +39,7 @@ permissions:
 concurrency:
   group: wow-v17-engineering-pr-keep-current
   cancel-in-progress: false
+  queue: max
 
 jobs:
   keep-current:
