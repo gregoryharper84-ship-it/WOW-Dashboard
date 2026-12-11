@@ -200,7 +200,9 @@ def test_fenced_writer_and_sql_are_explicitly_codeowned():
         "/artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py",
         "/artifacts/wow-engine/v17/engineering_fenced_lease.py",
         "/artifacts/wow-engine/v17/engineering_fenced_lease_cli.py",
+        "/artifacts/wow-engine/v17/engineering_mutation_gateway.py",
         "/artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql",
+        "/.github/workflows/wow-v17-engineering-mutation-gateway.yml",
     ):
         assert f"{path} {owner}" in text
 

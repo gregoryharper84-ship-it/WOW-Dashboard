@@ -70,5 +70,6 @@
 # Referenced by the AMRT resolver/bind steps in both protected engineering workers.
 /artifacts/wow-engine/v17/amrt_operating_loop.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_repair_binding.py @gregoryharper84-ship-it
-/artifacts/wow-engine/v17/engineering_fenced_lease.py @gregoryharper84-ship-it
-/artifacts/wow-engine/v17/engineering_fenced_lease_cli.py @gregoryharper84-ship-it
+/.github/workflows/wow-v17-engineering-mutation-gateway.yml @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_mutation_gateway.py @gregoryharper84-ship-it
+/artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql @gregoryharper84-ship-it

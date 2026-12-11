@@ -132,6 +132,7 @@ DECLARED_TRUST_ROOT_PATHS = (
     ".github/workflows/wow-v17-chatgpt-engineering-worker.yml",
     ".github/workflows/wow-v17-claude-engineering-worker.yml",
     ".github/workflows/wow-v17-engineering-provider-dispatcher.yml",
+    ".github/workflows/wow-v17-engineering-mutation-gateway.yml",
     ".github/scripts/verify_engineering_governance_receipt.py",
     ".github/scripts/verify_existing_pr_governance_receipt.py",
     ".github/actions/wow-chatgpt-agent/*",
@@ -166,6 +167,7 @@ GOVERNANCE_WORKFLOWS_EXTRA = (
     ".github/workflows/wow-v17-release-authority-check.yml",
     ".github/workflows/wow-v17-governance-dispatcher.yml",
     ".github/workflows/wow-v17-engineering-auto-repair.yml",
+    ".github/workflows/wow-v17-engineering-mutation-gateway.yml",
 )
 TRUST_ROOT_PREFIXES = (".github/", ".agents/", ".claude/")
 # Credential verifiers for automation callers. No governance workflow names them
@@ -173,6 +175,10 @@ TRUST_ROOT_PREFIXES = (".github/", ".agents/", ".claude/")
 DECLARED_SECURITY_TRUST_ROOTS = (
     "artifacts/wow-engine/github_actions_oidc.py",
     "artifacts/wow-engine/mcp_acceptance_auth.py",
+    "artifacts/wow-engine/v17/engineering_fenced_lease.py",
+    "artifacts/wow-engine/v17/engineering_fenced_lease_cli.py",
+    "artifacts/wow-engine/v17/engineering_mutation_gateway.py",
+    "artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql",
     # Deploy topology, start commands and env-var declarations for both Render
     # services. It is not referenced by an artifacts/ or scripts/ path, so the
     # workflow reference scan never discovers it; it is declared here so the
