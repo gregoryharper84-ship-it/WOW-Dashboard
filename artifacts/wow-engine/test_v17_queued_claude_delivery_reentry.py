@@ -209,3 +209,52 @@ def test_new_incident_after_two_independent_refusals_remains_eligible():
         "code": "PROVIDER_TASK_ONLY_DIFFERENT_INCIDENT",
         "can_execute": False,
     }
+
+
+
+def test_claude_empty_queue_guard_executes(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import textwrap
+    assert shutil.which("jq"), "workflow contract requires jq"
+    workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
+    guard = textwrap.dedent(workflow.split("# BEGIN_WOW_EMPTY_QUEUE_GUARD\n", 1)[1].split("          # END_WOW_EMPTY_QUEUE_GUARD", 1)[0])
+    packet = tmp_path / "artifacts/wow-engine/v17/.agent-handoff/dispatch.json"
+    packet.parent.mkdir(parents=True)
+    out = tmp_path / "output"
+    def run(payload, selected="", requested="", acceleration=""):
+        packet.write_text(payload)
+        out.write_text("")
+        env = dict(os.environ, GITHUB_OUTPUT=str(out), SELECTED_INCIDENT=selected,
+                   TARGET_INCIDENT=requested, SELECTED_ACCELERATION=acceleration)
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", guard], cwd=tmp_path, env=env, capture_output=True, text=True)
+        return result.returncode, out.read_text().strip()
+    lane = {"incident_id": None, "severity": "NONE", "state": "NONE"}
+    empty = {"restoration": dict(lane), "acceleration": dict(lane), "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER"}
+    payload = json.dumps(empty)
+    assert run(payload) == (0, "mode=NO_ACTION")
+    assert run(payload, requested="1952")[0] != 0
+    assert run(payload, acceleration="1952")[0] != 0
+    assert run(payload + "\n{}")[0] != 0
+    for bad in ({}, {**empty, "can_execute": True}, {**empty, "can_execute": 0},
+                {**empty, "terminal_authority": "OTHER"},
+                {**empty, "restoration": {"severity": "NONE", "state": "NONE"}},
+                {**empty, "acceleration": None},
+                {**empty, "acceleration": {**lane, "incident_id": "1952"}}):
+        assert run(json.dumps(bad))[0] != 0
+    assert run("not json")[0] != 0
+    assert run(payload, selected="1021", acceleration="1952") == (0, "mode=CHECK_TARGET")
+
+
+def test_claude_no_action_is_not_inference_or_delivery():
+    workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
+    assert "if: steps.selection.outputs.mode == 'CHECK_TARGET'" in workflow
+    admission = workflow.split("- name: Recheck anthropic provider breaker under the global writer mutex", 1)[1].split("- name: Deterministic repair lane", 1)[0]
+    assert admission.index('== "NO_ACTION"') < admission.index('engineering_provider_worker_admission.py')
+    assert "'admission_status=NOT_REQUIRED'" in admission
+    assert "PROVIDER_WORKER_SELECTED_TARGET_MISMATCH" in admission
+    assert 'LEASE_STATE=RELEASED_ON_NO_ACTION' in workflow
+    assert 'LEAD_ACTION=NO_ACTION' in workflow
+    assert "if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in workflow
+    assert "if: always() && steps.lead.outputs.action == 'REPAIR'" in workflow

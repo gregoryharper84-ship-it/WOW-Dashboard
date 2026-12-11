@@ -400,7 +400,32 @@ jobs:
           echo "expires_at=$expires_at" >> "$GITHUB_OUTPUT"
           echo "worker_mode=RUNNING" >> "$GITHUB_OUTPUT"
 
+      - name: Classify exact restoration selection before provider authentication
+        id: selection
+        shell: bash
+        env:
+          TARGET_INCIDENT: ${{ inputs.target_incident }}
+          SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
+          SELECTED_ACCELERATION: ${{ steps.dispatch.outputs.acceleration }}
+        run: |
+          set -euo pipefail
+          # BEGIN_WOW_EMPTY_QUEUE_GUARD
+          if [[ -n "${SELECTED_INCIDENT:-}" ]]; then
+            echo 'mode=CHECK_TARGET' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -n "${TARGET_INCIDENT:-}" || -n "${SELECTED_ACCELERATION:-}" ]]; then
+            echo '::error::PROVIDER_WORKER_SELECTED_TARGET_MISMATCH'; exit 1
+          fi
+          packet=artifacts/wow-engine/v17/.agent-handoff/dispatch.json
+          if ! jq -e -s 'length == 1 and (.[0] | type == "object" and .can_execute == false and .terminal_authority == "V17_TERMINAL_REDUCER" and (.restoration | type == "object" and has("incident_id") and .incident_id == null and .severity == "NONE" and .state == "NONE") and (.acceleration | type == "object" and has("incident_id") and .incident_id == null and .severity == "NONE" and .state == "NONE"))' "$packet" >/dev/null; then
+            echo '::error::PROVIDER_WORKER_SELECTED_TARGET_INVALID'; exit 1
+          fi
+          echo 'mode=NO_ACTION' >> "$GITHUB_OUTPUT"
+          # END_WOW_EMPTY_QUEUE_GUARD
+
       - name: Verify Anthropic authentication
+        if: steps.selection.outputs.mode == 'CHECK_TARGET'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -418,6 +443,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_INCIDENT: ${{ inputs.target_incident }}
           SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
+          SELECTION_MODE: ${{ steps.selection.outputs.mode }}
         run: |
           set -euo pipefail
           # This exact workflow owns the existing global single-writer lock.
@@ -426,6 +452,14 @@ jobs:
           # reason to skip every remaining stage: route it, then run either the
           # inference agents or the inference-free deterministic lane.
           admission_receipt="$RUNNER_TEMP/wow-provider-admission.json"
+          if [[ "${SELECTION_MODE:-}" == "NO_ACTION" ]]; then
+            printf '%s\n' 'mode=NO_ACTION' 'admission_status=NOT_REQUIRED' 'blocked_by=' >> "$GITHUB_OUTPUT"
+            echo 'Verified empty restoration and acceleration queues: NO_ACTION.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "${SELECTION_MODE:-}" == "CHECK_TARGET" ]] || {
+            echo '::error::PROVIDER_WORKER_SELECTED_TARGET_INVALID'; exit 1;
+          }
           # Cross-check the trusted dispatch output against the same packet
           # consumed by the Lead agent before permitting any provider call.
           packet_target=$(jq -er '.restoration.incident_id | select(type == "string" and test("^[1-9][0-9]*$"))' artifacts/wow-engine/v17/.agent-handoff/dispatch.json) || {
@@ -1311,6 +1345,12 @@ jobs:
             WORKER_MODE=SAFE_HOLD
             LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             LEASE_STATE=RELEASED_ON_SURVIVAL
+          fi
+          if [ "${INFERENCE_MODE:-}" = "NO_ACTION" ] && [ "$JOB_STATUS" = "success" ]; then
+            WORKER_MODE=SAFE_HOLD
+            LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            LEASE_STATE=RELEASED_ON_NO_ACTION
+            LEAD_ACTION=NO_ACTION
           fi
           # A REPAIR whose delivery step did not report is itself a typed failure, never blank.
           if [ "${LEAD_ACTION:-}" = "REPAIR" ] && [ -z "${DELIVERY_CODE:-}" ]; then
