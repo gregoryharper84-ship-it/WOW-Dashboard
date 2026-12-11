@@ -480,7 +480,11 @@ def test_hypothetical_nflverse_release_specific_license_evidence_can_enable_rese
             "release_specific_license_verified": True,
             "release_commit_sha": "a" * 40,
             "release_license_evidence_sha256": "b" * 64,
-            "upstream_rights_reviewed": True,
+            "upstream_rights_cleared": True,
+            "source_review_receipt_status": "PASS",
+            "source_review_receipt_id": "source-rights-review-123",
+            "source_review_reviewer_identity": "independent-reviewer",
+            "source_review_receipt_sha256": "c" * 64,
         },
     )
     assert rec["data_license_label"] == "CC-BY-4.0"
@@ -512,6 +516,19 @@ def test_affirmative_script_access_is_not_automated_extraction_prohibited():
     )
     assert rec["automated_acquisition_permitted"] == "YES"
     assert "AUTOMATED_EXTRACTION_PROHIBITED" not in rec["commercial_restrictions"]
+
+
+def test_prohibited_automated_extraction_is_detected_with_negative_language():
+    terms = (
+        "You will not access, monitor, copy or extract these data using any "
+        "robot, spider, scraper, script, software, code or automated means."
+    )
+    rec = rights.assess_source_rights(
+        "test:prohibited-automated-extraction", software_spdx=None, terms_text=terms,
+        terms_url="https://example.invalid/terms", robots_permitted=True, assessed_at=NOW,
+    )
+    assert rec["automated_acquisition_permitted"] == "NO"
+    assert "AUTOMATED_EXTRACTION_PROHIBITED" in rec["commercial_restrictions"]
 
 
 def test_freshness_cross_check_and_league_file_selection():
