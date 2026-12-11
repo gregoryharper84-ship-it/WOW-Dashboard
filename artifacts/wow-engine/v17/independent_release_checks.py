@@ -48,6 +48,7 @@ GITHUB_ACTIONS_APP_ID = 15368  # only source trusted for workflow evidence check
 CHANGE_IMPACT_CHECK = "WOW V17 change impact gate"
 TRUSTED_GOVERNANCE_CHECK = "Trusted exact-head engineering governance"
 QA_EVIDENCE_CHECKS = (*REQUIRED_REGRESSION_CHECKS, CHANGE_IMPACT_CHECK)
+QA_CHECK_POLICY_VERSION = "wow-v17-qa-policy-v2"
 # Permanent provider-advisory path: external Gemini/inference is optional evidence.
 # Deterministic exact-head verification may PASS without a review artifact; a
 # genuine semantic REJECT still HOLDs. Do not collapse this into zero_credit.
@@ -531,6 +532,7 @@ def _has_exact_qa_pass(
         and check.get("head_sha") == head
         and check.get("status") == "completed"
         and check.get("conclusion") == "success"
+        and check.get("external_id") == QA_CHECK_POLICY_VERSION
         and isinstance(check.get("app"), dict)
         and str(check["app"].get("id")) == app_id_text
         for check in checks

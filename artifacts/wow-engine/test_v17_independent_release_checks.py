@@ -875,6 +875,7 @@ def test_duplicate_workflow_run_reuses_exact_head_qa_pass_without_live_pr_read()
         "head_sha": HEAD,
         "status": "completed",
         "conclusion": "success",
+        "external_id": m.QA_CHECK_POLICY_VERSION,
         "app": {"id": int(QA_APP)},
     }
     routes = Fake({
@@ -920,6 +921,43 @@ def test_duplicate_workflow_run_does_not_reuse_another_apps_qa_named_check():
     }
     routes = Fake({
         check_path: (200, {"total_count": 1, "check_runs": [wrong_app]}),
+        pr_path: (200, live),
+    })
+
+    out = m.targets(
+        REPO,
+        workflow_run_prs=event_pr,
+        neutral_superseded=True,
+        qa_app_id=QA_APP,
+        fetch=routes,
+    )
+
+    assert out["targets"] == [{"pr": 7, "head": HEAD, "head_ref": "fix/issue-1830"}]
+    assert routes.calls == [check_path, pr_path]
+
+
+def test_duplicate_workflow_run_does_not_reuse_legacy_qa_pass_without_policy_marker():
+    event_pr = [{
+        "number": 7,
+        "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }]
+    check_path = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&page=1"
+    pr_path = f"repos/{REPO}/pulls/7"
+    legacy_pass = {
+        "name": m.QA_CHECK,
+        "head_sha": HEAD,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"id": int(QA_APP)},
+    }
+    live = {
+        "number": 7,
+        "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+    }
+    routes = Fake({
+        check_path: (200, {"total_count": 1, "check_runs": [legacy_pass]}),
         pr_path: (200, live),
     })
 
@@ -2285,6 +2323,8 @@ def _qa_target_output_enables_publish(pr_number):
     assert steps["Mint checks-only App token"]["if"] == (
         "steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')")
     assert steps["Publish exact-head check"]["if"] == "always() && steps.target.outputs.pr_number != ''"
+    assert steps["Publish exact-head check"]["env"]["QA_CHECK_POLICY_VERSION"] == "wow-v17-qa-policy-v2"
+    assert "external_id: $policy_version" in steps["Publish exact-head check"]["run"]
     return pr_number != ""
 
 
