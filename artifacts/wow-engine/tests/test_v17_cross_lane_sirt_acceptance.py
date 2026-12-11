@@ -248,11 +248,12 @@ def test_sirt_declared_prop_lanes_truthfulness():
     prior 73-lane baseline → 80 (added NBA MINUTES for DAFT), plus the three MLB
     gap lanes HITS, TOTAL_PITCHES and HITS_ALLOWED → 83, plus NBA/WNBA STEALS
     and BLOCKS → 87, plus the three MLB gap batch 2 lanes EARNED_RUNS,
-    TOTAL_BASES and HITS_RUNS_RBI → 90.
+    TOTAL_BASES and HITS_RUNS_RBI → 90, plus NBA FIRST_QUARTER and FIRST_HALF
+    → 92.
     """
     manifest = declared_prop_lane_manifest()
     assert manifest["can_execute"] is False
-    assert manifest["declared_lane_count"] == 90
+    assert manifest["declared_lane_count"] == 92
     assert manifest["publication_allowed_lane_count"] == 9  # 5 MLB + 4 NFL declared production
     assert set(manifest["sports_declared"]) == {
         "NFL", "NBA", "NHL", "NCAAF", "NCAAB", "MLB", "WNBA",

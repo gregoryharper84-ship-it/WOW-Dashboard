@@ -57,6 +57,8 @@ WNBA_THREES_MADE = "THREE_POINTERS_MADE"
 BASKETBALL_PRA = "PRA"
 BASKETBALL_STEALS = "STEALS"
 BASKETBALL_BLOCKS = "BLOCKS"
+NBA_FIRST_QUARTER = "FIRST_QUARTER"
+NBA_FIRST_HALF = "FIRST_HALF"
 BASKETBALL_POINTS_REBOUNDS = "POINTS_REBOUNDS"
 BASKETBALL_POINTS_ASSISTS = "POINTS_ASSISTS"
 BASKETBALL_REBOUNDS_ASSISTS = "REBOUNDS_ASSISTS"
@@ -336,6 +338,23 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
         BASKETBALL_BLOCKS,
         blocker="WNBA_BLOCKS_BUILD_REQUIRED",
         notes="Exact WNBA blocks route; publication stays behind the existing WNBA forward calibration gate.",
+    ),
+
+    # NBA segment lanes. The bare family name means points in that segment only.
+    # First-quarter rebounds, assists, threes and PRA are different lanes. The
+    # first-half model is not twice the first-quarter model; neither certifies
+    # the other.
+    ("NBA", NBA_FIRST_QUARTER): _build_required(
+        "NBA",
+        NBA_FIRST_QUARTER,
+        blocker="NBA_FIRST_QUARTER_BUILD_REQUIRED",
+        notes="Exact NBA first-quarter points route; no segment alias and no full-game model may certify it.",
+    ),
+    ("NBA", NBA_FIRST_HALF): _build_required(
+        "NBA",
+        NBA_FIRST_HALF,
+        blocker="NBA_FIRST_HALF_BUILD_REQUIRED",
+        notes="Exact NBA first-half points route; the first-quarter model never certifies the half.",
     ),
 
     # NFL direct-prop production routes from the governed NFL build.
@@ -646,7 +665,7 @@ __all__ = [
     "MLB_PITCHER_FANTASY_SCORE_EXPERT", "MLB_PITCHING_OUTS", "MLB_PITCHING_OUTS_EXPERT",
     "MLB_PITCHER_STRIKEOUTS", "MLB_PLATE_APPEARANCES", "MLB_PLATE_APPEARANCES_EXPERT",
     "MLB_PITCH_COMPOSITION_EXPERT", "MLB_STRIKES_THROWN", "MLB_STRIKEOUT_EXPERT", "MLB_TOTAL_PITCHES",
-    "NBA_FANTASY_SCORE_EXPERT", "NBA_PLAYER_PROP_EXPERT", "NFL_ANYTIME_TD", "NFL_FANTASY_SCORE_EXPERT", "NFL_PASSING_YARDS",
+    "NBA_FANTASY_SCORE_EXPERT", "NBA_FIRST_HALF", "NBA_FIRST_QUARTER", "NBA_PLAYER_PROP_EXPERT", "NFL_ANYTIME_TD", "NFL_FANTASY_SCORE_EXPERT", "NFL_PASSING_YARDS",
     "NFL_PLAYER_PROP_EXPERT", "NFL_RECEIVING_YARDS", "NFL_RUSHING_YARDS", "NOT_DECLARED",
     "PUBLICATION_ALLOWED_LANES", "STAT_ALIASES", "SUPPORTED_HOLD_ONLY", "TEST_ONLY",
     "WNBA_ASSISTS", "WNBA_COMPOSITE_PROP_EXPERT", "WNBA_FANTASY_SCORE_EXPERT", "WNBA_PLAYER_PROP_EXPERT",
