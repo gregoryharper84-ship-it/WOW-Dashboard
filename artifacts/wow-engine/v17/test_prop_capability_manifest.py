@@ -75,11 +75,16 @@ def test_basketball_defensive_lanes_are_build_required_without_cross_sport_alias
         assert lane.publication_allowed is False
         assert lane.blocker == blocker
         assert lane.can_execute is False
-    # No shorthand or adjacent-stat alias is invented for the new lanes.
-    for alias in ("STL", "BLK", "STEAL", "BLOCK", "PLAYER_STEALS"):
-        assert normalize_prop_stat("NBA", alias) == alias
-        assert prop_capability("NBA", alias).lane_status == NOT_DECLARED
-    # TURNOVERS is a separate declared lane and never resolves to STEALS.
+    # No shorthand or adjacent-stat alias is invented for the new lanes in
+    # either sport; only exact case folding may resolve them.
+    for sport in ("NBA", "WNBA"):
+        for alias in ("STL", "BLK", "STEAL", "BLOCK", "PLAYER_STEALS", "PLAYER_BLOCKS"):
+            assert normalize_prop_stat(sport, alias) == alias
+            assert prop_capability(sport, alias).lane_status == NOT_DECLARED
+        # The exact words still resolve per sport, not across sports.
+        assert prop_capability(sport, BASKETBALL_STEALS).sport == sport
+        assert prop_capability(sport, "steals").stat_type == BASKETBALL_STEALS
+    # NBA TURNOVERS is a separate declared lane and never resolves to STEALS.
     assert prop_capability("NBA", "TURNOVERS").stat_type == "TURNOVERS"
 
 
