@@ -46,7 +46,8 @@ BULK_REDISTRIBUTION_PROHIBITED = re.compile(
     r"\bmay not\b[\s\S]{0,120}\b(?:resell|sublicense|publish as a dataset|share with third parties)\b", re.I
 )
 API_KEY_NONTRANSFERABLE = re.compile(
-    r"\b(?:share|sharing) your API key\b[\s\S]{0,60}\b(?:no|prohibit|not allowed)\b|"
+    r"\b(?:may not|must not|do not|not allowed to)\s+share your API key\b|"
+    r"\bshare your API key\s*[:\-]\s*no\b|"
     r"\bAPI key\b[\s\S]{0,80}\bnon-transferable\b", re.I
 )
 PRIOR_WRITTEN_AUTHORIZATION = re.compile(
