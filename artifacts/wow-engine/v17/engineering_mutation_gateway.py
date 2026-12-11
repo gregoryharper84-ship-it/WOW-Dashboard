@@ -175,9 +175,6 @@ def validate_artifact(
 
 def commit_patch(worktree: Path, incident: int, risk: str) -> str:
     worktree = worktree.resolve()
-    if not _git(worktree, "diff", "--cached", "--quiet", text=True) == "":
-        # git diff --quiet emits no stdout both when clean and dirty; inspect status below.
-        pass
     status = _git(worktree, "status", "--porcelain")
     if not status:
         raise GatewayHold("PATCH_COMMIT_EMPTY")
@@ -221,7 +218,7 @@ def pr_body(manifest: dict, source_run_id: int, source_run_attempt: int,
 - Provider: `{manifest["provider"]}`
 - Lease group: `{manifest["lease_group"]}`
 - Build workflow: `{source_workflow}`
-- Build run: [{source_run_id}]({{server_url}}/{{repository}}/actions/runs/{source_run_id}) (attempt {source_run_attempt})
+- Build run: [{source_run_id}](https://github.com/{REPO}/actions/runs/{source_run_id}) (attempt {source_run_attempt})
 - Exact base SHA: `{source_sha}`
 - Patch SHA-256: `{manifest["patch_sha256"]}`
 
