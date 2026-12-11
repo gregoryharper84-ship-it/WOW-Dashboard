@@ -639,10 +639,14 @@ def _forward_receipt():
         "bound_calibrator": {"status": "ACTIVE", "bound_calibrator_id": "NHL_SELECTED_WILSON_LB_V1", "_bins": [1]},
         "holdout_replay": {"status": "ACTIVE", "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1"},
         "scorecard": {
-            "holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0, "graded_rows": [{"x": 1}],
-            "holdout_replay_check": {"status": "PASS", "graded_n": 1226, "brier": 0.2477},
+            "graded_rows": [{"x": 1}],
             "certification_gate": {"status": "PASS", "graded_n": 1262, "brier": 0.247, "log_loss": 0.688,
-                                   "blockers": [], "minimum_forward_required": 50},
+                                   "blockers": [], "minimum_forward_required": 50,
+                                   "holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0,
+                                   "holdout_replay_full_n": 1226, "holdout_replay_resolver_status": "ACTIVE",
+                                   "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1",
+                                   "holdout_replay_check": {"status": "PASS", "graded_n": 1226, "brier": 0.2477},
+                                   "live_check": {"status": "FAIL", "graded_n": 36, "minimum_forward_required": 50}},
         },
         "probability_publishable": False, "can_execute": False,
     }
@@ -653,7 +657,10 @@ def test_forward_evidence_log_summary_keeps_gate_and_drops_rows():
     assert out["status"] == "FORWARD_EVIDENCE_UPDATED" and out["captured"] == 4
     assert out["certification_gate"]["status"] == "PASS" and out["certification_gate"]["graded_n"] == 1262
     assert out["holdout_replay_check"]["status"] == "PASS"
-    assert out["scorecard"] == {"holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0}
+    assert out["scorecard"] == {"holdout_replay_n": 1226, "holdout_replay_overlap_excluded": 0,
+                                "holdout_replay_full_n": 1226, "holdout_replay_resolver_status": "ACTIVE",
+                                "holdout_replay_id": "NHL_HOLDOUT_REPLAY_V1"}
+    assert out["live_check"]["graded_n"] == 36 and out["live_check"]["status"] == "FAIL"
     assert out["bound_calibrator"] == {"status": "ACTIVE", "bound_calibrator_id": "NHL_SELECTED_WILSON_LB_V1"}
     assert "graded_rows" not in str(out) and "_bins" not in str(out)
     assert out["can_execute"] is False and out["probability_publishable"] is False
@@ -677,3 +684,32 @@ def test_route_logs_forward_evidence_summary_without_changing_response(monkeypat
     assert len(lines) == 1
     payload = json.loads(lines[0].split(" ", 1)[1])
     assert payload["certification_gate"]["graded_n"] == 1262 and payload["can_execute"] is False
+
+
+def test_forward_evidence_summary_nested_gate_is_authoritative():
+    receipt = _forward_receipt()
+    card = receipt["scorecard"]
+    card.update(holdout_replay_n=99999, holdout_replay_check={"status": "PASS"})
+    gate = card["certification_gate"]
+    gate["holdout_replay_check"].update(status="FAIL", blockers=["REPLAY_FAILED"], _bins=[1])
+    gate["holdout_replay_overlap_excluded"] = 5
+    out = maintenance.forward_evidence_log_summary(receipt)
+    assert out["scorecard"]["holdout_replay_n"] == 1226
+    assert out["scorecard"]["holdout_replay_overlap_excluded"] == 5
+    assert out["holdout_replay_check"]["status"] == "FAIL"
+    assert out["holdout_replay_check"]["blockers"] == ["REPLAY_FAILED"]
+    assert "_bins" not in str(out)
+    assert out["can_execute"] is False and out["probability_publishable"] is False
+
+
+def test_forward_evidence_summary_does_not_invent_missing_gate_or_replay():
+    receipt = _forward_receipt()
+    gate = receipt["scorecard"]["certification_gate"]
+    del gate["holdout_replay_check"]
+    del gate["holdout_replay_n"]
+    out = maintenance.forward_evidence_log_summary(receipt)
+    assert "holdout_replay_check" not in out and "holdout_replay_n" not in out["scorecard"]
+    receipt["scorecard"] = {"holdout_replay_n": 1226, "holdout_replay_check": {"status": "PASS"}}
+    out = maintenance.forward_evidence_log_summary(receipt)
+    assert "scorecard" not in out and "holdout_replay_check" not in out
+    assert out["can_execute"] is False

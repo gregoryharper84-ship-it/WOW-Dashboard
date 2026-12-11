@@ -170,11 +170,16 @@ def forward_evidence_log_summary(forward: Any) -> dict[str, Any]:
                 "status", "bound_calibrator_id", "holdout_replay_id", "rows_sha256") if k in part}
     card = forward.get("scorecard")
     if isinstance(card, dict):
-        out["scorecard"] = {k: card.get(k) for k in _SCORECARD_LOG_KEYS if k in card}
-        for name in ("holdout_replay_check", "certification_gate"):
-            part = card.get(name)
-            if isinstance(part, dict):
-                out[name] = {k: part.get(k) for k in _GATE_LOG_KEYS if k in part}
+        gate = card.get("certification_gate")
+        if isinstance(gate, dict):
+            out["scorecard"] = {k: gate[k] for k in (
+                *_SCORECARD_LOG_KEYS, "holdout_replay_full_n",
+                "holdout_replay_resolver_status", "holdout_replay_id") if k in gate}
+            out["certification_gate"] = {k: gate[k] for k in _GATE_LOG_KEYS if k in gate}
+            for name in ("holdout_replay_check", "live_check"):
+                part = gate.get(name)
+                if isinstance(part, dict):
+                    out[name] = {k: part[k] for k in _GATE_LOG_KEYS if k in part}
     out["probability_publishable"] = False
     out["can_execute"] = False
     return out
