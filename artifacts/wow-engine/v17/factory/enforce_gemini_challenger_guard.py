@@ -1,6 +1,7 @@
 """
 WOW V17 Pipe 2 Guard: Deterministic Input Sanitizer, Repair-PR Scope Validator,
-HTTP 402 Receipt Inspector, Write-Boundary Enforcer, and Provenance Validator.
+Committed Branch-Diff Auditor, HTTP 402 Receipt Inspector, Write-Boundary
+Enforcer, and Provenance Validator.
 
 Destination in repo:
     artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py
@@ -35,7 +36,6 @@ ALLOWED_REPAIR_AUTHORS = frozenset({
     "app/wow-engineering",
 })
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-DATASET_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 PR_NUMBER_RE = re.compile(r"^[1-9][0-9]{0,7}$")
 REPAIR_BRANCH_RE = re.compile(r"^wow-v17/gemini-experiment-[a-z0-9][a-z0-9_-]{0,120}$")
@@ -76,14 +76,12 @@ class GuardViolation(RuntimeError):
 def sanitize_inputs(
     sport: str,
     market: str,
-    dataset_key: str = "",
     repair_pr: str = "",
     model: str = "auto",
 ) -> Dict[str, str]:
     """Strictly validate workflow_dispatch inputs before shell/branch/prompt use."""
     s = sport.strip().lower()
     m = market.strip().lower()
-    dk = dataset_key.strip().lower()
     pr = repair_pr.strip()
     mdl = (model or "auto").strip()
 
@@ -102,16 +100,12 @@ def sanitize_inputs(
                 f"market {m!r} must match {SLUG_RE.pattern}",
             )
 
-    if dk and not DATASET_KEY_RE.match(dk):
-        raise GuardViolation("INVALID_DATASET_KEY", f"dataset_key {dk!r} contains disallowed characters")
-
     if mdl and not MODEL_NAME_RE.match(mdl):
         raise GuardViolation("INVALID_MODEL_NAME", f"model {mdl!r} contains disallowed characters")
 
     return {
         "sport": s,
         "market": m,
-        "dataset_key": dk,
         "repair_pr": pr,
         "model": mdl or "auto",
         "experiment_slug": f"{s}_{m}" if (s and m) else "repair",
@@ -129,7 +123,6 @@ def validate_repair_pr_target(
     """
     Fail closed unless `repair_pr` resolves to an open, same-repo, main-targeting
     PR on a governed `wow-v17/gemini-experiment-*` branch authored by wow-engineering.
-    Prevents arbitrary branch pushes via workflow_dispatch `repair_pr`.
     """
     br = branch.strip()
     base = base_ref.strip()
@@ -311,6 +304,78 @@ def parse_git_status_porcelain_z(raw_bytes: bytes) -> List[str]:
     return paths
 
 
+def parse_git_diff_name_status_z(raw_bytes: bytes) -> List[str]:
+    """
+    Parse `git diff --name-status -z <base>...HEAD`, returning every touched path
+    (including both old and new paths on renames/copies).
+    """
+    if not raw_bytes:
+        return []
+    tokens = [t for t in raw_bytes.decode("utf-8", errors="strict").split("\0") if t != ""]
+    paths: List[str] = []
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        if status.startswith(("R", "C")):
+            if i + 2 < len(tokens):
+                paths.append(tokens[i + 1])
+                paths.append(tokens[i + 2])
+                i += 3
+                continue
+        if i + 1 < len(tokens):
+            paths.append(tokens[i + 1])
+            i += 2
+        else:
+            i += 1
+    return paths
+
+
+def get_committed_branch_diff_paths(repo_root: Path, base_ref: str) -> List[str]:
+    """Return every committed path changed between trusted `base_ref` and `HEAD`."""
+    proc = subprocess.run(
+        ["git", "diff", "--name-status", "-z", f"{base_ref}...HEAD"],
+        cwd=str(repo_root),
+        capture_output=True,
+        check=True,
+    )
+    return parse_git_diff_name_status_z(proc.stdout)
+
+
+def verify_committed_branch_diff(
+    repo_root: Path,
+    base_ref: str,
+    committed_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, object]:
+    """
+    P1 Security Gate for repair mode:
+    Inspects ALL committed changes on the branch relative to trusted `base_ref`
+    BEFORE any branch code, Gemini CLI, or pytest runs, rejecting any branch
+    that touches files outside `artifacts/wow-engine/v17/experiments/`.
+    """
+    paths = list(committed_paths) if committed_paths is not None else get_committed_branch_diff_paths(repo_root, base_ref)
+    violations: List[str] = []
+    for rel in paths:
+        ok, reason = is_path_within_experiments(rel, repo_root=repo_root)
+        if not ok:
+            violations.append(reason)
+
+    if violations:
+        raise GuardViolation(
+            "BRANCH_DIFF_BOUNDARY_VIOLATION",
+            f"Committed branch changes relative to {base_ref} violate experiments-only boundary: "
+            + "; ".join(violations),
+        )
+
+    return {
+        "status": "BRANCH_DIFF_VERIFIED",
+        "base_ref": base_ref,
+        "committed_path_count": len(paths),
+        "committed_paths": paths,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+
+
 def validate_provenance_manifest(manifest_path: Path) -> Dict[str, object]:
     """Validate mandatory WOW V17 invariants on any emitted provenance_manifest.json."""
     try:
@@ -348,18 +413,40 @@ def validate_provenance_manifest(manifest_path: Path) -> Dict[str, object]:
     return {"manifest": str(manifest_path), "verified": True}
 
 
+def resolve_experiment_slug_dir(rel_path: str, repo_root: Path) -> Optional[Path]:
+    """
+    Strip ALLOWED_WRITE_PREFIX ('artifacts/wow-engine/v17/experiments/') before
+    extracting the experiment slug subdirectory so manifest lookup always targets
+    `<repo_root>/artifacts/wow-engine/v17/experiments/<slug>` (never `.../experiments/artifacts`).
+    Returns None for files placed directly at the experiments root (no slug subdir).
+    """
+    norm_p = _normalize_rel_path(rel_path)
+    if not norm_p.startswith(ALLOWED_WRITE_PREFIX):
+        return None
+    rel_under_experiments = norm_p.removeprefix(ALLOWED_WRITE_PREFIX)
+    sub_parts = [seg for seg in rel_under_experiments.split("/") if seg]
+    if len(sub_parts) < 2:
+        return None
+    experiment_slug = sub_parts[0]
+    return repo_root / ALLOWED_WRITE_PREFIX / experiment_slug
+
+
 def verify_workspace(
     repo_root: Path,
     changed_paths: Optional[Sequence[str]] = None,
+    base_ref: Optional[str] = None,
+    committed_paths: Optional[Sequence[str]] = None,
     require_manifest: bool = True,
 ) -> Dict[str, object]:
     """
-    Verify:
-      1. At least one file changed under artifacts/wow-engine/v17/experiments/
-      2. Zero files modified/added/deleted/renamed outside experiments/
-      3. Zero symlinks or trust-root touches
-      4. Every touched experiment directory contains a valid provenance_manifest.json
-         (fails closed with PROVENANCE_MANIFEST_MISSING if omitted).
+    Verify BOTH:
+      1. Uncommitted working tree changes (`git status --porcelain=v1 -z`)
+      2. Complete committed branch diff relative to trusted `base_ref` (when supplied)
+    Enforces:
+      - At least one file changed under artifacts/wow-engine/v17/experiments/
+      - Zero committed OR uncommitted modifications outside experiments/
+      - Zero symlinks or trust-root touches
+      - Every touched experiment directory contains a valid, non-deleted provenance_manifest.json.
     """
     if changed_paths is None:
         proc = subprocess.run(
@@ -368,33 +455,44 @@ def verify_workspace(
             capture_output=True,
             check=True,
         )
-        paths = parse_git_status_porcelain_z(proc.stdout)
+        worktree_paths = parse_git_status_porcelain_z(proc.stdout)
     else:
-        paths = list(changed_paths)
+        worktree_paths = list(changed_paths)
 
-    if not paths:
+    if committed_paths is not None:
+        branch_paths = list(committed_paths)
+    elif base_ref:
+        branch_paths = get_committed_branch_diff_paths(repo_root, base_ref)
+    else:
+        branch_paths = []
+
+    if not worktree_paths:
         raise GuardViolation(
             "EXPERIMENT_NO_CHANGES_PRODUCED",
             "Gemini produced no file changes under artifacts/wow-engine/v17/experiments/.",
         )
 
+    all_paths = list(dict.fromkeys([*branch_paths, *worktree_paths]))
+
     violations: List[str] = []
     manifest_paths_to_check: Dict[str, Path] = {}
     touched_exp_dirs: set[Path] = set()
 
-    for rel in paths:
+    for rel in all_paths:
         ok, reason = is_path_within_experiments(rel, repo_root=repo_root)
         if not ok:
             violations.append(reason)
             continue
         norm_p = _normalize_rel_path(rel)
-        sub_rel = norm_p[len(ALLOWED_WRITE_PREFIX) :]
-        parts = [p for p in sub_rel.split("/") if p]
-        if len(parts) >= 2:
-            touched_exp_dirs.add(repo_root / ALLOWED_WRITE_PREFIX / parts[0])
+        exp_slug_dir = resolve_experiment_slug_dir(norm_p, repo_root=repo_root)
+        if exp_slug_dir is not None:
+            touched_exp_dirs.add(exp_slug_dir)
         full = repo_root / norm_p
-        if full.name == "provenance_manifest.json" and full.exists():
-            manifest_paths_to_check[str(full.resolve())] = full
+        if full.name == "provenance_manifest.json":
+            if not full.exists():
+                violations.append(f"PROVENANCE_MANIFEST_DELETED({norm_p})")
+            else:
+                manifest_paths_to_check[str(full.resolve())] = full
 
     if violations:
         raise GuardViolation(
@@ -402,7 +500,6 @@ def verify_workspace(
             "Forbidden modifications detected: " + "; ".join(violations),
         )
 
-    # Require every touched experiment subdirectory to have a valid provenance_manifest.json
     if require_manifest:
         for exp_dir in sorted(touched_exp_dirs):
             m_path = exp_dir / "provenance_manifest.json"
@@ -423,8 +520,10 @@ def verify_workspace(
 
     return {
         "status": "WORKSPACE_VERIFIED",
-        "changed_count": len(paths),
-        "changed_paths": paths,
+        "base_ref": base_ref or "",
+        "committed_count": len(branch_paths),
+        "changed_count": len(worktree_paths),
+        "changed_paths": worktree_paths,
         "verified_manifests": manifest_checks,
         "can_execute": False,
         "terminal_authority": "V17_TERMINAL_REDUCER",
@@ -446,7 +545,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_san = sub.add_parser("sanitize-inputs")
     p_san.add_argument("--sport", default="")
     p_san.add_argument("--market", default="")
-    p_san.add_argument("--dataset-key", default="")
     p_san.add_argument("--repair-pr", default="")
     p_san.add_argument("--model", default="auto")
 
@@ -457,6 +555,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_rep.add_argument("--is-cross-repo", required=True)
     p_rep.add_argument("--author", required=True)
 
+    p_bd = sub.add_parser("verify-branch-diff")
+    p_bd.add_argument("--repo-root", default=".")
+    p_bd.add_argument("--base-ref", required=True)
+
     p_rec = sub.add_parser("inspect-receipt")
     p_rec.add_argument("--receipt", required=True)
     p_rec.add_argument("--stderr", default="")
@@ -464,6 +566,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     p_ws = sub.add_parser("verify-workspace")
     p_ws.add_argument("--repo-root", default=".")
+    p_ws.add_argument("--base-ref", default="")
 
     args = parser.parse_args(argv)
     try:
@@ -471,7 +574,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             res = sanitize_inputs(
                 sport=args.sport,
                 market=args.market,
-                dataset_key=args.dataset_key,
                 repair_pr=args.repair_pr,
                 model=args.model,
             )
@@ -491,6 +593,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res, indent=2))
             return 0
 
+        if args.cmd == "verify-branch-diff":
+            res = verify_committed_branch_diff(
+                repo_root=Path(args.repo_root),
+                base_ref=args.base_ref,
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+
         if args.cmd == "inspect-receipt":
             res = inspect_gemini_receipt(
                 receipt_path=Path(args.receipt),
@@ -501,7 +611,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if args.cmd == "verify-workspace":
-            res = verify_workspace(repo_root=Path(args.repo_root), require_manifest=True)
+            res = verify_workspace(
+                repo_root=Path(args.repo_root),
+                base_ref=args.base_ref or None,
+                require_manifest=True,
+            )
             print(json.dumps(res, indent=2))
             return 0
     except GuardViolation as exc:
