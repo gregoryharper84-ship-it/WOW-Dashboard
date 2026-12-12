@@ -38,26 +38,35 @@ concurrency:
 jobs:
   gemini-challenger:
     name: Build and validate one non-serving Gemini challenger experiment
+    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment: wow-engineering
     steps:
-      - name: Mint ephemeral wow-engineering App token (least privilege, checks read-only)
-        id: app_token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
-          private-key: ${{ secrets.WOW_ENGINEERING_BOT_PRIVATE_KEY || secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-checks: read
-
       - name: Checkout protected main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-          token: ${{ steps.app_token.outputs.token }}
+
+      - name: Mint wow-engineering App token
+        id: eng_token
+        uses: ./.github/actions/wow-engineering-token
+        with:
+          app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
+          app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
+
+      - name: Require Engineering App identity for PR authoring
+        shell: bash
+        env:
+          KEY_PRESENT: ${{ steps.eng_token.outputs.key-present }}
+        run: |
+          set -euo pipefail
+          if [ "${KEY_PRESENT:-false}" != "true" ]; then
+            echo "::error::ENGINEERING_APP_CREDENTIAL_MISSING: WOW_ENGINEERING_APP_ID / WOW_ENGINEERING_APP_PRIVATE_KEY not configured in wow-engineering environment."
+            exit 1
+          fi
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -71,13 +80,18 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Python dependencies and Gemini CLI
+      - name: Install Python dependencies and pinned Gemini CLI
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
           pip install -r artifacts/wow-engine/requirements.txt
           pip install PyYAML
-          npm install -g @google/gemini-cli
+          npm install --global @google/gemini-cli@0.64.0 --no-audit --no-fund
+          [ "$(gemini --version)" = "0.64.0" ] || { echo "::error::GEMINI_PINNED_CLI_VERSION_MISMATCH"; exit 1; }
+          help_text="$(gemini --help)"
+          for flag in --output-format --approval-mode --model --prompt --extensions; do
+            grep -Fq -- "${flag}" <<<"${help_text}" || { echo "::error::GEMINI_CLI_FLAG_MISSING:${flag}"; exit 1; }
+          done
 
       # --- STAGE 0: Pin Trusted Main Guard, Sanitize Inputs & Validate Repair Branch Diff ---
       - name: Stage 0 — Pin trusted guard from main & sanitize inputs
@@ -106,7 +120,7 @@ jobs:
         id: mode
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPAIR_PR: ${{ steps.inputs_clean.outputs.repair_pr }}
           EXP_SLUG: ${{ steps.inputs_clean.outputs.experiment_slug }}
           TRUSTED_MAIN_SHA: ${{ steps.inputs_clean.outputs.trusted_main_sha }}
@@ -127,7 +141,8 @@ jobs:
               --state "${pr_state}" \
               --is-cross-repo "${is_cross}" \
               --author "${pr_author}"
-            git fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
+            git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')" \
+              fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
             git switch -C "${branch}" --track "origin/${branch}"
             # P1 Security Gate: audit ALL committed changes on repair branch against trusted main BEFORE running any branch code
             python "${TRUSTED_GUARD}" verify-branch-diff \
@@ -162,7 +177,7 @@ jobs:
             echo "allowed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # --- STAGE 1: Headless Gemini CLI (auto_edit only; bounded tools; 402 fail-closed) ---
+      # --- STAGE 1: Headless Gemini CLI (isolated HOME; auto_edit only; no GH_TOKEN; 402 fail-closed) ---
       - name: Stage 1 — Run headless Gemini challenger build & fit (repo fixtures)
         id: gemini_run
         if: steps.gate.outputs.allowed == 'true'
@@ -181,9 +196,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${GEMINI_API_KEY:-}" ]; then
-            echo "::error::GEMINI_API_KEY_MISSING: Populate GEMINI_API_KEY in repository Actions secrets."
+            echo "::error::GEMINI_API_KEY_MISSING: Populate GEMINI_API_KEY in wow-engineering environment secrets."
             exit 1
           fi
+
+          export HOME="${RUNNER_TEMP}/wow-gemini-challenger/session-home"
+          mkdir -p "${HOME}/.gemini"
 
           PROMPT_FILE="${RUNNER_TEMP}/gemini_challenger_prompt.txt"
           cat <<EOF > "${PROMPT_FILE}"
@@ -204,14 +222,14 @@ jobs:
 
           MODEL_ARGS=()
           if [ "${CLI_MODEL}" != "auto" ]; then
-            MODEL_ARGS=(-m "${CLI_MODEL}")
+            MODEL_ARGS=(--model "${CLI_MODEL}")
           fi
 
           set +e
-          gemini "${MODEL_ARGS[@]}" \
+          timeout 900s env GEMINI_CLI_TRUST_WORKSPACE=true gemini -e none "${MODEL_ARGS[@]}" \
             --approval-mode auto_edit \
             --output-format json \
-            -p "$(cat "${PROMPT_FILE}")" \
+            --prompt "$(cat "${PROMPT_FILE}")" \
             > "${RUNNER_TEMP}/gemini_receipt.json" \
             2> "${RUNNER_TEMP}/gemini_stderr.log"
           CLI_EXIT=$?
@@ -259,11 +277,11 @@ jobs:
 
       # --- STAGE 3: Commit & Open/Update PR Strictly as wow-engineering[bot] ---
       - name: Stage 3 — Commit and open/update PR as wow-engineering App
-        if: steps.gate.outputs.allowed == 'true'
+        if: steps.gate.outputs.allowed == 'true' && steps.eng_token.outputs.key-present == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_TOKEN: ${{ steps.eng_token.outputs.token }}
+          APP_TOKEN: ${{ steps.eng_token.outputs.token }}
           MODE: ${{ steps.mode.outputs.mode }}
           BRANCH: ${{ steps.mode.outputs.branch }}
           SPORT: ${{ steps.inputs_clean.outputs.sport }}
@@ -271,6 +289,7 @@ jobs:
           EXP_SLUG: ${{ steps.inputs_clean.outputs.experiment_slug }}
         run: |
           set -euo pipefail
+          trap 'git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git" >/dev/null 2>&1 || true' EXIT
           git config user.name "wow-engineering[bot]"
           git config user.email "wow-engineering[bot]@users.noreply.github.com"
           git add artifacts/wow-engine/v17/experiments/
