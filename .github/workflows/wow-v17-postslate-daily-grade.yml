@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      max_artifact_age_hours:
+        description: Maximum age in hours (integer 1..336) of a pregame run, artifact, or manifest recorded_at_utc before it is skipped as stale
+        required: false
+        default: "36"
+        type: string
 
 permissions:
   actions: read
@@ -57,7 +62,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r artifacts/wow-engine/requirements.txt
 
-      - name: Stage 0 — Resolve rescored slate (manual input -> verified pregame artifact -> staged slates/)
+      - name: Stage 0 — Resolve rescored slate (manual input -> fresh verified pregame artifact -> staged slates/)
         id: resolve_slate
         shell: bash
         env:
@@ -65,10 +70,12 @@ jobs:
           RAW_RESCORED_CSV: ${{ inputs.rescored_csv || '' }}
           RAW_BOARD_CSV: ${{ inputs.raw_board_csv || '' }}
           REQUIRE_STAGED_SLATE: ${{ inputs.require_staged_slate || false }}
+          MAX_ARTIFACT_AGE_HOURS: ${{ inputs.max_artifact_age_hours || '36' }}
         run: |
           set -euo pipefail
           python - <<'PY'
           import hashlib
+          import importlib.util
           import io
           import json
           import os
@@ -76,114 +83,220 @@ jobs:
           import subprocess
           import sys
           import zipfile
+          from datetime import datetime, timezone
           from pathlib import Path
+
+          import pandas as pd
 
           ALLOWED_PREFIX = "artifacts/wow-engine/v17/experiments/"
           SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,240}\.csv$")
           HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+          INT_RE = re.compile(r"^[0-9]{1,3}$")
+          PREGAME_WORKFLOW = "wow-v17-pregame-stage-rescore.yml"
+          PREGAME_ARTIFACT_PREFIX = "wow-v17-pregame-rescored-"
+          GRADER_PATH = "artifacts/wow-engine/v17/experiments/wow_postslate_grader.py"
           REPO_ROOT = Path(".").resolve()
           ALLOWED_ROOT = (REPO_ROOT / ALLOWED_PREFIX).resolve()
           RUNNER_TEMP = Path(os.environ.get("RUNNER_TEMP", "/tmp")).resolve()
 
+          def fail(code: str, msg: str = "") -> None:
+              print(f"::error::{code}: {msg}" if msg else f"::error::{code}", file=sys.stderr)
+              raise SystemExit(1)
+
           def sha256_file(p: Path) -> str:
               return hashlib.sha256(p.read_bytes()).hexdigest()
+
+          def parse_max_age_hours() -> int:
+              raw = os.environ.get("MAX_ARTIFACT_AGE_HOURS", "36").strip() or "36"
+              if not INT_RE.match(raw) or not (1 <= int(raw) <= 336):
+                  fail("INVALID_MAX_ARTIFACT_AGE_HOURS", f"must be an integer in 1..336, got {raw!r}")
+              return int(raw)
+
+          def parse_utc(value) -> datetime | None:
+              try:
+                  dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+              except ValueError:
+                  return None
+              if dt.tzinfo is None:
+                  dt = dt.replace(tzinfo=timezone.utc)
+              return dt.astimezone(timezone.utc)
+
+          def is_stale(value, label: str, max_age_h: int) -> bool:
+              ts = parse_utc(value)
+              if ts is None:
+                  print(f"::notice::PREGAME_ARTIFACT_STALE_SKIPPED: {label} timestamp missing/unparseable ({value!r})")
+                  return True
+              age_h = (datetime.now(timezone.utc) - ts).total_seconds() / 3600.0
+              if age_h > max_age_h:
+                  print(f"::notice::PREGAME_ARTIFACT_STALE_SKIPPED: {label} age {age_h:.1f}h exceeds max {max_age_h}h")
+                  return True
+              return False
 
           def validate_rel_csv(raw_val: str, label: str) -> str:
               val = raw_val.strip()
               if not val:
                   return ""
               if not SAFE_PATH_RE.match(val):
-                  print(f"::error::INVALID_{label}_PATH: disallowed characters or non-CSV path: {val!r}", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail(f"INVALID_{label}_PATH", f"disallowed characters or non-CSV path: {val!r}")
               parts = val.split("/")
               if val.startswith("/") or val.startswith("./") or ".." in parts or "." in parts:
-                  print(f"::error::INVALID_{label}_TRAVERSAL: non-canonical path rejected: {val!r}", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail(f"INVALID_{label}_TRAVERSAL", f"non-canonical path rejected: {val!r}")
               if not val.startswith(ALLOWED_PREFIX):
-                  print(f"::error::INVALID_{label}_SCOPE: path must reside under {ALLOWED_PREFIX}: {val!r}", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail(f"INVALID_{label}_SCOPE", f"path must reside under {ALLOWED_PREFIX}: {val!r}")
               candidate = REPO_ROOT / val
               if candidate.is_symlink() or not candidate.is_file():
-                  print(f"::error::POSTSLATE_{label}_MISSING_OR_SYMLINK: {val!r}", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail(f"POSTSLATE_{label}_MISSING_OR_SYMLINK", repr(val))
               try:
                   candidate.resolve().relative_to(ALLOWED_ROOT)
               except ValueError:
-                  print(f"::error::INVALID_{label}_ESCAPE: resolved path outside experiments sandbox", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail(f"INVALID_{label}_ESCAPE", "resolved path outside experiments sandbox")
               return val
 
-          def verify_pregame_bundle(bundle_dir: Path) -> tuple[str, str]:
+          def read_manifest(bundle_dir: Path) -> dict:
               manifest_path = bundle_dir / "pregame_sha256_manifest.json"
               if not manifest_path.is_file() or manifest_path.is_symlink():
-                  print("::error::PREGAME_ARTIFACT_MANIFEST_MISSING", file=sys.stderr)
-                  raise SystemExit(1)
-              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                  fail("PREGAME_ARTIFACT_MANIFEST_MISSING")
+              return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+          def verify_pregame_bundle(bundle_dir: Path) -> tuple[str, str]:
+              manifest = read_manifest(bundle_dir)
               if manifest.get("can_execute") is not False or manifest.get("terminal_authority") != "V17_TERMINAL_REDUCER":
-                  print("::error::PREGAME_ARTIFACT_INVARIANT_VIOLATION", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail("PREGAME_ARTIFACT_INVARIANT_VIOLATION")
               rescored_p = bundle_dir / "pregame_rescored_slate.csv"
               raw_p = bundle_dir / "pregame_raw_board.csv"
               exp_res = str(manifest.get("rescored_csv_sha256", ""))
               exp_raw = str(manifest.get("raw_board_csv_sha256", ""))
               if not HEX64_RE.match(exp_res) or not rescored_p.is_file() or sha256_file(rescored_p) != exp_res:
-                  print("::error::PREGAME_ARTIFACT_DIGEST_MISMATCH: rescored CSV digest failed verification", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail("PREGAME_ARTIFACT_DIGEST_MISMATCH", "rescored CSV digest failed verification")
               if not HEX64_RE.match(exp_raw) or not raw_p.is_file() or sha256_file(raw_p) != exp_raw:
-                  print("::error::PREGAME_ARTIFACT_DIGEST_MISMATCH: raw board CSV digest failed verification", file=sys.stderr)
-                  raise SystemExit(1)
+                  fail("PREGAME_ARTIFACT_DIGEST_MISMATCH", "raw board CSV digest failed verification")
               return str(rescored_p), str(raw_p)
 
-          def try_download_latest_pregame_artifact() -> tuple[str, str, str]:
+          def extract_zip_safely(blob: bytes, bundle_dir: Path) -> None:
+              bundle_root = bundle_dir.resolve()
+              with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
+                  for member in zf.infolist():
+                      name = member.filename.replace("\\", "/")
+                      parts = name.split("/")
+                      is_symlink = ((member.external_attr >> 16) & 0o170000) == 0o120000
+                      if not name or name.startswith("/") or ".." in parts or is_symlink:
+                          fail("PREGAME_ARTIFACT_UNSAFE_ZIP_MEMBER", name)
+                      target = (bundle_dir / name.rstrip("/")).resolve()
+                      try:
+                          target.relative_to(bundle_root)
+                      except ValueError:
+                          fail("PREGAME_ARTIFACT_UNSAFE_ZIP_MEMBER", name)
+                      if member.is_dir():
+                          target.mkdir(parents=True, exist_ok=True)
+                          continue
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(zf.read(member))
+
+          def gh_api_json(path: str):
+              proc = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+              if proc.returncode != 0:
+                  return None
+              try:
+                  return json.loads(proc.stdout or "{}")
+              except ValueError:
+                  return None
+
+          def try_download_latest_pregame_artifact(max_age_h: int) -> tuple[str, str, str]:
               repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
               if not repo or not os.environ.get("GH_TOKEN"):
                   return "", "", ""
-              proc = subprocess.run(
-                  ["gh", "api", f"repos/{repo}/actions/artifacts?per_page=30"],
-                  capture_output=True,
-                  text=True,
+              runs_doc = gh_api_json(
+                  f"repos/{repo}/actions/workflows/{PREGAME_WORKFLOW}/runs?branch=main&status=success&per_page=10"
               )
-              if proc.returncode != 0:
+              if not runs_doc:
                   return "", "", ""
-              data = json.loads(proc.stdout or "{}")
-              arts = [
-                  a for a in data.get("artifacts", [])
-                  if not a.get("expired", True)
-                  and str(a.get("name", "")).startswith("wow-v17-pregame-rescored-")
-              ]
-              if not arts:
-                  return "", "", ""
-              arts.sort(key=lambda a: (str(a.get("created_at", "")), int(a.get("id", 0))), reverse=True)
-              latest = arts[0]
-              art_id = str(latest["id"])
-              dl = subprocess.run(
-                  ["gh", "api", f"repos/{repo}/actions/artifacts/{art_id}/zip"],
-                  capture_output=True,
+              runs = sorted(
+                  runs_doc.get("workflow_runs", []),
+                  key=lambda r: (str(r.get("created_at", "")), int(r.get("id", 0))),
+                  reverse=True,
               )
-              if dl.returncode != 0 or not dl.stdout:
-                  print(f"::error::PREGAME_ARTIFACT_DOWNLOAD_FAILED: id={art_id}", file=sys.stderr)
-                  raise SystemExit(1)
-              bundle_dir = RUNNER_TEMP / f"pregame_artifact_{art_id}"
-              bundle_dir.mkdir(parents=True, exist_ok=True)
-              with zipfile.ZipFile(io.BytesIO(dl.stdout), "r") as zf:
-                  for member in zf.infolist():
-                      name = member.filename.replace("\\", "/")
-                      if name.startswith("/") or ".." in name.split("/") or member.is_dir():
-                          print(f"::error::PREGAME_ARTIFACT_UNSAFE_ZIP_MEMBER:{name}", file=sys.stderr)
-                          raise SystemExit(1)
-                      target = (bundle_dir / name).resolve()
-                      target.relative_to(bundle_dir.resolve())
-                      target.write_bytes(zf.read(member))
-              res_p, raw_p = verify_pregame_bundle(bundle_dir)
-              return res_p, raw_p, art_id
+              for run in runs:
+                  run_id = int(run.get("id", 0))
+                  if run_id <= 0:
+                      continue
+                  if is_stale(run.get("updated_at") or run.get("created_at"), f"run {run_id}", max_age_h):
+                      continue
+                  arts_doc = gh_api_json(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")
+                  if not arts_doc:
+                      continue
+                  arts = [
+                      a for a in arts_doc.get("artifacts", [])
+                      if not a.get("expired", True) and str(a.get("name", "")).startswith(PREGAME_ARTIFACT_PREFIX)
+                  ]
+                  arts.sort(key=lambda a: (str(a.get("created_at", "")), int(a.get("id", 0))), reverse=True)
+                  for art in arts:
+                      art_id = str(int(art["id"]))
+                      if is_stale(art.get("created_at"), f"artifact {art_id}", max_age_h):
+                          continue
+                      dl = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{art_id}/zip"], capture_output=True)
+                      if dl.returncode != 0 or not dl.stdout:
+                          fail("PREGAME_ARTIFACT_DOWNLOAD_FAILED", f"id={art_id}")
+                      bundle_dir = RUNNER_TEMP / f"pregame_artifact_{art_id}"
+                      bundle_dir.mkdir(parents=True, exist_ok=True)
+                      extract_zip_safely(dl.stdout, bundle_dir)
+                      res_p, raw_p = verify_pregame_bundle(bundle_dir)
+                      if is_stale(read_manifest(bundle_dir).get("recorded_at_utc"), f"manifest of artifact {art_id}", max_age_h):
+                          continue
+                      return res_p, raw_p, art_id
+              return "", "", ""
 
+          def load_supported_leagues() -> frozenset:
+              # Contract source of truth: wow_postslate_grader.ESPN_SPORT_PATHS. The ESPN actuals fetcher only
+              # parses PTS/REB/AST box-score labels and only emits Market=PRA, so only basketball leagues
+              # can ever receive actuals; NFL/NHL map to ESPN paths but never produce PRA actuals.
+              spec = importlib.util.spec_from_file_location("wow_postslate_grader_contract", REPO_ROOT / GRADER_PATH)
+              if spec is None or spec.loader is None:
+                  fail("POSTSLATE_GRADER_MISSING", GRADER_PATH)
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              return frozenset(k for k, v in mod.ESPN_SPORT_PATHS.items() if str(v).startswith("basketball/"))
+
+          def count_supported_rows(raw_board_path: str) -> int:
+              df = pd.read_csv(raw_board_path)
+              if "League" not in df.columns or "ESPN target event ID" not in df.columns:
+                  return 0
+              leagues = load_supported_leagues()
+              lg_ok = df["League"].astype(str).str.strip().str.upper().isin(leagues)
+              ev = df["ESPN target event ID"].astype(str).str.strip()
+              ev_ok = ev.ne("") & ev.str.lower().ne("nan")
+              if "Market" in df.columns:
+                  mk_ok = df["Market"].astype(str).str.strip().str.upper().eq("PRA")
+              else:
+                  mk_ok = True
+              return int((lg_ok & ev_ok & mk_ok).sum())
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+
+          def skip_clean(code: str, detail: str) -> None:
+              print(f"::notice::{code}: {detail}; exiting cleanly without mutation.")
+              if gh_summary:
+                  with open(gh_summary, "a", encoding="utf-8") as fh:
+                      fh.write("## WOW V17 Daily Post-Slate Grader\n\n")
+                      fh.write(f"- **Status:** `{code}` ({detail})\n")
+                      fh.write("- **Governance:** `can_execute=false` · `terminal_authority=V17_TERMINAL_REDUCER` · read-only\n")
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as fh:
+                      fh.write("has_slate=false\n")
+                      fh.write("source_kind=none\n")
+                      fh.write("pregame_artifact_id=\n")
+                      fh.write("rescored_csv=\n")
+                      fh.write("raw_board_csv=\n")
+              raise SystemExit(0)
+
+          max_age_hours = parse_max_age_hours()
           rescored = validate_rel_csv(os.environ.get("RAW_RESCORED_CSV", ""), "RESCORED_CSV")
           raw_board = validate_rel_csv(os.environ.get("RAW_BOARD_CSV", ""), "RAW_BOARD_CSV")
           require_slate = os.environ.get("REQUIRE_STAGED_SLATE", "false").strip().lower() == "true"
           source_kind = "manual_input" if rescored else ""
           pregame_artifact_id = ""
 
-          # Priority 2: Verified local pregame bundle override (for unit tests) or latest GitHub Actions pregame artifact
+          # Priority 2: Verified local pregame bundle override (for unit tests) or latest fresh pregame artifact
           if not rescored:
               local_bundle_override = os.environ.get("PREGAME_BUNDLE_DIR_OVERRIDE", "").strip()
               if local_bundle_override:
@@ -191,7 +304,7 @@ jobs:
                   source_kind = "pregame_artifact"
                   pregame_artifact_id = "local_override"
               else:
-                  art_res, art_raw, art_id = try_download_latest_pregame_artifact()
+                  art_res, art_raw, art_id = try_download_latest_pregame_artifact(max_age_hours)
                   if art_res:
                       rescored, raw_board, pregame_artifact_id = art_res, art_raw, art_id
                       source_kind = "pregame_artifact"
@@ -230,32 +343,27 @@ jobs:
                   if review_matches:
                       raw_board = review_matches[0].relative_to(REPO_ROOT).as_posix()
 
-          gh_out = os.environ.get("GITHUB_OUTPUT")
-          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-
           if not rescored:
               if require_slate:
-                  print("::error::POSTSLATE_SLATE_CSV_MISSING: No pregame artifact or rescored slate CSV found.", file=sys.stderr)
-                  raise SystemExit(1)
-              print("::notice::POSTSLATE_NO_STAGED_SLATE: No pregame artifact or staged rescored CSV found; exiting cleanly without mutation.")
-              if gh_summary:
-                  with open(gh_summary, "a", encoding="utf-8") as fh:
-                      fh.write("## WOW V17 Daily Post-Slate Grader\n\n")
-                      fh.write("- **Status:** `POSTSLATE_NO_STAGED_SLATE` (no pregame artifact or staged CSV found)\n")
-                      fh.write("- **Governance:** `can_execute=false` · `terminal_authority=V17_TERMINAL_REDUCER` · read-only\n")
-              if gh_out:
-                  with open(gh_out, "a", encoding="utf-8") as fh:
-                      fh.write("has_slate=false\n")
-                      fh.write("source_kind=none\n")
-                      fh.write("pregame_artifact_id=\n")
-                      fh.write("rescored_csv=\n")
-                      fh.write("raw_board_csv=\n")
-              raise SystemExit(0)
+                  fail("POSTSLATE_SLATE_CSV_MISSING", "No fresh pregame artifact or rescored slate CSV found.")
+              skip_clean("POSTSLATE_NO_STAGED_SLATE", "no fresh pregame artifact or staged CSV found")
+
+          # Raw board is mandatory for ESPN-backed grading (grader requires --raw-board with --fetch-espn-actuals).
+          raw_ok = bool(raw_board) and Path(raw_board).is_file() and not Path(raw_board).is_symlink()
+          if not raw_ok:
+              if source_kind == "manual_input" or require_slate:
+                  fail("POSTSLATE_NO_MATCHING_RAW_BOARD", f"no raw board matches rescored slate {rescored!r}")
+              skip_clean("POSTSLATE_NO_MATCHING_RAW_BOARD", f"no raw board matches rescored slate {rescored!r}")
+
+          if count_supported_rows(raw_board) < 1:
+              if source_kind == "manual_input" or require_slate:
+                  fail("POSTSLATE_UNSUPPORTED_SPORT_MARKET", "raw board has zero rows with ESPN-supported league/PRA market and event id")
+              skip_clean("POSTSLATE_UNSUPPORTED_SPORT_MARKET_SKIPPED", "raw board has zero ESPN-supported league/PRA rows")
 
           print(f"RESOLVED_SOURCE_KIND={source_kind}")
           print(f"RESOLVED_PREGAME_ARTIFACT_ID={pregame_artifact_id or 'none'}")
           print(f"RESOLVED_RESCORED_CSV={rescored}")
-          print(f"RESOLVED_RAW_BOARD_CSV={raw_board or 'none'}")
+          print(f"RESOLVED_RAW_BOARD_CSV={raw_board}")
           if gh_out:
               with open(gh_out, "a", encoding="utf-8") as fh:
                   fh.write("has_slate=true\n")
@@ -288,6 +396,11 @@ jobs:
             }
           done
 
+          if [ -z "${RESCORED_CSV}" ] || [ -z "${RAW_BOARD_CSV}" ]; then
+            echo "::error::POSTSLATE_NO_MATCHING_RAW_BOARD: rescored and raw board CSV are both required for ESPN-backed grading."
+            exit 1
+          fi
+
           OUT_DIR="${RUNNER_TEMP}/postslate"
           mkdir -p "${OUT_DIR}"
           OUT_ROWS="${OUT_DIR}/postslate_graded_rows.csv"
@@ -296,14 +409,11 @@ jobs:
           CMD=(
             python "${GRADER}"
             --rescored "${RESCORED_CSV}"
+            --raw-board "${RAW_BOARD_CSV}"
             --fetch-espn-actuals
             --out-rows "${OUT_ROWS}"
             --out-summary "${OUT_SUMMARY}"
           )
-          if [ -n "${RAW_BOARD_CSV}" ]; then
-            CMD+=(--raw-board "${RAW_BOARD_CSV}")
-          fi
-
           PYTHONPATH="artifacts/wow-engine" "${CMD[@]}"
 
           echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"

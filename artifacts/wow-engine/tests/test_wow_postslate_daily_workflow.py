@@ -1,11 +1,16 @@
+import hashlib
+import io
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -137,8 +142,8 @@ class TestAutomatedPregameAndPostSlateWorkflows(unittest.TestCase):
             incoming.mkdir(parents=True)
             raw_board = incoming / "PrizePicks_PRA_Review_2026-12-13.csv"
             pd.DataFrame([
-                {"Player": "Player A", "League": "NBA", "Uploaded line": 24.5},
-                {"Player": "Player B", "League": "CBB", "Uploaded line": 18.5},
+                {"Player": "Player A", "League": "NBA", "Uploaded line": 24.5, "ESPN target event ID": "401001"},
+                {"Player": "Player B", "League": "CBB", "Uploaded line": 18.5, "ESPN target event ID": "401002"},
             ]).to_csv(raw_board, index=False)
 
             def _fake_hydrate(df, mode="deterministic_only", reference_utc=None):
@@ -184,6 +189,8 @@ class TestAutomatedPregameAndPostSlateWorkflows(unittest.TestCase):
             stage0_script = _dedent_block(stage0_blk)
 
             gh_out = root / "post_gh_out.txt"
+            grader_dst = root / "artifacts/wow-engine/v17/experiments/wow_postslate_grader.py"
+            shutil.copy2(REPO_ROOT / "artifacts/wow-engine/v17/experiments/wow_postslate_grader.py", grader_dst)
             env_ok = {
                 **os.environ,
                 "GH_TOKEN": "",
@@ -295,6 +302,309 @@ class TestAutomatedPregameAndPostSlateWorkflows(unittest.TestCase):
             self.assertEqual(manifest["terminal_authority"], "V17_TERMINAL_REDUCER")
             self.assertEqual(len(manifest["graded_rows_csv_sha256"]), 64)
             self.assertIn("pregame_artifact", gh_summary.read_text(encoding="utf-8"))
+
+
+FAKE_GH = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_GH_DIR/calls.log"
+[ "$1" = "api" ] || exit 2
+p="$2"
+case "$p" in
+  */actions/workflows/*/runs*) cat "$FAKE_GH_DIR/runs.json" ;;
+  */actions/runs/*/artifacts*)
+    id="$(echo "$p" | sed -E 's#.*/runs/([0-9]+)/artifacts.*#\\1#')"
+    cat "$FAKE_GH_DIR/artifacts_${id}.json" ;;
+  */actions/artifacts/*/zip)
+    id="$(echo "$p" | sed -E 's#.*/artifacts/([0-9]+)/zip#\\1#')"
+    cat "$FAKE_GH_DIR/zip_${id}.zip" ;;
+  *) exit 1 ;;
+esac
+"""
+
+SLATES_REL = "artifacts/wow-engine/v17/experiments/slates"
+GRADER_REL = "artifacts/wow-engine/v17/experiments/wow_postslate_grader.py"
+
+
+def _iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _board_csv(leagues, with_event_id=True, market=None) -> str:
+    rows = []
+    for i, lg in enumerate(leagues):
+        row = {"Matchup": f"A@B{i}", "Player": f"P{i}", "League": lg}
+        if with_event_id:
+            row["ESPN target event ID"] = f"4010{i}"
+        if market:
+            row["Market"] = market
+        rows.append(row)
+    return pd.DataFrame(rows).to_csv(index=False)
+
+
+class TestPostSlateReviewFindingFixes(unittest.TestCase):
+    """Regression tests for Codex/TestDriver findings on PR #3155 (Stage 0 hardening)."""
+
+    @classmethod
+    def setUpClass(cls):
+        raw = _workflow_path("wow-v17-postslate-daily-grade.yml").read_text(encoding="utf-8")
+        cls.raw = raw
+        cls.stage0 = _dedent_block(next(b for b in _extract_run_blocks(raw) if "PREGAME_ARTIFACT_DIGEST_MISMATCH" in b))
+
+    def _root(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        (root / SLATES_REL).mkdir(parents=True)
+        grader_dst = root / GRADER_REL
+        grader_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / GRADER_REL, grader_dst)
+        fake = root / "fakebin"
+        fake.mkdir()
+        gh = fake / "gh"
+        gh.write_text(FAKE_GH, encoding="utf-8")
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        py = fake / "python"
+        py.symlink_to(sys.executable)
+        (root / "gh_state").mkdir()
+        (root / "runner_temp").mkdir()
+        return root
+
+    def _run(self, root, *, rescored="", raw_board="", require="false", max_age=None, with_gh=True):
+        env = {
+            **os.environ,
+            "PATH": f"{root / 'fakebin'}{os.pathsep}{os.environ.get('PATH', '')}",
+            "GH_TOKEN": "tok" if with_gh else "",
+            "GITHUB_REPOSITORY": "gregoryharper84-ship-it/WOW-Dashboard" if with_gh else "",
+            "FAKE_GH_DIR": str(root / "gh_state"),
+            "RUNNER_TEMP": str(root / "runner_temp"),
+            "RAW_RESCORED_CSV": rescored,
+            "RAW_BOARD_CSV": raw_board,
+            "REQUIRE_STAGED_SLATE": require,
+            "GITHUB_OUTPUT": str(root / "gh_out.txt"),
+            "GITHUB_STEP_SUMMARY": str(root / "gh_summary.md"),
+        }
+        env.pop("PREGAME_BUNDLE_DIR_OVERRIDE", None)
+        if max_age is not None:
+            env["MAX_ARTIFACT_AGE_HOURS"] = max_age
+        else:
+            env.pop("MAX_ARTIFACT_AGE_HOURS", None)
+        (root / "gh_out.txt").write_text("", encoding="utf-8")
+        return subprocess.run(["bash", "-c", self.stage0], cwd=str(root), env=env, capture_output=True, text=True)
+
+    def _out(self, root) -> str:
+        return (root / "gh_out.txt").read_text(encoding="utf-8")
+
+    def _stage_gh_artifact(self, root, *, run_age_h=1.0, art_age_h=1.0, recorded_age_h=1.0,
+                           extra_members=None, leagues=("NBA",), run_id=555, art_id=777):
+        now = datetime.now(timezone.utc)
+        rescored = "Player,New_Status\nP0,WATCH\n".encode()
+        board = _board_csv(leagues).encode()
+        manifest = {
+            "can_execute": False,
+            "production_change": False,
+            "terminal_authority": "V17_TERMINAL_REDUCER",
+            "recorded_at_utc": _iso(now - timedelta(hours=recorded_age_h)),
+            "rescored_csv_sha256": _sha(rescored),
+            "raw_board_csv_sha256": _sha(board),
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for info in (extra_members or []):
+                zf.writestr(info[0], info[1])
+            zf.writestr("pregame_rescored_slate.csv", rescored)
+            zf.writestr("pregame_raw_board.csv", board)
+            zf.writestr("pregame_sha256_manifest.json", json.dumps(manifest))
+        gs = root / "gh_state"
+        (gs / f"zip_{art_id}.zip").write_bytes(buf.getvalue())
+        (gs / "runs.json").write_text(json.dumps({"workflow_runs": [
+            {"id": run_id, "created_at": _iso(now - timedelta(hours=run_age_h)),
+             "updated_at": _iso(now - timedelta(hours=run_age_h))}]}), encoding="utf-8")
+        (gs / f"artifacts_{run_id}.json").write_text(json.dumps({"artifacts": [
+            {"id": art_id, "name": "wow-v17-pregame-rescored-2026-12-12", "expired": False,
+             "created_at": _iso(now - timedelta(hours=art_age_h))}]}), encoding="utf-8")
+
+    # --- finding (b): ZIP directory entries / symlinks ---------------------------------
+    def test_zip_directory_entry_extracts_cleanly(self):
+        root = self._root()
+        self._stage_gh_artifact(root, extra_members=[("nested/", b""), ("nested/sub/", b"")])
+        r = self._run(root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self._out(root)
+        self.assertIn("has_slate=true", out)
+        self.assertIn("source_kind=pregame_artifact", out)
+        self.assertIn("pregame_artifact_id=777", out)
+        self.assertTrue((root / "runner_temp" / "pregame_artifact_777" / "nested" / "sub").is_dir())
+
+    def test_zip_symlink_absolute_and_traversal_members_rejected(self):
+        for name, attr in (("link.csv", 0o120777 << 16), ("/abs.csv", None), ("../evil.csv", None)):
+            with self.subTest(member=name):
+                root = self._root()
+                self._stage_gh_artifact(root)
+                gs = root / "gh_state"
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as zf:
+                    zi = zipfile.ZipInfo(name)
+                    if attr:
+                        zi.external_attr = attr
+                    zf.writestr(zi, "x")
+                (gs / "zip_777.zip").write_bytes(buf.getvalue())
+                r = self._run(root)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("PREGAME_ARTIFACT_UNSAFE_ZIP_MEMBER", r.stderr)
+
+    # --- finding (c): workflow-scoped lookup ---------------------------------------------
+    def test_artifact_lookup_is_workflow_scoped(self):
+        root = self._root()
+        self._stage_gh_artifact(root)
+        r = self._run(root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = (root / "gh_state" / "calls.log").read_text(encoding="utf-8")
+        repo = "repos/gregoryharper84-ship-it/WOW-Dashboard"
+        self.assertIn(
+            f"api {repo}/actions/workflows/wow-v17-pregame-stage-rescore.yml/runs?branch=main&status=success&per_page=10",
+            calls,
+        )
+        self.assertIn(f"api {repo}/actions/runs/555/artifacts?per_page=100", calls)
+        self.assertIn(f"api {repo}/actions/artifacts/777/zip", calls)
+        self.assertNotIn("actions/artifacts?per_page=30", calls)
+        self.assertNotIn("actions/artifacts?per_page=30", self.raw)
+
+    # --- finding (d): freshness gate -------------------------------------------------------
+    def test_stale_run_artifact_and_manifest_are_skipped(self):
+        for label, kwargs in (
+            ("run", {"run_age_h": 48.0}),
+            ("artifact", {"art_age_h": 48.0}),
+            ("manifest", {"recorded_age_h": 48.0}),
+        ):
+            with self.subTest(stale=label):
+                root = self._root()
+                self._stage_gh_artifact(root, **kwargs)
+                r = self._run(root)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("PREGAME_ARTIFACT_STALE_SKIPPED", r.stdout)
+                self.assertIn("has_slate=false", self._out(root))
+
+    def test_stale_artifact_fails_closed_when_staged_slate_required(self):
+        root = self._root()
+        self._stage_gh_artifact(root, run_age_h=48.0)
+        r = self._run(root, require="true")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("POSTSLATE_SLATE_CSV_MISSING", r.stderr)
+
+    def test_max_artifact_age_hours_is_configurable_and_validated(self):
+        root = self._root()
+        self._stage_gh_artifact(root, run_age_h=48.0, art_age_h=48.0, recorded_age_h=48.0)
+        r = self._run(root, max_age="72")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("has_slate=true", self._out(root))
+        for bad in ("0", "337", "abc", "1.5", "-4", "99999"):
+            with self.subTest(bad=bad):
+                rb = self._run(self._root(), max_age=bad)
+                self.assertNotEqual(rb.returncode, 0)
+                self.assertIn("INVALID_MAX_ARTIFACT_AGE_HOURS", rb.stderr)
+
+    # --- finding (a): raw board required ---------------------------------------------------
+    def test_missing_raw_board_fails_closed_or_skips(self):
+        root = self._root()
+        rescored = f"{SLATES_REL}/PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv"
+        (root / rescored).write_text("Player,New_Status\nA,WATCH\n", encoding="utf-8")
+
+        # manual rescored without a matching raw board -> fail closed even when staged slate not required
+        r_manual = self._run(root, rescored=rescored, with_gh=False)
+        self.assertNotEqual(r_manual.returncode, 0)
+        self.assertIn("POSTSLATE_NO_MATCHING_RAW_BOARD", r_manual.stderr)
+
+        # repo-staged rescored, no raw board, not required -> clean skip
+        r_skip = self._run(root, with_gh=False)
+        self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+        self.assertIn("POSTSLATE_NO_MATCHING_RAW_BOARD", r_skip.stdout)
+        self.assertIn("has_slate=false", self._out(root))
+        self.assertIn("raw_board_csv=\n", self._out(root))
+
+        # repo-staged rescored, no raw board, require_staged_slate=true -> fail closed
+        r_req = self._run(root, require="true", with_gh=False)
+        self.assertNotEqual(r_req.returncode, 0)
+        self.assertIn("POSTSLATE_NO_MATCHING_RAW_BOARD", r_req.stderr)
+
+    def test_staged_slate_with_matching_review_board_is_graded(self):
+        root = self._root()
+        (root / SLATES_REL / "PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv").write_text("Player\nA\n", encoding="utf-8")
+        (root / SLATES_REL / "PrizePicks_PRA_Review_2026-12-11_12.csv").write_text(_board_csv(["NBA"]), encoding="utf-8")
+        r = self._run(root, with_gh=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self._out(root)
+        self.assertIn("has_slate=true", out)
+        self.assertIn(f"raw_board_csv={SLATES_REL}/PrizePicks_PRA_Review_2026-12-11_12.csv", out)
+
+    def test_stage1_always_passes_raw_board_and_rejects_empty(self):
+        stage1 = _dedent_block(next(b for b in _extract_run_blocks(self.raw) if "--fetch-espn-actuals" in b and "CMD=(" in b))
+        self.assertIn('--raw-board "${RAW_BOARD_CSV}"', stage1)
+        self.assertNotIn('if [ -n "${RAW_BOARD_CSV}" ]', stage1)
+        self.assertIn("POSTSLATE_NO_MATCHING_RAW_BOARD", stage1)
+        self.assertLess(stage1.index("POSTSLATE_NO_MATCHING_RAW_BOARD"), stage1.index("CMD=("))
+
+    # --- finding (e): unsupported sport/market --------------------------------------------
+    def test_nfl_nhl_only_board_is_skipped_or_fails_closed(self):
+        root = self._root()
+        self._stage_gh_artifact(root, leagues=("NHL", "NFL"))
+        r = self._run(root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("POSTSLATE_UNSUPPORTED_SPORT_MARKET_SKIPPED", r.stdout)
+        self.assertIn("has_slate=false", self._out(root))
+
+        r_req = self._run(root, require="true")
+        self.assertNotEqual(r_req.returncode, 0)
+        self.assertIn("POSTSLATE_UNSUPPORTED_SPORT_MARKET", r_req.stderr)
+
+    def test_board_without_event_ids_or_non_pra_market_is_unsupported(self):
+        for label, csv in (
+            ("no_event_id", _board_csv(["NBA"], with_event_id=False)),
+            ("non_pra", _board_csv(["NBA"], market="POINTS")),
+        ):
+            with self.subTest(case=label):
+                root = self._root()
+                rescored = f"{SLATES_REL}/PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv"
+                board = f"{SLATES_REL}/PrizePicks_PRA_Review_2026-12-11_12.csv"
+                (root / rescored).write_text("Player\nA\n", encoding="utf-8")
+                (root / board).write_text(csv, encoding="utf-8")
+                r = self._run(root, with_gh=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("POSTSLATE_UNSUPPORTED_SPORT_MARKET_SKIPPED", r.stdout)
+                self.assertIn("has_slate=false", self._out(root))
+                # manual input on the same unsupported board fails closed
+                rm = self._run(root, rescored=rescored, raw_board=board, with_gh=False)
+                self.assertNotEqual(rm.returncode, 0)
+                self.assertIn("POSTSLATE_UNSUPPORTED_SPORT_MARKET", rm.stderr)
+
+    def test_mixed_board_with_one_supported_row_passes(self):
+        root = self._root()
+        self._stage_gh_artifact(root, leagues=("NHL", "NCAAB"))
+        r = self._run(root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("has_slate=true", self._out(root))
+
+    # --- static contract ------------------------------------------------------------------
+    def test_workflow_contract_static_checks(self):
+        self.assertIn("max_artifact_age_hours:", self.raw)
+        self.assertIn("MAX_ARTIFACT_AGE_HOURS: ${{ inputs.max_artifact_age_hours || '36' }}", self.raw)
+        self.assertIn("actions: read", self.raw)
+        self.assertIn("contents: read", self.raw)
+        self.assertNotIn("secrets.", self.raw)
+        self.assertNotIn("is_dir() or", self.raw)
+        for wf in ("wow-v17-pregame-stage-rescore.yml", "wow-v17-postslate-daily-grade.yml"):
+            text = _workflow_path(wf).read_text(encoding="utf-8")
+            for blk in _extract_run_blocks(text):
+                self.assertIsNone(re.search(r"\$\{\{\s*inputs\.", blk))
+                proc = subprocess.run(["bash", "-n"], input=_dedent_block(blk), text=True, capture_output=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            if yaml is not None:
+                doc = yaml.safe_load(text)
+                perms = doc.get("permissions", {})
+                self.assertEqual(perms.get("contents"), "read")
+                self.assertNotIn("write", set(perms.values()))
 
 
 if __name__ == "__main__":
