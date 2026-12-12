@@ -309,18 +309,19 @@ def _prediction_payload(
         return None, ("FORWARD_MODEL_OUTPUT_MISSING",)
 
     if sport == "NFL":
-        # Never relabel a repaired or reused score with the requested snapshot.
-        # Normal scoring returns the persisted prediction's source ID; raw
-        # research returns the effective acquisition evidence ID.
+        # An acquisition receipt cannot prove the identity of a persisted score.
         acquisition = scored.get("acquisition_evidence")
-        bound_ids = [output.get("source_snapshot_id")]
-        if isinstance(acquisition, dict):
-            bound_ids.append(acquisition.get("evidence_snapshot_id"))
-        bound_ids = [str(value).strip() for value in bound_ids if value is not None]
+        persisted = isinstance(scored.get("prediction"), dict)
         requested = str(snapshot.get("source_snapshot_id") or "").strip()
-        if not requested or not bound_ids or any(not value for value in bound_ids):
+        output_id = output.get("source_snapshot_id")
+        acquisition_id = acquisition.get("evidence_snapshot_id") if isinstance(acquisition, dict) else None
+        authoritative_id = output_id if persisted else acquisition_id
+        if not requested or not isinstance(authoritative_id, str) or not authoritative_id.strip():
             return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
-        if any(value != requested for value in bound_ids):
+        bound_ids = [value for value in (output_id, acquisition_id) if value is not None]
+        if any(not isinstance(value, str) or not value.strip() for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
+        if any(value.strip() != requested for value in bound_ids):
             return None, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)
 
     model_timestamp = _aware(output.get("model_timestamp") or scored.get("model_timestamp"))
