@@ -19,6 +19,13 @@ jobs:
     name: WOW governed backend shard / ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Disposable service-container database for real PostgreSQL migration
+    # contracts. These credentials are CI-only and never target Supabase.
+    env:
+      WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+      WOW_TEST_POSTGRES_DISPOSABLE: "1"
+      WOW_CAN_EXECUTE: "false"
+      WOW_DRY_RUN_ONLY: "true"
     strategy:
       fail-fast: false
       matrix:
@@ -72,6 +79,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install PyYAML openapi-spec-validator PyJWT
+      - name: Retrieve pinned NBA TEAM_EVENT empirical corpus
+        run: |
+          python -m v17.nba_team_event_empirical_corpus_retrieve
+          test "$(sha256sum v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json | awk '{print $1}')" = "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e"
       - name: Build deterministic isolated shard
         run: |
           python scripts/wow_rapid.py shard-files \
@@ -237,7 +248,7 @@ jobs:
           assert service["rootDir"] == "artifacts/wow-engine"
           assert service["healthCheckPath"] == "/health/live"
           assert service["startCommand"] == "uvicorn api_ncaaf_acceptance:app --host 0.0.0.0 --port $PORT"
-          assert service["autoDeployTrigger"] == "off"  # single writer: wow-v17-required-checks-deploy
+          assert service["autoDeployTrigger"] == "checksPass"
           secret_vars = {item["key"]: item for item in service["envVars"] if item["key"] in {"SUPABASE_URL", "SUPABASE_SERVICE_KEY", "WOW_ACTION_API_KEY"}}
           assert set(secret_vars) == {"SUPABASE_URL", "SUPABASE_SERVICE_KEY", "WOW_ACTION_API_KEY"}
           assert all(item.get("sync") is False for item in secret_vars.values())
@@ -253,7 +264,7 @@ jobs:
           assert worker["runtime"] == "python"
           assert worker["rootDir"] == "artifacts/wow-engine"
           # Worker remains non-executing and follows protected-main CI admission.
-          assert worker["autoDeployTrigger"] == "off"
+          assert worker["autoDeployTrigger"] == "checksPass"
           assert worker["autoDeployTrigger"] == service["autoDeployTrigger"]
           assert worker["startCommand"] == "python -m celery -A agent_runtime.celery_app:celery_app worker --loglevel=INFO --concurrency=2"
           worker_env_by_key = {item["key"]: item for item in worker["envVars"]}
@@ -416,6 +427,45 @@ jobs:
               raise SystemExit("NBA_CALIBRATOR_DB_CONTRACT_NOT_PROVEN")
           print("NBA_CALIBRATOR_DB_CONTRACT_VERIFIED")
           PY
+      - name: Execute candidate corpus binding migration and rollback contract (when present)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          migration="migrations/20261207_nba_candidate_corpus_manifest_binding.sql"
+          rollback="migrations/20261207_nba_candidate_corpus_manifest_binding_rollback.sql"
+          contract="tests/test_v17_nba_candidate_binding_migration_postgres.py"
+          present=0
+          for file in "$migration" "$rollback" "$contract"; do
+            if [ -f "$file" ]; then present=$((present + 1)); fi
+          done
+          if [ "$present" -eq 0 ]; then
+            echo "NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_NOT_APPLICABLE"
+            exit 0
+          fi
+          if [ "$present" -ne 3 ]; then
+            echo "NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_INCOMPLETE"
+            exit 1
+          fi
+          python -m pytest -q -ra "$contract" --junitxml="$RUNNER_TEMP/nba-candidate-binding-db-junit.xml"
+          python - "$RUNNER_TEMP/nba-candidate-binding-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"NBA_CANDIDATE_BINDING_REAL_POSTGRES_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 1 or skipped or failures or errors:
+              raise SystemExit("NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_NOT_PROVEN")
+          print("NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_VERIFIED")
+          PY
 
   # Reviewable, test-only proof of the NBA shadow-receipt timestamp boundary.
   # The migration is not applied here; PostgreSQL 16 is ephemeral CI only.
@@ -570,6 +620,30 @@ jobs:
           print(f"PROBABILITY_LANE_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
           if total < 3 or skipped or failures or errors:
               raise SystemExit("PROBABILITY_LANE_DB_CONTRACT_NOT_PROVEN")
+          PY
+
+      - name: Execute forward grade chronology and rollback against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_v17_forward_grade_chronology_postgres.py --junitxml="$RUNNER_TEMP/forward-grade-chronology.xml"
+          python - "$RUNNER_TEMP/forward-grade-chronology.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"FORWARD_GRADE_CHRONOLOGY_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 1 or skipped or failures or errors:
+              raise SystemExit("FORWARD_GRADE_CHRONOLOGY_DB_CONTRACT_NOT_PROVEN")
           PY
 
   deployment-truth:

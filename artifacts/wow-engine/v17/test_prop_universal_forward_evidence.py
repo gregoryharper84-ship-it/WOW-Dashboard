@@ -53,10 +53,24 @@ class _Query:
         return self
     def upsert(self, payload, **_kwargs):
         self._upsert = dict(payload)
+        self._upsert_conflict = tuple(
+            field.strip() for field in str(_kwargs.get("on_conflict") or "").split(",")
+            if field.strip()
+        )
+        self._upsert_ignore_duplicates = _kwargs.get("ignore_duplicates") is True
         return self
     def execute(self):
         if self._upsert is not None:
-            self.db.tables.setdefault(self.table, []).append(self._upsert)
+            rows = self.db.tables.setdefault(self.table, [])
+            existing = next((row for row in rows if self._upsert_conflict and all(
+                row.get(field) == self._upsert.get(field) for field in self._upsert_conflict
+            )), None)
+            if existing is not None:
+                if self._upsert_ignore_duplicates:
+                    return _Result([])
+                existing.update(self._upsert)
+                return _Result([existing])
+            rows.append(self._upsert)
             return _Result([self._upsert])
         data = self.rows[: self._limit] if self._limit is not None else self.rows
         return _Result(data)

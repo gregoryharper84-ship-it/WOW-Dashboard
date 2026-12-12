@@ -75,7 +75,7 @@ def _verified_different_incident_delivery(job: dict[str, Any], log: str,
 
 def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
               *, run_attempt: int = 1, now: dt.datetime | None = None,
-              target_incident: str = "") -> dict[str, Any]:
+              target_incident: str = "", selected_incident: str | None = None) -> dict[str, Any]:
     def held(code: str) -> dict[str, Any]:
         return {"status": "HELD", "code": code, "can_execute": False,
                 "terminal_authority": "V17_TERMINAL_REDUCER"}
@@ -86,6 +86,16 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
     workflow, job_name = WORKFLOWS[provider]
     if target_incident and not re.fullmatch(r"[1-9][0-9]*", target_incident):
         return held("PROVIDER_WORKER_TARGET_INVALID")
+    # Requested input binds the authenticated run title; the deterministic
+    # dispatch output separately binds the actual task for AUTO. A missing or
+    # contradictory selected task must not grant inference admission.
+    effective_incident = target_incident
+    if selected_incident is not None:
+        if (provider != "anthropic" or not isinstance(selected_incident, str)
+                or not re.fullmatch(r"[1-9][0-9]*", selected_incident)
+                or (target_incident and selected_incident != target_incident)):
+            return held("PROVIDER_WORKER_SELECTED_TARGET_INVALID")
+        effective_incident = selected_incident
     clock = now or dt.datetime.now(dt.timezone.utc)
     if clock.tzinfo is None:
         return held("PROVIDER_WORKER_CLOCK_INVALID")
@@ -171,7 +181,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if job.get("conclusion") == "success" and outcome == "success":
                     if not current_seen:
                         return held("PROVIDER_WORKER_CURRENT_RUN_UNVERIFIED")
-                    if provider == "anthropic" and target_incident:
+                    if provider == "anthropic" and effective_incident:
                         if candidate_code is None:
                             candidate_code = "PREVIOUS_WORKER_HEALTHY"
                         continue
@@ -201,7 +211,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if finding.code.startswith(("OPENAI_API_", "ANTHROPIC_API_")):
                     if not current_seen:
                         return held("PROVIDER_WORKER_CURRENT_RUN_UNVERIFIED")
-                    if provider == "anthropic" and target_incident:
+                    if provider == "anthropic" and effective_incident:
                         if candidate_code is None:
                             candidate_code = "PROVIDER_COOLDOWN_EXPIRED_PROBE"
                         continue
@@ -215,7 +225,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                         and run.get("event") == "workflow_dispatch"
                         and run.get("path") == f".github/workflows/{workflow}"
                         and _verified_different_incident_delivery(
-                            job, logs, target_incident)):
+                            job, logs, effective_incident)):
                     if candidate_code is None:
                         candidate_code = "PROVIDER_TASK_ONLY_DIFFERENT_INCIDENT"
                     # Continue searching older attempts for a refusal of the
@@ -285,6 +295,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider", choices=sorted(WORKFLOWS), required=True)
     parser.add_argument("--target-incident", default="")
+    parser.add_argument("--selected-incident", default=None)
     args = parser.parse_args()
     if os.getenv("GITHUB_REPOSITORY") != REPO or os.getenv("GITHUB_REF") != "refs/heads/main":
         print(json.dumps({"status": "HELD", "code": "PROVIDER_WORKER_REF_INVALID",
@@ -299,7 +310,8 @@ def main() -> int:
         return 1
 
     result = admission(args.provider, int(rid), _read_github,
-                       run_attempt=int(attempt), target_incident=args.target_incident)
+                       run_attempt=int(attempt), target_incident=args.target_incident,
+                       selected_incident=args.selected_incident)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "ADMITTED" else 1
 

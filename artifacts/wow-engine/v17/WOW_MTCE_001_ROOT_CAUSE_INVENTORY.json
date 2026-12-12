@@ -1,0 +1,244 @@
+{
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "branch": "cursor/wow-mtce-001-universal-trainer-e77f",
+  "can_execute": false,
+  "findings": [
+    {
+      "cause": "REST PATCH /pulls/3039 draft=false returns 403 for GitHub App cursor[bot] (oauth_scopes empty). GraphQL markPullRequestReadyForReview succeeded for the same App actor. Verified 2026-12-05T22:43:16.951161+00:00: isDraft=false, mergeStateStatus=CLEAN, mergeable=MERGEABLE, checks SUCCESS on tip d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49.",
+      "dissolved": true,
+      "id": "AUTH-001",
+      "owner": "GitHub App cursor[bot] / repo admin human",
+      "reproduction": [
+        "gh api -X PATCH repos/.../pulls/3039 -f draft=false => 403 Resource not accessible by integration",
+        "GraphQL markPullRequestReadyForReview => isDraft=false",
+        "gh api graphql pullRequest(3039) => isDraft=false mergeStateStatus=CLEAN head=d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49"
+      ],
+      "smallest_corrective_action": "AUTH-001 dissolved via GraphQL ready-for-review. Remaining governance: human/release-authority merge only; do not invent merge workarounds. App REST user/collaborator endpoints still 403.",
+      "status": "DISSOLVED",
+      "topic": "GitHub draft\u2192ready 403",
+      "mtce_002_evidence": {
+        "dissolved_at_utc": "2026-12-05T22:43:16.951161+00:00",
+        "ready_via": "GraphQL markPullRequestReadyForReview",
+        "rest_patch_still_403": true,
+        "merge_performed": false
+      }
+    },
+    {
+      "cause": "ChatGPT engineering worker held at PROVIDER_WORKER_INVENTORY_UNVERIFIED (runs 47572987430, 47566502720, 47561482668 on main 84c42ec). Local post-completion admission returns PROVIDER_WORKER_SELF_INVALID when run status is completed (admission requires queued/pending/in_progress for self). Distinct from Cursor cloud research lease.",
+      "dissolved": false,
+      "id": "AUTH-002",
+      "owner": "#1021 engineering autonomy controller / provider inventory",
+      "reproduction": [
+        "gh run view 47572987430 --log-failed => PROVIDER_WORKER_INVENTORY_UNVERIFIED",
+        "gh issue view 1021 => OPEN P0 persistent closure controller not dispatching"
+      ],
+      "smallest_corrective_action": "Restore verified provider inventory + lease receipts on #1021 path; do not invent admission. Continue MTCE research on Cursor cloud agent lease.",
+      "status": "DIAGNOSED_BLOCKED_FOR_PROVIDER_WORKERS",
+      "topic": "Engineering writer admission (#1021)",
+      "mtce_002_evidence": {
+        "latest_failed_runs": [
+          47572987430,
+          47566502720,
+          47561482668
+        ],
+        "issue_1021": "OPEN",
+        "cursor_cloud_research_admitted": true
+      }
+    },
+    {
+      "cause": "wow-v17-independent-qa-check remains available on main historically, but tip 6387c40605a5aa33052c05eddfa149f85ff2b876 received App wow-independent-qa check-run failure: HOLD QA_REVIEW_EXECUTION_FAILED:capture (check-run 145859245998). Actions CI still 27 pass. Exact-head QA is fail-closed; not a bypassable Actions green.",
+      "dissolved": false,
+      "id": "AUTH-003",
+      "owner": "wow-v17-independent-qa-check workflow",
+      "reproduction": [
+        "check-run 145859245998 on 6387c40605a5 => failure QA_REVIEW_EXECUTION_FAILED:capture",
+        "gh pr checks => WOW Independent QA exact-head fail; Actions shards pass"
+      ],
+      "smallest_corrective_action": "Owner/Release: re-run Independent QA exact-head after capture pathology is fixed; do not merge while QA HOLD stands if ruleset requires it.",
+      "status": "INVOKED_HOLD_ON_TIP",
+      "topic": "Independent QA execution",
+      "mtce_002_evidence": {
+        "check_run_id": 145859245998,
+        "app": "wow-independent-qa",
+        "conclusion": "failure",
+        "finding": "QA_REVIEW_EXECUTION_FAILED:capture",
+        "actions_ci": "27 pass / 3 skipping"
+      }
+    },
+    {
+      "cause": "Agent process has zero SUPABASE_* / DATABASE_URL env keys. supabase.create_client imports successfully (2.24+), but cannot authenticate without service role. Anon REST against wow-engine-validation returns empty rows (RLS). Distinct from ChatGPT Supabase MCP connector which uses service SQL.",
+      "dissolved": false,
+      "id": "DB-001",
+      "owner": "Cloud agent environment secrets / Render service env",
+      "reproduction": [
+        "env | grep SUPABASE => empty",
+        "httpx GET rest/v1/wow_basketball_team_event_certification with anon => 200 n=0"
+      ],
+      "smallest_corrective_action": "Bind SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY into agent/Render runtime via existing secret store; never commit keys.",
+      "status": "DIAGNOSED_BLOCKED",
+      "topic": "Supabase service-client failure on agent VM",
+      "mtce_002_evidence": {
+        "agent_supabase_env_keys": [],
+        "render_web_keys_present": [
+          "SUPABASE_URL",
+          "SUPABASE_SERVICE_KEY"
+        ],
+        "render_worker_keys_present": [
+          "SUPABASE_URL",
+          "SUPABASE_SERVICE_ROLE_KEY"
+        ],
+        "code_accepts_either_alias": true,
+        "health_database_provider": "SUPABASE",
+        "health_status": "ok",
+        "note": "ChatGPT MCP/local green \u2260 agent VM service client; Render production service client present by key name only (values never read)."
+      }
+    },
+    {
+      "cause": "Committed application database is wow-engine-validation / iczfhsmjrrafhvcpmqhr (not a separate prod project). Render /health reports database_provider=SUPABASE, deployed_sha=84c42ec\u2026. wow_release_control table absent (null regclass).",
+      "dissolved": true,
+      "id": "DB-002",
+      "owner": "production_release_admission.COMMITTED_APPLICATION_DATABASE_PROJECT_REF",
+      "reproduction": [
+        "production_release_admission.py COMMITTED_APPLICATION_DATABASE_PROJECT_REF=iczfhsmjrrafhvcpmqhr",
+        "Supabase list_projects includes wow-engine-validation ACTIVE_HEALTHY",
+        "execute_sql to_regclass('wow_release_control') => null"
+      ],
+      "smallest_corrective_action": "Treat validation project as application DB for reads; do not invent separate prod identity. Release-control schema remains missing for POST deploys.",
+      "status": "DIAGNOSED_VERIFIED_VALIDATION_PROJECT",
+      "topic": "Production DB identity"
+    },
+    {
+      "cause": "Authenticated MCP SQL readback works: wow_nba_training_games=9246, wow_v17_nba_capture_observations=128, wow_prop_evidence_snapshots NBA=0. Agent cannot perform service-role writes. No MTCE write attempted ($0 / no fabricated persistence).",
+      "dissolved": false,
+      "id": "DB-003",
+      "owner": "MCP SQL (read) / Render service role (write)",
+      "reproduction": [
+        "execute_sql COUNT wow_nba_training_games => 9246",
+        "execute_sql COUNT wow_prop_evidence_snapshots WHERE sport=NBA => 0"
+      ],
+      "smallest_corrective_action": "Persist only via authorized Render/Action paths with service role; agent remains read-only for DB mutations.",
+      "status": "DIAGNOSED_READ_OK_WRITE_NOT_FROM_AGENT",
+      "topic": "Persistence privileges + write/readback",
+      "mtce_002_evidence": {
+        "mcp_readback": {
+          "wow_nba_training_games": 9246,
+          "wow_v17_nba_capture_observations": 128,
+          "wow_prop_evidence_snapshots": {
+            "MLB": 20290,
+            "NFL": 9643,
+            "NBA": 0
+          },
+          "wow_release_control": null
+        },
+        "agent_write_attempted": false,
+        "persistence_canary": "NOT_RUN_FROM_AGENT_NO_SERVICE_ROLE"
+      }
+    },
+    {
+      "cause": "GET https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json with CDN_HEADERS returns HTTP 403 HTML Access Denied (423 bytes). stats.nba.com scoreboardv2 timed out. This is network/WAF denial of bot UA, independent of rights permits.",
+      "dissolved": false,
+      "id": "DATA-001",
+      "owner": "NBA CDN edge / Akamai Access Denied",
+      "reproduction": [
+        "httpx GET cdn.nba.com/.../scheduleLeagueV2.json => 403 Access Denied"
+      ],
+      "smallest_corrective_action": "Do not bypass 403. Prefer authorized permit + allowable client identity; ESPN public scoreboard is research-only alternative (not official NBA permit path).",
+      "status": "DIAGNOSED_BLOCKED",
+      "topic": "NBA official source HTTP 403",
+      "mtce_002_evidence": {
+        "cdn_schedule_http": 403,
+        "espn_scoreboard_http": 200,
+        "espn_events": 2,
+        "espn_sha256_prefix": "223d7114bf0db09f",
+        "render_nba_blockers": [
+          "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+          "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+        ],
+        "hydration_env_key_present_on_web_and_worker": true,
+        "hydration_requires_exact_value_true": true,
+        "hydration_value_not_confirmed_true": true
+      }
+    },
+    {
+      "cause": "_REVIEWED_PERMITS is intentionally empty tuple. nba_prop_pregame_sources_ready()=False => NBA_OFFICIAL_SOURCE_RIGHTS_MISSING. Module states env/runtime cannot supply grants; requires code-reviewed permit entries.",
+      "dissolved": false,
+      "id": "DATA-002",
+      "owner": "v17.nba_official_source_rights._REVIEWED_PERMITS",
+      "reproduction": [
+        "nba_official_source_rights._REVIEWED_PERMITS => ()",
+        "nba_prop_pregame_sources_ready() => False"
+      ],
+      "smallest_corrective_action": "Add reviewed NBAOfficialSourcePermit entries after legal/source review; never invent permits.",
+      "status": "DIAGNOSED_BLOCKED",
+      "topic": "NBA data rights"
+    },
+    {
+      "cause": "wow_prop_evidence_snapshots NBA count=0; no book line feed wired. Discovery half-point lines explicitly not authentic offers. BallDontLie games API returns 401 without key.",
+      "dissolved": false,
+      "id": "DATA-003",
+      "owner": "Book/odds feed not provisioned",
+      "reproduction": [
+        "COUNT wow_prop_evidence_snapshots sport=NBA => 0",
+        "POINTS forward receipt typed blockers include NBA_AUTHENTIC_BOOK_LINE_FEED_ABSENT"
+      ],
+      "smallest_corrective_action": "Provision authorized book/odds feed + rights; do not invent lines.",
+      "status": "DIAGNOSED_BLOCKED",
+      "topic": "Authentic prop feed"
+    },
+    {
+      "cause": "to_regclass('wow_nba_personnel_snapshots')=null. Official boxscore CDN path blocked by same rights+403 stack. ESPN teams endpoint HTTP 200 usable for research franchise lists only.",
+      "dissolved": false,
+      "id": "DATA-004",
+      "owner": "wow_nba_personnel_snapshots / official boxscore path",
+      "reproduction": [
+        "to_regclass wow_nba_personnel_snapshots => null",
+        "espn_nba_teams HTTP 200"
+      ],
+      "smallest_corrective_action": "Stand up personnel snapshot table + authorized boxscore permit; keep ESPN research-only.",
+      "status": "DIAGNOSED_BLOCKED",
+      "topic": "NBA personnel evidence completeness"
+    },
+    {
+      "cause": "Native nba_team_event_certification_replay invoked with registry-seeded FakeDB; empirical candidate \u2260 registered pair => CERT bind fail-closed. Full numerical PASS blocked by empty corpus / no service client. Challenger evaluator runtime receipt exists (shadow-only).",
+      "dissolved": false,
+      "id": "INT-001",
+      "owner": "mtce_native_certification_bridge + independent_certification_runner",
+      "reproduction": [
+        "receipts/WOW_MTCE_001_NATIVE_REPLAY_RUNTIME_RECEIPT.json",
+        "receipts/WOW_MTCE_001_CHALLENGER_EVALUATOR_RUNTIME_RECEIPT.json",
+        "prospective_certification_eligible=false"
+      ],
+      "smallest_corrective_action": "Service-role DB + exact candidate corpus binding for numerical PASS; keep research\u2260eligibility.",
+      "status": "PARTIAL_RUNTIME_RECEIPTS",
+      "topic": "Native certification integration E2E"
+    },
+    {
+      "cause": "Trainer hooks attach to learning_capture_guard/postmortem/L0\u2013L4. Shadow lab evaluate_shadow_package with source_review_pass=false and certification_replay_pass=false => SHADOW_OR_REVIEW_BLOCKED. Challenger recommendation SHADOW_ONLY_NO_APPROVED_POLICY. No auto parameter adoption.",
+      "dissolved": false,
+      "id": "LEARN-001",
+      "owner": "mtce_continuous_learning_bridge + core_intelligence_shadow_lab + #2164",
+      "reproduction": [
+        "receipts/WOW_MTCE_001_CONTINUOUS_LEARNING_WIRING_RECEIPT.json",
+        "receipts/WOW_MTCE_001_LEARN_001_PROPOSAL_CANDIDATE_EVAL_TRACE.json"
+      ],
+      "smallest_corrective_action": "Continue advisory grading; promote only via governed review when evidence earns it.",
+      "status": "TRACE_RECORDED_NO_AUTO_ADOPT",
+      "topic": "Continuous-learning proposal\u2192candidate\u2192evaluation"
+    }
+  ],
+  "issue": 433,
+  "kind": "WOW_MTCE_001_ROOT_CAUSE_INVENTORY",
+  "pr": 3039,
+  "probed_at_tip": "ad6aa7eb0b8fcb84cb1090d509daf6c9955fbf59",
+  "receipt_sha256": "9d5286678cd9ea86b9312589865a3c9a68c257732cc69742f716d1f41570357e",
+  "verified_green_head": "837e28caadee9707ff377071399e653b08cc91d9",
+  "mtce_002": {
+    "kind": "WOW_MTCE_002_INVENTORY_DELTA",
+    "probed_at_utc": "2026-12-05T22:43:16.951161+00:00",
+    "pr_is_draft": false,
+    "merge_sha": null,
+    "deploy_sha_live": "84c42ec170984d2365e15266468e11625a18f39f",
+    "authentic_nba_prop_snapshot": false
+  }
+}
