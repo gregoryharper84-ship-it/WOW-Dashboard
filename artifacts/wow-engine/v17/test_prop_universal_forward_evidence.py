@@ -97,6 +97,7 @@ class _Market:
         return {
             "probability_publishable": False,
             "research_only": True,
+            "acquisition_evidence": {"evidence_snapshot_id": req.payload.get("source_snapshot_id")},
             "research_model_output": {
                 "raw_specialist_probability": p_more if direction == "MORE" else p_less,
                 "raw_probability_more": p_more,
@@ -282,3 +283,47 @@ def test_universal_route_collection_is_bounded_parallel_and_ordered(monkeypatch)
     assert [f'{row["sport"]}:{row["stat_type"]}' for row in result["route_results"]] == routes
     assert result["route_reconciliation_balanced"] is True
     assert result["can_execute"] is False
+
+
+def test_nfl_forward_capture_requires_exact_scored_snapshot_identity():
+    from v17.prop_universal_forward_evidence import _prediction_payload
+
+    snapshot = _snapshot("snapshot-A")
+    snapshot.update(sport="NFL", event_id="NFL:TEST-1")
+    model = {
+        "raw_model_probability": 0.62,
+        "model_timestamp": NOW.isoformat(),
+        "model_provider_identity": "WOW_PROP_FITTED_MODEL_V1",
+        "model_family": "NFL_PROP_ROLLING_FITTED_V1",
+        "model_artifact_version": "fixture-v1",
+        "model_artifact_checksum": "a" * 64,
+    }
+    matched = {**model, "source_snapshot_id": "snapshot-A"}
+    cases = [
+        ({"prediction": matched, "probability_publishable": True}, ()),
+        ({"prediction": matched, "acquisition_evidence": {"evidence_snapshot_id": "snapshot-A"}}, ()),
+        ({"prediction": {**model, "source_snapshot_id": "snapshot-B"}}, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)),
+        ({"prediction": matched, "acquisition_evidence": {"evidence_snapshot_id": "snapshot-B"}}, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)),
+        ({"research_model_output": model, "research_only": True, "probability_publishable": True,
+          "acquisition_evidence": {"evidence_snapshot_id": "snapshot-A"}}, ()),
+        ({"research_model_output": model, "acquisition_evidence": {"evidence_snapshot_id": "snapshot-B"}}, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)),
+        ({"prediction": model}, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)),
+        ({"prediction": {**model, "source_snapshot_id": ""}}, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)),
+        ({}, ("FORWARD_MODEL_OUTPUT_MISSING",)),
+    ]
+    for stat in ("PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"):
+        snapshot["stat_type"] = stat
+        for scored, expected in cases:
+            payload, blockers = _prediction_payload(
+                sport="NFL", stat_type=stat, snapshot=snapshot,
+                direction="MORE", scored=scored, now=NOW,
+            )
+            assert blockers == expected
+            if expected:
+                assert payload is None
+            else:
+                assert payload["source_snapshot_id"] == "snapshot-A"
+                assert payload["probability_publishable"] is (
+                    scored.get("probability_publishable") is True
+                    and scored.get("research_only") is not True
+                )

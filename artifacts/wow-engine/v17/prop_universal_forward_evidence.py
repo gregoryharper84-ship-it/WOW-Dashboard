@@ -308,6 +308,21 @@ def _prediction_payload(
     if output is None:
         return None, ("FORWARD_MODEL_OUTPUT_MISSING",)
 
+    if sport == "NFL":
+        # Never relabel a repaired or reused score with the requested snapshot.
+        # Normal scoring returns the persisted prediction's source ID; raw
+        # research returns the effective acquisition evidence ID.
+        acquisition = scored.get("acquisition_evidence")
+        bound_ids = [output.get("source_snapshot_id")]
+        if isinstance(acquisition, dict):
+            bound_ids.append(acquisition.get("evidence_snapshot_id"))
+        bound_ids = [str(value).strip() for value in bound_ids if value is not None]
+        requested = str(snapshot.get("source_snapshot_id") or "").strip()
+        if not requested or not bound_ids or any(not value for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
+        if any(value != requested for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)
+
     model_timestamp = _aware(output.get("model_timestamp") or scored.get("model_timestamp"))
     event_start = _aware(snapshot.get("event_start_time"))
     captured_at = _aware(snapshot.get("captured_at"))
