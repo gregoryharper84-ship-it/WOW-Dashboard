@@ -19,7 +19,11 @@ WORKFLOW = ROOT / ".github/workflows/wow-v17-scout-persist-resume.yml"
 
 def _selector() -> str:
     workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    script = workflow["jobs"]["resume-persistence"]["steps"][0]["run"]
+    steps = workflow["jobs"]["resume-persistence"]["steps"]
+    script = next(
+        step for step in steps
+        if step.get("name") == "Resolve completed Multi-Scout source run"
+    )["run"]
     match = re.search(
         r"(?ms)^resolve_oldest_cancelled_without_receipt\(\) \{\n.*?^\}",
         script,
