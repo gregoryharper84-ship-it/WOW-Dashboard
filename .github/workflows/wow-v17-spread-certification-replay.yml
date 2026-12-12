@@ -23,7 +23,7 @@ jobs:
       WOW_CAN_EXECUTE: "false"
       WOW_DRY_RUN_ONLY: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Assert research-only governance
         shell: bash
@@ -207,7 +207,7 @@ jobs:
 
       - name: Upload certification replay receipts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-spread-certification-replay-${{ github.run_id }}
           path: artifacts/wow-engine/artifacts/spread-certification-replay/*.json

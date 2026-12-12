@@ -23,7 +23,7 @@ jobs:
       WOW_DRY_RUN_ONLY: "true"
       WOW_CANARY_ACQUIRE_FIXTURES: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Assert fail-closed OIDC canary context
         shell: bash

@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Verify fail-closed ticker behavior
         run: node --test scripts/tests/wow_v17_progress_ticker.test.cjs
       - name: Refresh issue 2020 from current GitHub evidence

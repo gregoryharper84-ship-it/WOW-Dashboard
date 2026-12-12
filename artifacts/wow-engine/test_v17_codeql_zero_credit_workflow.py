@@ -47,7 +47,7 @@ def check_codeql_workflow(text: str) -> None:
     if len(checkout) != 2:
         raise ValueError("CODEQL_CHECKOUT_MISSING")
     section = checkout[1].split("\n      - name:", 1)[0]
-    if ("uses: actions/checkout@v6" not in section
+    if ("uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0" not in section
             or "persist-credentials: false" not in section
             or "persist-credentials: true" in section):
         raise ValueError("CODEQL_CHECKOUT_CREDENTIALS_UNVERIFIED")

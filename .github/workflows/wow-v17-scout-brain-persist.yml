@@ -43,8 +43,8 @@ jobs:
       WOW_SCOUT_PERSIST_REQUEST_BYTES: "262144"
       WOW_SCOUT_PERSIST_EVIDENCE_ROWS: "25"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
           cache: pip
@@ -123,7 +123,7 @@ jobs:
         run: cat "$RUNNER_TEMP/scout-brain/persistence-receipt.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload persistence receipt
         if: steps.artifact.outputs.present == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-v17-scout-brain-persistence-${{ env.SOURCE_RUN_ID }}
           path: ${{ runner.temp }}/scout-brain/persistence-receipt.json

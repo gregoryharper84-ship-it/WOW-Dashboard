@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Checkout exact tested SHA without stored credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -62,7 +62,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout exact main commit without credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -84,7 +84,7 @@ jobs:
             > "$RUNNER_TEMP/ncaaf-44-prospective/artifact-sha256.txt"
 
       - name: Upload immutable capture artifact without any secrets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wow-ncaaf-44-prospective-forward-freeze-${{ github.run_id }}
           path: ${{ runner.temp }}/ncaaf-44-prospective/

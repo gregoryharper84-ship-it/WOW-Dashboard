@@ -27,7 +27,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REQUEST_FILE: artifacts/wow-engine/v17/prop_action_requests/2026-09-15-strikeouts-1ip.json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Dispatch exact authorized canonical prop workflow
         id: dispatch
@@ -129,7 +129,7 @@ jobs:
 
       - name: Preserve acceptance artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: v17-prop-transport-production-replay
           path: replay-artifact/v17_canonical_prop_action_result.json
