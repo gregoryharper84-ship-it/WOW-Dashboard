@@ -127,8 +127,8 @@ jobs:
               --state "${pr_state}" \
               --is-cross-repo "${is_cross}" \
               --author "${pr_author}"
-            git fetch origin "${branch}"
-            git switch "${branch}"
+            git fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
+            git switch -C "${branch}" --track "origin/${branch}"
             # P1 Security Gate: audit ALL committed changes on repair branch against trusted main BEFORE running any branch code
             python "${TRUSTED_GUARD}" verify-branch-diff \
               --repo-root . \

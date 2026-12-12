@@ -413,6 +413,24 @@ def validate_provenance_manifest(manifest_path: Path) -> Dict[str, object]:
     return {"manifest": str(manifest_path), "verified": True}
 
 
+def resolve_experiment_slug_dir(rel_path: str, repo_root: Path) -> Optional[Path]:
+    """
+    Strip ALLOWED_WRITE_PREFIX ('artifacts/wow-engine/v17/experiments/') before
+    extracting the experiment slug subdirectory so manifest lookup always targets
+    `<repo_root>/artifacts/wow-engine/v17/experiments/<slug>` (never `.../experiments/artifacts`).
+    Returns None for files placed directly at the experiments root (no slug subdir).
+    """
+    norm_p = _normalize_rel_path(rel_path)
+    if not norm_p.startswith(ALLOWED_WRITE_PREFIX):
+        return None
+    rel_under_experiments = norm_p.removeprefix(ALLOWED_WRITE_PREFIX)
+    sub_parts = [seg for seg in rel_under_experiments.split("/") if seg]
+    if len(sub_parts) < 2:
+        return None
+    experiment_slug = sub_parts[0]
+    return repo_root / ALLOWED_WRITE_PREFIX / experiment_slug
+
+
 def verify_workspace(
     repo_root: Path,
     changed_paths: Optional[Sequence[str]] = None,
@@ -466,10 +484,9 @@ def verify_workspace(
             violations.append(reason)
             continue
         norm_p = _normalize_rel_path(rel)
-        sub_rel = norm_p[len(ALLOWED_WRITE_PREFIX) :]
-        parts = [p for p in sub_rel.split("/") if p]
-        if len(parts) >= 2:
-            touched_exp_dirs.add(repo_root / ALLOWED_WRITE_PREFIX / parts[0])
+        exp_slug_dir = resolve_experiment_slug_dir(norm_p, repo_root=repo_root)
+        if exp_slug_dir is not None:
+            touched_exp_dirs.add(exp_slug_dir)
         full = repo_root / norm_p
         if full.name == "provenance_manifest.json":
             if not full.exists():

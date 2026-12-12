@@ -1,10 +1,12 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 try:
@@ -49,6 +51,7 @@ from enforce_gemini_challenger_guard import (  # noqa: E402
     main as guard_main,
     parse_git_diff_name_status_z,
     parse_git_status_porcelain_z,
+    resolve_experiment_slug_dir,
     sanitize_inputs,
     validate_provenance_manifest,
     validate_repair_pr_target,
@@ -373,6 +376,109 @@ class TestGeminiChallengerGuard(unittest.TestCase):
             rec = Path(td) / "receipt.json"
             rec.write_text('{"response": "ok", "stats": {}}', encoding="utf-8")
             self.assertEqual(guard_main(["inspect-receipt", "--receipt", str(rec), "--exit-code", "0"]), 0)
+
+
+    def test_resolve_experiment_slug_dir_strips_experiments_prefix(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            slug_dir = resolve_experiment_slug_dir(
+                "artifacts/wow-engine/v17/experiments/nba_pra/model.py",
+                repo_root=root,
+            )
+            self.assertEqual(slug_dir, root / "artifacts/wow-engine/v17/experiments/nba_pra")
+            self.assertEqual(slug_dir.name, "nba_pra")
+            self.assertNotEqual(slug_dir.name, "artifacts")
+            self.assertIsNone(
+                resolve_experiment_slug_dir("artifacts/wow-engine/v17/experiments/top_level.py", repo_root=root)
+            )
+            self.assertIsNone(
+                resolve_experiment_slug_dir("artifacts/wow-engine/v17/other.py", repo_root=root)
+            )
+
+    def test_cli_verify_branch_diff_and_verify_workspace_with_mocked_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            exp_dir = root / "artifacts/wow-engine/v17/experiments/nba_pra"
+            exp_dir.mkdir(parents=True)
+            (exp_dir / "model.py").write_text("x = 1\n", encoding="utf-8")
+            (exp_dir / "provenance_manifest.json").write_text(json.dumps({
+                "can_execute": False,
+                "production_change": False,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "model_sha256": "a" * 64,
+            }), encoding="utf-8")
+
+            def _fake_run_clean(cmd, **kwargs):
+                if "diff" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=b"A\x00artifacts/wow-engine/v17/experiments/nba_pra/model.py\x00"
+                    )
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=b"?? artifacts/wow-engine/v17/experiments/nba_pra/provenance_manifest.json\x00"
+                )
+
+            with mock.patch("enforce_gemini_challenger_guard.subprocess.run", side_effect=_fake_run_clean):
+                self.assertEqual(guard_main(["verify-branch-diff", "--repo-root", str(root), "--base-ref", "main"]), 0)
+                self.assertEqual(guard_main(["verify-workspace", "--repo-root", str(root), "--base-ref", "main"]), 0)
+
+            def _fake_run_escape(cmd, **kwargs):
+                if "diff" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=b"M\x00.github/workflows/wow-v17-gemini-challenger.yml\x00"
+                    )
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=b"?? artifacts/wow-engine/v17/experiments/nba_pra/model.py\x00"
+                )
+
+            with mock.patch("enforce_gemini_challenger_guard.subprocess.run", side_effect=_fake_run_escape):
+                self.assertEqual(guard_main(["verify-branch-diff", "--repo-root", str(root), "--base-ref", "main"]), 1)
+                self.assertEqual(guard_main(["verify-workspace", "--repo-root", str(root), "--base-ref", "main"]), 1)
+
+    @unittest.skipUnless(shutil.which("git"), "git binary not available")
+    def test_real_git_repo_cli_verify_branch_diff_and_verify_workspace(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "WOW Test",
+                "GIT_AUTHOR_EMAIL": "wow-test@example.com",
+                "GIT_COMMITTER_NAME": "WOW Test",
+                "GIT_COMMITTER_EMAIL": "wow-test@example.com",
+            }
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(root), check=True, capture_output=True, env=env)
+            (root / "README.md").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=str(root), check=True, capture_output=True, env=env)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=str(root), check=True, capture_output=True, env=env)
+            base_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True, text=True, env=env
+            ).stdout.strip()
+
+            subprocess.run(
+                ["git", "switch", "-c", "wow-v17/gemini-experiment-nba_pra-1-1"],
+                cwd=str(root), check=True, capture_output=True, env=env,
+            )
+            exp_dir = root / "artifacts/wow-engine/v17/experiments/nba_pra"
+            exp_dir.mkdir(parents=True)
+            (exp_dir / "model.py").write_text("x = 1\n", encoding="utf-8")
+            (exp_dir / "provenance_manifest.json").write_text(json.dumps({
+                "can_execute": False,
+                "production_change": False,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "model_sha256": "a" * 64,
+            }), encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(root), check=True, capture_output=True, env=env)
+            subprocess.run(["git", "commit", "-m", "exp commit"], cwd=str(root), check=True, capture_output=True, env=env)
+
+            self.assertEqual(guard_main(["verify-branch-diff", "--repo-root", str(root), "--base-ref", base_sha]), 0)
+
+            (exp_dir / "test_model.py").write_text("assert True\n", encoding="utf-8")
+            self.assertEqual(guard_main(["verify-workspace", "--repo-root", str(root), "--base-ref", base_sha]), 0)
+
+            (root / "README.md").write_text("tampered\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=str(root), check=True, capture_output=True, env=env)
+            subprocess.run(["git", "commit", "-m", "escape"], cwd=str(root), check=True, capture_output=True, env=env)
+            self.assertEqual(guard_main(["verify-branch-diff", "--repo-root", str(root), "--base-ref", base_sha]), 1)
+            self.assertEqual(guard_main(["verify-workspace", "--repo-root", str(root), "--base-ref", base_sha]), 1)
 
     # --- 7. Workflow YAML Static Security & Governance Audit ---
     def test_workflow_yaml_passes_static_security_audit(self):
