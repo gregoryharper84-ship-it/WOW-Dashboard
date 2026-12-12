@@ -1,6 +1,6 @@
 """
-WOW V17 Pipe 2 Guard: Deterministic Input Sanitizer, HTTP 402 Receipt Inspector,
-Write-Boundary Enforcer, and Provenance-Manifest Validator.
+WOW V17 Pipe 2 Guard: Deterministic Input Sanitizer, Repair-PR Scope Validator,
+HTTP 402 Receipt Inspector, Write-Boundary Enforcer, and Provenance Validator.
 
 Destination in repo:
     artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py
@@ -22,17 +22,23 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 ALLOWED_WRITE_PREFIX = "artifacts/wow-engine/v17/experiments/"
 ALLOWED_SPORTS = frozenset({
     "nfl", "nba", "nhl", "mlb", "wnba", "ncaaf", "ncaab",
     "soccer", "tennis", "golf", "mma", "boxing", "cricket",
 })
+ALLOWED_REPAIR_AUTHORS = frozenset({
+    "wow-engineering",
+    "wow-engineering[bot]",
+    "app/wow-engineering",
+})
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 DATASET_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 PR_NUMBER_RE = re.compile(r"^[1-9][0-9]{0,7}$")
+REPAIR_BRANCH_RE = re.compile(r"^wow-v17/gemini-experiment-[a-z0-9][a-z0-9_-]{0,120}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 TRUST_ROOT_PREFIXES = (
@@ -112,6 +118,51 @@ def sanitize_inputs(
     }
 
 
+def validate_repair_pr_target(
+    *,
+    branch: str,
+    base_ref: str,
+    state: str,
+    is_cross_repo: bool,
+    author_login: str,
+) -> Dict[str, object]:
+    """
+    Fail closed unless `repair_pr` resolves to an open, same-repo, main-targeting
+    PR on a governed `wow-v17/gemini-experiment-*` branch authored by wow-engineering.
+    Prevents arbitrary branch pushes via workflow_dispatch `repair_pr`.
+    """
+    br = branch.strip()
+    base = base_ref.strip()
+    st = state.strip().upper()
+    author = author_login.strip().lower()
+
+    if st != "OPEN":
+        raise GuardViolation("REPAIR_PR_NOT_OPEN", f"repair_pr state must be OPEN, got {st!r}")
+    if base != "main":
+        raise GuardViolation("REPAIR_PR_INVALID_BASE", f"repair_pr base must be 'main', got {base!r}")
+    if is_cross_repo:
+        raise GuardViolation("REPAIR_PR_CROSS_REPO_FORBIDDEN", "repair_pr must not originate from a fork")
+    if not REPAIR_BRANCH_RE.match(br):
+        raise GuardViolation(
+            "REPAIR_PR_BRANCH_NOT_GOVERNED_GEMINI_EXPERIMENT",
+            f"repair_pr head branch {br!r} does not match {REPAIR_BRANCH_RE.pattern}",
+        )
+    if author not in ALLOWED_REPAIR_AUTHORS:
+        raise GuardViolation(
+            "REPAIR_PR_AUTHOR_NOT_ENGINEERING_APP",
+            f"repair_pr author {author_login!r} not in {sorted(ALLOWED_REPAIR_AUTHORS)}",
+        )
+
+    return {
+        "status": "REPAIR_PR_VERIFIED",
+        "branch": br,
+        "base_ref": base,
+        "author": author,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+
+
 def inspect_gemini_receipt(
     receipt_path: Path,
     stderr_path: Optional[Path] = None,
@@ -153,7 +204,6 @@ def inspect_gemini_receipt(
             if isinstance(obj, dict):
                 parsed = obj
         except json.JSONDecodeError:
-            # Handle trailing/leading log lines around final JSON payload
             start = stripped.find("{")
             end = stripped.rfind("}")
             if start != -1 and end > start:
@@ -253,7 +303,6 @@ def parse_git_status_porcelain_z(raw_bytes: bytes) -> List[str]:
         status = entry[:2]
         path_a = entry[3:]
         paths.append(path_a)
-        # Renames/copies emit an extra NUL-terminated original path right after
         if status[0] in ("R", "C") or status[1] in ("R", "C"):
             if i + 1 < len(tokens) and tokens[i + 1]:
                 paths.append(tokens[i + 1])
@@ -288,7 +337,6 @@ def validate_provenance_manifest(manifest_path: Path) -> Dict[str, object]:
             f"{manifest_path}: terminal_authority must be 'V17_TERMINAL_REDUCER', got {data.get('terminal_authority')!r}",
         )
 
-    # Validate any SHA-256 digest fields present are genuine 64-hex lowercase digests
     for key, val in data.items():
         if key.endswith("_sha256") and val is not None:
             if not isinstance(val, str) or not HEX64_RE.match(val):
@@ -303,13 +351,15 @@ def validate_provenance_manifest(manifest_path: Path) -> Dict[str, object]:
 def verify_workspace(
     repo_root: Path,
     changed_paths: Optional[Sequence[str]] = None,
+    require_manifest: bool = True,
 ) -> Dict[str, object]:
     """
     Verify:
       1. At least one file changed under artifacts/wow-engine/v17/experiments/
       2. Zero files modified/added/deleted/renamed outside experiments/
       3. Zero symlinks or trust-root touches
-      4. Every changed provenance_manifest.json passes WOW V17 invariant checks
+      4. Every touched experiment directory contains a valid provenance_manifest.json
+         (fails closed with PROVENANCE_MANIFEST_MISSING if omitted).
     """
     if changed_paths is None:
         proc = subprocess.run(
@@ -329,22 +379,47 @@ def verify_workspace(
         )
 
     violations: List[str] = []
-    manifest_checks: List[Dict[str, object]] = []
+    manifest_paths_to_check: Dict[str, Path] = {}
+    touched_exp_dirs: set[Path] = set()
 
     for rel in paths:
         ok, reason = is_path_within_experiments(rel, repo_root=repo_root)
         if not ok:
             violations.append(reason)
             continue
-        full = repo_root / rel
+        norm_p = _normalize_rel_path(rel)
+        sub_rel = norm_p[len(ALLOWED_WRITE_PREFIX) :]
+        parts = [p for p in sub_rel.split("/") if p]
+        if len(parts) >= 2:
+            touched_exp_dirs.add(repo_root / ALLOWED_WRITE_PREFIX / parts[0])
+        full = repo_root / norm_p
         if full.name == "provenance_manifest.json" and full.exists():
-            manifest_checks.append(validate_provenance_manifest(full))
+            manifest_paths_to_check[str(full.resolve())] = full
 
     if violations:
         raise GuardViolation(
             "WRITE_BOUNDARY_VIOLATION",
             "Forbidden modifications detected: " + "; ".join(violations),
         )
+
+    # Require every touched experiment subdirectory to have a valid provenance_manifest.json
+    if require_manifest:
+        for exp_dir in sorted(touched_exp_dirs):
+            m_path = exp_dir / "provenance_manifest.json"
+            if not m_path.exists() or m_path.is_symlink():
+                raise GuardViolation(
+                    "PROVENANCE_MANIFEST_MISSING",
+                    f"Required provenance_manifest.json missing in touched experiment directory: {exp_dir}",
+                )
+            manifest_paths_to_check[str(m_path.resolve())] = m_path
+
+        if not manifest_paths_to_check:
+            raise GuardViolation(
+                "PROVENANCE_MANIFEST_MISSING",
+                "At least one valid provenance_manifest.json must exist under artifacts/wow-engine/v17/experiments/<slug>/.",
+            )
+
+    manifest_checks = [validate_provenance_manifest(mp) for mp in manifest_paths_to_check.values()]
 
     return {
         "status": "WORKSPACE_VERIFIED",
@@ -375,6 +450,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_san.add_argument("--repair-pr", default="")
     p_san.add_argument("--model", default="auto")
 
+    p_rep = sub.add_parser("validate-repair-pr")
+    p_rep.add_argument("--branch", required=True)
+    p_rep.add_argument("--base-ref", required=True)
+    p_rep.add_argument("--state", required=True)
+    p_rep.add_argument("--is-cross-repo", required=True)
+    p_rep.add_argument("--author", required=True)
+
     p_rec = sub.add_parser("inspect-receipt")
     p_rec.add_argument("--receipt", required=True)
     p_rec.add_argument("--stderr", default="")
@@ -397,6 +479,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res, indent=2))
             return 0
 
+        if args.cmd == "validate-repair-pr":
+            cross = str(args.is_cross_repo).strip().lower() not in ("false", "0", "no")
+            res = validate_repair_pr_target(
+                branch=args.branch,
+                base_ref=args.base_ref,
+                state=args.state,
+                is_cross_repo=cross,
+                author_login=args.author,
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+
         if args.cmd == "inspect-receipt":
             res = inspect_gemini_receipt(
                 receipt_path=Path(args.receipt),
@@ -407,7 +501,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if args.cmd == "verify-workspace":
-            res = verify_workspace(repo_root=Path(args.repo_root))
+            res = verify_workspace(repo_root=Path(args.repo_root), require_manifest=True)
             print(json.dumps(res, indent=2))
             return 0
     except GuardViolation as exc:
