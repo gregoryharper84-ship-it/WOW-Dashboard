@@ -1,0 +1,387 @@
+name: wow-v17-postslate-daily-grade
+
+on:
+  schedule:
+    # Daily 14:30 UTC (8:30 AM CST / 9:30 AM CDT) after late-night NBA/CBB/NHL box scores finalize
+    - cron: "30 14 * * *"
+  workflow_dispatch:
+    inputs:
+      rescored_csv:
+        description: Optional repo-relative path under artifacts/wow-engine/v17/experiments/ to a rescored slate CSV (blank = auto-download newest pregame artifact or discover in experiments/slates/)
+        required: false
+        default: ""
+        type: string
+      raw_board_csv:
+        description: Optional repo-relative path under artifacts/wow-engine/v17/experiments/ to the matching raw board CSV (blank = auto-discover if present)
+        required: false
+        default: ""
+        type: string
+      require_staged_slate:
+        description: Fail closed if no pregame artifact or staged rescored slate CSV is found (default false so empty-slate days exit cleanly)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: wow-v17-postslate-daily-grade
+  cancel-in-progress: false
+
+jobs:
+  postslate-daily-grade:
+    name: Daily non-serving post-slate CRPS, calibration, and fragile-win grading
+    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout protected main (read-only, no persisted credentials)
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: artifacts/wow-engine/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r artifacts/wow-engine/requirements.txt
+
+      - name: Stage 0 — Resolve rescored slate (manual input -> verified pregame artifact -> staged slates/)
+        id: resolve_slate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_RESCORED_CSV: ${{ inputs.rescored_csv || '' }}
+          RAW_BOARD_CSV: ${{ inputs.raw_board_csv || '' }}
+          REQUIRE_STAGED_SLATE: ${{ inputs.require_staged_slate || false }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import io
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          ALLOWED_PREFIX = "artifacts/wow-engine/v17/experiments/"
+          SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,240}\.csv$")
+          HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+          REPO_ROOT = Path(".").resolve()
+          ALLOWED_ROOT = (REPO_ROOT / ALLOWED_PREFIX).resolve()
+          RUNNER_TEMP = Path(os.environ.get("RUNNER_TEMP", "/tmp")).resolve()
+
+          def sha256_file(p: Path) -> str:
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+
+          def validate_rel_csv(raw_val: str, label: str) -> str:
+              val = raw_val.strip()
+              if not val:
+                  return ""
+              if not SAFE_PATH_RE.match(val):
+                  print(f"::error::INVALID_{label}_PATH: disallowed characters or non-CSV path: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              parts = val.split("/")
+              if val.startswith("/") or val.startswith("./") or ".." in parts or "." in parts:
+                  print(f"::error::INVALID_{label}_TRAVERSAL: non-canonical path rejected: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              if not val.startswith(ALLOWED_PREFIX):
+                  print(f"::error::INVALID_{label}_SCOPE: path must reside under {ALLOWED_PREFIX}: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              candidate = REPO_ROOT / val
+              if candidate.is_symlink() or not candidate.is_file():
+                  print(f"::error::POSTSLATE_{label}_MISSING_OR_SYMLINK: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              try:
+                  candidate.resolve().relative_to(ALLOWED_ROOT)
+              except ValueError:
+                  print(f"::error::INVALID_{label}_ESCAPE: resolved path outside experiments sandbox", file=sys.stderr)
+                  raise SystemExit(1)
+              return val
+
+          def verify_pregame_bundle(bundle_dir: Path) -> tuple[str, str]:
+              manifest_path = bundle_dir / "pregame_sha256_manifest.json"
+              if not manifest_path.is_file() or manifest_path.is_symlink():
+                  print("::error::PREGAME_ARTIFACT_MANIFEST_MISSING", file=sys.stderr)
+                  raise SystemExit(1)
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+              if manifest.get("can_execute") is not False or manifest.get("terminal_authority") != "V17_TERMINAL_REDUCER":
+                  print("::error::PREGAME_ARTIFACT_INVARIANT_VIOLATION", file=sys.stderr)
+                  raise SystemExit(1)
+              rescored_p = bundle_dir / "pregame_rescored_slate.csv"
+              raw_p = bundle_dir / "pregame_raw_board.csv"
+              exp_res = str(manifest.get("rescored_csv_sha256", ""))
+              exp_raw = str(manifest.get("raw_board_csv_sha256", ""))
+              if not HEX64_RE.match(exp_res) or not rescored_p.is_file() or sha256_file(rescored_p) != exp_res:
+                  print("::error::PREGAME_ARTIFACT_DIGEST_MISMATCH: rescored CSV digest failed verification", file=sys.stderr)
+                  raise SystemExit(1)
+              if not HEX64_RE.match(exp_raw) or not raw_p.is_file() or sha256_file(raw_p) != exp_raw:
+                  print("::error::PREGAME_ARTIFACT_DIGEST_MISMATCH: raw board CSV digest failed verification", file=sys.stderr)
+                  raise SystemExit(1)
+              return str(rescored_p), str(raw_p)
+
+          def try_download_latest_pregame_artifact() -> tuple[str, str, str]:
+              repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+              if not repo or not os.environ.get("GH_TOKEN"):
+                  return "", "", ""
+              proc = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/artifacts?per_page=30"],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  return "", "", ""
+              data = json.loads(proc.stdout or "{}")
+              arts = [
+                  a for a in data.get("artifacts", [])
+                  if not a.get("expired", True)
+                  and str(a.get("name", "")).startswith("wow-v17-pregame-rescored-")
+              ]
+              if not arts:
+                  return "", "", ""
+              arts.sort(key=lambda a: (str(a.get("created_at", "")), int(a.get("id", 0))), reverse=True)
+              latest = arts[0]
+              art_id = str(latest["id"])
+              dl = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/artifacts/{art_id}/zip"],
+                  capture_output=True,
+              )
+              if dl.returncode != 0 or not dl.stdout:
+                  print(f"::error::PREGAME_ARTIFACT_DOWNLOAD_FAILED: id={art_id}", file=sys.stderr)
+                  raise SystemExit(1)
+              bundle_dir = RUNNER_TEMP / f"pregame_artifact_{art_id}"
+              bundle_dir.mkdir(parents=True, exist_ok=True)
+              with zipfile.ZipFile(io.BytesIO(dl.stdout), "r") as zf:
+                  for member in zf.infolist():
+                      name = member.filename.replace("\\", "/")
+                      if name.startswith("/") or ".." in name.split("/") or member.is_dir():
+                          print(f"::error::PREGAME_ARTIFACT_UNSAFE_ZIP_MEMBER:{name}", file=sys.stderr)
+                          raise SystemExit(1)
+                      target = (bundle_dir / name).resolve()
+                      target.relative_to(bundle_dir.resolve())
+                      target.write_bytes(zf.read(member))
+              res_p, raw_p = verify_pregame_bundle(bundle_dir)
+              return res_p, raw_p, art_id
+
+          rescored = validate_rel_csv(os.environ.get("RAW_RESCORED_CSV", ""), "RESCORED_CSV")
+          raw_board = validate_rel_csv(os.environ.get("RAW_BOARD_CSV", ""), "RAW_BOARD_CSV")
+          require_slate = os.environ.get("REQUIRE_STAGED_SLATE", "false").strip().lower() == "true"
+          source_kind = "manual_input" if rescored else ""
+          pregame_artifact_id = ""
+
+          # Priority 2: Verified local pregame bundle override (for unit tests) or latest GitHub Actions pregame artifact
+          if not rescored:
+              local_bundle_override = os.environ.get("PREGAME_BUNDLE_DIR_OVERRIDE", "").strip()
+              if local_bundle_override:
+                  rescored, raw_board = verify_pregame_bundle(Path(local_bundle_override))
+                  source_kind = "pregame_artifact"
+                  pregame_artifact_id = "local_override"
+              else:
+                  art_res, art_raw, art_id = try_download_latest_pregame_artifact()
+                  if art_res:
+                      rescored, raw_board, pregame_artifact_id = art_res, art_raw, art_id
+                      source_kind = "pregame_artifact"
+
+          # Priority 3: Repo-staged CSVs under artifacts/wow-engine/v17/experiments/slates/
+          slates_dir = REPO_ROOT / ALLOWED_PREFIX / "slates"
+          if not rescored and slates_dir.is_dir():
+              candidates = sorted(
+                  [
+                      p for p in slates_dir.glob("*.csv")
+                      if p.is_file() and not p.is_symlink() and "rescored" in p.name.lower()
+                  ],
+                  key=lambda p: p.name,
+                  reverse=True,
+              )
+              if candidates:
+                  rescored = candidates[0].relative_to(REPO_ROOT).as_posix()
+                  source_kind = "repo_staged_slate"
+
+          if rescored and not raw_board and slates_dir.is_dir():
+              rescored_name = Path(rescored).name
+              inferred_review = re.sub(r"(?i)_rescored_", "_Review_", rescored_name)
+              inferred_review = re.sub(r"(?i)_FINAL(?=\.csv$)", "", inferred_review)
+              review_candidate = slates_dir / inferred_review
+              if review_candidate.is_file() and not review_candidate.is_symlink():
+                  raw_board = review_candidate.relative_to(REPO_ROOT).as_posix()
+              else:
+                  review_matches = sorted(
+                      [
+                          p for p in slates_dir.glob("*.csv")
+                          if p.is_file() and not p.is_symlink() and "review" in p.name.lower()
+                      ],
+                      key=lambda p: p.name,
+                      reverse=True,
+                  )
+                  if review_matches:
+                      raw_board = review_matches[0].relative_to(REPO_ROOT).as_posix()
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+
+          if not rescored:
+              if require_slate:
+                  print("::error::POSTSLATE_SLATE_CSV_MISSING: No pregame artifact or rescored slate CSV found.", file=sys.stderr)
+                  raise SystemExit(1)
+              print("::notice::POSTSLATE_NO_STAGED_SLATE: No pregame artifact or staged rescored CSV found; exiting cleanly without mutation.")
+              if gh_summary:
+                  with open(gh_summary, "a", encoding="utf-8") as fh:
+                      fh.write("## WOW V17 Daily Post-Slate Grader\n\n")
+                      fh.write("- **Status:** `POSTSLATE_NO_STAGED_SLATE` (no pregame artifact or staged CSV found)\n")
+                      fh.write("- **Governance:** `can_execute=false` · `terminal_authority=V17_TERMINAL_REDUCER` · read-only\n")
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as fh:
+                      fh.write("has_slate=false\n")
+                      fh.write("source_kind=none\n")
+                      fh.write("pregame_artifact_id=\n")
+                      fh.write("rescored_csv=\n")
+                      fh.write("raw_board_csv=\n")
+              raise SystemExit(0)
+
+          print(f"RESOLVED_SOURCE_KIND={source_kind}")
+          print(f"RESOLVED_PREGAME_ARTIFACT_ID={pregame_artifact_id or 'none'}")
+          print(f"RESOLVED_RESCORED_CSV={rescored}")
+          print(f"RESOLVED_RAW_BOARD_CSV={raw_board or 'none'}")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write("has_slate=true\n")
+                  fh.write(f"source_kind={source_kind}\n")
+                  fh.write(f"pregame_artifact_id={pregame_artifact_id}\n")
+                  fh.write(f"rescored_csv={rescored}\n")
+                  fh.write(f"raw_board_csv={raw_board}\n")
+          PY
+
+      - name: Stage 1 — Verify grader CLI contract and run Patch-01 post-slate grading
+        id: run_grader
+        if: steps.resolve_slate.outputs.has_slate == 'true'
+        shell: bash
+        env:
+          RESCORED_CSV: ${{ steps.resolve_slate.outputs.rescored_csv }}
+          RAW_BOARD_CSV: ${{ steps.resolve_slate.outputs.raw_board_csv }}
+        run: |
+          set -euo pipefail
+          GRADER="artifacts/wow-engine/v17/experiments/wow_postslate_grader.py"
+          if [ ! -f "${GRADER}" ]; then
+            echo "::error::POSTSLATE_GRADER_MISSING: ${GRADER} not found on main."
+            exit 1
+          fi
+
+          help_text="$(PYTHONPATH="artifacts/wow-engine" python "${GRADER}" --help)"
+          for flag in --rescored --raw-board --fetch-espn-actuals --out-rows --out-summary; do
+            grep -Fq -- "${flag}" <<<"${help_text}" || {
+              echo "::error::POSTSLATE_GRADER_CLI_FLAG_MISSING:${flag}"
+              exit 1
+            }
+          done
+
+          OUT_DIR="${RUNNER_TEMP}/postslate"
+          mkdir -p "${OUT_DIR}"
+          OUT_ROWS="${OUT_DIR}/postslate_graded_rows.csv"
+          OUT_SUMMARY="${OUT_DIR}/postslate_benchmark_summary.json"
+
+          CMD=(
+            python "${GRADER}"
+            --rescored "${RESCORED_CSV}"
+            --fetch-espn-actuals
+            --out-rows "${OUT_ROWS}"
+            --out-summary "${OUT_SUMMARY}"
+          )
+          if [ -n "${RAW_BOARD_CSV}" ]; then
+            CMD+=(--raw-board "${RAW_BOARD_CSV}")
+          fi
+
+          PYTHONPATH="artifacts/wow-engine" "${CMD[@]}"
+
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+          echo "out_rows=${OUT_ROWS}" >> "$GITHUB_OUTPUT"
+          echo "out_summary=${OUT_SUMMARY}" >> "$GITHUB_OUTPUT"
+
+      - name: Stage 2 — Emit SHA-256 manifest and publish GitHub Step Summary scorecard
+        if: steps.resolve_slate.outputs.has_slate == 'true'
+        shell: bash
+        env:
+          SOURCE_KIND: ${{ steps.resolve_slate.outputs.source_kind }}
+          PREGAME_ARTIFACT_ID: ${{ steps.resolve_slate.outputs.pregame_artifact_id }}
+          RESCORED_CSV: ${{ steps.resolve_slate.outputs.rescored_csv }}
+          RAW_BOARD_CSV: ${{ steps.resolve_slate.outputs.raw_board_csv }}
+          OUT_DIR: ${{ steps.run_grader.outputs.out_dir }}
+          OUT_ROWS: ${{ steps.run_grader.outputs.out_rows }}
+          OUT_SUMMARY: ${{ steps.run_grader.outputs.out_summary }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          out_dir = Path(os.environ["OUT_DIR"])
+          out_rows = Path(os.environ["OUT_ROWS"])
+          out_summary = Path(os.environ["OUT_SUMMARY"])
+          rescored_csv = os.environ["RESCORED_CSV"]
+          raw_board_csv = os.environ.get("RAW_BOARD_CSV", "")
+          source_kind = os.environ.get("SOURCE_KIND", "")
+          pregame_artifact_id = os.environ.get("PREGAME_ARTIFACT_ID", "")
+
+          def sha256_file(p: Path) -> str:
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+
+          summary_data = json.loads(out_summary.read_text(encoding="utf-8"))
+          manifest = {
+              "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "git_commit_sha": os.environ.get("GITHUB_SHA", ""),
+              "workflow_run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "source_kind": source_kind,
+              "pregame_artifact_id": pregame_artifact_id or None,
+              "rescored_csv": rescored_csv,
+              "rescored_csv_sha256": sha256_file(Path(rescored_csv)),
+              "raw_board_csv": raw_board_csv or None,
+              "raw_board_csv_sha256": sha256_file(Path(raw_board_csv)) if raw_board_csv else None,
+              "graded_rows_csv_sha256": sha256_file(out_rows),
+              "benchmark_summary_json_sha256": sha256_file(out_summary),
+              "can_execute": False,
+              "production_change": False,
+              "terminal_authority": "V17_TERMINAL_REDUCER",
+          }
+          manifest_path = out_dir / "postslate_sha256_manifest.json"
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gh_summary:
+              with open(gh_summary, "a", encoding="utf-8") as fh:
+                  fh.write("## WOW V17 Daily Post-Slate Grade Receipt\n\n")
+                  fh.write(f"- **Input Source:** `{source_kind}` (artifact id: `{pregame_artifact_id or 'none'}`)\n")
+                  fh.write(f"- **Rescored Slate:** `{rescored_csv}`\n")
+                  fh.write(f"- **Raw Board:** `{raw_board_csv or 'none'}`\n")
+                  fh.write(f"- **Graded Rows SHA-256:** `{manifest['graded_rows_csv_sha256']}`\n")
+                  fh.write(f"- **Summary JSON SHA-256:** `{manifest['benchmark_summary_json_sha256']}`\n")
+                  fh.write("- **Governance:** `can_execute=false` · `production_change=false` · `terminal_authority=V17_TERMINAL_REDUCER`\n\n")
+                  fh.write("### Benchmark Summary JSON\n\n```json\n")
+                  fh.write(json.dumps(summary_data, indent=2)[:12000])
+                  fh.write("\n```\n")
+          print("POSTSLATE_MANIFEST_WRITTEN", manifest_path)
+          PY
+
+      - name: Stage 3 — Upload immutable post-slate grading artifact bundle
+        if: steps.resolve_slate.outputs.has_slate == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wow-v17-postslate-grade-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.run_grader.outputs.out_dir }}
+          retention-days: 30
+          if-no-files-found: error
