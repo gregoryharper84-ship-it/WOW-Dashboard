@@ -10,8 +10,12 @@ name: wow-v17-engineering-auto-repair
 #   3 attempts per PR, tracked via a hidden marker comment on the PR itself.
 # - Past the cap: label `needs-owner` and stop.
 #
-# Reads with the ambient read-only GITHUB_TOKEN; only the comment/label/dispatch
-# mutations use the wow-engineering App token. can_execute=false; never merges.
+# Read-only scans use a read-only App installation token (own hourly
+# allowance); only the comment/label/dispatch mutations use the wow-engineering
+# App token, and a failed read-token mint falls back to GITHUB_TOKEN. The
+# controller no longer wakes on wow-verify/wow-engine-verify: those wakes only
+# repeated the QA/Release wake that follows them, and the schedule backstops a
+# dropped event. can_execute=false; never merges.
 
 on:
   # Resume one eligible owner-source adoption as soon as an authenticated
@@ -21,10 +25,13 @@ on:
     types: [closed]
     branches: [main]
   workflow_run:
-    # Source-CI completion wakes the existing adoption lane directly. This
-    # breaks QA<->source-adoption bootstrap deadlock if cron is delayed/dropped.
-    # The HOLD discovery job below remains restricted to genuine QA/Release.
-    workflows: ["wow-v17-independent-qa-check", "wow-v17-release-authority-check", "wow-verify", "wow-engine-verify"]
+    # Only the independent QA/Release verdicts wake this controller. It also
+    # woke on every wow-verify/wow-engine-verify completion, but those fired
+    # before the QA/Release verdict that adoption waits for, so each one bought
+    # an extra full inventory read and then deferred anyway. QA/Release start on
+    # the same verify completions, and the schedule below stays the backstop if
+    # one of their wakes is dropped.
+    workflows: ["wow-v17-independent-qa-check", "wow-v17-release-authority-check"]
     types: [completed]
   schedule:
     - cron: "23 * * * *"  # Recover dropped workflow_run events without duplicate repair.
@@ -53,16 +60,13 @@ concurrency:
   # dispatcher and required-checks deploy (HTTP 403). The jobs never read the
   # triggering run's head, so wakes of one kind share a group: one runs, the
   # newest waits (GitHub cancels older waiters), nothing running is cancelled.
-  # Non-qualifying wakes, schedule, dispatch and PR-close keep run_id groups.
+  # Schedule, dispatch and PR-close keep run_id groups.
   group: >-
     wow-v17-engineering-auto-repair-${{
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
         && (startsWith(github.event.workflow_run.name, 'wow-v17-independent-qa-check')
           || startsWith(github.event.workflow_run.name, 'wow-v17-release-authority-check'))
         && 'review-wake')
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
-        && (github.event.workflow_run.name == 'wow-verify' || github.event.workflow_run.name == 'wow-engine-verify')
-        && 'source-wake')
       || github.run_id }}
   cancel-in-progress: false
 
@@ -76,6 +80,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        (startsWith(github.event.workflow_run.name, 'wow-v17-independent-qa-check') ||
         startsWith(github.event.workflow_run.name, 'wow-v17-release-authority-check'))))
+    environment: wow-qa
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -88,6 +93,13 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Mint read-only App token for discovery reads
+        continue-on-error: true
+        id: read_token
+        uses: ./.github/actions/wow-readonly-token
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          app-private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
       - name: Set up Python
         continue-on-error: true
         uses: actions/setup-python@v6
@@ -97,7 +109,7 @@ jobs:
         continue-on-error: true
         id: targets
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           QA_APP_ID: ${{ vars.WOW_QA_APP_ID }}
           RELEASE_APP_ID: ${{ vars.WOW_RELEASE_APP_ID }}
         shell: bash
@@ -145,16 +157,29 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          READ_TOKEN: ${{ steps.read_token.outputs.token }}
         run: |
           set -euo pipefail
+          # Read-only inventory uses the App installation allowance; only the
+          # workflow dispatch below uses the built-in Actions token.
+          gh_read() {
+            if [ -n "${READ_TOKEN:-}" ]; then
+              GH_TOKEN="$READ_TOKEN" gh "$@"
+            else
+              gh "$@"
+            fi
+          }
           # Gates hold only at dispatch time: never stack a second queued sync.
+          # The Actions-runs read stays on the built-in token: a last-resort
+          # read-only mint may not carry actions:read, and this single read must
+          # never disable the keep-current delegation.
           active=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/wow-v17-engineering-pr-keep-current.yml/runs?per_page=20" |
             jq -e '[.workflow_runs[] | select(.status != "completed")] | length')
           if [ "$active" -ne 0 ]; then
             echo "KEEP_CURRENT_ALREADY_ACTIVE:${active}; no dispatch. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          inventory=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces '
+          inventory=$(gh_read api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" | jq -ces '
             if length == 0 or any(.[]; type != "array") then error("invalid PR inventory") else add end')
           candidates=$(jq -c --arg repo "$GITHUB_REPOSITORY" '
               map(select(.user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
@@ -163,7 +188,7 @@ jobs:
                 (.number | type == "number" and . > 0 and . == floor))) | sort_by(.number) | reverse | .[:3] | map(.number)
             ' <<<"$inventory")
           for pr_number in $(jq -r '.[]' <<<"$candidates"); do
-            detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
+            detail=$(gh_read api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
             if ! jq -e --arg repo "$GITHUB_REPOSITORY" --argjson n "$pr_number" '
               .number == $n and .user.login == "wow-engineering[bot]" and .state == "open" and .draft == false and
               .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
@@ -172,7 +197,7 @@ jobs:
               continue
             fi
             sha=$(jq -r '.head.sha' <<<"$detail")
-            checks=$(gh api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
+            checks=$(gh_read api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
             if ! jq -e --arg sha "$sha" '
               .total_count == (.check_runs | length) and (.check_runs as $runs |
               [["WOW required-three regression",15368],["WOW governed probability backend",15368],
@@ -205,14 +230,14 @@ jobs:
             [ -n "$candidate" ] || continue
             pr_number=$(jq -r '.number' <<<"$candidate")
             sha=$(jq -r '.sha' <<<"$candidate")
-            detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
+            detail=$(gh_read api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
             if ! jq -e --arg repo "$GITHUB_REPOSITORY" --argjson target "$candidate" '
               .number == $target.number and .user.login == $target.author and .state == "open" and .draft == false and
               .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and
               .head.ref == $target.ref and .head.sha == $target.sha and .auto_merge == null and .mergeable_state == "behind"' <<<"$detail" >/dev/null; then
               continue
             fi
-            checks=$(gh api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
+            checks=$(gh_read api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
             if ! jq -e --arg sha "$sha" '
               .total_count == (.check_runs | length) and (.check_runs as $runs |
               [["WOW required-three regression",15368],["WOW governed probability backend",15368],
@@ -627,12 +652,10 @@ jobs:
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        ((github.event.workflow_run.event == 'pull_request' &&
-          (github.event.workflow_run.name == 'wow-verify' ||
-           github.event.workflow_run.name == 'wow-engine-verify')) ||
-         startsWith(github.event.workflow_run.name, 'wow-v17-independent-qa-check') ||
+        (startsWith(github.event.workflow_run.name, 'wow-v17-independent-qa-check') ||
          startsWith(github.event.workflow_run.name, 'wow-v17-release-authority-check'))))
 
+    environment: wow-qa
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -656,12 +679,20 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Mint read-only App token for adoption discovery
+        continue-on-error: true
+        id: read_token
+        uses: ./.github/actions/wow-readonly-token
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          app-private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+
       - name: Select one independently re-proposable source
         continue-on-error: true
         id: source
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           TARGET_SOURCE_PR: ${{ inputs.source_pr || '' }}
           TARGET_SOURCE_SHA: ${{ inputs.source_sha || '' }}
         run: |
