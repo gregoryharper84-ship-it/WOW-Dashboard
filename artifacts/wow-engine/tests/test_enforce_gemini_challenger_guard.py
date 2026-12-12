@@ -490,12 +490,27 @@ class TestGeminiChallengerGuard(unittest.TestCase):
         self.assertIsNone(re.search(r"^\s{2}push\s*:", raw, flags=re.MULTILINE))
         self.assertIsNotNone(re.search(r"^\s{2}workflow_dispatch\s*:", raw, flags=re.MULTILINE))
 
-        # Block unsafe flags, deprecated models, and nonexistent prefetch_corpus.py
-        for forbidden_token in ("--yolo", "--approval-mode=yolo", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-argon", "prefetch_corpus.py"):
+        # Block unsafe flags, deprecated models, broken bot key, and nonexistent prefetch_corpus.py
+        for forbidden_token in (
+            "--yolo",
+            "--approval-mode=yolo",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-4-argon",
+            "prefetch_corpus.py",
+            "WOW_ENGINEERING_BOT_PRIVATE_KEY",
+        ):
             self.assertNotIn(forbidden_token, raw)
 
-        # Verify P1 trusted main guard pinning, branch-diff check, secret binding, and Stage 2/3 controls
-        self.assertIn("WOW_ENGINEERING_BOT_PRIVATE_KEY", raw)
+        # Verify repo-native wow-engineering environment + composite token action + pinned CLI + P1 guards
+        self.assertIn("environment: wow-engineering", raw)
+        self.assertIn("github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main'", raw)
+        self.assertIn("uses: ./.github/actions/wow-engineering-token", raw)
+        self.assertIn("app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}", raw)
+        self.assertIn("app-private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}", raw)
+        self.assertIn("ENGINEERING_APP_CREDENTIAL_MISSING", raw)
+        self.assertIn("@google/gemini-cli@0.64.0", raw)
+        self.assertIn("timeout 900s env GEMINI_CLI_TRUST_WORKSPACE=true gemini -e none", raw)
         self.assertIn("trusted_gemini_challenger_guard.py", raw)
         self.assertIn("verify-branch-diff", raw)
         self.assertIn('--base-ref "${TRUSTED_MAIN_SHA}"', raw)
@@ -504,10 +519,6 @@ class TestGeminiChallengerGuard(unittest.TestCase):
         self.assertIn('GEMINI_CLI_TRUST_WORKSPACE: "true"', raw)
         self.assertIn('PYTHONPATH="artifacts/wow-engine" python -m pytest', raw)
         self.assertIn("validate-repair-pr", raw)
-        self.assertIn("actions/create-github-app-token@v3", raw)
-        self.assertIn("permission-checks: read", raw)
-        self.assertIn("permission-contents: write", raw)
-        self.assertIn("permission-pull-requests: write", raw)
         self.assertIn("persist-credentials: false", raw)
 
         run_blocks = _extract_run_blocks(raw)
@@ -524,6 +535,11 @@ class TestGeminiChallengerGuard(unittest.TestCase):
             on_block = doc.get("on", doc.get(True))
             self.assertNotIn("push", on_block)
             self.assertEqual(doc["permissions"]["contents"], "read")
+            job = doc["jobs"]["gemini-challenger"]
+            self.assertEqual(job["environment"], "wow-engineering")
+            steps = job["steps"]
+            self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
+            self.assertEqual(steps[1]["uses"], "./.github/actions/wow-engineering-token")
 
     def test_workflow_run_blocks_pass_bash_syntax_check(self):
         wf_path = _resolve_workflow_path()
