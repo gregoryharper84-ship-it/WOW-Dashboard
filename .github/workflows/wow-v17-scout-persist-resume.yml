@@ -81,7 +81,7 @@ jobs:
           # writer runs retain the source id in their display title, so recover
           # the oldest unreceipted source before considering newer fallbacks.
           resolve_oldest_cancelled_without_receipt() {
-            local tmp page page_json count oldest_created source_id receipt_count discovery_count
+            local tmp page page_json count oldest_created source_id receipt_count discovery_count source_run_status
             tmp=$(mktemp)
             page=1
 
@@ -157,8 +157,19 @@ jobs:
                   # empty job array. Every other non-SKIPPED state still holds
                   # below; only the terminal never-started state is exempt.
                   if [ "$discovery_job_state" = "NEVER_STARTED" ]; then
-                    echo "SCOUT_SOURCE_NEVER_STARTED source_run_id=${source_id} recovery_class=NOT_APPLICABLE" >> "$GITHUB_STEP_SUMMARY"
-                    continue
+                    # An empty inventory is only final once the source run is
+                    # terminal: a manual dispatch can name a run that is still
+                    # queued, and its jobs could appear later.
+                    if ! source_run_status=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${source_id}" --jq '.status'); then
+                      echo "SCOUT_SOURCE_NEVER_STARTED_UNVERIFIED source_run_id=${source_id} provenance=source_run_unreadable recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
+                      return 2
+                    fi
+                    if [ "$source_run_status" = "completed" ]; then
+                      echo "SCOUT_SOURCE_NEVER_STARTED source_run_id=${source_id} recovery_class=NOT_APPLICABLE" >> "$GITHUB_STEP_SUMMARY"
+                      continue
+                    fi
+                    echo "SCOUT_SOURCE_NEVER_STARTED_UNVERIFIED source_run_id=${source_id} provenance=source_run_not_terminal status=${source_run_status:-unknown} recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
+                    return 2
                   fi
                   if [ "$discovery_job_state" != "SKIPPED" ]; then
                     echo "SCOUT_DISCOVERY_ARTIFACT_UNOBTAINABLE source_run_id=${source_id} provenance=discovery_not_proven_skipped recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"

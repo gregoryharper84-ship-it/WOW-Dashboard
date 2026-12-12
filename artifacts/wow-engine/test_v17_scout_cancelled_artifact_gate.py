@@ -35,7 +35,7 @@ def _selector() -> str:
 def _execute(tmp_path: Path, *, valid_source: str = "", broken_source: str = "",
              attempted_missing_source: str = "", broken_jobs_source: str = "",
              rerun_source: str = "", malformed_jobs_source: str = "",
-             never_started_source: str = ""):
+             never_started_source: str = "", running_source: str = ""):
     gh = tmp_path / "gh"
     gh.write_text(
         """#!/usr/bin/env python3
@@ -98,6 +98,12 @@ elif "/actions/runs/" in url and "/artifacts" in url:
             "expired": False,
         })
     payload = {"artifacts": artifacts}
+elif re.search(r"/actions/runs/[0-9]+$", url):
+    source_id = re.search(r"/actions/runs/([0-9]+)$", url).group(1)
+    payload = {
+        "status": "in_progress" if source_id == os.environ.get("MOCK_RUNNING_SOURCE")
+        else "completed"
+    }
 else:
     raise SystemExit(45)
 
@@ -133,6 +139,7 @@ print(json.dumps(payload))
             "MOCK_RERUN_SOURCE": rerun_source,
             "MOCK_MALFORMED_JOBS_SOURCE": malformed_jobs_source,
             "MOCK_NEVER_STARTED_SOURCE": never_started_source,
+            "MOCK_RUNNING_SOURCE": running_source,
         }
     )
     result = subprocess.run(
@@ -228,6 +235,19 @@ def test_never_started_source_does_not_block_the_oldest_recoverable(tmp_path):
         "recovery_class=NOT_APPLICABLE" in summary
     )
     assert "provenance=discovery_not_proven_skipped" not in summary
+
+
+def test_running_source_with_empty_inventory_still_holds(tmp_path):
+    # An empty inventory is a snapshot. Until the source run is terminal it is
+    # not proof of "never started", so the scan must keep holding.
+    result, summary = _execute(
+        tmp_path, valid_source="39974206881",
+        never_started_source="39974206880",
+        running_source="39974206880",
+    )
+    assert result.returncode == 2, result.stderr
+    assert result.stdout.strip() == ""
+    assert "provenance=source_run_not_terminal" in summary
 
 
 def test_incomplete_jobs_inventory_is_logged_and_held(tmp_path):
