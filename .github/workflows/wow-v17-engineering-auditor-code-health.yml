@@ -19,6 +19,9 @@ concurrency:
 jobs:
   code-health:
     name: Continuous code-health audit
+    # No environment here: this job also runs on pull_request, whose GITHUB_REF
+    # is refs/pull/<n>/merge, and the wow-qa environment only admits main. The
+    # read below keeps its own backoff and fails closed on exhaustion.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

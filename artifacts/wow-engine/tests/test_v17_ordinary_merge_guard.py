@@ -193,7 +193,10 @@ REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 
 def _sweep_script() -> str:
     jobs = yaml.safe_load(_wf())["jobs"]
-    return jobs["ordinary-sweep"]["steps"][0]["run"]
+    return next(
+        step for step in jobs["ordinary-sweep"]["steps"]
+        if step.get("name") == "Advance up to five ordinary PRs (never fails main)"
+    )["run"]
 
 
 def _pr(n, *, state="clean", body="WOW-Ordinary-Auto-Merge: true\nWOW-Change-Class: A", draft=False,
