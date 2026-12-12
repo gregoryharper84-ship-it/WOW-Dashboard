@@ -18,11 +18,6 @@ on:
         required: false
         default: "receptions"
         type: string
-      dataset_key:
-        description: Optional Stage 1 CORPUS_REGISTRY key for prefetch_corpus.py (leave blank for repo fixtures)
-        required: false
-        default: ""
-        type: string
       model:
         description: Optional Gemini CLI model routing override (default 'auto' avoids deprecated model IDs)
         required: false
@@ -50,9 +45,8 @@ jobs:
         id: app_token
         uses: actions/create-github-app-token@v3
         with:
-          # Compatible with existing repo variable; migrate to client-id when WOW_ENGINEERING_APP_CLIENT_ID is added
           app-id: ${{ vars.WOW_ENGINEERING_APP_ID }}
-          private-key: ${{ secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.WOW_ENGINEERING_BOT_PRIVATE_KEY || secrets.WOW_ENGINEERING_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
           permission-checks: read
@@ -85,32 +79,38 @@ jobs:
           pip install PyYAML
           npm install -g @google/gemini-cli
 
-      # --- STAGE 0: Deterministic Input Sanitization & Mode Resolution ---
-      - name: Stage 0 — Sanitize inputs (CodeQL-safe env boundary)
+      # --- STAGE 0: Pin Trusted Main Guard, Sanitize Inputs & Validate Repair Branch Diff ---
+      - name: Stage 0 — Pin trusted guard from main & sanitize inputs
         id: inputs_clean
         shell: bash
         env:
           RAW_SPORT: ${{ inputs.sport || 'nfl' }}
           RAW_MARKET: ${{ inputs.market || 'receptions' }}
-          RAW_DATASET_KEY: ${{ inputs.dataset_key || '' }}
           RAW_REPAIR_PR: ${{ inputs.repair_pr || '' }}
           RAW_MODEL: ${{ inputs.model || vars.WOW_GEMINI_CLI_MODEL || 'auto' }}
         run: |
           set -euo pipefail
-          python artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py sanitize-inputs \
+          TRUSTED_MAIN_SHA="$(git rev-parse HEAD)"
+          TRUSTED_GUARD="${RUNNER_TEMP}/trusted_gemini_challenger_guard.py"
+          cp artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py "${TRUSTED_GUARD}"
+          echo "trusted_main_sha=${TRUSTED_MAIN_SHA}" >> "$GITHUB_OUTPUT"
+          echo "trusted_guard=${TRUSTED_GUARD}" >> "$GITHUB_OUTPUT"
+
+          python "${TRUSTED_GUARD}" sanitize-inputs \
             --sport "${RAW_SPORT}" \
             --market "${RAW_MARKET}" \
-            --dataset-key "${RAW_DATASET_KEY}" \
             --repair-pr "${RAW_REPAIR_PR}" \
             --model "${RAW_MODEL}"
 
-      - name: Resolve run mode (new vs repair branch)
+      - name: Resolve run mode and audit committed branch diff against trusted main
         id: mode
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           REPAIR_PR: ${{ steps.inputs_clean.outputs.repair_pr }}
           EXP_SLUG: ${{ steps.inputs_clean.outputs.experiment_slug }}
+          TRUSTED_MAIN_SHA: ${{ steps.inputs_clean.outputs.trusted_main_sha }}
+          TRUSTED_GUARD: ${{ steps.inputs_clean.outputs.trusted_guard }}
         run: |
           set -euo pipefail
           if [ -n "${REPAIR_PR}" ]; then
@@ -121,7 +121,7 @@ jobs:
             pr_state="$(jq -r '.state // ""' "${pr_meta}")"
             is_cross="$(jq -r '.isCrossRepository // true' "${pr_meta}")"
             pr_author="$(jq -r '.author.login // ""' "${pr_meta}")"
-            python artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py validate-repair-pr \
+            python "${TRUSTED_GUARD}" validate-repair-pr \
               --branch "${branch}" \
               --base-ref "${base_ref}" \
               --state "${pr_state}" \
@@ -129,6 +129,10 @@ jobs:
               --author "${pr_author}"
             git fetch origin "${branch}"
             git switch "${branch}"
+            # P1 Security Gate: audit ALL committed changes on repair branch against trusted main BEFORE running any branch code
+            python "${TRUSTED_GUARD}" verify-branch-diff \
+              --repo-root . \
+              --base-ref "${TRUSTED_MAIN_SHA}"
             echo "mode=repair" >> "$GITHUB_OUTPUT"
             echo "pr_number=${REPAIR_PR}" >> "$GITHUB_OUTPUT"
             echo "branch=${branch}" >> "$GITHUB_OUTPUT"
@@ -158,28 +162,8 @@ jobs:
             echo "allowed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # --- STAGE 1: Deterministic Rights-Gated Corpus Pre-Fetch ---
-      - name: Stage 1 — Deterministic rights-gated corpus pre-fetch
-        id: prefetch
-        if: steps.gate.outputs.allowed == 'true' && steps.inputs_clean.outputs.dataset_key != ''
-        shell: bash
-        env:
-          DATASET_KEY: ${{ steps.inputs_clean.outputs.dataset_key }}
-        run: |
-          set -euo pipefail
-          if [ ! -f "artifacts/wow-engine/v17/factory/prefetch_corpus.py" ]; then
-            echo "::error::PREFETCH_CORPUS_SCRIPT_MISSING: artifacts/wow-engine/v17/factory/prefetch_corpus.py is not present on main; leave dataset_key blank for repo fixtures."
-            exit 1
-          fi
-          corpus_dir="${RUNNER_TEMP}/wow-corpus/${DATASET_KEY}"
-          python artifacts/wow-engine/v17/factory/prefetch_corpus.py \
-            --dataset "${DATASET_KEY}" \
-            --out-dir "${corpus_dir}"
-          echo "corpus_dir=${corpus_dir}" >> "$GITHUB_OUTPUT"
-          echo "corpus_manifest=${corpus_dir}/dataset_manifest.json" >> "$GITHUB_OUTPUT"
-
-      # --- STAGE 2: Headless Gemini CLI (auto_edit only; bounded tools; 402 fail-closed) ---
-      - name: Stage 2 — Run headless Gemini challenger build & fit
+      # --- STAGE 1: Headless Gemini CLI (auto_edit only; bounded tools; 402 fail-closed) ---
+      - name: Stage 1 — Run headless Gemini challenger build & fit (repo fixtures)
         id: gemini_run
         if: steps.gate.outputs.allowed == 'true'
         shell: bash
@@ -191,8 +175,7 @@ jobs:
           RUN_MODE: ${{ steps.mode.outputs.mode }}
           REPAIR_PR: ${{ steps.mode.outputs.pr_number }}
           CLI_MODEL: ${{ steps.inputs_clean.outputs.model }}
-          CORPUS_DIR: ${{ steps.prefetch.outputs.corpus_dir }}
-          CORPUS_MANIFEST: ${{ steps.prefetch.outputs.corpus_manifest }}
+          TRUSTED_GUARD: ${{ steps.inputs_clean.outputs.trusted_guard }}
           GEMINI_CLI_TRUST_WORKSPACE: "true"
           NO_COLOR: "true"
         run: |
@@ -210,12 +193,10 @@ jobs:
           Target sport: ${TARGET_SPORT}
           Target market: ${TARGET_MARKET}
           Target directory (ONLY permitted write location): artifacts/wow-engine/v17/experiments/${EXP_SLUG}/
-          Pre-fetched local corpus dir: ${CORPUS_DIR:-none}
-          Pre-fetched dataset manifest: ${CORPUS_MANIFEST:-none}
 
           Mandatory deliverables inside artifacts/wow-engine/v17/experiments/${EXP_SLUG}/:
           1. Challenger model & separate-stratum calibrator code (MORE/LESS for props; Fav/Dog for team events).
-          2. Chronological Train -> Calibrate -> Untouched Forward Holdout benchmark script (no future leakage).
+          2. Chronological Train -> Calibrate -> Untouched Forward Holdout benchmark script (no future leakage) using existing repo fixtures/staged corpora.
           3. provenance_manifest.json with can_execute=false, production_change=false, terminal_authority="V17_TERMINAL_REDUCER", and 64-hex SHA-256 digests.
           4. Deterministic pytest unit and negative tests proving invariants and anti-leakage.
           5. If holdout metrics regress or sample size is insufficient, emit CHALLENGER_DISPROVED_REJECT or INSUFFICIENT_SAMPLE honestly.
@@ -236,23 +217,26 @@ jobs:
           CLI_EXIT=$?
           set -e
 
-          python artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py inspect-receipt \
+          python "${TRUSTED_GUARD}" inspect-receipt \
             --receipt "${RUNNER_TEMP}/gemini_receipt.json" \
             --stderr "${RUNNER_TEMP}/gemini_stderr.log" \
             --exit-code "${CLI_EXIT}"
 
-      # --- STAGE 3: Independent Deterministic Verification (Write Boundary + Tests + Manifest) ---
-      - name: Stage 3 — Enforce write boundary, pytest, and provenance manifest
+      # --- STAGE 2: Independent Deterministic Verification (Trusted Main Guard + Tests + Manifest) ---
+      - name: Stage 2 — Enforce committed+worktree write boundary, pytest, and provenance manifest
         if: steps.gate.outputs.allowed == 'true'
         shell: bash
         env:
           EXP_SLUG: ${{ steps.inputs_clean.outputs.experiment_slug }}
+          TRUSTED_MAIN_SHA: ${{ steps.inputs_clean.outputs.trusted_main_sha }}
+          TRUSTED_GUARD: ${{ steps.inputs_clean.outputs.trusted_guard }}
         run: |
           set -euo pipefail
 
-          # 1. Hard write-boundary, symlink, trust-root, and provenance_manifest.json invariant enforcement
-          python artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py verify-workspace \
-            --repo-root .
+          # 1. Hard write-boundary (committed branch diff vs trusted main + uncommitted worktree), symlink, trust-root, and provenance_manifest.json enforcement
+          python "${TRUSTED_GUARD}" verify-workspace \
+            --repo-root . \
+            --base-ref "${TRUSTED_MAIN_SHA}"
 
           # 2. Independent deterministic pytest verification (hyphenated dir requires PYTHONPATH)
           PYTHONPATH="artifacts/wow-engine" python -m pytest -q "artifacts/wow-engine/v17/experiments/"
@@ -273,8 +257,8 @@ jobs:
             done < <(find artifacts/wow-engine/v17/experiments -name "provenance_manifest.json" || true)
           fi
 
-      # --- STAGE 4: Commit & Open/Update PR Strictly as wow-engineering[bot] ---
-      - name: Stage 4 — Commit and open/update PR as wow-engineering App
+      # --- STAGE 3: Commit & Open/Update PR Strictly as wow-engineering[bot] ---
+      - name: Stage 3 — Commit and open/update PR as wow-engineering App
         if: steps.gate.outputs.allowed == 'true'
         shell: bash
         env:
@@ -302,11 +286,12 @@ jobs:
           if [ "${MODE}" = "new" ]; then
             PR_BODY_FILE="${RUNNER_TEMP}/gemini_pr_body.md"
             cat <<EOF > "${PR_BODY_FILE}"
+          Incident: #2136
           Production-Behavior-Change: false
 
           Autonomous non-serving challenger generated by Pipe 2 (\`wow-v17-gemini-challenger.yml\`) under \`GEMINI.md\`.
 
-          - **Write Boundary Verified:** \`artifacts/wow-engine/v17/experiments/${EXP_SLUG}/\` only
+          - **Write Boundary Verified:** \`artifacts/wow-engine/v17/experiments/${EXP_SLUG}/\` only (committed branch diff + working tree verified against trusted main)
           - **Invariants Preserved:** \`can_execute=false\`, \`production_change=false\`, \`terminal_authority=V17_TERMINAL_REDUCER\`
           - **Next Gates:** Independent QA (\`WOW_QA_APP_ID\`), non-author SIRT scientific review (\`#1563\`), and Release Authority (\`WOW_RELEASE_APP_ID\`). Never self-approved or auto-merged.
           EOF

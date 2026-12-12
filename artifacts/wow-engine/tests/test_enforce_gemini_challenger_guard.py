@@ -47,10 +47,12 @@ from enforce_gemini_challenger_guard import (  # noqa: E402
     inspect_gemini_receipt,
     is_path_within_experiments,
     main as guard_main,
+    parse_git_diff_name_status_z,
     parse_git_status_porcelain_z,
     sanitize_inputs,
     validate_provenance_manifest,
     validate_repair_pr_target,
+    verify_committed_branch_diff,
     verify_workspace,
 )
 
@@ -87,9 +89,9 @@ def _extract_run_blocks(workflow_text: str) -> list[str]:
 
 
 class TestGeminiChallengerGuard(unittest.TestCase):
-    # --- 1. Input Sanitization Tests (CodeQL / Shell Injection Defense) ---
+    # --- 1. Input Sanitization Tests ---
     def test_sanitize_inputs_accepts_valid_sport_and_market(self):
-        out = sanitize_inputs(sport="NBA", market="player_pra", dataset_key="nba_box_v1", model="auto")
+        out = sanitize_inputs(sport="NBA", market="player_pra", model="auto")
         self.assertEqual(out["sport"], "nba")
         self.assertEqual(out["market"], "player_pra")
         self.assertEqual(out["experiment_slug"], "nba_player_pra")
@@ -107,15 +109,11 @@ class TestGeminiChallengerGuard(unittest.TestCase):
             sanitize_inputs(sport="", market="", repair_pr="123; echo pwn")
         self.assertEqual(ctx3.exception.code, "INVALID_REPAIR_PR")
 
-        with self.assertRaises(GuardViolation) as ctx4:
-            sanitize_inputs(sport="nba", market="pra", dataset_key="../secret")
-        self.assertEqual(ctx4.exception.code, "INVALID_DATASET_KEY")
-
         with self.assertRaises(GuardViolation) as ctx5:
             sanitize_inputs(sport="nba", market="pra", model="bad;model")
         self.assertEqual(ctx5.exception.code, "INVALID_MODEL_NAME")
 
-    # --- 2. Repair-PR Security Boundary Tests (Prevents Arbitrary Branch Push) ---
+    # --- 2. Repair-PR Target & Committed Branch-Diff Security Tests (Codex P1 Fix) ---
     def test_validate_repair_pr_accepts_governed_gemini_experiment_branch(self):
         res = validate_repair_pr_target(
             branch="wow-v17/gemini-experiment-nfl_receptions-48898184498-1",
@@ -129,55 +127,69 @@ class TestGeminiChallengerGuard(unittest.TestCase):
         self.assertEqual(res["terminal_authority"], "V17_TERMINAL_REDUCER")
 
     def test_validate_repair_pr_blocks_arbitrary_branch_fork_closed_and_wrong_author(self):
-        with self.assertRaises(GuardViolation) as c1:
-            validate_repair_pr_target(
-                branch="feat/some-other-pr",
-                base_ref="main",
-                state="OPEN",
-                is_cross_repo=False,
-                author_login="wow-engineering[bot]",
-            )
-        self.assertEqual(c1.exception.code, "REPAIR_PR_BRANCH_NOT_GOVERNED_GEMINI_EXPERIMENT")
+        for kwargs, expected_code in [
+            (dict(branch="feat/some-other-pr", base_ref="main", state="OPEN", is_cross_repo=False, author_login="wow-engineering[bot]"), "REPAIR_PR_BRANCH_NOT_GOVERNED_GEMINI_EXPERIMENT"),
+            (dict(branch="wow-v17/gemini-experiment-nfl_receptions-1-1", base_ref="main", state="CLOSED", is_cross_repo=False, author_login="wow-engineering[bot]"), "REPAIR_PR_NOT_OPEN"),
+            (dict(branch="wow-v17/gemini-experiment-nfl_receptions-1-1", base_ref="develop", state="OPEN", is_cross_repo=False, author_login="wow-engineering[bot]"), "REPAIR_PR_INVALID_BASE"),
+            (dict(branch="wow-v17/gemini-experiment-nfl_receptions-1-1", base_ref="main", state="OPEN", is_cross_repo=True, author_login="wow-engineering[bot]"), "REPAIR_PR_CROSS_REPO_FORBIDDEN"),
+            (dict(branch="wow-v17/gemini-experiment-nfl_receptions-1-1", base_ref="main", state="OPEN", is_cross_repo=False, author_login="random-user"), "REPAIR_PR_AUTHOR_NOT_ENGINEERING_APP"),
+        ]:
+            with self.assertRaises(GuardViolation) as ctx:
+                validate_repair_pr_target(**kwargs)
+            self.assertEqual(ctx.exception.code, expected_code)
 
-        with self.assertRaises(GuardViolation) as c2:
-            validate_repair_pr_target(
-                branch="wow-v17/gemini-experiment-nfl_receptions-1-1",
-                base_ref="main",
-                state="CLOSED",
-                is_cross_repo=False,
-                author_login="wow-engineering[bot]",
+    def test_committed_branch_diff_blocks_prior_commits_outside_experiments(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Clean committed branch diff passes
+            ok_res = verify_committed_branch_diff(
+                repo_root=root,
+                base_ref="origin/main",
+                committed_paths=["artifacts/wow-engine/v17/experiments/nba_pra/model.py"],
             )
-        self.assertEqual(c2.exception.code, "REPAIR_PR_NOT_OPEN")
+            self.assertEqual(ok_res["status"], "BRANCH_DIFF_VERIFIED")
 
-        with self.assertRaises(GuardViolation) as c3:
-            validate_repair_pr_target(
-                branch="wow-v17/gemini-experiment-nfl_receptions-1-1",
-                base_ref="develop",
-                state="OPEN",
-                is_cross_repo=False,
-                author_login="wow-engineering[bot]",
-            )
-        self.assertEqual(c3.exception.code, "REPAIR_PR_INVALID_BASE")
+            # Prior commit touching workflow or production file fails closed!
+            with self.assertRaises(GuardViolation) as ctx:
+                verify_committed_branch_diff(
+                    repo_root=root,
+                    base_ref="origin/main",
+                    committed_paths=[
+                        "artifacts/wow-engine/v17/experiments/nba_pra/model.py",
+                        ".github/workflows/wow-v17-gemini-challenger.yml",
+                    ],
+                )
+            self.assertEqual(ctx.exception.code, "BRANCH_DIFF_BOUNDARY_VIOLATION")
 
-        with self.assertRaises(GuardViolation) as c4:
-            validate_repair_pr_target(
-                branch="wow-v17/gemini-experiment-nfl_receptions-1-1",
-                base_ref="main",
-                state="OPEN",
-                is_cross_repo=True,
-                author_login="wow-engineering[bot]",
-            )
-        self.assertEqual(c4.exception.code, "REPAIR_PR_CROSS_REPO_FORBIDDEN")
+    def test_verify_workspace_catches_committed_escape_even_when_worktree_is_clean(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            exp_dir = root / "artifacts/wow-engine/v17/experiments/nba_pra"
+            exp_dir.mkdir(parents=True)
+            (exp_dir / "model.py").write_text("x = 1\n", encoding="utf-8")
+            (exp_dir / "provenance_manifest.json").write_text(json.dumps({
+                "can_execute": False,
+                "production_change": False,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "model_sha256": "a" * 64,
+            }), encoding="utf-8")
+            with self.assertRaises(GuardViolation) as ctx:
+                verify_workspace(
+                    repo_root=root,
+                    changed_paths=[
+                        "artifacts/wow-engine/v17/experiments/nba_pra/model.py",
+                        "artifacts/wow-engine/v17/experiments/nba_pra/provenance_manifest.json",
+                    ],
+                    committed_paths=["artifacts/wow-engine/v17/factory/enforce_gemini_challenger_guard.py"],
+                )
+            self.assertEqual(ctx.exception.code, "WRITE_BOUNDARY_VIOLATION")
 
-        with self.assertRaises(GuardViolation) as c5:
-            validate_repair_pr_target(
-                branch="wow-v17/gemini-experiment-nfl_receptions-1-1",
-                base_ref="main",
-                state="OPEN",
-                is_cross_repo=False,
-                author_login="random-user",
-            )
-        self.assertEqual(c5.exception.code, "REPAIR_PR_AUTHOR_NOT_ENGINEERING_APP")
+    def test_parse_git_diff_name_status_z_captures_renames_and_modifications(self):
+        raw = b"M\x00artifacts/wow-engine/v17/experiments/a/x.py\x00R100\x00.github/workflows/p.yml\x00artifacts/wow-engine/v17/experiments/a/p.yml\x00"
+        paths = parse_git_diff_name_status_z(raw)
+        self.assertIn(".github/workflows/p.yml", paths)
+        self.assertIn("artifacts/wow-engine/v17/experiments/a/x.py", paths)
+        self.assertEqual(parse_git_diff_name_status_z(b""), [])
 
     # --- 3. HTTP 402 & Receipt Inspection Tests ---
     def test_inspect_receipt_halts_on_http_402(self):
@@ -217,7 +229,7 @@ class TestGeminiChallengerGuard(unittest.TestCase):
             self.assertFalse(res["can_execute"])
             self.assertEqual(res["terminal_authority"], "V17_TERMINAL_REDUCER")
 
-    # --- 4. Write Boundary, Mandatory Manifest, Trust-Root & Symlink Escape Tests ---
+    # --- 4. Write Boundary, Mandatory/Deleted Manifest, Trust-Root & Symlink Escape Tests ---
     def test_verify_workspace_passes_clean_experiment_and_manifest(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -242,7 +254,7 @@ class TestGeminiChallengerGuard(unittest.TestCase):
             self.assertEqual(res["status"], "WORKSPACE_VERIFIED")
             self.assertEqual(len(res["verified_manifests"]), 1)
 
-    def test_verify_workspace_fails_closed_when_provenance_manifest_omitted(self):
+    def test_verify_workspace_fails_closed_when_provenance_manifest_omitted_or_deleted(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             exp_dir = root / "artifacts/wow-engine/v17/experiments/nba_player_pra"
@@ -254,6 +266,14 @@ class TestGeminiChallengerGuard(unittest.TestCase):
                     changed_paths=["artifacts/wow-engine/v17/experiments/nba_player_pra/model.py"],
                 )
             self.assertEqual(ctx.exception.code, "PROVENANCE_MANIFEST_MISSING")
+
+            # Deleted manifest in diff must also fail closed
+            with self.assertRaises(GuardViolation) as ctx2:
+                verify_workspace(
+                    repo_root=root,
+                    changed_paths=["artifacts/wow-engine/v17/experiments/nba_player_pra/provenance_manifest.json"],
+                )
+            self.assertEqual(ctx2.exception.code, "WRITE_BOUNDARY_VIOLATION")
 
     def test_verify_workspace_rejects_empty_diff(self):
         with tempfile.TemporaryDirectory() as td:
@@ -305,42 +325,16 @@ class TestGeminiChallengerGuard(unittest.TestCase):
     def test_manifest_rejects_can_execute_true_bad_authority_or_bad_sha256(self):
         with tempfile.TemporaryDirectory() as td:
             m = Path(td) / "provenance_manifest.json"
-            m.write_text(json.dumps({
-                "can_execute": True,
-                "production_change": False,
-                "terminal_authority": "V17_TERMINAL_REDUCER",
-            }), encoding="utf-8")
-            with self.assertRaises(GuardViolation) as ctx:
-                validate_provenance_manifest(m)
-            self.assertEqual(ctx.exception.code, "INVARIANT_CAN_EXECUTE_VIOLATION")
-
-            m.write_text(json.dumps({
-                "can_execute": False,
-                "production_change": True,
-                "terminal_authority": "V17_TERMINAL_REDUCER",
-            }), encoding="utf-8")
-            with self.assertRaises(GuardViolation) as ctx_p:
-                validate_provenance_manifest(m)
-            self.assertEqual(ctx_p.exception.code, "INVARIANT_PRODUCTION_CHANGE_VIOLATION")
-
-            m.write_text(json.dumps({
-                "can_execute": False,
-                "production_change": False,
-                "terminal_authority": "OTHER_REDUCER",
-            }), encoding="utf-8")
-            with self.assertRaises(GuardViolation) as ctx_a:
-                validate_provenance_manifest(m)
-            self.assertEqual(ctx_a.exception.code, "INVARIANT_TERMINAL_AUTHORITY_VIOLATION")
-
-            m.write_text(json.dumps({
-                "can_execute": False,
-                "production_change": False,
-                "terminal_authority": "V17_TERMINAL_REDUCER",
-                "dataset_sha256": "not-a-64-hex-hash",
-            }), encoding="utf-8")
-            with self.assertRaises(GuardViolation) as ctx2:
-                validate_provenance_manifest(m)
-            self.assertEqual(ctx2.exception.code, "INVALID_SHA256_DIGEST")
+            for payload, code in [
+                ({"can_execute": True, "production_change": False, "terminal_authority": "V17_TERMINAL_REDUCER"}, "INVARIANT_CAN_EXECUTE_VIOLATION"),
+                ({"can_execute": False, "production_change": True, "terminal_authority": "V17_TERMINAL_REDUCER"}, "INVARIANT_PRODUCTION_CHANGE_VIOLATION"),
+                ({"can_execute": False, "production_change": False, "terminal_authority": "OTHER_REDUCER"}, "INVARIANT_TERMINAL_AUTHORITY_VIOLATION"),
+                ({"can_execute": False, "production_change": False, "terminal_authority": "V17_TERMINAL_REDUCER", "dataset_sha256": "bad"}, "INVALID_SHA256_DIGEST"),
+            ]:
+                m.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(GuardViolation) as ctx:
+                    validate_provenance_manifest(m)
+                self.assertEqual(ctx.exception.code, code)
 
     # --- 6. CLI Entrypoint (`main`) Coverage Tests ---
     def test_cli_main_subcommands_pass_and_fail_closed(self):
@@ -358,28 +352,23 @@ class TestGeminiChallengerGuard(unittest.TestCase):
                 else:
                     os.environ["GITHUB_OUTPUT"] = old_env
 
-            rc_bad = guard_main(["sanitize-inputs", "--sport", "invalid", "--market", "x"])
-            self.assertEqual(rc_bad, 1)
-
-            rc_rep_ok = guard_main([
+            self.assertEqual(guard_main(["sanitize-inputs", "--sport", "invalid", "--market", "x"]), 1)
+            self.assertEqual(guard_main([
                 "validate-repair-pr",
                 "--branch", "wow-v17/gemini-experiment-nba_pra-10-1",
                 "--base-ref", "main",
                 "--state", "OPEN",
                 "--is-cross-repo", "false",
                 "--author", "wow-engineering[bot]",
-            ])
-            self.assertEqual(rc_rep_ok, 0)
-
-            rc_rep_bad = guard_main([
+            ]), 0)
+            self.assertEqual(guard_main([
                 "validate-repair-pr",
                 "--branch", "main",
                 "--base-ref", "main",
                 "--state", "OPEN",
                 "--is-cross-repo", "false",
                 "--author", "wow-engineering[bot]",
-            ])
-            self.assertEqual(rc_rep_bad, 1)
+            ]), 1)
 
             rec = Path(td) / "receipt.json"
             rec.write_text('{"response": "ok", "stats": {}}', encoding="utf-8")
@@ -395,15 +384,19 @@ class TestGeminiChallengerGuard(unittest.TestCase):
         self.assertIsNone(re.search(r"^\s{2}push\s*:", raw, flags=re.MULTILINE))
         self.assertIsNotNone(re.search(r"^\s{2}workflow_dispatch\s*:", raw, flags=re.MULTILINE))
 
-        for forbidden_token in ("--yolo", "--approval-mode=yolo", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-argon"):
+        # Block unsafe flags, deprecated models, and nonexistent prefetch_corpus.py
+        for forbidden_token in ("--yolo", "--approval-mode=yolo", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-argon", "prefetch_corpus.py"):
             self.assertNotIn(forbidden_token, raw)
 
-        # Verify all hardened controls & TestDriver review fixes are present
+        # Verify P1 trusted main guard pinning, branch-diff check, secret binding, and Stage 2/3 controls
+        self.assertIn("WOW_ENGINEERING_BOT_PRIVATE_KEY", raw)
+        self.assertIn("trusted_gemini_challenger_guard.py", raw)
+        self.assertIn("verify-branch-diff", raw)
+        self.assertIn('--base-ref "${TRUSTED_MAIN_SHA}"', raw)
         self.assertIn("--approval-mode auto_edit", raw)
         self.assertIn("--output-format json", raw)
         self.assertIn('GEMINI_CLI_TRUST_WORKSPACE: "true"', raw)
         self.assertIn('PYTHONPATH="artifacts/wow-engine" python -m pytest', raw)
-        self.assertIn("PREFETCH_CORPUS_SCRIPT_MISSING", raw)
         self.assertIn("validate-repair-pr", raw)
         self.assertIn("actions/create-github-app-token@v3", raw)
         self.assertIn("permission-checks: read", raw)
