@@ -132,7 +132,12 @@ jobs:
                     return 2
                   fi
                   if ! discovery_job_state=$(printf '%s' "$source_jobs" | jq -er '
-                    if (.jobs | type) != "array"
+                    if (.jobs | type) == "array"
+                       and (.total_count | type) == "number"
+                       and .total_count == 0
+                       and (.jobs | length) == 0
+                    then "NEVER_STARTED"
+                    elif (.jobs | type) != "array"
                        or (.total_count | type) != "number"
                        or .total_count != (.jobs | length)
                     then "UNVERIFIED"
@@ -145,6 +150,15 @@ jobs:
                   '); then
                     echo "SCOUT_DISCOVERY_ARTIFACT_UNOBTAINABLE source_run_id=${source_id} provenance=discovery_jobs_invalid recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
                     return 2
+                  fi
+                  # A source run with a provably empty job inventory never
+                  # started a job, so it never produced discovery bytes. That is
+                  # authenticated by a consistent total_count of zero plus an
+                  # empty job array. Every other non-SKIPPED state still holds
+                  # below; only the terminal never-started state is exempt.
+                  if [ "$discovery_job_state" = "NEVER_STARTED" ]; then
+                    echo "SCOUT_SOURCE_NEVER_STARTED source_run_id=${source_id} recovery_class=NOT_APPLICABLE" >> "$GITHUB_STEP_SUMMARY"
+                    continue
                   fi
                   if [ "$discovery_job_state" != "SKIPPED" ]; then
                     echo "SCOUT_DISCOVERY_ARTIFACT_UNOBTAINABLE source_run_id=${source_id} provenance=discovery_not_proven_skipped recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
