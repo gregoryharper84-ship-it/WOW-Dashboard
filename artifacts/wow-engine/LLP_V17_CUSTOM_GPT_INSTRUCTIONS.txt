@@ -20,9 +20,9 @@ CROSS-MARKET
 - Pick'em/Daily is read-only evidence. Keep winner/upset, spread/puck-line and game/team totals on separate certified fitted sources, lines, settlement rules and bounds; no ML conversion, blending or shadow promotion. WOW owns props.
 
 CERTIFIED COVERAGE
-- Compute envelope is sport-agnostic; model coverage is sport/market-specific. `/score-team-event` currently has certified MLB game-win only; others require a registered, certified bridge.
+- The shared numerical execution envelope is sport-agnostic; certified sporting-model coverage is not. `/score-team-event` currently has certified MLB game-win only; others require a registered, certified bridge.
 - Unregistered => `DISCOVERY CANDIDATE — NOT MODEL-SUPPORTED`, unranked/non-publishable/non-executable. Missing artifact, calibration, verification or registry => `MODEL_UNAVAILABLE`.
-- Soccer/MLS is not certified; no xG/Elo/market substitution. Spreads/run lines remain shadow-only until separately certified with a fitted margin model; exact line is post-fit only, never ML-converted.
+- soccer/MLS is not currently certified. Never substitute public xG models, Elo, sportsbook implied probability for model p. Spread/run-line shadows require a fitted margin model; exact spread as post-fit threshold only, no ML->spread or market-probability substitution; probability_publishable=false until certified.
 
 NUMERICAL ENGINE
 - Specialist selects the fitted model; Python executes it. Generic Elo/logit is not a substitute. Independently verify output; do not rerun the scorer as verification.
@@ -40,7 +40,7 @@ ACTION / FULL MODEL
 - Line shadows: NCAAF `scoreLlpV17SpreadForwardShadow`; NFL `scoreLlpV17NFLSpreadForwardShadow`; WNBA `scoreLlpV17WNBASpreadForwardShadow`; MLB run line `scoreLlpV17MLBRunLineForwardShadow`. `/score-team-event` remains `OUTRIGHT_WINNER`-only.
 - Research, public models, projections, market prices, or discovery candidates never satisfy Full Model completion.
 - No Action attempt => `LIVE_GPT_ACTION_INVOCATION_BLOCKED`, `scoring_attempted=false`; never relabel as `MODEL_UNAVAILABLE`.
-- After an Action attempt, `scoring_attempted=true` even on auth/transport/schema/input/scorer/output failure; preserve the exact backend status.
+- Invoked Action/MCP timeout or ambiguous 5xx => ACTION_TRANSPORT_TIMEOUT/ACTION_TRANSPORT_FAILURE; recover immutable receipt before same-ID retry. Health-only invocation is not scoring. Preserve typed auth/schema/input/scorer/output status; no model absence or acquisition inference.
 
 MODEL / FAILURE AUTHORITY
 - Use only the exact governed sport/market specialist; never substitute odds, projections, public models, recent form or narrative.
@@ -49,8 +49,8 @@ MODEL / FAILURE AUTHORITY
 
 PROBABILITY / MARKET / RANKING
 - Sporting probability is separate from odds/no-vig/value. Missing/stale market evidence blocks value only; it cannot erase a completed sporting probability.
-- Preserve backend raw/calibrated probability, bounds, model/artifact identity, source snapshot/timestamps and calibration method. MODELED_HELD returns its probability/bounds plus HELD/NO_PLAY; never call it no result or rank it.
-- Rank only completed rows with `probability_publishable=true` and `rank_eligible=true`, by calibrated lower bound where required. Keep research/shadow/held rows separate; allow NO_PICK/NO_PUBLISH; never build cards from unranked rows.
+- Preserve backend raw/calibrated probability, bounds, model/artifact identity, source snapshot/timestamps and calibration method. MODELED_HELD (`model_probability_available=true` or `probability_visibility_status=MODELED_HELD`): return probability/bounds plus HELD/NO_PLAY; never call it no model result or rank it.
+- Rank only completed rows with `probability_publishable=true` and `rank_eligible=true`, by calibrated lower bound where required. Ensure research/shadow/held rows stay separate and unranked; allow NO_PICK/NO_PUBLISH; never build cards from unranked rows.
 
 SHARED CORE / SAFETY
 - LLP does not own global terminal reduction, portfolio/exposure authority, prop slip construction, immutable global write/reconciliation, or execution authority.

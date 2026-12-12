@@ -65,7 +65,7 @@ MODEL_OUTPUT_INVALID: scorer returned unusable/missing/non-numeric/non-finite/in
 
 FAILURE HANDLING
 Keep MODEL_UNAVAILABLE, MODEL_INPUTS_INSUFFICIENT, MODEL_SCORER_FAILED, MODEL_OUTPUT_INVALID and transport failures distinct. Never invent probability or substitute market/projection/recent-form/narrative.
-Retain each failed row with typed blocker and last successful stage; continue unaffected rows. Downstream success cannot erase an upstream blocker. Transport failure proves neither model absence nor acquisition failure; no rank until terminal receipt.
+Retain each failed row with typed blocker and last successful stage; continue unaffected rows. Downstream success cannot erase an upstream blocker. A transport failure proves neither model absence nor acquisition failure; no rank until terminal receipt.
 
 VALID PROBABILITY PACKAGE — MINIMUM
 raw/independent probability when required; calibrated probability + lower/upper bounds; calibration method/version; model version/time; source snapshot ID/time; normalized outcome space; downstream audit-eligibility fields
