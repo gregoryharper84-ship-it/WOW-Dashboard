@@ -11,6 +11,8 @@ from v17.nba_chunk2.chronological_validator import (
     PROBABILITY_PUBLISHABLE,
     TERMINAL_AUTHORITY,
     ChronologicalValidationError,
+    assert_settlement_available,
+    assert_unique_event_ids,
     evaluate_holdout_predictions,
     fit_platt_calibrator,
     parse_utc,
@@ -24,25 +26,34 @@ ALL_13_SPORTS: Tuple[str, ...] = (
 
 
 def _extract_chronological_replay_rows(payload: Any) -> List[Dict[str, Any]]:
-    """Extract sorted (event_dt, p_home, y_home, p_selected, y_selected) rows from real holdout replays."""
+    """Extract sorted settled unique-event rows from real holdout replays.
+
+    Every retained row must carry settlement identity (`official_event_id` + binary
+    HOME/AWAY outcome). Duplicate event identities fail closed. Rows missing
+    probability structure are skipped; settlement/identity defects raise.
+    """
     raw_rows = payload if isinstance(payload, list) else payload.get("rows") or []
     parsed: List[Dict[str, Any]] = []
+    event_ids: List[str] = []
     for r in raw_rows:
         if not isinstance(r, dict):
             continue
         probs = r.get("probabilities")
-        outcome = str(r.get("outcome") or "").strip().upper()
         ts = r.get("event_start_time_utc")
-        if not isinstance(probs, dict) or outcome not in {"HOME", "AWAY"} or not ts:
+        if not isinstance(probs, dict) or not ts:
             continue
         if "HOME" not in probs or "AWAY" not in probs:
             continue
+        outcome = assert_settlement_available(r)
+        event_id = str(r.get("official_event_id") or "").strip()
+        event_ids.append(event_id)
         p_home = float(probs["HOME"])
         p_away = float(probs["AWAY"])
         selected_side = "HOME" if p_home >= p_away else "AWAY"
         p_selected = p_home if selected_side == "HOME" else p_away
         parsed.append(
             {
+                "official_event_id": event_id,
                 "event_dt": parse_utc(ts),
                 "p_home": p_home,
                 "y_home": 1.0 if outcome == "HOME" else 0.0,
@@ -50,6 +61,7 @@ def _extract_chronological_replay_rows(payload: Any) -> List[Dict[str, Any]]:
                 "y_selected": 1.0 if outcome == selected_side else 0.0,
             }
         )
+    assert_unique_event_ids(event_ids)
     parsed.sort(key=lambda item: item["event_dt"])
     return parsed
 
