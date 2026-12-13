@@ -282,9 +282,40 @@ print(json.dumps(dict(total_count=len(checks)+(case=='incomplete'),check_runs=ch
     gh.chmod(0o755)
     log=tmp_path/'calls'; summary=tmp_path/'summary'
     result=subprocess.run(['bash','-c',step['run']],env={**os.environ,'PATH':str(tmp_path)+':'+os.environ['PATH'],
-        'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary)},capture_output=True,text=True)
+        'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary),'GITHUB_RUN_NUMBER':'0'},capture_output=True,text=True)
     assert (result.returncode!=0) is (case in ('dispatch_failed','inventory_invalid')), result.stderr
     calls=[json.loads(x) for x in log.read_text().splitlines()]
     writes=[a for a in calls if a[0]=='workflow']
     assert writes==([['workflow','run','wow-v17-engineering-pr-keep-current.yml','--repo',REPO,'--ref','main','-f','pr_number=3039','-f',f'expected_head_sha={OLD}']] if dispatch else [])
     assert not any('PUT' in a or 'merge' in a for a in calls)
+
+
+@pytest.mark.parametrize('count', [0, 1, 7, 20, 101])
+@pytest.mark.parametrize('app', [True, False])
+def test_sync_scan_rotation_covers_stable_inventory(count, app):
+    import json
+    import re
+    path = Path(__file__).resolve().parents[2] / '.github/workflows/wow-v17-engineering-auto-repair.yml'
+    steps = yaml.safe_load(path.read_text())['jobs']['discover']['steps']
+    script = next(s['run'] for s in steps if s.get('name') == 'Delegate one stale App integration to keep-current')
+    variable = 'candidates' if app else 'other'
+    pattern = rf"{variable}=\$\(jq -c --arg repo \"\$GITHUB_REPOSITORY\" --argjson rotation \"\$rotation\" '([\s\S]+?)'\s*<<<\"\$inventory\"\)"
+    match = re.search(pattern, script)
+    assert match, 'actual workflow selector not found'
+    inventory = []
+    for number in range(1, count + 1):
+        item = row(number=number)
+        if app:
+            item['user']['login'] = kc.ENGINEERING_BOT_LOGIN
+            item['head']['ref'] = 'wow-engineering/exact-replay-' + str(number)
+        inventory.append(item)
+    seen = set()
+    limit = 3 if app else 6
+    for run in range(max(count, 1)):
+        result = subprocess.run(['jq', '-c', '--arg', 'repo', REPO, '--argjson', 'rotation', str(run), match.group(1)],
+                                input=json.dumps(inventory), text=True, capture_output=True, check=True)
+        selected = json.loads(result.stdout)
+        ids = selected if app else [x['number'] for x in selected]
+        assert len(ids) <= limit and len(set(ids)) == len(ids)
+        seen.update(ids)
+    assert seen == set(range(1, count + 1))
