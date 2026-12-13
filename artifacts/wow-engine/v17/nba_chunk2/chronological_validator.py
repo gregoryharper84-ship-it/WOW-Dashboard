@@ -302,6 +302,29 @@ def fit_platt_calibrator(
     )
 
 
+def _inner_asof_indices(
+    indices: Sequence[int],
+    event_times: Sequence[datetime],
+    settlement_times: Optional[Sequence[datetime]],
+    cutoff: datetime,
+    minimum: int,
+) -> Tuple[List[int], int]:
+    """Filter actual fitting labels at this inner cutoff, not the outer cutoff."""
+    if settlement_times is None:
+        return list(indices), 0  # diagnostic-only: caller records no as-of proof
+    if len(settlement_times) != len(event_times):
+        raise ChronologicalValidationError("SETTLEMENT_TIMESTAMP_ALIGNMENT_INVALID", "Settlement timestamps must align with event times")
+    finals = [parse_utc(t) for t in settlement_times]
+    starts = [parse_utc(t) for t in event_times]
+    if any(final <= start for final, start in zip(finals, starts)):
+        raise ChronologicalValidationError("SETTLEMENT_FINAL_CHRONOLOGY_INVALID", "Final availability must follow event start")
+    cutoff = parse_utc(cutoff)
+    kept = [idx for idx in indices if finals[idx] < cutoff]
+    if len(kept) < minimum:
+        raise ChronologicalValidationError("INSUFFICIENT_INNER_SETTLEMENT_ROWS", f"Only {len(kept)} inner as-of-eligible fit rows")
+    return kept, len(indices) - len(kept)
+
+
 def select_platt_calibrator_nested_chronological(
     stratum_key: str,
     event_times: Sequence[datetime],
@@ -310,6 +333,8 @@ def select_platt_calibrator_nested_chronological(
     l2_grid: Sequence[float] = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5),
     embargo_hours: int = 12,
     inner_train_frac: float = 0.60,
+    *,
+    settlement_times: Optional[Sequence[datetime]] = None,
 ) -> Tuple[PlattCalibratorArtifact, Dict[str, Any]]:
     """Tune sample-size-invariant L2 strictly inside the calibration window via nested chronological CV."""
     n = len(raw_probs)
@@ -326,6 +351,7 @@ def select_platt_calibrator_nested_chronological(
     inner_train_idx = order[:split]
     cutoff = event_times[inner_train_idx[-1]] + timedelta(hours=embargo_hours)
     inner_val_idx = [idx for idx in order[split:] if event_times[idx] >= cutoff]
+    inner_train_idx, held_inner = _inner_asof_indices(inner_train_idx, event_times, settlement_times, cutoff, 10)
     if len(inner_val_idx) < 5:
         raise ChronologicalValidationError(
             "INSUFFICIENT_INNER_VAL_ROWS",
@@ -395,6 +421,9 @@ def select_platt_calibrator_nested_chronological(
     receipt = {
         "selection_method": "NESTED_CHRONOLOGICAL_UNSCALED_L2_GRID_V1",
         "inner_train_rows": len(inner_train_idx),
+        "inner_fit_as_of_utc": cutoff.isoformat(),
+        "inner_settlement_as_of_bound": settlement_times is not None,
+        "inner_late_final_rows_held": held_inner,
         "inner_val_rows": len(inner_val_idx),
         "inner_embargo_hours": embargo_hours,
         "identity_inner_val_log_loss": round(identity_eval.log_loss, 6) if identity_eval.log_loss is not None else None,
@@ -517,6 +546,8 @@ def fit_temperature_calibrator(
     y = np.asarray(outcomes, dtype=float)
     if probs.size == 0 or probs.size != y.size:
         raise ChronologicalValidationError("CALIBRATION_EMPTY_STRATUM", f"Empty or mismatched stratum {stratum_key}")
+    if not np.all(np.isfinite(probs)) or not np.all(np.isfinite(y)):
+        raise ChronologicalValidationError("CALIBRATION_NONFINITE_INPUT", f"Non-finite calibration input in {stratum_key}")
     if np.any((probs < 0.0) | (probs > 1.0)):
         raise ChronologicalValidationError(
             "CALIBRATION_PROBABILITY_OUT_OF_RANGE",
@@ -572,6 +603,8 @@ def fit_beta_calibrator(
     y = np.asarray(outcomes, dtype=float)
     if probs.size == 0 or probs.size != y.size:
         raise ChronologicalValidationError("CALIBRATION_EMPTY_STRATUM", f"Empty or mismatched stratum {stratum_key}")
+    if not np.all(np.isfinite(probs)) or not np.all(np.isfinite(y)):
+        raise ChronologicalValidationError("CALIBRATION_NONFINITE_INPUT", f"Non-finite calibration input in {stratum_key}")
     if np.any((probs < 0.0) | (probs > 1.0)):
         raise ChronologicalValidationError(
             "CALIBRATION_PROBABILITY_OUT_OF_RANGE",
@@ -663,6 +696,7 @@ def compare_binary_calibrator_challengers_nested(
     inner_train_frac: float = 0.60,
     rolling_window: int = 120,
     holdout_previously_evaluated: bool = True,
+    settlement_times: Optional[Sequence[datetime]] = None,
 ) -> Dict[str, Any]:
     """Compare IDENTITY / Platt / nested-L2 Platt / temperature / beta / rolling on inner-val only.
 
@@ -679,6 +713,7 @@ def compare_binary_calibrator_challengers_nested(
     inner_train_idx = order[:split]
     cutoff = event_times[inner_train_idx[-1]] + timedelta(hours=embargo_hours)
     inner_val_idx = [idx for idx in order[split:] if event_times[idx] >= cutoff]
+    inner_train_idx, held_inner = _inner_asof_indices(inner_train_idx, event_times, settlement_times, cutoff, 15)
     if len(inner_val_idx) < 8:
         raise ChronologicalValidationError(
             "INSUFFICIENT_INNER_VAL_ROWS",
@@ -710,6 +745,7 @@ def compare_binary_calibrator_challengers_nested(
         tr_y,
         embargo_hours=embargo_hours,
         inner_train_frac=0.60,
+        settlement_times=([settlement_times[i] for i in inner_train_idx] if settlement_times is not None else None),
     )
     temperature = fit_temperature_calibrator(f"{stratum_key}_TEMP", tr_p, tr_y)
     beta = fit_beta_calibrator(f"{stratum_key}_BETA", tr_p, tr_y, l2_penalty=0.05)
@@ -757,6 +793,9 @@ def compare_binary_calibrator_challengers_nested(
     return {
         "selection_method": "NESTED_CHRONOLOGICAL_BINARY_CHALLENGER_COMPARE_V1",
         "inner_train_rows": len(inner_train_idx),
+        "inner_fit_as_of_utc": cutoff.isoformat(),
+        "inner_settlement_as_of_bound": settlement_times is not None,
+        "inner_late_final_rows_held": held_inner,
         "inner_val_rows": len(inner_val_idx),
         "inner_embargo_hours": embargo_hours,
         "selected_method": best_name,
@@ -764,15 +803,23 @@ def compare_binary_calibrator_challengers_nested(
         "candidates": scored,
         "nested_platt_selection_receipt": nested_receipt,
         "holdout_previously_evaluated": bool(holdout_previously_evaluated),
-        "fresh_holdout_required_for_promotion": True if holdout_previously_evaluated else (not beats_identity),
+        "fresh_holdout_required_for_promotion": True,
         "promotion_blocked_reason": (
             "FRESH_HOLDOUT_REQUIRED"
             if holdout_previously_evaluated
-            else ("SELECTED_DOES_NOT_BEAT_IDENTITY" if not beats_identity else None)
+            else ("SELECTED_DOES_NOT_BEAT_IDENTITY" if not beats_identity else "FRESH_HOLDOUT_REQUIRED")
         ),
         "probability_publishable": False,
         "can_execute": False,
     }
+
+
+def empirical_pit_bounds(sim_draws: np.ndarray, actual: float) -> Tuple[float, float]:
+    """Empirical CDF left limit and value on exact represented score support."""
+    arr = np.asarray(sim_draws, dtype=float)
+    if arr.ndim != 1 or arr.size == 0 or not np.all(np.isfinite(arr)) or not math.isfinite(actual):
+        raise ChronologicalValidationError("HOLDOUT_DISTRIBUTION_INVALID", "Finite nonempty one-dimensional draws and actual required")
+    return float(np.mean(arr < actual)), float(np.mean(arr <= actual))
 
 
 def compute_empirical_crps(sim_draws: np.ndarray, actual: float) -> float:
@@ -845,9 +892,18 @@ def evaluate_holdout_predictions(
         if row.get("is_push", False):
             pushes += 1
             continue
-        p = float(row["calibrated_probability"])
-        lb = float(row["calibrated_lower_bound"])
-        y = float(row["outcome"])
+        try:
+            p = float(row["calibrated_probability"])
+            lb = float(row["calibrated_lower_bound"])
+            y = float(row["outcome"])
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ChronologicalValidationError("HOLDOUT_ROW_INVALID", f"Invalid numeric fields in {stratum}") from exc
+        if not all(math.isfinite(value) for value in (p, lb, y)):
+            raise ChronologicalValidationError("HOLDOUT_NONFINITE_INPUT", f"Non-finite holdout input in {stratum}")
+        if not (0.0 <= lb <= p <= 1.0):
+            raise ChronologicalValidationError("HOLDOUT_PROBABILITY_BOUNDS_INVALID", f"Require 0 <= lower bound <= probability <= 1 in {stratum}")
+        if y not in (0.0, 1.0):
+            raise ChronologicalValidationError("HOLDOUT_NON_BINARY_OUTCOME", f"Binary outcome required in {stratum}")
         probs.append(p)
         lbs.append(lb)
         ys.append(y)
@@ -855,9 +911,8 @@ def evaluate_holdout_predictions(
         actual = row.get("actual_value")
         if draws is not None and actual is not None:
             arr = np.asarray(draws, dtype=float)
+            f_prev, f_curr = empirical_pit_bounds(arr, float(actual))
             crps_vals.append(compute_empirical_crps(arr, float(actual)))
-            f_prev = float(np.mean(arr <= (float(actual) - 1.0)))
-            f_curr = float(np.mean(arr <= float(actual)))
             pits.append(float(np.clip(f_prev + float(rng.random()) * (f_curr - f_prev), 0.0, 1.0)))
 
     eligible = total_eligible if total_eligible is not None else len(predictions)

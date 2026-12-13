@@ -117,6 +117,7 @@ def _evaluate_replay_stratum(
     cal_times = [r["event_dt"] for r in fit_rows]
     cal_p = [float(r[prob_key]) for r in fit_rows]
     cal_y = [float(r[label_key]) for r in fit_rows]
+    cal_finals = ([settlement_final_available_at(r) for r in fit_rows] if missing_final_ts == 0 else None)
 
     platt = fit_platt_calibrator(stratum_prefix, cal_p, cal_y)
     nested_platt, nested_receipt = select_platt_calibrator_nested_chronological(
@@ -125,6 +126,7 @@ def _evaluate_replay_stratum(
         cal_p,
         cal_y,
         embargo_hours=embargo_hours,
+        settlement_times=cal_finals,
     )
 
     raw_eval = [
@@ -215,6 +217,7 @@ def _evaluate_replay_stratum(
             cal_y,
             embargo_hours=embargo_hours,
             holdout_previously_evaluated=True,
+            settlement_times=cal_finals,
         ),
     }
 
