@@ -3,9 +3,8 @@ from __future__ import annotations
 import json
 import pathlib
 from dataclasses import asdict
-from typing import Any, Dict, List
-
-import numpy as np
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Tuple
 
 from v17.nba_chunk2.chronological_validator import (
     CAN_EXECUTE,
@@ -13,6 +12,7 @@ from v17.nba_chunk2.chronological_validator import (
     TERMINAL_AUTHORITY,
     evaluate_holdout_predictions,
     fit_platt_calibrator,
+    parse_utc,
 )
 
 ALL_13_SPORTS: Tuple[str, ...] = (
@@ -21,18 +21,90 @@ ALL_13_SPORTS: Tuple[str, ...] = (
 )
 
 
-def _extract_replay_pairs(payload: Any) -> List[tuple[float, float]]:
-    """Extract (raw_prob, binary_outcome) pairs from real on-disk forward holdout replay files."""
-    rows = payload if isinstance(payload, list) else payload.get("rows") or payload.get("records") or payload.get("predictions") or []
-    pairs: List[tuple[float, float]] = []
-    for r in rows:
+def _extract_chronological_replay_rows(payload: Any) -> List[Dict[str, Any]]:
+    """Extract sorted (event_dt, p_home, y_home, p_selected, y_selected) rows from real holdout replays."""
+    raw_rows = payload if isinstance(payload, list) else payload.get("rows") or []
+    parsed: List[Dict[str, Any]] = []
+    for r in raw_rows:
         if not isinstance(r, dict):
             continue
-        p = next((r[k] for k in ("selected_probability", "raw_probability", "predicted_probability", "model_probability", "prob_home", "probability") if k in r and r[k] is not None), None)
-        y = next((r[k] for k in ("outcome", "selected_won", "hit", "won", "label", "actual_home_win") if k in r and r[k] is not None), None)
-        if p is not None and y is not None:
-            pairs.append((float(p), float(1.0 if y in (True, 1, "1", "WIN") else 0.0)))
-    return pairs
+        probs = r.get("probabilities")
+        outcome = str(r.get("outcome") or "").strip().upper()
+        ts = r.get("event_start_time_utc")
+        if not isinstance(probs, dict) or outcome not in {"HOME", "AWAY"} or not ts:
+            continue
+        if "HOME" not in probs or "AWAY" not in probs:
+            continue
+        p_home = float(probs["HOME"])
+        p_away = float(probs["AWAY"])
+        selected_side = "HOME" if p_home >= p_away else "AWAY"
+        p_selected = p_home if selected_side == "HOME" else p_away
+        parsed.append(
+            {
+                "event_dt": parse_utc(ts),
+                "p_home": p_home,
+                "y_home": 1.0 if outcome == "HOME" else 0.0,
+                "p_selected": p_selected,
+                "y_selected": 1.0 if outcome == selected_side else 0.0,
+            }
+        )
+    parsed.sort(key=lambda item: item["event_dt"])
+    return parsed
+
+
+def _evaluate_replay_stratum(
+    stratum_prefix: str,
+    rows: List[Dict[str, Any]],
+    prob_key: str,
+    label_key: str,
+    embargo_hours: int = 12,
+) -> Dict[str, Any]:
+    split = len(rows) // 2
+    cal_rows = rows[:split]
+    cutoff: datetime = cal_rows[-1]["event_dt"] + timedelta(hours=embargo_hours)
+    ho_rows = [r for r in rows[split:] if r["event_dt"] >= cutoff]
+    embargo_dropped = len(rows[split:]) - len(ho_rows)
+
+    cal_p = [float(r[prob_key]) for r in cal_rows]
+    cal_y = [float(r[label_key]) for r in cal_rows]
+    platt = fit_platt_calibrator(stratum_prefix, cal_p, cal_y)
+
+    raw_eval = [
+        {
+            "calibrated_probability": float(r[prob_key]),
+            "calibrated_lower_bound": max(0.0, float(r[prob_key]) - 0.05),
+            "outcome": float(r[label_key]),
+            "is_push": False,
+        }
+        for r in ho_rows
+    ]
+    cal_eval = []
+    for r in ho_rows:
+        cp, lb, _ = platt.calibrate(float(r[prob_key]))
+        cal_eval.append(
+            {
+                "calibrated_probability": cp,
+                "calibrated_lower_bound": lb,
+                "outcome": float(r[label_key]),
+                "is_push": False,
+            }
+        )
+
+    raw_m = evaluate_holdout_predictions(f"{stratum_prefix}_IDENTITY_RAW", raw_eval)
+    cal_m = evaluate_holdout_predictions(f"{stratum_prefix}_PLATT_CHALLENGER", cal_eval)
+    return {
+        "calibration_rows": len(cal_rows),
+        "embargo_dropped_rows": embargo_dropped,
+        "holdout_rows": len(ho_rows),
+        "calibrator_id": platt.calibrator_id,
+        "platt_slope": platt.slope,
+        "platt_intercept": platt.intercept,
+        "identity_raw_metrics": asdict(raw_m),
+        "platt_challenger_metrics": asdict(cal_m),
+        "brier_delta": round(cal_m.brier_score - raw_m.brier_score, 6),
+        "log_loss_delta": round(cal_m.log_loss - raw_m.log_loss, 6),
+        "ece_delta": round(cal_m.calibration_error_ece - raw_m.calibration_error_ece, 6),
+    }
 
 
 def audit_real_holdout_replays(engine_root: pathlib.Path) -> Dict[str, Any]:
@@ -47,35 +119,19 @@ def audit_real_holdout_replays(engine_root: pathlib.Path) -> Dict[str, Any]:
             out[sport] = {"status": "FILE_MISSING"}
             continue
         raw = json.loads(p.read_text(encoding="utf-8"))
-        pairs = _extract_replay_pairs(raw)
-        if len(pairs) < 20:
-            out[sport] = {"status": "INSUFFICIENT_EXTRACTED_PAIRS", "pair_count": len(pairs), "top_keys": list(raw.keys())[:10]}
+        rows = _extract_chronological_replay_rows(raw)
+        if len(rows) < 20:
+            out[sport] = {"status": "INSUFFICIENT_EXTRACTED_PAIRS", "pair_count": len(rows)}
             continue
-        split = len(pairs) // 2
-        cal_p, cal_y = [x[0] for x in pairs[:split]], [x[1] for x in pairs[:split]]
-        ho_pairs = pairs[split:]
-        platt = fit_platt_calibrator(f"{sport}_REAL_REPLAY", cal_p, cal_y)
-
-        raw_rows = [{"calibrated_probability": pr, "calibrated_lower_bound": max(0.0, pr - 0.05), "outcome": y, "is_push": False} for pr, y in ho_pairs]
-        cal_rows = []
-        for pr, y in ho_pairs:
-            cp, lb, _ = platt.calibrate(pr)
-            cal_rows.append({"calibrated_probability": cp, "calibrated_lower_bound": lb, "outcome": y, "is_push": False})
-
-        raw_m = evaluate_holdout_predictions(f"{sport}_IDENTITY_RAW", raw_rows)
-        cal_m = evaluate_holdout_predictions(f"{sport}_PLATT_CHALLENGER", cal_rows)
         out[sport] = {
+            "status": "REAL_HOLDOUT_REPLAY_AUDITED",
+            "data_provenance_tag": "REAL_REPO_HOLDOUT_REPLAY_NON_SERVING",
             "source_file": rel,
             "existing_calibrator_method": raw.get("binding", {}).get("candidate_calibrator_method"),
             "existing_artifact_version": raw.get("binding", {}).get("model_artifact_version"),
-            "total_replay_rows": len(pairs),
-            "holdout_rows": len(ho_pairs),
-            "challibrator_id": platt.calibrator_id,
-            "identity_raw_metrics": asdict(raw_m),
-            "platt_challenger_metrics": asdict(cal_m),
-            "brier_delta": round(cal_m.brier_score - raw_m.brier_score, 6),
-            "log_loss_delta": round(cal_m.log_loss - raw_m.log_loss, 6),
-            "ece_delta": round(cal_m.calibration_error_ece - raw_m.calibration_error_ece, 6),
+            "total_replay_rows": len(rows),
+            "home_win_audit": _evaluate_replay_stratum(f"{sport}_HOME_WIN", rows, "p_home", "y_home"),
+            "selected_side_audit": _evaluate_replay_stratum(f"{sport}_SELECTED_SIDE", rows, "p_selected", "y_selected"),
         }
     return out
 
