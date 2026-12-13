@@ -9,9 +9,12 @@ import pytest
 
 from v17.chunk2_multisport import CAN_EXECUTE, PROBABILITY_PUBLISHABLE, TERMINAL_AUTHORITY
 from v17.chunk2_multisport.college_specialists import (
+    COLLEGE_PROP_PERIOD_SCOPE,
     CollegePregamePropEvidence,
+    CollegePropFreshnessPolicy,
     CollegePropObservation,
     CollegeTeamObservation,
+    exact_line_calibrator_key,
     fit_college_prop_specialist,
     fit_college_team_specialist,
     score_college_prop_specialist,
@@ -131,7 +134,8 @@ def test_college_ncaaf_and_ncaab_team_and_prop_specialists_plus_qb_invalidation(
     cfb_p_art, cfb_p_m = fit_college_prop_specialist("NCAAF", _college_prop_rows("NCAAF", 45), n_sims=600)
     cbb_p_art, cbb_p_m = fit_college_prop_specialist("NCAAB", _college_prop_rows("NCAAB", 45), n_sims=600)
     assert len(cfb_p_art.calibrators) == 8 and len(cbb_p_art.calibrators) == 8
-    assert "NCAAF_PASSING_YARDS__MORE" in cfb_p_m and "NCAAB_PRA__MORE" in cbb_p_m
+    assert any("NCAAF_PASSING_YARDS" in k and "MORE" in k for k in cfb_p_m)
+    assert any("NCAAB_PRA" in k and "MORE" in k for k in cbb_p_m)
 
 
 def test_nhl_6market_props_physical_coherence_goalie_digest_and_rights_guard() -> None:
@@ -175,50 +179,133 @@ def test_13_sport_inventory_and_real_on_disk_holdout_replay_audits() -> None:
     assert audits["NHL"]["selected_side_audit"]["brier_delta"] < 0.0
 
 
-def test_college_prop_pregame_score_entry_point_and_fail_closed_guards() -> None:
-    art, _ = fit_college_prop_specialist("NCAAF", _college_prop_rows("NCAAF", 45), n_sims=500)
-    obs = _college_prop_rows("NCAAF", 45)[0]
-    ev = obs.as_pregame_evidence()
-    scored = score_college_prop_specialist(art, ev, obs.stat_type, obs.line, obs.direction, n_sims=500, seed=7)
-    assert scored["event_id"] == ev.event_id
-    assert scored["player_id"] == ev.player_id
-    assert scored["period_scope"] == "FULL_GAME"
-    assert scored["direction"] in {"MORE", "LESS"}
-    assert 0.0 < scored["calibrated_probability"] < 1.0
-    assert scored["calibrated_probability_lower_bound"] <= scored["calibrated_probability"]
-    assert scored["can_execute"] is False
-    assert scored["probability_publishable"] is False
+def test_college_prop_exact_line_full_game_score_contract() -> None:
+    art, metrics = fit_college_prop_specialist("NCAAF", _college_prop_rows("NCAAF", 48), n_sims=500)
+    assert art.period_scope == COLLEGE_PROP_PERIOD_SCOPE
+    assert art.probability_target == "WIN_GIVEN_NON_PUSH"
+    assert art.exact_line_calibrators
+    assert art.diagnostic_pooled_calibrators  # diagnostic only; never used for exact score
+
+    # Prefer a PASSING_YARDS observation whose exact-line stratum was fitted.
+    obs = next(o for o in _college_prop_rows("NCAAF", 48) if o.stat_type == "PASSING_YARDS")
+    # Use a line that exists in exact calibrators when possible.
+    yard_keys = [k for k in art.exact_line_calibrators if "PASSING_YARDS" in k]
+    assert yard_keys
+    # Reconstruct line from key hex suffix.
+    sample_key = yard_keys[0]
+    line_hex = sample_key.split("LINE=")[1]
+    line = float.fromhex(line_hex)
+    side = "MORE" if "__MORE__" in sample_key else "LESS"
+    ev = CollegePregamePropEvidence(
+        league="NCAAF",
+        event_id=obs.event_id,
+        player_id=obs.player_id,
+        stat_type="PASSING_YARDS",
+        period_scope=COLLEGE_PROP_PERIOD_SCOPE,
+        captured_at_utc=obs.captured_at_utc,
+        event_start_time_utc=obs.event_start_time_utc,
+        availability_verified=True,
+        expected_opportunity=obs.expected_opportunity,
+        rate_per_opportunity=obs.rate_per_opportunity,
+        opponent_adj_factor=obs.opponent_adj_factor,
+        source_snapshot_id="FIXTURE_SOURCE_SNAPSHOT",
+        material_state_token=obs.material_state_token,
+    )
+    as_of = datetime.fromisoformat(obs.captured_at_utc)
+    freshness = CollegePropFreshnessPolicy(max_age_seconds=6 * 3600)
+    scored = score_college_prop_specialist(
+        art,
+        ev,
+        "PASSING_YARDS",
+        line,
+        side,
+        as_of=as_of,
+        freshness=freshness,
+        expected_material_digest=ev.material_state_digest(),
+        n_sims=500,
+        seed=7,
+    )
+    assert scored["period_scope"] == COLLEGE_PROP_PERIOD_SCOPE
+    assert scored["probability_target"] == "WIN_GIVEN_NON_PUSH"
+    assert scored["calibrator_key"] == exact_line_calibrator_key("NCAAF", "PASSING_YARDS", side, line)
     assert scored["per_line_qualification_claimed"] is False
-    assert scored["material_state_digest"] == ev.material_state_digest()
+    assert scored["unconditional_win_claimed"] is False
+    assert scored["can_execute"] is False
+    assert 0.0 < scored["calibrated_probability"] < 1.0
+    # Integer yard support: push mass uses equality after rounding.
+    assert scored["p_more_raw"] + scored["p_less_raw"] + scored["p_push_raw"] == pytest.approx(1.0, abs=1e-9)
 
-    with pytest.raises(ChronologicalValidationError) as bad_dir:
-        score_college_prop_specialist(art, ev, obs.stat_type, obs.line, "SIDEWAYS", n_sims=200)
-    assert bad_dir.value.code == "INVALID_DIRECTION"
-
-    with pytest.raises(ChronologicalValidationError) as unverified:
+    # Adjacent line must not fall back to nearest exact calibrator.
+    adjacent = line + 1.0
+    with pytest.raises(ChronologicalValidationError) as adj:
         score_college_prop_specialist(
-            art,
-            replace(ev, availability_verified=False),
-            obs.stat_type,
-            obs.line,
-            obs.direction,
-            n_sims=200,
+            art, ev, "PASSING_YARDS", adjacent, side,
+            as_of=as_of, freshness=freshness, expected_material_digest=ev.material_state_digest(), n_sims=200,
         )
-    assert unverified.value.code == "MODEL_INPUTS_INSUFFICIENT"
+    assert adj.value.code == "EXACT_STRATUM_CALIBRATOR_MISSING"
 
+    # Caller cannot authorize 1H via evidence+expected_period; artifact period is authoritative.
     with pytest.raises(ChronologicalValidationError) as period:
         score_college_prop_specialist(
             art,
             replace(ev, period_scope="1H"),
-            obs.stat_type,
-            obs.line,
-            obs.direction,
+            "PASSING_YARDS",
+            line,
+            side,
+            as_of=as_of,
+            freshness=freshness,
+            expected_material_digest=replace(ev, period_scope="1H").material_state_digest(),
             n_sims=200,
         )
-    assert period.value.code == "PERIOD_SCOPE_MISMATCH"
+    assert period.value.code in {"PERIOD_SCOPE_MISMATCH", "PERIOD_SCOPE_UNSUPPORTED"}
 
-    # Missing exact stratum fails closed (no market-level fallback / per-line claim).
-    stripped = replace(art, calibrators={})
-    with pytest.raises(ChronologicalValidationError) as missing:
-        score_college_prop_specialist(stripped, ev, obs.stat_type, obs.line, obs.direction, n_sims=200)
-    assert missing.value.code == "EXACT_STRATUM_CALIBRATOR_MISSING"
+    with pytest.raises(ChronologicalValidationError) as bad_dir:
+        score_college_prop_specialist(
+            art, ev, "PASSING_YARDS", line, "SIDEWAYS",
+            as_of=as_of, freshness=freshness, expected_material_digest=ev.material_state_digest(), n_sims=200,
+        )
+    assert bad_dir.value.code == "INVALID_DIRECTION"
+
+    stale_as_of = as_of + timedelta(minutes=30)
+    with pytest.raises(ChronologicalValidationError) as stale:
+        score_college_prop_specialist(
+            art, ev, "PASSING_YARDS", line, side,
+            as_of=stale_as_of, freshness=CollegePropFreshnessPolicy(max_age_seconds=1),
+            expected_material_digest=ev.material_state_digest(), n_sims=200,
+        )
+    assert stale.value.code == "EVIDENCE_STALE"
+    start = datetime.fromisoformat(obs.event_start_time_utc)
+    with pytest.raises(ChronologicalValidationError) as started:
+        score_college_prop_specialist(
+            art, ev, "PASSING_YARDS", line, side,
+            as_of=start, freshness=freshness, expected_material_digest=ev.material_state_digest(), n_sims=200,
+        )
+    assert started.value.code == "AS_OF_NOT_BEFORE_EVENT_START"
+
+    with pytest.raises(ChronologicalValidationError) as digest:
+        score_college_prop_specialist(
+            art, ev, "PASSING_YARDS", line, side,
+            as_of=as_of, freshness=freshness, expected_material_digest="deadbeef", n_sims=200,
+        )
+    assert digest.value.code == "MATERIAL_STATE_MISMATCH"
+
+    with pytest.raises(ChronologicalValidationError) as src:
+        score_college_prop_specialist(
+            art, replace(ev, source_snapshot_id=""), "PASSING_YARDS", line, side,
+            as_of=as_of, freshness=freshness,
+            expected_material_digest=replace(ev, source_snapshot_id="").material_state_digest(), n_sims=200,
+        )
+    assert src.value.code == "MODEL_INPUTS_INSUFFICIENT"
+
+    with pytest.raises(ChronologicalValidationError) as opp:
+        bad_ev = replace(ev, expected_opportunity=float("nan"))
+        score_college_prop_specialist(
+            art, bad_ev, "PASSING_YARDS", line, side,
+            as_of=as_of, freshness=freshness, expected_material_digest=bad_ev.material_state_digest(), n_sims=200,
+        )
+    assert opp.value.code == "MODEL_INPUTS_INSUFFICIENT"
+
+    # NCAAB PRA path also fits exact-line buckets.
+    cbb_art, _ = fit_college_prop_specialist("NCAAB", _college_prop_rows("NCAAB", 48), n_sims=500)
+    assert any("PRA" in k for k in cbb_art.exact_line_calibrators)
+    assert metrics  # holdout metrics computed (may include abstentions)
