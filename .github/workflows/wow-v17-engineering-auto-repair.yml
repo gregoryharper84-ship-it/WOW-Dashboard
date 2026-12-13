@@ -196,22 +196,17 @@ jobs:
               .mergeable_state == "behind" and (.head.sha | test("^[0-9a-f]{40}$"))' <<<"$detail" >/dev/null; then
               continue
             fi
-            sha=$(jq -r '.head.sha' <<<"$detail")
-            checks=$(gh_read api "/repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100&filter=all")
-            if ! jq -e --arg sha "$sha" '
-              .total_count == (.check_runs | length) and (.check_runs as $runs |
-              [["WOW required-three regression",15368],["WOW governed probability backend",15368],
-               ["WOW additional required regression",15368],["WOW Independent QA exact-head",5245832],
-               ["WOW Release Authority exact-head",5245853]] | all(.[]; . as $expected |
-                ($runs | map(select(.name == $expected[0] and .head_sha == $sha)) | sort_by(.id) | last) as $check |
-                $check.app.id == $expected[1] and $check.status == "completed" and $check.conclusion == "success"))' <<<"$checks" >/dev/null; then
-              continue
-            fi
+            # App exact-replay keep-current must NOT require QA/Release SUCCESS on the
+            # stale behind head. Those checks typically fail because the branch is
+            # behind; requiring them creates a permanent WIP-cap deadlock (#3120-class).
+            # wow-v17-engineering-pr-keep-current already authorizes App-targeted sync
+            # without the five-check gate; fresh CI/QA/Release run after the new head.
+            # Preserve the five-check gate only for ordinary sync-only (expected_head_sha).
             if ! gh workflow run wow-v17-engineering-pr-keep-current.yml --repo "$GITHUB_REPOSITORY" --ref main -f pr_number="$pr_number"; then
               echo "BRANCH_SYNC_HTTP_ERROR:dispatch:#${pr_number} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
-            echo "Keep-current dispatch accepted for #${pr_number}; synchronization not yet verified. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            echo "Keep-current dispatch accepted for #${pr_number}; fresh CI/QA/Release required after sync. can_execute=false" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           done
           # Existing protected candidates may need sync without ordinary auto-merge.
