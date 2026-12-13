@@ -9,10 +9,12 @@ import pytest
 
 from v17.chunk2_multisport import CAN_EXECUTE, PROBABILITY_PUBLISHABLE, TERMINAL_AUTHORITY
 from v17.chunk2_multisport.college_specialists import (
+    CollegePregamePropEvidence,
     CollegePropObservation,
     CollegeTeamObservation,
     fit_college_prop_specialist,
     fit_college_team_specialist,
+    score_college_prop_specialist,
     score_college_team_market,
 )
 from v17.chunk2_multisport.nhl_prop_6market_specialist import (
@@ -171,3 +173,52 @@ def test_13_sport_inventory_and_real_on_disk_holdout_replay_audits() -> None:
     assert audits["NHL"]["status"] == "REAL_HOLDOUT_REPLAY_AUDITED"
     assert audits["NHL"]["total_replay_rows"] == 1226
     assert audits["NHL"]["selected_side_audit"]["brier_delta"] < 0.0
+
+
+def test_college_prop_pregame_score_entry_point_and_fail_closed_guards() -> None:
+    art, _ = fit_college_prop_specialist("NCAAF", _college_prop_rows("NCAAF", 45), n_sims=500)
+    obs = _college_prop_rows("NCAAF", 45)[0]
+    ev = obs.as_pregame_evidence()
+    scored = score_college_prop_specialist(art, ev, obs.stat_type, obs.line, obs.direction, n_sims=500, seed=7)
+    assert scored["event_id"] == ev.event_id
+    assert scored["player_id"] == ev.player_id
+    assert scored["period_scope"] == "FULL_GAME"
+    assert scored["direction"] in {"MORE", "LESS"}
+    assert 0.0 < scored["calibrated_probability"] < 1.0
+    assert scored["calibrated_probability_lower_bound"] <= scored["calibrated_probability"]
+    assert scored["can_execute"] is False
+    assert scored["probability_publishable"] is False
+    assert scored["per_line_qualification_claimed"] is False
+    assert scored["material_state_digest"] == ev.material_state_digest()
+
+    with pytest.raises(ChronologicalValidationError) as bad_dir:
+        score_college_prop_specialist(art, ev, obs.stat_type, obs.line, "SIDEWAYS", n_sims=200)
+    assert bad_dir.value.code == "INVALID_DIRECTION"
+
+    with pytest.raises(ChronologicalValidationError) as unverified:
+        score_college_prop_specialist(
+            art,
+            replace(ev, availability_verified=False),
+            obs.stat_type,
+            obs.line,
+            obs.direction,
+            n_sims=200,
+        )
+    assert unverified.value.code == "MODEL_INPUTS_INSUFFICIENT"
+
+    with pytest.raises(ChronologicalValidationError) as period:
+        score_college_prop_specialist(
+            art,
+            replace(ev, period_scope="1H"),
+            obs.stat_type,
+            obs.line,
+            obs.direction,
+            n_sims=200,
+        )
+    assert period.value.code == "PERIOD_SCOPE_MISMATCH"
+
+    # Missing exact stratum fails closed (no market-level fallback / per-line claim).
+    stripped = replace(art, calibrators={})
+    with pytest.raises(ChronologicalValidationError) as missing:
+        score_college_prop_specialist(stripped, ev, obs.stat_type, obs.line, obs.direction, n_sims=200)
+    assert missing.value.code == "EXACT_STRATUM_CALIBRATOR_MISSING"
