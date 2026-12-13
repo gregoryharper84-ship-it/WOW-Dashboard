@@ -34,3 +34,15 @@ On current on-disk replays, inner-val selection preferred `TEMPERATURE` for NCAA
 - No calibrator certification or publication enablement.
 - No weakening of ECE/Brier acceptance thresholds.
 - No claim that temperature is production-qualified.
+
+## Follow-up — settlement final as-of binding (research review on #3159)
+
+Owner research note: identity+HOME/AWAY settlement guard alone cannot rule out tip-before-split / final-after-fit leakage when splits key on event start.
+
+Added:
+
+- `settlement_final_available_at` / `assert_settlement_final_known_by` / `partition_rows_by_settlement_final_as_of`
+- Replay audit binds fit labels to fold as-of (`cutoff`) when authoritative finals exist; otherwise marks `SETTLEMENT_FINAL_TIMESTAMP_MISSING_DIAGNOSTIC_ONLY` and `chronological_acceptance_eligible=false`
+- Fixtures: timely final passes; earlier-tip/late-final held as `SETTLEMENT_FINAL_NOT_YET_AVAILABLE`
+
+Still non-serving; no chronological acceptance claimed on current on-disk corpora (no final timestamps).
