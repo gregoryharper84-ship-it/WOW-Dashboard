@@ -164,4 +164,10 @@ def test_13_sport_inventory_and_real_on_disk_holdout_replay_audits() -> None:
     assert inv["total_registered_sports"] == 13
     assert set(inv["sports"].keys()) == set(ALL_13_SPORTS)
     assert inv["can_execute"] is False and inv["terminal_authority"] == "V17_TERMINAL_REDUCER"
-    assert "NCAAF" in inv["real_holdout_replay_audits"] and "NHL" in inv["real_holdout_replay_audits"]
+    audits = inv["real_holdout_replay_audits"]
+    assert audits["NCAAF"]["status"] == "REAL_HOLDOUT_REPLAY_AUDITED"
+    assert audits["NCAAF"]["total_replay_rows"] == 801
+    assert audits["NCAAF"]["selected_side_audit"]["ece_delta"] < 0.0
+    assert audits["NHL"]["status"] == "REAL_HOLDOUT_REPLAY_AUDITED"
+    assert audits["NHL"]["total_replay_rows"] == 1226
+    assert audits["NHL"]["selected_side_audit"]["brier_delta"] < 0.0
