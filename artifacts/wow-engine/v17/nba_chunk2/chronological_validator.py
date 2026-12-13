@@ -50,6 +50,46 @@ def assert_pregame_chronology(captured_at: str | datetime, event_start: str | da
     return cap_dt, start_dt
 
 
+def assert_settlement_available(row: Mapping[str, Any], *, settled_outcomes: Sequence[str] = ("HOME", "AWAY")) -> str:
+    """Require an attributable settled binary outcome before calibration consumption.
+
+    Missing/blank official event identity or an unsettled/non-final outcome fails closed.
+    Push/draw/void/unknown labels are rejected for this binary team-event stratum.
+    """
+    event_id = str(row.get("official_event_id") or "").strip()
+    if not event_id:
+        raise ChronologicalValidationError(
+            "SETTLEMENT_EVENT_IDENTITY_MISSING",
+            "official_event_id is required for settlement-gated calibration rows",
+        )
+    outcome = str(row.get("outcome") or "").strip().upper()
+    allowed = {str(x).strip().upper() for x in settled_outcomes}
+    if outcome not in allowed:
+        raise ChronologicalValidationError(
+            "SETTLEMENT_OUTCOME_UNAVAILABLE",
+            f"outcome={outcome!r} is not a settled binary label in {sorted(allowed)}",
+        )
+    return outcome
+
+
+def assert_unique_event_ids(event_ids: Sequence[str]) -> None:
+    """Reject duplicate official event identities inside one calibration corpus."""
+    seen: set[str] = set()
+    for raw in event_ids:
+        eid = str(raw or "").strip()
+        if not eid:
+            raise ChronologicalValidationError(
+                "DUPLICATE_EVENT_IDENTITY_INVALID",
+                "blank official_event_id cannot enter a unique-event corpus",
+            )
+        if eid in seen:
+            raise ChronologicalValidationError(
+                "DUPLICATE_EVENT_IDENTITY",
+                f"official_event_id={eid!r} appears more than once",
+            )
+        seen.add(eid)
+
+
 def canonical_sha256(payload: Any) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
