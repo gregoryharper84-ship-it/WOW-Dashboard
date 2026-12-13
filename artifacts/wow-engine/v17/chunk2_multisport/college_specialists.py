@@ -18,6 +18,7 @@ from v17.nba_chunk2.chronological_validator import (
     HoldoutMetrics,
     PlattCalibratorArtifact,
     assert_pregame_chronology,
+    parse_utc,
     canonical_sha256,
     evaluate_holdout_predictions,
     fit_platt_calibrator,
@@ -219,6 +220,32 @@ def score_college_team_market(
     }
 
 
+COLLEGE_PROP_PERIOD_SCOPE = "FULL_GAME"
+COLLEGE_PROP_PROBABILITY_TARGET = "WIN_GIVEN_NON_PUSH"
+_YARD_MARKETS = frozenset({"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS"})
+
+
+def exact_line_calibrator_key(league: str, market: str, direction: str, line: float) -> str:
+    """Canonical exact-line calibrator identity (never adjacent-line fallback)."""
+    line_f = 0.0 if float(line) == 0.0 else float(line)
+    return f"{str(league).strip().upper()}_{str(market).strip().upper()}__{str(direction).strip().upper()}__LINE={line_f.hex()}"
+
+
+def pooled_calibrator_key(league: str, market: str, direction: str) -> str:
+    return f"{str(league).strip().upper()}_{str(market).strip().upper()}__{str(direction).strip().upper()}"
+
+
+@dataclass(frozen=True)
+class CollegePropFreshnessPolicy:
+    """Caller-declared capture freshness limit for pregame scoring."""
+
+    max_age_seconds: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(float(self.max_age_seconds)) or float(self.max_age_seconds) <= 0.0:
+            raise ChronologicalValidationError("INVALID_FRESHNESS_POLICY", "max_age_seconds must be finite > 0")
+
+
 @dataclass(frozen=True)
 class CollegePregamePropEvidence:
     """Pregame-only college prop inputs. Does not carry settlement/actual values."""
@@ -226,6 +253,7 @@ class CollegePregamePropEvidence:
     league: str
     event_id: str
     player_id: str
+    stat_type: str
     period_scope: str
     captured_at_utc: str
     event_start_time_utc: str
@@ -233,6 +261,7 @@ class CollegePregamePropEvidence:
     expected_opportunity: float
     rate_per_opportunity: float
     opponent_adj_factor: float
+    source_snapshot_id: str
     material_state_token: str = ""
 
     def material_state_digest(self) -> str:
@@ -241,7 +270,9 @@ class CollegePregamePropEvidence:
                 "league": self.league.strip().upper(),
                 "event_id": self.event_id,
                 "player_id": self.player_id,
+                "stat_type": self.stat_type.strip().upper(),
                 "period_scope": self.period_scope.strip().upper(),
+                "source_snapshot_id": self.source_snapshot_id,
                 "material_state_token": self.material_state_token,
                 "expected_opportunity": round(float(self.expected_opportunity), 6),
                 "rate_per_opportunity": round(float(self.rate_per_opportunity), 6),
@@ -249,25 +280,60 @@ class CollegePregamePropEvidence:
             }
         )
 
-    def validate(self, *, expected_league: str, expected_period: str = "FULL_GAME") -> datetime:
+    def validate(
+        self,
+        *,
+        expected_league: str,
+        expected_period: str,
+        expected_stat_type: str,
+        as_of: datetime,
+        freshness: CollegePropFreshnessPolicy,
+        expected_material_digest: str,
+    ) -> datetime:
         lg = self.league.strip().upper()
         if lg != expected_league.strip().upper():
             raise ChronologicalValidationError("LEAGUE_MISMATCH", f"Expected {expected_league}, got {lg}")
         period = self.period_scope.strip().upper()
         if period != expected_period.strip().upper():
             raise ChronologicalValidationError("PERIOD_SCOPE_MISMATCH", f"Expected {expected_period}, got {period}")
-        _, start_dt = assert_pregame_chronology(self.captured_at_utc, self.event_start_time_utc)
-        if not self.availability_verified:
+        if period != COLLEGE_PROP_PERIOD_SCOPE:
+            raise ChronologicalValidationError(
+                "PERIOD_SCOPE_UNSUPPORTED",
+                f"College prop scoring currently supports only {COLLEGE_PROP_PERIOD_SCOPE}",
+            )
+        mkt = self.stat_type.strip().upper()
+        if mkt != expected_stat_type.strip().upper():
+            raise ChronologicalValidationError("STAT_TYPE_MISMATCH", f"Evidence stat {mkt} != requested {expected_stat_type}")
+        if not str(self.source_snapshot_id).strip():
+            raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", "source_snapshot_id is required")
+        if self.availability_verified is not True:
             raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", f"{lg} pregame availability/injury unverified")
+        if not str(self.event_id).strip() or not str(self.player_id).strip():
+            raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", "event_id and player_id are required")
         for name, val in (
             ("expected_opportunity", self.expected_opportunity),
             ("rate_per_opportunity", self.rate_per_opportunity),
             ("opponent_adj_factor", self.opponent_adj_factor),
         ):
-            if not math.isfinite(float(val)) or float(val) <= 0.0:
+            if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
                 raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", f"{name} must be finite > 0")
-        if not str(self.event_id).strip() or not str(self.player_id).strip():
-            raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", "event_id and player_id are required")
+
+        cap_dt, start_dt = assert_pregame_chronology(self.captured_at_utc, self.event_start_time_utc)
+        as_of_utc = parse_utc(as_of)
+        # capture <= as_of < start
+        if cap_dt > as_of_utc:
+            raise ChronologicalValidationError("EVIDENCE_CAPTURE_AFTER_AS_OF", "captured_at must be <= as_of")
+        if not (as_of_utc < start_dt):
+            raise ChronologicalValidationError("AS_OF_NOT_BEFORE_EVENT_START", "as_of must be strictly before event start")
+        age = (as_of_utc - cap_dt).total_seconds()
+        if age > float(freshness.max_age_seconds):
+            raise ChronologicalValidationError("EVIDENCE_STALE", f"capture age {age}s exceeds max_age_seconds={freshness.max_age_seconds}")
+        digest = self.material_state_digest()
+        if digest != str(expected_material_digest):
+            raise ChronologicalValidationError(
+                "MATERIAL_STATE_MISMATCH",
+                "expected independently refreshed material digest does not match evidence digest",
+            )
         return start_dt
 
 
@@ -286,14 +352,16 @@ class CollegePropObservation:
     line: float
     direction: str
     actual_value: float
-    period_scope: str = "FULL_GAME"
+    period_scope: str = COLLEGE_PROP_PERIOD_SCOPE
     material_state_token: str = ""
+    source_snapshot_id: str = "FIXTURE_SOURCE_SNAPSHOT"
 
     def as_pregame_evidence(self) -> CollegePregamePropEvidence:
         return CollegePregamePropEvidence(
             league=self.league,
             event_id=self.event_id,
             player_id=self.player_id,
+            stat_type=self.stat_type,
             period_scope=self.period_scope,
             captured_at_utc=self.captured_at_utc,
             event_start_time_utc=self.event_start_time_utc,
@@ -301,6 +369,7 @@ class CollegePropObservation:
             expected_opportunity=self.expected_opportunity,
             rate_per_opportunity=self.rate_per_opportunity,
             opponent_adj_factor=self.opponent_adj_factor,
+            source_snapshot_id=self.source_snapshot_id,
             material_state_token=self.material_state_token,
         )
 
@@ -310,13 +379,21 @@ class CollegePropArtifact:
     artifact_id: str
     artifact_sha256: str
     league: str
+    period_scope: str
     supported_markets: Tuple[str, ...]
     dispersion_by_market: Dict[str, float]
-    calibrators: Dict[str, PlattCalibratorArtifact]
+    exact_line_calibrators: Dict[str, PlattCalibratorArtifact]
+    diagnostic_pooled_calibrators: Dict[str, PlattCalibratorArtifact]
+    probability_target: str
     data_provenance_tag: str
     can_execute: bool = CAN_EXECUTE
     probability_publishable: bool = PROBABILITY_PUBLISHABLE
     terminal_authority: str = TERMINAL_AUTHORITY
+
+    @property
+    def calibrators(self) -> Dict[str, PlattCalibratorArtifact]:
+        """Backward-compatible alias: exact-line calibrators are authoritative."""
+        return self.exact_line_calibrators
 
 
 def _sim_college_prop(
@@ -332,11 +409,41 @@ def _sim_college_prop(
     rng = np.random.default_rng(seed)
     opp = np.clip(rng.normal(expected_opportunity, max(1.5, expected_opportunity * 0.14), size=n_sims), 0.5, None)
     mu = np.clip(opp * rate_per_opportunity * opponent_adj_factor, 0.05, None)
-    if str(stat_type).upper() in {"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS"}:
+    if str(stat_type).upper() in _YARD_MARKETS:
         sigma = np.maximum(8.0, mu * math.sqrt(max(disp, 0.04)))
         return np.clip(rng.normal(mu, sigma), 0.0, None)
     r = 1.0 / max(disp, 0.02)
     return nbinom.rvs(r, r / (r + mu), random_state=rng).astype(float)
+
+
+def _exact_path_draws(stat_type: str, draws: np.ndarray) -> np.ndarray:
+    """Exact-path draw support: yard markets use official integer yards."""
+    arr = np.asarray(draws, dtype=float)
+    if arr.ndim != 1 or arr.size == 0 or not np.all(np.isfinite(arr)):
+        raise ChronologicalValidationError("HOLDOUT_DISTRIBUTION_INVALID", "Finite nonempty draws required")
+    if str(stat_type).upper() in _YARD_MARKETS:
+        # Negative-yard clipping remains a research model limitation upstream of rounding.
+        return np.rint(np.clip(arr, 0.0, None))
+    return arr
+
+
+def _three_way_mass(draws: np.ndarray, line: float) -> Tuple[float, float, float]:
+    line_f = float(line)
+    if not math.isfinite(line_f):
+        raise ChronologicalValidationError("INVALID_LINE", f"Line must be finite, got {line!r}")
+    p_more = float(np.mean(draws > line_f))
+    p_less = float(np.mean(draws < line_f))
+    p_push = float(np.mean(draws == line_f))
+    if not all(math.isfinite(v) for v in (p_more, p_less, p_push)):
+        raise ChronologicalValidationError("MODEL_OUTPUT_INVALID", "Non-finite three-way probability mass")
+    if (p_more + p_less) <= 0.0:
+        raise ChronologicalValidationError("MODEL_OUTPUT_INVALID", "p_more + p_less must be > 0 for WIN_GIVEN_NON_PUSH")
+    return p_more, p_less, p_push
+
+
+def _win_given_non_push_raw(side: str, p_more: float, p_less: float) -> float:
+    denom = p_more + p_less
+    return (p_more if side == "MORE" else p_less) / denom
 
 
 def fit_college_prop_specialist(
@@ -355,8 +462,13 @@ def fit_college_prop_specialist(
     for o in observations:
         if o.league.strip().upper() != lg or o.stat_type.strip().upper() not in allowed:
             raise ChronologicalValidationError("UNSUPPORTED_COLLEGE_PROP", f"{o.league}:{o.stat_type}")
+        if o.period_scope.strip().upper() != COLLEGE_PROP_PERIOD_SCOPE:
+            raise ChronologicalValidationError(
+                "PERIOD_SCOPE_UNSUPPORTED",
+                f"Fitting requires {COLLEGE_PROP_PERIOD_SCOPE}, got {o.period_scope!r}",
+            )
         _, sdt = assert_pregame_chronology(o.captured_at_utc, o.event_start_time_utc)
-        if not o.availability_verified:
+        if o.availability_verified is not True:
             raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", "Availability unverified")
         times[id(o)] = sdt
 
@@ -370,44 +482,115 @@ def fit_college_prop_specialist(
         else:
             disp[mkt] = 0.12
 
-    buckets: Dict[str, Tuple[List[float], List[float]]] = {}
+    exact_buckets: Dict[str, Tuple[List[float], List[float]]] = {}
+    pooled_buckets: Dict[str, Tuple[List[float], List[float]]] = {}
     for idx, o in enumerate(cal):
-        if abs(o.actual_value - o.line) < 1e-9:
-            continue
         mkt, side = o.stat_type.upper(), o.direction.upper()
-        draws = _sim_college_prop(stat_type=mkt, expected_opportunity=o.expected_opportunity, rate_per_opportunity=o.rate_per_opportunity, opponent_adj_factor=o.opponent_adj_factor, disp=disp[mkt], n_sims=n_sims, seed=seed + idx)
-        raw_p = float(np.mean(draws > o.line)) if side == "MORE" else float(np.mean(draws < o.line))
-        y = 1.0 if ((side == "MORE" and o.actual_value > o.line) or (side == "LESS" and o.actual_value < o.line)) else 0.0
-        buckets.setdefault(f"{lg}_{mkt}__{side}", ([], []))
-        buckets[f"{lg}_{mkt}__{side}"][0].append(raw_p)
-        buckets[f"{lg}_{mkt}__{side}"][1].append(y)
+        if side not in {"MORE", "LESS"}:
+            raise ChronologicalValidationError("INVALID_DIRECTION", f"Direction must be MORE or LESS, got {o.direction!r}")
+        draws = _exact_path_draws(
+            mkt,
+            _sim_college_prop(
+                stat_type=mkt,
+                expected_opportunity=o.expected_opportunity,
+                rate_per_opportunity=o.rate_per_opportunity,
+                opponent_adj_factor=o.opponent_adj_factor,
+                disp=disp[mkt],
+                n_sims=n_sims,
+                seed=seed + idx,
+            ),
+        )
+        p_more, p_less, _p_push = _three_way_mass(draws, o.line)
+        raw_p = _win_given_non_push_raw(side, p_more, p_less)
+        # Exact-line calibrators: calibration rows only, non-push labels only.
+        if abs(float(o.actual_value) - float(o.line)) >= 1e-9:
+            y = 1.0 if ((side == "MORE" and o.actual_value > o.line) or (side == "LESS" and o.actual_value < o.line)) else 0.0
+            ek = exact_line_calibrator_key(lg, mkt, side, o.line)
+            exact_buckets.setdefault(ek, ([], []))
+            exact_buckets[ek][0].append(raw_p)
+            exact_buckets[ek][1].append(y)
+            pk = pooled_calibrator_key(lg, mkt, side)
+            pooled_buckets.setdefault(pk, ([], []))
+            pooled_buckets[pk][0].append(raw_p)
+            pooled_buckets[pk][1].append(y)
 
-    cals = {k: fit_platt_calibrator(k, ps, ys) for k, (ps, ys) in sorted(buckets.items())}
-    body = {"league": lg, "markets": sorted(allowed), "dispersion": disp, "cals": {k: v.calibrator_sha256 for k, v in cals.items()}}
+    exact_cals = {k: fit_platt_calibrator(k, ps, ys) for k, (ps, ys) in sorted(exact_buckets.items()) if len(ps) >= 2}
+    pooled_cals = {k: fit_platt_calibrator(f"DIAG_{k}", ps, ys) for k, (ps, ys) in sorted(pooled_buckets.items()) if len(ps) >= 2}
+    body = {
+        "league": lg,
+        "period_scope": COLLEGE_PROP_PERIOD_SCOPE,
+        "probability_target": COLLEGE_PROP_PROBABILITY_TARGET,
+        "markets": sorted(allowed),
+        "dispersion": disp,
+        "exact_line_cals": {k: v.calibrator_sha256 for k, v in exact_cals.items()},
+        "diagnostic_pooled_cals": {k: v.calibrator_sha256 for k, v in pooled_cals.items()},
+    }
     sha = canonical_sha256(body)
     art = CollegePropArtifact(
-        artifact_id=f"{lg}_PROP_SPECIALIST_V1_{sha[:12]}", artifact_sha256=sha, league=lg,
-        supported_markets=tuple(sorted(allowed)), dispersion_by_market=disp, calibrators=cals,
+        artifact_id=f"{lg}_PROP_SPECIALIST_V1_{sha[:12]}",
+        artifact_sha256=sha,
+        league=lg,
+        period_scope=COLLEGE_PROP_PERIOD_SCOPE,
+        supported_markets=tuple(sorted(allowed)),
+        dispersion_by_market=disp,
+        exact_line_calibrators=exact_cals,
+        diagnostic_pooled_calibrators=pooled_cals,
+        probability_target=COLLEGE_PROP_PROBABILITY_TARGET,
         data_provenance_tag=data_provenance_tag,
     )
 
     ho_b: Dict[str, List[Dict[str, Any]]] = {}
     for idx, o in enumerate(ho):
         mkt, side = o.stat_type.upper(), o.direction.upper()
-        stratum = f"{lg}_{mkt}__{side}"
-        pred = score_college_prop_specialist(
-            art, o.as_pregame_evidence(), o.stat_type, o.line, o.direction, n_sims=n_sims, seed=seed + 5000 + idx
+        ev = o.as_pregame_evidence()
+        as_of = parse_utc(o.captured_at_utc)  # fixture: capture instant as scoring as_of
+        freshness = CollegePropFreshnessPolicy(max_age_seconds=6 * 3600)
+        try:
+            pred = score_college_prop_specialist(
+                art,
+                ev,
+                o.stat_type,
+                o.line,
+                o.direction,
+                as_of=as_of,
+                freshness=freshness,
+                expected_material_digest=ev.material_state_digest(),
+                n_sims=n_sims,
+                seed=seed + 5000 + idx,
+            )
+        except ChronologicalValidationError as exc:
+            if exc.code == "EXACT_STRATUM_CALIBRATOR_MISSING":
+                ho_b.setdefault(exact_line_calibrator_key(lg, mkt, side, o.line), []).append(
+                    {
+                        "calibrated_probability": 0.5,
+                        "calibrated_lower_bound": 0.0,
+                        "outcome": 0.0,
+                        "is_push": False,
+                        "abstained": True,
+                        "actual_value": o.actual_value,
+                    }
+                )
+                continue
+            raise
+        is_push = abs(float(o.actual_value) - float(o.line)) < 1e-9
+        key = exact_line_calibrator_key(lg, mkt, side, o.line)
+        ho_b.setdefault(key, []).append(
+            {
+                "calibrated_probability": pred["calibrated_probability"],
+                "calibrated_lower_bound": pred["calibrated_probability_lower_bound"],
+                "outcome": (
+                    1.0
+                    if (not is_push and ((side == "MORE" and o.actual_value > o.line) or (side == "LESS" and o.actual_value < o.line)))
+                    else 0.0
+                ),
+                "is_push": is_push,
+                "abstained": False,
+                "sim_draws": pred["_sim_draws"],
+                "actual_value": o.actual_value,
+            }
         )
-        ho_b.setdefault(stratum, []).append({
-            "calibrated_probability": pred["calibrated_probability"],
-            "calibrated_lower_bound": pred["calibrated_probability_lower_bound"],
-            "outcome": 1.0 if ((side == "MORE" and o.actual_value > o.line) or (side == "LESS" and o.actual_value < o.line)) else 0.0,
-            "is_push": abs(o.actual_value - o.line) < 1e-9,
-            "abstained": False,
-            "sim_draws": pred["_sim_draws"],
-            "actual_value": o.actual_value,
-        })
     return art, {k: evaluate_holdout_predictions(k, v) for k, v in sorted(ho_b.items())}
+
 
 def score_college_prop_specialist(
     artifact: CollegePropArtifact,
@@ -416,63 +599,77 @@ def score_college_prop_specialist(
     line: float,
     direction: str,
     *,
+    as_of: datetime,
+    freshness: CollegePropFreshnessPolicy,
+    expected_material_digest: str,
     n_sims: int = 2000,
     seed: int = 42,
-    expected_period: str = "FULL_GAME",
 ) -> Dict[str, Any]:
-    """Pregame-only college prop inference from a fitted artifact (non-serving).
+    """Pregame-only college prop inference from a fitted FULL_GAME artifact (non-serving).
 
-    Requires exact event/player/market/period/line/direction binding, evidence
-    freshness via strict pregame chronology, availability verification, and an
-    exact (market, direction) calibrator stratum. Does not claim per-line
-    qualification beyond that unpooled stratum. Push is reported separately;
-    void/unavailable inputs fail closed.
+    Uses exact-line WIN_GIVEN_NON_PUSH calibrators only. Pooled calibrators are diagnostic
+    and never substitute for a missing exact-line stratum. Caller-controlled period overrides
+    are rejected; artifact.period_scope is authoritative.
     """
     lg = artifact.league.strip().upper()
-    evidence.validate(expected_league=lg, expected_period=expected_period)
+    if artifact.period_scope != COLLEGE_PROP_PERIOD_SCOPE:
+        raise ChronologicalValidationError("PERIOD_SCOPE_UNSUPPORTED", f"Artifact period_scope must be {COLLEGE_PROP_PERIOD_SCOPE}")
+    if artifact.probability_target != COLLEGE_PROP_PROBABILITY_TARGET:
+        raise ChronologicalValidationError("PROBABILITY_TARGET_UNSUPPORTED", f"Unsupported target {artifact.probability_target}")
+
     mkt = str(stat_type or "").strip().upper()
     side = str(direction or "").strip().upper()
-    allowed = set(artifact.supported_markets)
-    if mkt not in allowed:
+    evidence.validate(
+        expected_league=lg,
+        expected_period=artifact.period_scope,
+        expected_stat_type=mkt,
+        as_of=as_of,
+        freshness=freshness,
+        expected_material_digest=expected_material_digest,
+    )
+    if mkt not in set(artifact.supported_markets):
         raise ChronologicalValidationError("COLLEGE_PROP_UNSUPPORTED_MARKET", f"Unsupported {stat_type!r} for {lg}")
     if side not in {"MORE", "LESS"}:
         raise ChronologicalValidationError("INVALID_DIRECTION", f"Direction must be MORE or LESS, got {direction!r}")
     if not math.isfinite(float(line)):
         raise ChronologicalValidationError("INVALID_LINE", f"Line must be finite, got {line!r}")
-    # Exact-line void/push semantics: non-finite lines already rejected; identity
-    # push is measured from draws. Missing strata fail closed (no market-level fallback).
-    stratum = f"{lg}_{mkt}__{side}"
-    if stratum not in artifact.calibrators:
-        raise ChronologicalValidationError("EXACT_STRATUM_CALIBRATOR_MISSING", f"Missing {stratum}")
     if mkt not in artifact.dispersion_by_market:
         raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", f"Missing dispersion for {mkt}")
 
-    draws = _sim_college_prop(
-        stat_type=mkt,
-        expected_opportunity=float(evidence.expected_opportunity),
-        rate_per_opportunity=float(evidence.rate_per_opportunity),
-        opponent_adj_factor=float(evidence.opponent_adj_factor),
-        disp=float(artifact.dispersion_by_market[mkt]),
-        n_sims=n_sims,
-        seed=seed,
+    stratum = exact_line_calibrator_key(lg, mkt, side, line)
+    if stratum not in artifact.exact_line_calibrators:
+        raise ChronologicalValidationError("EXACT_STRATUM_CALIBRATOR_MISSING", f"Missing exact-line calibrator {stratum}")
+
+    draws = _exact_path_draws(
+        mkt,
+        _sim_college_prop(
+            stat_type=mkt,
+            expected_opportunity=float(evidence.expected_opportunity),
+            rate_per_opportunity=float(evidence.rate_per_opportunity),
+            opponent_adj_factor=float(evidence.opponent_adj_factor),
+            disp=float(artifact.dispersion_by_market[mkt]),
+            n_sims=n_sims,
+            seed=seed,
+        ),
     )
-    p_more = float(np.mean(draws > float(line)))
-    p_push = float(np.mean(np.abs(draws - float(line)) < 1e-9))
-    p_less = float(np.mean(draws < float(line)))
-    raw_p = p_more if side == "MORE" else p_less
-    cp, lb, ub = artifact.calibrators[stratum].calibrate(raw_p)
+    p_more, p_less, p_push = _three_way_mass(draws, line)
+    raw_p = _win_given_non_push_raw(side, p_more, p_less)
+    cp, lb, ub = artifact.exact_line_calibrators[stratum].calibrate(raw_p)
     return {
         "sport": lg,
         "event_id": evidence.event_id,
         "player_id": evidence.player_id,
         "stat_type": mkt,
-        "period_scope": evidence.period_scope.strip().upper(),
+        "period_scope": artifact.period_scope,
         "line": float(line),
         "direction": side,
         "artifact_id": artifact.artifact_id,
         "artifact_sha256": artifact.artifact_sha256,
-        "calibrator_id": artifact.calibrators[stratum].calibrator_id,
+        "calibrator_id": artifact.exact_line_calibrators[stratum].calibrator_id,
+        "calibrator_key": stratum,
+        "probability_target": artifact.probability_target,
         "material_state_digest": evidence.material_state_digest(),
+        "source_snapshot_id": evidence.source_snapshot_id,
         "raw_probability": raw_p,
         "p_more_raw": p_more,
         "p_push_raw": p_push,
@@ -484,5 +681,6 @@ def score_college_prop_specialist(
         "probability_publishable": PROBABILITY_PUBLISHABLE,
         "terminal_authority": TERMINAL_AUTHORITY,
         "per_line_qualification_claimed": False,
+        "unconditional_win_claimed": False,
         "_sim_draws": draws,
     }
