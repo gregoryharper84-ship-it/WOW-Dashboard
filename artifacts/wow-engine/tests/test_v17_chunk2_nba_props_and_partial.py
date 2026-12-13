@@ -329,3 +329,59 @@ def test_partial_game_1q_and_1h_team_and_prop_models_and_no_full_game_substituti
     with pytest.raises(ChronologicalValidationError) as exc_prop_cross:
         score_partial_game_player_prop(q1_prop_art, "1H", h1_prop_obs[-1])
     assert exc_prop_cross.value.code == "PARTIAL_GAME_PERIOD_MISMATCH"
+
+
+def test_chunk3_validator_rejects_bad_probs_nonbinary_labels_failed_optimizer_and_empty_holdouts(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from v17.nba_chunk2 import chronological_validator as cv
+
+    with pytest.raises(ChronologicalValidationError) as exc_lo:
+        cv.fit_platt_calibrator("BAD_PROB_LO", [-0.05, 0.6], [0.0, 1.0])
+    assert exc_lo.value.code == "CALIBRATION_PROBABILITY_OUT_OF_RANGE"
+
+    with pytest.raises(ChronologicalValidationError) as exc_hi:
+        cv.fit_platt_calibrator("BAD_PROB_HI", [0.4, 1.05], [0.0, 1.0])
+    assert exc_hi.value.code == "CALIBRATION_PROBABILITY_OUT_OF_RANGE"
+
+    with pytest.raises(ChronologicalValidationError) as exc_lbl:
+        cv.fit_platt_calibrator("BAD_LABEL", [0.4, 0.6], [0.0, 0.5])
+    assert exc_lbl.value.code == "CALIBRATION_NON_BINARY_OUTCOME"
+
+    empty_m = cv.evaluate_holdout_predictions("EMPTY_HOLDOUT", [])
+    assert empty_m.metrics_valid is False
+    assert empty_m.brier_score is None
+    assert empty_m.log_loss is None
+    assert empty_m.calibration_error_ece is None
+    assert empty_m.coverage == 0.0
+
+    push_only_m = cv.evaluate_holdout_predictions(
+        "PUSH_ONLY",
+        [{"calibrated_probability": 0.55, "calibrated_lower_bound": 0.45, "outcome": 0.0, "is_push": True}],
+    )
+    assert push_only_m.metrics_valid is False
+    assert push_only_m.brier_score is None
+
+    monkeypatch.setattr(
+        cv,
+        "minimize",
+        lambda *args, **kwargs: SimpleNamespace(success=False, x=np.array([1.0, 0.0]), message="forced failure"),
+    )
+    with pytest.raises(ChronologicalValidationError) as exc_opt:
+        cv.fit_platt_calibrator("OPT_FAIL", [0.3, 0.7, 0.6, 0.4], [0.0, 1.0, 1.0, 0.0])
+    assert exc_opt.value.code == "CALIBRATION_OPTIMIZER_FAILED"
+
+
+def test_chunk3_nested_chronological_l2_selection_is_scale_consistent() -> None:
+    from v17.nba_chunk2.chronological_validator import select_platt_calibrator_nested_chronological
+
+    rng = np.random.default_rng(1234)
+    base_dt = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    times = [base_dt + timedelta(days=i) for i in range(60)]
+    probs = list(np.clip(rng.uniform(0.35, 0.75, size=60), 0.05, 0.95))
+    outcomes = [float(rng.random() < p) for p in probs]
+
+    cal, receipt = select_platt_calibrator_nested_chronological("SYNTH_NESTED", times, probs, outcomes)
+    assert cal.normalize_l2_by_n is False
+    assert receipt["inner_train_rows"] >= 10
+    assert receipt["inner_val_rows"] >= 5
+    assert receipt["selected_l2_unscaled"] in (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5)
