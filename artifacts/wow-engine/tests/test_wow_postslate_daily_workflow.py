@@ -400,7 +400,7 @@ class TestPostSlateReviewFindingFixes(unittest.TestCase):
     def _stage_gh_artifact(self, root, *, run_age_h=1.0, art_age_h=1.0, recorded_age_h=1.0,
                            extra_members=None, leagues=("NBA",), run_id=555, art_id=777):
         now = datetime.now(timezone.utc)
-        rescored = "Player,New_Status\nP0,WATCH\n".encode()
+        rescored = ("Player,New_Status\n" + "".join(f"P{i},WATCH\n" for i in range(len(leagues)))).encode()
         board = _board_csv(leagues).encode()
         manifest = {
             "can_execute": False,
@@ -531,8 +531,8 @@ class TestPostSlateReviewFindingFixes(unittest.TestCase):
 
     def test_staged_slate_with_matching_review_board_is_graded(self):
         root = self._root()
-        (root / SLATES_REL / "PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv").write_text("Player\nA\n", encoding="utf-8")
-        (root / SLATES_REL / "PrizePicks_PRA_Review_2026-12-11_12.csv").write_text(_board_csv(["NBA"]), encoding="utf-8")
+        (root / SLATES_REL / "PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv").write_text("Player\nP0\n", encoding="utf-8")
+        (root / SLATES_REL / "PrizePicks_PRA_Review_2026-12-11_12_FINAL.csv".replace("_FINAL", "")).write_text(_board_csv(["NBA"]), encoding="utf-8")
         r = self._run(root, with_gh=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = self._out(root)
@@ -585,6 +585,114 @@ class TestPostSlateReviewFindingFixes(unittest.TestCase):
         r = self._run(root)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("has_slate=true", self._out(root))
+
+    # --- mixed-board filter (Codex P2 comment 4900803114) ------------------------------------
+    def test_mixed_board_filters_unsupported_rows_and_records_accounting(self):
+        root = self._root()
+        rescored_rel = f"{SLATES_REL}/PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv"
+        board_rel = f"{SLATES_REL}/PrizePicks_PRA_Review_2026-12-11_12.csv"
+        board_csv = (
+            "Matchup,Player,League,Market,ESPN target event ID\n"
+            "A@B,Keep NBA PRA,NBA,PRA,401001\n"
+            "A@B,Drop NBA Points,NBA,POINTS,401001\n"
+            "C@D,Drop NFL Rec,NFL,RECEPTIONS,501002\n"
+        )
+        rescored_csv = (
+            "Matchup,Player,Market,New_Status\n"
+            "A@B,Keep NBA PRA,PRA,WATCH\n"
+            "A@B,Drop NBA Points,POINTS,WATCH\n"
+            "C@D,Drop NFL Rec,RECEPTIONS,HOLD\n"
+        )
+        (root / board_rel).write_text(board_csv, encoding="utf-8")
+        (root / rescored_rel).write_text(rescored_csv, encoding="utf-8")
+        orig_board_sha, orig_res_sha = _sha(board_csv.encode()), _sha(rescored_csv.encode())
+
+        r = self._run(root, with_gh=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = dict(line.split("=", 1) for line in self._out(root).splitlines() if "=" in line)
+        self.assertEqual(out["has_slate"], "true")
+        f_res, f_raw = Path(out["rescored_csv"]), Path(out["raw_board_csv"])
+        filt_dir = (root / "runner_temp" / "postslate_filtered").resolve()
+        self.assertEqual(f_res.resolve().parent, filt_dir)
+        self.assertEqual(f_raw.resolve().parent, filt_dir)
+        self.assertEqual(out["original_rescored_csv"], rescored_rel)
+        self.assertEqual(out["original_raw_board_csv"], board_rel)
+
+        fr = pd.read_csv(f_raw, dtype=str)
+        fs = pd.read_csv(f_res, dtype=str)
+        self.assertEqual(fr["Player"].tolist(), ["Keep NBA PRA"])
+        self.assertEqual(fs["Player"].tolist(), ["Keep NBA PRA"])
+        self.assertEqual(fr["ESPN target event ID"].tolist(), ["401001"])
+        # originals never mutated
+        self.assertEqual(_sha((root / board_rel).read_bytes()), orig_board_sha)
+        self.assertEqual(_sha((root / rescored_rel).read_bytes()), orig_res_sha)
+
+        acct = json.loads(Path(out["filter_accounting_json"]).read_text(encoding="utf-8"))
+        self.assertEqual(acct["kept_supported_rows"], 1)
+        self.assertEqual(acct["dropped_unsupported_rows"], 2)
+        self.assertEqual(acct["dropped_breakdown"]["by_league_market"], {"NBA/POINTS": 1, "NFL/RECEPTIONS": 1})
+        self.assertEqual(acct["dropped_breakdown"]["missing_event_id"], 0)
+        self.assertEqual(acct["rescored_kept_rows"], 1)
+        self.assertEqual(acct["rescored_dropped_rows"], 2)
+
+        # Stage 2 records BOTH original digests, filtered digests and accounting in manifest + step summary
+        stage2 = _dedent_block(next(b for b in _extract_run_blocks(self.raw) if "POSTSLATE_MANIFEST_WRITTEN" in b))
+        od = root / "out"
+        od.mkdir()
+        (od / "rows.csv").write_text("Player,Settlement\nA,WIN\n", encoding="utf-8")
+        (od / "summary.json").write_text(json.dumps({"can_execute": False}), encoding="utf-8")
+        env = {
+            **os.environ,
+            "SOURCE_KIND": "repo_staged_slate",
+            "PREGAME_ARTIFACT_ID": "",
+            "RESCORED_CSV": out["rescored_csv"],
+            "RAW_BOARD_CSV": out["raw_board_csv"],
+            "ORIGINAL_RESCORED_CSV": out["original_rescored_csv"],
+            "ORIGINAL_RAW_BOARD_CSV": out["original_raw_board_csv"],
+            "FILTER_ACCOUNTING_JSON": out["filter_accounting_json"],
+            "OUT_DIR": str(od),
+            "OUT_ROWS": str(od / "rows.csv"),
+            "OUT_SUMMARY": str(od / "summary.json"),
+            "GITHUB_STEP_SUMMARY": str(root / "s2_summary.md"),
+        }
+        r2 = subprocess.run(["bash", "-c", stage2], cwd=str(root), env=env, capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        man = json.loads((od / "postslate_sha256_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(man["rescored_csv_sha256"], orig_res_sha)
+        self.assertEqual(man["raw_board_csv_sha256"], orig_board_sha)
+        self.assertEqual(man["filtered_rescored_csv_sha256"], _sha(f_res.read_bytes()))
+        self.assertEqual(man["filtered_raw_board_csv_sha256"], _sha(f_raw.read_bytes()))
+        self.assertNotEqual(man["filtered_raw_board_csv_sha256"], man["raw_board_csv_sha256"])
+        self.assertEqual(man["filter_accounting"]["kept_supported_rows"], 1)
+        self.assertEqual(man["filter_accounting"]["dropped_unsupported_rows"], 2)
+        self.assertFalse(man["can_execute"])
+        self.assertFalse(man["production_change"])
+        summ = (root / "s2_summary.md").read_text(encoding="utf-8")
+        self.assertIn("kept `1`, dropped `2`", summ)
+        self.assertIn("NBA/POINTS", summ)
+        self.assertIn("NFL/RECEPTIONS", summ)
+
+    def test_filter_counts_missing_event_id_and_zero_kept_after_filter_skips(self):
+        root = self._root()
+        (root / SLATES_REL / "PrizePicks_PRA_Rescored_2026-12-11_12_FINAL.csv").write_text("Player\nP0\nP1\n", encoding="utf-8")
+        (root / SLATES_REL / "PrizePicks_PRA_Review_2026-12-11_12.csv").write_text(
+            "Player,League,Market,ESPN target event ID\nP0,NBA,PRA,\nP1,NHL,PRA,9\n", encoding="utf-8")
+        r = self._run(root, with_gh=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("POSTSLATE_UNSUPPORTED_SPORT_MARKET_SKIPPED", r.stdout)
+        self.assertIn("has_slate=false", self._out(root))
+        rq = self._run(root, require="true", with_gh=False)
+        self.assertNotEqual(rq.returncode, 0)
+        self.assertIn("POSTSLATE_UNSUPPORTED_SPORT_MARKET", rq.stderr)
+        # missing-event-id breakdown recorded when at least one row survives
+        (root / SLATES_REL / "PrizePicks_PRA_Review_2026-12-11_12.csv").write_text(
+            "Player,League,Market,ESPN target event ID\nP0,NBA,PRA,\nP1,CBB,PRA,9\n", encoding="utf-8")
+        r2 = self._run(root, with_gh=False)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        acct_path = next(l.split("=", 1)[1] for l in self._out(root).splitlines() if l.startswith("filter_accounting_json="))
+        acct = json.loads(Path(acct_path).read_text(encoding="utf-8"))
+        self.assertEqual(acct["kept_supported_rows"], 1)
+        self.assertEqual(acct["dropped_breakdown"], {"by_league_market": {"NBA/PRA": 1}, "missing_event_id": 1})
 
     # --- static contract ------------------------------------------------------------------
     def test_workflow_contract_static_checks(self):

@@ -256,19 +256,66 @@ jobs:
               spec.loader.exec_module(mod)
               return frozenset(k for k, v in mod.ESPN_SPORT_PATHS.items() if str(v).startswith("basketball/"))
 
-          def count_supported_rows(raw_board_path: str) -> int:
-              df = pd.read_csv(raw_board_path)
-              if "League" not in df.columns or "ESPN target event ID" not in df.columns:
-                  return 0
-              leagues = load_supported_leagues()
-              lg_ok = df["League"].astype(str).str.strip().str.upper().isin(leagues)
-              ev = df["ESPN target event ID"].astype(str).str.strip()
-              ev_ok = ev.ne("") & ev.str.lower().ne("nan")
+          def _norm_market(df) -> "pd.Series":
               if "Market" in df.columns:
-                  mk_ok = df["Market"].astype(str).str.strip().str.upper().eq("PRA")
-              else:
-                  mk_ok = True
-              return int((lg_ok & ev_ok & mk_ok).sum())
+                  return df["Market"].astype(str).str.strip().str.upper()
+              return pd.Series(["PRA"] * len(df), index=df.index)
+
+          def filter_supported(raw_board_path: str, rescored_path: str, out_dir: Path) -> dict:
+              """Write filtered copies (never mutating originals) keeping only supported basketball PRA rows
+              that have a valid ESPN event id, and return row accounting."""
+              leagues = load_supported_leagues()
+              raw_df = pd.read_csv(raw_board_path, dtype=str, keep_default_na=False)
+              res_df = pd.read_csv(rescored_path, dtype=str, keep_default_na=False)
+              acct = {
+                  "supported_leagues": sorted(leagues),
+                  "kept_supported_rows": 0,
+                  "dropped_unsupported_rows": 0,
+                  "dropped_breakdown": {"by_league_market": {}, "missing_event_id": 0},
+                  "rescored_kept_rows": 0,
+                  "rescored_dropped_rows": 0,
+              }
+              if "League" not in raw_df.columns or "ESPN target event ID" not in raw_df.columns:
+                  acct["dropped_unsupported_rows"] = int(len(raw_df))
+                  acct["dropped_breakdown"]["missing_event_id"] = int(len(raw_df))
+                  return acct
+              league = raw_df["League"].str.strip().str.upper()
+              market = _norm_market(raw_df)
+              ev = raw_df["ESPN target event ID"].str.strip()
+              ev_ok = ev.ne("") & ev.str.lower().ne("nan")
+              keep = league.isin(leagues) & market.eq("PRA") & ev_ok
+              by_lm: dict = {}
+              for lg, mk in zip(league[~keep], market[~keep]):
+                  k = f"{lg or 'UNKNOWN'}/{mk or 'UNKNOWN'}"
+                  by_lm[k] = by_lm.get(k, 0) + 1
+              acct["kept_supported_rows"] = int(keep.sum())
+              acct["dropped_unsupported_rows"] = int((~keep).sum())
+              acct["dropped_breakdown"] = {
+                  "by_league_market": dict(sorted(by_lm.items())),
+                  "missing_event_id": int((~keep & ~ev_ok).sum()),
+              }
+              kept_raw = raw_df[keep]
+
+              if "Player" not in res_df.columns or "Player" not in raw_df.columns:
+                  fail("POSTSLATE_RESCORED_KEY_COLUMNS_MISSING", "both CSVs need a Player column to align filtered rows")
+              key_cols = [c for c in ("Matchup", "Player") if c in res_df.columns and c in raw_df.columns]
+              kept_keys = set(tuple(str(v).strip() for v in r) for r in kept_raw[key_cols].itertuples(index=False, name=None))
+              res_keys = [tuple(str(v).strip() for v in r) for r in res_df[key_cols].itertuples(index=False, name=None)]
+              res_keep = pd.Series([k in kept_keys for k in res_keys], index=res_df.index)
+              if "Market" in res_df.columns:
+                  res_keep = res_keep & _norm_market(res_df).eq("PRA")
+              acct["rescored_kept_rows"] = int(res_keep.sum())
+              acct["rescored_dropped_rows"] = int((~res_keep).sum())
+
+              out_dir.mkdir(parents=True, exist_ok=True)
+              f_raw = out_dir / "postslate_filtered_raw_board.csv"
+              f_res = out_dir / "postslate_filtered_rescored.csv"
+              kept_raw.to_csv(f_raw, index=False)
+              res_df[res_keep].to_csv(f_res, index=False)
+              acct["filtered_raw_board_csv"] = str(f_raw)
+              acct["filtered_rescored_csv"] = str(f_res)
+              (out_dir / "postslate_filter_accounting.json").write_text(json.dumps(acct, indent=2) + "\n", encoding="utf-8")
+              return acct
 
           gh_out = os.environ.get("GITHUB_OUTPUT")
           gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -287,6 +334,9 @@ jobs:
                       fh.write("pregame_artifact_id=\n")
                       fh.write("rescored_csv=\n")
                       fh.write("raw_board_csv=\n")
+                      fh.write("original_rescored_csv=\n")
+                      fh.write("original_raw_board_csv=\n")
+                      fh.write("filter_accounting_json=\n")
               raise SystemExit(0)
 
           max_age_hours = parse_max_age_hours()
@@ -355,22 +405,30 @@ jobs:
                   fail("POSTSLATE_NO_MATCHING_RAW_BOARD", f"no raw board matches rescored slate {rescored!r}")
               skip_clean("POSTSLATE_NO_MATCHING_RAW_BOARD", f"no raw board matches rescored slate {rescored!r}")
 
-          if count_supported_rows(raw_board) < 1:
+          filtered_dir = RUNNER_TEMP / "postslate_filtered"
+          acct = filter_supported(raw_board, rescored, filtered_dir)
+          if acct["kept_supported_rows"] < 1 or acct["rescored_kept_rows"] < 1:
               if source_kind == "manual_input" or require_slate:
-                  fail("POSTSLATE_UNSUPPORTED_SPORT_MARKET", "raw board has zero rows with ESPN-supported league/PRA market and event id")
-              skip_clean("POSTSLATE_UNSUPPORTED_SPORT_MARKET_SKIPPED", "raw board has zero ESPN-supported league/PRA rows")
+                  fail("POSTSLATE_UNSUPPORTED_SPORT_MARKET", "zero rows with ESPN-supported basketball league/PRA market and event id")
+              skip_clean("POSTSLATE_UNSUPPORTED_SPORT_MARKET_SKIPPED", "zero ESPN-supported basketball PRA rows after filtering")
 
           print(f"RESOLVED_SOURCE_KIND={source_kind}")
           print(f"RESOLVED_PREGAME_ARTIFACT_ID={pregame_artifact_id or 'none'}")
-          print(f"RESOLVED_RESCORED_CSV={rescored}")
-          print(f"RESOLVED_RAW_BOARD_CSV={raw_board}")
+          print(f"RESOLVED_ORIGINAL_RESCORED_CSV={rescored}")
+          print(f"RESOLVED_ORIGINAL_RAW_BOARD_CSV={raw_board}")
+          print(f"FILTERED_KEPT_SUPPORTED_ROWS={acct['kept_supported_rows']}")
+          print(f"FILTERED_DROPPED_UNSUPPORTED_ROWS={acct['dropped_unsupported_rows']}")
+          print(f"FILTERED_DROPPED_BREAKDOWN={json.dumps(acct['dropped_breakdown'], sort_keys=True)}")
           if gh_out:
               with open(gh_out, "a", encoding="utf-8") as fh:
                   fh.write("has_slate=true\n")
                   fh.write(f"source_kind={source_kind}\n")
                   fh.write(f"pregame_artifact_id={pregame_artifact_id}\n")
-                  fh.write(f"rescored_csv={rescored}\n")
-                  fh.write(f"raw_board_csv={raw_board}\n")
+                  fh.write(f"rescored_csv={acct['filtered_rescored_csv']}\n")
+                  fh.write(f"raw_board_csv={acct['filtered_raw_board_csv']}\n")
+                  fh.write(f"original_rescored_csv={rescored}\n")
+                  fh.write(f"original_raw_board_csv={raw_board}\n")
+                  fh.write(f"filter_accounting_json={filtered_dir / 'postslate_filter_accounting.json'}\n")
           PY
 
       - name: Stage 1 — Verify grader CLI contract and run Patch-01 post-slate grading
@@ -428,6 +486,9 @@ jobs:
           PREGAME_ARTIFACT_ID: ${{ steps.resolve_slate.outputs.pregame_artifact_id }}
           RESCORED_CSV: ${{ steps.resolve_slate.outputs.rescored_csv }}
           RAW_BOARD_CSV: ${{ steps.resolve_slate.outputs.raw_board_csv }}
+          ORIGINAL_RESCORED_CSV: ${{ steps.resolve_slate.outputs.original_rescored_csv }}
+          ORIGINAL_RAW_BOARD_CSV: ${{ steps.resolve_slate.outputs.original_raw_board_csv }}
+          FILTER_ACCOUNTING_JSON: ${{ steps.resolve_slate.outputs.filter_accounting_json }}
           OUT_DIR: ${{ steps.run_grader.outputs.out_dir }}
           OUT_ROWS: ${{ steps.run_grader.outputs.out_rows }}
           OUT_SUMMARY: ${{ steps.run_grader.outputs.out_summary }}
@@ -443,8 +504,12 @@ jobs:
           out_dir = Path(os.environ["OUT_DIR"])
           out_rows = Path(os.environ["OUT_ROWS"])
           out_summary = Path(os.environ["OUT_SUMMARY"])
-          rescored_csv = os.environ["RESCORED_CSV"]
-          raw_board_csv = os.environ.get("RAW_BOARD_CSV", "")
+          filtered_rescored_csv = os.environ["RESCORED_CSV"]
+          filtered_raw_board_csv = os.environ.get("RAW_BOARD_CSV", "")
+          rescored_csv = os.environ.get("ORIGINAL_RESCORED_CSV", "") or filtered_rescored_csv
+          raw_board_csv = os.environ.get("ORIGINAL_RAW_BOARD_CSV", "") or filtered_raw_board_csv
+          acct_path = os.environ.get("FILTER_ACCOUNTING_JSON", "")
+          accounting = json.loads(Path(acct_path).read_text(encoding="utf-8")) if acct_path else None
           source_kind = os.environ.get("SOURCE_KIND", "")
           pregame_artifact_id = os.environ.get("PREGAME_ARTIFACT_ID", "")
 
@@ -462,6 +527,9 @@ jobs:
               "rescored_csv_sha256": sha256_file(Path(rescored_csv)),
               "raw_board_csv": raw_board_csv or None,
               "raw_board_csv_sha256": sha256_file(Path(raw_board_csv)) if raw_board_csv else None,
+              "filtered_rescored_csv_sha256": sha256_file(Path(filtered_rescored_csv)),
+              "filtered_raw_board_csv_sha256": sha256_file(Path(filtered_raw_board_csv)) if filtered_raw_board_csv else None,
+              "filter_accounting": accounting,
               "graded_rows_csv_sha256": sha256_file(out_rows),
               "benchmark_summary_json_sha256": sha256_file(out_summary),
               "can_execute": False,
@@ -478,6 +546,11 @@ jobs:
                   fh.write(f"- **Input Source:** `{source_kind}` (artifact id: `{pregame_artifact_id or 'none'}`)\n")
                   fh.write(f"- **Rescored Slate:** `{rescored_csv}`\n")
                   fh.write(f"- **Raw Board:** `{raw_board_csv or 'none'}`\n")
+                  fh.write(f"- **Original Rescored SHA-256:** `{manifest['rescored_csv_sha256']}`\n")
+                  fh.write(f"- **Original Raw Board SHA-256:** `{manifest['raw_board_csv_sha256']}`\n")
+                  if accounting:
+                      fh.write(f"- **Filter (supported basketball PRA only):** kept `{accounting['kept_supported_rows']}`, dropped `{accounting['dropped_unsupported_rows']}`\n")
+                      fh.write(f"- **Dropped breakdown:** `{json.dumps(accounting['dropped_breakdown'], sort_keys=True)}`\n")
                   fh.write(f"- **Graded Rows SHA-256:** `{manifest['graded_rows_csv_sha256']}`\n")
                   fh.write(f"- **Summary JSON SHA-256:** `{manifest['benchmark_summary_json_sha256']}`\n")
                   fh.write("- **Governance:** `can_execute=false` · `production_change=false` · `terminal_authority=V17_TERMINAL_REDUCER`\n\n")
