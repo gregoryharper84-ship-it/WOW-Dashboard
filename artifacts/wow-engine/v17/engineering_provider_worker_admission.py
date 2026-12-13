@@ -141,7 +141,13 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                             str(run.get("display_title", ""))
                         ))):
                     return held("PROVIDER_WORKER_SELF_INVALID")
+            elif run.get("status") in {"queued", "pending", "waiting", "requested"}:
+                # Queued siblings are not active writers. Holding the current
+                # worker for a pending run creates a self-blocking admission
+                # cycle: the pending run cannot start until this worker ends.
+                continue
             elif run.get("status") != "completed":
+                # Unknown or genuinely active sibling states remain fail-closed.
                 return held("PROVIDER_WORKER_OTHER_INFLIGHT")
             attempt = run.get("run_attempt")
             if type(attempt) is not int or not 1 <= attempt <= 10:
