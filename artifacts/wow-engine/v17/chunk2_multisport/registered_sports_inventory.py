@@ -11,10 +11,15 @@ from v17.nba_chunk2.chronological_validator import (
     PROBABILITY_PUBLISHABLE,
     TERMINAL_AUTHORITY,
     ChronologicalValidationError,
+    assert_settlement_available,
+    assert_unique_event_ids,
+    compare_binary_calibrator_challengers_nested,
     evaluate_holdout_predictions,
     fit_platt_calibrator,
     parse_utc,
+    partition_rows_by_settlement_final_as_of,
     select_platt_calibrator_nested_chronological,
+    settlement_final_available_at,
 )
 
 ALL_13_SPORTS: Tuple[str, ...] = (
@@ -24,32 +29,44 @@ ALL_13_SPORTS: Tuple[str, ...] = (
 
 
 def _extract_chronological_replay_rows(payload: Any) -> List[Dict[str, Any]]:
-    """Extract sorted (event_dt, p_home, y_home, p_selected, y_selected) rows from real holdout replays."""
+    """Extract sorted settled unique-event rows from real holdout replays.
+
+    Every retained row must carry settlement identity (`official_event_id` + binary
+    HOME/AWAY outcome). Duplicate event identities fail closed. Rows missing
+    probability structure are skipped; settlement/identity defects raise.
+    """
     raw_rows = payload if isinstance(payload, list) else payload.get("rows") or []
     parsed: List[Dict[str, Any]] = []
+    event_ids: List[str] = []
     for r in raw_rows:
         if not isinstance(r, dict):
             continue
         probs = r.get("probabilities")
-        outcome = str(r.get("outcome") or "").strip().upper()
         ts = r.get("event_start_time_utc")
-        if not isinstance(probs, dict) or outcome not in {"HOME", "AWAY"} or not ts:
+        if not isinstance(probs, dict) or not ts:
             continue
         if "HOME" not in probs or "AWAY" not in probs:
             continue
+        outcome = assert_settlement_available(r)
+        event_id = str(r.get("official_event_id") or "").strip()
+        event_ids.append(event_id)
         p_home = float(probs["HOME"])
         p_away = float(probs["AWAY"])
         selected_side = "HOME" if p_home >= p_away else "AWAY"
         p_selected = p_home if selected_side == "HOME" else p_away
+        final_at = settlement_final_available_at(r)
         parsed.append(
             {
+                "official_event_id": event_id,
                 "event_dt": parse_utc(ts),
+                "settlement_final_available_at_utc": final_at.isoformat() if final_at is not None else None,
                 "p_home": p_home,
                 "y_home": 1.0 if outcome == "HOME" else 0.0,
                 "p_selected": p_selected,
                 "y_selected": 1.0 if outcome == selected_side else 0.0,
             }
         )
+    assert_unique_event_ids(event_ids)
     parsed.sort(key=lambda item: item["event_dt"])
     return parsed
 
@@ -67,9 +84,40 @@ def _evaluate_replay_stratum(
     ho_rows = [r for r in rows[split:] if r["event_dt"] >= cutoff]
     embargo_dropped = len(rows[split:]) - len(ho_rows)
 
-    cal_times = [r["event_dt"] for r in cal_rows]
-    cal_p = [float(r[prob_key]) for r in cal_rows]
-    cal_y = [float(r[label_key]) for r in cal_rows]
+    # Fold as-of for fitting is the holdout embargo boundary. Tip/start time alone
+    # never proves the official final was known before this as-of.
+    as_of = cutoff
+    finals = [settlement_final_available_at(r) for r in cal_rows]
+    missing_final_ts = sum(1 for t in finals if t is None)
+    chronological_acceptance_eligible = False
+    settlement_final_provenance = "SETTLEMENT_FINAL_TIMESTAMP_MISSING"
+    held_late_finals: List[Dict[str, Any]] = []
+    fit_rows = list(cal_rows)
+
+    if missing_final_ts == len(cal_rows):
+        # Existing diagnostic corpora lack authoritative finals; keep metrics
+        # diagnostic-only and refuse chronological acceptance claims.
+        settlement_final_provenance = "SETTLEMENT_FINAL_TIMESTAMP_MISSING_DIAGNOSTIC_ONLY"
+        chronological_acceptance_eligible = False
+    elif missing_final_ts > 0:
+        raise ChronologicalValidationError(
+            "SETTLEMENT_FINAL_TIMESTAMP_MISSING",
+            f"{missing_final_ts} calibration rows lack settlement_final_available_at_utc in {stratum_prefix}",
+        )
+    else:
+        fit_rows, held_late_finals = partition_rows_by_settlement_final_as_of(cal_rows, as_of)
+        settlement_final_provenance = "SETTLEMENT_FINAL_BOUND_TO_FOLD_AS_OF"
+        chronological_acceptance_eligible = len(held_late_finals) == 0 and len(fit_rows) == len(cal_rows)
+        if len(fit_rows) < 20:
+            raise ChronologicalValidationError(
+                "INSUFFICIENT_SETTLEMENT_AS_OF_ROWS",
+                f"Only {len(fit_rows)} as-of-eligible calibration rows remain in {stratum_prefix}",
+            )
+
+    cal_times = [r["event_dt"] for r in fit_rows]
+    cal_p = [float(r[prob_key]) for r in fit_rows]
+    cal_y = [float(r[label_key]) for r in fit_rows]
+    cal_finals = ([settlement_final_available_at(r) for r in fit_rows] if missing_final_ts == 0 else None)
 
     platt = fit_platt_calibrator(stratum_prefix, cal_p, cal_y)
     nested_platt, nested_receipt = select_platt_calibrator_nested_chronological(
@@ -78,6 +126,7 @@ def _evaluate_replay_stratum(
         cal_p,
         cal_y,
         embargo_hours=embargo_hours,
+        settlement_times=cal_finals,
     )
 
     raw_eval = [
@@ -132,10 +181,16 @@ def _evaluate_replay_stratum(
 
     return {
         "calibration_rows": len(cal_rows),
+        "calibration_rows_fit": len(fit_rows),
         "embargo_dropped_rows": embargo_dropped,
         "holdout_rows": len(ho_rows),
+        "fold_as_of_utc": as_of.isoformat(),
+        "settlement_final_provenance": settlement_final_provenance,
+        "chronological_acceptance_eligible": chronological_acceptance_eligible,
+        "held_late_final_rows": held_late_finals,
         "holdout_previously_evaluated": True,
         "fresh_holdout_required_for_promotion": True,
+        "probability_publishable": False,
         "calibrator_id": platt.calibrator_id,
         "platt_slope": platt.slope,
         "platt_intercept": platt.intercept,
@@ -155,6 +210,15 @@ def _evaluate_replay_stratum(
             "log_loss_delta_vs_identity": round(nested_m.log_loss - raw_m.log_loss, 6),
             "ece_delta_vs_identity": round(nested_m.calibration_error_ece - raw_m.calibration_error_ece, 6),
         },
+        "challenger_method_compare_inner_val_only": compare_binary_calibrator_challengers_nested(
+            f"{stratum_prefix}_CHALLENGERS",
+            cal_times,
+            cal_p,
+            cal_y,
+            embargo_hours=embargo_hours,
+            holdout_previously_evaluated=True,
+            settlement_times=cal_finals,
+        ),
     }
 
 
