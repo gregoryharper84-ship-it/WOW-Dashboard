@@ -333,6 +333,374 @@ def select_platt_calibrator_nested_chronological(
     return refitted, receipt
 
 
+
+@dataclass(frozen=True)
+class IdentityCalibratorArtifact:
+    calibrator_id: str
+    stratum_key: str
+    sample_size: int
+    wilson_half_width: float
+    calibrator_sha256: str
+    method: str = "IDENTITY"
+
+    def calibrate(self, raw_prob: float, epistemic_penalty: float = 0.0) -> Tuple[float, float, float]:
+        if not math.isfinite(raw_prob) or not (0.0 <= raw_prob <= 1.0):
+            raise ChronologicalValidationError("MODEL_OUTPUT_INVALID", f"Invalid raw_prob={raw_prob!r}")
+        cal_p = float(np.clip(raw_prob, 0.01, 0.99))
+        hw = min(0.30, max(0.01, self.wilson_half_width + max(0.0, float(epistemic_penalty))))
+        lb = float(np.clip(cal_p - hw, 0.0, cal_p))
+        ub = float(np.clip(cal_p + hw, cal_p, 1.0))
+        return cal_p, lb, ub
+
+
+@dataclass(frozen=True)
+class TemperatureCalibratorArtifact:
+    calibrator_id: str
+    stratum_key: str
+    temperature: float
+    sample_size: int
+    wilson_half_width: float
+    calibrator_sha256: str
+    method: str = "TEMPERATURE"
+
+    def calibrate(self, raw_prob: float, epistemic_penalty: float = 0.0) -> Tuple[float, float, float]:
+        if not math.isfinite(raw_prob) or not (0.0 <= raw_prob <= 1.0):
+            raise ChronologicalValidationError("MODEL_OUTPUT_INVALID", f"Invalid raw_prob={raw_prob!r}")
+        if not math.isfinite(self.temperature) or self.temperature <= 0.0:
+            raise ChronologicalValidationError("CALIBRATION_INVALID_TEMPERATURE", f"Invalid T={self.temperature!r}")
+        p_clip = float(np.clip(raw_prob, 1e-4, 1.0 - 1e-4))
+        cal_p = float(np.clip(expit(float(logit(p_clip)) / self.temperature), 0.01, 0.99))
+        hw = min(0.30, max(0.01, self.wilson_half_width + max(0.0, float(epistemic_penalty))))
+        lb = float(np.clip(cal_p - hw, 0.0, cal_p))
+        ub = float(np.clip(cal_p + hw, cal_p, 1.0))
+        return cal_p, lb, ub
+
+
+@dataclass(frozen=True)
+class BetaCalibratorArtifact:
+    calibrator_id: str
+    stratum_key: str
+    a: float
+    b: float
+    c: float
+    sample_size: int
+    wilson_half_width: float
+    calibrator_sha256: str
+    l2_penalty: float
+    method: str = "BETA"
+
+    def calibrate(self, raw_prob: float, epistemic_penalty: float = 0.0) -> Tuple[float, float, float]:
+        if not math.isfinite(raw_prob) or not (0.0 <= raw_prob <= 1.0):
+            raise ChronologicalValidationError("MODEL_OUTPUT_INVALID", f"Invalid raw_prob={raw_prob!r}")
+        p_clip = float(np.clip(raw_prob, 1e-4, 1.0 - 1e-4))
+        z = self.c + self.a * math.log(p_clip) - self.b * math.log(1.0 - p_clip)
+        cal_p = float(np.clip(expit(z), 0.01, 0.99))
+        hw = min(0.30, max(0.01, self.wilson_half_width + max(0.0, float(epistemic_penalty))))
+        lb = float(np.clip(cal_p - hw, 0.0, cal_p))
+        ub = float(np.clip(cal_p + hw, cal_p, 1.0))
+        return cal_p, lb, ub
+
+
+def _wilson_half_width_from_labels(y: np.ndarray, z_wilson: float = 1.6448536269514722) -> float:
+    n = int(y.size)
+    p_hat = float(np.mean(y)) if n else 0.5
+    wilson_se = math.sqrt((p_hat * (1.0 - p_hat) + (z_wilson ** 2) / (4.0 * max(n, 1))) / (n + z_wilson ** 2))
+    return float(min(0.25, z_wilson * wilson_se + 0.015))
+
+
+def fit_identity_calibrator(stratum_key: str, outcomes: Sequence[float]) -> IdentityCalibratorArtifact:
+    y = np.asarray(outcomes, dtype=float)
+    if y.size == 0:
+        raise ChronologicalValidationError("CALIBRATION_EMPTY_STRATUM", f"Empty stratum {stratum_key}")
+    if not np.all((y == 0.0) | (y == 1.0)):
+        raise ChronologicalValidationError(
+            "CALIBRATION_NON_BINARY_OUTCOME",
+            f"Outcomes must be strictly binary {{0, 1}} for {stratum_key}",
+        )
+    half_width = _wilson_half_width_from_labels(y)
+    body = {
+        "stratum_key": stratum_key,
+        "sample_size": int(y.size),
+        "wilson_half_width": round(half_width, 8),
+        "method": "IDENTITY",
+    }
+    sha = canonical_sha256(body)
+    return IdentityCalibratorArtifact(
+        calibrator_id=f"IDENTITY_{stratum_key}_{sha[:12]}",
+        calibrator_sha256=sha,
+        **body,
+    )
+
+
+def fit_temperature_calibrator(
+    stratum_key: str,
+    raw_probs: Sequence[float],
+    outcomes: Sequence[float],
+    temperature_grid: Sequence[float] = tuple(round(x, 3) for x in np.linspace(0.5, 2.5, 41)),
+) -> TemperatureCalibratorArtifact:
+    """Fit binary temperature scaling T by grid NLL; identity-centered prior prefers T near 1."""
+    probs = np.asarray(raw_probs, dtype=float)
+    y = np.asarray(outcomes, dtype=float)
+    if probs.size == 0 or probs.size != y.size:
+        raise ChronologicalValidationError("CALIBRATION_EMPTY_STRATUM", f"Empty or mismatched stratum {stratum_key}")
+    if np.any((probs < 0.0) | (probs > 1.0)):
+        raise ChronologicalValidationError(
+            "CALIBRATION_PROBABILITY_OUT_OF_RANGE",
+            f"Raw probabilities must lie in [0, 1] for {stratum_key}",
+        )
+    if not np.all((y == 0.0) | (y == 1.0)):
+        raise ChronologicalValidationError(
+            "CALIBRATION_NON_BINARY_OUTCOME",
+            f"Outcomes must be strictly binary {{0, 1}} for {stratum_key}",
+        )
+    if not temperature_grid:
+        raise ChronologicalValidationError("EMPTY_TEMPERATURE_GRID", "temperature_grid must be non-empty")
+
+    z = logit(np.clip(probs, 1e-4, 1.0 - 1e-4))
+    best_t: Optional[float] = None
+    best_loss: Optional[float] = None
+    for t_raw in temperature_grid:
+        t = float(t_raw)
+        if not math.isfinite(t) or t <= 0.0:
+            raise ChronologicalValidationError("CALIBRATION_INVALID_TEMPERATURE", f"Invalid T={t!r}")
+        p = np.clip(expit(z / t), 1e-7, 1.0 - 1e-7)
+        nll = -float(np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))
+        # mild identity prior: prefer T≈1 on ties
+        score = nll + 1e-6 * ((t - 1.0) ** 2)
+        if best_loss is None or score < best_loss:
+            best_loss = score
+            best_t = t
+    assert best_t is not None
+    half_width = _wilson_half_width_from_labels(y)
+    body = {
+        "stratum_key": stratum_key,
+        "temperature": round(best_t, 8),
+        "sample_size": int(y.size),
+        "wilson_half_width": round(half_width, 8),
+        "method": "TEMPERATURE",
+    }
+    sha = canonical_sha256(body)
+    return TemperatureCalibratorArtifact(
+        calibrator_id=f"TEMPERATURE_{stratum_key}_{sha[:12]}",
+        calibrator_sha256=sha,
+        **body,
+    )
+
+
+def fit_beta_calibrator(
+    stratum_key: str,
+    raw_probs: Sequence[float],
+    outcomes: Sequence[float],
+    l2_penalty: float = 0.05,
+) -> BetaCalibratorArtifact:
+    """Fit 3-parameter beta calibration: logit(p') = c + a*log(p) - b*log(1-p), identity-centered."""
+    probs = np.asarray(raw_probs, dtype=float)
+    y = np.asarray(outcomes, dtype=float)
+    if probs.size == 0 or probs.size != y.size:
+        raise ChronologicalValidationError("CALIBRATION_EMPTY_STRATUM", f"Empty or mismatched stratum {stratum_key}")
+    if np.any((probs < 0.0) | (probs > 1.0)):
+        raise ChronologicalValidationError(
+            "CALIBRATION_PROBABILITY_OUT_OF_RANGE",
+            f"Raw probabilities must lie in [0, 1] for {stratum_key}",
+        )
+    if not np.all((y == 0.0) | (y == 1.0)):
+        raise ChronologicalValidationError(
+            "CALIBRATION_NON_BINARY_OUTCOME",
+            f"Outcomes must be strictly binary {{0, 1}} for {stratum_key}",
+        )
+    if not math.isfinite(l2_penalty) or l2_penalty < 0.0:
+        raise ChronologicalValidationError("CALIBRATION_INVALID_L2", f"Invalid l2_penalty={l2_penalty!r}")
+
+    p_clip = np.clip(probs, 1e-4, 1.0 - 1e-4)
+    log_p = np.log(p_clip)
+    log_1mp = np.log(1.0 - p_clip)
+    n = int(y.size)
+    effective_l2 = l2_penalty / max(n, 1)
+
+    def _loss(params: np.ndarray) -> float:
+        a, b, c = float(params[0]), float(params[1]), float(params[2])
+        z = c + a * log_p - b * log_1mp
+        p = np.clip(expit(z), 1e-7, 1.0 - 1e-7)
+        nll = -float(np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))
+        reg = effective_l2 * ((a - 1.0) ** 2 + (b - 1.0) ** 2 + c ** 2)
+        return nll + reg
+
+    res = minimize(_loss, x0=np.array([1.0, 1.0, 0.0]), bounds=[(0.05, 8.0), (0.05, 8.0), (-3.0, 3.0)], method="L-BFGS-B")
+    if (not getattr(res, "success", False)) or res.x is None or len(res.x) != 3 or not np.all(np.isfinite(res.x)):
+        raise ChronologicalValidationError(
+            "CALIBRATION_OPTIMIZER_FAILED",
+            f"Beta optimization did not converge for {stratum_key}: {getattr(res, 'message', 'unknown')}",
+        )
+    a, b, c = float(res.x[0]), float(res.x[1]), float(res.x[2])
+    half_width = _wilson_half_width_from_labels(y)
+    body = {
+        "stratum_key": stratum_key,
+        "a": round(a, 8),
+        "b": round(b, 8),
+        "c": round(c, 8),
+        "sample_size": n,
+        "wilson_half_width": round(half_width, 8),
+        "l2_penalty": l2_penalty,
+        "method": "BETA",
+    }
+    sha = canonical_sha256(body)
+    return BetaCalibratorArtifact(
+        calibrator_id=f"BETA_{stratum_key}_{sha[:12]}",
+        calibrator_sha256=sha,
+        **body,
+    )
+
+
+def fit_rolling_window_platt_calibrator(
+    stratum_key: str,
+    event_times: Sequence[datetime],
+    raw_probs: Sequence[float],
+    outcomes: Sequence[float],
+    window_size: int = 120,
+    l2_penalty: float = 0.50,
+) -> PlattCalibratorArtifact:
+    """Fit Platt on the most recent chronological window inside the calibration corpus."""
+    n = len(raw_probs)
+    if n != len(outcomes) or n != len(event_times) or n < 10:
+        raise ChronologicalValidationError(
+            "INSUFFICIENT_ROLLING_CALIBRATION_ROWS",
+            f"Need >=10 aligned rows for rolling Platt in {stratum_key}, got {n}",
+        )
+    if window_size < 10:
+        raise ChronologicalValidationError("INVALID_ROLLING_WINDOW", f"window_size must be >=10, got {window_size}")
+    order = sorted(range(n), key=lambda idx: event_times[idx])
+    take = order[-min(window_size, n) :]
+    return fit_platt_calibrator(
+        f"{stratum_key}_ROLLING_{len(take)}",
+        [float(raw_probs[i]) for i in take],
+        [float(outcomes[i]) for i in take],
+        l2_penalty=l2_penalty,
+        normalize_l2_by_n=True,
+    )
+
+
+def compare_binary_calibrator_challengers_nested(
+    stratum_key: str,
+    event_times: Sequence[datetime],
+    raw_probs: Sequence[float],
+    outcomes: Sequence[float],
+    *,
+    embargo_hours: int = 12,
+    inner_train_frac: float = 0.60,
+    rolling_window: int = 120,
+    holdout_previously_evaluated: bool = True,
+) -> Dict[str, Any]:
+    """Compare IDENTITY / Platt / nested-L2 Platt / temperature / beta / rolling on inner-val only.
+
+    Final promotion remains blocked when the outer holdout was previously inspected.
+    """
+    n = len(raw_probs)
+    if n != len(outcomes) or n != len(event_times) or n < 40:
+        raise ChronologicalValidationError(
+            "INSUFFICIENT_CHALLENGER_ROWS",
+            f"Need >=40 aligned calibration rows for challenger compare in {stratum_key}, got {n}",
+        )
+    order = sorted(range(n), key=lambda idx: event_times[idx])
+    split = max(15, int(n * inner_train_frac))
+    inner_train_idx = order[:split]
+    cutoff = event_times[inner_train_idx[-1]] + timedelta(hours=embargo_hours)
+    inner_val_idx = [idx for idx in order[split:] if event_times[idx] >= cutoff]
+    if len(inner_val_idx) < 8:
+        raise ChronologicalValidationError(
+            "INSUFFICIENT_INNER_VAL_ROWS",
+            f"Only {len(inner_val_idx)} post-embargo inner-validation rows in {stratum_key}",
+        )
+
+    tr_p = [float(raw_probs[i]) for i in inner_train_idx]
+    tr_y = [float(outcomes[i]) for i in inner_train_idx]
+    tr_t = [event_times[i] for i in inner_train_idx]
+    va_p = [float(raw_probs[i]) for i in inner_val_idx]
+    va_y = [float(outcomes[i]) for i in inner_val_idx]
+
+    def _eval(label: str, cal: Any) -> HoldoutMetrics:
+        rows = []
+        for p, y in zip(va_p, va_y):
+            cp, lb, _ = cal.calibrate(p)
+            rows.append({"calibrated_probability": cp, "calibrated_lower_bound": lb, "outcome": y, "is_push": False})
+        m = evaluate_holdout_predictions(label, rows)
+        if not m.metrics_valid or m.log_loss is None or m.brier_score is None or m.calibration_error_ece is None:
+            raise ChronologicalValidationError("EMPTY_INNER_VAL_EVIDENCE", f"Invalid inner-val metrics for {label}")
+        return m
+
+    identity = fit_identity_calibrator(f"{stratum_key}_IDENTITY", tr_y)
+    platt = fit_platt_calibrator(f"{stratum_key}_PLATT", tr_p, tr_y, l2_penalty=0.50, normalize_l2_by_n=True)
+    nested_platt, nested_receipt = select_platt_calibrator_nested_chronological(
+        f"{stratum_key}_NESTED",
+        tr_t,
+        tr_p,
+        tr_y,
+        embargo_hours=embargo_hours,
+        inner_train_frac=0.60,
+    )
+    temperature = fit_temperature_calibrator(f"{stratum_key}_TEMP", tr_p, tr_y)
+    beta = fit_beta_calibrator(f"{stratum_key}_BETA", tr_p, tr_y, l2_penalty=0.05)
+    rolling = fit_rolling_window_platt_calibrator(
+        f"{stratum_key}_ROLL",
+        tr_t,
+        tr_p,
+        tr_y,
+        window_size=min(rolling_window, len(tr_p)),
+        l2_penalty=0.50,
+    )
+
+    candidates = [
+        ("IDENTITY", identity, _eval(f"{stratum_key}_IV_IDENTITY", identity)),
+        ("PLATT_L2_N", platt, _eval(f"{stratum_key}_IV_PLATT", platt)),
+        ("PLATT_NESTED_UNSCALED_L2", nested_platt, _eval(f"{stratum_key}_IV_NESTED", nested_platt)),
+        ("TEMPERATURE", temperature, _eval(f"{stratum_key}_IV_TEMP", temperature)),
+        ("BETA", beta, _eval(f"{stratum_key}_IV_BETA", beta)),
+        ("ROLLING_PLATT", rolling, _eval(f"{stratum_key}_IV_ROLL", rolling)),
+    ]
+
+    scored = []
+    best_name = None
+    best_key = None
+    for name, cal, metrics in candidates:
+        entry = {
+            "method": name,
+            "calibrator_id": getattr(cal, "calibrator_id", None),
+            "inner_val_log_loss": round(metrics.log_loss, 6),
+            "inner_val_brier": round(metrics.brier_score, 6),
+            "inner_val_ece": round(metrics.calibration_error_ece, 6),
+            "inner_val_signed_bias": round(metrics.signed_bias, 6) if metrics.signed_bias is not None else None,
+        }
+        scored.append(entry)
+        key = (entry["inner_val_log_loss"], entry["inner_val_ece"], entry["inner_val_brier"])
+        if best_key is None or key < best_key:
+            best_key = key
+            best_name = name
+
+    assert best_name is not None
+    identity_ll = next(c["inner_val_log_loss"] for c in scored if c["method"] == "IDENTITY")
+    selected = next(c for c in scored if c["method"] == best_name)
+    beats_identity = selected["inner_val_log_loss"] < identity_ll
+
+    return {
+        "selection_method": "NESTED_CHRONOLOGICAL_BINARY_CHALLENGER_COMPARE_V1",
+        "inner_train_rows": len(inner_train_idx),
+        "inner_val_rows": len(inner_val_idx),
+        "inner_embargo_hours": embargo_hours,
+        "selected_method": best_name,
+        "selected_beats_identity_on_inner_val_log_loss": beats_identity,
+        "candidates": scored,
+        "nested_platt_selection_receipt": nested_receipt,
+        "holdout_previously_evaluated": bool(holdout_previously_evaluated),
+        "fresh_holdout_required_for_promotion": True if holdout_previously_evaluated else (not beats_identity),
+        "promotion_blocked_reason": (
+            "FRESH_HOLDOUT_REQUIRED"
+            if holdout_previously_evaluated
+            else ("SELECTED_DOES_NOT_BEAT_IDENTITY" if not beats_identity else None)
+        ),
+        "probability_publishable": False,
+        "can_execute": False,
+    }
+
+
 def compute_empirical_crps(sim_draws: np.ndarray, actual: float) -> float:
     x = np.sort(np.asarray(sim_draws, dtype=float))
     n = x.size

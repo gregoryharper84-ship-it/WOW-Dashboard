@@ -13,6 +13,7 @@ from v17.nba_chunk2.chronological_validator import (
     ChronologicalValidationError,
     assert_settlement_available,
     assert_unique_event_ids,
+    compare_binary_calibrator_challengers_nested,
     evaluate_holdout_predictions,
     fit_platt_calibrator,
     parse_utc,
@@ -167,6 +168,14 @@ def _evaluate_replay_stratum(
             "log_loss_delta_vs_identity": round(nested_m.log_loss - raw_m.log_loss, 6),
             "ece_delta_vs_identity": round(nested_m.calibration_error_ece - raw_m.calibration_error_ece, 6),
         },
+        "challenger_method_compare_inner_val_only": compare_binary_calibrator_challengers_nested(
+            f"{stratum_prefix}_CHALLENGERS",
+            cal_times,
+            cal_p,
+            cal_y,
+            embargo_hours=embargo_hours,
+            holdout_previously_evaluated=True,
+        ),
     }
 
 
