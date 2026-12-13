@@ -72,6 +72,80 @@ def assert_settlement_available(row: Mapping[str, Any], *, settled_outcomes: Seq
     return outcome
 
 
+def settlement_final_available_at(row: Mapping[str, Any]) -> Optional[datetime]:
+    """Return authoritative final-availability timestamp when present; else None.
+
+    Event tip/start time is never treated as a settlement-final substitute.
+    """
+    raw = row.get("settlement_final_available_at_utc")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = row.get("settlement_final_available_at")
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return None
+    return parse_utc(raw)
+
+
+def assert_settlement_final_known_by(
+    row: Mapping[str, Any],
+    as_of: datetime,
+) -> datetime:
+    """Require the official final to be available strictly before fold as-of time.
+
+    Rows whose tip/start is early but whose final only became available at/after
+    as_of are held closed for training/calibration consumption
+    (`SETTLEMENT_FINAL_NOT_YET_AVAILABLE`). Missing authoritative timestamps fail
+    closed as `SETTLEMENT_FINAL_TIMESTAMP_MISSING` and block chronological
+    acceptance claims.
+    """
+    if not isinstance(as_of, datetime) or as_of.tzinfo is None:
+        raise ChronologicalValidationError(
+            "INVALID_AS_OF_TIMESTAMP",
+            f"as_of must be tz-aware UTC datetime, got {as_of!r}",
+        )
+    as_of_utc = as_of.astimezone(timezone.utc)
+    final_at = settlement_final_available_at(row)
+    if final_at is None:
+        raise ChronologicalValidationError(
+            "SETTLEMENT_FINAL_TIMESTAMP_MISSING",
+            "settlement_final_available_at_utc is required to bind labels to fold as-of time",
+        )
+    if final_at >= as_of_utc:
+        event_id = str(row.get("official_event_id") or "").strip() or "<unknown>"
+        raise ChronologicalValidationError(
+            "SETTLEMENT_FINAL_NOT_YET_AVAILABLE",
+            (
+                f"official_event_id={event_id!r} final_available_at={final_at.isoformat()} "
+                f"is not strictly before as_of={as_of_utc.isoformat()}"
+            ),
+        )
+    return final_at
+
+
+def partition_rows_by_settlement_final_as_of(
+    rows: Sequence[Mapping[str, Any]],
+    as_of: datetime,
+) -> Tuple[List[Mapping[str, Any]], List[Dict[str, Any]]]:
+    """Split rows into as-of-eligible vs held (late final) without substituting tip time."""
+    eligible: List[Mapping[str, Any]] = []
+    held: List[Dict[str, Any]] = []
+    for row in rows:
+        try:
+            assert_settlement_final_known_by(row, as_of)
+        except ChronologicalValidationError as exc:
+            if exc.code == "SETTLEMENT_FINAL_NOT_YET_AVAILABLE":
+                held.append(
+                    {
+                        "official_event_id": str(row.get("official_event_id") or "").strip(),
+                        "code": exc.code,
+                        "message": exc.message,
+                    }
+                )
+                continue
+            raise
+        eligible.append(row)
+    return eligible, held
+
+
 def assert_unique_event_ids(event_ids: Sequence[str]) -> None:
     """Reject duplicate official event identities inside one calibration corpus."""
     seen: set[str] = set()
