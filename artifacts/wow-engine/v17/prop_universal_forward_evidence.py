@@ -308,6 +308,22 @@ def _prediction_payload(
     if output is None:
         return None, ("FORWARD_MODEL_OUTPUT_MISSING",)
 
+    if sport == "NFL":
+        # An acquisition receipt cannot prove the identity of a persisted score.
+        acquisition = scored.get("acquisition_evidence")
+        persisted = isinstance(scored.get("prediction"), dict)
+        requested = str(snapshot.get("source_snapshot_id") or "").strip()
+        output_id = output.get("source_snapshot_id")
+        acquisition_id = acquisition.get("evidence_snapshot_id") if isinstance(acquisition, dict) else None
+        authoritative_id = output_id if persisted else acquisition_id
+        if not requested or not isinstance(authoritative_id, str) or not authoritative_id.strip():
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
+        bound_ids = [value for value in (output_id, acquisition_id) if value is not None]
+        if any(not isinstance(value, str) or not value.strip() for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
+        if any(value.strip() != requested for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)
+
     model_timestamp = _aware(output.get("model_timestamp") or scored.get("model_timestamp"))
     event_start = _aware(snapshot.get("event_start_time"))
     captured_at = _aware(snapshot.get("captured_at"))
