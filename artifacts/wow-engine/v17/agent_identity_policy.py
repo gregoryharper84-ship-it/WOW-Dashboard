@@ -28,10 +28,23 @@ import json
 import re
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+_ENGINE_ROOT = Path(__file__).resolve().parents[1]
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
+
+from github_read_backoff import (  # noqa: E402
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_MAX_SLEEP_SECONDS,
+    DEFAULT_TOTAL_BUDGET_SECONDS,
+    is_rate_limit_response,
+    retry_delay,
+)
 
 ROLES = ("engineering", "qa", "release")
 
@@ -500,11 +513,60 @@ def evaluate(owner: dict[str, Any], *, principals: list[dict] | None = None,
 
 Fetch = Callable[[str], tuple[int, Any]]
 
+# Bounded retry for the shared GitHub installation allowance. A rate-limited
+# read is a temporary resource state, not evidence of a bad target, so the read
+# retries only that status and never changes the fail-closed result: when the
+# attempts run out or the shared decision refuses the wait, the original typed
+# failure is returned.
+
+
+def _parse_gh_headers(raw: str) -> dict[str, str]:
+    """Lower-cased response headers from a ``gh api -i`` dump. Never trusted input."""
+    sep = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+    head, _, _body = raw.partition(sep)
+    headers: dict[str, str] = {}
+    for line in head.replace("\r\n", "\n").split("\n")[1:]:
+        name, sep_char, value = line.partition(":")
+        if sep_char and name.strip():
+            headers[name.strip().lower()] = value.strip()
+    return headers
+
+
+def _is_rate_limited(status: int, payload: Any) -> bool:
+    """Classify through the shared helper so every lane uses the same rule."""
+    body = json.dumps(payload, sort_keys=True) if isinstance(payload, (dict, list)) else str(payload or "")
+    return bool(is_rate_limit_response(status, body, {}))
+
 
 def gh_fetch(path: str) -> tuple[int, Any]:
-    """GET via the gh CLI. Returns (HTTP status, parsed JSON or None). Prints nothing."""
-    proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
-    return _parse_gh_response(proc.stdout)
+    """GET via the gh CLI with the shared bounded rate-limit retry.
+
+    Returns (HTTP status, parsed JSON or None). Prints nothing. Only a proven
+    rate-limit response is retried, and only when the same ``retry_delay``
+    decision the CI PR-read helper uses returns a wait inside the shared sleep
+    cap and the remaining job budget. A refused wait (missing, malformed or
+    too long) ends the retry, so the last real status and payload are returned
+    unchanged and callers keep their fail-closed behaviour.
+    """
+    started = time.monotonic()
+    last: tuple[int, Any] = (0, None)
+    for attempt in range(DEFAULT_MAX_ATTEMPTS):
+        proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
+        last = _parse_gh_response(proc.stdout)
+        if not _is_rate_limited(last[0], last[1]):
+            return last
+        if attempt == DEFAULT_MAX_ATTEMPTS - 1:
+            return last
+        remaining_budget = DEFAULT_TOTAL_BUDGET_SECONDS - (time.monotonic() - started)
+        delay = retry_delay(
+            _parse_gh_headers(proc.stdout),
+            max_sleep_seconds=DEFAULT_MAX_SLEEP_SECONDS,
+            remaining_budget_seconds=remaining_budget,
+        )
+        if delay is None:
+            return last
+        time.sleep(delay)
+    return last
 
 
 def _parse_gh_response(raw: str) -> tuple[int, Any]:

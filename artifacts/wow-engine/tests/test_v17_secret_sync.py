@@ -324,19 +324,25 @@ def test_secret_change_request_requires_exact_main_workflow_identity(manifest):
         )
 
 
-def test_secret_sync_workflow_archives_request_before_controller_dispatch():
+def test_secret_sync_workflow_archives_request_before_the_single_writer_dispatch():
     workflow = (REPO_ROOT / ".github/workflows/wow-v17-secret-sync.yml").read_text(encoding="utf-8")
 
     assert "actions: write" in workflow
     assert "--release-request-file" in workflow
     artifact_step = workflow.index("Persist typed secret-change release request")
-    dispatch_step = workflow.index("Dispatch protected Render release controller")
+    dispatch_step = workflow.index("Dispatch governed Render redeploy for the secret change")
     assert artifact_step < dispatch_step
     assert "if: always() && steps.release-request.outputs.release_request == 'true'" in workflow
     assert "if: always() && steps.release-request.outputs.release_request == 'true' && steps.persist-request.outcome == 'success'" in workflow
     assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in workflow
-    assert "wow-v17-render-production-deploy.yml" in workflow
-    assert "secret_sync_request_run_id" in workflow
+    # The secret-change redeploy goes to the one owner that may write, and it
+    # carries the run identity that the receipt check binds to.
+    assert "gh workflow run wow-v17-required-checks-deploy.yml" in workflow
+    assert "-f force_redeploy=true" in workflow
+    assert '-f secret_sync_run_id="$GITHUB_RUN_ID"' in workflow
+    assert '-f secret_sync_run_attempt="$GITHUB_RUN_ATTEMPT"' in workflow
+    assert '-f secret_sync_sha="$GITHUB_SHA"' in workflow
+    assert "gh workflow run wow-v17-render-production-deploy.yml" not in workflow
     assert "/deploys" not in (REPO_ROOT / "artifacts/wow-engine/v17/secret_sync.py").read_text(
         encoding="utf-8"
     )
