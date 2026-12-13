@@ -10,9 +10,11 @@ from v17.nba_chunk2.chronological_validator import (
     CAN_EXECUTE,
     PROBABILITY_PUBLISHABLE,
     TERMINAL_AUTHORITY,
+    ChronologicalValidationError,
     evaluate_holdout_predictions,
     fit_platt_calibrator,
     parse_utc,
+    select_platt_calibrator_nested_chronological,
 )
 
 ALL_13_SPORTS: Tuple[str, ...] = (
@@ -65,9 +67,18 @@ def _evaluate_replay_stratum(
     ho_rows = [r for r in rows[split:] if r["event_dt"] >= cutoff]
     embargo_dropped = len(rows[split:]) - len(ho_rows)
 
+    cal_times = [r["event_dt"] for r in cal_rows]
     cal_p = [float(r[prob_key]) for r in cal_rows]
     cal_y = [float(r[label_key]) for r in cal_rows]
+
     platt = fit_platt_calibrator(stratum_prefix, cal_p, cal_y)
+    nested_platt, nested_receipt = select_platt_calibrator_nested_chronological(
+        f"{stratum_prefix}_NESTED",
+        cal_times,
+        cal_p,
+        cal_y,
+        embargo_hours=embargo_hours,
+    )
 
     raw_eval = [
         {
@@ -79,6 +90,7 @@ def _evaluate_replay_stratum(
         for r in ho_rows
     ]
     cal_eval = []
+    nested_eval = []
     for r in ho_rows:
         cp, lb, _ = platt.calibrate(float(r[prob_key]))
         cal_eval.append(
@@ -89,13 +101,41 @@ def _evaluate_replay_stratum(
                 "is_push": False,
             }
         )
+        ncp, nlb, _ = nested_platt.calibrate(float(r[prob_key]))
+        nested_eval.append(
+            {
+                "calibrated_probability": ncp,
+                "calibrated_lower_bound": nlb,
+                "outcome": float(r[label_key]),
+                "is_push": False,
+            }
+        )
 
     raw_m = evaluate_holdout_predictions(f"{stratum_prefix}_IDENTITY_RAW", raw_eval)
     cal_m = evaluate_holdout_predictions(f"{stratum_prefix}_PLATT_CHALLENGER", cal_eval)
+    nested_m = evaluate_holdout_predictions(f"{stratum_prefix}_PLATT_NESTED_L2", nested_eval)
+    if (
+        not raw_m.metrics_valid
+        or not cal_m.metrics_valid
+        or not nested_m.metrics_valid
+        or raw_m.brier_score is None
+        or cal_m.brier_score is None
+        or nested_m.brier_score is None
+        or raw_m.log_loss is None
+        or cal_m.log_loss is None
+        or nested_m.log_loss is None
+        or raw_m.calibration_error_ece is None
+        or cal_m.calibration_error_ece is None
+        or nested_m.calibration_error_ece is None
+    ):
+        raise ChronologicalValidationError("EMPTY_HOLDOUT_EVIDENCE", f"No valid holdout rows for {stratum_prefix}")
+
     return {
         "calibration_rows": len(cal_rows),
         "embargo_dropped_rows": embargo_dropped,
         "holdout_rows": len(ho_rows),
+        "holdout_previously_evaluated": True,
+        "fresh_holdout_required_for_promotion": True,
         "calibrator_id": platt.calibrator_id,
         "platt_slope": platt.slope,
         "platt_intercept": platt.intercept,
@@ -104,6 +144,17 @@ def _evaluate_replay_stratum(
         "brier_delta": round(cal_m.brier_score - raw_m.brier_score, 6),
         "log_loss_delta": round(cal_m.log_loss - raw_m.log_loss, 6),
         "ece_delta": round(cal_m.calibration_error_ece - raw_m.calibration_error_ece, 6),
+        "nested_l2_diagnostic": {
+            "provenance_warning": "PREVIOUSLY_EVALUATED_DIAGNOSTIC_ONLY_REQUIRES_FRESH_HOLDOUT",
+            "calibrator_id": nested_platt.calibrator_id,
+            "slope": nested_platt.slope,
+            "intercept": nested_platt.intercept,
+            "selection_receipt": nested_receipt,
+            "metrics": asdict(nested_m),
+            "brier_delta_vs_identity": round(nested_m.brier_score - raw_m.brier_score, 6),
+            "log_loss_delta_vs_identity": round(nested_m.log_loss - raw_m.log_loss, 6),
+            "ece_delta_vs_identity": round(nested_m.calibration_error_ece - raw_m.calibration_error_ece, 6),
+        },
     }
 
 
