@@ -8,7 +8,7 @@ def fixture(event='E', selection='D', favorite='F'):
     e=EventIdentity('NBA',event,'OUTRIGHT_WINNER','FULL_GAME','OT_INCLUDED',('D','F'),('D','F'),'BINARY')
     t='2026-12-13T18:00:00Z'; start='2026-12-13T19:00:00Z'
     m=dict(identity=e,selection_id=selection,cutoff=t,event_start=start,manifest_frozen_at='2026-12-13T17:00:00Z',manifest_receipt_id='M')
-    z=dict(sport='NBA',event_id=event,market='OUTRIGHT_WINNER',period='FULL_GAME',selection=selection,settlement_basis='OT_INCLUDED',event_start_utc=start,forecast_asof_utc=t)
+    z=dict(sport='NBA',event_id=event,market='OUTRIGHT_WINNER',period='FULL_GAME',selection=selection,settlement_basis='OT_INCLUDED',line='NO_LINE',direction='WIN',event_start_utc=start,forecast_asof_utc=t)
     r=dict(identity=e,selection_id=selection,trial=dict(incumbent=dict(z,immutable_prediction_id='I'+event),challenger=dict(z,immutable_prediction_id='C'+event),settlement=z.copy()),market_role_receipt=dict(identity=e,selection_id=selection,favorite_id=favorite,captured_at='2026-12-13T17:59:00Z',available_at=t,quote_gate_pass=True,receipt_id='Q'+event,role='FAVORITE' if selection==favorite else 'UNDERDOG',no_vig_selection_probability=.4))
     return m,r
 

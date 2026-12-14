@@ -35,6 +35,9 @@ def prepare_upset_replay(manifest, rows):
     event_start, manifest_frozen_at, manifest_receipt_id}; rows keyed by event
     {identity, selection_id, trial, market_role_receipt?}. Trial is the existing
     universal replay triple, additionally carrying settlement_basis on all sides.
+    Outright-win adapter convention is exactly line="NO_LINE", direction="WIN";
+    this is a research contract, not a production wire-format claim. Never coerce
+    supplied line/direction values into this convention.
     Quote role receipt is upstream-reviewed, not verified by this adapter.
     No row gets dropped: one disposition per manifest row and extra input row.
     """
@@ -92,6 +95,9 @@ def prepare_upset_replay(manifest, rows):
             d['reason']='PAIR_TRIPLE_MISSING'; continue
         if any((z.get('sport'),z.get('event_id'),z.get('market'),z.get('period'),z.get('selection'),z.get('settlement_basis'))!=(e.sport,e.event_id,e.market,e.period,selection,e.settlement) or _utc(z.get('event_start_utc'))!=start for z in records):
             d['reason']='PAIR_IDENTITY_OR_SETTLEMENT_MISMATCH'; continue
+        # Agreement alone does not establish that the proposition is a win.
+        if any(z.get('line') != 'NO_LINE' or z.get('direction') != 'WIN' for z in records):
+            d['reason']='PAIR_OUTRIGHT_WIN_CONTRACT_MISMATCH'; continue
         if any(_utc(z.get('forecast_asof_utc'))!=cutoff for z in records[:2]):
             d['reason']='PAIR_FORECAST_CUTOFF_MISMATCH'; continue
         if any(not _text(z.get('immutable_prediction_id')) or receipt_counts.get(z['immutable_prediction_id'])!=1 for z in records[:2]):

@@ -47,7 +47,6 @@ def test_native_accepts_complete_synthetic_pair(sport):
     ('challenger',{'latest_feature_available_utc':'2026-12-13T18:01:00Z'},'REPLAY_TIME_LEAKAGE_OR_MISMATCH'),
     ('challenger',{'calibrated_lower_bound':.9},'REPLAY_PROBABILITY_PACKAGE_INVALID'),
     ('settlement',{'void_or_push':True},'REPLAY_UNSETTLED_OR_VOID'),
-    ('settlement',{'direction':'MORE'},'REPLAY_EXACT_IDENTITY_MISMATCH'),
 ])
 def test_native_holds_propagate_to_manifest(record,change,status):
     m,r=complete();r['trial'][record].update(change)
@@ -76,3 +75,32 @@ def test_missing_native_disposition_fails_closed():
     m,r=complete()
     with pytest.raises(ValueError,match='UPSET_REPLAY_NATIVE_RESPONSE_INVALID'):
         evaluate_upset_replay([m],[r],evaluator=lambda trials,minimum_n: {'received':len(trials)})
+
+
+@pytest.mark.parametrize('field,value', [('direction','LOSE'),('direction','MORE'),('line',0),('line',-1.5),('line',''),('direction',None),('line',None)])
+def test_agreeing_non_outright_contract_cannot_enter_cohort(field,value):
+    m,r=complete()
+    for record in r['trial'].values():
+        record[field]=value
+    x=evaluate_upset_replay([m],[r]); d=x['manifest_dispositions'][0]
+    assert d['reason']=='PAIR_OUTRIGHT_WIN_CONTRACT_MISMATCH'
+    assert d['sporting_status']=='HELD'
+    assert x['sporting_metrics']['received']==x['underdog_metrics']['received']==0
+
+
+@pytest.mark.parametrize('record', ['incumbent','challenger','settlement'])
+@pytest.mark.parametrize('field', ['line','direction'])
+def test_missing_outright_contract_cannot_enter_cohort(record,field):
+    m,r=complete(); del r['trial'][record][field]
+    x=evaluate_upset_replay([m],[r]); d=x['manifest_dispositions'][0]
+    assert d['reason']=='PAIR_OUTRIGHT_WIN_CONTRACT_MISMATCH'
+    assert x['sporting_metrics']['received']==0
+
+
+@pytest.mark.parametrize('record', ['incumbent','challenger','settlement'])
+def test_mismatched_direction_never_forwarded(record):
+    m,r=complete(); r['trial'][record]['direction']='MORE'
+    x=evaluate_upset_replay([m],[r]); d=x['manifest_dispositions'][0]
+    assert d['reason']=='PAIR_OUTRIGHT_WIN_CONTRACT_MISMATCH'
+    assert d['evaluator_status'] is None
+    assert x['sporting_metrics']['received']==0
