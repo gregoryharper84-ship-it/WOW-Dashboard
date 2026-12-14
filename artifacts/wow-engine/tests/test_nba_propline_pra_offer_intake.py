@@ -483,3 +483,89 @@ def test_cached_lineup_is_not_a_newer_confirmation_receipt():
     # it must not be transformed into a confirmed successor.
     db, second = _run(db, lineups=_confirmed_lineup(NOW - timedelta(minutes=1)))
     assert second["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 1
+
+
+@pytest.mark.parametrize("first_history_usable", [True, False])
+def test_two_eligible_games_share_the_existing_provider_budget(first_history_usable, monkeypatch):
+    second_tip = TIP + timedelta(minutes=30)
+    second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip),
+                    "home_team": "Boston Celtics", "away_team": "Atlanta Hawks"}
+    first_game = deepcopy(LINEUPS["games"][0])
+    second_game = {
+        **first_game, "event_id": "991180", "source_game_id": "0022601230",
+        "game_date": probe._eastern_date(second_tip).isoformat(),
+        "teams": [{"team_abbr": "BOS", "home": True, "players": [
+            _player("nba:1628369", "Jayson Tatum", status="confirmed")]},
+            {"team_abbr": "ATL", "home": False, "players": []}],
+    }
+    first_odds = deepcopy(ODDS)
+    first_odds["bookmakers"][0]["markets"][0]["outcomes"].extend(
+        [_outcome("Over", -115, point=25.5), _outcome("Under", -105, point=25.5)])
+    second_odds = deepcopy(ODDS)
+    second_odds.update(id="991180", commence_time=_z(second_tip))
+    second_odds["bookmakers"][0]["markets"][0]["outcomes"] = [
+        _outcome(side, -110, name="Jayson Tatum", pid="nba:1628369")
+        for side in ("Over", "Under")
+    ]
+    third_tip = second_tip + timedelta(minutes=20)
+    third_event = {**EVENTS[0], "id": "991181", "commence_time": _z(third_tip)}
+    third_game = {**first_game, "event_id": "991181", "source_game_id": "0022601231",
+                  "game_date": probe._eastern_date(third_tip).isoformat()}
+    logs = []
+    static = _fetcher(events=[*EVENTS, second_event, third_event],
+                      lineups={"games": [first_game, second_game, third_game]})
+
+    def fetch(url, timeout):
+        path = urlsplit(url).path
+        if path.endswith("/odds"):
+            event = path.split("/")[-2]
+            logs.append(("odds", event))
+            payload = first_odds if event == "991179" else second_odds
+        elif path.endswith("/games"):
+            first = "Dyson" in path
+            logs.append(("history", "991179" if first else "991180"))
+            payload = (_games(n=12 if first_history_usable else 0) if first else
+                       {**_games(team="BOS"), "player_name": "Jayson Tatum"})
+        else:
+            return static(url, timeout)
+        return 200, {"x-daily-remaining": "900", "x-daily-used": "100"}, json.dumps(payload).encode()
+
+    db, out = _run(fetch=fetch)
+    assert logs == [("odds", "991179"), ("history", "991179"),
+                    ("odds", "991180"), ("history", "991180")]
+    second = [r for r in db.snapshots.rows.values() if r["event_id"] == "NBA:0022601230"]
+    assert len(second) == 1
+    assert second[0]["role_status"]["availability"]["basis"] == "CONFIRMED_STARTER"
+    first = [r for r in db.snapshots.rows.values() if r["event_id"] == "NBA:0022601229"]
+    assert len(first) == int(first_history_usable)
+    assert all(r["role_status"]["availability"]["basis"] == "PROBABLE_STARTER" for r in first)
+    assert out["capture"]["source_snapshot_id"] == second[0]["source_snapshot_id"]
+
+    assert [(r["event_id"], r["status"]) for r in out["game_outcomes"]] == [
+        ("NBA:0022601229", "READBACK_VERIFIED" if first_history_usable else "HELD"),
+        ("NBA:0022601230", "READBACK_VERIFIED"),
+        ("NBA:0022601231", "NOT_ATTEMPTED"),
+    ]
+
+    from v17 import daily_snapshot_runtime as daily
+    from v17 import prop_forward_cohort_market_adapter as adapter
+    from v17 import prop_universal_forward_evidence as forward
+
+    calls = []
+    monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
+
+    def route(**kwargs):
+        calls.append(kwargs["source_snapshot_id"])
+        assert kwargs["max_snapshots"] == 1
+        # Exercise the real exact-row guard against the independently read fixture.
+        assert forward._eligible_exact_pra_snapshot(db, calls[-1], kwargs["now"])
+        return {"status": "COMPLETED", "snapshots_considered": 1,
+                "captured_forward_predictions": 0, "held": 2}
+
+    monkeypatch.setattr(forward, "run_generic_forward_route", route)
+    assert daily._score_just_confirmed_pra(db, object(), out)["status"] == "COMPLETED"
+    _, retry = _run(db, fetch=fetch)
+    assert daily._score_just_confirmed_pra(db, object(), retry)["status"] in {
+        "NO_VERIFIED_CAPTURE", "NO_CONFIRMED_CAPTURE",
+    }
+    assert calls == [second[0]["source_snapshot_id"]]
