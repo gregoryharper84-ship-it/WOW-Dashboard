@@ -1,3 +1,4 @@
+import { consent, ownerConfig, verifyOwner } from "./v17_consent.js";
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -13,7 +14,6 @@ import {
   oauthConfig,
   oauthSessionFingerprint,
   requiredPermissionsForMcpBody,
-  verifyOAuthAccessToken,
 } from "./v17_oauth.js";
 import { createV17McpServer } from "./v17_server.js";
 
@@ -26,6 +26,7 @@ const LISTEN_HOST = AUTH_MODE === "disabled" ? "127.0.0.1" : "0.0.0.0";
 const BACKEND_CREDENTIAL_MODE = (process.env.WOW_MCP_BACKEND_CREDENTIAL_MODE || "action").toLowerCase();
 const MAX_BODY_BYTES = Number(process.env.WOW_MCP_MAX_BODY_BYTES || String(2 * 1024 * 1024));
 const OAUTH_CONFIG = oauthConfig();
+const owner = AUTH_MODE === "oauth" ? ownerConfig(OAUTH_CONFIG) : null;
 
 const sessions = new Map();
 
@@ -113,7 +114,7 @@ async function authenticate(req, res, origin) {
       return null;
     }
     try {
-      return await verifyOAuthAccessToken(token, OAUTH_CONFIG);
+      return await verifyOwner(token, OAUTH_CONFIG, owner);
     } catch (error) {
       oauthFailure(res, error, origin);
       return null;
@@ -243,18 +244,20 @@ async function handleMcp(req, res, origin) {
 }
 
 function protectedResourceMetadata(origin) {
-  return buildProtectedResourceMetadata({
+  const metadata = buildProtectedResourceMetadata({
     resourceUrl: oauthResourceUrl(origin),
     authorizationServers: OAUTH_CONFIG.authorizationServers,
     scopesSupported: OAUTH_CONFIG.scopesSupported,
   });
+  return owner ? { ...metadata, wow_permissions_supported: ["wow.runtime.read"] } : metadata;
 }
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-    const origin = forwardedProto ? `${forwardedProto}://${url.host}` : url.origin;
+    if (owner && url.pathname === "/oauth/consent") return consent(req, res, url, owner);
+    const origin = owner ? new URL(OAUTH_CONFIG.resourceUrl).origin : forwardedProto ? `${forwardedProto}://${url.host}` : url.origin;
 
     if (
       (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp")
