@@ -341,3 +341,59 @@ def test_refusal_after_owner_resolution_holds_again():
     history = [policy_run(80, "487", completed="2026-12-14T20:00:00Z")]
     events = {"487": [unlabeled("2026-12-14T16:00:00Z")]}
     assert admit(history, "487", events=events)["code"] == REVIEW + POLICY
+
+
+# 10. Reviewer gaps (independent review of f9c9616e) ---------------------------
+
+def test_owner_resolution_reads_past_the_first_events_page():
+    noise = [{"event": "labeled", "created_at": "2026-12-01T00:00:00Z",
+              "label": {"name": "p1"}, "actor": {"login": "bot"}}] * 100
+    pages = {1: noise, 2: [unlabeled("2026-12-14T16:00:00Z")]}
+    history = [policy_run(80, "487")]
+    base = reader(history)
+
+    def read(cmd):
+        path = cmd[2] if len(cmd) > 2 else ""
+        if "/issues/487/events?" in path:
+            return json.dumps(pages.get(int(path.rsplit("&page=", 1)[1]), []))
+        return base(cmd)
+    decision = module.admission("anthropic", SELF, read, now=NOW, selected_incident="487")
+    assert decision["code"] == "PROVIDER_TASK_ONLY_OWNER_RESOLVED"
+
+
+@pytest.mark.parametrize("event", [
+    {**unlabeled("2026-12-14T16:00:00"), },            # naive timestamp
+    {**unlabeled("not-a-time")},                        # malformed timestamp
+    {k: v for k, v in unlabeled("2026-12-14T16:00:00Z").items() if k != "created_at"},
+    {**unlabeled("2026-12-14T16:00:00Z"), "actor": None},
+    "unlabeled",
+])
+def test_malformed_owner_events_do_not_resolve(event):
+    history = [policy_run(80, "487")]
+    assert admit(history, "487", events={"487": [event]})["code"] == REVIEW + POLICY
+
+
+def test_older_refusal_on_non_main_run_still_holds():
+    # Fail-closed by design: an older refusal holds its incident whatever ran it.
+    older = policy_run(70, "491", completed="2026-10-20T00:00:00Z")
+    history = [policy_run(80, "1779"), older]
+    base = reader(history)
+
+    def read(cmd):
+        out = base(cmd)
+        if "/actions/workflows/" in (cmd[2] if len(cmd) > 2 else ""):
+            data = json.loads(out)
+            for row in data["workflow_runs"]:
+                if row["id"] == 70:
+                    row.update(head_branch="feature", event="push")
+            out = json.dumps(data)
+        return out
+    decision = module.admission("anthropic", SELF, read, now=NOW, selected_incident="491")
+    assert decision["code"] == REVIEW + POLICY
+
+
+def test_openai_without_bound_incident_stays_held_after_scoped_refusal():
+    # The ChatGPT worker passes no incident and has no delivery step; any
+    # scoped refusal in its history keeps it held (fail-closed, unchanged).
+    history = [policy_run(80, "1779", provider="openai")]
+    assert admit(history, None, provider="openai")["code"] == REVIEW + POLICY
