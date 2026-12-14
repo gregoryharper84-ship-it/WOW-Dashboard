@@ -76,3 +76,8 @@ __pycache__/
 # the manifest SHA-256. Do not reintroduce raw settled dumps into PR tips.
 /artifacts/wow-engine/v17/datasets/*_settled.json
 
+
+# The engineering workers check protected main out into this directory for
+# AMRT adoption (actions/checkout path). It is a nested repository, never a
+# source change: `git add --all` would commit it as a gitlink (#1021, #3175).
+/.wow-v17-protected-amrt/
