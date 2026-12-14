@@ -27,9 +27,14 @@ WORKFLOWS = {
                   "WOW V17 Claude fallback engineering team"),
 }
 AGENT_STEP = "Engineering Lead agent"
+# Each provider's own authentication step; everything after it is shared.
+AUTH_STEPS = {
+    "openai": "Verify OpenAI authentication",
+    "anthropic": "Verify Anthropic authentication",
+}
 # Native Actions outcomes must agree with dispatcher admission.
 DELIVERY_ONLY_STEPS = (
-    ("Verify Anthropic authentication", "success"),
+    (AUTH_STEPS["anthropic"], "success"),
     ("Engineering Lead agent", "success"),
     ("Research / Root-Cause Triage agent", "success"),
     ("Normalize Triage packet", "success"),
@@ -39,10 +44,27 @@ DELIVERY_ONLY_STEPS = (
     ("Enforce mutation safety gate", "skipped"),
     ("Enforce actionable repair delivery", "failure"),
 )
+# Typed delivery refusals that are scoped to the incident they name (#1021).
+# Each is evidence about that task, never about the provider, so it keeps
+# holding its own incident (same incident and A -> B -> A) while unrelated
+# eligible incidents continue through the normal admission checks. The value
+# is the only disposition accepted for that code; anything else fails closed.
+INCIDENT_SCOPED_REFUSALS = {
+    "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE": "UNRESOLVED_TYPED_FAILURE",
+    "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON",
+}
+_EMITTED_DELIVERY_CODE = re.compile(r"##\[error\](ACTIONABLE_REPAIR_[A-Z_]+):")
+
+
+def _delivery_only_steps(provider: str) -> tuple[tuple[str, str], ...]:
+    return ((AUTH_STEPS[provider], "success"), *DELIVERY_ONLY_STEPS[1:])
 
 
 def _verified_different_incident_delivery(job: dict[str, Any], log: str,
-                                          target_incident: str) -> bool:
+                                          target_incident: str,
+                                          provider: str = "anthropic") -> bool:
+    if provider not in AUTH_STEPS:
+        return False
     if not isinstance(target_incident, str) or not re.fullmatch(r"[1-9][0-9]*", target_incident):
         return False
     if job.get("conclusion") != "failure":
@@ -57,17 +79,19 @@ def _verified_different_incident_delivery(job: dict[str, Any], log: str,
     if any(
         len([s for s in steps if s.get("name") == name and s.get("status") == "completed"
              and s.get("conclusion") == conclusion]) != 1
-        for name, conclusion in DELIVERY_ONLY_STEPS
+        for name, conclusion in _delivery_only_steps(provider)
     ):
         return False
-    finding = classify_provider_failure("anthropic", log)
-    if (finding.code != "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE"
-            or finding.provider_signal is not None
-            or finding.disposition != "UNRESOLVED_TYPED_FAILURE"):
+    finding = classify_provider_failure(provider, log)
+    if (INCIDENT_SCOPED_REFUSALS.get(finding.code) != finding.disposition
+            or finding.provider_signal is not None):
         return False
-    # GitHub-emitted error only; echoed workflow source is not proof.
+    # GitHub-emitted errors only; echoed workflow source is not proof. Exactly
+    # one typed delivery code, emitted once, must name a different incident.
+    if set(_EMITTED_DELIVERY_CODE.findall(log)) != {finding.code}:
+        return False
     originals = re.findall(
-        r"##\[error\]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE:\s*incident=([1-9][0-9]*);",
+        rf"##\[error\]{re.escape(finding.code)}:\s*incident=([1-9][0-9]*);",
         log,
     )
     return len(originals) == 1 and originals[0] != target_incident
@@ -91,7 +115,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
     # contradictory selected task must not grant inference admission.
     effective_incident = target_incident
     if selected_incident is not None:
-        if (provider != "anthropic" or not isinstance(selected_incident, str)
+        if (not isinstance(selected_incident, str)
                 or not re.fullmatch(r"[1-9][0-9]*", selected_incident)
                 or (target_incident and selected_incident != target_incident)):
             return held("PROVIDER_WORKER_SELECTED_TARGET_INVALID")
@@ -187,7 +211,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if job.get("conclusion") == "success" and outcome == "success":
                     if not current_seen:
                         return held("PROVIDER_WORKER_CURRENT_RUN_UNVERIFIED")
-                    if provider == "anthropic" and effective_incident:
+                    if effective_incident:
                         if candidate_code is None:
                             candidate_code = "PREVIOUS_WORKER_HEALTHY"
                         continue
@@ -217,21 +241,21 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if finding.code.startswith(("OPENAI_API_", "ANTHROPIC_API_")):
                     if not current_seen:
                         return held("PROVIDER_WORKER_CURRENT_RUN_UNVERIFIED")
-                    if provider == "anthropic" and effective_incident:
+                    if effective_incident:
                         if candidate_code is None:
                             candidate_code = "PROVIDER_COOLDOWN_EXPIRED_PROBE"
                         continue
                     return {"status": "ADMITTED", "code": "PROVIDER_COOLDOWN_EXPIRED_PROBE",
                             "can_execute": False}
-                # A task-only refusal for a *different* incident is not
+                # A task-scoped refusal for a *different* incident is not
                 # evidence that the provider failed or exhausted its credits.
-                if (provider == "anthropic" and current_seen
+                if (current_seen
                         and run.get("conclusion") == "failure"
                         and run.get("head_branch") == "main"
                         and run.get("event") == "workflow_dispatch"
                         and run.get("path") == f".github/workflows/{workflow}"
                         and _verified_different_incident_delivery(
-                            job, logs, effective_incident)):
+                            job, logs, effective_incident, provider)):
                     if candidate_code is None:
                         candidate_code = "PROVIDER_TASK_ONLY_DIFFERENT_INCIDENT"
                     # Continue searching older attempts for a refusal of the
