@@ -55,11 +55,6 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
-if __package__:
-    from .postslate_attribution_guards import merge_research_actuals, research_probability_fields
-else:
-    from postslate_attribution_guards import merge_research_actuals, research_probability_fields
-
 ALLOWED_BOXSCORE_HOSTS = frozenset({"site.api.espn.com"})
 ESPN_SPORT_PATHS: Dict[str, str] = {
     "NBA": "basketball/nba",
@@ -382,6 +377,14 @@ def grade_original_vs_rescored(
     """
     rng = np.random.default_rng(seed)
     clean_actuals, quarantine = validate_actuals_integrity(actuals_df)
+
+    # Contract-only consumers load this file via importlib to read ESPN_SPORT_PATHS.
+    # Resolve the grading helper only when grading is invoked, and fail closed
+    # if it is missing. Do not require it for supported-league discovery.
+    if __package__:
+        from .postslate_attribution_guards import merge_research_actuals, research_probability_fields
+    else:
+        from postslate_attribution_guards import merge_research_actuals, research_probability_fields
 
     merged, join_audit = merge_research_actuals(rescored_df, clean_actuals)
 

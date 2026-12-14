@@ -30,3 +30,28 @@ class GraderIntegration(unittest.TestCase):
         f,a=self.fixture();g,s=grade_original_vs_rescored(f,a.iloc[:0]);self.assertTrue(g.empty);self.assertEqual(s['descriptive_join_audit']['unmatched_forecast_rows'],2)
     def test_conflicting_duplicate_components_are_not_first_wins(self):
         f,a=self.fixture();a['Actual_Minutes']=[30,25];bad=a.iloc[:1].assign(Actual_Minutes=35);g,s=grade_original_vs_rescored(f,pd.concat([a,bad]));self.assertEqual(s['descriptive_join_audit']['unmatched_forecast_rows'],1)
+
+    def test_contract_only_loader_does_not_require_grading_helper(self):
+        # The workflow imports a copied grader by file path solely to read
+        # ESPN_SPORT_PATHS. Simulate that layout in an isolated subprocess.
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from shutil import copy2
+        from v17.experiments import wow_postslate_grader
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "wow_postslate_grader.py"
+            copy2(wow_postslate_grader.__file__, path)
+            code = (
+                "import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('grader_contract', sys.argv[1])\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                "assert mod.ESPN_SPORT_PATHS['NBA'] == 'basketball/nba'\n"
+                "assert 'postslate_attribution_guards' not in sys.modules\n"
+            )
+            result = subprocess.run([sys.executable, "-I", "-c", code, str(path)],
+                                    cwd=d, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
