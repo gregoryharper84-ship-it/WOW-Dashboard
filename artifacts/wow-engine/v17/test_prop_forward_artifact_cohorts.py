@@ -214,3 +214,23 @@ def test_readiness_buckets_are_disjoint_typed_and_additive():
         readiness["forward_settled_n"] + readiness["unresolved_n"] + readiness["settlement_error_n"]
     )
     assert readiness["can_execute"] is False
+
+
+def test_thesis_accounting_settled_twin_and_void_incomplete_rows():
+    # Review gaps on #3175: a thesis with one settled and one incomplete
+    # prediction is settled, and a void row is unresolved even if incomplete.
+    def pred(pid, event, direction="MORE"):
+        row = _generic_prediction(0, "A")
+        row.update({"prediction_id": pid, "event_id": event, "direction": direction})
+        return row
+
+    predictions = [pred("p-ok", "E1"), pred("p-bad", "E1", "LESS"), pred("p-void-inc", "E2")]
+    outcomes = [
+        {"prediction_id": "p-ok", "actual_stat": 22.0, "settlement_timestamp": NOW.isoformat(), "void": False},
+        {"prediction_id": "p-bad", "actual_stat": None, "settlement_timestamp": None, "void": False},
+        {"prediction_id": "p-void-inc", "actual_stat": None, "settlement_timestamp": None, "void": True},
+    ]
+    db = _Db({"wow_predictions": predictions, "wow_outcomes": outcomes})
+    accounting = universal._thesis_accounting(db, predictions, {"p-ok"})
+    assert accounting == {"unresolved_n": 1, "settlement_error_n": 0,
+                          "duplicate_independent_thesis_n": 1}

@@ -482,6 +482,8 @@ def _thesis_accounting(
     A thesis is settled if any of its predictions is settled (existing rule),
     else a settlement error if any prediction has an incomplete outcome row,
     else unresolved. forward_settled_n/forward_unsettled_n are unchanged.
+    duplicate_independent_thesis_n counts extra prediction rows that share a
+    thesis (for example a MORE/LESS twin), not distinct theses.
     """
     pred_ids = {str(r["prediction_id"]) for r in predictions if r.get("prediction_id")}
     classes = _unsettled_outcome_classes(db, sorted(pred_ids - settled)) if pred_ids else {}
