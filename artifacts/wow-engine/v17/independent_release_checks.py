@@ -48,6 +48,7 @@ GITHUB_ACTIONS_APP_ID = 15368  # only source trusted for workflow evidence check
 CHANGE_IMPACT_CHECK = "WOW V17 change impact gate"
 TRUSTED_GOVERNANCE_CHECK = "Trusted exact-head engineering governance"
 QA_EVIDENCE_CHECKS = (*REQUIRED_REGRESSION_CHECKS, CHANGE_IMPACT_CHECK)
+QA_CHECK_POLICY_VERSION = "wow-v17-qa-policy-v2"
 # Permanent provider-advisory path: external Gemini/inference is optional evidence.
 # Deterministic exact-head verification may PASS without a review artifact; a
 # genuine semantic REJECT still HOLDs. Do not collapse this into zero_credit.
@@ -508,6 +509,36 @@ def _neutral(reason: str) -> dict[str, Any]:
     return {"targets": [], "errors": [], "disposition": "neutral", "reason": reason}
 
 
+def _has_exact_qa_pass(
+    repo: str, head: str, app_id: int | str, *, fetch: Fetch,
+) -> bool:
+    """Return true only for this QA App's completed PASS on the exact event head."""
+    app_id_text = str(app_id or "")
+    if not SHA_RE.fullmatch(str(head or "")) or not app_id_text.isdigit() or int(app_id_text) <= 0:
+        return False
+    errors: list[str] = []
+    checks = _paged_exact(
+        fetch,
+        f"repos/{repo}/commits/{head}/check-runs",
+        "check_runs",
+        errors,
+        "EXISTING_QA_CHECKS",
+    )
+    if errors:
+        return False
+    return any(
+        isinstance(check, dict)
+        and check.get("name") == QA_CHECK
+        and check.get("head_sha") == head
+        and check.get("status") == "completed"
+        and check.get("conclusion") == "success"
+        and check.get("external_id") == QA_CHECK_POLICY_VERSION
+        and isinstance(check.get("app"), dict)
+        and str(check["app"].get("id")) == app_id_text
+        for check in checks
+    )
+
+
 def _same_origin_pr(repo: str, number: int, live: object) -> bool:
     """Prove a fresh PR read is the canonical same-repository PR on a main base."""
     if not isinstance(live, dict) or live.get("number") != number:
@@ -556,7 +587,8 @@ def publish_gate(repo: str, *, pr: int, head: str, live: object) -> dict[str, An
 
 def targets(repo: str, *, pr: str | None = None,
             workflow_run_prs: list[dict] | None = None,
-            neutral_superseded: bool = False, fetch: Fetch = gh_fetch) -> dict[str, Any]:
+            neutral_superseded: bool = False, qa_app_id: int | str | None = None,
+            fetch: Fetch = gh_fetch) -> dict[str, Any]:
     """Resolve (PR, exact head) pairs to evaluate. Bounded; never trusts untyped input.
 
     ``neutral_superseded`` state-gates every entry point: a proved same-origin PR
@@ -577,6 +609,20 @@ def targets(repo: str, *, pr: str | None = None,
             if not SHA_RE.match(str(sha or "")):
                 errors.append(f"TARGET_HEAD_INVALID:{number}")
                 continue
+            event_head = item.get("head") if isinstance(item.get("head"), dict) else {}
+            event_base = item.get("base") if isinstance(item.get("base"), dict) else {}
+            event_head_repo = event_head.get("repo") if isinstance(event_head.get("repo"), dict) else {}
+            event_base_repo = event_base.get("repo") if isinstance(event_base.get("repo"), dict) else {}
+            if (
+                neutral_superseded
+                and len(workflow_run_prs) == 1
+                and event_head_repo.get("full_name") == repo
+                and event_base_repo.get("full_name") == repo
+                and _has_exact_qa_pass(repo, str(sha), qa_app_id or "", fetch=fetch)
+            ):
+                # The exact immutable SHA already has its own QA App PASS.
+                # A duplicate workflow_run callback needs no fresh PR/source reads.
+                return _neutral("QA_SOURCE_EXACT_HEAD_ALREADY_PASSED")
             status, live = fetch(f"repos/{repo}/pulls/{number}")
             if status != 200 or not isinstance(live, dict):
                 errors.append(f"TARGET_PR_UNREADABLE:{number}:{_pr_read_failure_detail(status, live)}")
@@ -1108,6 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--pr")
     t.add_argument("--workflow-run-prs", help="JSON array from github.event.workflow_run.pull_requests")
     t.add_argument("--neutral-superseded", action="store_true")
+    t.add_argument("--qa-app-id")
     gate = sub.add_parser("publish-gate")
     gate.add_argument("--repo", required=True)
     gate.add_argument("--pr", required=True, type=int)
@@ -1150,7 +1197,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "targets":
         prs = json.loads(args.workflow_run_prs) if args.workflow_run_prs else None
         print(json.dumps(targets(args.repo, pr=args.pr, workflow_run_prs=prs,
-                                 neutral_superseded=args.neutral_superseded)))
+                                 neutral_superseded=args.neutral_superseded,
+                                 qa_app_id=args.qa_app_id)))
         return 0
     if args.cmd == "publish-gate":
         live = json.loads(Path(args.live_json).read_text())
