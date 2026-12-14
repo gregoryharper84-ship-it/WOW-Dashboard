@@ -204,6 +204,7 @@ jobs:
           secondary_usable() {
             { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || return 1
             local recent conclusion run_id run_meta jobs attempt previous_log previous_incident classification
+            local previous_refusal previous_code
             local runs_today failure_age_minutes
             # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
             # owner's Claude subscription, so automatic dispatch is capped at 2
@@ -282,17 +283,25 @@ jobs:
                 attempt=$(jq -er '.run_attempt | select(type == "number" and . >= 1 and . == floor)' <<<"$run_meta") || return 1
                 previous_log=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
                   --attempt "$attempt" --log-failed 2>/dev/null) || return 1
-                previous_incident=$(printf '%s\n' "$previous_log" | sed -n -E \
-                  's/^.*##\[error\]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident=([1-9][0-9]*);.*/\1/p') || return 1
-                [[ "$previous_incident" =~ ^[1-9][0-9]*$ \
-                   && "$previous_incident" != "$target_incident" ]] || return 1
+                # Incident-scoped refusals (#1021, owner 2026-12-14): the same
+                # typed pair as engineering_provider_worker_admission. Exactly one
+                # emitted refusal; it keeps holding only the incident it names.
+                previous_refusal=$(printf '%s\n' "$previous_log" | sed -n -E \
+                  's/^.*##\[error\](ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)): incident=([1-9][0-9]*);.*/\1 \3/p') || return 1
+                [[ "$previous_refusal" =~ ^ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)\ [1-9][0-9]*$ ]] || return 1
+                previous_code=${previous_refusal%% *}
+                previous_incident=${previous_refusal##* }
+                [[ "$previous_incident" != "$target_incident" ]] || return 1
                 printf '%s\n' "$previous_log" > "$RUNNER_TEMP/claude-prior-failure-$run_id.log"
                 classification=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
                   classify --provider anthropic \
                   --log-file "$RUNNER_TEMP/claude-prior-failure-$run_id.log") || return 1
-                jq -e '.code == "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE"
+                jq -e --arg code "$previous_code" '.code == $code
                   and .provider_signal == null
-                  and .disposition == "UNRESOLVED_TYPED_FAILURE"' \
+                  and .disposition == ({
+                    "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE": "UNRESOLVED_TYPED_FAILURE",
+                    "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON"
+                  }[$code])' \
                   <<<"$classification" >/dev/null 2>&1 || return 1
                 ;;
               *) return 1 ;;

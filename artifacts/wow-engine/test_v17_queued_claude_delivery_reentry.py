@@ -53,6 +53,8 @@ def _read_factory(*, previous="1150", target="1021", mode="valid"):
             return json.dumps({"total_count": 1, "jobs": [job]})
         if cmd[:3] == ["gh", "run", "view"]:
             return "\n".join(lines)
+        if "/issues/" in path and "/events?" in path:
+            return "[]"  # no owner resolution recorded
         raise AssertionError("Unexpected authenticated GitHub request: " + repr(cmd))
     return read
 
@@ -94,10 +96,23 @@ def test_auto_same_incident_and_missing_selection_remain_held():
 
 
 def test_auto_unverified_and_policy_failures_never_expire():
-    for mode in ("bad-step", "duplicate", "bad-log", "unverified", "provider", "policy"):
+    for mode in ("bad-step", "duplicate", "bad-log", "unverified", "provider"):
         decision = module.admission("anthropic", 72, _read_factory(target="AUTO", mode=mode),
                                     selected_incident="1021", now=CLOCK)
         assert decision["status"] == "HELD", mode
+    # Owner decision (#1021, 2026-12-14): a policy boundary holds only the
+    # incident it names, and that hold never expires with age.
+    for now in (CLOCK, dt.datetime(2027, 6, 1, tzinfo=dt.timezone.utc)):
+        same = module.admission("anthropic", 72, _read_factory(target="AUTO", mode="policy"),
+                                selected_incident="1150", now=now)
+        assert same == {"status": "HELD", "can_execute": False,
+                        "code": "PROVIDER_WORKER_FAILED_REVIEW_REQUIRED:"
+                                "ACTIONABLE_REPAIR_POLICY_BOUNDARY",
+                        "terminal_authority": "V17_TERMINAL_REDUCER"}
+    other = module.admission("anthropic", 72, _read_factory(target="AUTO", mode="policy"),
+                             selected_incident="1021", now=CLOCK)
+    assert other == {"status": "ADMITTED", "code": "PROVIDER_TASK_ONLY_DIFFERENT_INCIDENT",
+                     "can_execute": False}
 
 
 def test_auto_history_preserves_same_incident_refusal_after_healthy_worker():
@@ -181,6 +196,8 @@ def _three_run_history(*, target="1150", middle_success=False):
                 f"##[error]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident={incident}; "
                 "triage repairable=false."
             )
+        if "/issues/" in path and "/events?" in path:
+            return "[]"  # no owner resolution recorded
         raise AssertionError("Unexpected authenticated GitHub request: " + repr(cmd))
     return read
 
