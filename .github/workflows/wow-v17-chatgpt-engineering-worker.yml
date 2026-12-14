@@ -163,9 +163,12 @@ jobs:
           gh issue list \
             --repo "$GITHUB_REPOSITORY" \
             --state open \
-            --limit 200 \
+            --limit 1000 \
             --json number,title,body,state,updatedAt \
             > "$RUNNER_TEMP/wow-open-issues.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-open-issues.json" > /dev/null || {
+            echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1;
+          }
           python artifacts/wow-engine/v17/engineering_dispatch_queue.py build \
             --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/wow-open-issues.json" \

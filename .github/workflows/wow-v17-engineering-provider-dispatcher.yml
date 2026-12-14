@@ -374,9 +374,14 @@ jobs:
               gemini_child_held GEMINI_CHILD_ARTIFACT_INVALID
               return
             fi
-            if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
+            if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
                 --json number,title,body,state,updatedAt > "$issues_file" 2>/dev/null; then
               gemini_child_held GEMINI_CHILD_INCIDENT_STATUS_UNVERIFIED
+              return
+            fi
+            # A list that reaches the fetch limit may omit older open incidents.
+            if ! jq -e 'type == "array" and length < 1000' "$issues_file" > /dev/null; then
+              gemini_child_held OPEN_ISSUE_INVENTORY_TRUNCATED
               return
             fi
             result=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
