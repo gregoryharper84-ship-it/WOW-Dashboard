@@ -55,6 +55,11 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
+if __package__:
+    from .postslate_attribution_guards import merge_research_actuals, research_probability_fields
+else:
+    from postslate_attribution_guards import merge_research_actuals, research_probability_fields
+
 ALLOWED_BOXSCORE_HOSTS = frozenset({"site.api.espn.com"})
 ESPN_SPORT_PATHS: Dict[str, str] = {
     "NBA": "basketball/nba",
@@ -151,7 +156,7 @@ def validate_actuals_integrity(
          timestamps are present (`calibration_eligible = False`).
     Returns (cleaned_actuals_df, quarantine_records).
     """
-    df = actuals_df.copy()
+    df = actuals_df.copy().reset_index(drop=True)
     quarantine: List[Dict[str, object]] = []
     valid_mask = pd.Series(True, index=df.index)
 
@@ -237,7 +242,8 @@ def validate_actuals_integrity(
                 })
                 continue
 
-    cleaned = df[valid_mask].drop_duplicates(subset=key_cols if len(key_cols) >= 2 else None, keep="first")
+    # Preserve non-identical actual rows so the market-aware merge can reject ambiguity.
+    cleaned = df[valid_mask].drop_duplicates()
     return cleaned, quarantine
 
 
@@ -288,6 +294,7 @@ def _summarize_cohort(graded_df: pd.DataFrame, prob_col: str, lb_col: Optional[s
             "mean_crps": None, "fragile_wins": 0, "fragile_win_rate": None,
             "mean_epistemic_lb": None, "lower_bound_empirical_gap": None,
             "stratified": {},
+            "n_probability_scored": 0, "n_distribution_scored": 0,
         }
 
     wins = int((graded_df["Outcome"] == "WIN").sum())
@@ -302,14 +309,17 @@ def _summarize_cohort(graded_df: pd.DataFrame, prob_col: str, lb_col: Optional[s
     crps_val = float(graded_df["CRPS"].mean()) if "CRPS" in graded_df and graded_df["CRPS"].notna().any() else None
     pit_mean = float(graded_df["Discrete_PIT"].mean()) if "Discrete_PIT" in graded_df and graded_df["Discrete_PIT"].notna().any() else None
 
-    frag_wins = int(graded_df["Is_Fragile_Win"].sum())
-    frag_rate = float(frag_wins / wins) if wins > 0 else 0.0
+    known_fragility = graded_df["Is_Fragile_Win"].notna()
+    frag_wins = int(graded_df.loc[known_fragility, "Is_Fragile_Win"].sum()) if known_fragility.any() else None
+    known_wins = int(((graded_df["Outcome"] == "WIN") & known_fragility).sum())
+    frag_rate = float(frag_wins / known_wins) if known_wins > 0 else None
 
     mean_lb = None
     lb_gap = None
     if lb_col and lb_col in non_push.columns and n_np > 0 and non_push[lb_col].notna().any():
-        mean_lb = float(non_push[lb_col].mean())
-        lb_gap = float(hit_rate - mean_lb) if hit_rate is not None else None
+        bound_rows = non_push[non_push[lb_col].notna()]
+        mean_lb = float(bound_rows[lb_col].mean())
+        lb_gap = float((bound_rows["Outcome"] == "WIN").mean() - mean_lb)
 
     # Strict stratification by MORE vs LESS (never pool directional calibration!)
     strat: Dict[str, Dict[str, object]] = {}
@@ -323,6 +333,8 @@ def _summarize_cohort(graded_df: pd.DataFrame, prob_col: str, lb_col: Optional[s
         s_p = int((sub["Outcome"] == "PUSH").sum())
         s_hr = float(s_w / len(sub_np)) if len(sub_np) > 0 else None
         s_lb = float(sub_np[lb_col].mean()) if (lb_col and lb_col in sub_np and len(sub_np) > 0 and sub_np[lb_col].notna().any()) else None
+        s_bound_rows = sub_np[sub_np[lb_col].notna()] if lb_col and lb_col in sub_np else sub_np.iloc[0:0]
+        s_bound_hr = float((s_bound_rows["Outcome"] == "WIN").mean()) if len(s_bound_rows) else None
         strat[side] = {
             "n_total": int(len(sub)),
             "wins": s_w,
@@ -333,8 +345,9 @@ def _summarize_cohort(graded_df: pd.DataFrame, prob_col: str, lb_col: Optional[s
             "log_loss": round(float(sub_np["Log_Loss"].mean()), 4) if len(sub_np) > 0 and sub_np["Log_Loss"].notna().any() else None,
             "mean_crps": round(float(sub["CRPS"].mean()), 4) if sub["CRPS"].notna().any() else None,
             "mean_epistemic_lb": round(s_lb, 4) if s_lb is not None else None,
-            "lower_bound_empirical_gap": round(s_hr - s_lb, 4) if (s_hr is not None and s_lb is not None) else None,
-            "fragile_wins": int(sub["Is_Fragile_Win"].sum()),
+            "lower_bound_empirical_gap": round(s_bound_hr - s_lb, 4) if (s_bound_hr is not None and s_lb is not None) else None,
+            "fragile_wins": int(sub["Is_Fragile_Win"].sum()) if sub["Is_Fragile_Win"].notna().any() else None,
+            "n_probability_scored": int(sub_np["Brier"].notna().sum()),
         }
 
     return {
@@ -348,7 +361,9 @@ def _summarize_cohort(graded_df: pd.DataFrame, prob_col: str, lb_col: Optional[s
         "mean_crps": round(crps_val, 4) if crps_val is not None else None,
         "mean_discrete_pit": round(pit_mean, 4) if pit_mean is not None else None,
         "fragile_wins": frag_wins,
-        "fragile_win_rate": round(frag_rate, 4),
+        "fragile_win_rate": round(frag_rate, 4) if frag_rate is not None else None,
+        "n_probability_scored": int(non_push["Brier"].notna().sum()),
+        "n_distribution_scored": int(graded_df["CRPS"].notna().sum()),
         "mean_epistemic_lb": round(mean_lb, 4) if mean_lb is not None else None,
         "lower_bound_empirical_gap": round(lb_gap, 4) if lb_gap is not None else None,
         "stratified": strat,
@@ -368,26 +383,7 @@ def grade_original_vs_rescored(
     rng = np.random.default_rng(seed)
     clean_actuals, quarantine = validate_actuals_integrity(actuals_df)
 
-    # Normalize join keys
-    r_df = rescored_df.copy()
-    r_df["_join_player"] = r_df["Player"].astype(str).str.strip().str.lower()
-    r_df["_join_matchup"] = r_df["Matchup"].astype(str).str.strip().str.lower()
-
-    a_df = clean_actuals.copy()
-    a_df["_join_player"] = a_df["Player"].astype(str).str.strip().str.lower()
-    if "Matchup" in a_df.columns:
-        a_df["_join_matchup"] = a_df["Matchup"].astype(str).str.strip().str.lower()
-        merged = r_df.merge(
-            a_df[["_join_player", "_join_matchup", "Actual_Value"] + ([c for c in ("Actual_Minutes", "Actual_PTS", "Actual_REB", "Actual_AST") if c in a_df.columns])],
-            on=["_join_player", "_join_matchup"],
-            how="inner",
-        )
-    else:
-        merged = r_df.merge(
-            a_df[["_join_player", "Actual_Value"] + ([c for c in ("Actual_Minutes", "Actual_PTS", "Actual_REB", "Actual_AST") if c in a_df.columns])],
-            on=["_join_player"],
-            how="inner",
-        )
+    merged, join_audit = merge_research_actuals(rescored_df, clean_actuals)
 
     def _grade_subset(sub: pd.DataFrame, side_col: str, cohort_label: str) -> pd.DataFrame:
         rows: List[Dict[str, object]] = []
@@ -399,30 +395,25 @@ def grade_original_vs_rescored(
             actual = float(row["Actual_Value"])
             outcome, signed_margin = settle_prop_outcome(side, line, actual)
 
-            sim_mean = float(row["Sim_Mean"]) if pd.notna(row.get("Sim_Mean")) else float(row.get("Orig_Baseline", line))
-            sim_sd = float(row["Sim_SD"]) if pd.notna(row.get("Sim_SD")) else max(4.0, sim_mean * 0.22)
-
-            # Use direction-aligned probability for Brier / Log Loss
-            if side == "MORE":
-                p_non_push = float(row["P_More"]) / max(1e-9, 1.0 - float(row.get("P_Push", 0.0)))
-            else:
-                p_non_push = float(row["P_Less"]) / max(1e-9, 1.0 - float(row.get("P_Push", 0.0)))
-
-            # Fragile win threshold: cleared by <= max(1.0, 0.15 * Sim_SD)
-            fragile_thresh = max(1.0, 0.15 * sim_sd)
-            is_fragile = (outcome == "WIN") and (signed_margin <= fragile_thresh + 1e-9)
-
-            brier = binary_brier(1 if outcome == "WIN" else 0, p_non_push) if outcome != "PUSH" else np.nan
-            ll = binary_log_loss(1 if outcome == "WIN" else 0, p_non_push) if outcome != "PUSH" else np.nan
-            crps = gaussian_crps(actual, sim_mean, sim_sd)
-            pit = randomized_discrete_pit(actual, sim_mean, sim_sd, rng=rng)
+            # The input CSV contains only the rescored distribution. Do not
+            # assign it to the historical original recommendation.
+            original = cohort_label in ("ORIGINAL_TOP_10", "AVOIDED_ORIG_TOP_10_CUTS")
+            fields = research_probability_fields(row, side, original=original)
+            p_non_push, sim_mean, sim_sd = fields["p"], fields["mu"], fields["sd"]
+            distribution_available = math.isfinite(sim_mean) and math.isfinite(sim_sd)
+            fragile_thresh = max(1.0, 0.15 * sim_sd) if distribution_available else None
+            is_fragile = ((outcome == "WIN") and (signed_margin <= fragile_thresh + 1e-9)) if distribution_available else np.nan
+            brier = binary_brier(1 if outcome == "WIN" else 0, p_non_push) if outcome != "PUSH" and math.isfinite(p_non_push) else np.nan
+            ll = binary_log_loss(1 if outcome == "WIN" else 0, p_non_push) if outcome != "PUSH" and math.isfinite(p_non_push) else np.nan
+            crps = gaussian_crps(actual, sim_mean, sim_sd) if distribution_available else np.nan
+            pit = randomized_discrete_pit(actual, sim_mean, sim_sd, rng=rng) if distribution_available else np.nan
 
             act_min = float(row["Actual_Minutes"]) if ("Actual_Minutes" in row and pd.notna(row.get("Actual_Minutes"))) else None
             exp_min = None
             sp_abs = abs(float(row["Team_Spread_Signed"])) if pd.notna(row.get("Team_Spread_Signed")) else None
             env_f = float(row["Env_Adj_Factor"]) if pd.notna(row.get("Env_Adj_Factor")) else None
 
-            rc = classify_root_cause(
+            rc = None if not distribution_available else classify_root_cause(
                 outcome=outcome,
                 is_fragile_win=is_fragile,
                 side=side,
@@ -442,7 +433,7 @@ def grade_original_vs_rescored(
                 "Sport": row.get("Sport"),
                 "Matchup": row.get("Matchup"),
                 "Player": row.get("Player"),
-                "Market": row.get("Market", "PRA"),
+                "Market": row.get("Market"),
                 "Uploaded_Line": line,
                 "Graded_Side": side,
                 "Actual_Value": actual,
@@ -452,7 +443,7 @@ def grade_original_vs_rescored(
                 "Sim_Mean": round(sim_mean, 2),
                 "Sim_SD": round(sim_sd, 2),
                 "P_Side_Ex_Push": round(p_non_push, 4),
-                "Epistemic_Lower_Bound": row.get("Epistemic_Lower_Bound"),
+                "Epistemic_Lower_Bound": fields["lb"],
                 "Brier": round(brier, 4) if pd.notna(brier) else np.nan,
                 "Log_Loss": round(ll, 4) if pd.notna(ll) else np.nan,
                 "CRPS": round(crps, 4),
@@ -479,6 +470,10 @@ def grade_original_vs_rescored(
     summary: Dict[str, object] = {
         "quarantined_settlement_rows": len(quarantine),
         "quarantine_details": quarantine,
+        "descriptive_join_audit": join_audit,
+        "original_probability_attribution": "UNAVAILABLE_IN_SOURCE_CSV",
+        "challenger_metrics_scope": "UNVERIFIED_RESEARCH_DIAGNOSTICS_NOT_FITTED_MODEL_ACCEPTANCE",
+        "model_attribution_verified": False,
         "original_top10": _summarize_cohort(g_orig, "P_Side_Ex_Push", None),
         "rescored_top10": _summarize_cohort(g_resc, "P_Side_Ex_Push", "Epistemic_Lower_Bound"),
         "avoided_orig_top10_cuts": _summarize_cohort(g_avoid, "P_Side_Ex_Push", None),
