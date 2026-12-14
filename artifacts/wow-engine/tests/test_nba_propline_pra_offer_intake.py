@@ -485,12 +485,19 @@ def test_cached_lineup_is_not_a_newer_confirmation_receipt():
     assert second["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 1
 
 
-@pytest.mark.parametrize("first_history_usable", [True, False])
-def test_two_eligible_games_share_the_existing_provider_budget(first_history_usable, monkeypatch):
+@pytest.mark.parametrize(
+    ("first_history_usable", "first_status", "third_lineup_valid"),
+    [(True, "expected", True), (False, "expected", True),
+     (True, "official", True), (True, "expected", False)],
+)
+def test_two_eligible_games_share_the_existing_provider_budget(
+    first_history_usable, first_status, third_lineup_valid, monkeypatch, caplog,
+):
     second_tip = TIP + timedelta(minutes=30)
     second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip),
                     "home_team": "Boston Celtics", "away_team": "Atlanta Hawks"}
     first_game = deepcopy(LINEUPS["games"][0])
+    first_game["teams"][0]["players"][0]["status"] = first_status
     second_game = {
         **first_game, "event_id": "991180", "source_game_id": "0022601230",
         "game_date": probe._eastern_date(second_tip).isoformat(),
@@ -513,7 +520,7 @@ def test_two_eligible_games_share_the_existing_provider_budget(first_history_usa
                   "game_date": probe._eastern_date(third_tip).isoformat()}
     logs = []
     static = _fetcher(events=[*EVENTS, second_event, third_event],
-                      lineups={"games": [first_game, second_game, third_game]})
+                      lineups={"games": [first_game, second_game] + ([third_game] if third_lineup_valid else [])})
 
     def fetch(url, timeout):
         path = urlsplit(url).path
@@ -538,14 +545,21 @@ def test_two_eligible_games_share_the_existing_provider_budget(first_history_usa
     assert second[0]["role_status"]["availability"]["basis"] == "CONFIRMED_STARTER"
     first = [r for r in db.snapshots.rows.values() if r["event_id"] == "NBA:0022601229"]
     assert len(first) == int(first_history_usable)
-    assert all(r["role_status"]["availability"]["basis"] == "PROBABLE_STARTER" for r in first)
+    assert all(
+        r["role_status"]["availability"]["basis"] ==
+        ("CONFIRMED_STARTER" if first_status == "official" else "PROBABLE_STARTER")
+        for r in first
+    )
     assert out["capture"]["source_snapshot_id"] == second[0]["source_snapshot_id"]
 
     assert [(r["event_id"], r["status"]) for r in out["game_outcomes"]] == [
         ("NBA:0022601229", "READBACK_VERIFIED" if first_history_usable else "HELD"),
         ("NBA:0022601230", "READBACK_VERIFIED"),
-        ("NBA:0022601231", "NOT_ATTEMPTED"),
+        ("NBA:0022601231" if third_lineup_valid else None, "NOT_ATTEMPTED"),
     ]
+    assert out["game_outcomes"][2]["reason"] == "PASS_REQUEST_BUDGET_EXHAUSTED"
+    if not third_lineup_valid:
+        assert out["game_outcomes"][2]["identity_hold"]
 
     from v17 import daily_snapshot_runtime as daily
     from v17 import prop_forward_cohort_market_adapter as adapter
@@ -563,9 +577,15 @@ def test_two_eligible_games_share_the_existing_provider_budget(first_history_usa
                 "captured_forward_predictions": 0, "held": 2}
 
     monkeypatch.setattr(forward, "run_generic_forward_route", route)
-    assert daily._score_just_confirmed_pra(db, object(), out)["status"] == "COMPLETED"
+    monkeypatch.setattr(intake, "capture_nba_pra_offer", lambda _db: out)
+    daily._run_nba_pra_offer_intake(db, object())
+    assert "COMPLETED" in caplog.text
+    monkeypatch.undo()
     _, retry = _run(db, fetch=fetch)
-    assert daily._score_just_confirmed_pra(db, object(), retry)["status"] in {
-        "NO_VERIFIED_CAPTURE", "NO_CONFIRMED_CAPTURE",
-    }
+    monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
+    monkeypatch.setattr(forward, "run_generic_forward_route", route)
+    monkeypatch.setattr(intake, "capture_nba_pra_offer", lambda _db: retry)
+    caplog.clear()
+    daily._run_nba_pra_offer_intake(db, object())
+    assert any(code in caplog.text for code in ("NO_VERIFIED_CAPTURE", "NO_CONFIRMED_CAPTURE"))
     assert calls == [second[0]["source_snapshot_id"]]

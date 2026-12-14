@@ -530,18 +530,23 @@ def capture_nba_pra_offer(
             game_outcome = {"event_id": None, "propline_event_id": event_id,
                             "status": "NOT_ATTEMPTED"}
             out["game_outcomes"].append(game_outcome)
+            skip_reason = (
+                "PASS_REQUEST_BUDGET_EXHAUSTED"
+                if odds_calls >= MAX_ODDS_CALLS or game_log_calls >= MAX_GAME_LOG_CALLS
+                else "CONFIRMED_OFFER_ALREADY_SELECTED" if selected_confirmed else None
+            )
             try:
                 game = _lineup_game(games, event_id, tip)
             except _Hold as hold:
-                game_outcome.update(status="HELD", reason=hold.code)
-                out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
+                if skip_reason:
+                    game_outcome.update(reason=skip_reason, identity_hold=hold.code)
+                else:
+                    game_outcome.update(status="HELD", reason=hold.code)
+                    out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
                 continue
             game_outcome["event_id"] = f"NBA:{game['source_game_id']}"
-            if selected_confirmed:
-                game_outcome["reason"] = "CONFIRMED_OFFER_ALREADY_SELECTED"
-                continue
-            if odds_calls >= MAX_ODDS_CALLS or game_log_calls >= MAX_GAME_LOG_CALLS:
-                game_outcome["reason"] = "PASS_REQUEST_BUDGET_EXHAUSTED"
+            if skip_reason:
+                game_outcome["reason"] = skip_reason
                 continue
             if clock().astimezone(timezone.utc) + MIN_LEAD >= tip:
                 game_outcome.update(status="HELD", reason="EVENT_TOO_CLOSE_TO_TIP")
@@ -594,6 +599,8 @@ def capture_nba_pra_offer(
                         now=clock().astimezone(timezone.utc))
                     confirmed = (
                         capture["status"] == "READBACK_VERIFIED"
+                        # Match the existing exact-snapshot scorer's strict label.
+                        and capture["lineup_status"] == "confirmed"
                         and capture["availability_basis"] == "CONFIRMED_STARTER"
                         and capture["snapshot_blockers"] == []
                     )
