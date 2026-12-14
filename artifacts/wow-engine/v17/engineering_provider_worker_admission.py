@@ -20,6 +20,10 @@ except ImportError:
     from engineering_provider_failover import classify_provider_failure
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
+OWNER = REPO.split("/", 1)[0]
+# Standing incident-scoped refusals are recorded on the incident with this
+# label; only the owner removing it after the refusal resolves the hold.
+RESOLUTION_LABEL = "needs-owner"
 WORKFLOWS = {
     "openai": ("wow-v17-chatgpt-engineering-worker.yml",
                "WOW V17 ChatGPT engineering team"),
@@ -60,14 +64,9 @@ def _delivery_only_steps(provider: str) -> tuple[tuple[str, str], ...]:
     return ((AUTH_STEPS[provider], "success"), *DELIVERY_ONLY_STEPS[1:])
 
 
-def _verified_different_incident_delivery(job: dict[str, Any], log: str,
-                                          target_incident: str,
-                                          provider: str = "anthropic") -> bool:
-    if provider not in AUTH_STEPS:
-        return False
-    if not isinstance(target_incident, str) or not re.fullmatch(r"[1-9][0-9]*", target_incident):
-        return False
-    if job.get("conclusion") != "failure":
+def _delivery_only_profile(job: dict[str, Any], provider: str) -> bool:
+    """Native step outcomes of a task-only refusal: no implementation ran."""
+    if provider not in AUTH_STEPS or job.get("conclusion") != "failure":
         return False
     steps = job.get("steps")
     if not isinstance(steps, list) or any(not isinstance(s, dict) for s in steps):
@@ -82,19 +81,104 @@ def _verified_different_incident_delivery(job: dict[str, Any], log: str,
         for name, conclusion in _delivery_only_steps(provider)
     ):
         return False
+    return True
+
+
+def _scoped_refusal(job: dict[str, Any], log: str, provider: str) -> tuple[str, str] | None:
+    """(code, incident) of a verified incident-scoped refusal, else None."""
+    if not _delivery_only_profile(job, provider):
+        return None
     finding = classify_provider_failure(provider, log)
     if (INCIDENT_SCOPED_REFUSALS.get(finding.code) != finding.disposition
             or finding.provider_signal is not None):
-        return False
+        return None
     # GitHub-emitted errors only; echoed workflow source is not proof. Exactly
-    # one typed delivery code, emitted once, must name a different incident.
+    # one typed delivery code, emitted once, must name a valid incident.
     if set(_EMITTED_DELIVERY_CODE.findall(log)) != {finding.code}:
-        return False
+        return None
     originals = re.findall(
         rf"##\[error\]{re.escape(finding.code)}:\s*incident=([1-9][0-9]*);",
         log,
     )
-    return len(originals) == 1 and originals[0] != target_incident
+    return (finding.code, originals[0]) if len(originals) == 1 else None
+
+
+def _verified_different_incident_delivery(job: dict[str, Any], log: str,
+                                          target_incident: str,
+                                          provider: str = "anthropic") -> bool:
+    if not isinstance(target_incident, str) or not re.fullmatch(r"[1-9][0-9]*", target_incident):
+        return False
+    scoped = _scoped_refusal(job, log, provider)
+    return scoped is not None and scoped[1] != target_incident
+
+
+def _owner_resolved_after(read: Callable[[list[str]], str], incident: str,
+                          refused_at: dt.datetime) -> bool:
+    """True only if the repository owner removed `needs-owner` after the refusal.
+
+    This is the authorized resolution of a standing incident-scoped refusal
+    (#1021, owner 2026-12-14). Any unreadable or malformed evidence is False.
+    """
+    for page in range(1, 11):
+        try:
+            events = json.loads(read([
+                "gh", "api",
+                f"repos/{REPO}/issues/{incident}/events?per_page=100&page={page}",
+            ]))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+        if not isinstance(events, list):
+            return False
+        for event in events:
+            if not (isinstance(event, dict) and event.get("event") == "unlabeled"
+                    and isinstance(event.get("label"), dict)
+                    and str(event["label"].get("name", "")).lower() == RESOLUTION_LABEL
+                    and isinstance(event.get("actor"), dict)
+                    and event["actor"].get("login") == OWNER):
+                continue
+            try:
+                stamp = dt.datetime.fromisoformat(str(event["created_at"]).replace("Z", "+00:00"))
+            except (KeyError, ValueError):
+                continue
+            if stamp.tzinfo is not None and stamp > refused_at:
+                return True
+        if len(events) < 100:
+            return False
+    return False
+
+
+def _older_same_incident_hold(job: dict[str, Any], ident: int, number: int, job_name: str,
+                              provider: str, incident: str,
+                              read: Callable[[list[str]], str]) -> str | None:
+    """Hold code for an older attempt, or None when it cannot hold this incident.
+
+    Only a verified incident-scoped refusal naming `incident` holds. Other
+    workflow shapes, healthy runs and unrelated failures are not evidence
+    about this incident or about the provider's current state.
+    """
+    if (job.get("name") != job_name or job.get("status") != "completed"
+            or not isinstance(job.get("steps"), list)
+            or not _delivery_only_profile(job, provider)):
+        return None
+    try:
+        logs = read(["gh", "run", "view", str(ident), "--repo", REPO,
+                     "--attempt", str(number), "--log-failed"])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED"
+    scoped = _scoped_refusal(job, logs, provider)
+    if scoped is None or scoped[1] != incident:
+        return None
+    lead = [s for s in job["steps"] if isinstance(s, dict) and s.get("name") == AGENT_STEP]
+    stamp = (lead[0].get("completed_at") if len(lead) == 1 else None) or job.get("completed_at")
+    try:
+        refused_at = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return "PROVIDER_WORKER_FAILURE_TIME_INVALID"
+    if refused_at.tzinfo is None:
+        return "PROVIDER_WORKER_FAILURE_TIME_INVALID"
+    if _owner_resolved_after(read, incident, refused_at):
+        return None
+    return "PROVIDER_WORKER_FAILED_REVIEW_REQUIRED:" + scoped[0]
 
 
 def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
@@ -127,8 +211,11 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
     expected_total: int | None = None
     count = 0
     current_seen = False
-    # Claude admissions must inspect the full bounded history, not return on
-    # the first different-incident result and skip an older same-target refusal.
+    # Admissions bound to an incident inspect the full bounded history, so an
+    # older same-incident refusal is never skipped (A -> B -> A). Only the newest
+    # provider-exercising attempt is provider evidence; once it has been
+    # accepted (candidate_code set), older attempts can hold only the incident
+    # they name (#1021, owner 2026-12-14).
     candidate_code: str | None = None
     # Bounded pagination, never infer first-use from a truncated run inventory.
     for page in range(1, 51):
@@ -188,11 +275,29 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if not isinstance(jobs, dict) or type(jobs.get("total_count")) is not int:
                     return held("PROVIDER_WORKER_JOB_EVIDENCE_INVALID")
                 rows = jobs.get("jobs")
+                if candidate_code is not None:
+                    # Older than the provider evidence: hold only on a verified
+                    # refusal of this same incident that the owner has not
+                    # resolved. Older workflow shapes (no job, several jobs)
+                    # cannot carry that refusal; malformed responses still hold.
+                    if (not isinstance(rows, list) or len(rows) != jobs["total_count"]
+                            or len(rows) > 100
+                            or any(not isinstance(r, dict) or r.get("run_id") != ident
+                                   for r in rows)):
+                        return held("PROVIDER_WORKER_JOB_EVIDENCE_INVALID")
+                    for older_job in rows:
+                        older = _older_same_incident_hold(
+                            older_job, ident, number, job_name, provider,
+                            effective_incident, read)
+                        if older is not None:
+                            return held(older)
+                    continue
                 if jobs["total_count"] != 1 or not isinstance(rows, list) or len(rows) != 1:
                     return held("PROVIDER_WORKER_JOB_EVIDENCE_INVALID")
                 job = rows[0]
-                if (not isinstance(job, dict) or job.get("run_id") != ident
-                        or job.get("name") != job_name or job.get("status") != "completed"):
+                if not isinstance(job, dict) or job.get("run_id") != ident:
+                    return held("PROVIDER_WORKER_JOB_PROVENANCE_INVALID")
+                if job.get("name") != job_name or job.get("status") != "completed":
                     return held("PROVIDER_WORKER_JOB_PROVENANCE_INVALID")
                 steps = job.get("steps")
                 if not isinstance(steps, list):
@@ -247,19 +352,22 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                         continue
                     return {"status": "ADMITTED", "code": "PROVIDER_COOLDOWN_EXPIRED_PROBE",
                             "can_execute": False}
-                # A task-scoped refusal for a *different* incident is not
-                # evidence that the provider failed or exhausted its credits.
-                if (current_seen
-                        and run.get("conclusion") == "failure"
-                        and run.get("head_branch") == "main"
-                        and run.get("event") == "workflow_dispatch"
-                        and run.get("path") == f".github/workflows/{workflow}"
-                        and _verified_different_incident_delivery(
-                            job, logs, effective_incident, provider)):
-                    if candidate_code is None:
-                        candidate_code = "PROVIDER_TASK_ONLY_DIFFERENT_INCIDENT"
+                # A task-scoped refusal is not evidence that the provider failed
+                # or exhausted its credits. It holds only the incident it names.
+                scoped = (_scoped_refusal(job, logs, provider)
+                          if effective_incident and current_seen
+                          and run.get("conclusion") == "failure"
+                          and run.get("head_branch") == "main"
+                          and run.get("event") == "workflow_dispatch"
+                          and run.get("path") == f".github/workflows/{workflow}"
+                          else None)
+                if scoped is not None and scoped[1] != effective_incident:
+                    candidate_code = "PROVIDER_TASK_ONLY_DIFFERENT_INCIDENT"
                     # Continue searching older attempts for a refusal of the
                     # requested incident. A -> B -> A must never call Claude again.
+                    continue
+                if scoped is not None and _owner_resolved_after(read, effective_incident, completed):
+                    candidate_code = "PROVIDER_TASK_ONLY_OWNER_RESOLVED"
                     continue
                 # All other policy, code and unclassified failures remain held.
                 return held("PROVIDER_WORKER_FAILED_REVIEW_REQUIRED:"+finding.code)

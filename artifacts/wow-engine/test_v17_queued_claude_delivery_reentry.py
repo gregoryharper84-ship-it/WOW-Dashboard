@@ -53,6 +53,8 @@ def _read_factory(*, previous="1150", target="1021", mode="valid"):
             return json.dumps({"total_count": 1, "jobs": [job]})
         if cmd[:3] == ["gh", "run", "view"]:
             return "\n".join(lines)
+        if "/issues/" in path and "/events?" in path:
+            return "[]"  # no owner resolution recorded
         raise AssertionError("Unexpected authenticated GitHub request: " + repr(cmd))
     return read
 
@@ -194,6 +196,8 @@ def _three_run_history(*, target="1150", middle_success=False):
                 f"##[error]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident={incident}; "
                 "triage repairable=false."
             )
+        if "/issues/" in path and "/events?" in path:
+            return "[]"  # no owner resolution recorded
         raise AssertionError("Unexpected authenticated GitHub request: " + repr(cmd))
     return read
 

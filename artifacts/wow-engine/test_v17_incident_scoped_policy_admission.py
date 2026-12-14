@@ -54,7 +54,8 @@ def run(ident, *, log="", steps=None, completed="2026-12-10T21:47:20Z",
             "status": status, "conclusion": conclusion}
 
 
-def reader(history, *, provider="anthropic", self_status="in_progress", title="AUTO"):
+def reader(history, *, provider="anthropic", self_status="in_progress", title="AUTO",
+           events=None):
     """Newest-first history behind a current self run (id SELF)."""
     workflow, job_name = module.WORKFLOWS[provider]
     inventory = [{"id": SELF, "run_attempt": 1, "status": self_status,
@@ -79,6 +80,11 @@ def reader(history, *, provider="anthropic", self_status="in_progress", title="A
                 "completed_at": item["completed"]}]})
         if cmd[:3] == ["gh", "run", "view"]:
             return by_id[int(cmd[3])]["log"]
+        if "/issues/" in path and "/events?" in path:
+            if events == "UNREADABLE":
+                raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
+            incident = path.split("/issues/")[1].split("/")[0]
+            return json.dumps((events or {}).get(incident, []))
         raise AssertionError("unexpected read: " + repr(cmd))
     return read
 
@@ -91,6 +97,11 @@ def admit(history, selected, *, provider="anthropic", target="", now=NOW, **kw):
 
 def policy_run(ident, incident, provider="anthropic", **kw):
     return run(ident, log=refusal(POLICY, incident), steps=delivery_steps(provider), **kw)
+
+
+def unlabeled(when, actor=module.OWNER, label="needs-owner"):
+    return {"event": "unlabeled", "created_at": when, "label": {"name": label},
+            "actor": {"login": actor}}
 
 
 # 1. Cross-incident isolation ------------------------------------------------
@@ -247,3 +258,86 @@ def test_scoped_refusal_codes_are_exactly_the_typed_pair():
         NOT_REPAIRABLE: "UNRESOLVED_TYPED_FAILURE",
         POLICY: "BLOCKED_WITH_EXACT_REASON",
     }
+
+
+# 8. Evidence window: only the newest provider-exercising attempt is provider
+#    evidence; older attempts hold only the incident they name. ---------------
+
+OLD_SHAPE = run(10, log="", steps=[{"name": "Implement", "status": "completed",
+                                    "conclusion": "failure"}], completed="2026-10-01T00:00:00Z")
+
+
+@pytest.mark.parametrize("older", [
+    OLD_SHAPE,  # pre-Lead workflow shape
+    run(11, log="##[error]Process completed with exit code 2.", steps=failed_agent_steps(),
+        completed="2026-10-02T00:00:00Z"),  # unclassified failure
+    run(12, log="##[error]rate_limit_error", steps=failed_agent_steps(),
+        completed="2026-10-03T00:00:00Z"),  # old provider failure
+    run(13, log=f"##[error]ACTIONABLE_REPAIR_NO_DELIVERABLE: incident=1388; none.",
+        steps=failed_agent_steps(), completed="2026-10-04T00:00:00Z"),
+    policy_run(14, "1688", completed="2026-10-05T00:00:00Z"),
+])
+def test_older_failures_on_other_incidents_do_not_hold(older):
+    history = [policy_run(80, "1779"), older]
+    assert admit(history, "491")["status"] == "ADMITTED"
+
+
+def test_older_same_incident_refusal_holds_behind_healthy_run():
+    healthy = run(81, steps=[{"name": module.AGENT_STEP, "status": "completed",
+                              "conclusion": "success"}], conclusion="success")
+    history = [healthy, OLD_SHAPE, policy_run(70, "491", completed="2026-10-20T00:00:00Z")]
+    assert admit(history, "491")["code"] == REVIEW + POLICY
+    assert admit(history, "1021")["code"] == "PREVIOUS_WORKER_HEALTHY"
+
+
+def test_newest_unknown_failure_still_holds_even_with_clean_history():
+    history = [run(81, log="##[error]boom", steps=failed_agent_steps()), policy_run(80, "1779")]
+    assert admit(history, "491")["status"] == "HELD"
+
+
+def test_older_unreadable_refusal_log_fails_closed():
+    history = [policy_run(80, "1779"),
+               run(70, log=None, steps=delivery_steps("anthropic"),
+                   completed="2026-10-20T00:00:00Z")]
+    original = reader(history)
+
+    def read(cmd):
+        if cmd[:3] == ["gh", "run", "view"] and cmd[3] == "70":
+            raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
+        return original(cmd)
+    decision = module.admission("anthropic", SELF, read, now=NOW, selected_incident="491")
+    assert decision["code"] == "PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED"
+
+
+# 9. Authorized resolution: the owner removes `needs-owner` after the refusal --
+
+def test_owner_label_removal_after_refusal_resolves_newest_refusal():
+    history = [policy_run(80, "487")]
+    events = {"487": [unlabeled("2026-12-14T16:00:00Z")]}
+    assert admit(history, "487", events=events) == {
+        "status": "ADMITTED", "code": "PROVIDER_TASK_ONLY_OWNER_RESOLVED", "can_execute": False}
+
+
+def test_owner_label_removal_resolves_older_refusal():
+    history = [policy_run(80, "1779"), policy_run(70, "487", completed="2026-11-01T00:00:00Z")]
+    events = {"487": [unlabeled("2026-12-14T16:00:00Z")]}
+    assert admit(history, "487", events=events)["status"] == "ADMITTED"
+
+
+@pytest.mark.parametrize("events", [
+    {"487": [unlabeled("2026-12-01T00:00:00Z")]},                 # removed before the refusal
+    {"487": [unlabeled("2026-12-14T16:00:00Z", actor="someone")]},  # not the owner
+    {"487": [unlabeled("2026-12-14T16:00:00Z", label="blocked")]},  # different label
+    {"487": [{**unlabeled("2026-12-14T16:00:00Z"), "event": "labeled"}]},
+    {"1779": [unlabeled("2026-12-14T16:00:00Z")]},                 # other incident
+    "UNREADABLE",
+])
+def test_refusal_stays_held_without_owner_resolution(events):
+    history = [policy_run(80, "487")]
+    assert admit(history, "487", events=events)["code"] == REVIEW + POLICY
+
+
+def test_refusal_after_owner_resolution_holds_again():
+    history = [policy_run(80, "487", completed="2026-12-14T20:00:00Z")]
+    events = {"487": [unlabeled("2026-12-14T16:00:00Z")]}
+    assert admit(history, "487", events=events)["code"] == REVIEW + POLICY
