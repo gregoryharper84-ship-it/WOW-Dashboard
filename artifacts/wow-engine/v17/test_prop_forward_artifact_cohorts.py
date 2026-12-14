@@ -185,3 +185,32 @@ def test_generic_readiness_exposes_artifact_cohorts_instead_of_mixed_certificati
     assert sorted(row["forward_settled_n"] for row in readiness["artifact_cohorts"]) == [3, 4]
     assert readiness["certification_counting_basis"] == "EXACT_ARTIFACT_COHORT_ONLY"
     assert readiness["can_execute"] is False
+
+
+def test_readiness_buckets_are_disjoint_typed_and_additive():
+    def pred(pid, event, direction="MORE"):
+        row = _generic_prediction(0, "A")
+        row.update({"prediction_id": pid, "event_id": event, "direction": direction})
+        return row
+
+    predictions = [
+        pred("p-settled", "E1"), pred("p-void", "E2"), pred("p-incomplete", "E3"),
+        pred("p-none", "E4"), pred("p-twin-more", "E5"), pred("p-twin-less", "E5", "LESS"),
+    ]
+    outcomes = [
+        {"prediction_id": "p-settled", "actual_stat": 22.0, "settlement_timestamp": NOW.isoformat(), "void": False},
+        {"prediction_id": "p-void", "actual_stat": None, "settlement_timestamp": NOW.isoformat(), "void": True},
+        {"prediction_id": "p-incomplete", "actual_stat": None, "settlement_timestamp": None, "void": False},
+    ]
+    db = _Db({"wow_predictions": predictions, "wow_outcomes": outcomes})
+    readiness = universal._route_readiness(db, "WNBA", "POINTS")
+    assert readiness["forward_prediction_n"] == 5
+    assert readiness["forward_settled_n"] == 1
+    assert readiness["forward_unsettled_n"] == 4
+    assert readiness["settlement_error_n"] == 1
+    assert readiness["unresolved_n"] == 3
+    assert readiness["duplicate_independent_thesis_n"] == 1
+    assert readiness["forward_prediction_n"] == (
+        readiness["forward_settled_n"] + readiness["unresolved_n"] + readiness["settlement_error_n"]
+    )
+    assert readiness["can_execute"] is False
