@@ -719,7 +719,8 @@ def compare_binary_calibrator_challengers_nested(
     inner_train_idx = order[:split]
     cutoff = event_times[inner_train_idx[-1]] + timedelta(hours=embargo_hours)
     inner_val_idx = [idx for idx in order[split:] if event_times[idx] >= cutoff]
-    inner_train_idx, held_inner = _inner_asof_indices(inner_train_idx, event_times, settlement_times, cutoff, 15)
+    # Align with select_platt_calibrator_nested_chronological (>=20), not a looser 15-row gate.
+    inner_train_idx, held_inner = _inner_asof_indices(inner_train_idx, event_times, settlement_times, cutoff, 20)
     if len(inner_val_idx) < 8:
         raise ChronologicalValidationError(
             "INSUFFICIENT_INNER_VAL_ROWS",

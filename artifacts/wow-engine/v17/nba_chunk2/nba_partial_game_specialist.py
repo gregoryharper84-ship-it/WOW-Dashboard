@@ -482,14 +482,25 @@ def score_partial_game_player_prop(
     if not obs.injury_report_verified or not obs.confirmed_starters_verified:
         raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", "Pregame availability unverified")
     side = obs.direction.strip().upper()
+    if side not in {"MORE", "LESS"}:
+        raise ChronologicalValidationError(
+            "INVALID_DIRECTION",
+            f"Direction must be MORE or LESS, got {obs.direction!r}",
+        )
+    try:
+        line_f = float(obs.line)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ChronologicalValidationError("INVALID_LINE", f"Line must be finite, got {obs.line!r}") from exc
+    if not math.isfinite(line_f):
+        raise ChronologicalValidationError("INVALID_LINE", f"Line must be finite, got {obs.line!r}")
     stratum = f"{period}_{artifact.stat_type}__{side}"
     if stratum not in artifact.calibrators:
         raise ChronologicalValidationError("EXACT_STRATUM_CALIBRATOR_MISSING", f"Missing calibrator {stratum}")
 
     draws = _simulate_partial_prop(obs, artifact.dispersion, n_sims=n_sims, seed=seed)
-    p_more = float(np.mean(draws > obs.line))
-    p_push = float(np.mean(np.abs(draws - obs.line) < 1e-9))
-    p_less = float(np.mean(draws < obs.line))
+    p_more = float(np.mean(draws > line_f))
+    p_push = float(np.mean(np.abs(draws - line_f) < 1e-9))
+    p_less = float(np.mean(draws < line_f))
     raw_p = p_more if side == "MORE" else p_less
     cal_p, lb, ub = artifact.calibrators[stratum].calibrate(raw_p)
     return {
@@ -497,7 +508,7 @@ def score_partial_game_player_prop(
         "player_id": obs.player_id,
         "period_scope": period,
         "stat_type": artifact.stat_type,
-        "line": float(obs.line),
+        "line": line_f,
         "direction": side,
         "artifact_id": artifact.artifact_id,
         "artifact_sha256": artifact.artifact_sha256,

@@ -87,3 +87,14 @@ def test_nhl_score_rejects_nonfinite_line():
     with pytest.raises(ChronologicalValidationError) as exc:
         score_nhl_6market_prop(art, ev, "SHOTS_ON_GOAL", float("nan"), "MORE", n_sims=50)
     assert exc.value.code == "INVALID_LINE"
+
+
+def test_partial_prop_score_rejects_nonfinite_line_and_invalid_direction():
+    rows = _synthetic_partial_prop_dataset("1Q", "POINTS", n_games=40)
+    art, _ = fit_partial_game_player_prop_specialist("1Q", "POINTS", rows, n_sims=200)
+    with pytest.raises(ChronologicalValidationError) as exc_line:
+        score_partial_game_player_prop(art, "1Q", replace(rows[0], line=float("nan")), n_sims=50)
+    assert exc_line.value.code == "INVALID_LINE"
+    with pytest.raises(ChronologicalValidationError) as exc_dir:
+        score_partial_game_player_prop(art, "1Q", replace(rows[0], direction="SIDEWAYS"), n_sims=50)
+    assert exc_dir.value.code == "INVALID_DIRECTION"

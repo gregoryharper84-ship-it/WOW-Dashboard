@@ -73,3 +73,24 @@ def test_reject_final_before_event():
     with pytest.raises(cv.ChronologicalValidationError) as exc:
         cv.select_platt_calibrator_nested_chronological("bad", times, [0.5]*25, [0,1]*12+[0], settlement_times=finals)
     assert exc.value.code == "SETTLEMENT_FINAL_CHRONOLOGY_INVALID"
+
+
+def test_challenger_compare_inner_asof_minimum_matches_nested_platt():
+    """Late finals that leave 15-19 usable inner-train rows must fail as settlement insufficiency, not nested CV."""
+    start = datetime(2025, 10, 1, tzinfo=timezone.utc)
+    n = 50
+    times = [start + timedelta(hours=24 * j) for j in range(n)]
+    probs = [0.35 + 0.05 * (j % 7) for j in range(n)]
+    outcomes = [float(j % 2) for j in range(n)]
+    finals = [t + timedelta(hours=3) for t in times]
+    # Outer inner-train split is ~30 rows; delay settlements for the first 14 so as-of keeps 16 (<20).
+    split = max(15, int(n * 0.60))
+    cutoff_proxy = times[split - 1] + timedelta(hours=12)
+    for i in range(0, 14):
+        finals[i] = cutoff_proxy + timedelta(hours=1)
+        assert finals[i] > times[i]
+    with pytest.raises(cv.ChronologicalValidationError) as exc:
+        cv.compare_binary_calibrator_challengers_nested(
+            "asof_min", times, probs, outcomes, settlement_times=finals
+        )
+    assert exc.value.code == "INSUFFICIENT_INNER_SETTLEMENT_ROWS"
