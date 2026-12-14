@@ -238,6 +238,26 @@ def audit_real_holdout_replays(engine_root: pathlib.Path) -> Dict[str, Any]:
         if len(rows) < 20:
             out[sport] = {"status": "INSUFFICIENT_EXTRACTED_PAIRS", "pair_count": len(rows)}
             continue
+        try:
+            home_win_audit = _evaluate_replay_stratum(f"{sport}_HOME_WIN", rows, "p_home", "y_home")
+            selected_side_audit = _evaluate_replay_stratum(f"{sport}_SELECTED_SIDE", rows, "p_selected", "y_selected")
+        except ChronologicalValidationError as exc:
+            if exc.code not in {
+                "INSUFFICIENT_SETTLEMENT_AS_OF_ROWS",
+                "INSUFFICIENT_NESTED_CALIBRATION_ROWS",
+                "INSUFFICIENT_INNER_SETTLEMENT_ROWS",
+                "INSUFFICIENT_CHALLENGER_ROWS",
+                "INSUFFICIENT_INNER_VAL_ROWS",
+                "EMPTY_HOLDOUT_EVIDENCE",
+            }:
+                raise
+            out[sport] = {
+                "status": "INSUFFICIENT_REPLAY_EVIDENCE",
+                "reason_code": exc.code,
+                "source_file": rel,
+                "total_replay_rows": len(rows),
+            }
+            continue
         out[sport] = {
             "status": "REAL_HOLDOUT_REPLAY_AUDITED",
             "data_provenance_tag": "REAL_REPO_HOLDOUT_REPLAY_NON_SERVING",
@@ -245,8 +265,8 @@ def audit_real_holdout_replays(engine_root: pathlib.Path) -> Dict[str, Any]:
             "existing_calibrator_method": raw.get("binding", {}).get("candidate_calibrator_method"),
             "existing_artifact_version": raw.get("binding", {}).get("model_artifact_version"),
             "total_replay_rows": len(rows),
-            "home_win_audit": _evaluate_replay_stratum(f"{sport}_HOME_WIN", rows, "p_home", "y_home"),
-            "selected_side_audit": _evaluate_replay_stratum(f"{sport}_SELECTED_SIDE", rows, "p_selected", "y_selected"),
+            "home_win_audit": home_win_audit,
+            "selected_side_audit": selected_side_audit,
         }
     return out
 
