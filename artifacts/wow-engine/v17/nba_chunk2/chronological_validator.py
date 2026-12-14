@@ -31,7 +31,13 @@ def parse_utc(value: str | datetime) -> datetime:
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, str) and value.strip():
-        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ChronologicalValidationError(
+                "INVALID_TIMESTAMP",
+                f"Malformed UTC timestamp: {value!r}",
+            ) from exc
     else:
         raise ChronologicalValidationError("INVALID_TIMESTAMP", f"Malformed UTC timestamp: {value!r}")
     if dt.tzinfo is None:
@@ -889,6 +895,22 @@ def evaluate_holdout_predictions(
         if row.get("abstained", False):
             abstained += 1
             continue
+        # Distribution diagnostics use unconditional sim draws + actual; include pushes.
+        draws = row.get("sim_draws")
+        actual = row.get("actual_value")
+        if draws is not None and actual is not None:
+            try:
+                actual_f = float(actual)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ChronologicalValidationError("HOLDOUT_ROW_INVALID", f"Invalid actual_value in {stratum}") from exc
+            if not math.isfinite(actual_f):
+                raise ChronologicalValidationError("HOLDOUT_NONFINITE_INPUT", f"Non-finite actual_value in {stratum}")
+            arr = np.asarray(draws, dtype=float)
+            if arr.size == 0 or not np.all(np.isfinite(arr)):
+                raise ChronologicalValidationError("HOLDOUT_NONFINITE_INPUT", f"Non-finite/empty sim_draws in {stratum}")
+            f_prev, f_curr = empirical_pit_bounds(arr, actual_f)
+            crps_vals.append(compute_empirical_crps(arr, actual_f))
+            pits.append(float(np.clip(f_prev + float(rng.random()) * (f_curr - f_prev), 0.0, 1.0)))
         if row.get("is_push", False):
             pushes += 1
             continue
@@ -907,13 +929,6 @@ def evaluate_holdout_predictions(
         probs.append(p)
         lbs.append(lb)
         ys.append(y)
-        draws = row.get("sim_draws")
-        actual = row.get("actual_value")
-        if draws is not None and actual is not None:
-            arr = np.asarray(draws, dtype=float)
-            f_prev, f_curr = empirical_pit_bounds(arr, float(actual))
-            crps_vals.append(compute_empirical_crps(arr, float(actual)))
-            pits.append(float(np.clip(f_prev + float(rng.random()) * (f_curr - f_prev), 0.0, 1.0)))
 
     eligible = total_eligible if total_eligible is not None else len(predictions)
     scored = len(ys)
@@ -935,8 +950,8 @@ def evaluate_holdout_predictions(
             calibration_error_ece=None,
             signed_bias=None,
             lower_bound_empirical_gap=None,
-            mean_crps=None,
-            pit_ks_pvalue=None,
+            mean_crps=float(np.mean(crps_vals)) if crps_vals else None,
+            pit_ks_pvalue=float(kstest(pits, "uniform").pvalue) if len(pits) >= 5 else None,
         )
 
     p_arr = np.asarray(probs, dtype=float)

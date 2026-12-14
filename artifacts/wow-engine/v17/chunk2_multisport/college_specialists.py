@@ -161,8 +161,18 @@ def fit_college_team_specialist(
 
     cals = {k: fit_platt_calibrator(k, ps, ys) for k, (ps, ys) in sorted(buckets.items())}
     body = {
-        "league": lg, "feature_names": list(fnames), "margin_sigma": round(sigm, 6), "total_sigma": round(sigt, 6),
-        "calibrators": {k: v.calibrator_sha256 for k, v in cals.items()}, "provenance": data_provenance_tag,
+        "league": lg,
+        "feature_names": list(fnames),
+        "scaler_mean": [round(float(v), 12) for v in sm],
+        "scaler_scale": [round(float(v), 12) for v in ss],
+        "margin_weights": [round(float(v), 12) for v in wm],
+        "margin_intercept": round(float(bm), 12),
+        "margin_sigma": round(sigm, 6),
+        "total_weights": [round(float(v), 12) for v in wt],
+        "total_intercept": round(float(bt), 12),
+        "total_sigma": round(sigt, 6),
+        "calibrators": {k: v.calibrator_sha256 for k, v in cals.items()},
+        "provenance": data_provenance_tag,
     }
     sha = canonical_sha256(body)
     art = CollegeTeamArtifact(
@@ -466,6 +476,19 @@ def fit_college_prop_specialist(
             raise ChronologicalValidationError(
                 "PERIOD_SCOPE_UNSUPPORTED",
                 f"Fitting requires {COLLEGE_PROP_PERIOD_SCOPE}, got {o.period_scope!r}",
+            )
+        try:
+            actual_f = float(o.actual_value)
+            line_f = float(o.line)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ChronologicalValidationError(
+                "NONFINITE_SETTLEMENT_VALUE",
+                f"actual_value/line must be finite for {o.event_id}:{o.stat_type}",
+            ) from exc
+        if not math.isfinite(actual_f) or not math.isfinite(line_f):
+            raise ChronologicalValidationError(
+                "NONFINITE_SETTLEMENT_VALUE",
+                f"actual_value/line must be finite for {o.event_id}:{o.stat_type}",
             )
         _, sdt = assert_pregame_chronology(o.captured_at_utc, o.event_start_time_utc)
         if o.availability_verified is not True:

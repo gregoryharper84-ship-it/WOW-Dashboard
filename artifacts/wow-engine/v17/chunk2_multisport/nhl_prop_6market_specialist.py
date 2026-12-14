@@ -196,16 +196,26 @@ def score_nhl_6market_prop(
     mkt, side = stat_type.strip().upper(), direction.strip().upper()
     if mkt not in NHL_6_MARKETS:
         raise ChronologicalValidationError("NHL_PROP_UNSUPPORTED_MARKET", f"Unsupported {stat_type!r}")
+    if side not in {"MORE", "LESS"}:
+        raise ChronologicalValidationError("INVALID_DIRECTION", f"Direction must be MORE or LESS, got {direction!r}")
+    try:
+        line_f = float(line)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ChronologicalValidationError("INVALID_LINE", f"Line must be finite, got {line!r}") from exc
+    if not math.isfinite(line_f):
+        raise ChronologicalValidationError("INVALID_LINE", f"Line must be finite, got {line!r}")
     ev.validate(mkt)
     stratum = f"NHL_{mkt}__{side}"
     if stratum not in artifact.calibrators:
         raise ChronologicalValidationError("EXACT_STRATUM_CALIBRATOR_MISSING", f"Missing {stratum}")
     draws = simulate_nhl_joint_draws(ev, artifact.dispersion_by_market, n_sims, seed)[mkt]
-    pm, pp, pl = float(np.mean(draws > line)), float(np.mean(np.abs(draws - line) < 1e-9)), float(np.mean(draws < line))
+    pm = float(np.mean(draws > line_f))
+    pp = float(np.mean(np.abs(draws - line_f) < 1e-9))
+    pl = float(np.mean(draws < line_f))
     raw_p = pm if side == "MORE" else pl
     cp, lb, ub = artifact.calibrators[stratum].calibrate(raw_p)
     return {
-        "sport": "NHL", "event_id": ev.event_id, "player_id": ev.player_id, "stat_type": mkt, "line": float(line), "direction": side,
+        "sport": "NHL", "event_id": ev.event_id, "player_id": ev.player_id, "stat_type": mkt, "line": line_f, "direction": side,
         "artifact_id": artifact.artifact_id, "material_state_digest": ev.material_state_digest(),
         "raw_probability": raw_p, "p_push_raw": pp, "calibrated_probability": cp,
         "calibrated_probability_lower_bound": lb, "calibrated_probability_upper_bound": ub,

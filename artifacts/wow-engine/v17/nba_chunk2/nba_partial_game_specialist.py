@@ -474,6 +474,11 @@ def score_partial_game_player_prop(
     period = assert_period_isolated(requested_period, artifact.period_scope)
     assert_period_isolated(period, obs.period_scope)
     assert_pregame_chronology(obs.captured_at_utc, obs.event_start_time_utc)
+    if obs.stat_type.strip().upper() != artifact.stat_type.strip().upper():
+        raise ChronologicalValidationError(
+            "PARTIAL_STAT_MISMATCH",
+            f"Expected {artifact.stat_type}, got {obs.stat_type}",
+        )
     if not obs.injury_report_verified or not obs.confirmed_starters_verified:
         raise ChronologicalValidationError("MODEL_INPUTS_INSUFFICIENT", "Pregame availability unverified")
     side = obs.direction.strip().upper()
