@@ -113,3 +113,20 @@ def test_report_is_inert():
     assert report["can_execute"] is False and report["probability_publishable"] is False
     assert report["decision"]["automatic_promotion"] is False
     assert report["challenger_artifact"]["training_rows"] == len(rows)
+
+
+def test_committed_report_follows_the_committed_protocol():
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "data/wow_current_season_refit_replay_report_v1.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    for sport in ("NHL", "NCAAB"):
+        result = report[sport]
+        main = result["challenger_vs_incumbent"]
+        assert result["protocol"] == exp.PROTOCOL
+        assert result["decision"] == exp.decide(main["pooled"], main["current_2026_27"])
+        assert result["decision"]["verdict"] == "NOT_SUPPORTED"
+        assert result["incumbent"]["registered_parameter_max_difference"] <= 1e-12
+        assert main["pooled"]["n"] == main["replay_2025_26"]["n"] + main["current_2026_27"]["n"]
+    assert report["can_execute"] is False and report["probability_publishable"] is False

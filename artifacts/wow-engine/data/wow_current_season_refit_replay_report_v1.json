@@ -1,0 +1,991 @@
+{
+ "NCAAB": {
+  "can_execute": false,
+  "challenger_artifact": {
+   "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
+   "coefficients": [
+    0.19052747466104794,
+    -0.16405086669500255,
+    0.44189190338273515,
+    -0.5683504814424157,
+    0.05818938405464329,
+    -0.042933171882980244,
+    0.06585146842463228,
+    -0.09725050564514333,
+    -0.09039273802849343,
+    0.13315552238749262,
+    0.027189829450394977,
+    0.014484240134057103,
+    -0.07174073564172702,
+    0.045814227550599676,
+    0.5995229532995261,
+    -0.625663624786981,
+    0.08211521137135355,
+    0.11296189216615375
+   ],
+   "feature_names": [
+    "home_recent_win_rate",
+    "away_recent_win_rate",
+    "home_recent_point_diff",
+    "away_recent_point_diff",
+    "home_recent_points_for",
+    "away_recent_points_for",
+    "home_recent_rebound_margin_proxy",
+    "away_recent_rebound_margin_proxy",
+    "home_recent_turnovers",
+    "away_recent_turnovers",
+    "home_recent_fg_pct",
+    "away_recent_fg_pct",
+    "home_recent_3p_pct",
+    "away_recent_3p_pct",
+    "home_games_prior_log",
+    "away_games_prior_log",
+    "home_rest_days_capped",
+    "away_rest_days_capped"
+   ],
+   "intercept": 0.8222185922326536,
+   "last_training_event_start": "2026-12-14T01:00:00+00:00",
+   "scaler_mean": [
+    0.5355269316967564,
+    0.4990053622781862,
+    2.277417924099098,
+    0.23170388530072636,
+    73.67268113121087,
+    72.71292146445315,
+    0.9771764061861349,
+    0.10129910605931489,
+    11.961845961768857,
+    12.256166094557242,
+    44.80948083827417,
+    44.302584404528105,
+    33.91894362016563,
+    33.62511115419001,
+    4.298297507008933,
+    4.22135600356364,
+    4.504730836698221,
+    4.61663276498015
+   ],
+   "scaler_scale": [
+    0.21309720321992995,
+    0.2270942849220769,
+    7.722240630122488,
+    10.77610679721014,
+    6.416451802756147,
+    6.975223716662317,
+    4.446802208733966,
+    5.567205379220495,
+    1.8008432913520982,
+    2.116558166870226,
+    3.0410344050841998,
+    3.516876824973677,
+    3.6707387251418218,
+    3.8710571456771503,
+    0.7635243919559851,
+    0.8262172038000742,
+    3.47694221142958,
+    3.9435811968528083
+   ],
+   "training_rows": 30214
+  },
+  "challenger_vs_incumbent": {
+   "current_2026_27": {
+    "brier_difference": 0.0002279087448576322,
+    "brier_difference_95": [
+     -0.0009537463734311277,
+     0.0014073462146021788
+    ],
+    "days": 44,
+    "ece_difference": 0.0015679534308278564,
+    "favorite_flips": 54,
+    "flips_that_broke_a_correct_favorite": 27,
+    "log_loss_difference": 0.0006578671254701685,
+    "max_absolute_probability_change": 0.0670984759103832,
+    "n": 2072,
+    "new": {
+     "bias": -0.015566624312650525,
+     "brier": 0.16873914554103128,
+     "ece": 0.01918999082357186,
+     "favorite_accuracy": 0.7437258687258688,
+     "log_loss": 0.4988471237780197
+    },
+    "old": {
+     "bias": 0.0020650855224666896,
+     "brier": 0.16851123679617366,
+     "ece": 0.017622037392744004,
+     "favorite_accuracy": 0.7437258687258688,
+     "log_loss": 0.49818925665254954
+    }
+   },
+   "pooled": {
+    "brier_difference": -0.0005447890622317113,
+    "brier_difference_95": [
+     -0.0009928914247908653,
+     -8.438291028485764e-05
+    ],
+    "days": 186,
+    "ece_difference": -0.011186969815257998,
+    "favorite_flips": 175,
+    "flips_that_broke_a_correct_favorite": 86,
+    "log_loss_difference": -0.0012522978568670906,
+    "max_absolute_probability_change": 0.0670984759103832,
+    "n": 7701,
+    "new": {
+     "bias": 0.010422333369617743,
+     "brier": 0.18670608715118178,
+     "ece": 0.014169814114650774,
+     "favorite_accuracy": 0.7099078041812752,
+     "log_loss": 0.5461674961958376
+    },
+    "old": {
+     "bias": 0.023627081231173356,
+     "brier": 0.1872508762134135,
+     "ece": 0.025356783929908772,
+     "favorite_accuracy": 0.7095182443838463,
+     "log_loss": 0.5474197940527047
+    }
+   },
+   "replay_2025_26": {
+    "brier_difference": -0.0008292143342674404,
+    "brier_difference_95": [
+     -0.001248670203859608,
+     -0.00039771154484395085
+    ],
+    "days": 142,
+    "ece_difference": -0.010797852191528835,
+    "favorite_flips": 121,
+    "flips_that_broke_a_correct_favorite": 59,
+    "log_loss_difference": -0.0019554177437747233,
+    "max_absolute_probability_change": 0.06300741042925173,
+    "n": 5629,
+    "new": {
+     "bias": 0.019988707559999666,
+     "brier": 0.19331960696220177,
+     "ece": 0.021427608967182533,
+     "favorite_accuracy": 0.6974595842956121,
+     "log_loss": 0.563585831894846
+    },
+    "old": {
+     "bias": 0.03156391816640878,
+     "brier": 0.19414882129646927,
+     "ece": 0.03222546115871137,
+     "favorite_accuracy": 0.6969266299520341,
+     "log_loss": 0.5655412496386207
+    }
+   }
+  },
+  "data": {
+   "current_season_rows": 2072,
+   "first_event": "2021-11-21T17:30:00+00:00",
+   "last_event": "2026-12-14T01:00:00+00:00",
+   "rows": 30214
+  },
+  "decision": {
+   "automatic_promotion": false,
+   "can_execute": false,
+   "checks": {
+    "current_season_not_worse": false,
+    "ece_within_tolerance": true,
+    "log_loss_not_worse": true,
+    "pooled_interval_below_zero": true
+   },
+   "meets_governed_review_minimum": false,
+   "probability_publishable": false,
+   "verdict": "NOT_SUPPORTED"
+  },
+  "incumbent": {
+   "artifact": {
+    "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
+    "calibration_end_index": 22513,
+    "calibrator_selection_version": "FORWARD_CALIBRATION_SELECTION_V2",
+    "coefficients": [
+     0.20478344025387313,
+     -0.14577894993279672,
+     0.45773922008524903,
+     -0.4880179497297058,
+     0.025889326828093962,
+     0.0002063910472893434,
+     0.06837904629310605,
+     -0.097301131822637,
+     -0.08070078199876521,
+     0.1347641204548197,
+     0.04266877751405256,
+     -0.012180152276446822,
+     -0.07973665713056975,
+     0.019681095251083594,
+     0.5694632698474705,
+     -0.5252537204515282,
+     0.07858154006040628,
+     0.11566855208467776
+    ],
+    "feature_names": [
+     "home_recent_win_rate",
+     "away_recent_win_rate",
+     "home_recent_point_diff",
+     "away_recent_point_diff",
+     "home_recent_points_for",
+     "away_recent_points_for",
+     "home_recent_rebound_margin_proxy",
+     "away_recent_rebound_margin_proxy",
+     "home_recent_turnovers",
+     "away_recent_turnovers",
+     "home_recent_fg_pct",
+     "away_recent_fg_pct",
+     "home_recent_3p_pct",
+     "away_recent_3p_pct",
+     "home_games_prior_log",
+     "away_games_prior_log",
+     "home_rest_days_capped",
+     "away_rest_days_capped"
+    ],
+    "intercept": 0.735295573869808,
+    "last_training_event_start": "2024-11-19T00:00:00+00:00",
+    "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
+    "scaler_mean": [
+     0.5359477276252559,
+     0.5069394973466699,
+     2.127659893490512,
+     0.8118610723333813,
+     72.39384005245554,
+     71.80372510587495,
+     0.8861596185211806,
+     0.3119122354301494,
+     12.23122274395882,
+     12.434057113715053,
+     44.58351471203424,
+     44.23959954124774,
+     33.92395069823391,
+     33.75349276149112,
+     3.810405898184646,
+     3.773699481144988,
+     4.486794738920135,
+     4.452468249267928
+    ],
+    "scaler_scale": [
+     0.2159522265695051,
+     0.22362779981806574,
+     7.534366317693899,
+     9.340008025440085,
+     6.114700520906934,
+     6.486116430677807,
+     4.3553022158043975,
+     4.932300526565046,
+     1.8388300745671238,
+     2.047188074028923,
+     3.0250461347539703,
+     3.30303816272131,
+     3.746019665918003,
+     3.8551546699626433,
+     0.6857382920623708,
+     0.7090069950718242,
+     3.5376663813730156,
+     3.688829961315141
+    ],
+    "split_policy": "CHRONOLOGICAL_60_20_20",
+    "train_end_index": 16885
+   },
+   "evaluate_from": "2025-11-10T23:30:00+00:00",
+   "model_artifact_version": "NCAAB_RESULT_FORM_LOGIT_V1_c5e99b10dbb4b676_b465c930454f",
+   "registered_parameter_max_difference": 2.4369395390522186e-14
+  },
+  "probability_publishable": false,
+  "protocol": {
+   "ablation": "As the challenger, but fitted only on seasons completed before the evaluated season.",
+   "bootstrap": {
+    "cluster": "UTC_DATE",
+    "draws": 5000,
+    "interval": 0.95,
+    "seed": 20261215
+   },
+   "can_execute": false,
+   "challenger": "Same features and logistic settings as the incumbent. Refit at the start of each ISO week (Monday 00:00 UTC) on every earlier game, this season included. Identity calibration.",
+   "change_class": "C",
+   "comparison": "Paired on identical games. Positive outcome is a home win.",
+   "evaluation": "2025-26 from the incumbent's untouched test block, plus 2026-27 to date.",
+   "governed_review_minimum_brier_improvement": 0.01,
+   "incumbent": "Frozen forward-evidence registration, unchanged.",
+   "probability_publishable": false,
+   "settle_lag_hours": 6,
+   "supported_when_all": [
+    "pooled paired Brier difference has a 95% interval entirely below zero",
+    "current-season Brier difference is not above zero",
+    "pooled log loss is not worse",
+    "pooled ECE is not worse by more than 0.01"
+   ],
+   "version": "CURRENT_SEASON_REFIT_CHALLENGER_V1"
+  },
+  "refit_on_completed_seasons_vs_incumbent": {
+   "current_2026_27": {
+    "brier_difference": 0.00031292367410364037,
+    "brier_difference_95": [
+     -0.0009510173220654831,
+     0.0015691788163846455
+    ],
+    "days": 44,
+    "ece_difference": 0.0022545196215231073,
+    "favorite_flips": 67,
+    "flips_that_broke_a_correct_favorite": 34,
+    "log_loss_difference": 0.000879079994013432,
+    "max_absolute_probability_change": 0.07466080974036682,
+    "n": 2072,
+    "new": {
+     "bias": -0.01727411709490972,
+     "brier": 0.1688241604702773,
+     "ece": 0.01987655701426711,
+     "favorite_accuracy": 0.7432432432432432,
+     "log_loss": 0.49906833664656297
+    },
+    "old": {
+     "bias": 0.0020650855224666896,
+     "brier": 0.16851123679617366,
+     "ece": 0.017622037392744004,
+     "favorite_accuracy": 0.7437258687258688,
+     "log_loss": 0.49818925665254954
+    }
+   },
+   "pooled": {
+    "brier_difference": -0.00043952663200262193,
+    "brier_difference_95": [
+     -0.0008814006618729896,
+     2.1576109050301895e-05
+    ],
+    "days": 186,
+    "ece_difference": -0.010302256257782904,
+    "favorite_flips": 182,
+    "flips_that_broke_a_correct_favorite": 90,
+    "log_loss_difference": -0.0009531543015539601,
+    "max_absolute_probability_change": 0.07466080974036682,
+    "n": 7701,
+    "new": {
+     "bias": 0.010326724209175268,
+     "brier": 0.18681134958141082,
+     "ece": 0.015054527672125869,
+     "favorite_accuracy": 0.7097779509154655,
+     "log_loss": 0.5464666397511507
+    },
+    "old": {
+     "bias": 0.023627081231173356,
+     "brier": 0.1872508762134135,
+     "ece": 0.025356783929908772,
+     "favorite_accuracy": 0.7095182443838463,
+     "log_loss": 0.5474197940527047
+    }
+   },
+   "replay_2025_26": {
+    "brier_difference": -0.0007164989244617047,
+    "brier_difference_95": [
+     -0.0011027495058827397,
+     -0.0003120291529426794
+    ],
+    "days": 142,
+    "ece_difference": -0.010611674928008668,
+    "favorite_flips": 115,
+    "flips_that_broke_a_correct_favorite": 56,
+    "log_loss_difference": -0.0016275883858345441,
+    "max_absolute_probability_change": 0.045098131228651916,
+    "n": 5629,
+    "new": {
+     "bias": 0.020486422767012208,
+     "brier": 0.19343232237200753,
+     "ece": 0.0216137862307027,
+     "favorite_accuracy": 0.6974595842956121,
+     "log_loss": 0.5639136612527862
+    },
+    "old": {
+     "bias": 0.03156391816640878,
+     "brier": 0.19414882129646927,
+     "ece": 0.03222546115871137,
+     "favorite_accuracy": 0.6969266299520341,
+     "log_loss": 0.5655412496386207
+    }
+   }
+  },
+  "serving_history_sensitivity": {
+   "by_season": {
+    "2026": {
+     "brier_difference": -0.000895065325633598,
+     "brier_difference_95": [
+      -0.0016704575254914513,
+      -3.269146810832459e-05
+     ],
+     "days": 142,
+     "ece_difference": -0.014798875754749512,
+     "favorite_flips": 215,
+     "flips_that_broke_a_correct_favorite": 103,
+     "log_loss_difference": -0.002080943886555442,
+     "max_absolute_probability_change": 0.25407484808766806,
+     "n": 5500,
+     "new": {
+      "bias": 0.013426934002123489,
+      "brier": 0.19762987310817437,
+      "ece": 0.01828833369048215,
+      "favorite_accuracy": 0.6916363636363636,
+      "log_loss": 0.5758668536108793
+     },
+     "old": {
+      "bias": 0.03218974738685902,
+      "brier": 0.19852493843380795,
+      "ece": 0.03308720944523166,
+      "favorite_accuracy": 0.69,
+      "log_loss": 0.5779477974974347
+     }
+    },
+    "2027": {
+     "brier_difference": 0.0018814758445996511,
+     "brier_difference_95": [
+      -0.00020083934447898382,
+      0.003982322168771975
+     ],
+     "days": 44,
+     "ece_difference": 0.005474988984723279,
+     "favorite_flips": 91,
+     "flips_that_broke_a_correct_favorite": 48,
+     "log_loss_difference": 0.004676472653976194,
+     "max_absolute_probability_change": 0.3455956277596536,
+     "n": 1904,
+     "new": {
+      "bias": -0.02291736652505837,
+      "brier": 0.18521939429945172,
+      "ece": 0.025012072236870516,
+      "favorite_accuracy": 0.7184873949579832,
+      "log_loss": 0.5464376625856825
+     },
+     "old": {
+      "bias": 0.002593794565335197,
+      "brier": 0.1833379184548521,
+      "ece": 0.019537083252147237,
+      "favorite_accuracy": 0.7211134453781513,
+      "log_loss": 0.5417611899317063
+     }
+    }
+   },
+   "new": "two-season history (live lane)",
+   "old": "all history since 2021-22 (training)",
+   "status": "POST_HOC_NOT_PRE_REGISTERED"
+  },
+  "this_seasons_games_added_value": {
+   "current_2026_27": {
+    "brier_difference": -8.501492924600852e-05,
+    "brier_difference_95": [
+     -0.00024088558508223134,
+     7.259272843796709e-05
+    ],
+    "days": 44,
+    "ece_difference": -0.0006865661906952508,
+    "favorite_flips": 15,
+    "flips_that_broke_a_correct_favorite": 7,
+    "log_loss_difference": -0.0002212128685432635,
+    "max_absolute_probability_change": 0.027260193336022476,
+    "n": 2072,
+    "new": {
+     "bias": -0.015566624312650525,
+     "brier": 0.16873914554103128,
+     "ece": 0.01918999082357186,
+     "favorite_accuracy": 0.7437258687258688,
+     "log_loss": 0.4988471237780197
+    },
+    "old": {
+     "bias": -0.01727411709490972,
+     "brier": 0.1688241604702773,
+     "ece": 0.01987655701426711,
+     "favorite_accuracy": 0.7432432432432432,
+     "log_loss": 0.49906833664656297
+    }
+   },
+   "pooled": {
+    "brier_difference": -0.00010526243022908929,
+    "brier_difference_95": [
+     -0.0002606597273259948,
+     5.179992099614779e-05
+    ],
+    "days": 186,
+    "ece_difference": -0.0008847135574750944,
+    "favorite_flips": 63,
+    "flips_that_broke_a_correct_favorite": 31,
+    "log_loss_difference": -0.0002991435553131305,
+    "max_absolute_probability_change": 0.03349642405151887,
+    "n": 7701,
+    "new": {
+     "bias": 0.010422333369617743,
+     "brier": 0.18670608715118178,
+     "ece": 0.014169814114650774,
+     "favorite_accuracy": 0.7099078041812752,
+     "log_loss": 0.5461674961958376
+    },
+    "old": {
+     "bias": 0.010326724209175268,
+     "brier": 0.18681134958141082,
+     "ece": 0.015054527672125869,
+     "favorite_accuracy": 0.7097779509154655,
+     "log_loss": 0.5464666397511507
+    }
+   },
+   "replay_2025_26": {
+    "brier_difference": -0.00011271540980573581,
+    "brier_difference_95": [
+     -0.0003195780422164317,
+     9.277029001307944e-05
+    ],
+    "days": 142,
+    "ece_difference": -0.00018617726352016667,
+    "favorite_flips": 48,
+    "flips_that_broke_a_correct_favorite": 24,
+    "log_loss_difference": -0.0003278293579401792,
+    "max_absolute_probability_change": 0.03349642405151887,
+    "n": 5629,
+    "new": {
+     "bias": 0.019988707559999666,
+     "brier": 0.19331960696220177,
+     "ece": 0.021427608967182533,
+     "favorite_accuracy": 0.6974595842956121,
+     "log_loss": 0.563585831894846
+    },
+    "old": {
+     "bias": 0.020486422767012208,
+     "brier": 0.19343232237200753,
+     "ece": 0.0216137862307027,
+     "favorite_accuracy": 0.6974595842956121,
+     "log_loss": 0.5639136612527862
+    }
+   }
+  }
+ },
+ "NHL": {
+  "can_execute": false,
+  "challenger_artifact": {
+   "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
+   "coefficients": [
+    0.41239928087634886,
+    -0.2920246724367817,
+    0.0761866233419004,
+    0.0737293873148286,
+    -0.046773342454828094,
+    0.09284656222676499,
+    0.042868049039291936,
+    -0.08612868462998712,
+    0.12011471854304671,
+    0.016890531382683722
+   ],
+   "feature_names": [
+    "elo_delta",
+    "win_pct_l10_delta",
+    "goal_diff_l10_delta",
+    "goals_for_l10_delta",
+    "goals_against_l10_delta",
+    "season_win_pct_delta",
+    "rest_days_delta",
+    "home_back_to_back",
+    "away_back_to_back",
+    "neutral_site"
+   ],
+   "intercept": 0.1486742245360433,
+   "last_training_event_start": "2026-12-15T03:00:00+00:00",
+   "scaler_mean": [
+    -0.9398405650536428,
+    -0.0028108365064886836,
+    -0.02151574271139491,
+    -0.01815388717562627,
+    0.003361855535768562,
+    -0.0014227713789833358,
+    0.22942425931556398,
+    0.10459106111280024,
+    0.20842201276983885,
+    0.003952569169960474
+   ],
+   "scaler_scale": [
+    80.10086862048713,
+    0.25865112525128703,
+    1.4163453083476258,
+    0.8853008259439011,
+    0.9114995167208022,
+    0.18341983689369543,
+    1.4300068653383702,
+    0.30602576860143227,
+    0.4061801045876042,
+    0.06274509038098205
+   ],
+   "training_rows": 6578
+  },
+  "challenger_vs_incumbent": {
+   "current_2026_27": {
+    "brier_difference": -0.0004854178894214002,
+    "brier_difference_95": [
+     -0.001790293835513522,
+     0.0008736724979705394
+    ],
+    "days": 67,
+    "ece_difference": 0.009788114587938948,
+    "favorite_flips": 31,
+    "flips_that_broke_a_correct_favorite": 14,
+    "log_loss_difference": -0.0009626131743267763,
+    "max_absolute_probability_change": 0.07051629364664452,
+    "n": 450,
+    "new": {
+     "bias": 0.024397588296805255,
+     "brier": 0.2386889564183774,
+     "ece": 0.03554492172863342,
+     "favorite_accuracy": 0.5844444444444444,
+     "log_loss": 0.6699633827986718
+    },
+    "old": {
+     "bias": 0.019713769242909938,
+     "brier": 0.23917437430779878,
+     "ece": 0.02575680714069447,
+     "favorite_accuracy": 0.5777777777777777,
+     "log_loss": 0.6709259959729986
+    }
+   },
+   "pooled": {
+    "brier_difference": -0.0004893111259418328,
+    "brier_difference_95": [
+     -0.0011045778281029617,
+     0.0001240661714083777
+    ],
+    "days": 227,
+    "ece_difference": -0.002008202619672172,
+    "favorite_flips": 88,
+    "flips_that_broke_a_correct_favorite": 40,
+    "log_loss_difference": -0.0009628983043830086,
+    "max_absolute_probability_change": 0.07051629364664452,
+    "n": 1676,
+    "new": {
+     "bias": 0.016801436198342304,
+     "brier": 0.2448989997748251,
+     "ece": 0.020620739559579132,
+     "favorite_accuracy": 0.5632458233890215,
+     "log_loss": 0.682929589784905
+    },
+    "old": {
+     "bias": 0.010385055857356459,
+     "brier": 0.24538831090076696,
+     "ece": 0.022628942179251304,
+     "favorite_accuracy": 0.5584725536992841,
+     "log_loss": 0.683892488089288
+    }
+   },
+   "replay_2025_26": {
+    "brier_difference": -0.0004907401279273094,
+    "brier_difference_95": [
+     -0.0011695176206757982,
+     0.00019345442639445292
+    ],
+    "days": 160,
+    "ece_difference": 0.005679207333953499,
+    "favorite_flips": 57,
+    "flips_that_broke_a_correct_favorite": 26,
+    "log_loss_difference": -0.0009630029606026991,
+    "max_absolute_probability_change": 0.05001049573000782,
+    "n": 1226,
+    "new": {
+     "bias": 0.014013289017014142,
+     "brier": 0.2471783794733581,
+     "ece": 0.0348395788261619,
+     "favorite_accuracy": 0.5554649265905384,
+     "log_loss": 0.6876888011583185
+    },
+    "old": {
+     "bias": 0.00696097671910273,
+     "brier": 0.2476691196012854,
+     "ece": 0.0291603714922084,
+     "favorite_accuracy": 0.5513866231647635,
+     "log_loss": 0.6886518041189212
+    }
+   }
+  },
+  "data": {
+   "current_season_rows": 450,
+   "first_event": "2021-10-24T02:00:00+00:00",
+   "last_event": "2026-12-15T03:00:00+00:00",
+   "rows": 6578
+  },
+  "decision": {
+   "automatic_promotion": false,
+   "can_execute": false,
+   "checks": {
+    "current_season_not_worse": true,
+    "ece_within_tolerance": true,
+    "log_loss_not_worse": true,
+    "pooled_interval_below_zero": false
+   },
+   "meets_governed_review_minimum": false,
+   "probability_publishable": false,
+   "verdict": "NOT_SUPPORTED"
+  },
+  "incumbent": {
+   "artifact": {
+    "artifact_format": "STANDARDIZED_LOGISTIC_JSON_V1",
+    "calibration_end_index": 4902,
+    "calibrator_selection_version": "FORWARD_CALIBRATION_SELECTION_V2",
+    "coefficients": [
+     0.4391475715337513,
+     -0.2118921828782525,
+     0.048706008486973575,
+     0.04134081282533001,
+     -0.03616520727502656,
+     0.13165860838131582,
+     0.023749540237104735,
+     -0.12582469029508578,
+     0.10651367447585018,
+     0.030013361266835927
+    ],
+    "feature_names": [
+     "elo_delta",
+     "win_pct_l10_delta",
+     "goal_diff_l10_delta",
+     "goals_for_l10_delta",
+     "goals_against_l10_delta",
+     "season_win_pct_delta",
+     "rest_days_delta",
+     "home_back_to_back",
+     "away_back_to_back",
+     "neutral_site"
+    ],
+    "intercept": 0.1357998722944294,
+    "last_training_event_start": "2024-04-19T02:00:00+00:00",
+    "model_family": "NHL_REGULAR_SEASON_LOGISTIC_V1",
+    "scaler_mean": [
+     -0.746992428501719,
+     -0.0008859483220201412,
+     -0.015442617924935743,
+     -0.015613719190977053,
+     -0.00017110126604142188,
+     -0.0009732120553874562,
+     0.23515710010881405,
+     0.10282916213275299,
+     0.2100108813928183,
+     0.004080522306855278
+    ],
+    "scaler_scale": [
+     87.53873787435134,
+     0.2688823805952157,
+     1.4828156541778592,
+     0.9198536989115843,
+     0.9455090906454217,
+     0.19416064781775183,
+     1.5823654260880125,
+     0.3037356178452262,
+     0.40731598432841326,
+     0.0637485030770012
+    ],
+    "split_policy": "CHRONOLOGICAL_60_20_20",
+    "train_end_index": 3676
+   },
+   "evaluate_from": "2025-10-18T23:00:00+00:00",
+   "model_artifact_version": "NHL_RS_LOGISTIC_V1-5528ab8891df79fd-b465c930454f",
+   "registered_parameter_max_difference": 0.0
+  },
+  "probability_publishable": false,
+  "protocol": {
+   "ablation": "As the challenger, but fitted only on seasons completed before the evaluated season.",
+   "bootstrap": {
+    "cluster": "UTC_DATE",
+    "draws": 5000,
+    "interval": 0.95,
+    "seed": 20261215
+   },
+   "can_execute": false,
+   "challenger": "Same features and logistic settings as the incumbent. Refit at the start of each ISO week (Monday 00:00 UTC) on every earlier game, this season included. Identity calibration.",
+   "change_class": "C",
+   "comparison": "Paired on identical games. Positive outcome is a home win.",
+   "evaluation": "2025-26 from the incumbent's untouched test block, plus 2026-27 to date.",
+   "governed_review_minimum_brier_improvement": 0.01,
+   "incumbent": "Frozen forward-evidence registration, unchanged.",
+   "probability_publishable": false,
+   "settle_lag_hours": 6,
+   "supported_when_all": [
+    "pooled paired Brier difference has a 95% interval entirely below zero",
+    "current-season Brier difference is not above zero",
+    "pooled log loss is not worse",
+    "pooled ECE is not worse by more than 0.01"
+   ],
+   "version": "CURRENT_SEASON_REFIT_CHALLENGER_V1"
+  },
+  "refit_on_completed_seasons_vs_incumbent": {
+   "current_2026_27": {
+    "brier_difference": -0.0005253061031943578,
+    "brier_difference_95": [
+     -0.0018329120577711426,
+     0.0008138795522084413
+    ],
+    "days": 67,
+    "ece_difference": 0.010313630508001277,
+    "favorite_flips": 28,
+    "flips_that_broke_a_correct_favorite": 12,
+    "log_loss_difference": -0.001072631377869726,
+    "max_absolute_probability_change": 0.07051629364664452,
+    "n": 450,
+    "new": {
+     "bias": 0.024416128332141757,
+     "brier": 0.23864906820460444,
+     "ece": 0.03607043764869575,
+     "favorite_accuracy": 0.5866666666666667,
+     "log_loss": 0.6698533645951289
+    },
+    "old": {
+     "bias": 0.019713769242909938,
+     "brier": 0.23917437430779878,
+     "ece": 0.02575680714069447,
+     "favorite_accuracy": 0.5777777777777777,
+     "log_loss": 0.6709259959729986
+    }
+   },
+   "pooled": {
+    "brier_difference": -0.000252035784758397,
+    "brier_difference_95": [
+     -0.0008747242196926596,
+     0.00038471097883886556
+    ],
+    "days": 227,
+    "ece_difference": 0.0010674186416780515,
+    "favorite_flips": 86,
+    "flips_that_broke_a_correct_favorite": 42,
+    "log_loss_difference": -0.00048214060665940917,
+    "max_absolute_probability_change": 0.07051629364664452,
+    "n": 1676,
+    "new": {
+     "bias": 0.017948143559961098,
+     "brier": 0.2451362751160085,
+     "ece": 0.023696360820929355,
+     "favorite_accuracy": 0.5596658711217184,
+     "log_loss": 0.6834103474826286
+    },
+    "old": {
+     "bias": 0.010385055857356459,
+     "brier": 0.24538831090076696,
+     "ece": 0.022628942179251304,
+     "favorite_accuracy": 0.5584725536992841,
+     "log_loss": 0.683892488089288
+    }
+   },
+   "replay_2025_26": {
+    "brier_difference": -0.0001517326499327997,
+    "brier_difference_95": [
+     -0.0008550004276249953,
+     0.0005644537254361642
+    ],
+    "days": 160,
+    "ece_difference": 0.005094520835782459,
+    "favorite_flips": 58,
+    "flips_that_broke_a_correct_favorite": 30,
+    "log_loss_difference": -0.00026540255849882843,
+    "max_absolute_probability_change": 0.05834230618453895,
+    "n": 1226,
+    "new": {
+     "bias": 0.015574087159079125,
+     "brier": 0.2475173869513526,
+     "ece": 0.03425489232799086,
+     "favorite_accuracy": 0.5497553017944535,
+     "log_loss": 0.6883864015604224
+    },
+    "old": {
+     "bias": 0.00696097671910273,
+     "brier": 0.2476691196012854,
+     "ece": 0.0291603714922084,
+     "favorite_accuracy": 0.5513866231647635,
+     "log_loss": 0.6886518041189212
+    }
+   }
+  },
+  "this_seasons_games_added_value": {
+   "current_2026_27": {
+    "brier_difference": 3.9888213772957474e-05,
+    "brier_difference_95": [
+     -0.00021716124608650288,
+     0.0002838534036118127
+    ],
+    "days": 67,
+    "ece_difference": -0.0005255159200623291,
+    "favorite_flips": 3,
+    "flips_that_broke_a_correct_favorite": 2,
+    "log_loss_difference": 0.00011001820354294978,
+    "max_absolute_probability_change": 0.029008839871339287,
+    "n": 450,
+    "new": {
+     "bias": 0.024397588296805255,
+     "brier": 0.2386889564183774,
+     "ece": 0.03554492172863342,
+     "favorite_accuracy": 0.5844444444444444,
+     "log_loss": 0.6699633827986718
+    },
+    "old": {
+     "bias": 0.024416128332141757,
+     "brier": 0.23864906820460444,
+     "ece": 0.03607043764869575,
+     "favorite_accuracy": 0.5866666666666667,
+     "log_loss": 0.6698533645951289
+    }
+   },
+   "pooled": {
+    "brier_difference": -0.00023727534118343565,
+    "brier_difference_95": [
+     -0.00051088008922942,
+     3.219205858468858e-05
+    ],
+    "days": 227,
+    "ece_difference": -0.0030756212613502233,
+    "favorite_flips": 36,
+    "flips_that_broke_a_correct_favorite": 15,
+    "log_loss_difference": -0.00048075769772359944,
+    "max_absolute_probability_change": 0.03077621170852418,
+    "n": 1676,
+    "new": {
+     "bias": 0.016801436198342304,
+     "brier": 0.2448989997748251,
+     "ece": 0.020620739559579132,
+     "favorite_accuracy": 0.5632458233890215,
+     "log_loss": 0.682929589784905
+    },
+    "old": {
+     "bias": 0.017948143559961098,
+     "brier": 0.2451362751160085,
+     "ece": 0.023696360820929355,
+     "favorite_accuracy": 0.5596658711217184,
+     "log_loss": 0.6834103474826286
+    }
+   },
+   "replay_2025_26": {
+    "brier_difference": -0.00033900747799450986,
+    "brier_difference_95": [
+     -0.0006929566316852524,
+     3.4380134686003045e-05
+    ],
+    "days": 160,
+    "ece_difference": 0.0005846864981710401,
+    "favorite_flips": 33,
+    "flips_that_broke_a_correct_favorite": 13,
+    "log_loss_difference": -0.0006976004021038706,
+    "max_absolute_probability_change": 0.03077621170852418,
+    "n": 1226,
+    "new": {
+     "bias": 0.014013289017014142,
+     "brier": 0.2471783794733581,
+     "ece": 0.0348395788261619,
+     "favorite_accuracy": 0.5554649265905384,
+     "log_loss": 0.6876888011583185
+    },
+    "old": {
+     "bias": 0.015574087159079125,
+     "brier": 0.2475173869513526,
+     "ece": 0.03425489232799086,
+     "favorite_accuracy": 0.5497553017944535,
+     "log_loss": 0.6883864015604224
+    }
+   }
+  }
+ },
+ "can_execute": false,
+ "probability_publishable": false,
+ "sources": {
+  "nhl_schedule_2022.csv": "d66299814233f8383bb2fe39ef38fb179cb2def2237064a42aa0650a8ce08376",
+  "nhl_schedule_2023.csv": "3c8d018614a2da318476963bded45bd614da29ff86441deb08e95eab69d6725d",
+  "nhl_schedule_2024.csv": "97c6db32ddb73717526b680bd8aa86235d36c15c3991068d5786ae41e1b07de7",
+  "nhl_schedule_2025.csv": "e944900ead385e089c02dfba02ccdcf6713f87ac122f18ba4aa512da85016832",
+  "nhl_schedule_2026.csv": "1aec3a0823cc9bfa42094d884e92033ab436da2c72d78e19d9889410a36f7ed5",
+  "nhl_schedule_2027.csv": "80e359e5d8ab42de00773d56805e53d55f204ea8b6544709125d1b87b1b84e7b",
+  "team_box_2022.csv": "c7cbbb2db7a94fce24f1e928ce43a83e56d15be1ed99cb037e39056d70d2f5ca",
+  "team_box_2023.csv": "b27ad896915b6748d8cf5d5346116a7348e875a7b7a22c474b7cd3dd20f2a194",
+  "team_box_2024.csv": "9cd1dbe1ac541b8201a8042f1335685e7d7b1147eeacd66bafb5343b33a07ffe",
+  "team_box_2025.csv": "023df3305f9c99d4844a8b4ee35dae5ec248762ad3cc4ccc0c85e6791ed2cabb",
+  "team_box_2026.csv": "91cd43084ee9c5c783ba0ca03c2e0dbe5c314df2c1ce5a683aaa02a414502a96",
+  "team_box_2027.csv": "e0bcd38073459c9c7adced13dbe5ca2548bf128159d76ebefea127f3c50d2ee0"
+ }
+}
