@@ -155,6 +155,14 @@ def test_explicit_route_fields_must_match_the_frozen_cohort():
     assert result["code"] == "TRAINER_PROPOSAL_COHORT_MISMATCH"
 
 
+def test_invalid_proposal_uuid_is_not_written_to_handoff_ledger():
+    row = proposal(proposal_id="not-a-uuid")
+    receipt = build_postmortem_trainer_handoff(row)
+    assert receipt["handoff_status"] == "HOLD"
+    assert receipt["code"] == "TRAINER_PROPOSAL_ID_INVALID"
+    assert build_handoff_ledger_rows([receipt]) == []
+
+
 def test_handoff_ledger_rows_are_append_only_receipt_payloads():
     receipt = build_postmortem_trainer_handoff(proposal())
     rows = build_handoff_ledger_rows([receipt])

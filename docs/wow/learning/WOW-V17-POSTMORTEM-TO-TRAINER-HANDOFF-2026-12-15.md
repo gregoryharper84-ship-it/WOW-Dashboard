@@ -49,7 +49,7 @@ From artifacts/wow-engine:
 - No source prediction or settlement mutation.
 - No candidate certification, promotion, publication or production probability change.
 - No wager execution.
-- No new source collection, credentials, spend, worker, schedule or release controller. The one new table is a read/append-only research ledger.
+- No new source collection, credentials, spend, worker, schedule or release controller. The one new table is a read/insert-only research ledger.
 - can_execute=false; V17_TERMINAL_REDUCER remains the sole terminal authority.
 
 The umbrella issue #2164 remains open until genuine source-rights, frozen-data, actual fit, replay, independent review and any required production acceptance are separately evidenced.
