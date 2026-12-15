@@ -16,6 +16,8 @@ alter table wow_scout.source_snapshots disable row level security;
 alter table wow_scout.provider_entity_map disable row level security;
 alter table wow_scout.candidate_source_links disable row level security;
 alter table wow_scout.storage_compaction_progress disable row level security;
+set local role wow_quota_owner;  -- owner of the backups (see the migration)
 alter table wow_probe.bak_20261204_reservation disable row level security;
 alter table wow_probe.bak_20261204_window disable row level security;
+reset role;
 alter table wow_probe.pre_20261204 disable row level security;
