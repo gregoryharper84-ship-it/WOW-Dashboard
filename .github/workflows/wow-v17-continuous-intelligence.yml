@@ -10,6 +10,12 @@ on:
       - "artifacts/wow-engine/v17/continuous_intelligence_cycle.py"
       - "artifacts/wow-engine/v17/core_intelligence_compounding_routes.py"
       - "artifacts/wow-engine/test_v17_continuous_intelligence_cycle.py"
+      - "artifacts/wow-engine/v17/postmortem_training_bridge.py"
+      - "artifacts/wow-engine/v17/core_intelligence_compounding_runtime.py"
+      - "artifacts/wow-engine/test_v17_postmortem_training_bridge.py"
+      - "artifacts/wow-engine/tests/test_v17_postmortem_trainer_handoffs_migration.py"
+      - "artifacts/wow-engine/tests/test_v17_learning_observer_receipt_contract.py"
+      - "artifacts/wow-engine/migrations/20261215113003_v17_postmortem_trainer_handoffs_20261215.sql"
 permissions:
   contents: read
 concurrency:
@@ -32,7 +38,7 @@ jobs:
       - name: Test learning contracts
         env:
           PYTHONPATH: artifacts/wow-engine
-        run: python -m pytest -q artifacts/wow-engine/test_v17_continuous_intelligence_cycle.py artifacts/wow-engine/tests/test_v17_learning_observer_receipt_contract.py artifacts/wow-engine/v17/test_learning_capture_guard.py artifacts/wow-engine/v17/test_learning_capture_runtime.py artifacts/wow-engine/v17/test_learning_distribution_diagnostics.py
+        run: python -m pytest -q artifacts/wow-engine/test_v17_continuous_intelligence_cycle.py artifacts/wow-engine/test_v17_postmortem_training_bridge.py artifacts/wow-engine/tests/test_v17_postmortem_trainer_handoffs_migration.py artifacts/wow-engine/tests/test_v17_learning_observer_receipt_contract.py artifacts/wow-engine/v17/test_learning_capture_guard.py artifacts/wow-engine/v17/test_learning_capture_runtime.py artifacts/wow-engine/v17/test_learning_distribution_diagnostics.py
   learn:
     name: Refresh settled forecasts and advisory hypotheses
     needs: verify
@@ -120,7 +126,10 @@ jobs:
               "stages": [
                   {key: stage.get(key) for key in (
                       "stage", "status", "candidate_n", "observation_n",
-                      "cohort_n", "hypothesis_n", "challenger_proposal_n", "error_type"
+                      "cohort_n", "hypothesis_n", "challenger_proposal_n",
+                      "trainer_handoff_n", "trainer_handoff_ready_n", "trainer_handoff_hold_n",
+                      "trainer_handoff_ledger_write_attempt_n", "trainer_handoff_persistence_skip_n",
+                      "error_type"
                   )} for stage in stages
               ],
               "can_execute": False,
@@ -134,6 +143,15 @@ jobs:
           capture_n = sum(capture_values)
           if capture_n == 0:
               blocked("LEARNING_ZERO_CAPTURE_NOT_VERIFIED")
+          handoff_fields = [
+              "trainer_handoff_n", "trainer_handoff_ready_n", "trainer_handoff_hold_n",
+              "trainer_handoff_ledger_write_attempt_n", "trainer_handoff_persistence_skip_n",
+          ]
+          handoff_values = [stages[3].get(field) for field in handoff_fields]
+          if any(type(count) is not int or count < 0 for count in handoff_values):
+              blocked("LEARNING_HANDOFF_COUNT_INVALID")
+          if handoff_values[-1] != 0:
+              blocked("LEARNING_HANDOFF_PERSISTENCE_SKIPPED")
           # PASS must only be persisted once the full evidence and nonzero
           # capture counts have passed validation, not before int conversion.
           (Path(os.environ["RUNNER_TEMP"]) / "wow-v17-learning-receipt.json").write_text(
@@ -143,6 +161,8 @@ jobs:
               out.write("## V17 Advisory Learning\n\nStatus: PASS_WITH_CAPTURE\n\n")
               out.write(f"Completed: {result.get('completed_stages')}/4\n\n")
               out.write(f"Observed source rows this cycle: {capture_n}\n\n")
+              out.write(f"Trainer handoffs: {handoff_values[0]} total; {handoff_values[1]} routed; {handoff_values[2]} held.\n\n")
+              out.write(f"Append-only handoff ledger write attempts: {handoff_values[3]}.\n\n")
               out.write("No model-parameter changes, automatic promotion or wager execution.\n")
           print("LEARNING_CYCLE_VERIFIED")
       - name: Upload aggregate research receipt
