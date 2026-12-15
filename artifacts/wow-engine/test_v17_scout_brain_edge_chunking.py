@@ -392,22 +392,33 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
     ]
     src = tmp_path / "h.json"
     src.write_text(json.dumps(handoff_body))
+    receipt_path = tmp_path / "r.json"
 
     with pytest.raises(RuntimeError, match="SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET"):
-        sync_mod.sync(str(src), str(tmp_path / "r.json"))
+        sync_mod.sync(str(src), str(receipt_path))
     assert recorder.calls == []
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["status"] == "BLOCKED_WITH_EXACT_REASON"
+    assert receipt["recovery_class"] == "NOT_APPLICABLE"
+    assert receipt["can_execute"] is False
+    assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
 def test_a_single_evidence_row_over_the_ceiling_still_makes_progress(tmp_path, recorder, monkeypatch):
-    """The one case the ceiling cannot hold, bounded to exactly one row.
+    """Bounded escape: only when one evidence object alone exceeds remaining budget.
 
-    Trimming stops at a single row, so an evidence row larger than the whole
-    budget still travels rather than looping forever. Real rows are ~2 KB
-    against a 256 KiB ceiling, so this is a guard, not an expected path.
+    Bloated metadata that produces recurring ~316 KiB POSTs must fail closed.
+    Real market rows are ~2 KB; this path is for a genuinely unsplittable
+    evidence payload, not routine packing.
     """
     monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", "9000")
     row = team_candidate("evt-huge", rows=0)
-    row["market_evidence"] = [{"bookmaker": "b", "market_key": "h2h", "price": -110, "blob": "z" * 30000}] * 2
+    # Two evidence objects, each larger than the remaining content budget, so
+    # each travels alone under the bounded escape hatch.
+    row["market_evidence"] = [
+        {"bookmaker": "b", "market_key": "h2h", "price": -110, "blob": "z" * 30000},
+        {"bookmaker": "b", "market_key": "h2h", "price": -105, "blob": "z" * 30000},
+    ]
     src = tmp_path / "h.json"
     src.write_text(json.dumps({
         "can_execute": False, "run_id": "r", "research_run_id": "r",
@@ -420,5 +431,30 @@ def test_a_single_evidence_row_over_the_ceiling_still_makes_progress(tmp_path, r
     assert len(appends) == 2, "each oversized row must travel alone"
     for call in appends:
         assert sum(len(sync_mod.evidence_list(e)) for e in call["candidates"]) == 1
+        assert sync_mod.allows_single_evidence_overshoot(
+            call["candidates"],
+            header={k: v for k, v in call.items() if k not in {"persist_phase", "candidates"}},
+            request_bytes=9000,
+        )
     finals = [e for c in appends for e in c["candidates"] if e["evidence_slice"]["final"]]
     assert len(finals) == 1
+
+
+def test_bloated_metadata_single_row_overshoot_fails_closed(tmp_path, recorder, monkeypatch):
+    """Recurring 316 KiB-style posts from huge meta + tiny evidence are not allowed."""
+    monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", "20000")
+    row = team_candidate("evt-meta", rows=0)
+    row["research_worker_briefs"] = "M" * 25000
+    row["market_evidence"] = [{"bookmaker": "b", "market_key": "h2h", "price": -110}]
+    src = tmp_path / "h.json"
+    handoff_body = {
+        "can_execute": False, "run_id": "r", "research_run_id": "r",
+        "model_handoff": {"team_event_candidates": [row], "prop_candidates": []},
+    }
+    src.write_text(json.dumps(handoff_body))
+
+    with pytest.raises(RuntimeError, match="SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING"):
+        sync_mod.sync(str(src), str(tmp_path / "r.json"))
+    assert recorder.appends() == []
+    # BEGIN may have been sent before the oversized APPEND guard fires.
+    assert [c.get("persist_phase") for c in recorder.calls] == ["BEGIN"]

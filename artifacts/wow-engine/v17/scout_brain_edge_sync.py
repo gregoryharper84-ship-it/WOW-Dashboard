@@ -94,6 +94,62 @@ def handoff_header(handoff: dict[str, Any]) -> dict[str, Any]:
     return header
 
 
+def blocked_envelope_receipt(
+    handoff: dict[str, Any],
+    header: dict[str, Any],
+    *,
+    request_bytes: int,
+    code: str = "SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET",
+) -> dict[str, Any]:
+    """Durable fail-closed receipt when the APPEND envelope cannot fit.
+
+    Preserves run identity and artifact provenance without BEGIN/APPEND writes.
+    Recovery may classify the source as NOT_APPLICABLE; it must not retry the
+    oversized envelope as a successful persistence.
+    """
+    return {
+        "ok": False,
+        "code": code,
+        "status": "BLOCKED_WITH_EXACT_REASON",
+        "recovery_class": "NOT_APPLICABLE",
+        "research_run_id": header.get("research_run_id") or header.get("run_id"),
+        "source_status": handoff.get("status"),
+        "candidate_count": 0,
+        "changed_candidate_count": 0,
+        "uploaded_candidate_rows": 0,
+        "uploaded_evidence_rows": 0,
+        "upload_requests": 0,
+        "envelope_bytes": envelope_bytes(header),
+        "request_bytes_ceiling": request_bytes,
+        "prediction_authority": False,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+    }
+
+
+def allows_single_evidence_overshoot(
+    batch: list[dict[str, Any]],
+    *,
+    header: dict[str, Any],
+    request_bytes: int,
+) -> bool:
+    """Permit ceiling overshoot only for one genuinely unsplittable evidence row.
+
+    Bloated candidate metadata that yields recurring ~316 KiB POSTs must fail
+    closed. The escape hatch applies only when a single evidence object alone
+    exceeds the remaining content budget after the envelope is paid.
+    """
+    if len(batch) != 1:
+        return False
+    evidences = evidence_list(batch[0])
+    if len(evidences) != 1:
+        return False
+    remaining = request_bytes - envelope_bytes(header)
+    if remaining < 1:
+        return False
+    return _size(evidences[0]) > remaining
+
+
 def candidate_rows(handoff: dict[str, Any]) -> list[dict[str, Any]]:
     model = handoff.get("model_handoff")
     model = model if isinstance(model, dict) else {}
@@ -285,7 +341,18 @@ def sync(input_path: str, receipt_path: str) -> dict:
 
     request_bytes = _int_env("WOW_SCOUT_PERSIST_REQUEST_BYTES", DEFAULT_REQUEST_BYTES)
     # Fail closed before BEGIN if the envelope alone cannot fit the ceiling.
-    content_budget(header, request_bytes)
+    try:
+        content_budget(header, request_bytes)
+    except RuntimeError as exc:
+        if "SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET" not in str(exc):
+            raise
+        receipt = blocked_envelope_receipt(
+            handoff, header, request_bytes=request_bytes, code=str(exc),
+        )
+        Path(receipt_path).write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+        )
+        raise
 
     _post(url, {**header, "persist_phase": "BEGIN"})
 
@@ -301,12 +368,10 @@ def sync(input_path: str, receipt_path: str) -> dict:
     ):
         payload = append_payload(header, batch)
         posted = _size(payload)
-        if posted > request_bytes:
-            # Solo oversized evidence rows are the only documented escape hatch;
-            # any multi-row overshoot is an accounting regression.
-            evidence_in_batch = sum(len(evidence_list(entry)) for entry in batch)
-            if len(batch) != 1 or evidence_in_batch != 1:
-                raise RuntimeError("SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING")
+        if posted > request_bytes and not allows_single_evidence_overshoot(
+            batch, header=header, request_bytes=request_bytes,
+        ):
+            raise RuntimeError("SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING")
         _post(url, payload)
         request_count += 1
         for entry in batch:

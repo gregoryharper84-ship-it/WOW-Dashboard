@@ -1,0 +1,14 @@
+{
+  "source_run_id": "49454503344",
+  "slate_date": "2026-12-15",
+  "header_fixture": "dec15_49454503344_valid_envelope_header.json",
+  "real_measured_header_bytes": 112075,
+  "real_measured_append_requests": 15,
+  "real_measured_max_post_bytes": 250478,
+  "fixture_header_bytes": 112075,
+  "expected_candidates": 60,
+  "expected_append_requests": 15,
+  "target_entry_bytes": 34600,
+  "ceiling_bytes": 262144,
+  "evidence_rows_per_request": 25
+}
