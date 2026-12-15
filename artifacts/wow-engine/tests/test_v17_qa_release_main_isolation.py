@@ -122,6 +122,69 @@ def test_release_publishing_job_is_not_isolated():
     assert all("continue-on-error" not in json.dumps(s) for s in release["steps"])
 
 
+
+def test_qa_read_token_is_minted_before_target_resolution_with_minimal_permissions():
+    steps = _steps(QA, "qa")
+    by_id = {s.get("id"): s for s in steps if "id" in s}
+    read = by_id["qa_read"]
+    target = by_id["target"]
+    assert steps.index(read) < steps.index(target)
+    assert read["continue-on-error"] == AUTO
+    assert read["uses"].startswith("actions/create-github-app-token@")
+    assert read["with"]["app-id"] == "${{ vars.WOW_QA_APP_ID }}"
+    assert read["with"]["private-key"] == "${{ secrets.WOW_QA_APP_PRIVATE_KEY }}"
+    permissions = {k: v for k, v in read["with"].items() if k.startswith("permission-")}
+    assert permissions == {
+        "permission-actions": "read",
+        "permission-checks": "read",
+        "permission-contents": "read",
+        "permission-pull-requests": "read",
+    }
+    assert target["if"] == "${{ !contains(steps.*.outcome, 'failure') }}"
+    warn = next(s for s in steps if s["name"] == "Preserve automatic QA read-token mint HOLD")
+    assert warn["if"] == (
+        "always() && github.event_name == 'workflow_run' && steps.qa_read.outcome == 'failure'"
+    )
+    assert "QA_READ_TOKEN_MINT_HOLD" in warn["run"] and "can_execute=false" in warn["run"]
+
+
+def test_all_qa_evidence_reads_use_the_dedicated_read_token():
+    steps = _steps(QA, "qa")
+    by_id = {s.get("id"): s for s in steps if "id" in s}
+    for step_id, env_name in (
+        ("target", "GH_TOKEN"),
+        ("readiness", "GH_TOKEN"),
+        ("reuse", "GITHUB_TOKEN"),
+        ("capture", "GITHUB_TOKEN"),
+        ("recheck", "GITHUB_TOKEN"),
+        ("reviewer_attest", "GITHUB_TOKEN"),
+        ("reviewer_verify", "GITHUB_TOKEN"),
+        ("decide", "GH_TOKEN"),
+    ):
+        assert by_id[step_id]["env"][env_name] == "${{ steps.qa_read.outputs.token }}", step_id
+    publish = next(s for s in steps if s["name"] == "Publish exact-head check")
+    assert publish["env"]["PR_READ_TOKEN"] == "${{ steps.qa_read.outputs.token }}"
+    assert publish["env"]["GH_TOKEN"] == "${{ steps.app_token.outputs.token }}"
+
+
+
+def test_source_review_reuse_preserves_typed_hold_reason_on_nonzero_exit():
+    reuse = next(s for s in _steps(QA, "qa") if s.get("id") == "reuse")
+    run = reuse["run"]
+    assert "if summary=$(python .github/scripts/independent_source_review_receipt.py" in run
+    assert "reuse_exit=$?" in run
+    assert "SOURCE_REVIEW_REUSE_SUMMARY_MISSING" in run
+    assert "SOURCE_REVIEW_REUSE_REASON_MISSING" in run
+    assert '2>"$err"' in run
+    assert "grep -Eo '(SOURCE_REVIEW|QA_WORKFLOW)_[A-Z0-9_]+'" in run
+    assert "|| true)" in run
+    assert '.reason // "SOURCE_REVIEW_REUSE_REASON_MISSING"' in run
+    assert "SOURCE_REVIEW_REUSE_EXIT_STATUS_INVALID" in run
+    assert 'echo "reason=$reason" >> "$GITHUB_OUTPUT"' in run
+    assert "SOURCE_REVIEW_RECEIPT_REUSE_HOLD:$reason" in run
+    assert "disposition=hold" in run
+
+
 def test_publish_step_rechecks_live_state_immediately_before_the_post():
     """#2837: resolved open at 02:30:08, merged at 02:31:01, and the publish step
     stamped QA_REVIEW_EXECUTION_FAILED:recheck on the merged commit at 02:32:34.
@@ -134,10 +197,10 @@ def test_publish_step_rechecks_live_state_immediately_before_the_post():
     assert env["PR_NUMBER"] == "${{ steps.target.outputs.pr_number }}"
     assert env["HEAD_SHA"] == "${{ steps.target.outputs.head_sha }}"
     run = publish["run"]
-    # The state read must not ride the checks-only App token (no pull_requests
-    # scope): that read 403s and the gate would silently fall back to publish.
+    # Live PR recheck uses the dedicated read-only QA App token, not the
+    # checks-only publisher token or the rate-limited shared Actions token.
     assert env["GH_TOKEN"] == "${{ steps.app_token.outputs.token }}"
-    assert env["PR_READ_TOKEN"] == "${{ github.token }}"
+    assert env["PR_READ_TOKEN"] == "${{ steps.qa_read.outputs.token }}"
     assert 'GH_TOKEN="${PR_READ_TOKEN:-}" gh api' in run
     mint = next(s for s in _steps(QA, "qa") if s["name"] == "Mint checks-only App token")
     assert mint["with"]["permission-checks"] == "write"
