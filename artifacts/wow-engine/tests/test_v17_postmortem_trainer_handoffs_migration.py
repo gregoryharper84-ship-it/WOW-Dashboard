@@ -1,7 +1,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations" / "20261215110000_v17_postmortem_trainer_handoffs.sql"
+MIGRATION = ROOT / "migrations" / "20261215113003_v17_postmortem_trainer_handoffs_20261215.sql"
 
 
 def test_trainer_handoff_ledger_is_append_only_and_service_role_only():
