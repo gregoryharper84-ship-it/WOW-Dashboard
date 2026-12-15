@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from forward_evidence_doubles import StaticQuery as _Q
 import v17.forward_evidence as fe
 from v17 import forward_bound_calibrator as fbc
 from v17.forward_evidence_adapters import NCAABResultFormAdapter, NCAAFResultFormAdapter
@@ -251,25 +252,6 @@ def test_fit_folds_both_sides_into_the_selected_side():
 
 
 # --- activation -----------------------------------------------------------------
-
-class _Q:
-    def __init__(self, rows=None, error=None):
-        self.rows, self.error = rows, error
-
-    def select(self, *_a):
-        return self
-
-    def eq(self, *_a):
-        return self
-
-    def limit(self, *_a):
-        return self
-
-    def execute(self):
-        if self.error:
-            raise self.error
-        return type("R", (), {"data": copy.deepcopy(self.rows)})()
-
 
 class _OneTableDB:
     def __init__(self, rows=None, error=None):
