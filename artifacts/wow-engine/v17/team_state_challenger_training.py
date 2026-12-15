@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 from typing import Any, Mapping, Sequence
 
+from v17.d1_candidate_dedupe import register_candidate_row
 from v17.team_state_intelligence import FEATURE_FAMILY_VERSION, build_team_state, champion_challenger_metrics, paired_matchup_features
 
 CAN_EXECUTE = False
@@ -228,7 +229,7 @@ def _persist_artifact(client: Any, *, sport: str, league: str, family: str, sche
                       research_screen_pass: bool | None = None) -> str:
     artifact=dict(candidate.artifact_payload); version=f"{family}_{candidate.dataset_hash[:16]}_{training_code_sha[:12]}"
     screen_pass = candidate.research_screen_pass if research_screen_pass is None else bool(research_screen_pass)
-    client.table("wow_d1_candidate_artifacts").upsert({
+    return register_candidate_row(client, {
         "sport":sport,"league":league,"market_family":"OUTRIGHT_WINNER","model_family":family,
         "model_artifact_version":version,"feature_schema_version":schema,"source_policy_id":"TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1",
         "training_dataset_hash":candidate.dataset_hash,"training_code_sha":training_code_sha,"artifact_checksum":_hash(artifact),
@@ -236,9 +237,7 @@ def _persist_artifact(client: Any, *, sport: str, league: str, family: str, sche
         "training_rows":candidate.metrics.train_n,"calibration_rows":candidate.metrics.calibration_n,"test_rows":candidate.metrics.test_n,
         "research_screen_pass":screen_pass,"source_review_status":"REQUIRED",
         "lifecycle_state":"CANDIDATE","promoted":False,"active":False,"automatic_certification":False,
-        "automatic_promotion":False,"probability_publishable":False,"can_execute":False},
-        on_conflict="model_artifact_version", ignore_duplicates=True).execute()
-    return version
+        "automatic_promotion":False,"probability_publishable":False,"can_execute":False})
 
 
 def train_binary_challenger(client: Any, *, sport: str, league: str, events: Sequence[Mapping[str,Any]],
