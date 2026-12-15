@@ -69,13 +69,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/scout-brain"
-          artifact_name=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/artifacts" --jq '.artifacts | map(select(.name | test("^wow-v17-multiscout-wow-scout-.*-discovery$"))) | sort_by(.created_at) | last | .name // ""')
-          if [ -n "$artifact_name" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-            echo "name=$artifact_name" >> "$GITHUB_OUTPUT"
-            exit 0
+          artifact_meta=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/artifacts" --jq '(.artifacts | map(select(.name | test("^wow-v17-multiscout-wow-scout-.*-discovery$"))) | sort_by(.created_at) | last) // empty')
+          if [ -z "$artifact_meta" ] || [ "$artifact_meta" = "null" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            artifact_name=$(printf '%s' "$artifact_meta" | jq -r '.name // empty')
+            artifact_id=$(printf '%s' "$artifact_meta" | jq -r '.id // empty')
+            if [ -n "$artifact_name" ]; then
+              echo "present=true" >> "$GITHUB_OUTPUT"
+              echo "name=$artifact_name" >> "$GITHUB_OUTPUT"
+              echo "id=$artifact_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "present=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "present=false" >> "$GITHUB_OUTPUT"
           source_event=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '.event // ""')
           if [ "$source_event" = "pull_request" ] || [ "$source_event" = "push" ]; then
             echo "Source run ${SOURCE_RUN_ID} is a ${source_event} run; discovery is skipped by design and persistence is not applicable." >> "$GITHUB_STEP_SUMMARY"
@@ -110,6 +117,7 @@ jobs:
         if: steps.artifact.outputs.present == 'true' && steps.credential.outputs.configured == 'true'
         env:
           ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
+          DISCOVERY_ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
         run: |
           python -m v17.scout_brain_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \
@@ -118,6 +126,7 @@ jobs:
         if: steps.artifact.outputs.present == 'true' && steps.credential.outputs.configured != 'true'
         env:
           ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
+          DISCOVERY_ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
         run: |
           python -m v17.scout_brain_edge_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \

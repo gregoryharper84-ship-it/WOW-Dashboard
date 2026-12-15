@@ -74,13 +74,17 @@ def test_persist_board_materialize_is_success_only() -> None:
 def test_persist_steps_bind_source_run_and_artifact_identity() -> None:
     text = _persist_text()
     assert "SOURCE_RUN_ID:" in text
+    assert 'echo "id=$artifact_id"' in text
     edge = text.split("Persist through governed Supabase Edge OIDC", 1)[1]
     edge_env = edge.split("run:", 1)[0]
     assert "ARTIFACT_NAME:" in edge_env
+    assert "DISCOVERY_ARTIFACT_ID:" in edge_env
     assert "steps.artifact.outputs.name" in edge_env
+    assert "steps.artifact.outputs.id" in edge_env
     direct = text.split("Persist through direct database credential", 1)[1]
     direct_env = direct.split("run:", 1)[0]
     assert "ARTIFACT_NAME:" in direct_env
+    assert "DISCOVERY_ARTIFACT_ID:" in direct_env
 
 
 def test_resume_treats_not_applicable_receipt_as_terminal() -> None:
@@ -92,20 +96,57 @@ def test_resume_treats_not_applicable_receipt_as_terminal() -> None:
     check = text.split("Check for existing persistence receipt", 1)[1]
     assert "present=true" in check
     assert "terminal=true" in check
-    # Existing receipt (including blocked) suppresses automatic redispatch.
+    assert "source_run_mismatch" in check
+    assert "source_artifact_sha256_invalid" in check
+    # Existing verified receipt suppresses automatic redispatch.
     dispatch = text.split("Explicitly resume Scout persistence", 1)[1].split(
         "Verify persistence receipt appears", 1
     )[0]
     assert "steps.existing.outputs.present != 'true'" in dispatch
+    assert "steps.existing.outputs.hold != 'true'" in dispatch
 
 
 def test_resume_keeps_transient_no_receipt_failures_retryable() -> None:
     text = _resume_text()
-    # Without a receipt artifact, resume still redispatches (unless cooldown/active).
     check = text.split("Check for existing persistence receipt", 1)[1].split(
-        "Detect same-source persistence writer state", 1
+        "Hold automatic Scout persistence recovery for unverified receipt", 1
     )[0]
     assert "present=false" in check
+    assert "hold=false" in check
     cancelled = text.split("resolve_oldest_cancelled_without_receipt", 1)[1]
     assert "receipt_count" in cancelled
     assert 'if [ "$receipt_count" -eq 0 ]' in cancelled
+
+
+def test_resume_holds_corrupt_or_mismatched_receipt_artifacts() -> None:
+    """Unreadable/mismatched receipts must HOLD, not silently suppress recovery."""
+    text = _resume_text()
+    check = text.split("Check for existing persistence receipt", 1)[1].split(
+        "Hold automatic Scout persistence recovery for unverified receipt", 1
+    )[0]
+    assert "SCOUT_PERSISTENCE_RECEIPT_NOT_VERIFIED" in check
+    assert "recovery_class=EVIDENCE_PENDING" in check
+    assert "disposition=NOT_VERIFIED" in check
+    assert "hold=true" in check
+    assert "verified=false" in check
+    # present=true is only emitted after validation succeeds, not on artifact id alone.
+    assert "Do not set present=true until the ZIP downloads" in check
+    assert "zip_corrupt" in check
+    assert "receipt_json_invalid" in check
+    assert "source_run_mismatch" in check
+    assert "discovery_artifact_name_invalid" in check
+
+    hold_step = text.split(
+        "Hold automatic Scout persistence recovery for unverified receipt", 1
+    )[1].split("Detect same-source persistence writer state", 1)[0]
+    assert "steps.existing.outputs.hold == 'true'" in hold_step
+
+    writer = text.split("Detect same-source persistence writer state", 1)[1].split(
+        "run:", 1
+    )[0]
+    assert "steps.existing.outputs.hold != 'true'" in writer
+
+    dispatch = text.split("Explicitly resume Scout persistence", 1)[1].split(
+        "run:", 1
+    )[0]
+    assert "steps.existing.outputs.hold != 'true'" in dispatch

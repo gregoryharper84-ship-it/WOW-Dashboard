@@ -122,6 +122,7 @@ def blocked_persist_receipt(
     research_run_id = header.get("research_run_id") or header.get("run_id")
     source_workflow_run_id = str(os.environ.get("SOURCE_RUN_ID") or "").strip() or None
     discovery_artifact_name = str(os.environ.get("ARTIFACT_NAME") or "").strip() or None
+    discovery_artifact_id = str(os.environ.get("DISCOVERY_ARTIFACT_ID") or "").strip() or None
     return {
         "ok": False,
         "code": code,
@@ -130,6 +131,7 @@ def blocked_persist_receipt(
         "research_run_id": research_run_id,
         "source_workflow_run_id": source_workflow_run_id,
         "discovery_artifact_name": discovery_artifact_name,
+        "discovery_artifact_id": discovery_artifact_id,
         "source_artifact_sha256": source_artifact_sha256(input_path),
         "source_status": handoff.get("status"),
         "candidate_count": 0,

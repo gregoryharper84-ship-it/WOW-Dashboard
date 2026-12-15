@@ -398,6 +398,7 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
         "ARTIFACT_NAME",
         "wow-v17-multiscout-wow-scout-mlb-discovery",
     )
+    monkeypatch.setenv("DISCOVERY_ARTIFACT_ID", "987654321")
     handoff_body = handoff(team=1, props=0, rows=1)
     handoff_body["source_blockers"] = [
         {"reason_code": "X", "detail": "y" * 2000}
@@ -419,6 +420,7 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
     assert receipt["discovery_artifact_name"] == (
         "wow-v17-multiscout-wow-scout-mlb-discovery"
     )
+    assert receipt["discovery_artifact_id"] == "987654321"
     assert receipt["source_artifact_sha256"] == expected_sha
     assert len(receipt["source_artifact_sha256"]) == 64
 

@@ -111,6 +111,7 @@ def test_nov24_oversized_envelope_fails_closed_before_begin(tmp_path, recorder, 
         "ARTIFACT_NAME",
         "wow-v17-multiscout-wow-scout-mlb-discovery",
     )
+    monkeypatch.setenv("DISCOVERY_ARTIFACT_ID", "45411370646-artifact")
     src = FIXTURES / "nov24_45411370646_oversized_envelope_header.json"
     handoff = json.loads(src.read_text())
     header = sync_mod.handoff_header(handoff)
@@ -139,6 +140,7 @@ def test_nov24_oversized_envelope_fails_closed_before_begin(tmp_path, recorder, 
     assert receipt["discovery_artifact_name"] == (
         "wow-v17-multiscout-wow-scout-mlb-discovery"
     )
+    assert receipt["discovery_artifact_id"] == "45411370646-artifact"
     assert receipt["source_artifact_sha256"] == expected_sha
 
 

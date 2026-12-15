@@ -328,39 +328,113 @@ jobs:
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
         run: |
           set -euo pipefail
+          hold_unverified() {
+            local reason="$1"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "hold=true" >> "$GITHUB_OUTPUT"
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            echo "SCOUT_PERSISTENCE_RECEIPT_NOT_VERIFIED source_run_id=${SOURCE_RUN_ID} recovery_class=EVIDENCE_PENDING disposition=NOT_VERIFIED reason=${reason} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            rm -rf "${tmp:-}"
+            exit 0
+          }
+
           receipt_name="wow-v17-scout-brain-persistence-${SOURCE_RUN_ID}"
           artifact_id=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${receipt_name}&per_page=100" \
             --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[0].id // empty')
           if [ -z "$artifact_id" ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "hold=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "present=true" >> "$GITHUB_OUTPUT"
-          echo "Persistence receipt already exists for source run ${SOURCE_RUN_ID}; no scheduled replay needed." >> "$GITHUB_STEP_SUMMARY"
-          # Inspect durable receipt disposition. NOT_APPLICABLE / blocked
-          # receipts are terminal for this source; do not select it again.
+
+          # Do not set present=true until the ZIP downloads, JSON parses, and
+          # identity/schema validation binds the receipt to this SOURCE_RUN_ID.
           tmp=$(mktemp -d)
-          if gh api "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "$tmp/receipt.zip" 2>/dev/null; then
-            unzip -qo "$tmp/receipt.zip" -d "$tmp/out" || true
-            receipt_file=$(find "$tmp/out" -type f -name 'persistence-receipt.json' | head -n 1)
-            if [ -n "$receipt_file" ]; then
-              recovery_class=$(jq -r '.recovery_class // empty' "$receipt_file")
-              status=$(jq -r '.status // empty' "$receipt_file")
-              code=$(jq -r '.code // empty' "$receipt_file")
-              echo "receipt_recovery_class=${recovery_class}" >> "$GITHUB_OUTPUT"
-              echo "receipt_status=${status}" >> "$GITHUB_OUTPUT"
-              if [ "$recovery_class" = "NOT_APPLICABLE" ] || [ "$status" = "BLOCKED_WITH_EXACT_REASON" ]; then
-                echo "terminal=true" >> "$GITHUB_OUTPUT"
-                echo "SCOUT_PERSISTENCE_SOURCE_TERMINAL source_run_id=${SOURCE_RUN_ID} recovery_class=${recovery_class:-NOT_APPLICABLE} status=${status} code=${code} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-              fi
-            fi
+          if ! gh api "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "$tmp/receipt.zip" 2>/dev/null; then
+            hold_unverified "download_failed artifact_id=${artifact_id}"
           fi
+          if ! unzip -qo "$tmp/receipt.zip" -d "$tmp/out" 2>/dev/null; then
+            hold_unverified "zip_corrupt artifact_id=${artifact_id}"
+          fi
+          receipt_file=$(find "$tmp/out" -type f -name 'persistence-receipt.json' | head -n 1)
+          if [ -z "$receipt_file" ]; then
+            hold_unverified "receipt_json_missing artifact_id=${artifact_id}"
+          fi
+          if ! jq -e 'type == "object"' "$receipt_file" >/dev/null 2>&1; then
+            hold_unverified "receipt_json_invalid artifact_id=${artifact_id}"
+          fi
+
+          recovery_class=$(jq -r '.recovery_class // empty' "$receipt_file")
+          status=$(jq -r '.status // empty' "$receipt_file")
+          code=$(jq -r '.code // empty' "$receipt_file")
+          can_execute=$(jq -r '.can_execute // empty' "$receipt_file")
+          bound_source=$(jq -r '.source_workflow_run_id // empty' "$receipt_file")
+          discovery_name=$(jq -r '.discovery_artifact_name // empty' "$receipt_file")
+          discovery_id=$(jq -r '.discovery_artifact_id // empty' "$receipt_file")
+          source_sha=$(jq -r '.source_artifact_sha256 // empty' "$receipt_file")
+          echo "receipt_artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
+          echo "receipt_recovery_class=${recovery_class}" >> "$GITHUB_OUTPUT"
+          echo "receipt_status=${status}" >> "$GITHUB_OUTPUT"
+
+          if [ "$can_execute" != "false" ]; then
+            hold_unverified "can_execute_not_false artifact_id=${artifact_id}"
+          fi
+
+          blocked=false
+          if [ "$recovery_class" = "NOT_APPLICABLE" ] || [ "$status" = "BLOCKED_WITH_EXACT_REASON" ]; then
+            blocked=true
+          fi
+
+          if [ "$blocked" = "true" ]; then
+            # Deterministic blocked receipts must bind exact source identity.
+            if [ "$bound_source" != "$SOURCE_RUN_ID" ]; then
+              hold_unverified "source_run_mismatch expected=${SOURCE_RUN_ID} got=${bound_source:-empty} artifact_id=${artifact_id}"
+            fi
+            if ! printf '%s' "$discovery_name" | grep -Eq '^wow-v17-multiscout-wow-scout-.*-discovery$'; then
+              hold_unverified "discovery_artifact_name_invalid name=${discovery_name:-empty} artifact_id=${artifact_id}"
+            fi
+            if ! printf '%s' "$source_sha" | grep -Eq '^[0-9a-f]{64}$'; then
+              hold_unverified "source_artifact_sha256_invalid artifact_id=${artifact_id}"
+            fi
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "hold=false" >> "$GITHUB_OUTPUT"
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+            echo "terminal=true" >> "$GITHUB_OUTPUT"
+            echo "SCOUT_PERSISTENCE_SOURCE_TERMINAL source_run_id=${SOURCE_RUN_ID} recovery_class=${recovery_class:-NOT_APPLICABLE} status=${status} code=${code} discovery_artifact_name=${discovery_name} discovery_artifact_id=${discovery_id:-none} receipt_artifact_id=${artifact_id} source_artifact_sha256=${source_sha} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+            rm -rf "$tmp"
+            exit 0
+          fi
+
+          # Successful persistence receipt: require can_execute=false above and
+          # bind source id when present; discovery name must match pattern when set.
+          if [ -n "$bound_source" ] && [ "$bound_source" != "$SOURCE_RUN_ID" ]; then
+            hold_unverified "source_run_mismatch expected=${SOURCE_RUN_ID} got=${bound_source} artifact_id=${artifact_id}"
+          fi
+          if [ -n "$discovery_name" ] && ! printf '%s' "$discovery_name" | grep -Eq '^wow-v17-multiscout-wow-scout-.*-discovery$'; then
+            hold_unverified "discovery_artifact_name_invalid name=${discovery_name} artifact_id=${artifact_id}"
+          fi
+          if ! jq -e '(.uploaded_candidate_rows | type) == "number" or (.candidate_count | type) == "number"' "$receipt_file" >/dev/null 2>&1; then
+            hold_unverified "success_schema_incomplete artifact_id=${artifact_id}"
+          fi
+
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          echo "hold=false" >> "$GITHUB_OUTPUT"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+          echo "Persistence receipt verified for source run ${SOURCE_RUN_ID} (receipt_artifact_id=${artifact_id}); no scheduled replay needed." >> "$GITHUB_STEP_SUMMARY"
           rm -rf "$tmp"
+
+      - name: Hold automatic Scout persistence recovery for unverified receipt
+        continue-on-error: true
+        if: steps.existing.outputs.hold == 'true'
+        env:
+          SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
+        run: |
+          echo "BLOCKED_WITH_EXACT_REASON: SCOUT_PERSISTENCE_RECEIPT_NOT_VERIFIED source_run_id=${SOURCE_RUN_ID} recovery_class=EVIDENCE_PENDING disposition=NOT_VERIFIED; automatic re-dispatch is held." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Detect same-source persistence writer state
         continue-on-error: true
         id: writer
-        if: steps.source.outputs.run_id != '' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.present != 'true')
+        if: steps.source.outputs.run_id != '' && steps.existing.outputs.hold != 'true' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.present != 'true')
         shell: bash
         env:
           GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
@@ -430,7 +504,7 @@ jobs:
 
       - name: Explicitly resume Scout persistence
         continue-on-error: true
-        if: steps.source.outputs.run_id != '' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.present != 'true') && steps.writer.outputs.active != 'true' && steps.writer.outputs.replayed != 'true' && steps.writer.outputs.cooldown != 'true'
+        if: steps.source.outputs.run_id != '' && steps.existing.outputs.hold != 'true' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.present != 'true') && steps.writer.outputs.active != 'true' && steps.writer.outputs.replayed != 'true' && steps.writer.outputs.cooldown != 'true'
         shell: bash
         env:
           # Dispatch is a write: it needs the built-in token's actions: write.
