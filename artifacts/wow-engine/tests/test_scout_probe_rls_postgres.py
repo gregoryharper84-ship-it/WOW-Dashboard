@@ -13,6 +13,11 @@ default-deny for any client role that is ever granted access by mistake:
     authenticated yields 0 rows and a refused insert;
   * preconditions fail closed, the migration is idempotent and leaves ACLs
     unchanged, and the rollback restores the prior state.
+Migration and rollback run on their own login as a non-superuser migrator shaped
+like production postgres: it owns the Scout tables and is a member of
+wow_quota_owner WITH SET but NOT INHERIT. (The first production apply,
+2026-12-15 00:43Z, failed 42501 on the backups because the earlier version of
+this test applied as superuser.)
 """
 from __future__ import annotations
 
@@ -38,7 +43,8 @@ BAK = ("bak_20261204_reservation", "bak_20261204_window")
 PRE = "wow_probe.pre_20261204"
 ALL = tuple(f"wow_scout.{t}" for t in SCOUT) + tuple(f"wow_probe.{t}" for t in BAK) + (PRE,)
 
-OWNER = "wow_rls_t_scout_owner"  # production: postgres. Deliberately NOT bypassrls here.
+OWNER = "wow_rls_t_scout_owner"  # production: postgres (owner + migrator). Deliberately NOT bypassrls.
+OWNER_PW = "wow_rls_t_disposable"
 READER = "wow_rls_t_read_all"     # production: supabase_read_only_user (bypassrls + pg_read_all_data)
 NOBYPASS = "wow_rls_t_nobypass"
 TEST_ROLES = (OWNER, READER, NOBYPASS)
@@ -65,13 +71,14 @@ def db():
               if to_regrole('wow_quota_owner') is null then create role wow_quota_owner nologin; end if;
               if to_regrole('wow_quota_auditor') is null then create role wow_quota_auditor nologin; end if;
             end $$;
-            create role {OWNER} nologin;
+            create role {OWNER} login password '{OWNER_PW}';
             create role {READER} nologin bypassrls;
             grant pg_read_all_data to {READER};
             create role {NOBYPASS} nologin;
             create schema wow_scout authorization {OWNER};
             create schema wow_probe authorization {OWNER};
             grant usage on schema wow_probe to wow_quota_owner, wow_quota_auditor;
+            grant wow_quota_owner to {OWNER} with inherit false, set true;
         """)
         for table in ALL:
             conn.execute(f"create table {table} (id bigint primary key, payload text not null)")
@@ -81,9 +88,14 @@ def db():
             conn.execute(f"alter table wow_probe.{table} owner to wow_quota_owner")
         conn.execute(f"grant select, insert, update on {PRE} to wow_quota_owner")
         conn.execute(f"grant select on {PRE} to wow_quota_auditor")
+        params = psycopg.conninfo.conninfo_to_dict(dsn)
+        params.update(user=OWNER, password=OWNER_PW)
+        mig = psycopg.connect(psycopg.conninfo.make_conninfo(**params), autocommit=True,
+                              row_factory=dict_row)
         try:
-            yield conn
+            yield conn, mig
         finally:
+            mig.close()
             conn.execute("drop schema if exists wow_scout cascade")
             conn.execute("drop schema if exists wow_probe cascade")
             conn.execute(f"revoke pg_read_all_data from {READER}")
@@ -122,11 +134,25 @@ def _apply(conn, path):
         conn.execute(path.read_text())
 
 
+def test_migrator_matches_production_shape(db):
+    db, mig = db
+    me = mig.execute("select current_user as u, r.rolsuper, r.rolbypassrls, "
+                     "pg_has_role(current_user,'wow_quota_owner','USAGE') as inherits, "
+                     "pg_has_role(current_user,'wow_quota_owner','SET') as can_set "
+                     "from pg_roles r where r.rolname = current_user").fetchone()
+    assert me == {"u": OWNER, "rolsuper": False, "rolbypassrls": False,
+                  "inherits": False, "can_set": True}
+    with pytest.raises(errors.InsufficientPrivilege, match="must be owner"):
+        with mig.transaction():
+            mig.execute("alter table wow_probe.bak_20261204_window enable row level security")
+
+
 def test_applies_idempotently_and_preserves_every_existing_path(db):
+    db, mig = db
     before = _state(db)
     assert set(before) == set(ALL) and all(rls is False for rls, _, _ in before.values())
-    _apply(db, MIGRATION)
-    _apply(db, MIGRATION)  # idempotent
+    _apply(mig, MIGRATION)
+    _apply(mig, MIGRATION)  # idempotent
 
     after = _state(db)
     assert all(after[t][:2] == (True, False) for t in ALL), after
@@ -176,7 +202,8 @@ def test_applies_idempotently_and_preserves_every_existing_path(db):
 
 
 def test_mistaken_client_grant_is_default_deny_after_migration(db):
-    _apply(db, MIGRATION)
+    db, mig = db
+    _apply(mig, MIGRATION)
     with pytest.raises(errors.InsufficientPrivilege, match="row-level security"):
         with db.transaction():
             db.execute("grant usage on schema wow_scout to authenticated")
@@ -199,6 +226,7 @@ def test_mistaken_client_grant_is_default_deny_after_migration(db):
      "SCOUT_RLS_RELATION_MISSING"),
 ])
 def test_preconditions_fail_closed_without_partial_change(db, setup, code):
+    db, _ = db  # setup needs superuser; the checks do not depend on the role
     before = _state(db)
     with pytest.raises(errors.RaiseException, match=code):
         with db.transaction():
@@ -209,10 +237,11 @@ def test_preconditions_fail_closed_without_partial_change(db, setup, code):
 
 
 def test_rollback_restores_prior_state_and_access(db):
+    db, mig = db
     before = _state(db)
-    _apply(db, MIGRATION)
-    _apply(db, ROLLBACK)
-    _apply(db, ROLLBACK)  # idempotent
+    _apply(mig, MIGRATION)
+    _apply(mig, ROLLBACK)
+    _apply(mig, ROLLBACK)  # idempotent
     assert _state(db) == before
     assert _policies(db) == []
     assert _count(db, "wow_quota_auditor", PRE) == SEED
