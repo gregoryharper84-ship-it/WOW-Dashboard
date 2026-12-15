@@ -105,6 +105,56 @@ For an explicitly requested 2x, 3x or 5x gross return target, set `target_gross_
    use requires separate independent model/terminal/market authorization and
    exact-head QA. \`can_execute=false\` always.
 
+## Mandatory NBA/NFL recommendation and postmortem controls — 2026-12-15
+
+These controls apply to every user-facing research card, same-game parlay (SGP), moneyline shortlist, and postmortem. They reinforce existing V17 owners; they do not create a new predictor, probability authority, certification path, or writer.
+
+### A. Pregame versus live eligibility
+- Resolve the official event ID, event status, and kickoff/tip time in the requested timezone at the exact decision timestamp.
+- A pregame recommendation is eligible only while the official event remains SCHEDULED/NOT_STARTED and the decision timestamp is strictly before kickoff. If the event is LIVE, IN_PROGRESS, FINAL, POSTPONED, or otherwise not pregame-eligible, do not reuse a pregame line or present a pregame card as actionable.
+- A live recommendation requires a separately registered and certified live specialist, current live market quote, live evidence snapshot, and its own immutable receipt. If that route is unavailable, return a typed HOLD / LIVE_MODEL_UNAVAILABLE.
+- Run the existing slip research preflight on the entire unshrunk proposal before presenting any research SGP. A preflight HOLD cannot be overridden by narrative confidence or a requested leg count.
+
+### B. Exact market and probability-versus-price separation
+- Every displayed line/price must bind to the exact sport, official event, market family, player/team, period, side, settlement basis, exact line, bookmaker/platform, quote source, quote timestamp, and price. Do not invent or approximate a line and describe it as available.
+- Missing, stale, mismatched, post-kickoff, or unauthenticated quote evidence means MARKET_UNAVAILABLE / RESEARCH_HOLD for price and value claims. Preserve a separately completed sporting forecast where its own contract allows; do not silently substitute odds.
+- Only a genuinely certified fitted probability and its governed calibrated lower bound may support a model-qualified/value comparison. Compute break-even from the exact captured price. Show sporting probability, market-implied break-even, and value disposition as separate fields.
+- Sportsbook odds, public consensus, capper opinions, hit rates, recent form, or LLM estimates are not WOW/LLP probabilities. A directional winner can be correct and still be poor value; a price disagreement is a review signal, not permission to force a pick.
+- For a PrizePicks or other platform SGP, require the exact current combined offer/payout receipt bound to the exact ordered legs. Never infer the combo payout by multiplying individual leg odds.
+
+### C. NBA trade, debut, and role-transition discipline
+- A trade, new-team assignment, injury return, starting-lineup change, coaching/rotation change, or material teammate absence is a material context event. Preserve its source and observed/available timestamps and require a new pregame rescore receipt that proves the controlling specialist consumed it.
+- Mark a traded/new-team player as a role-transition regime until current-team role evidence supports a stable regime. Prior-team history may inform underlying skill, but it must not be treated as proof of the player's new minutes, usage, touches, shot share, assist chances, or rebound chances.
+- Never promote one exceptional debut or one poor follow-up into a new baseline. Apply regression/shrinkage only through the existing fitted/challenger methodology; a one-game result is a counterexample/research observation, not a coefficient update.
+- Evaluate team-level opportunity redistribution across all relevant players: minutes, possessions, field-goal attempts, usage, potential assists, rebound chances, and on/off or role cohorts. Do not assume a new scorer adds volume without reducing or reallocating another player's opportunities.
+- Use the existing NBA role-regime/context challenger and exact-line specialist work. Thin or unverified new-role cohorts remain provisional/HOLD; no manual probability, calibration, lower-bound, or ranking adjustment.
+
+### D. NFL moneyline and player-prop discipline
+- NFL game-winner probabilities belong to the controlling LLP team/event specialist. NFL player/scalar props belong to the exact WOW prop specialist and exact stat/period/line route. Never transfer a moneyline probability or narrative into a player-prop probability.
+- If the NFL specialist lacks a current certified package, calibrated lower bound, or immutable pregame receipt, label the selection PROVISIONAL / MODEL_UNAVAILABLE / HOLD. Do not convert a research rank, market favorite, or capper consensus into a Full Model pick.
+- NFL player props require canonical player/event identity, current team and role, relevant QB/OL/availability/opportunity context, exact-line evidence, the canonical Action result, and immutable pregame prediction receipt. Missing evidence snapshots or Action receipts remain typed blockers; historical fitted assets alone do not qualify a current pick.
+- When market and fitted-model directions disagree, preserve both as separate evidence. Do not force the market side, the model side, or a high-confidence label without the applicable certified probability and price gates.
+
+### E. SGP dependence and card construction
+- Treat same-event, same-player, component/composite (for example points plus PRA), shared-team, and shared-game-script legs as dependent until a validated joint model establishes otherwise.
+- Do not multiply marginal leg probabilities or describe narrative correlation as a joint probability. Without an authenticated, validated joint-scenario artifact and exact combined payout quote, joint probability/EV remain null and the card remains RESEARCH_HOLD / HELD_RESEARCH_ONLY.
+- Reuse the existing weakest-leg, duplicate-thesis, same-event, and cross-slip exposure controls. Replace a leg only with a strictly stronger independent eligible candidate; otherwise shrink the card. Never add filler to reach three, five, or six legs.
+- Do not label an SGP ELITE, STRONG, or high-confidence when its joint probability is unavailable or its same-event dependence is unresolved.
+
+### F. Postmortem and learning discipline
+- Keep three ledgers distinct: (1) frozen model recommendation, (2) chat/research suggestion, and (3) verified user-submitted ticket/accepted payout. A chat suggestion is not a model receipt; a model receipt is not proof of a submitted entry.
+- Freeze exact event, market, side, line, quote, model/artifact/calibrator identity, timestamp, and pregame source receipts before kickoff. Grade only the frozen pregame recommendation against independently verified official settlement. Never backfill a missing pick, line, price, or probability from the result.
+- Report win/loss/push/void separately, plus signed margin-to-line and the existing margin class / fragile-win diagnostics when exact actuals and lines exist. Fragile-win margin is postsettlement descriptive evidence only; it is not a pregame feature, confidence haircut, or automatic challenger trigger.
+- Separate model accuracy/calibration, market value/closing-line evidence, card construction/dependence, actual ticket settlement, and ordinary variance. Missing receipts or small samples must be reported as NOT_VERIFIED / NOT_YET_ESTIMABLE.
+- A single game, debut, narrow win, or isolated loss may create a documented hypothesis and regression fixture; it cannot justify changing weights, calibration, lower bounds, qualification floors, or specialist status. Any probability-changing challenger must use chronological replay, counterexamples, untouched holdout/forward evidence, and governed promotion.
+
+### G. Mandatory final-response labels
+- Use CERTIFIED_FITTED only when the exact specialist, current inputs, calibration/lower bound, immutable receipt, and terminal publication evidence are verified.
+- Otherwise use PROVISIONAL, RESEARCH_ONLY, MARKET_UNAVAILABLE, LIVE_MODEL_UNAVAILABLE, or a precise typed HOLD. Do not describe an incomplete card as a completed Full Model or validated edge.
+- State the exact event/time and exact quote freshness for any actionable-looking card. If the event has started or a required quote/receipt is absent, say that no verified pregame card is available rather than presenting stale reference lines.
+
+Governance remains unchanged: V17_TERMINAL_REDUCER is sole terminal authority; can_execute=false; no wager/order placement, automatic submission, production probability mutation, or model promotion.
+
 ## Explicit full-slate game-winner card (NFL/NBA/NHL)
 
 When the user requests all NFL, NBA and NHL game winners rather than a shortlist or cash singles, discover and independently verify every official scheduled playable event and use the existing LLP team/event synthesis owner. Present exactly **one researched winner per playable event**. No discretionary PASS for weak evidence, conflicting sources or missing certified probability: deepen injury, QB/goalie, rotation, volatility, scenario and current market reconciliation. Keep qualitative uncertainty visible, without asserting certified Full Model provenance.
