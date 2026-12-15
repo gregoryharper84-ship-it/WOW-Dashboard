@@ -52,7 +52,17 @@ def test_nba_empirical_fixed_window_routes_to_existing_trainer_with_real_corpus_
     assert result["candidate_created"] is False
 
 
-def test_prop_model_feature_requires_exact_direction_and_fixture_free_adapter():
+def test_prop_model_feature_requires_exact_direction_and_fixture_adapter():
+    row = proposal(proposal_type="MODEL_FEATURE_CHALLENGER",
+        target_key="PROP|NBA|NBA|PROP|REBOUNDS|NBA_REBOUNDS_MODEL|ARTIFACT_1|CAL_1|MORE",
+        sport="NBA", market_family="PROP", stat_type="REBOUNDS", specialist_id=None)
+    result = build_postmortem_trainer_handoff(row)
+    assert result["handoff_status"] == "HOLD"
+    assert result["code"] == "TRAINER_FIXTURE_ONLY_ADAPTER"
+    assert result["trainer_route"] == "NBA.PROP.REBOUNDS"
+
+
+def test_existing_but_unverified_points_adapter_remains_evidence_gated():
     row = proposal(proposal_type="MODEL_FEATURE_CHALLENGER",
         target_key="PROP|NBA|NBA|PROP|POINTS|NBA_POINTS_MODEL|ARTIFACT_1|CAL_1|MORE",
         sport="NBA", market_family="PROP", stat_type="POINTS", specialist_id=None)
