@@ -87,10 +87,27 @@ def test_hold_labels_match_the_24x7_selector():
     assert AUTOMATION_HOLD_LABELS == frozenset(engineering_24x7_selector.STOP_LABELS)
 
 
+def test_gemini_selector_skips_owner_held_incident_and_restores_after_label_removal():
+    from v17.engineering_gemini_headless import select_incident
+
+    entry = MANIFEST["restoration"][0]
+    number = int(entry["issue_number"])
+    issue = {"number": number, "title": f"#{number}", "body": "", "state": "OPEN",
+             "labels": [{"name": "needs-owner"}]}
+    held = select_incident(MANIFEST, [issue])
+    assert held["status"] == "NO_ACTION"
+    assert held["code"] == "GEMINI_INCIDENT_AUTOMATION_HOLD"
+    assert held["can_execute"] is False
+    restored = select_incident(MANIFEST, [{**issue, "labels": []}])
+    assert restored["status"] == "SELECTED"
+    assert restored["incident_id"] == str(number)
+
+
 @pytest.mark.parametrize("name", [
     "wow-v17-claude-engineering-worker.yml",
     "wow-v17-chatgpt-engineering-worker.yml",
     "wow-v17-gemini-engineering-worker.yml",
+    "wow-v17-p0-rapid-dispatch.yml",
 ])
 def test_auto_selection_workflows_fetch_labels(name):
     text = (ROOT / ".github" / "workflows" / name).read_text()

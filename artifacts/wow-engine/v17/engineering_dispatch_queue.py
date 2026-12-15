@@ -38,6 +38,25 @@ def _issue_labels(issue: dict[str, Any]) -> list[str] | None:
     return sorted(set(names))
 
 
+def automation_hold_labels(record: dict[str, Any]) -> list[str]:
+    """Known hold labels on a dispatch record; unverified/missing labels fail open.
+
+    Workflows that feed AUTO selectors must request `labels` so a verified list
+    can stop selection. Legacy callers without label evidence keep their old
+    shape; every live AUTO workflow is pinned by regression tests to fetch labels.
+    """
+    if record.get("labels_verified") is False:
+        return []
+    labels = record.get("labels")
+    if not isinstance(labels, list):
+        return []
+    normalized = {
+        label.strip().lower() for label in labels
+        if isinstance(label, str) and label.strip()
+    }
+    return sorted(AUTOMATION_HOLD_LABELS.intersection(normalized))
+
+
 def _validate_manifest(manifest: dict[str, Any]) -> None:
     if manifest.get("can_execute") is not False:
         raise ValueError("dispatch manifest must preserve can_execute=false")
@@ -183,7 +202,7 @@ def standard_queue_excluding_rapid_conflicts(queue: dict[str, Any]) -> dict[str,
             continue
         if item.get("execution_lane") != "STANDARD":
             raise ValueError("STANDARD_NON_P0_LANE_INVALID")
-        held = sorted(AUTOMATION_HOLD_LABELS.intersection(item.get("labels") or []))
+        held = automation_hold_labels(item)
         if held:
             deferred.append({"incident_id": item["incident_id"], "reason": "AUTOMATION_HOLD_LABEL", "keys": held})
             continue

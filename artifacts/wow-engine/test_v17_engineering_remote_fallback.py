@@ -156,6 +156,13 @@ class RemoteFallbackTests(unittest.TestCase):
         self.assertEqual(self.run_fallback()["reason"], "INCIDENT_ALREADY_ASSIGNED")
         self.assertEqual(self.api.launches, [])
 
+    def test_owner_held_incident_is_never_assigned_to_remote_provider(self):
+        self.api.issue["labels"] = [{"name": "needs-owner"}]
+        result = self.run_fallback()
+        self.assertEqual(result["status"], "COPILOT_PROVIDER_UNAVAILABLE")
+        self.assertEqual(result["reason"], "INCIDENT_AUTOMATION_HOLD")
+        self.assertEqual(self.api.launches, [])
+
     def test_manifest_is_sole_intake_and_duplicate_or_authority_changes_fail_closed(self):
         for manifest in (
             {**MANIFEST, "restoration": []},
