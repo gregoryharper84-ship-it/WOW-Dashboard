@@ -21,6 +21,7 @@ slice, rather than once per slice.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -94,12 +95,23 @@ def handoff_header(handoff: dict[str, Any]) -> dict[str, Any]:
     return header
 
 
+def source_artifact_sha256(input_path: str | None) -> str | None:
+    """Exact bytes of the local handoff artifact used for this persist attempt."""
+    if not input_path:
+        return None
+    path = Path(input_path)
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def blocked_persist_receipt(
     handoff: dict[str, Any],
     header: dict[str, Any],
     *,
     request_bytes: int,
     code: str,
+    input_path: str | None = None,
 ) -> dict[str, Any]:
     """Durable fail-closed receipt for deterministic transport blockers.
 
@@ -118,6 +130,7 @@ def blocked_persist_receipt(
         "research_run_id": research_run_id,
         "source_workflow_run_id": source_workflow_run_id,
         "discovery_artifact_name": discovery_artifact_name,
+        "source_artifact_sha256": source_artifact_sha256(input_path),
         "source_status": handoff.get("status"),
         "candidate_count": 0,
         "changed_candidate_count": 0,
@@ -169,9 +182,14 @@ def write_blocked_receipt(
     *,
     request_bytes: int,
     code: str,
+    input_path: str | None = None,
 ) -> dict[str, Any]:
     receipt = blocked_persist_receipt(
-        handoff, header, request_bytes=request_bytes, code=code,
+        handoff,
+        header,
+        request_bytes=request_bytes,
+        code=code,
+        input_path=input_path,
     )
     Path(receipt_path).write_text(
         json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8",
@@ -411,7 +429,12 @@ def sync(input_path: str, receipt_path: str) -> dict:
         }:
             raise
         write_blocked_receipt(
-            receipt_path, handoff, header, request_bytes=request_bytes, code=code,
+            receipt_path,
+            handoff,
+            header,
+            request_bytes=request_bytes,
+            code=code,
+            input_path=input_path,
         )
         raise
 

@@ -106,12 +106,18 @@ def _dec15_like_handoff() -> dict:
 def test_nov24_oversized_envelope_fails_closed_before_begin(tmp_path, recorder, monkeypatch):
     monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", str(CEILING))
     monkeypatch.setenv("WOW_SCOUT_PERSIST_EVIDENCE_ROWS", str(EVIDENCE_ROWS))
+    monkeypatch.setenv("SOURCE_RUN_ID", "45411370646")
+    monkeypatch.setenv(
+        "ARTIFACT_NAME",
+        "wow-v17-multiscout-wow-scout-mlb-discovery",
+    )
     src = FIXTURES / "nov24_45411370646_oversized_envelope_header.json"
     handoff = json.loads(src.read_text())
     header = sync_mod.handoff_header(handoff)
     envelope = sync_mod.envelope_bytes(header)
     assert envelope > CEILING
     assert envelope - CEILING >= 20000
+    expected_sha = sync_mod.source_artifact_sha256(str(src))
 
     receipt_path = tmp_path / "persistence-receipt.json"
     with pytest.raises(RuntimeError, match="SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET"):
@@ -129,6 +135,11 @@ def test_nov24_oversized_envelope_fails_closed_before_begin(tmp_path, recorder, 
     assert receipt["envelope_bytes"] == envelope
     assert receipt["request_bytes_ceiling"] == CEILING
     assert receipt["research_run_id"] == header.get("research_run_id") or header.get("run_id")
+    assert receipt["source_workflow_run_id"] == "45411370646"
+    assert receipt["discovery_artifact_name"] == (
+        "wow-v17-multiscout-wow-scout-mlb-discovery"
+    )
+    assert receipt["source_artifact_sha256"] == expected_sha
 
 
 def test_dec15_valid_envelope_preserves_sixty_candidates_under_ceiling(tmp_path, recorder, monkeypatch):

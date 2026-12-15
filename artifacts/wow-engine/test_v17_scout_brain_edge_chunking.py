@@ -393,6 +393,11 @@ def test_multi_row_post_over_ceiling_fails_closed(tmp_path, recorder, monkeypatc
 
 def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorder, monkeypatch):
     monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", "800")
+    monkeypatch.setenv("SOURCE_RUN_ID", "45411370646")
+    monkeypatch.setenv(
+        "ARTIFACT_NAME",
+        "wow-v17-multiscout-wow-scout-mlb-discovery",
+    )
     handoff_body = handoff(team=1, props=0, rows=1)
     handoff_body["source_blockers"] = [
         {"reason_code": "X", "detail": "y" * 2000}
@@ -400,6 +405,7 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
     src = tmp_path / "h.json"
     src.write_text(json.dumps(handoff_body))
     receipt_path = tmp_path / "r.json"
+    expected_sha = sync_mod.source_artifact_sha256(str(src))
 
     with pytest.raises(RuntimeError, match="SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET"):
         sync_mod.sync(str(src), str(receipt_path))
@@ -409,6 +415,12 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
     assert receipt["recovery_class"] == "NOT_APPLICABLE"
     assert receipt["can_execute"] is False
     assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    assert receipt["source_workflow_run_id"] == "45411370646"
+    assert receipt["discovery_artifact_name"] == (
+        "wow-v17-multiscout-wow-scout-mlb-discovery"
+    )
+    assert receipt["source_artifact_sha256"] == expected_sha
+    assert len(receipt["source_artifact_sha256"]) == 64
 
 
 def test_a_single_evidence_row_over_the_ceiling_still_makes_progress(tmp_path, recorder, monkeypatch):
