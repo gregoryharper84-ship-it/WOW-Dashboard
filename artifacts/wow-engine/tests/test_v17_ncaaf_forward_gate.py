@@ -9,6 +9,7 @@ import math
 
 import pytest
 
+from forward_evidence_doubles import StaticQuery as _Q
 import v17.forward_bound_calibrator as fbc
 import v17.forward_evidence as fe
 from v17.forward_evidence import FORWARD_GATE_POLICIES, forward_certification_gate, scorecard
@@ -66,23 +67,6 @@ def test_research_candidate_without_lower_bound_fails_closed_at_any_size():
     out = _policy_gate(_good(500))
     assert out["status"] == "FAIL"
     assert out["blockers"] == ["FORWARD_CALIBRATED_LOWER_BOUND_UNAVAILABLE"]
-
-
-class _Q:
-    def __init__(self, data):
-        self.data = data
-
-    def select(self, *_a):
-        return self
-
-    def eq(self, *_a):
-        return self
-
-    def limit(self, *_a):
-        return self
-
-    def execute(self):
-        return self
 
 
 class _DB:
