@@ -31,6 +31,11 @@ from basketball_team_event_specialist import (
     TrainingGame,
 )
 from v17.nba_forward_shadow_features import current_feature_values
+from nba_fit_corpus_window import (
+    NBA_STD_LAST3_SEASONS,
+    NbaFitCorpusError,
+    apply_fit_corpus_regime,
+)
 
 CAN_EXECUTE = False
 SCHEMA_VERSION = "NBA_CANDIDATE_FORWARD_SHADOW_V1"
@@ -83,6 +88,47 @@ def _finite(value: Any, code: str) -> float:
     return parsed
 
 
+
+
+def _candidate_fit_regime_for_version(model_artifact_version: Any) -> Any | None:
+    """Return the approved fit regime only for explicitly tagged W3STD artifacts."""
+    version = str(model_artifact_version or "").strip()
+    return NBA_STD_LAST3_SEASONS if NBA_STD_LAST3_SEASONS.tag in version else None
+
+
+def _require_candidate_binding(db: Any, model_artifact_version: str) -> Mapping[str, Any] | None:
+    """A W3STD candidate must have its immutable corpus/calibrator binding first."""
+    if _candidate_fit_regime_for_version(model_artifact_version) is None:
+        return None
+    from v17.nba_candidate_binding_producer import build_candidate_binding_payload
+
+    receipt = build_candidate_binding_payload(db, model_artifact_version)
+    if not isinstance(receipt, Mapping) or receipt.get("bindings_complete") is not True:
+        code = (
+            str(receipt.get("code") or "").strip()
+            if isinstance(receipt, Mapping)
+            else ""
+        ) or "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE"
+        raise NBACandidateForwardShadowError(code, "MODEL_UNAVAILABLE")
+    return receipt
+
+
+def _candidate_history_for_fit_regime(
+    candidate: Mapping[str, Any],
+    known: Sequence[TrainingGame],
+) -> list[TrainingGame]:
+    """Keep legacy incumbent history unchanged; W3STD candidates use W3STD only."""
+    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        return list(known)
+    try:
+        return apply_fit_corpus_regime(list(known), regime)
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(
+            exc.code, "MODEL_INPUTS_INSUFFICIENT"
+        ) from exc
+
+
 def load_candidate(db: Any) -> dict[str, Any]:
     """Resolve the exact registered candidate; verify artifact and calibrator."""
     cert = _one(
@@ -133,6 +179,7 @@ def load_candidate(db: Any) -> dict[str, Any]:
     coefficients = cal.get("coefficients")
     if cal.get("calibration_method") != CALIBRATION_METHOD or not isinstance(coefficients, Mapping):
         raise NBACandidateForwardShadowError("NBA_CANDIDATE_CALIBRATOR_INVALID", "MODEL_SCORER_FAILED")
+    _require_candidate_binding(db, version)
     return {
         "capability_status": status,
         "artifact": artifact,
@@ -270,6 +317,7 @@ def build_capture_rows(
     same-night games and rest days match the fitted definition.
     """
     known = [game for game, stored in settled if stored <= knowledge_cutoff]
+    known = _candidate_history_for_fit_regime(candidate, known)
     rows: list[dict[str, Any]] = []
     holds: dict[str, int] = {}
     for event in events:
