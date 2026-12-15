@@ -37,13 +37,27 @@ def test_event_specialist_routes_to_existing_nhl_native_factory_without_training
     assert result["probability_publishable"] is False and result["receipt_sha256"]
 
 
+def test_nba_empirical_fixed_window_routes_to_existing_trainer_with_real_corpus_gate():
+    row = proposal(
+        target_key="EVENT|NBA|OUTRIGHT_WINNER|UNKNOWN_STAT|NBA_EVENT_SPECIALIST",
+        sport="NBA", market_family="OUTRIGHT_WINNER", specialist_id="NBA_EVENT_SPECIALIST",
+    )
+    result = build_postmortem_trainer_handoff(row)
+    assert result["handoff_status"] == "ROUTED"
+    assert result["trainer_route"] == "NBA.TEAM_EVENT.WINNER"
+    assert "EMPIRICAL_FIXED_WINDOW" in result["trainer_adapter_status"]
+    assert result["next_action"] == "RUN_EXISTING_TRAINER_WITH_PINNED_REAL_CORPUS_AND_AUTHORIZED_DB"
+    assert result["training_invoked"] is False
+    assert result["candidate_created"] is False
+
+
 def test_prop_model_feature_requires_exact_direction_and_fixture_free_adapter():
     row = proposal(proposal_type="MODEL_FEATURE_CHALLENGER",
         target_key="PROP|NBA|NBA|PROP|POINTS|NBA_POINTS_MODEL|ARTIFACT_1|CAL_1|MORE",
         sport="NBA", market_family="PROP", stat_type="POINTS", specialist_id=None)
     result = build_postmortem_trainer_handoff(row)
     assert result["handoff_status"] == "HOLD"
-    assert result["code"] == "TRAINER_FIXTURE_ONLY_ADAPTER"
+    assert result["code"] == "TRAINER_ADAPTER_EVIDENCE_GATED"
     assert result["trainer_route"] == "NBA.PROP.POINTS"
 
 

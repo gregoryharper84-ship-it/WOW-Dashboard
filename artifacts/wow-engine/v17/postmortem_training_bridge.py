@@ -181,10 +181,6 @@ def build_postmortem_trainer_handoff(
                         adapter=adapter, required=("EXISTING_MAINTENANCE_LANE_RECEIPT",
                         "EXACT_FROZEN_PREGAME_DATASET_MANIFEST", "INDEPENDENT_SOURCE_RIGHTS_RECEIPT",
                         "OFFICIAL_SETTLEMENT_RECEIPTS"))
-    if "FIXTURE" in adapter:
-        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
-                        action="REPLACE_FIXTURE_WITH_AUTHORIZED_REAL_TRAINING_CORPUS",
-                        code="TRAINER_FIXTURE_ONLY_ADAPTER", identity=ident, route=route, adapter=adapter)
     if adapter == "NATIVE_FACTORY_RECIPE" or "EMPIRICAL_FIXED_WINDOW" in adapter:
         return _receipt(proposal, status="ROUTED", kind="UNIVERSAL_INHOUSE_TRAINER",
                         action="RUN_EXISTING_TRAINER_WITH_PINNED_REAL_CORPUS_AND_AUTHORIZED_DB",
@@ -194,6 +190,10 @@ def build_postmortem_trainer_handoff(
                                   "EVENT_GROUPED_CHRONOLOGICAL_TRAIN_CAL_HOLDOUT",
                                   "PAIRED_CHAMPION_CHALLENGER_BRIER_AND_LOG_LOSS",
                                   "CALIBRATION_AND_LOWER_BOUND_RELIABILITY", "COUNTEREXAMPLES_AND_NONREGRESSION_REPORT"))
+    if "FIXTURE" in adapter:
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="REPLACE_FIXTURE_WITH_AUTHORIZED_REAL_TRAINING_CORPUS",
+                        code="TRAINER_FIXTURE_ONLY_ADAPTER", identity=ident, route=route, adapter=adapter)
     return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
                     action="COMPLETE_ADAPTER_EVIDENCE_BEFORE_TRAINING",
                     code="TRAINER_ADAPTER_EVIDENCE_GATED", identity=ident, route=route, adapter=adapter)
