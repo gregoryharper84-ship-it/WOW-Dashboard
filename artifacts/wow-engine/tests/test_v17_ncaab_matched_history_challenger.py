@@ -116,3 +116,20 @@ def test_report_is_inert_and_compares_identical_games(data):
     assert set(exp.COUNTERS).isdisjoint(report["no_counters_artifact"]["feature_names"])
     gap = report["descriptive"]["counters_explain_history_gap"]
     assert gap["max_change_left_after_swapping_counters"] <= gap["max_change_full_training_history"]
+
+
+def test_committed_report_follows_the_committed_protocol():
+    import json
+    from pathlib import Path
+
+    folder = Path(__file__).resolve().parents[1] / "data"
+    report = json.loads((folder / "wow_ncaab_matched_history_replay_report_v1.json").read_text(encoding="utf-8"))
+    earlier = json.loads((folder / "wow_current_season_refit_replay_report_v1.json").read_text(encoding="utf-8"))
+    main = report["challenger_vs_incumbent"]
+    assert report["protocol"] == exp.PROTOCOL
+    assert report["decision"] == base.decide(main["pooled"], main["current_2026_27"])
+    assert report["decision"]["verdict"] == "NOT_SUPPORTED"
+    assert report["incumbent"]["registered_parameter_max_difference"] <= 1e-12
+    assert report["incumbent"]["artifact"] == earlier["NCAAB"]["incumbent"]["artifact"]
+    assert all(earlier["sources"][name] == digest for name, digest in report["sources"].items())
+    assert report["can_execute"] is False and report["probability_publishable"] is False
