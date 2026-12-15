@@ -294,6 +294,67 @@ def test_envelope_is_charged_against_the_request_budget():
     assert sync_mod.envelope_bytes({"can_execute": False}) < 200
 
 
+def test_content_budget_never_floors_above_remaining_request_bytes():
+    """Regression: a content floor must not push POST above the ceiling.
+
+    Observed live traffic averaged ~322 KiB per successful APPEND against a
+    configured 256 KiB bound. The previous ``max(MIN_CONTENT_BYTES, remaining)``
+    accounting forced content to 8 KiB even when fewer bytes remained after the
+    envelope, so envelope + content exceeded ``WOW_SCOUT_PERSIST_REQUEST_BYTES``.
+    """
+    header = {
+        "can_execute": False,
+        "run_id": "r",
+        "research_run_id": "r",
+        "source_blockers": [{"reason_code": "X", "detail": "y" * 4500}],
+    }
+    request_bytes = 12000
+    envelope = sync_mod.envelope_bytes(header)
+    assert envelope > 4000
+    remaining = sync_mod.content_budget(header, request_bytes)
+    assert remaining == request_bytes - envelope
+    assert remaining < 8192
+    assert envelope + remaining == request_bytes
+
+
+def test_envelope_exhausting_the_ceiling_fails_closed():
+    header = {
+        "can_execute": False,
+        "run_id": "r",
+        "research_run_id": "r",
+        "source_blockers": [{"reason_code": "X", "detail": "y" * 20000}],
+    }
+    with pytest.raises(RuntimeError, match="SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET"):
+        sync_mod.content_budget(header, 1000)
+
+
+def test_tight_envelope_budget_keeps_serialized_posts_under_ceiling(tmp_path, recorder, monkeypatch):
+    """The case the old MIN_CONTENT_BYTES floor silently broke.
+
+    When remaining budget after the envelope is below 8 KiB, packing must still
+    keep every multi-row APPEND at or under the configured POST ceiling.
+    """
+    monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", "12000")
+    monkeypatch.setenv("WOW_SCOUT_PERSIST_EVIDENCE_ROWS", "10000")
+    handoff_body = handoff(team=2, props=1, rows=80)
+    handoff_body["source_blockers"] = [
+        {"scope": "event", "event_id": f"e-{i}", "reason_code": "ODDS_FETCH_FAILED", "detail": "x" * 200}
+        for i in range(18)
+    ]
+    src = tmp_path / "h.json"
+    src.write_text(json.dumps(handoff_body))
+
+    sync_mod.sync(str(src), str(tmp_path / "r.json"))
+
+    ceiling = 12000
+    sizes = [len(json.dumps(c, separators=(",", ":")).encode()) for c in recorder.appends()]
+    assert sizes, "no APPEND was sent"
+    assert max(sizes) <= ceiling, (
+        f"largest serialized POST was {max(sizes)} bytes, over the {ceiling} ceiling"
+    )
+    assert sync_mod.envelope_bytes(sync_mod.handoff_header(handoff_body)) + 8192 > ceiling
+
+
 def test_a_single_evidence_row_over_the_ceiling_still_makes_progress(tmp_path, recorder, monkeypatch):
     """The one case the ceiling cannot hold, bounded to exactly one row.
 
