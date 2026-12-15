@@ -16,6 +16,7 @@ from basketball_team_event_specialist import (
     build_pregame_features,
 )
 from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS
+from v17 import nba_candidate_binding_producer as binding
 from v17 import nba_candidate_forward_shadow as forward_shadow
 from v17 import nba_team_event_certification_replay as replay
 
@@ -191,10 +192,13 @@ def test_w3std_corpus_rebuilds_features_instead_of_reusing_all_history_rows():
     assert stored_target["away_games_prior"] == 11
 
     db = _DB(raw_games, persisted_features)
-    filtered_games, fit_features = replay.load_governed_corpus(
+    filtered_games, persisted_fit_features = replay.load_governed_corpus(
         db,
         fit_regime=NBA_STD_LAST3_SEASONS,
-        recompute_fit_regime_features=True,
+    )
+    fit_features = binding._rebuild_w3std_feature_rows(
+        filtered_games,
+        persisted_fit_features,
     )
 
     target = next(row for row in fit_features if row["game_id"] == "target")
