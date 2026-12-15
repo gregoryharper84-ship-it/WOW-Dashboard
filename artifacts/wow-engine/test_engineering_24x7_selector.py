@@ -316,6 +316,42 @@ class Test24x7(unittest.TestCase):
         adversarial["head"]["sha"] = "HEAD~1"
         self.assertEqual(mod.plan([issue(9, "P0")], [adversarial])["action"], "IDLE")
 
+    def test_review_only_p0_never_preempts_actionable_p0(self):
+        review = issue(
+            3179, "P0", "sirt-review-required", "independent-review-required",
+            title="[SIRT / Security Review] PR #3168 exact head 3a8fd9b8",
+            updated_at="2026-12-14T19:03:47Z",
+        )
+        actionable = issue(1988, "P0", updated_at="2026-12-14T23:36:51Z")
+        result = mod.plan([review, actionable], [])
+        self.assertEqual((result["action"], result["incident"]), ("BUILD", 1988))
+        self.assertFalse(result["can_execute"])
+
+    def test_sirt_intake_title_without_labels_is_not_buildable(self):
+        review = issue(
+            2790, "P0",
+            title="[SIRT Intake][P0 NFL PROPS] Independent exact-head review of PR #2787",
+            updated_at="2026-12-14T23:36:51Z",
+        )
+        actionable = issue(1988, "P0", updated_at="2026-12-14T20:00:00Z")
+        self.assertEqual(mod.plan([review, actionable], [])["incident"], 1988)
+
+    def test_only_review_only_tickets_are_typed_idle_not_build(self):
+        result = mod.plan([issue(3179, "P0", "sirt-review-required")], [])
+        self.assertEqual(result["action"], "IDLE")
+        self.assertEqual(result["reason"], "REVIEW_ONLY_REQUIRES_INDEPENDENT_REVIEW")
+        self.assertFalse(result["can_execute"])
+
+    def test_explicit_target_review_only_is_typed_idle(self):
+        review = issue(
+            3179, "P0", "sirt-review-required",
+            title="[SIRT / Security Review] PR #3168",
+        )
+        result = mod.plan([review, issue(1988, "P0")], [], target=3179)
+        self.assertEqual(result["action"], "IDLE")
+        self.assertEqual(result["reason"], "REVIEW_ONLY_REQUIRES_INDEPENDENT_REVIEW")
+        self.assertIsNone(result["incident"])
+
 
 if __name__ == "__main__":
     unittest.main()
