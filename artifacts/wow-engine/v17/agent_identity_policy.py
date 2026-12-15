@@ -237,7 +237,28 @@ def governance_trust_roots(repo_root: Path) -> list[str]:
                     nxt.append(dep)
         frontier = nxt
     rel = {str(f.relative_to(repo_root)) for f in found}
+    rel -= _untracked_ignored(repo_root, rel)
     return sorted(r for r in rel if not _is_test_path(Path(r)))
+
+
+def _untracked_ignored(repo_root: Path, rels: set[str]) -> set[str]:
+    """Paths git ignores and does not track, such as the engineering worker's
+    in-run `.agent-handoff` state (#1021). No commit can change them, so they
+    gate no PR. `git check-ignore` never reports a tracked file, so a path a PR
+    force-adds stays a root. Fail closed: any git error drops nothing."""
+    if not rels:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "check-ignore", "--stdin", "-z"],
+            input="\0".join(sorted(rels)) + "\0",
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode not in (0, 1):
+        return set()
+    return {p for p in proc.stdout.split("\0") if p} & rels
 
 
 def _is_test_path(rel: Path) -> bool:
