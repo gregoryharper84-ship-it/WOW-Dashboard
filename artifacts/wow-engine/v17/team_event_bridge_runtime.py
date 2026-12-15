@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from math import isfinite
 from typing import Any, Callable, Mapping
 
@@ -37,6 +38,14 @@ from v17.team_event_capability_manifest import (
 )
 from v17.rundown_sport_registry import REGULAR_SEASON
 from v17.team_event_feature_consumption import build_feature_consumption_receipt
+from v17.matchup_discovery import discover_matchup, matchup_consumption_audit
+from v17.context_change_impact import hold_scored_after_material_change
+from v17.team_event_producer_adoption import inspect_team_event_producer_adoption
+from v17.cross_sport_evidence_integrity import (
+    CRITICAL_STATUS_CONTRACT,
+    TEAM_ROSTER_SPORTS,
+    evaluate_scored_cross_sport_evidence,
+)
 from v17.team_event_model_registry_audit import (
     certification_state,
     probe_sport,
@@ -50,6 +59,7 @@ NO_VERIFIED_THREE_TEAM_PARLAY = (
 )
 
 BridgeScorer = Callable[..., dict[str, Any]]
+EvidenceAttestationVerifier = Callable[[Mapping[str, Any], Mapping[str, Any]], bool]
 
 
 @dataclass(frozen=True)
@@ -66,6 +76,11 @@ class TeamEventBridgeRegistration:
     feature_schema_version: str | None = None
     feature_roles: Mapping[str, str] | None = None
     critical_features: tuple[str, ...] = ()
+    # Set only after a sport-specific backend producer has been certified to
+    # emit an authenticated/frozen cross-sport evidence envelope. False does
+    # not claim the preflight passed; bridge health exposes non-enforcement.
+    evidence_integrity_required: bool = False
+    evidence_attestation_verifier: EvidenceAttestationVerifier | None = None
     # Season regimes this fitted artifact is contracted to score. Defaults to
     # regular season only: a regular-season model has no calibration evidence
     # for preseason, playoff, spring-training or summer-league play and must not
@@ -94,6 +109,8 @@ def register_team_event_bridge(
     feature_schema_version: str | None = None,
     feature_roles: Mapping[str, str] | None = None,
     critical_features: tuple[str, ...] | None = None,
+    evidence_integrity_required: bool = False,
+    evidence_attestation_verifier: EvidenceAttestationVerifier | None = None,
     supported_regimes: tuple[str, ...] | None = None,
 ) -> TeamEventBridgeRegistration:
     """Register one exact bridge; callers must already own certification proof.
@@ -104,6 +121,10 @@ def register_team_event_bridge(
     probability, calibration, ranking or terminal authority.
     """
     normalized = normalize_team_event_sport(sport)
+    # An opt-in MUST provide a trusted backend verifier. A scorer payload's
+    # "VERIFIED" string is not proof and cannot enable publication.
+    if evidence_integrity_required and not callable(evidence_attestation_verifier):
+        raise ValueError("certified cross-sport evidence verifier required for enforcement")
     registration = TeamEventBridgeRegistration(
         sport=normalized,
         adapter_name=adapter_name,
@@ -116,6 +137,8 @@ def register_team_event_bridge(
         ),
         feature_roles=dict(feature_roles) if feature_roles is not None else None,
         critical_features=tuple(critical_features or ()),
+        evidence_integrity_required=evidence_integrity_required is True,
+        evidence_attestation_verifier=evidence_attestation_verifier,
         supported_regimes=tuple(supported_regimes or (REGULAR_SEASON,)),
         can_execute=False,
     )
@@ -194,12 +217,86 @@ def missing_bridge_inputs(req: Any, registration: TeamEventBridgeRegistration) -
 def _finite_probability(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    parsed = float(value)
+    try:
+        parsed = float(value)
+    except OverflowError:
+        return False
     return isfinite(parsed) and 0.0 <= parsed <= 1.0
+
+
+def _validate_fitted_registry_bridge_output(
+    req: Any, result: dict[str, Any]
+) -> dict[str, Any]:
+    """Validate NHL fitted-registry packages without inventing provenance.
+
+    Identity-calibrator holds intentionally omit calibrated bounds. Those must
+    remain typed holds, not be reclassified as MODEL_OUTPUT_INVALID. Empirical
+    packages still go through the full governed scoring contract.
+    """
+    blockers = [str(item) for item in (result.get("blockers") or []) if str(item or "").strip()]
+    identity_hold = (
+        "NHL_CALIBRATED_LOWER_BOUND_UNAVAILABLE" in blockers
+        and str(result.get("calibration_method") or "") == "IDENTITY_RAW_PROBABILITY_V1"
+        and result.get("calibrated_lower_bound") is None
+        and result.get("calibrated_upper_bound") is None
+    )
+    required_fields = (
+        "candidate_id",
+        "immutable_model_timestamp",
+        "calibration_method",
+        "calibration_version",
+        "source_snapshot_id",
+        "source_snapshot_timestamp",
+        "outcome_space",
+    )
+    missing = [
+        f"{field.upper()}_REQUIRED"
+        for field in required_fields
+        if not str(result.get(field) or "").strip()
+    ]
+    if not (
+        str(result.get("prediction_id") or "").strip()
+        or str(result.get("candidate_id") or "").strip()
+    ):
+        missing.append("PREDICTION_ID_OR_CANDIDATE_ID_REQUIRED")
+    if missing:
+        raise _model_failure_detail(
+            req,
+            code=MODEL_OUTPUT_INVALID,
+            blocker=missing[0],
+            status_code=409,
+            extra={"missing_fields": missing, "model_invoked": True},
+        )
+    if identity_hold:
+        out = dict(result)
+        out["rank_eligible"] = False
+        out["probability_publishable"] = False
+        out["can_execute"] = False
+        return out
+    audit = validate_governed_scoring_package(result)
+    if audit.status != PASS:
+        code = audit.status if audit.status != MODEL_OUTPUT_INVALID else MODEL_OUTPUT_INVALID
+        raise _model_failure_detail(
+            req,
+            code=code,
+            blocker=(audit.blockers[0] if audit.blockers else "GOVERNED_PACKAGE_INVALID"),
+            status_code=409,
+            extra={"governed_package_audit": audit.as_dict()},
+        )
+    out = dict(result)
+    out["rank_eligible"] = bool(result.get("rank_eligible") is True and audit.rank_eligible)
+    out["probability_publishable"] = bool(
+        result.get("probability_publishable") is True and audit.scoring_allowed
+    )
+    out["can_execute"] = False
+    return out
 
 
 def _validate_standard_bridge_output(req: Any, result: dict[str, Any]) -> dict[str, Any]:
     """Validate the canonical package for newly registered non-MLB adapters."""
+    if result.get("fitted_registry_scoring") is True:
+        return _validate_fitted_registry_bridge_output(req, result)
+
     audit = validate_governed_scoring_package(result)
     if audit.status != PASS:
         # Stale governed packages have their own typed status in the scoring
@@ -249,8 +346,68 @@ def _attach_feature_consumption_receipt(
     )
     out["feature_consumption_receipt_id"] = receipt["feature_consumption_receipt_id"]
     out["feature_consumption_receipt"] = receipt
+    # The controlling scorer may provide a server-produced evidence envelope.
+    # Never construct proof from research prose or caller-supplied snapshots.
+    # The official publication guard enforces it when this registered sport
+    # is certified for the cross-sport evidence contract.
+    # Quarantine any returned producer claim until the verifier binds it to
+    # the *actual* scorer receipt produced here. A verifier alone is not
+    # sufficient when critical numerical features are unproven or stale.
+    envelope = out.get("cross_sport_evidence")
+    out["cross_sport_evidence_required"] = registration.evidence_integrity_required
+    out["cross_sport_evidence_attested"] = False
+    out["cross_sport_evidence_producer_status"] = (
+        "UNVERIFIED" if registration.evidence_integrity_required else "NOT_ENROLLED"
+    )
+    if registration.evidence_integrity_required and isinstance(envelope, Mapping):
+        frozen_envelope = dict(envelope)
+        frozen_envelope["feature_consumption_receipt_id"] = receipt["feature_consumption_receipt_id"]
+        frozen_envelope["feature_consumption_verification_status"] = receipt["consumption_verification_status"]
+        frozen_envelope["critical_feature_consumption_complete"] = receipt["critical_consumption_complete"]
+        out["cross_sport_evidence"] = frozen_envelope
+        if (
+            receipt.get("receipt_complete") is True
+            and receipt.get("consumption_verification_status") == "VERIFIED"
+            and receipt.get("critical_consumption_complete") is True
+            and registration.evidence_attestation_verifier is not None
+        ):
+            try:
+                attested = registration.evidence_attestation_verifier(frozen_envelope, out) is True
+            except Exception:
+                attested = False
+            if attested:
+                out["cross_sport_evidence_attested"] = True
+                out["cross_sport_evidence_producer_status"] = "VERIFIED"
+    audit = evaluate_scored_cross_sport_evidence(out)
+    out["cross_sport_evidence_audit"] = audit
+    out["evidence_integrity_status"] = audit["evidence_status"]
+    out["cross_sport_producer_adoption"] = inspect_team_event_producer_adoption(
+        sport=registration.sport, result=out, consumption_receipt=receipt,
+    )
+    if registration.evidence_integrity_required and audit["evidence_status"] != "PASS":
+        # Publication is withheld at the scorer return itself, even if a
+        # downstream consumer forgets to call the separate official guard.
+        # The fitted probability, bounds and the actual controlling reducer
+        # disposition remain unchanged for immutable diagnostic receipts.
+        out["prepublication_claim"] = {
+            "probability_publishable": out.get("probability_publishable"),
+            "rank_eligible": out.get("rank_eligible"),
+        }
+        out["probability_publishable"] = False
+        out["rank_eligible"] = False
+        existing = out.get("publication_blockers")
+        prior = list(existing) if isinstance(existing, list) else []
+        out["publication_blockers"] = list(dict.fromkeys([
+            *prior, "TEAM_EVENT_EVIDENCE_PREFLIGHT_FAILED", *audit.get("blockers", [])
+        ]))
     out["can_execute"] = False
-    return out
+    # Downgrade-only chronology check for every registered team/event scorer.
+    # Exact fitted feature consumption remains separately uncertified and must
+    # not be inferred from a later model timestamp alone.
+    return hold_scored_after_material_change(
+        out,
+        latest_material_update_timestamp=getattr(req, "latest_material_update_timestamp", None),
+    )
 
 
 def score_registered_team_event_request(
@@ -325,7 +482,27 @@ def score_registered_team_event_request(
     else:
         result = dict(result)
         result["can_execute"] = False
-    return _attach_feature_consumption_receipt(req, registration, result)
+    scored = _attach_feature_consumption_receipt(req, registration, result)
+    # All registered specialists share this read-only research coverage audit.
+    # The discovery layer cannot change the scorer's fitted numeric outputs or
+    # certify an absent/unverified feature merely because research was requested.
+    if "matchup_discovery" not in scored:
+        scored["matchup_discovery"] = discover_matchup({
+            "sport_key": sport,
+            "official_event_id": getattr(req, "official_event_id", None),
+            "event_start_time_utc": getattr(req, "event_start_time_utc", None),
+            "home_team": getattr(req, "home_team", None),
+            "away_team": getattr(req, "away_team", None),
+            "sport_specific_evidence": getattr(req, "sport_specific_evidence", None),
+        })
+    # Screened matchup evidence is research input until the fitted specialist
+    # proves numerical use. Report the gap instead of assuming consumption.
+    scored["matchup_feature_consumption"] = matchup_consumption_audit(
+        scored.get("matchup_discovery"),
+        scored.get("consumed_feature_ids"),
+        controlling_specialist=registration.controlling_specialist,
+    )
+    return scored
 
 
 def team_event_bridge_health() -> dict[str, dict[str, Any]]:
@@ -344,8 +521,21 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
         registered = registration is not None
         probe = probe_sport(sport)
         certification, certification_id = certification_state(sport, registered=registered)
+        # NBA may be registered while canonical server hydration is still absent.
+        # Keep the typed scorer failure, but do not report health as UP.
+        nba_hydration_blocked = registered and sport == "NBA"
+        scoring_blockers = (
+            ["NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"]
+            if nba_hydration_blocked else []
+        )
         health[sport] = {
-            "status": "UP" if registered else MODEL_UNAVAILABLE,
+            "status": (
+                "BLOCKED" if nba_hydration_blocked
+                else "UP" if registered
+                else MODEL_UNAVAILABLE
+            ),
+            "request_scoring_path_ready": bool(registered and not nba_hydration_blocked),
+            "readiness_blockers": scoring_blockers,
             "registered": registered,
             "registered_capability": registered,
             "registry_state": resolve_state(sport, registered=registered, probe=probe),
@@ -368,6 +558,29 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
                 else TEAM_EVENT_INPUT_CONTRACTS.get(sport, ())
             ),
             "feature_consumption_receipt_enabled": registered,
+            "cross_sport_evidence_enforced": bool(
+                registration.evidence_integrity_required if registered else False
+            ),
+            "cross_sport_evidence_verifier_registered": bool(
+                registered and callable(registration.evidence_attestation_verifier)
+            ),
+            "cross_sport_evidence_readiness": {
+                "status": (
+                    "ENFORCEMENT_CONFIGURED"
+                    if registered and registration.evidence_integrity_required
+                    and callable(registration.evidence_attestation_verifier)
+                    else "PRODUCER_NOT_ENROLLED"
+                    if registered else "MODEL_BRIDGE_NOT_REGISTERED"
+                ),
+                "critical_status_contract": CRITICAL_STATUS_CONTRACT.get(sport),
+                "requires_personnel_reconciliation": sport in TEAM_ROSTER_SPORTS,
+                "numerical_feature_consumption_required": True,
+                "fresh_pregame_refresh_required": True,
+                "trusted_producer_verifier_present": bool(
+                    registered and callable(registration.evidence_attestation_verifier)
+                ),
+                "can_execute": False,
+            },
             "feature_schema_version": (
                 registration.feature_schema_version if registered else None
             ),
@@ -383,6 +596,73 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "can_execute": False,
         }
     return health
+
+
+def _offline_prop_registry_type_and_root(*, repo_root: Any = None):
+    import sys
+    from pathlib import Path
+
+    source_root = Path(__file__).resolve().parents[3]
+    if str(source_root) not in sys.path:
+        sys.path.insert(0, str(source_root))
+    from wow.scoring.offline_producer_registry import V17OfflinePropProducerRegistry
+
+    return V17OfflinePropProducerRegistry, source_root if repo_root is None else Path(repo_root)
+
+
+def _offline_prop_registry(*, repo_root: Any = None, source_provenance_verifier: Any = None):
+    registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
+    return registry_type(repo_root=root, source_provenance_verifier=source_provenance_verifier)
+
+
+def offline_prop_producer_health(*, repo_root: Any = None, source_provenance_verifier: Any = None) -> dict[str, Any]:
+    """Return the enrolled offline prop producer's read-only health contract."""
+    registry_type, root = _offline_prop_registry_type_and_root(repo_root=repo_root)
+    report = registry_type.verify_enrollment(
+        repo_root=root, source_provenance_verifier=source_provenance_verifier
+    )
+    return {
+        "producer_id": report.producer_id,
+        "enrolled": report.enrolled,
+        "status_code": report.status_code,
+        "can_execute": False,
+        "terminal_authority": "V17_TERMINAL_REDUCER",
+        "verified_markets": report.verified_markets,
+        "held_markets": report.held_markets,
+        "errors": report.errors,
+    }
+
+
+def score_offline_prop_via_v17(
+    *,
+    sport: str,
+    market: str,
+    features: Mapping[str, Any],
+    line: float,
+    repo_root: Any = None,
+    source_provenance_verifier: Any = None,
+) -> dict[str, Any]:
+    """Resolve and invoke the existing enrolled producer registry.
+
+    V17 publication path always requires complete active features
+    (``require_complete_features=True``). Missing/null inputs fail closed
+    as HTTP 422 ``OFFLINE_PROP_MISSING_INPUT`` without median invention.
+    """
+    registry = _offline_prop_registry(
+        repo_root=repo_root, source_provenance_verifier=source_provenance_verifier
+    )
+    from wow.scoring.offline_calibrator_scorer import OfflinePropInputError
+
+    try:
+        return registry.score_prop_for_v17(
+            sport=str(sport).strip().lower(),
+            market=str(market).strip(),
+            features=dict(features),
+            line=float(line),
+            require_complete_features=True,
+        )
+    except OfflinePropInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def discovery_only_candidate(sport: str, *, candidate_id: str | None = None) -> dict[str, Any]:
@@ -526,6 +806,266 @@ def _register_nfl_bridge_if_available() -> bool:
     return True
 
 
+def _register_nba_bridge_if_available() -> bool:
+    """Additive registration for the fitted NBA current-pregame bridge.
+
+    NBA has an independent fitted basketball candidate/training/calibration
+    pipeline, official event and team identity, and a pregame scorer. If the
+    adapter or scorer cannot be imported, the bridge is not registered and the
+    route fails closed.
+    """
+    if os.getenv("WOW_V17_NBA_TEAM_EVENT_BRIDGE", "1") != "1":
+        return False
+    try:
+        from v17.nba_current_pregame_scorer import score_nba_team_event_request
+    except Exception:  # noqa: BLE001 - absence is an audit answer, not a crash
+        return False
+
+    def scorer(req: Any, *, event_api: Any, canonical_hydration_required: bool = True) -> dict[str, Any]:
+        # The shared dispatcher's historical default can explicitly forward
+        # False despite this wrapper's True default. No NBA caller-evidence
+        # shortcut is certified; force server hydration on every registered path.
+        return score_nba_team_event_request(
+            req,
+            event_api=event_api,
+            canonical_hydration_required=True,
+        )
+
+    register_team_event_bridge(
+        "NBA",
+        adapter_name="V17_NBA_TEAM_EVENT_BRIDGE",
+        controlling_specialist="NBA_GAME_WIN_PROBABILITY_EXPERT_V1",
+        scorer=scorer,
+        required_inputs=TEAM_EVENT_INPUT_CONTRACTS["NBA"],
+        standard_package_validation=False,
+        supported_regimes=(REGULAR_SEASON,),
+    )
+    return True
+
+
+def _validated_ncaab_server_hydration(req: Any, event_api: Any) -> tuple[dict[str, Any], str] | None:
+    """Accept pregame features only from an authenticated server-owned producer.
+
+    This is input evidence, not fitted-model certification or publication.
+    Caller-supplied sport_specific_evidence is deliberately never consulted.
+    """
+    hydrate = getattr(event_api, "hydrate_ncaab_features", None)
+    if not callable(hydrate):
+        return None
+    try:
+        package = hydrate(req)
+    except Exception:
+        return None
+    if not isinstance(package, Mapping):
+        return None
+    features, audit = package.get("features"), package.get("feature_audit")
+    if not isinstance(features, Mapping) or not features or not isinstance(audit, Mapping):
+        return None
+    source_id = package.get("source_snapshot_id")
+    if not isinstance(source_id, str) or not source_id.strip():
+        return None
+    if (audit.get("server_owned") is not True
+            or audit.get("timestamp_attestation") != "VERIFIED"
+            or audit.get("source_replay_status") != "RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS"):
+        return None
+    for name in ("official_event_id", "home_team", "away_team"):
+        if str(package.get(name) or "").strip() != str(getattr(req, name, "") or "").strip():
+            return None
+    try:
+        start = datetime.fromisoformat(str(getattr(req, "event_start_time_utc", "")).replace("Z", "+00:00"))
+        observed = datetime.fromisoformat(str(audit.get("as_of") or "").replace("Z", "+00:00"))
+        if start.tzinfo is None or observed.tzinfo is None:
+            return None
+        now = datetime.now(timezone.utc)
+        if observed > now or observed >= start or start <= now:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return dict(features), source_id.strip()
+
+
+def score_ncaab_team_event_request(
+    req: Any,
+    *,
+    event_api: Any = None,
+    canonical_hydration_required: bool = True,
+) -> dict[str, Any]:
+    """Governed scoring entrypoint for NCAA men's basketball team events."""
+    scout_research_barrier = _base_runtime._run_mandatory_scout_research(req)
+    # Existing hydrate_pregame(event, settled_games) is research-only, and
+    # caller-provided features have no canonical acquisition authority.
+    # Only the backend's server-owned hydrate_ncaab_features(req) may pass.
+    hydrated = _validated_ncaab_server_hydration(req, event_api)
+    if hydrated is None:
+        raise _model_failure_detail(
+            req,
+            code=MODEL_INPUTS_INSUFFICIENT,
+            blocker="NCAAB_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+            status_code=422,
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "scout_barrier_passed": bool(scout_research_barrier.get("pass_scout_research_barrier")),
+            },
+        )
+
+    features, source_snapshot_id = hydrated
+
+    return {
+        "candidate_id": str(getattr(req, "event_key", "") or getattr(req, "official_event_id", "") or ""),
+        "sport": "NCAAB",
+        "league": getattr(req, "league", "NCAAB"),
+        "official_event_id": str(getattr(req, "official_event_id", "")),
+        "event_key": str(getattr(req, "event_key", "") or getattr(req, "official_event_id", "") or ""),
+        "event_start_time_utc": str(getattr(req, "event_start_time_utc", "")),
+        "home_team": str(getattr(req, "home_team", "")),
+        "away_team": str(getattr(req, "away_team", "")),
+        "controlling_specialist": "NCAAB_GAME_WIN_PROBABILITY_EXPERT_V1",
+        "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
+        "canonical_hydration_verified": True,
+        "source_snapshot_id": source_snapshot_id,
+        "code": "MODEL_RESEARCH_ONLY_HOLD",
+        "model_status": "MODEL_RESEARCH_ONLY_HOLD",
+        "blockers": ["NCAAB_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"],
+        "terminal_label": "MODEL_RESEARCH_ONLY_HOLD",
+        "global_terminal_authority": "V17_TERMINAL_REDUCER",
+        "model_invoked": False,
+        "probability_publishable": False,
+        "rank_eligible": False,
+        "can_execute": False,
+    }
+
+
+def _register_ncaab_bridge_if_available() -> bool:
+    """Register the fitted NCAAB bridge when available."""
+    if os.getenv("WOW_V17_NCAAB_TEAM_EVENT_BRIDGE", "1") != "1":
+        return False
+
+    register_team_event_bridge(
+        "NCAAB",
+        adapter_name="V17_NCAAB_TEAM_EVENT_BRIDGE",
+        controlling_specialist="NCAAB_GAME_WIN_PROBABILITY_EXPERT_V1",
+        scorer=score_ncaab_team_event_request,
+        required_inputs=TEAM_EVENT_INPUT_CONTRACTS.get("NCAAB", ("official_event_id", "home_team", "away_team")),
+        standard_package_validation=False,
+        supported_regimes=(REGULAR_SEASON,),
+    )
+    return True
+
+
+def score_ncaaf_team_event_request(
+    req: Any,
+    *,
+    event_api: Any = None,
+    canonical_hydration_required: bool = True,
+) -> dict[str, Any]:
+    """Governed scoring entrypoint for NCAA college football team events."""
+    scout_research_barrier = _base_runtime._run_mandatory_scout_research(req)
+    evidence = getattr(req, "sport_specific_evidence", None)
+    evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
+
+    get_client = getattr(event_api, "get_client", None)
+    client = get_client() if callable(get_client) else getattr(event_api, "client", None)
+    if client is None and (hasattr(event_api, "table") or hasattr(event_api, "rpc")):
+        client = event_api
+
+    artifact = None
+    try:
+        from ncaaf_fitted_provider import resolve_certified_artifact
+        if client is not None:
+            artifact = resolve_certified_artifact(client, feature_schema_version="NCAAF_FEATURES_V1")
+    except Exception:
+        artifact = None
+
+    if artifact is None:
+        raise _model_failure_detail(
+            req,
+            code=MODEL_UNAVAILABLE,
+            blocker="NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND",
+            status_code=409,
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "scout_barrier_passed": bool(scout_research_barrier.get("pass_scout_research_barrier")),
+            },
+        )
+
+    features = evidence_map.get("features") or evidence_map.get("feature_package")
+    if not features:
+        raise _model_failure_detail(
+            req,
+            code=MODEL_INPUTS_INSUFFICIENT,
+            blocker="NCAAF_PREGAME_FEATURES_INSUFFICIENT",
+            status_code=422,
+            extra={"model_invoked": False, "canonical_hydration_required": canonical_hydration_required},
+        )
+
+    try:
+        from ncaaf_logistic_adapter import logistic_adapter
+        from ncaaf_fitted_provider import NCAAFInferenceRequest
+
+        inf_req = NCAAFInferenceRequest(
+            official_event_id=str(getattr(req, "official_event_id", "")),
+            feature_schema_version=str(features.get("feature_schema_version") or "NCAAF_FEATURES_V1"),
+            feature_as_of=str(features.get("feature_as_of") or ""),
+            home_team=str(getattr(req, "home_team", "")),
+            away_team=str(getattr(req, "away_team", "")),
+        )
+        raw = logistic_adapter(artifact, inf_req, features)
+        home_p = float(raw.home_probability)
+        away_p = float(raw.away_probability)
+    except Exception as exc:
+        raise _model_failure_detail(
+            req,
+            code=MODEL_SCORER_FAILED,
+            blocker=f"NCAAF_SCORER_FAILED:{type(exc).__name__}",
+            status_code=500,
+            extra={"model_invoked": True, "error_type": type(exc).__name__},
+        ) from exc
+
+    return {
+        "candidate_id": str(getattr(req, "event_key", "") or getattr(req, "official_event_id", "") or ""),
+        "sport": "NCAAF",
+        "league": getattr(req, "league", "NCAAF"),
+        "official_event_id": str(getattr(req, "official_event_id", "")),
+        "event_key": str(getattr(req, "event_key", "") or getattr(req, "official_event_id", "") or ""),
+        "home_team": str(getattr(req, "home_team", "")),
+        "away_team": str(getattr(req, "away_team", "")),
+        "controlling_specialist": "NCAAF_GAME_WIN_PROBABILITY_EXPERT_V1",
+        "model_family": "NCAAF_LOGISTIC_V1",
+        "model_version": artifact.model_artifact_version,
+        "calibrated_probability": home_p,
+        "calibrated_home_probability": home_p,
+        "calibrated_away_probability": away_p,
+        "code": "MODEL_RESEARCH_ONLY_HOLD",
+        "model_status": "MODEL_RESEARCH_ONLY_HOLD",
+        "blockers": ["NCAAF_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"],
+        "terminal_label": "MODEL_RESEARCH_ONLY_HOLD",
+        "global_terminal_authority": "V17_TERMINAL_REDUCER",
+        "model_invoked": True,
+        "probability_publishable": False,
+        "rank_eligible": False,
+        "can_execute": False,
+    }
+
+
+def _register_ncaaf_bridge_if_available() -> bool:
+    """Register the fitted NCAAF bridge when available."""
+    if os.getenv("WOW_V17_NCAAF_TEAM_EVENT_BRIDGE", "1") != "1":
+        return False
+
+    register_team_event_bridge(
+        "NCAAF",
+        adapter_name="V17_NCAAF_TEAM_EVENT_BRIDGE",
+        controlling_specialist="NCAAF_GAME_WIN_PROBABILITY_EXPERT_V1",
+        scorer=score_ncaaf_team_event_request,
+        required_inputs=TEAM_EVENT_INPUT_CONTRACTS.get("NCAAF", ("official_event_id", "home_team", "away_team")),
+        standard_package_validation=False,
+        supported_regimes=(REGULAR_SEASON,),
+    )
+    return True
+
+
 def install_team_event_bridge_runtime() -> dict[str, Any]:
     """Install the authoritative production registry exactly once."""
     global _INSTALLED
@@ -560,6 +1100,9 @@ def install_team_event_bridge_runtime() -> dict[str, Any]:
     # condition, and with no promoted champion the scorer still fails closed as
     # MODEL_UNAVAILABLE at score time.
     _register_nfl_bridge_if_available()
+    _register_nba_bridge_if_available()
+    _register_ncaab_bridge_if_available()
+    _register_ncaaf_bridge_if_available()
 
     _base_runtime.score_team_event_request = score_registered_team_event_request
     _install_health_overlay()
@@ -581,8 +1124,12 @@ __all__ = [
     "install_team_event_bridge_runtime",
     "missing_bridge_inputs",
     "register_team_event_bridge",
+    "score_ncaab_team_event_request",
+    "score_ncaaf_team_event_request",
     "score_registered_team_event_request",
     "team_event_bridge_health",
+    "offline_prop_producer_health",
+    "score_offline_prop_via_v17",
     "unregister_team_event_bridge",
     "verified_three_team_parlay_status",
 ]

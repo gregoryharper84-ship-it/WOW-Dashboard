@@ -15,12 +15,16 @@ sporting probabilities. ``can_execute`` is false unconditionally.
 from __future__ import annotations
 
 from collections import defaultdict
+import json
+import logging
+import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from github_actions_oidc import scout_route_auth_dependency
@@ -38,11 +42,19 @@ from v17.prop_lifecycle_autopilot_runtime import (
     enrich_artifact_cohort_health,
     enrich_calibrator_candidate_health,
 )
+from v17.prop_operator_summary import summarize_prop_routes
+from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_production_registration import (
     PropProductionRegistrationAuditRequest,
     run_prop_production_registration_audit,
 )
-from v17.prop_universal_forward_evidence import build_forward_evidence_inventory
+from v17.prop_universal_forward_evidence import (
+    COLLECTOR_GENERIC,
+    _collector_for,
+    build_forward_evidence_inventory,
+    route_key,
+    run_generic_forward_route,
+)
 
 CAN_EXECUTE = False
 PROVIDER = "WOW_PROP_FITTED_MODEL_V1"
@@ -51,6 +63,10 @@ LEGACY_FORWARD_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
 PAGE_SIZE = 1000
 OUTCOME_CHUNK_SIZE = 150
 COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
+# Pregame scoring of already persisted snapshots (DB-first, no acquisition).
+# Bounded so the hourly audit stays inside the caller's 120 s deadline.
+PREGAME_SCORING_MAX_SNAPSHOTS = 8
+PREGAME_SCORING_DEADLINE_SECONDS = 45.0
 
 
 class PriorityPropSettlementRequest(BaseModel):
@@ -134,7 +150,7 @@ def _settled_prediction_ids(db: Any, prediction_ids: list[str]) -> set[str]:
 
 
 def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str, Any]:
-    rows = _paginate(
+    rows = paginate_by_prediction_id(
         lambda: db.table("wow_predictions")
         .select(
             "prediction_id,event_id,event_start_time,model_timestamp,locked_at,player,stat_type,line,"
@@ -143,7 +159,8 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
         )
         .eq("sport", sport)
         .eq("stat_type", stat_type)
-        .eq("model_provider_identity", PROVIDER)
+        .eq("model_provider_identity", PROVIDER),
+        page_size=PAGE_SIZE,
     )
 
     eligible: list[dict[str, Any]] = []
@@ -263,10 +280,134 @@ def _settlement_inventory_result(tokens: list[str]) -> dict[str, Any]:
     }
 
 
-def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any) -> dict[str, Any]:
+def _captured_theses_for_active_artifact(db: Any, sport: str, stat_type: str, now: datetime
+                                         ) -> frozenset[tuple[str, str, str, str]]:
+    """Upcoming theses already captured in both directions by the route's active
+    artifact under its current calibrator.
+
+    The identity is (model_artifact_version, calibrator_version): a governed
+    calibrator change on the same artifact yields distinct immutable rows, so
+    theses captured before the change are scored once more under it.
+    """
+    active = db.table("wow_prop_fitted_model_artifacts").select("model_artifact_version,calibrator_version") \
+        .eq("sport", sport).eq("stat_type", stat_type).eq("active", True).execute().data or []
+    identities = {(str(row["model_artifact_version"]), str(row.get("calibrator_version") or ""))
+                  for row in active if row.get("model_artifact_version")}
+    if not identities:
+        return frozenset()
+    rows = paginate_by_prediction_id(
+        lambda: db.table("wow_predictions")
+        .select("prediction_id,event_id,player,stat_type,line,direction,model_artifact_version,calibration_version")
+        .eq("sport", sport)
+        .eq("stat_type", stat_type)
+        .eq("model_provider_identity", PROVIDER)
+        .eq("evidence_source_kind", FORWARD_EVIDENCE_KIND)
+        .gt("event_start_time", now.isoformat()),
+        page_size=PAGE_SIZE,
+    )
+    directions: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
+    for row in rows:
+        key = _thesis_key(row)
+        identity = (str(row.get("model_artifact_version")), str(row.get("calibration_version") or ""))
+        if key is not None and identity in identities:
+            directions[key].add(str(row.get("direction") or "").upper())
+    return frozenset(key for key, seen in directions.items() if {"MORE", "LESS"} <= seen)
+
+
+def run_pregame_forward_scoring(
+    db: Any,
+    market_api: Any,
+    tokens: list[str],
+    *,
+    now: datetime,
+    max_snapshots: int = PREGAME_SCORING_MAX_SNAPSHOTS,
+    deadline_seconds: float = PREGAME_SCORING_DEADLINE_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Score persisted pregame snapshots with the route's existing fitted scorer.
+
+    The hourly lane seeds snapshots but nothing scored them pregame, so the
+    immutable forward cohort could not grow. This runs only the generic
+    exact-route scorer over snapshots already in the database (no acquisition),
+    persists immutable IMMUTABLE_PREGAME_SETTLED predictions, and never fits,
+    calibrates, certifies, promotes, publishes or executes.
+    """
+    started = clock()
+    routes: list[dict[str, Any]] = []
+    generic: list[tuple[str, frozenset]] = []
+    for token in tokens:
+        sport, stat_type = token.split(":", 1)
+        collector, _status, blocker = _collector_for(route_key(sport, stat_type))
+        if collector != COLLECTOR_GENERIC:
+            routes.append({"route": token, "status": "SKIPPED_NOT_GENERIC_COLLECTOR",
+                           "collector": collector, "blocker": blocker, "can_execute": False})
+            continue
+        try:
+            skip = _captured_theses_for_active_artifact(db, sport, stat_type, now)
+        except Exception:  # noqa: BLE001 - lookup failure only costs a rescore (upsert dedupes)
+            skip = frozenset()
+        generic.append((token, skip))
+    # Least-covered route first, so a slow scorer cannot starve the other routes.
+    generic.sort(key=lambda item: (len(item[1]), item[0]))
+
+    def over_budget() -> bool:
+        return clock() - started > deadline_seconds
+
+    for token, skip in generic:
+        sport, stat_type = token.split(":", 1)
+        if over_budget():
+            routes.append({"route": token, "status": "DEFERRED_DEADLINE",
+                           "skipped_captured_for_active_artifact": len(skip), "can_execute": False})
+            continue
+        try:
+            out = run_generic_forward_route(sport=sport, stat_type=stat_type, max_snapshots=max_snapshots,
+                                            db=db, market_api=market_api, now=now, skip_theses=skip,
+                                            should_stop=over_budget)
+        except Exception as exc:  # noqa: BLE001 - one route never blocks another
+            routes.append({"route": token, "status": "FAILED", "error_type": type(exc).__name__,
+                           "can_execute": False})
+            continue
+        held_codes: dict[str, int] = defaultdict(int)
+        for row in out.get("rows") or []:
+            if str(row.get("status", "")).startswith("HELD"):
+                detail = row.get("detail") if isinstance(row.get("detail"), Mapping) else {}
+                held_codes[str(detail.get("code") or row.get("status"))] += 1
+        routes.append({
+            "route": token,
+            "status": out.get("status"),
+            "skipped_captured_for_active_artifact": len(skip),
+            "snapshots_considered": out.get("snapshots_considered"),
+            "captured_forward_predictions": out.get("captured_forward_predictions"),
+            "skipped_already_captured": out.get("skipped_already_captured"),
+            "held": out.get("held"),
+            "held_by_code": dict(held_codes),
+            "row_reconciliation": out.get("row_reconciliation"),
+            "can_execute": False,
+        })
+    return {
+        "routes": routes,
+        "captured_forward_predictions": sum(int(r.get("captured_forward_predictions") or 0) for r in routes),
+        "max_snapshots_per_route": max_snapshots,
+        "elapsed_seconds": round(clock() - started, 3),
+        "acquisition_performed": False,
+        "calibration_or_certification_performed": False,
+        "probability_publishable": False,
+        "can_execute": False,
+    }
+
+
+def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
+                               market_api: Any = None, now: datetime | None = None) -> dict[str, Any]:
     captured_at = datetime.now(timezone.utc).isoformat()
     cycle_id = str(uuid4())
     tokens = lifecycle_base._requested_tokens(req.routes)
+    scoring_stage = None
+    if market_api is not None:
+        scoring_stage = lifecycle_base._safe_stage(
+            "PREGAME_FORWARD_SCORING",
+            lambda: run_pregame_forward_scoring(db, market_api, tokens,
+                                                now=now or datetime.now(timezone.utc)),
+        )
 
     forward_stage = lifecycle_base._safe_stage(
         "DURABLE_FORWARD_EVIDENCE_AUDIT",
@@ -321,6 +462,13 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any)
     }
     failed = [name for name, status in stage_statuses.items() if status != "PASS"]
     result["stage_statuses"] = stage_statuses
+    result["operator_summary"] = summarize_prop_routes(
+        result["dashboard"], requested_routes=tokens, stage_statuses=stage_statuses,
+    )
+    if scoring_stage is not None:
+        result["pregame_forward_scoring"] = scoring_stage
+        if scoring_stage["status"] != "PASS":
+            failed.append(scoring_stage["stage"])
     result["failed_stages"] = failed
     result["run_status"] = "COMPLETED" if not failed else "COMPLETED_WITH_STAGE_BLOCKERS"
     result["health_persistence"] = lifecycle_base.persist_lifecycle_health(
@@ -335,11 +483,40 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any)
     return result
 
 
+_log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
+SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
+SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
+
+
+def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12) -> dict[str, Any]:
+    """Count settlement rows by route, status and blocker (observability only).
+
+    Reads the endpoint's own per-row results; changes no row, hold or outcome.
+    Samples carry ids and typed codes only, never player data or provider bodies.
+    """
+    counts: dict[str, int] = defaultdict(int)
+    samples: list[dict[str, Any]] = []
+    for row in result.get("results") or []:
+        if not isinstance(row, Mapping):
+            counts["ROW_NOT_OBJECT"] += 1
+            continue
+        status = str(row.get("status") or "UNKNOWN")
+        key = "|".join((str(row.get("route") or ""), status, str(row.get("blocker") or "")))
+        counts[key] += 1
+        if not status.startswith("SETTLED") and len(samples) < sample_limit:
+            samples.append({k: row.get(k) for k in ("prediction_id", "route", "status", "blocker",
+                                                    "error_type", "provider_event_id", "match_n",
+                                                    "canonical_game_id", "official_state")
+                            if row.get(k) is not None})
+    return {"by_route_status_blocker": dict(sorted(counts.items())), "held_samples": samples}
+
+
 def install_priority_prop_lifecycle_runtime(
     app: FastAPI,
     *,
     auth_dependency: Any,
     db_client_fn: Callable[[], Any],
+    market_api: Any = None,
 ) -> None:
     automation_auth = scout_route_auth_dependency(auth_dependency)
 
@@ -350,13 +527,36 @@ def install_priority_prop_lifecycle_runtime(
             operation_id="runWowV17PriorityPropSettlement",
         )
         def priority_prop_settlement(req: PriorityPropSettlementRequest):
-            result = settlement_runtime.run_exact_route_settlement(
-                settlement_runtime.ExactRouteSettlementRequest(routes=req.routes, limit=req.limit),
-                db=db_client_fn(),
-            )
+            try:
+                result = settlement_runtime.run_exact_route_settlement(
+                    settlement_runtime.ExactRouteSettlementRequest(routes=req.routes, limit=req.limit),
+                    db=db_client_fn(),
+                )
+            except settlement_runtime.SettlementPersistenceError as exc:
+                # Nothing was settled or held: report the failed boundary as a typed 503.
+                failure = {
+                    "status": "SETTLEMENT_PERSISTENCE_FAILED",
+                    "boundary": exc.boundary,
+                    "error_type": exc.error_type,
+                    "error_code": exc.error_code,
+                    "automatic_certification": False,
+                    "automatic_promotion": False,
+                    "can_execute": False,
+                }
+                _log.warning("%s %s", SETTLEMENT_FAILURE_LOG_PREFIX, json.dumps(failure, sort_keys=True))
+                return JSONResponse(status_code=503, content=failure)
             result["automatic_certification"] = False
             result["automatic_promotion"] = False
             result["can_execute"] = False
+            try:
+                summary = settlement_held_summary(result)
+                result["held_by_status"] = summary["by_route_status_blocker"]
+                _log.warning("%s %s", SETTLEMENT_SUMMARY_LOG_PREFIX, json.dumps(
+                    {"held": result.get("held"), "settled_or_voided": result.get("settled_or_voided"),
+                     "considered": result.get("pending_predictions_considered"), **summary,
+                     "can_execute": False}, sort_keys=True, default=str))
+            except Exception:  # noqa: BLE001 - observability never changes the settlement response
+                pass
             return result
 
     if not any(getattr(route, "path", None) == "/v17/prop-priority-durable-audit-run" for route in app.router.routes):
@@ -366,7 +566,7 @@ def install_priority_prop_lifecycle_runtime(
             operation_id="runWowV17PriorityPropDurableAudit",
         )
         def priority_prop_durable_audit(req: PriorityPropDurableAuditRequest):
-            return run_priority_durable_audit(req, db=db_client_fn())
+            return run_priority_durable_audit(req, db=db_client_fn(), market_api=market_api)
 
 
 __all__ = [

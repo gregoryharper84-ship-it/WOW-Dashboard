@@ -1023,3 +1023,12 @@ _install_recommendation_ledger_routes(
     auth_dependency=Depends(prod._require_action_api_key),
     get_client_fn=prod.get_client,
 )
+
+
+# Preserve the V17 activation boundary while mounting on the shared app.
+import os as _offline_prop_os
+
+if _offline_prop_os.getenv("WOW_V17_ACTIVE", "0") == "1":
+    from v17.offline_prop_routes import install_offline_prop_routes
+
+    install_offline_prop_routes(app, auth_dependency=Depends(prod._require_action_api_key))

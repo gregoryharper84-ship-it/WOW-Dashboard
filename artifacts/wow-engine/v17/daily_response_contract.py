@@ -441,9 +441,10 @@ def compact_moneyline_result(result: dict[str, Any]) -> dict[str, Any]:
     compact["rank_eligible"] = rank_eligible
     compact["model_probability_available"] = model_available
     compact["official_leaderboard_eligible"] = official
-    compact["probability_visibility_status"] = str(
-        result.get("probability_visibility_status")
-        or ("OFFICIAL_QUALIFIED" if official else "MODELED_HELD" if model_available else "BLOCKED_UNSCORED")
+    # Always derive visibility from final eligibility. A stale
+    # OFFICIAL_QUALIFIED label surviving rank-ceiling demotion must not win.
+    compact["probability_visibility_status"] = (
+        "OFFICIAL_QUALIFIED" if official else "MODELED_HELD" if model_available else "BLOCKED_UNSCORED"
     )
     compact["can_execute"] = False
     return compact
@@ -470,6 +471,25 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         compact["directions"] = [
             compact_direction(outcome) for outcome in outcomes if isinstance(outcome, dict)
         ] if isinstance(outcomes, list) else []
+        # Compact is the default transport. Preserve the independent quote
+        # qualification ceiling even when the full scorer detail is paged.
+        # Sporting probability publication is a separate model decision.
+        receipt = row.get("market_offer_verification")
+        if isinstance(receipt, dict):
+            compact["market_offer_verification"] = {
+                "status": str(receipt.get("status") or "MARKET_OFFER_NOT_ATTESTED"),
+                "line_provenance": str(receipt.get("line_provenance") or "UNVERIFIED_SOURCE_LINE"),
+                "exact_offer_verified": receipt.get("exact_offer_verified") is True,
+                "can_execute": False,
+            }
+            compact["market_card_eligible"] = bool(
+                row.get("market_card_eligible") is True
+                and receipt.get("exact_offer_verified") is True
+            )
+            compact["market_value_edge_eligible"] = bool(
+                receipt.get("market_value_edge_eligible") is True
+                and receipt.get("exact_offer_verified") is True
+            )
     else:
         summary = compact_moneyline_result(result)
         compact["result_summary"] = summary
@@ -529,7 +549,10 @@ def compact_response(response: dict[str, Any], *, detail_available: bool) -> dic
     return compacted
 
 
-def persist_row_detail(db: Any, *, run_id: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def persist_row_detail(
+    db: Any, *, run_id: str, rows: list[dict[str, Any]],
+    request_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Persist full per-row evidence once so compact transport loses nothing.
 
     Fails closed and explicitly: a persistence failure is reported as a typed
@@ -546,20 +569,57 @@ def persist_row_detail(db: Any, *, run_id: str, rows: list[dict[str, Any]]) -> d
             "lane": row.get("lane"),
             "row_status": row.get("row_status"),
             "identity": row.get("identity") or {},
-            "detail": row,
+            "detail": ({**row, "daily_request_context": dict(request_context)}
+                       if request_context is not None else row),
             "captured_at": captured_at,
             "can_execute": False,
         }
         for index, row in enumerate(rows)
     ]
     try:
-        db.table(DAILY_ROW_DETAIL_TABLE).upsert(payload).execute()
+        db.table(DAILY_ROW_DETAIL_TABLE).upsert(
+            payload, on_conflict="run_id,row_index"
+        ).execute()
+        # A successful HTTP upsert is not proof that every terminal row was
+        # durably written. Read back the exact run's indices, in bounded pages.
+        stored_indices: list[int] = []
+        page_size = 250
+        for offset in range(0, len(payload), page_size):
+            end = min(offset + page_size, len(payload)) - 1
+            query = (
+                db.table(DAILY_ROW_DETAIL_TABLE)
+                .select("row_index")
+                .eq("run_id", run_id)
+                .order("row_index")
+            )
+            ranged = getattr(query, "range", None)
+            stored = (
+                ranged(offset, end).execute().data
+                if callable(ranged)
+                else (query.limit(end + 1).execute().data or [])[offset:end + 1]
+            ) or []
+            stored_indices.extend(
+                row["row_index"]
+                for row in stored
+                if isinstance(row, dict) and type(row.get("row_index")) is int
+            )
     except Exception as exc:
         return {
             "status": "PERSISTENCE_UNAVAILABLE",
             "detail_available": False,
             "rows_persisted": 0,
             "blockers": [f"{DETAIL_PERSISTENCE_UNAVAILABLE}:{type(exc).__name__}"],
+            "can_execute": False,
+        }
+    expected_indices = set(range(len(payload)))
+    actual_indices = set(stored_indices)
+    if len(stored_indices) != len(payload) or actual_indices != expected_indices:
+        return {
+            "status": "PERSISTENCE_RECONCILIATION_FAILED",
+            "detail_available": False,
+            "rows_persisted": len(actual_indices & expected_indices),
+            "rows_expected": len(payload),
+            "blockers": ["DAILY_ROW_DETAIL_PERSISTED_SET_MISMATCH"],
             "can_execute": False,
         }
     return {

@@ -22,9 +22,8 @@ from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
 CAN_EXECUTE = False
 PROP_PARITY_VERSION = "WOW_V17_PROP_SPORT_PARITY_V1"
 
-# Team/event catalog uses PGA while existing prop artifacts use GOLF. Preserve
-# artifact identity but expose one canonical sport to orchestration consumers.
-_MANIFEST_SPORT = {"PGA": "GOLF"}
+# Team/event and prop manifests now share the same canonical 13-sport roster.
+# The request alias GOLF normalizes to PGA inside prop_capability_manifest.
 
 # Automatic row hydration is already reviewed for these sports. This is not the
 # same as autonomous board discovery: NFL/WNBA need a candidate row/player/event
@@ -35,15 +34,19 @@ _AUTOMATIC_ROW_HYDRATION = {
     "WNBA": "WNBA_OFFICIAL_STATS_CDN_INJURY_V1",
 }
 
-# Daily currently owns one truly autonomous candidate producer. Keeping this
-# explicit prevents a missing producer from silently looking like an empty slate.
+# Daily-owned autonomous candidate producers. Keeping this explicit prevents a
+# missing producer from silently looking like an empty slate, and equally
+# prevents a producer that does run from being reported as unsupported. Daily's
+# acquisition opts into the NFL forward-evidence producer (include_nfl=True), so
+# this map must agree with that behavior. WNBA still needs a supplied row.
 _DAILY_AUTONOMOUS_DISCOVERY = {
     "MLB": "MLB_OFFICIAL_PROBABLE_PITCHERS",
+    "NFL": "NFL_ESPN_IDENTITY_NFLVERSE_STATS_V1",
 }
 
 
 def _manifest_sport(canonical_sport: str) -> str:
-    return _MANIFEST_SPORT.get(canonical_sport, canonical_sport)
+    return canonical_sport
 
 
 def prop_sport_parity() -> dict[str, dict[str, Any]]:

@@ -1,0 +1,80 @@
+name: WOW read-only App token
+description: >-
+  Mints a short-lived read-only installation token for the wow QA App
+  (contents, pull-requests, checks and actions: read). Read-only scans then use
+  the App installation's own hourly allowance instead of the shared
+  GITHUB_TOKEN allowance, which CodeQL, attestation and every sibling workflow
+  also draw on. Emits an empty token when credentials are unset or minting
+  fails, so callers fall back to github.token and keep their existing
+  fail-closed handling. can_execute=false; this action never writes.
+
+  A local composite action is read from the workspace, so the calling job
+  must check out protected main first. A job triggered by pull_request cannot
+  use it: its GITHUB_REF is refs/pull/<n>/merge and the wow-qa environment
+  (where the key lives) admits only main.
+
+inputs:
+  app-id:
+    description: Numeric read-only App ID (vars.WOW_QA_APP_ID)
+    required: true
+  app-private-key:
+    description: Read-only App private key (secrets.WOW_QA_APP_PRIVATE_KEY, wow-qa environment only)
+    required: true
+
+outputs:
+  token:
+    description: >-
+      Short-lived read-only installation token (contents, pull-requests and
+      checks), or empty when it cannot be minted
+    value: ${{ steps.mint.outputs.token || steps.mint_minimal.outputs.token }}
+  actions-token:
+    description: >-
+      The minted token only when it also grants actions: read, otherwise empty.
+      Callers that read workflow runs or artifacts must use this output so they
+      never run with fewer scopes than github.token
+    value: ${{ steps.mint.outputs.token }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app-id }}
+        KEY_PRESENT: ${{ inputs.app-private-key != '' }}
+      run: |
+        set -euo pipefail
+        present=false
+        if [[ "${APP_ID:-}" =~ ^[0-9]+$ ]] && [ "${KEY_PRESENT:-false}" = "true" ]; then
+          present=true
+        fi
+        echo "present=$present" >> "$GITHUB_OUTPUT"
+
+    - id: mint
+      if: steps.check.outputs.present == 'true'
+      continue-on-error: true
+      uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+        repositories: WOW-Dashboard
+        permission-contents: read
+        permission-pull-requests: read
+        permission-checks: read
+        permission-actions: read
+
+    # Some Apps do not grant actions:read. Mint again with the narrower set so a
+    # read-only scan still leaves the shared GITHUB_TOKEN allowance. This step
+    # never feeds the actions-token output: a narrower token must not replace
+    # github.token for a run or artifact read.
+    - id: mint_minimal
+      if: steps.check.outputs.present == 'true' && steps.mint.outcome != 'success'
+      continue-on-error: true
+      uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+        repositories: WOW-Dashboard
+        permission-contents: read
+        permission-pull-requests: read
+        permission-checks: read

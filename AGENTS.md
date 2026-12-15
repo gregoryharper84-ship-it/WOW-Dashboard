@@ -1,40 +1,59 @@
-# WOW Engineering — V25 Execution-First Contract
+# WOW Engineering: instructions for Codex
 
-**Applies to Codex and other repository coding agents.** `CLAUDE.md` remains the full engineering contract. This short operational policy supplements it and is **subordinate** to the active WOW V17 governance hierarchy, approved protected workflows, and independent Review/QA/Release authority. It does not grant new GitHub, Render, database, or editor permissions.
+For Codex tasks started by the owner. `CLAUDE.md` is the full contract and wins if the two conflict.
 
-## Standing mission
+## Your job
 
-For one assigned incident at a time: **DETECT → REPRODUCE → FIX → TEST → REVIEW → RELEASE → VERIFY → LEARN**. Produce a real patch or a precise typed blocker. Diagnosis, PR creation, successful CI, and a successful deploy trigger do **not** establish production closure.
+One task is one bug. Take it from reproduction to a pull request that contains a tested fix. Use the `wow-fix-it` skill for every bug.
 
-## GO: pre-authorized Class A reliability steps
+The owner is usually away while you work. The steps below are already approved, so do them without asking.
 
-On the incident branch, without an additional operator prompt:
+## Already approved
 
-1. Inspect current main SHA, incident, ownership, relevant PRs, source, CI, logs and available runtime evidence. Reproduce the exact failure before patching, or record why reproduction cannot be obtained.
-2. Select the smallest permitted Class A fix; create a dedicated branch; edit source; add focused, negative, regression, integration and adjacent-lane tests as applicable.
-3. Run accessible tests, inspect failures, correct the cause, and retry **up to three bounded evidence-driven attempts** per failure. Never retry blindly, hide failures, or weaken gates to get green.
-4. Commit and push only allowed paths; open/update the linked repair PR; attach exact branch/head SHA, tests, evidence, risk class, and rollback.
-5. Continue through existing independent review, approval, protected merge, and deploy workflows **only if every applicable exact-SHA gate and authorization is independently established**. Verify the actual production SHA, behavior, persistence, reconciliation, and QA receipt before closure.
+- Read any file. Reproduce the failure. Edit code and tests. Run tests.
+- Create a branch from `main`, commit, push, and open or update the pull request.
+- This covers Class A and Class B work:
+  - **Class A:** reliability, with no effect on any probability.
+  - **Class B:** routing, data loading, saving, settlement and reconciliation.
 
-Do not ask “Want me to proceed?” while a pre-authorized step remains possible. If a tool is unavailable, record the exact blocker and continue independent authorized work. Do not claim chat itself continues executing after a turn; unattended work requires deployed, governed workers or scheduled workflows.
+## Not yours
 
-## HOLD: not pre-authorized by this document
+Stop at the pull request. The owner or Claude does these:
 
-- Class B probability-adjacent, agent instruction/trust-root, identity, routing, workflow permissions, release-control or protected-configuration changes: implementation and tests may be staged, **but adoption/merge/deploy requires independently governed review and authorization**.
-- Class C probability-producing model, calibration, thresholds, fitted artifacts, qualification or lower-bound changes: discovery, challenger, replay and validation may be staged, **never silently promote**.
-- Do not create/rotate/expose secrets, weaken authentication/RLS/branch protection, bypass CODEOWNER or Security/QA/Release, self-approve (including using the same principal through a different tool), or write directly to protected main.
-- Never deploy if production security or release authorization is missing. Unknown identity, provenance, lease, receipts or independent approvals fail closed.
-- Never place bets or orders, or substitute odds, predictions, narratives, LLM estimates or stale scores for a governed fitted sporting probability. Exactly one approved specialist controls each probability row.
+- Merge a PR, or turn on auto-merge.
+- Deploy, or change anything on Render.
+- Write to Supabase, or apply a migration. A migration file inside a PR is fine.
+- Add, read out or change a secret.
 
-## Outcome contract
+Two kinds of change have extra limits:
 
-**`DIAGNOSED_NOT_FIXED` is non-success**, never a closure label. Use one incident disposition: `FIXED_AND_VERIFIED`, `PR_CREATED`, `EXPERIMENT_CREATED`, `DUPLICATE`, `NOT_REPRODUCIBLE`, `BLOCKED_WITH_EXACT_REASON`, or `DEFERRED_WITH_JUSTIFICATION`.
+- **Class C** (model math, fitted artifacts, calibration, thresholds, lower bounds): draft PR only, with replay evidence against the current model. It stays open for review.
+- **Protected files** (`.github/`, `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `render.yaml`, and the paths in `.github/morning-green-protected-paths.txt`): draft PR only, and only when the task names the file.
 
-`FIXED_AND_VERIFIED` requires root-cause/fix evidence, focused/negative/regression/adjacent tests, independent review/required approvals, authorized merged SHA, live production SHA/acceptance, persistence/reconciliation and independent QA. Otherwise retain incident owner, typed blocker, next permitted action and re-entry condition.
+## One writer per issue
 
-End every engineering turn with: **disposition; incident/owner; branch/PR/head SHA; tests and results; production verification state; blocker; next action**. Do not label reporting-only progress as a repair.
+Other agents work in this repo. The task should say whether the issue already has an open PR.
 
-## Immutable V17 boundaries
+- If it names one, work on that PR's branch.
+- If it says nothing and you can read GitHub, check before you edit.
+- If you can't check, write `Open PR check: not possible` in the PR.
+
+## Running tests
+
+Python 3.11. From the repo root:
+
+```bash
+python -m pip install -r artifacts/wow-engine/requirements.txt PyYAML openapi-spec-validator PyJWT pytest
+cd artifacts/wow-engine
+python -m pytest -q path/to/test_file.py
+```
+
+- Run every test command from `artifacts/wow-engine`.
+- To find the neighboring tests, search for the module you changed: `grep -rl "module_name" --include="test_*.py" .`
+- Some tests fetch live sources or need Postgres. If one fails only because the network or database is missing, report it as `CI_ENVIRONMENT_GAP` and leave it unchanged.
+- The full suite runs in GitHub. Run the touched and neighboring tests yourself.
+
+## Always true
 
 ```text
 custom_gpt_identity=WOW_BETTING_ENGINE
@@ -43,3 +62,11 @@ terminal_authority=V17_TERMINAL_REDUCER
 can_execute=false
 DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true
 ```
+
+- Never place, change or cancel a bet or market order.
+- Never put odds, recent results or your own estimate in place of a fitted-model probability. If the model has no answer, the row stays held.
+- Keep failure types distinct. `MODEL_UNAVAILABLE` means the fitted model itself is missing. It does not cover a crash, bad input or a network failure.
+
+## Other playbooks
+
+The `wow-engineering-*` and `wow-amrt-*` skills belong to the automated multi-agent worker. They split one repair across several roles and wait for handoffs. In a direct Codex task you do all the steps yourself, so use `wow-fix-it`.

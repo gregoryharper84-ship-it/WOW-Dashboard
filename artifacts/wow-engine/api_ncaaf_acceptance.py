@@ -35,6 +35,8 @@ from v17_synthetic_self_acceptance import run_v17_synthetic_self_acceptance
 from recommendation_ledger_api import install_recommendation_ledger_routes
 from team_event_request_runtime import install_team_event_request_routes
 from v17.core_intelligence_compounding_routes import install_compounding_intelligence_routes_read_only
+from v17.web_intelligence_fallback_routes import install_web_intelligence_fallback_routes
+from v17.web_intelligence_live_acceptance import run_web_research_self_acceptance
 from v17.core_intelligence_event_runtime import install_core_intelligence_event_routes
 from v17.core_intelligence_runtime import install_core_intelligence_routes
 from v17.spread_forward_shadow import warm_ncaaf_forward_context
@@ -95,10 +97,37 @@ def _spread_forward_warm_error_code(exc: Exception) -> str:
     return type(exc).__name__
 
 
+# The warm-status receipt is what the post-deploy canary polls, so a retry must
+# name its own cause instead of only reporting RETRYING. Only the exception class
+# name and a bounded identifier-shaped code are published; the exception message
+# is never exposed because it can carry connection strings.
+_SPREAD_FORWARD_WARM_ERROR_FIELD_MAX_LEN = 64
+_SPREAD_FORWARD_WARM_ERROR_FIELD_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-"
+)
+
+
+def _spread_forward_warm_error_field(value: object, fallback: str) -> str:
+    """Return a bounded identifier-shaped error field, or ``fallback``."""
+    text = str(value if value is not None else "").strip()
+    if not text or len(text) > _SPREAD_FORWARD_WARM_ERROR_FIELD_MAX_LEN:
+        return fallback
+    if any(character not in _SPREAD_FORWARD_WARM_ERROR_FIELD_CHARS for character in text):
+        return fallback
+    return text
+
+
+# Postgres emits SQLSTATE 57014 (query_canceled/statement_timeout) when the warm
+# loses a startup contention race. It is transient, not a deterministic contract
+# failure, so it may use the existing bounded retry (#2663/#2666). A persistent
+# 57014 still exhausts all attempts and ends FAILED.
+_SPREAD_FORWARD_TRANSIENT_DB_ERROR_CODES = frozenset({"PGRST002", "57014"})
+
+
 def _spread_forward_warm_failure_is_transient(exc: Exception) -> bool:
     return (
         type(exc).__name__ == "ReadTimeout"
-        or _spread_forward_warm_error_code(exc) == "PGRST002"
+        or _spread_forward_warm_error_code(exc) in _SPREAD_FORWARD_TRANSIENT_DB_ERROR_CODES
     )
 
 
@@ -220,6 +249,11 @@ if KALSHI_WEATHER_V2_ACTIVE:
 # operations become authoritative for v17 Action schemas. This keeps rollback to
 # WOW_V17_ACTIVE=0 atomic and does not duplicate scoring authority.
 if V17_ACTIVE:
+    # Research-only contingency. Never substitutes for any fitted specialist
+    # or changes the V17 terminal publication pathway.
+    install_web_intelligence_fallback_routes(
+        app, auth_dependency=base.market_api.prod._require_action_api_key,
+    )
     if not any(getattr(route, "path", None) == "/score-team-event" for route in app.router.routes):
         install_v17_team_event_routes(
             app,
@@ -454,6 +488,7 @@ async def _warm_ncaaf_spread_forward_context_after_startup() -> None:
     startup_delay_seconds = max(0, min(startup_delay_seconds, 300))
     retry_delays = (0.0, 15.0, 30.0)
     max_attempts = len(retry_delays)
+    retry_attribution: dict = {}
 
     _set_spread_forward_warm_state(
         "DELAYED" if startup_delay_seconds else "PENDING",
@@ -471,12 +506,15 @@ async def _warm_ncaaf_spread_forward_context_after_startup() -> None:
 
     for attempt, retry_delay in enumerate(retry_delays, start=1):
         if retry_delay:
+            # The backoff wait re-publishes RETRYING; carry the attributed cause of the
+            # failure that scheduled this retry so a polling canary can name it.
             _set_spread_forward_warm_state(
                 "RETRYING",
                 "SPREAD_FORWARD_CONTEXT_WARM_RETRYING",
                 attempt=attempt,
                 max_attempts=max_attempts,
                 retry_delay_seconds=retry_delay,
+                **retry_attribution,
             )
             await asyncio.sleep(retry_delay)
 
@@ -489,15 +527,24 @@ async def _warm_ncaaf_spread_forward_context_after_startup() -> None:
         try:
             receipt = await asyncio.to_thread(warm_ncaaf_forward_context, _db_client())
         except Exception as exc:  # noqa: BLE001
-            error_code = _spread_forward_warm_error_code(exc)
+            # Transience is classified on the raw code, so sanitizing the published
+            # fields below can never change retry behavior.
+            raw_error_code = _spread_forward_warm_error_code(exc)
             transient = _spread_forward_warm_failure_is_transient(exc)
             has_retry = transient and attempt < max_attempts
+            error_type = _spread_forward_warm_error_field(type(exc).__name__, "Exception")
+            error_code = _spread_forward_warm_error_field(raw_error_code, error_type)
+            retry_attribution = {
+                "error_type": error_type,
+                "error_code": error_code,
+                "transient": transient,
+            }
             _set_spread_forward_warm_state(
                 "RETRYING" if has_retry else "FAILED",
                 "SPREAD_FORWARD_CONTEXT_WARM_RETRYING" if has_retry else "SPREAD_FORWARD_CONTEXT_WARM_FAILED",
                 attempt=attempt,
                 max_attempts=max_attempts,
-                error_type=type(exc).__name__,
+                error_type=error_type,
                 error_code=error_code,
                 transient=transient,
             )
@@ -560,6 +607,18 @@ async def log_ncaaf_startup_readiness():
         await _run_ncaaf_startup_readiness_audit()
 
     task = asyncio.create_task(_delayed_readiness())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+@app.on_event("startup")
+async def schedule_web_intelligence_live_acceptance() -> None:
+    """Bounded one-shot authenticated research-only HTTP acceptance after startup."""
+    if not V17_ACTIVE:
+        return
+    task = asyncio.create_task(
+        run_web_research_self_acceptance(_v17_logger, delay_seconds=12)
+    )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
