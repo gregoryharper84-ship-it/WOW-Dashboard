@@ -8,10 +8,17 @@ One task is one bug. Take it from reproduction to a pull request that contains a
 
 The owner is usually away while you work. The steps below are already approved, so do them without asking.
 
+## Before you edit
+
+1. Read all of `CLAUDE.md`.
+2. If the bug is in a sport or market lane, find that lane's contract in `docs/wow/contracts/registry.yaml` and read it. `docs/wow/contracts/README.md` says which contracts still apply.
+3. Do the writer check below.
+4. Start a new branch from `main`. Record the branch name and the commit SHA you started from.
+
 ## Already approved
 
 - Read any file. Reproduce the failure. Edit code and tests. Run tests.
-- Create a branch from `main`, commit, push, and open or update the pull request.
+- Commit and push your own branch, and open its pull request.
 - This covers Class A and Class B work:
   - **Class A:** reliability, with no effect on any probability.
   - **Class B:** routing, data loading, saving, settlement and reconciliation.
@@ -32,11 +39,17 @@ Two kinds of change have extra limits:
 
 ## One writer per issue
 
-Other agents work in this repo. The task should say whether the issue already has an open PR.
+Other agents work in this repo. The task has a `Writer check` line.
 
-- If it names one, work on that PR's branch.
-- If it says nothing and you can read GitHub, check before you edit.
-- If you can't check, write `Open PR check: not possible` in the PR.
+| It says | Do this |
+|---|---|
+| `none found` | Go ahead. |
+| A PR or an active writer | Change nothing. Report `DUPLICATE` and name it. |
+| `not checked`, or the line is missing | Check GitHub yourself if you can. If you can't, change nothing and report `BLOCKED_WITH_EXACT_REASON: WRITER_CHECK_MISSING`. |
+
+- Always use your own new branch. Never push to another agent's branch, and never force-push.
+- If your branch name already exists, stop and report it.
+- Writer leases are issued only to the GitHub Actions workers. You can't get one, so never claim one. Your task is an owner source proposal under `docs/WOW_GOVERNANCE_V3_SINGLE_OWNER.md`: a new branch and a pull request, nothing more.
 
 ## Running tests
 

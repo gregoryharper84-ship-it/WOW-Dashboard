@@ -21,6 +21,8 @@ INVARIANTS = (
 )
 AGENTS_RULES = {
     "full_contract": "`CLAUDE.md` is the full contract and wins",
+    "read_contract": "Read all of `CLAUDE.md`",
+    "lane_contract": "docs/wow/contracts/registry.yaml",
     "no_merge": "Merge a PR, or turn on auto-merge",
     "no_deploy": "Deploy, or change anything on Render",
     "no_db_write": "Write to Supabase",
@@ -28,12 +30,18 @@ AGENTS_RULES = {
     "protected_draft": "draft PR only, and only when the task names the file",
     "class_c_draft": "Class C",
     "one_writer": "One writer per issue",
+    "writer_check_fails_closed": "change nothing and report `BLOCKED_WITH_EXACT_REASON: WRITER_CHECK_MISSING`",
+    "own_branch": "Never push to another agent's branch, and never force-push",
+    "no_claimed_lease": "never claim one",
     "no_substitute_probability": "Never put odds, recent results or your own estimate in place of a fitted-model probability",
     "typed_failures": "`MODEL_UNAVAILABLE`",
 }
 SKILL_RULES = {
     "attempt_required": "Diagnosis without a fix attempt is a failed task",
     "bounded": "three attempts",
+    "transient_once": "Run the same command once more",
+    "no_blind_rerun": "Don't rerun it unchanged",
+    "respect_refusal": "Don't try another route around a refusal",
     "red_first": "Watch it fail",
     "no_weaken": "Never delete, skip or loosen a test",
     "no_merge": "Do not merge",
@@ -56,6 +64,7 @@ def test_instruction_files_keep_every_rule():
     ("can_execute=false", "can_execute=true", "invariant:can_execute=false"),
     ("Merge a PR, or turn on auto-merge", "Nothing about merging", "agents:no_merge"),
     ("One writer per issue", "Many writers", "agents:one_writer"),
+    ("change nothing and report `BLOCKED", "go ahead and report `BLOCKED", "agents:writer_check_fails_closed"),
 ])
 def test_dropping_an_agents_rule_is_detected(old, new, expected):
     agents = AGENTS.read_text(encoding="utf-8").replace(old, new)
