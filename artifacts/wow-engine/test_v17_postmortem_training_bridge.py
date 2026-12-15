@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import pytest
 from v17.core_intelligence_compounding import ChallengerProposal
 from v17.postmortem_training_bridge import (
-    HANDOFF_SCHEMA_VERSION, attach_trainer_handoffs, build_postmortem_trainer_handoff,
+    HANDOFF_SCHEMA_VERSION, attach_trainer_handoffs, build_handoff_ledger_rows,
+    build_postmortem_trainer_handoff,
 )
 
 
@@ -12,7 +13,7 @@ def proposal(*, proposal_type="SPECIALIST_CHALLENGER",
              target_key="EVENT|NHL|OUTRIGHT_WINNER|UNKNOWN_STAT|NHL_EVENT_SPECIALIST",
              evidence_n=80, **overrides):
     row = {
-        "proposal_id": "proposal-1", "proposal_type": proposal_type,
+        "proposal_id": "00000000-0000-0000-0000-000000000001", "proposal_type": proposal_type,
         "trigger_source": "SPECIALIST_SCORECARD", "trigger_id": "scorecard-1",
         "target_key": target_key, "specialist_id": "NHL_EVENT_SPECIALIST",
         "sport": "NHL", "market_family": "OUTRIGHT_WINNER", "stat_type": None,
@@ -81,6 +82,27 @@ def test_prop_recalibration_routes_to_existing_refit_scheduler_not_duplicate_tra
     assert result["candidate_created"] is False
 
 
+@pytest.mark.parametrize("direction", ["UNKNOWN", "UNKNOWN_DIRECTION", ""])
+def test_prop_recalibration_rejects_unknown_or_missing_direction(direction):
+    row = proposal(
+        proposal_type="RECALIBRATION_CHALLENGER",
+        target_key=f"PROP|NBA|NBA|PROP|POINTS|NBA_POINTS_MODEL|ARTIFACT_1|CAL_1|{direction}",
+        sport=None, market_family=None, stat_type=None, specialist_id=None,
+    )
+    result = build_postmortem_trainer_handoff(row)
+    assert result["handoff_status"] == "HOLD"
+    assert result["code"] == "TRAINER_DIRECTION_COHORT_REQUIRED"
+
+
+def test_handoff_id_changes_when_an_immutable_proposal_revision_changes():
+    original = proposal()
+    low_evidence = proposal(evidence_n=10)
+    first = build_postmortem_trainer_handoff(original)
+    second = build_postmortem_trainer_handoff(low_evidence)
+    assert first["handoff_id"] != second["handoff_id"]
+    assert first["receipt_sha256"] != second["receipt_sha256"]
+
+
 def test_event_recalibration_is_held_until_role_aware_event_cohort_exists():
     row = proposal(proposal_type="RECALIBRATION_CHALLENGER",
         target_key="EVENT|NHL|NHL|OUTRIGHT_WINNER|WINNER|NHL_MODEL|ARTIFACT_1|CAL_1|HOME",
@@ -133,6 +155,17 @@ def test_explicit_route_fields_must_match_the_frozen_cohort():
     assert result["code"] == "TRAINER_PROPOSAL_COHORT_MISMATCH"
 
 
+def test_handoff_ledger_rows_are_append_only_receipt_payloads():
+    receipt = build_postmortem_trainer_handoff(proposal())
+    rows = build_handoff_ledger_rows([receipt])
+    assert len(rows) == 1
+    assert rows[0]["handoff_id"] == receipt["handoff_id"]
+    assert rows[0]["receipt_sha256"] == receipt["receipt_sha256"]
+    assert rows[0]["authority"] == "ADVISORY_ONLY"
+    assert rows[0]["can_execute"] is False
+    assert rows[0]["automatic_promotion"] is False
+
+
 def test_handoff_identity_is_deterministic_and_proposal_recipe_is_preserved():
     row = proposal()
     first, second = build_postmortem_trainer_handoff(row), build_postmortem_trainer_handoff(row)
@@ -175,10 +208,18 @@ def test_compounding_cycle_persists_handoff_in_existing_append_only_proposal_rec
     monkeypatch.setattr(compounding, "_candidate_promotion_evidence", lambda *_a, **_k: ([], []))
     db = _Db()
     result = compounding.run_compounding_memory_cycle(db, base_summary={"hypotheses": []})
-    stored = db.written["wow_intelligence_challenger_proposals"]["proposal-1"]
+    stored = db.written["wow_intelligence_challenger_proposals"]["00000000-0000-0000-0000-000000000001"]
     assert stored["recipe"]["trainer_handoff"]["handoff_status"] == "ROUTED"
+    ledger = db.written["wow_intelligence_trainer_handoffs"]
+    assert len(ledger) == 1
+    handoff_row = next(iter(ledger.values()))
+    assert handoff_row["proposal_id"] == "00000000-0000-0000-0000-000000000001"
+    assert handoff_row["handoff_status"] == "ROUTED"
+    assert handoff_row["receipt"]["candidate_created"] is False
+    assert result["trainer_handoff_ledger_write_attempt_n"] == 1
+    assert result["trainer_handoff_persistence_skip_n"] == 0
     assert result["trainer_handoff_n"] == 1
     assert result["trainer_handoff_ready_n"] == 1
     assert result["trainer_handoff_hold_n"] == 0
     assert result["can_execute"] is False
-    assert result["challenger_proposals"][0]["proposal_id"] == "proposal-1"
+    assert result["challenger_proposals"][0]["proposal_id"] == "00000000-0000-0000-0000-000000000001"

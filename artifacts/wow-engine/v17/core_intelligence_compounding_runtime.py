@@ -31,7 +31,7 @@ from v17.core_intelligence_compounding import (
     summarize_specialists,
 )
 from v17.core_intelligence_event_runtime import capture_settled_event_observations
-from v17.postmortem_training_bridge import attach_trainer_handoffs
+from v17.postmortem_training_bridge import attach_trainer_handoffs, build_handoff_ledger_rows
 from v17.core_intelligence_runtime import (
     capture_settled_prop_observations,
     intelligence_summary,
@@ -411,6 +411,10 @@ def run_compounding_memory_cycle(
             db, "wow_intelligence_challenger_proposals",
             proposal_rows, "proposal_id"
         ),
+        "trainer_handoffs": _upsert_append_only(
+            db, "wow_intelligence_trainer_handoffs",
+            build_handoff_ledger_rows(trainer_handoffs), "handoff_id"
+        ),
         "promotion_reviews": _upsert_append_only(
             db, "wow_intelligence_promotion_reviews",
             [r.as_dict() for r in promotion_reviews], "review_id"
@@ -434,6 +438,8 @@ def run_compounding_memory_cycle(
         "trainer_handoff_n": len(trainer_handoffs),
         "trainer_handoff_ready_n": trainer_handoff_ready_n,
         "trainer_handoff_hold_n": trainer_handoff_hold_n,
+        "trainer_handoff_ledger_write_attempt_n": persisted["trainer_handoffs"],
+        "trainer_handoff_persistence_skip_n": len(trainer_handoffs) - persisted["trainer_handoffs"],
         "trainer_handoffs": trainer_handoffs,
         "challenger_evaluation_n": len(challenger_evaluations),
         "promotion_review_n": len(promotion_reviews),

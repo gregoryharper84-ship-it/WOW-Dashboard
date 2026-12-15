@@ -8,13 +8,13 @@ Scope: additive, advisory-only integration
 
 The existing continuous-intelligence coordinator captures settled PROP/EVENT observations, forms Core Intelligence cohorts, produces challenger proposals, and persists those proposals in the append-only wow_intelligence_challenger_proposals ledger. The universal in-house trainer and candidate-only refit scheduler already exist.
 
-This change connects those systems without creating a new trainer, model, worker, schedule, database table, or approval authority:
+This change connects those systems without creating a new trainer, model, worker, schedule, or approval authority:
 
 1. Each generated challenger proposal receives a deterministic trainer_handoff object inside its existing JSON recipe.
 2. The handoff compiler maps exact Core Intelligence cohort identities to an existing trainer route, the existing refit scheduler, or the existing model-improvement experiment workflow.
 3. Unsupported, underspecified, low-sample, fixture-only, or unsafe proposals receive typed HOLDs.
 4. The continuous-intelligence cycle exposes routed/held handoff counts in its existing fourth-stage receipt.
-5. The existing append-only proposal table persists the handoff with the proposal; no migration or new table is introduced.
+5. A dedicated append-only trainer-handoff ledger persists receipts independently of the immutable proposal table. This makes handoffs durable even when the source proposal was recorded before this integration.
 
 ## Routing rules
 
@@ -49,7 +49,7 @@ From artifacts/wow-engine:
 - No source prediction or settlement mutation.
 - No candidate certification, promotion, publication or production probability change.
 - No wager execution.
-- No new source collection, credentials, spend, table, worker, schedule or release controller.
+- No new source collection, credentials, spend, worker, schedule or release controller. The one new table is a read/append-only research ledger.
 - can_execute=false; V17_TERMINAL_REDUCER remains the sole terminal authority.
 
 The umbrella issue #2164 remains open until genuine source-rights, frozen-data, actual fit, replay, independent review and any required production acceptance are separately evidenced.

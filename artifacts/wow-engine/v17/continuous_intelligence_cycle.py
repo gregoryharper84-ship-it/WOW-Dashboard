@@ -136,7 +136,8 @@ def run_continuous_intelligence_cycle(
             memory,
             ("observation_n", "market_scorecard_n", "signal_scorecard_n",
              "specialist_scorecard_n", "challenger_proposal_n", "trainer_handoff_n",
-             "trainer_handoff_ready_n", "trainer_handoff_hold_n"),
+             "trainer_handoff_ready_n", "trainer_handoff_hold_n", "trainer_handoff_ledger_write_attempt_n",
+             "trainer_handoff_persistence_skip_n"),
         ),
     )
     assert tuple(stage["stage"] for stage in stages) == STAGE_ORDER

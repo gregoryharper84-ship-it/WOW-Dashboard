@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from hashlib import sha256
 import json
 from typing import Any
+from uuid import UUID
 from v17.universal_inhouse_trainer import ADAPTER_STATUS, SUPPORTED_ROUTES, TRAINER_VERSION
 
 CAN_EXECUTE = False
@@ -58,10 +59,14 @@ def _receipt(p: Mapping[str, Any], *, status: str, kind: str, action: str,
              route: str | None = None, adapter: str | None = None,
              required: Sequence[str] = ()) -> dict[str, Any]:
     recipe = p.get("recipe") if isinstance(p.get("recipe"), Mapping) else {}
+    proposal_snapshot_sha256 = _hash(dict(p))
+    handoff_id = _hash([
+        HANDOFF_SCHEMA_VERSION, _text(p.get("proposal_id")), _text(p.get("target_key")),
+        status, kind, route, adapter, code, proposal_snapshot_sha256,
+    ])
     out = {
         "schema_version": HANDOFF_SCHEMA_VERSION,
-        "handoff_id": _hash([HANDOFF_SCHEMA_VERSION, _text(p.get("proposal_id")),
-                             _text(p.get("target_key")), kind, route]),
+        "handoff_id": handoff_id,
         "handoff_status": status, "code": code,
         "proposal_id": _text(p.get("proposal_id")), "trigger_source": _text(p.get("trigger_source")),
         "trigger_id": _text(p.get("trigger_id")), "proposal_type": _text(p.get("proposal_type")),
@@ -73,7 +78,8 @@ def _receipt(p: Mapping[str, Any], *, status: str, kind: str, action: str,
         "training_invoked": False, "candidate_created": False, "model_parameters_changed": False,
         "automatic_certification": False, "automatic_promotion": False,
         "probability_publishable": False, "can_execute": False,
-        "terminal_authority": TERMINAL_AUTHORITY, "proposal_snapshot_sha256": _hash(dict(p)),
+        "authority": "ADVISORY_ONLY", "terminal_authority": TERMINAL_AUTHORITY,
+        "proposal_snapshot_sha256": proposal_snapshot_sha256,
     }
     out["receipt_sha256"] = _hash(out)
     return out
@@ -90,6 +96,11 @@ def build_postmortem_trainer_handoff(
     if not all(_text(proposal.get(k)) for k in ("proposal_id", "trigger_id", "trigger_source", "proposal_type", "target_key")):
         return _receipt(proposal, status="HOLD", kind="NONE", action="REPAIR_PROPOSAL_IDENTITY",
                         code="TRAINER_PROPOSAL_IDENTITY_REQUIRED")
+    try:
+        UUID(_text(proposal.get("proposal_id")))
+    except (ValueError, TypeError, AttributeError):
+        return _receipt(proposal, status="HOLD", kind="NONE", action="REPAIR_PROPOSAL_UUID",
+                        code="TRAINER_PROPOSAL_ID_INVALID")
     safety = _safety_code(proposal)
     if safety:
         return _receipt(proposal, status="HOLD", kind="NONE", action="PRESERVE_GOVERNANCE", code=safety)
@@ -126,6 +137,12 @@ def build_postmortem_trainer_handoff(
             return _receipt(proposal, status="HOLD", kind="REFIT_SCHEDULER",
                             action="WAIT_FOR_ROLE_AWARE_EVENT_COHORT",
                             code="TRAINER_EVENT_ROLE_EVIDENCE_REQUIRED", identity=ident)
+        if (ident["market_family"] not in _PROP_FAMILIES
+                or ident["stat_type"] in {"", "UNKNOWN_STAT"}
+                or ident["direction"] not in _PROP_DIRECTIONS):
+            return _receipt(proposal, status="HOLD", kind="REFIT_SCHEDULER",
+                            action="REBUILD_EXACT_DIRECTION_SPECIFIC_REFIT_COHORT",
+                            code="TRAINER_DIRECTION_COHORT_REQUIRED", identity=ident)
         return _receipt(proposal, status="ROUTED", kind="REFIT_SCHEDULER",
                         action="RUN_EXISTING_REFIT_SCHEDULER_WITH_FROZEN_CHRONOLOGICAL_ROWS",
                         identity=ident, route=f'{ident["sport"]}.PROP.{ident["stat_type"]}',
@@ -199,6 +216,57 @@ def build_postmortem_trainer_handoff(
                     code="TRAINER_ADAPTER_EVIDENCE_GATED", identity=ident, route=route, adapter=adapter)
 
 
+def build_handoff_ledger_rows(handoffs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Flatten receipts for the dedicated immutable handoff ledger."""
+    rows: list[dict[str, Any]] = []
+    for receipt in handoffs:
+        proposal_id = _text(receipt.get("proposal_id"))
+        try:
+            UUID(proposal_id)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        identity = receipt.get("identity") if isinstance(receipt.get("identity"), Mapping) else {}
+        rows.append({
+            "handoff_id": receipt["handoff_id"],
+            "proposal_id": proposal_id,
+            "schema_version": receipt["schema_version"],
+            "handoff_status": receipt["handoff_status"],
+            "handoff_kind": receipt["handoff_kind"],
+            "code": receipt.get("code"),
+            "trigger_source": receipt["trigger_source"],
+            "trigger_id": receipt["trigger_id"],
+            "proposal_type": receipt["proposal_type"],
+            "target_key": receipt["target_key"],
+            "source_prediction_kind": identity.get("source_prediction_kind"),
+            "sport": identity.get("sport"),
+            "league": identity.get("league"),
+            "market_family": identity.get("market_family"),
+            "stat_type": identity.get("stat_type"),
+            "direction": identity.get("direction"),
+            "model_family": identity.get("model_family"),
+            "artifact_version": identity.get("artifact_version"),
+            "calibration_version": identity.get("calibration_version"),
+            "evidence_n": int(receipt["evidence_n"]),
+            "trainer_route": receipt.get("trainer_route"),
+            "trainer_adapter_status": receipt.get("trainer_adapter_status"),
+            "trainer_version": receipt.get("trainer_version"),
+            "next_action": receipt["next_action"],
+            "proposal_snapshot_sha256": receipt["proposal_snapshot_sha256"],
+            "receipt_sha256": receipt["receipt_sha256"],
+            "receipt": dict(receipt),
+            "authority": "ADVISORY_ONLY",
+            "can_execute": False,
+            "training_invoked": False,
+            "candidate_created": False,
+            "model_parameters_changed": False,
+            "automatic_certification": False,
+            "automatic_promotion": False,
+            "probability_publishable": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        })
+    return rows
+
+
 def attach_trainer_handoffs(proposals: Sequence[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Attach deterministic handoff receipts to existing append-only proposal recipes."""
     rows, handoffs = [], []
@@ -214,4 +282,5 @@ def attach_trainer_handoffs(proposals: Sequence[Any]) -> tuple[list[dict[str, An
 
 
 __all__ = ["CAN_EXECUTE", "HANDOFF_SCHEMA_VERSION", "MIN_TRAINER_EVIDENCE_N",
-           "attach_trainer_handoffs", "build_postmortem_trainer_handoff"]
+           "attach_trainer_handoffs", "build_handoff_ledger_rows",
+           "build_postmortem_trainer_handoff"]

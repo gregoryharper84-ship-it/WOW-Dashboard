@@ -20,7 +20,7 @@ def test_complete_cycle_captures_both_lanes_before_summary_and_compounding():
     summary = lambda *a, **k: (order.append("summary") or payload(observation_n=5, cohort_n=2, hypothesis_n=1, hypotheses=[{"hypothesis_id": "research-only"}]))
     memory = lambda *a, **k: (order.append("memory") or payload(
         observation_n=5, challenger_proposal_n=1,
-        trainer_handoff_n=1, trainer_handoff_ready_n=1, trainer_handoff_hold_n=0,
+        trainer_handoff_n=1, trainer_handoff_ready_n=1, trainer_handoff_hold_n=0,\n        trainer_handoff_ledger_write_attempt_n=1, trainer_handoff_persistence_skip_n=0,
     ))
 
     with patch(BASE + "capture_settled_prop_observations", side_effect=prop), \
@@ -38,6 +38,8 @@ def test_complete_cycle_captures_both_lanes_before_summary_and_compounding():
     assert result["stages"][3]["trainer_handoff_n"] == 1
     assert result["stages"][3]["trainer_handoff_ready_n"] == 1
     assert result["stages"][3]["trainer_handoff_hold_n"] == 0
+    assert result["stages"][3]["trainer_handoff_ledger_write_attempt_n"] == 1
+    assert result["stages"][3]["trainer_handoff_persistence_skip_n"] == 0
     assert result["can_execute"] is False
     assert result["automatic_promotion_allowed"] is False
     assert result["model_parameters_changed"] is False
