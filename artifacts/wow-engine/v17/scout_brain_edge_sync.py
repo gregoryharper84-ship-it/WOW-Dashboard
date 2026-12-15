@@ -95,14 +95,18 @@ def handoff_header(handoff: dict[str, Any]) -> dict[str, Any]:
     return header
 
 
-def source_artifact_sha256(input_path: str | None) -> str | None:
-    """Exact bytes of the local handoff artifact used for this persist attempt."""
+def file_sha256(input_path: str | None) -> str | None:
+    """SHA-256 of exact local file bytes (or None when unavailable)."""
     if not input_path:
         return None
     path = Path(input_path)
     if not path.is_file():
         return None
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+# Compatibility alias for older call sites/tests.
+source_artifact_sha256 = file_sha256
 
 
 def blocked_persist_receipt(
@@ -118,11 +122,19 @@ def blocked_persist_receipt(
     Preserves run/artifact provenance without BEGIN/APPEND writes. Resume must
     treat recovery_class=NOT_APPLICABLE as terminal for that source run and must
     not select it again. Transient failures that write no receipt remain retryable.
+
+    original_handoff_sha256 is the downloaded discovery payload before transport
+    sanitizer mutation (workflow-supplied). sanitized_handoff_sha256 is the local
+    file bytes actually presented to sync after sanitizer mutation.
     """
     research_run_id = header.get("research_run_id") or header.get("run_id")
     source_workflow_run_id = str(os.environ.get("SOURCE_RUN_ID") or "").strip() or None
     discovery_artifact_name = str(os.environ.get("ARTIFACT_NAME") or "").strip() or None
     discovery_artifact_id = str(os.environ.get("DISCOVERY_ARTIFACT_ID") or "").strip() or None
+    original_handoff_sha256 = (
+        str(os.environ.get("ORIGINAL_HANDOFF_SHA256") or "").strip() or None
+    )
+    sanitized_handoff_sha256 = file_sha256(input_path)
     return {
         "ok": False,
         "code": code,
@@ -132,7 +144,8 @@ def blocked_persist_receipt(
         "source_workflow_run_id": source_workflow_run_id,
         "discovery_artifact_name": discovery_artifact_name,
         "discovery_artifact_id": discovery_artifact_id,
-        "source_artifact_sha256": source_artifact_sha256(input_path),
+        "original_handoff_sha256": original_handoff_sha256,
+        "sanitized_handoff_sha256": sanitized_handoff_sha256,
         "source_status": handoff.get("status"),
         "candidate_count": 0,
         "changed_candidate_count": 0,
@@ -474,6 +487,21 @@ def sync(input_path: str, receipt_path: str) -> dict:
     receipt["uploaded_candidate_rows"] = finalized
     receipt["uploaded_evidence_rows"] = uploaded_evidence
     receipt["upload_requests"] = request_count
+    receipt["can_execute"] = False
+    receipt["terminal_authority"] = "V17_TERMINAL_REDUCER"
+    receipt["source_workflow_run_id"] = (
+        str(os.environ.get("SOURCE_RUN_ID") or "").strip() or None
+    )
+    receipt["discovery_artifact_name"] = (
+        str(os.environ.get("ARTIFACT_NAME") or "").strip() or None
+    )
+    receipt["discovery_artifact_id"] = (
+        str(os.environ.get("DISCOVERY_ARTIFACT_ID") or "").strip() or None
+    )
+    receipt["original_handoff_sha256"] = (
+        str(os.environ.get("ORIGINAL_HANDOFF_SHA256") or "").strip() or None
+    )
+    receipt["sanitized_handoff_sha256"] = file_sha256(input_path)
     if receipt.get("candidate_count") != finalized:
         raise RuntimeError("SCOUT_EDGE_PERSIST_RECEIPT_RECONCILIATION_FAILED")
     Path(receipt_path).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")

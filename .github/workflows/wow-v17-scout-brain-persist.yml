@@ -100,6 +100,7 @@ jobs:
           echo "No recoverable Scout discovery artifact exists for source run ${SOURCE_RUN_ID} (event '${source_event:-unknown}'); persistence failed closed rather than reporting success without fabricating a run." >> "$GITHUB_STEP_SUMMARY"
           exit 1
       - name: Download recoverable Scout handoff artifact
+        id: handoff
         if: steps.artifact.outputs.present == 'true'
         shell: bash
         env:
@@ -108,6 +109,10 @@ jobs:
         run: |
           gh run download "$SOURCE_RUN_ID" --name "$ARTIFACT_NAME" --dir "$RUNNER_TEMP/scout-brain"
           test -f "$RUNNER_TEMP/scout-brain/model-handoff.json"
+          # Immutable provenance of the downloaded discovery payload before
+          # transport sanitizer mutates the local file in place.
+          original_sha=$(sha256sum "$RUNNER_TEMP/scout-brain/model-handoff.json" | awk '{print $1}')
+          echo "original_sha=$original_sha" >> "$GITHUB_OUTPUT"
       - name: Bound persistence transport metadata
         if: steps.artifact.outputs.present == 'true'
         run: |
@@ -118,6 +123,7 @@ jobs:
         env:
           ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
           DISCOVERY_ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+          ORIGINAL_HANDOFF_SHA256: ${{ steps.handoff.outputs.original_sha }}
         run: |
           python -m v17.scout_brain_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \
@@ -127,6 +133,7 @@ jobs:
         env:
           ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
           DISCOVERY_ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+          ORIGINAL_HANDOFF_SHA256: ${{ steps.handoff.outputs.original_sha }}
         run: |
           python -m v17.scout_brain_edge_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \

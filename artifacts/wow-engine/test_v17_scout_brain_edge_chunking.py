@@ -399,6 +399,7 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
         "wow-v17-multiscout-wow-scout-mlb-discovery",
     )
     monkeypatch.setenv("DISCOVERY_ARTIFACT_ID", "987654321")
+    monkeypatch.setenv("ORIGINAL_HANDOFF_SHA256", "a" * 64)
     handoff_body = handoff(team=1, props=0, rows=1)
     handoff_body["source_blockers"] = [
         {"reason_code": "X", "detail": "y" * 2000}
@@ -406,7 +407,7 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
     src = tmp_path / "h.json"
     src.write_text(json.dumps(handoff_body))
     receipt_path = tmp_path / "r.json"
-    expected_sha = sync_mod.source_artifact_sha256(str(src))
+    sanitized_sha = sync_mod.file_sha256(str(src))
 
     with pytest.raises(RuntimeError, match="SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET"):
         sync_mod.sync(str(src), str(receipt_path))
@@ -421,8 +422,10 @@ def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorde
         "wow-v17-multiscout-wow-scout-mlb-discovery"
     )
     assert receipt["discovery_artifact_id"] == "987654321"
-    assert receipt["source_artifact_sha256"] == expected_sha
-    assert len(receipt["source_artifact_sha256"]) == 64
+    assert receipt["original_handoff_sha256"] == "a" * 64
+    assert receipt["sanitized_handoff_sha256"] == sanitized_sha
+    assert "source_artifact_sha256" not in receipt
+    assert len(receipt["sanitized_handoff_sha256"]) == 64
 
 
 def test_a_single_evidence_row_over_the_ceiling_still_makes_progress(tmp_path, recorder, monkeypatch):
