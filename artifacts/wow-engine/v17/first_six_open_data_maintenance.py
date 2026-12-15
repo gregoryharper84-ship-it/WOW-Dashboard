@@ -12,6 +12,7 @@ from typing import Any, Callable
 from fastapi import FastAPI, HTTPException
 
 from github_actions_oidc import scout_route_auth_dependency
+from v17.d1_candidate_dedupe import CANDIDATE_TABLE, register_candidate_row
 
 CAN_EXECUTE = False
 
@@ -252,15 +253,21 @@ def _persist_team_state_batch(db: Any, payload: dict[str, Any]) -> dict[str, Any
             ):
                 raise HTTPException(status_code=400, detail={"code":"TEAM_STATE_ARTIFACT_GOVERNANCE_INVALID","can_execute":False})
 
-    db.table(table).upsert(
-        rows,
-        on_conflict=on_conflict,
-        ignore_duplicates=True,
-    ).execute()
+    already_registered_n = 0
+    if table == CANDIDATE_TABLE:
+        for row in rows:
+            already_registered_n += register_candidate_row(db, row) != row.get("model_artifact_version")
+    else:
+        db.table(table).upsert(
+            rows,
+            on_conflict=on_conflict,
+            ignore_duplicates=True,
+        ).execute()
     return {
         "status":"PERSISTED",
         "table":table,
         "row_count":len(rows),
+        "already_registered_n":already_registered_n,
         "automatic_certification":False,
         "automatic_promotion":False,
         "probability_publishable":False,
