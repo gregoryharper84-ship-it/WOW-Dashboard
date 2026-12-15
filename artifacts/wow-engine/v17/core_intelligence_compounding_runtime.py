@@ -31,6 +31,7 @@ from v17.core_intelligence_compounding import (
     summarize_specialists,
 )
 from v17.core_intelligence_event_runtime import capture_settled_event_observations
+from v17.postmortem_training_bridge import attach_trainer_handoffs
 from v17.core_intelligence_runtime import (
     capture_settled_prop_observations,
     intelligence_summary,
@@ -378,6 +379,11 @@ def run_compounding_memory_cycle(
         market_scorecards=market_scorecards,
         specialist_scorecards=specialist_scorecards,
     )
+    # Attach deterministic handoffs to existing append-only proposal recipes.
+    # A routed handoff is not a trained candidate or a promotion decision.
+    proposal_rows, trainer_handoffs = attach_trainer_handoffs(proposals)
+    trainer_handoff_ready_n = sum(row.get("handoff_status") == "ROUTED" for row in trainer_handoffs)
+    trainer_handoff_hold_n = sum(row.get("handoff_status") == "HOLD" for row in trainer_handoffs)
     promotion_reviews, challenger_evaluations = _candidate_promotion_evidence(db)
 
     persisted = {
@@ -403,7 +409,7 @@ def run_compounding_memory_cycle(
         ),
         "challenger_proposals": _upsert_append_only(
             db, "wow_intelligence_challenger_proposals",
-            [r.as_dict() for r in proposals], "proposal_id"
+            proposal_rows, "proposal_id"
         ),
         "promotion_reviews": _upsert_append_only(
             db, "wow_intelligence_promotion_reviews",
@@ -425,13 +431,17 @@ def run_compounding_memory_cycle(
         "signal_scorecard_n": len(signal_scorecards),
         "specialist_scorecard_n": len(specialist_scorecards),
         "challenger_proposal_n": len(proposals),
+        "trainer_handoff_n": len(trainer_handoffs),
+        "trainer_handoff_ready_n": trainer_handoff_ready_n,
+        "trainer_handoff_hold_n": trainer_handoff_hold_n,
+        "trainer_handoffs": trainer_handoffs,
         "challenger_evaluation_n": len(challenger_evaluations),
         "promotion_review_n": len(promotion_reviews),
         "promotion_eligible_n": sum(1 for row in promotion_reviews if row.eligible_for_governed_review),
         "persisted": persisted,
         "market_scorecards": [r.as_dict() for r in market_scorecards],
         "specialist_scorecards": [r.as_dict() for r in specialist_scorecards],
-        "challenger_proposals": [r.as_dict() for r in proposals],
+        "challenger_proposals": proposal_rows,
         "promotion_reviews": [r.as_dict() for r in promotion_reviews],
     }
 

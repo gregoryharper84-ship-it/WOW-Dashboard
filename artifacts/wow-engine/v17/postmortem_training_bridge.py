@@ -1,0 +1,217 @@
+"""Advisory bridge from verified postmortem proposals to existing V17 research lanes."""
+from __future__ import annotations
+from collections.abc import Mapping, Sequence
+from hashlib import sha256
+import json
+from typing import Any
+from v17.universal_inhouse_trainer import ADAPTER_STATUS, SUPPORTED_ROUTES, TRAINER_VERSION
+
+CAN_EXECUTE = False
+HANDOFF_SCHEMA_VERSION = "WOW17_POSTMORTEM_TRAINER_HANDOFF_V1"
+MIN_TRAINER_EVIDENCE_N = 30
+MIN_EXPERIMENT_EVIDENCE_N = 15
+TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
+_PROP_FAMILIES = {"PROP", "PLAYER_PROP", "PLAYER_PROPS"}
+_EVENT_FAMILIES = {"OUTRIGHT_WINNER", "TEAM_EVENT_WINNER", "MONEYLINE", "WINNER"}
+_PROP_DIRECTIONS = {"MORE", "LESS", "OVER", "UNDER", "YES_MORE", "YES_LESS"}
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _hash(value: Any) -> str:
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _identity(target_key: Any) -> dict[str, str] | None:
+    p = [_text(x).upper() for x in _text(target_key).split("|")]
+    if len(p) == 5:
+        kind, sport, family, stat, specialist = p
+        league, model, artifact, calibrator, direction = "", specialist, "", "", ""
+    elif len(p) == 9:
+        kind, sport, league, family, stat, model, artifact, calibrator, direction = p
+    else:
+        return None
+    if kind not in {"PROP", "EVENT"} or not sport or sport == "UNKNOWN_SPORT":
+        return None
+    if family in {"", "UNKNOWN_MARKET"} or model in {"", "UNKNOWN_MODEL", "UNKNOWN_SPECIALIST"}:
+        return None
+    return dict(source_prediction_kind=kind, sport=sport, league=league, market_family=family,
+                stat_type=stat, model_family=model, artifact_version=artifact,
+                calibration_version=calibrator, direction=direction)
+
+
+def _safety_code(p: Mapping[str, Any]) -> str | None:
+    if p.get("authority") != "ADVISORY_ONLY":
+        return "TRAINER_PROPOSAL_AUTHORITY_INVALID"
+    for field in ("can_execute", "automatic_certification", "automatic_promotion", "probability_publishable"):
+        if p.get(field) is not False:
+            return "TRAINER_PROPOSAL_SAFETY_INVALID"
+    if "automatic_promotion_allowed" in p and p.get("automatic_promotion_allowed") is not False:
+        return "TRAINER_PROPOSAL_SAFETY_INVALID"
+    return None
+
+
+def _receipt(p: Mapping[str, Any], *, status: str, kind: str, action: str,
+             code: str | None = None, identity: Mapping[str, str] | None = None,
+             route: str | None = None, adapter: str | None = None,
+             required: Sequence[str] = ()) -> dict[str, Any]:
+    recipe = p.get("recipe") if isinstance(p.get("recipe"), Mapping) else {}
+    out = {
+        "schema_version": HANDOFF_SCHEMA_VERSION,
+        "handoff_id": _hash([HANDOFF_SCHEMA_VERSION, _text(p.get("proposal_id")),
+                             _text(p.get("target_key")), kind, route]),
+        "handoff_status": status, "code": code,
+        "proposal_id": _text(p.get("proposal_id")), "trigger_source": _text(p.get("trigger_source")),
+        "trigger_id": _text(p.get("trigger_id")), "proposal_type": _text(p.get("proposal_type")),
+        "target_key": _text(p.get("target_key")), "evidence_n": p.get("evidence_n"),
+        "identity": dict(identity or {}), "handoff_kind": kind,
+        "trainer_version": TRAINER_VERSION if kind == "UNIVERSAL_INHOUSE_TRAINER" else None,
+        "trainer_route": route, "trainer_adapter_status": adapter, "next_action": action,
+        "proposal_recipe": dict(recipe), "required_inputs": list(required),
+        "training_invoked": False, "candidate_created": False, "model_parameters_changed": False,
+        "automatic_certification": False, "automatic_promotion": False,
+        "probability_publishable": False, "can_execute": False,
+        "terminal_authority": TERMINAL_AUTHORITY, "proposal_snapshot_sha256": _hash(dict(p)),
+    }
+    out["receipt_sha256"] = _hash(out)
+    return out
+
+
+def build_postmortem_trainer_handoff(
+    proposal: Mapping[str, Any], *, min_trainer_evidence_n: int = MIN_TRAINER_EVIDENCE_N,
+    min_experiment_evidence_n: int = MIN_EXPERIMENT_EVIDENCE_N,
+) -> dict[str, Any]:
+    """Route exact, sufficiently supported proposals or return a typed HOLD."""
+    if not isinstance(proposal, Mapping):
+        proposal = {}
+    ptype, target, n = _text(proposal.get("proposal_type")), _text(proposal.get("target_key")), proposal.get("evidence_n")
+    if not all(_text(proposal.get(k)) for k in ("proposal_id", "trigger_id", "trigger_source", "proposal_type", "target_key")):
+        return _receipt(proposal, status="HOLD", kind="NONE", action="REPAIR_PROPOSAL_IDENTITY",
+                        code="TRAINER_PROPOSAL_IDENTITY_REQUIRED")
+    safety = _safety_code(proposal)
+    if safety:
+        return _receipt(proposal, status="HOLD", kind="NONE", action="PRESERVE_GOVERNANCE", code=safety)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        return _receipt(proposal, status="HOLD", kind="NONE", action="REBUILD_EVIDENCE_DENOMINATOR",
+                        code="TRAINER_EVIDENCE_COUNT_INVALID")
+
+    if ptype in {"SIGNAL_REWEIGHT_OR_ABLATION_CHALLENGER", "MARKET_PRIOR_OR_TIMING_CHALLENGER"}:
+        if n < min_experiment_evidence_n:
+            return _receipt(proposal, status="HOLD", kind="MODEL_IMPROVEMENT_EXPERIMENT",
+                            action="COLLECT_MORE_INDEPENDENT_OBSERVATIONS", code="TRAINER_EVIDENCE_FLOOR_NOT_MET")
+        return _receipt(proposal, status="ROUTED", kind="MODEL_IMPROVEMENT_EXPERIMENT",
+                        action="BUILD_EXPERIMENT_ONLY_ABLATION_OR_MARKET_TIMING_CHALLENGER",
+                        required=("EXACT_HYPOTHESIS_AND_SOURCE_PROPOSAL", "FROZEN_PREGAME_FEATURE_PROVENANCE",
+                                  "EVENT_GROUPED_CHRONOLOGICAL_HOLDOUT", "PAIRED_CHAMPION_CHALLENGER_METRICS",
+                                  "COUNTEREXAMPLES_AND_REGRESSION_REPORT"))
+
+    ident = _identity(target)
+    if ident is None:
+        return _receipt(proposal, status="HOLD", kind="NONE", action="REBUILD_EXACT_COHORT_IDENTITY",
+                        code="TRAINER_TARGET_COHORT_INVALID")
+    for field in ("sport", "market_family", "stat_type"):
+        given, derived = _text(proposal.get(field)).upper(), ident.get(field, "")
+        if given and given not in {derived, "UNKNOWN_STAT"}:
+            return _receipt(proposal, status="HOLD", kind="NONE", action="RECONCILE_COHORT_IDENTITY",
+                            code="TRAINER_PROPOSAL_COHORT_MISMATCH", identity=ident)
+
+    if ptype == "RECALIBRATION_CHALLENGER":
+        if n < min_trainer_evidence_n:
+            return _receipt(proposal, status="HOLD", kind="REFIT_SCHEDULER",
+                            action="COLLECT_MORE_INDEPENDENT_OBSERVATIONS",
+                            code="TRAINER_EVIDENCE_FLOOR_NOT_MET", identity=ident)
+        if ident["source_prediction_kind"] != "PROP":
+            return _receipt(proposal, status="HOLD", kind="REFIT_SCHEDULER",
+                            action="WAIT_FOR_ROLE_AWARE_EVENT_COHORT",
+                            code="TRAINER_EVENT_ROLE_EVIDENCE_REQUIRED", identity=ident)
+        return _receipt(proposal, status="ROUTED", kind="REFIT_SCHEDULER",
+                        action="RUN_EXISTING_REFIT_SCHEDULER_WITH_FROZEN_CHRONOLOGICAL_ROWS",
+                        identity=ident, route=f'{ident["sport"]}.PROP.{ident["stat_type"]}',
+                        required=("IMMUTABLE_PREGAME_FORECAST_RECEIPTS", "INDEPENDENT_OFFICIAL_SETTLEMENT_RECEIPTS",
+                                  "EXACT_DIRECTION_AND_COHORT_MATCH", "AT_LEAST_50_MATURED_UNIQUE_FIT_EVENTS",
+                                  "EVENT_GROUPED_CHRONOLOGICAL_DIAGNOSTIC_HOLDOUT", "EXACT_DATASET_AND_CODE_DIGESTS"))
+
+    if ptype not in {"SPECIALIST_CHALLENGER", "MODEL_FEATURE_CHALLENGER"}:
+        return _receipt(proposal, status="HOLD", kind="NONE", action="ROUTE_TO_TYPED_RESEARCH_OWNER",
+                        code="TRAINER_PROPOSAL_TYPE_UNSUPPORTED", identity=ident)
+    if n < min_trainer_evidence_n:
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="COLLECT_MORE_INDEPENDENT_OBSERVATIONS",
+                        code="TRAINER_EVIDENCE_FLOOR_NOT_MET", identity=ident)
+    if ident["source_prediction_kind"] == "EVENT" and ptype != "SPECIALIST_CHALLENGER":
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="WAIT_FOR_ROLE_AWARE_EVENT_COHORT",
+                        code="TRAINER_EVENT_ROLE_EVIDENCE_REQUIRED", identity=ident)
+    if ident["source_prediction_kind"] == "PROP" and not ident.get("direction"):
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="SPLIT_MORE_AND_LESS_INTO_SEPARATE_COHORTS",
+                        code="TRAINER_DIRECTION_COHORT_REQUIRED", identity=ident)
+
+    if ident["source_prediction_kind"] == "EVENT":
+        if ident["market_family"] not in _EVENT_FAMILIES:
+            return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                            action="REPAIR_EVENT_MARKET_FAMILY",
+                            code="TRAINER_EVENT_MARKET_FAMILY_UNSUPPORTED", identity=ident)
+        route = f'{ident["sport"]}.TEAM_EVENT.WINNER'
+    else:
+        if ident["market_family"] not in _PROP_FAMILIES:
+            return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                            action="REPAIR_PROP_MARKET_FAMILY",
+                            code="TRAINER_PROP_MARKET_FAMILY_UNSUPPORTED", identity=ident)
+        if ident["stat_type"] in {"", "UNKNOWN_STAT"} or ident["direction"] not in _PROP_DIRECTIONS:
+            return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                            action="REPAIR_PROP_STAT_OR_DIRECTION",
+                            code="TRAINER_DIRECTION_COHORT_REQUIRED", identity=ident)
+        route = f'{ident["sport"]}.PROP.{ident["stat_type"]}'
+
+    if tuple(route.split(".")) not in SUPPORTED_ROUTES:
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="WAIT_FOR_SUPPORTED_TRAINER_ADAPTER", code="TRAINER_ROUTE_UNSUPPORTED",
+                        identity=ident, route=route, adapter="UNSUPPORTED")
+    adapter = ADAPTER_STATUS.get(route, "UNSUPPORTED")
+    if "NO_FITTED_LANE" in adapter:
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="WAIT_FOR_FITTED_SPORT_LANE", code="TRAINER_SPORT_LANE_NOT_BUILT",
+                        identity=ident, route=route, adapter=adapter)
+    if "MAINTENANCE_LANE" in adapter:
+        return _receipt(proposal, status="ROUTED", kind="EXISTING_MAINTENANCE_LANE",
+                        action="DELEGATE_TO_EXISTING_MAINTENANCE_LANE", identity=ident, route=route,
+                        adapter=adapter, required=("EXISTING_MAINTENANCE_LANE_RECEIPT",
+                        "EXACT_FROZEN_PREGAME_DATASET_MANIFEST", "INDEPENDENT_SOURCE_RIGHTS_RECEIPT",
+                        "OFFICIAL_SETTLEMENT_RECEIPTS"))
+    if "FIXTURE" in adapter:
+        return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="REPLACE_FIXTURE_WITH_AUTHORIZED_REAL_TRAINING_CORPUS",
+                        code="TRAINER_FIXTURE_ONLY_ADAPTER", identity=ident, route=route, adapter=adapter)
+    if adapter == "NATIVE_FACTORY_RECIPE" or "EMPIRICAL_FIXED_WINDOW" in adapter:
+        return _receipt(proposal, status="ROUTED", kind="UNIVERSAL_INHOUSE_TRAINER",
+                        action="RUN_EXISTING_TRAINER_WITH_PINNED_REAL_CORPUS_AND_AUTHORIZED_DB",
+                        identity=ident, route=route, adapter=adapter,
+                        required=("EXACT_FROZEN_PREGAME_DATASET_MANIFEST", "INDEPENDENT_SOURCE_RIGHTS_RECEIPT",
+                                  "OFFICIAL_EVENT_AND_SETTLEMENT_RECEIPTS", "EXACT_TRAINING_CODE_SHA",
+                                  "EVENT_GROUPED_CHRONOLOGICAL_TRAIN_CAL_HOLDOUT",
+                                  "PAIRED_CHAMPION_CHALLENGER_BRIER_AND_LOG_LOSS",
+                                  "CALIBRATION_AND_LOWER_BOUND_RELIABILITY", "COUNTEREXAMPLES_AND_NONREGRESSION_REPORT"))
+    return _receipt(proposal, status="HOLD", kind="UNIVERSAL_INHOUSE_TRAINER",
+                    action="COMPLETE_ADAPTER_EVIDENCE_BEFORE_TRAINING",
+                    code="TRAINER_ADAPTER_EVIDENCE_GATED", identity=ident, route=route, adapter=adapter)
+
+
+def attach_trainer_handoffs(proposals: Sequence[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Attach deterministic handoff receipts to existing append-only proposal recipes."""
+    rows, handoffs = [], []
+    for item in proposals:
+        row = item.as_dict() if hasattr(item, "as_dict") and callable(item.as_dict) else dict(item) if isinstance(item, Mapping) else {}
+        handoff = build_postmortem_trainer_handoff(row)
+        recipe = dict(row.get("recipe") or {}) if isinstance(row.get("recipe"), Mapping) else {}
+        recipe["trainer_handoff"] = handoff
+        row["recipe"] = recipe
+        rows.append(row)
+        handoffs.append(handoff)
+    return rows, handoffs
+
+
+__all__ = ["CAN_EXECUTE", "HANDOFF_SCHEMA_VERSION", "MIN_TRAINER_EVIDENCE_N",
+           "attach_trainer_handoffs", "build_postmortem_trainer_handoff"]
