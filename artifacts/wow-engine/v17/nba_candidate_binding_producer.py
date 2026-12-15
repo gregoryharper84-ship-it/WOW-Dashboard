@@ -30,9 +30,17 @@ NBA only, which is the only lane with a candidate-bound certification replay.
 
 from __future__ import annotations
 
+from datetime import date
 from hashlib import sha256
 import json
 from typing import Any, Mapping
+
+from basketball_team_event_specialist import (
+    FEATURE_NAMES,
+    FEATURE_SCHEMA_VERSION,
+    TrainingGame,
+    build_pregame_features,
+)
 
 from basketball_specialist_pipeline import (
     TRAINING_CODE_FILES,
@@ -87,6 +95,98 @@ def _is_sha256(value: Any) -> bool:
 def _sha256_sorted(payload: Mapping[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _rebuild_w3std_feature_rows(
+    games: list[dict[str, Any]],
+    persisted_features: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Rebuild W3STD features from the exact fit-window games.
+
+    The shared feature table is populated by the all-history maintenance replay.
+    Its row timestamp is useful metadata, but its feature values are not the
+    values used by the W3STD fit. Recompute with the same builder used by
+    fit_and_persist, preserving only the existing as_of metadata.
+    """
+    metadata_by_id: dict[str, Mapping[str, Any]] = {}
+    for row in persisted_features:
+        game_id = _text(row.get("game_id"))
+        if not game_id:
+            raise ValueError("CANDIDATE_CORPUS_FEATURE_ID_MISSING")
+        if game_id in metadata_by_id:
+            raise ValueError("CANDIDATE_CORPUS_DUPLICATE_FEATURE_IDS")
+        metadata_by_id[game_id] = row
+
+    training_games: list[TrainingGame] = []
+    for row in games:
+        try:
+            game_id = _text(row.get("game_id"))
+            home_team_id = _text(row.get("home_team_id"))
+            away_team_id = _text(row.get("away_team_id"))
+            if not game_id or not home_team_id or not away_team_id:
+                raise ValueError("missing canonical game identity")
+            training_games.append(
+                TrainingGame(
+                    game_id=game_id,
+                    sport=SUPPORTED_SPORT,
+                    season=int(row.get("season") or 0),
+                    game_date=date.fromisoformat(_text(row.get("game_date"))[:10]),
+                    home_team_id=home_team_id,
+                    away_team_id=away_team_id,
+                    home_score=int(row.get("home_score")),
+                    away_score=int(row.get("away_score")),
+                    source_provider=_text(row.get("source_provider")).upper()
+                    or "SPORTSDATAVERSE_ESPN",
+                )
+            )
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("CANDIDATE_CORPUS_GAME_ROW_INVALID") from None
+
+    generated = build_pregame_features(training_games, SUPPORTED_SPORT)
+    rebuilt: list[dict[str, Any]] = []
+    for feature in generated:
+        metadata = metadata_by_id.get(feature.game_id)
+        if metadata is None:
+            raise ValueError("CANDIDATE_CORPUS_FEATURE_METADATA_MISSING")
+        as_of = _text(metadata.get("as_of"))
+        if not as_of or as_of[:10] != feature.game_date.isoformat():
+            raise ValueError("CANDIDATE_CORPUS_FEATURE_AS_OF_INVALID")
+        if len(feature.values) != len(FEATURE_NAMES):
+            raise ValueError("CANDIDATE_CORPUS_FEATURE_SHAPE_INVALID")
+
+        values = {
+            name: float(value)
+            for name, value in zip(FEATURE_NAMES, feature.values)
+        }
+        payload = {
+            "sport": SUPPORTED_SPORT,
+            "game_id": feature.game_id,
+            "game_date": feature.game_date.isoformat(),
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "features": values,
+        }
+        rebuilt.append(
+            {
+                "game_id": feature.game_id,
+                "as_of": as_of,
+                "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                "home_games_prior": feature.home_games_prior,
+                "away_games_prior": feature.away_games_prior,
+                "home_win_rate_prior": values["home_win_rate_prior"],
+                "away_win_rate_prior": values["away_win_rate_prior"],
+                "home_point_diff_prior": values["home_point_diff_prior"],
+                "away_point_diff_prior": values["away_point_diff_prior"],
+                "home_rest_days": int(values["home_rest_days_capped"]),
+                "away_rest_days": int(values["away_rest_days_capped"]),
+                "home_back_to_back": bool(values["home_back_to_back"]),
+                "away_back_to_back": bool(values["away_back_to_back"]),
+                "feature_payload": payload,
+                "feature_payload_sha256": _sha256_sorted(payload),
+            }
+        )
+    return rebuilt
 
 
 def _training_code_manifest_matches(payload: Mapping[str, Any]) -> bool:
@@ -318,6 +418,8 @@ def _resolve(
         # Producer owns the approved-window binding fingerprint. Use the shared
         # #3015 W3STD_2024_2026 regime so provenance/replay observe one corpus.
         games, features = load_governed_corpus(db, fit_regime=NBA_STD_LAST3_SEASONS)
+        if NBA_STD_LAST3_SEASONS.tag in version:
+            features = _rebuild_w3std_feature_rows(games, features)
     except NbaFitCorpusError as exc:
         resolved["blockers"].append(exc.code)
         resolved["read_error"] = "NbaFitCorpusError"
@@ -325,7 +427,7 @@ def _resolve(
         return resolved
     except ValueError as exc:
         code = str(exc).strip() or "CANDIDATE_CORPUS_UNREADABLE"
-        if code == "CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME":
+        if code.startswith("CANDIDATE_CORPUS_"):
             resolved["blockers"].append(code)
         else:
             resolved["blockers"].append("CANDIDATE_CORPUS_UNREADABLE")
