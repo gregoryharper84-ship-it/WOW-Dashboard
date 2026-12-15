@@ -202,9 +202,12 @@ jobs:
           gh issue list \
             --repo "$GITHUB_REPOSITORY" \
             --state open \
-            --limit 200 \
-            --json number,title,body,state,updatedAt \
+            --limit 1000 \
+            --json number,title,body,state,updatedAt,labels \
             > "$RUNNER_TEMP/wow-open-issues.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-open-issues.json" > /dev/null || {
+            echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1;
+          }
           python artifacts/wow-engine/v17/engineering_dispatch_queue.py build \
             --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/wow-open-issues.json" \
@@ -400,7 +403,32 @@ jobs:
           echo "expires_at=$expires_at" >> "$GITHUB_OUTPUT"
           echo "worker_mode=RUNNING" >> "$GITHUB_OUTPUT"
 
+      - name: Classify exact restoration selection before provider authentication
+        id: selection
+        shell: bash
+        env:
+          TARGET_INCIDENT: ${{ inputs.target_incident }}
+          SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
+          SELECTED_ACCELERATION: ${{ steps.dispatch.outputs.acceleration }}
+        run: |
+          set -euo pipefail
+          # BEGIN_WOW_EMPTY_QUEUE_GUARD
+          if [[ -n "${SELECTED_INCIDENT:-}" ]]; then
+            echo 'mode=CHECK_TARGET' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -n "${TARGET_INCIDENT:-}" || -n "${SELECTED_ACCELERATION:-}" ]]; then
+            echo '::error::PROVIDER_WORKER_SELECTED_TARGET_MISMATCH'; exit 1
+          fi
+          packet=artifacts/wow-engine/v17/.agent-handoff/dispatch.json
+          if ! jq -e -s 'length == 1 and (.[0] | type == "object" and .can_execute == false and .terminal_authority == "V17_TERMINAL_REDUCER" and (.restoration | type == "object" and has("incident_id") and .incident_id == null and .severity == "NONE" and .state == "NONE") and (.acceleration | type == "object" and has("incident_id") and .incident_id == null and .severity == "NONE" and .state == "NONE"))' "$packet" >/dev/null; then
+            echo '::error::PROVIDER_WORKER_SELECTED_TARGET_INVALID'; exit 1
+          fi
+          echo 'mode=NO_ACTION' >> "$GITHUB_OUTPUT"
+          # END_WOW_EMPTY_QUEUE_GUARD
+
       - name: Verify Anthropic authentication
+        if: steps.selection.outputs.mode == 'CHECK_TARGET'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -412,19 +440,82 @@ jobs:
           fi
 
       - name: Recheck anthropic provider breaker under the global writer mutex
+        id: provider_admission
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_INCIDENT: ${{ inputs.target_incident }}
+          SELECTED_INCIDENT: ${{ steps.dispatch.outputs.restoration }}
+          SELECTION_MODE: ${{ steps.selection.outputs.mode }}
         run: |
           set -euo pipefail
           # This exact workflow owns the existing global single-writer lock.
           # Dispatcher-time provider health is never sufficient after queueing.
+          # A HELD admission is evidence about inference availability, not a
+          # reason to skip every remaining stage: route it, then run either the
+          # inference agents or the inference-free deterministic lane.
+          admission_receipt="$RUNNER_TEMP/wow-provider-admission.json"
+          if [[ "${SELECTION_MODE:-}" == "NO_ACTION" ]]; then
+            printf '%s\n' 'mode=NO_ACTION' 'admission_status=NOT_REQUIRED' 'blocked_by=' >> "$GITHUB_OUTPUT"
+            echo 'Verified empty restoration and acceleration queues: NO_ACTION.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "${SELECTION_MODE:-}" == "CHECK_TARGET" ]] || {
+            echo '::error::PROVIDER_WORKER_SELECTED_TARGET_INVALID'; exit 1;
+          }
+          # Cross-check the trusted dispatch output against the same packet
+          # consumed by the Lead agent before permitting any provider call.
+          packet_target=$(jq -er '.restoration.incident_id | select(type == "string" and test("^[1-9][0-9]*$"))' artifacts/wow-engine/v17/.agent-handoff/dispatch.json) || {
+            echo "::error::PROVIDER_WORKER_SELECTED_TARGET_INVALID"; exit 1;
+          }
+          [[ "$packet_target" == "$SELECTED_INCIDENT" ]] || {
+            echo "::error::PROVIDER_WORKER_SELECTED_TARGET_MISMATCH"; exit 1;
+          }
+          set +e
           python artifacts/wow-engine/v17/engineering_provider_worker_admission.py \
-            --provider anthropic --target-incident "${TARGET_INCIDENT:-}"
+            --provider anthropic --target-incident "${TARGET_INCIDENT:-}" --selected-incident "$SELECTED_INCIDENT" | tee "$admission_receipt"
+          admission_status=${PIPESTATUS[0]}
+          set -e
+          echo "admission_status=$admission_status" >> "$GITHUB_OUTPUT"
+          python artifacts/wow-engine/v17/engineering_inference_independence.py route \
+            --provider anthropic \
+            --admission "$admission_receipt" \
+            --dispatch artifacts/wow-engine/v17/.agent-handoff/dispatch.json \
+            --output artifacts/wow-engine/v17/.agent-handoff/inference-independence.json \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Deterministic repair lane (inference-free)
+        id: deterministic_survival
+        if: steps.provider_admission.outputs.mode == 'DETERMINISTIC_SURVIVAL'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Inference is provably unavailable for this run. Advance the exact
+          # dispatcher target deterministically: no provider call, no paid retry,
+          # no writer lease, no PR, no approval and no autonomous-cycle credit.
+          python artifacts/wow-engine/v17/engineering_dispatch_queue.py validate \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json
+          python artifacts/wow-engine/v17/engineering_dispatch_queue.py build \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
+            --issues "$RUNNER_TEMP/wow-open-issues.json" \
+            --output "$RUNNER_TEMP/wow-survival-queue.json" > /dev/null
+          {
+            echo "### WOW V17 deterministic repair lane"
+            echo "- inference_mode: DETERMINISTIC_SURVIVAL"
+            echo "- blocked_by: ${{ steps.provider_admission.outputs.blocked_by }}"
+            echo "- restoration_target: ${{ steps.dispatch.outputs.restoration || 'NONE' }}"
+            echo "- provider_invoked: false"
+            echo "- paid_retry_attempted: false"
+            echo "- writer_lease_granted: false"
+            echo "- autonomous_cycle_counted: false"
+            echo "- can_execute: false"
+            echo "- terminal_authority: V17_TERMINAL_REDUCER"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "lane=RAN" >> "$GITHUB_OUTPUT"
 
       - name: Engineering Lead agent
         id: lead_agent
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -445,6 +536,7 @@ jobs:
 
       - name: Normalize Lead dispatch
         id: lead
+        if: steps.lead_agent.outcome == 'success'
         shell: bash
         env:
           RESULT: ${{ steps.lead_agent.outputs.structured_output }}
@@ -468,7 +560,7 @@ jobs:
 
       - name: Acceleration evidence / triage agent
         id: acceleration_agent
-        if: steps.dispatch.outputs.acceleration != ''
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.dispatch.outputs.acceleration != ''
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -510,7 +602,7 @@ jobs:
 
       - name: Research / Root-Cause Triage agent
         id: triage_agent
-        if: steps.lead.outputs.action == 'REPAIR'
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.lead.outputs.action == 'REPAIR'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -568,7 +660,7 @@ jobs:
 
       - name: Specialist diagnostic subagent
         id: specialist_agent
-        if: steps.lead.outputs.action == 'REPAIR'
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.lead.outputs.action == 'REPAIR'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -697,6 +789,7 @@ jobs:
       - name: Implementation agent
         id: implementation_agent
         if: >-
+          steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' &&
           steps.mutation_gate.outputs.allowed == 'true' &&
           steps.triage.outputs.repairable == 'true' &&
           (steps.specialist.outputs.hypothesis == 'CONFIRMED' ||
@@ -801,7 +894,7 @@ jobs:
 
       - name: Independent Review agent
         id: review_agent
-        if: steps.impl.outputs.changed == 'true'
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -827,7 +920,7 @@ jobs:
 
       - name: System Architect agent
         id: architect_agent
-        if: steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true'
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.review.outputs.decision == 'PASS' && steps.review.outputs.architect == 'true'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -869,7 +962,7 @@ jobs:
 
       - name: QA Verification agent
         id: qa_agent
-        if: steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
+        if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true' && steps.regression.outputs.status == '0'
         uses: ./.github/actions/wow-claude-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -900,7 +993,7 @@ jobs:
           IMPLEMENTATION_HEAD_SHA: ${{ steps.impl.outputs.head_sha }}
           INCIDENT: ${{ steps.impl.outputs.incident }}
           RISK: ${{ steps.impl.outputs.risk }}
-          LEAD_ACTION: ${{ steps.lead.outputs.action }}
+          LEAD_ACTION: ${{ steps.lead.outputs.action || 'NOT_RUN' }}
           LEAD_INCIDENT: ${{ steps.lead.outputs.incident }}
           TRIAGE_REPAIRABLE: ${{ steps.triage.outputs.repairable }}
           TRIAGE_INCIDENT: ${{ steps.triage.outputs.incident }}
@@ -1126,10 +1219,22 @@ jobs:
               echo "revisit_trigger=$revisit"
             } >> "$GITHUB_OUTPUT"
           }
+          # #1021 (owner 2026-12-14): an incident-scoped refusal is recorded on
+          # the incident as `needs-owner`, which takes it out of AUTO selection
+          # until the owner removes the label (the authorized resolution).
+          hold_label() {
+            [[ "${INCIDENT:-}" =~ ^[1-9][0-9]*$ ]] || return 0
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$INCIDENT/labels" \
+              -f 'labels[]=needs-owner' > /dev/null 2>&1 \
+              || echo "::warning::AUTOMATION_HOLD_LABEL_NOT_APPLIED incident=$INCIDENT"
+          }
           fail() {
             plan "$1"
             echo "code=$1" >> "$GITHUB_OUTPUT"
             echo "delivery=FAILED" >> "$GITHUB_OUTPUT"
+            case "$1" in
+              ACTIONABLE_REPAIR_POLICY_BOUNDARY|ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE) hold_label ;;
+            esac
             echo "::error::$1: incident=${INCIDENT:-UNKNOWN}; $2"
             echo "Repair delivery: \`$1\` for ${INCIDENT:-UNKNOWN} ($2)." >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -1220,7 +1325,7 @@ jobs:
           RESTORATION: ${{ steps.dispatch.outputs.restoration }}
           ACCELERATION: ${{ steps.dispatch.outputs.acceleration }}
           QUEUE_DEPTH: ${{ steps.dispatch.outputs.queue_depth }}
-          LEAD_ACTION: ${{ steps.lead.outputs.action }}
+          LEAD_ACTION: ${{ steps.lead.outputs.action || 'NOT_RUN' }}
           DELIVERY: ${{ steps.delivery.outputs.delivery }}
           DELIVERY_CODE: ${{ steps.delivery.outputs.code }}
           DELIVERY_DISPOSITION: ${{ steps.delivery.outputs.disposition }}
@@ -1233,6 +1338,7 @@ jobs:
           WORKER_MODE: ${{ steps.safety.outputs.worker_mode }}
           JOB_STATUS: ${{ job.status }}
           LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+          INFERENCE_MODE: ${{ steps.provider_admission.outputs.mode }}
         run: |
           set -euo pipefail
           # A run that did not succeed must not leave a RUNNING heartbeat or hold
@@ -1247,6 +1353,19 @@ jobs:
             WORKER_MODE=SAFE_HOLD
             LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             LEASE_STATE=RELEASED_ON_FAILURE
+          fi
+          # A deterministic survival run is a completed, honest hold: it holds no
+          # inference lease and must not report RUNNING while the provider wall stands.
+          if [ "${INFERENCE_MODE:-}" = "DETERMINISTIC_SURVIVAL" ] && [ "$JOB_STATUS" = "success" ]; then
+            WORKER_MODE=SAFE_HOLD
+            LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            LEASE_STATE=RELEASED_ON_SURVIVAL
+          fi
+          if [ "${INFERENCE_MODE:-}" = "NO_ACTION" ] && [ "$JOB_STATUS" = "success" ]; then
+            WORKER_MODE=SAFE_HOLD
+            LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            LEASE_STATE=RELEASED_ON_NO_ACTION
+            LEAD_ACTION=NO_ACTION
           fi
           # A REPAIR whose delivery step did not report is itself a typed failure, never blank.
           if [ "${LEAD_ACTION:-}" = "REPAIR" ] && [ -z "${DELIVERY_CODE:-}" ]; then
@@ -1276,6 +1395,7 @@ jobs:
             --arg lease_state "$LEASE_STATE" \
             --arg lease_claimed_expires_at "$LEASE_CLAIMED_EXPIRES_AT" \
             --arg lease_group "${LEASE_GROUP:-GLOBAL}" \
+            --arg inference_mode "${INFERENCE_MODE:-UNVERIFIED}" \
             '{
               utc: $utc,
               workflow_run_id: $run_id,
@@ -1297,6 +1417,7 @@ jobs:
               lease_state: $lease_state,
               lease_claimed_expires_at: $lease_claimed_expires_at,
               lease_group: $lease_group,
+              inference_mode: $inference_mode,
               retry_dlq_state: "NONE",
               safe_hold_state: $worker_mode,
               duplicate_incident_created: false,
@@ -1320,6 +1441,7 @@ jobs:
           - worker_mode: ${WORKER_MODE:-SAFE_HOLD}
           - job_status: $JOB_STATUS
           - lease_state: $LEASE_STATE
+          - inference_mode: ${INFERENCE_MODE:-UNVERIFIED}
           - restoration_action: ${LEAD_ACTION:-NOT_RUN}
           - restoration_delivery: ${DELIVERY:-NOT_APPLICABLE}
           - restoration_delivery_code: ${DELIVERY_CODE:-NONE}
@@ -1446,6 +1568,8 @@ jobs:
             echo "- Repair delivery code: ${{ steps.delivery.outputs.code || 'NONE' }}"
             echo "- Repair disposition: ${{ steps.delivery.outputs.disposition || 'NOT_APPLICABLE' }}"
             echo "- provider: Anthropic/Claude"
+            echo "- inference mode: ${{ steps.provider_admission.outputs.mode || 'NOT_ROUTED' }}"
+            echo "- deterministic survival lane: ${{ steps.deterministic_survival.outputs.lane || 'NOT_RUN' }}"
             echo "- duplicate incident created: false"
             echo "- can_execute: false"
             echo "- terminal_authority: V17_TERMINAL_REDUCER"

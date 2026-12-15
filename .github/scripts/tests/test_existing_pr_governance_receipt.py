@@ -37,6 +37,7 @@ release_spec.loader.exec_module(release_checks)
 
 NOW = datetime(2026, 10, 18, 0, 0, tzinfo=timezone.utc)
 HEAD = "a" * 40
+BASE = "b" * 40
 REPOSITORY = verifier.CANONICAL_REPOSITORY
 REVIEWER = {"id": 9001, "login": "independent-reviewer"}
 ALLOWLIST = [REVIEWER]
@@ -567,6 +568,7 @@ def evidence(*, author=None, review_state="APPROVED", review_sha=HEAD):
             },
             "base": {
                 "ref": "main",
+                "sha": BASE,
                 "repo": {"full_name": REPOSITORY},
             },
         },
@@ -744,7 +746,7 @@ def automated_review_data(data=None, *, now=NOW):
                 "ref": "fix/issue-1806",
                 "repo": {"full_name": REPOSITORY},
             },
-            "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
+            "base": {"ref": "main", "sha": BASE, "repo": {"full_name": REPOSITORY}},
         },
         files=files,
         commit={
@@ -776,10 +778,11 @@ def automated_review_data(data=None, *, now=NOW):
             "event": "workflow_dispatch",
             "head_branch": "main",
             "repository": REPOSITORY,
-            "head_sha": "b" * 40,
+            "head_sha": BASE,
         },
         now=now,
     )
+    assert artifact["target"]["base_sha"] == BASE
     return artifact
 
 
@@ -791,7 +794,7 @@ SOURCE_REVIEW_RUN = {
     "path": source_review.WORKFLOW_PATH,
     "event": "workflow_dispatch",
     "head_branch": "main",
-    "head_sha": "b" * 40,
+    "head_sha": BASE,
     "repository": {"full_name": REPOSITORY},
     "head_repository": {"full_name": REPOSITORY},
     "status": "completed",

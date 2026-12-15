@@ -398,7 +398,7 @@ def test_nba_lineup_hook_emits_separate_injury_and_starter_blockers_while_produc
         return {"status": "COMPLETED", "tasks": [], "spend_usd": 0, "can_execute": False}
 
     monkeypatch.setattr("v17.native_research.runner.run_native_research", fake_run)
-    out = nba_lineup_research_after_maintenance(object(), event_api=SimpleNamespace(), now=NOW)
+    out = nba_lineup_research_after_maintenance(object(), intake_issues=(), event_api=SimpleNamespace(), now=NOW)
     assert out["producer_present"] is False and out["can_execute"] is False and out["spend_usd"] == 0
     codes = [b.blocker_code for b in seen["blockers"]]
     assert codes == list(NBA_LINEUP_BLOCKERS) == ["NBA_INJURY_REPORT_UNAVAILABLE", "NBA_LINEUP_EVIDENCE_SOURCE_MISSING"]
@@ -419,7 +419,7 @@ def test_nba_lineup_hook_stops_only_when_the_producer_declares_an_authorized_sou
 
     monkeypatch.setattr("v17.native_research.runner.run_native_research", must_not_run)
     api = SimpleNamespace(hydrate_nba_features=lambda r: {}, nba_lineup_source_authorized=True)
-    out = nba_lineup_research_after_maintenance(object(), event_api=api, now=NOW)
+    out = nba_lineup_research_after_maintenance(object(), intake_issues=(), event_api=api, now=NOW)
     assert out["status"] == "NO_RESEARCHABLE_BLOCKERS" and out["producer_present"] is True
     assert out["lineup_source_authorized"] is True and out["tasks"] == [] and out["can_execute"] is False
 
@@ -440,13 +440,13 @@ def test_nba_lineup_hook_keeps_researching_when_a_producer_has_no_authorized_sou
     api = SimpleNamespace(hydrate_nba_features=lambda r: {"status": "NBA_LINEUP_SOURCE_UNAVAILABLE"})
     if declared is not None:
         api.nba_lineup_source_authorized = declared
-    out = nba_lineup_research_after_maintenance(object(), event_api=api, now=NOW)
+    out = nba_lineup_research_after_maintenance(object(), intake_issues=(), event_api=api, now=NOW)
     assert out["producer_present"] is True and out["lineup_source_authorized"] is False
     assert [b.blocker_code for b in seen["blockers"]] == ["NBA_INJURY_REPORT_UNAVAILABLE",
                                                            "NBA_LINEUP_EVIDENCE_SOURCE_MISSING"]
     bound_tasks = [build_task(b) for b in seen["blockers"]]
     # Binding a producer is new evidence: the fingerprint changes, the task identity does not.
-    unbound = nba_lineup_research_after_maintenance(object(), event_api=None, now=NOW)
+    unbound = nba_lineup_research_after_maintenance(object(), intake_issues=(), event_api=None, now=NOW)
     assert unbound["producer_present"] is False
     unbound_tasks = [build_task(b) for b in seen["blockers"]]
     assert [t.task_id for t in bound_tasks] == [t.task_id for t in unbound_tasks]
@@ -461,7 +461,7 @@ def test_nba_lineup_hook_fingerprints_match_production_tasks(monkeypatch):
     seen = {}
     monkeypatch.setattr("v17.native_research.runner.run_native_research",
                         lambda store, blockers, **kw: seen.update(blockers=list(blockers)) or {"tasks": []})
-    nba_lineup_research_after_maintenance(object(), event_api=None, now=NOW)
+    nba_lineup_research_after_maintenance(object(), intake_issues=(), event_api=None, now=NOW)
     got = {b.blocker_code: build_task(b) for b in seen["blockers"]}
     assert {code: (t.task_id[:4], t.blocker_fingerprint) for code, t in got.items()} == {
         "NBA_INJURY_REPORT_UNAVAILABLE": ("26a3", "7b6833a446e3bd9c1f504705b56bff7d62b69d6519afde0f3b54d7d7a50b07b7"),
@@ -476,12 +476,12 @@ def test_nba_lineup_hook_deduplicates_daily_calls(monkeypatch):
     monkeypatch.setattr("v17.native_research.store.SupabaseResearchStore", lambda db: db)
     store = MemoryResearchStore()
     empty = {"https://raw.githubusercontent.com/robots.txt": (404,), "search:": (200, b'{"items": []}')}
-    first = nba_lineup_research_after_maintenance(store, now=NOW, fetcher=fetcher(FakeSession(empty)))
+    first = nba_lineup_research_after_maintenance(store, intake_issues=(), now=NOW, fetcher=fetcher(FakeSession(empty)))
     assert [t["decision"] for t in first["tasks"]] == ["NEW_TASK", "NEW_TASK"]
     assert {t["outcome"] for t in first["tasks"]} == {"NO_SOURCE_FOUND"}
     attempts = len(store.tables["wow_nre_research_attempts"])
     session = FakeSession(empty)
-    again = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(days=1), fetcher=fetcher(session))
+    again = nba_lineup_research_after_maintenance(store, intake_issues=(), now=NOW + timedelta(days=1), fetcher=fetcher(session))
     assert "NEW_TASK" not in [t["decision"] for t in again["tasks"]]
     assert len(store.tables["wow_nre_research_attempts"]) == attempts and session.calls == []
     assert again["spend_usd"] == 0 and again["paid_providers_used"] == []
@@ -726,3 +726,104 @@ def test_feed_discovery_queries_include_the_current_season():
                         owner="t")
     searches = [url for url, _ in session.calls if "/search/repositories" in url]
     assert searches and any("2026-27" in url for url in searches)
+
+
+def _nba_personnel_comment(code="NBA_INJURY_REPORT_UNAVAILABLE", url="https://www.example-feed.com/injury",
+                           cid=1, author="gregoryharper84-ship-it", **overrides):
+    payload = {"schema_version": "WOW_EXTERNAL_RESEARCH_EVIDENCE_V1", "sport": "NBA",
+               "season": "2026-27", "market_route": "NBA:TEAM_EVENT:OUTRIGHT_WINNER",
+               "specialist_id": "NBA_GAME_WIN_PROBABILITY_EXPERT_V1", "blocker_code": code,
+               "sources": [{"url": url}]}
+    return _comment({**payload, **overrides}, author=author, cid=cid)
+
+
+def test_nba_hook_consumes_only_matching_owner_leads_without_duplicate_tasks(monkeypatch):
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+    comments = [
+        _nba_personnel_comment(),
+        _nba_personnel_comment(cid=2),
+        _nba_personnel_comment("NBA_STARTING_ROTATION_NOT_CONFIRMED",
+                               "https://www.example-feed.com/starters", cid=3),
+        _nba_personnel_comment(url="https://bad.test/old", season="2025-26", cid=4),
+        _nba_personnel_comment(url="https://bad.test/other", market_route="NBA:PLAYER_PROP", cid=5),
+        _nba_personnel_comment(url="https://bad.test/author", author="mallory", cid=6),
+    ]
+    endpoint = "https://api.github.com/repos/gregoryharper84-ship-it/WOW-Dashboard/issues/2880/comments"
+    session = FakeSession({endpoint: (200, json.dumps(comments).encode())})
+    seen = []
+    monkeypatch.setattr("v17.native_research.runner.run_native_research",
+                        lambda store, blockers, **kw: seen.extend(blockers) or {"tasks": []})
+    out = nba_lineup_research_after_maintenance(object(), now=NOW, fetcher=fetcher(session))
+    assert len(seen) == 2
+    by_code = {b.blocker_code: b for b in seen}
+    assert [l.locator for l in by_code["NBA_INJURY_REPORT_UNAVAILABLE"].leads] == [
+        "https://www.example-feed.com/injury"]
+    assert [l.locator for l in by_code["NBA_LINEUP_EVIDENCE_SOURCE_MISSING"].leads] == [
+        "https://www.example-feed.com/starters"]
+    assert {build_task(b).task_id for b in seen} == {
+        build_task(nba_lineup_blocker(code)).task_id for code in by_code}
+    assert out["intake"]["accepted"] == 3
+    assert out["intake"]["rejected"][0]["code"] == "NRE_INTAKE_AUTHOR_NOT_ALLOWED"
+    assert all(urlsplit(url).hostname == "api.github.com" for url, _ in session.calls)
+
+
+def test_soccer_hook_does_not_reschedule_nba_personnel_intake(monkeypatch):
+    endpoint = "https://api.github.com/repos/gregoryharper84-ship-it/WOW-Dashboard/issues/2880/comments"
+    comments = [_nba_personnel_comment(), _comment(_evidence(), cid=2)]
+    seen = []
+    monkeypatch.setattr("v17.native_research.runner.run_native_research",
+                        lambda store, blockers, **kw: seen.extend(blockers) or {"tasks": []})
+    soccer_results_research_after_forward(object(), {}, now=NOW,
+        fetcher=fetcher(FakeSession({endpoint: (200, json.dumps(comments).encode())})))
+    assert len(seen) == 1 and seen[0].sport == "SOCCER"
+
+
+def test_nba_hook_unchanged_leads_deduplicate_without_provider_refetch(monkeypatch):
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+    monkeypatch.setattr("v17.native_research.store.SupabaseResearchStore", lambda db: db)
+    endpoint = "https://api.github.com/repos/gregoryharper84-ship-it/WOW-Dashboard/issues/2880/comments"
+    routes_for_intake = {endpoint: (200, json.dumps([_nba_personnel_comment()]).encode()),
+                         "search:": (200, b'{"items": []}')}
+    store = MemoryResearchStore()
+    first = nba_lineup_research_after_maintenance(store, now=NOW,
+        fetcher=fetcher(FakeSession(routes_for_intake)))
+    assert len(first["tasks"]) == 2
+    attempts = len(store.tables["wow_nre_research_attempts"])
+    second_session = FakeSession(routes_for_intake)
+    again = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(minutes=1),
+        fetcher=fetcher(second_session))
+    assert all(t["decision"] == "DEDUP_UNCHANGED" for t in again["tasks"])
+    assert len(store.tables["wow_nre_research_attempts"]) == attempts
+    assert len(second_session.calls) == 1 and second_session.calls[0][0].startswith(endpoint)
+    assert again["can_execute"] is False and again["spend_usd"] == 0
+
+
+def test_nba_hook_intake_outage_preserves_leads_and_deduplicates_recovery(monkeypatch):
+    from copy import deepcopy
+    from v17.native_research.runner import nba_lineup_research_after_maintenance
+
+    monkeypatch.setattr("v17.native_research.store.SupabaseResearchStore", lambda db: db)
+    endpoint = "https://api.github.com/repos/gregoryharper84-ship-it/WOW-Dashboard/issues/2880/comments"
+    good_routes = {endpoint: (200, json.dumps([_nba_personnel_comment()]).encode()),
+                   "search:": (200, b'{"items": []}')}
+    store = MemoryResearchStore()
+    first = nba_lineup_research_after_maintenance(store, now=NOW,
+        fetcher=fetcher(FakeSession(good_routes)))
+    assert len(first["tasks"]) == 2
+    before = deepcopy(store.tables)
+    outage_session = FakeSession({endpoint: (503,)})
+    outage = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(minutes=1),
+        fetcher=fetcher(outage_session))
+    assert outage["status"] == "FAILED" and outage["tasks"] == []
+    assert outage["intake"]["code"] == "NRE_SOURCE_HTTP_FAILED"
+    assert outage["can_execute"] is False and outage["prediction_authority"] is False
+    assert outage["spend_usd"] == 0
+    assert store.tables == before
+    assert all(url.startswith(endpoint) for url, _ in outage_session.calls)
+    recovery_session = FakeSession(good_routes)
+    recovered = nba_lineup_research_after_maintenance(store, now=NOW + timedelta(minutes=2),
+        fetcher=fetcher(recovery_session))
+    assert len(recovered["tasks"]) == 2
+    assert all(t["decision"] == "DEDUP_UNCHANGED" for t in recovered["tasks"])
+    assert store.tables["wow_nre_research_attempts"] == before["wow_nre_research_attempts"]
+    assert len(recovery_session.calls) == 1 and recovery_session.calls[0][0].startswith(endpoint)

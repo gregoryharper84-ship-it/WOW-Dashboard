@@ -614,6 +614,8 @@ def _player_game_log(
     )
     rows = _gamelog_rows(payload)
     cutoff_day = event_start.astimezone(ET).date()
+    from v17.nba_prop_context_source import retain_boxscore_context
+
     selected: list[dict[str, Any]] = []
     seen_games: set[str] = set()
 
@@ -656,6 +658,7 @@ def _player_game_log(
                 "minutes": minutes,
                 "stat": float(sum(values.values())),
                 "components": {col: int(val) for col, val in values.items()},
+                "context_fields": retain_boxscore_context(row),
             }
         )
 
@@ -674,6 +677,7 @@ def _player_game_log(
             "matchup": item["matchup"],
             "minutes": item["minutes"],
             "components": item["components"],
+            **item["context_fields"],
         }
         for item in recent
     ]

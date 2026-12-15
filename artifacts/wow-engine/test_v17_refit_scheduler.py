@@ -131,3 +131,22 @@ def test_candidate_identity_records_fit_floor_even_if_partition_unchanged():
     assert base["fit_event_n"] == altered["fit_event_n"]
     assert base["candidate_id"] != altered["candidate_id"]
     assert altered["split_config"]["min_fit_events"] == 70
+
+
+def test_refit_cutoff_is_earliest_diagnostic_issue_and_whole_event_matures():
+    rs = rows(160)
+    first_test = datetime.fromisoformat(rs[120]["model_timestamp"])
+    # The original fit used event-start cutoff and accepted the late label.
+    rs[119]["settlement_timestamp"] = (first_test + timedelta(minutes=1)).isoformat()
+    extra = dict(rows(160)[119], source_prediction_id="same-event-early-label")
+    rs.append(extra)
+    result = build_recalibration_candidate(proposal(), rs)
+    assert result["excluded_unmatured_training_n"] == 2
+    assert result["fit_event_n"] == 119
+    assert result["split_config"]["fit_label_cutoff_utc"] == first_test.isoformat()
+
+
+def test_refit_rejects_settlement_at_event_start():
+    rs = rows()
+    rs[0]["settlement_timestamp"] = rs[0]["event_start_time"]
+    assert_code("REFIT_TEMPORAL_IDENTITY_INVALID", lambda: build_recalibration_candidate(proposal(), rs))

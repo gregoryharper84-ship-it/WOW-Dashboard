@@ -83,7 +83,7 @@ def source_review_evidence(
             "changed_files": len(diff),
             "user": {"id": author_id, "login": author},
             "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
-            "base": {"ref": "main", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "sha": OLD, "repo": {"full_name": REPO}},
         },
         files=diff,
         commit={
@@ -730,6 +730,104 @@ def test_decision_is_published_at_the_evaluated_sha_and_never_authorizes():
     assert ok["check_name"] == m.RELEASE_CHECK and ok["conclusion"] == "success" and "can_execute=false" in ok["summary"]
 
 
+def _provider_advisory_evidence(*, source_review=None, author="wow-engineering[bot]"):
+    ev = evidence(
+        independent_review_active=False,
+        source_review=source_review,
+        author=author,
+    )
+    ev["qa_review_policy"]["mode"] = "provider_advisory"
+    return ev
+
+
+def test_provider_advisory_passes_without_source_review_artifact():
+    ev = _provider_advisory_evidence(source_review=None)
+    assert m.qa_findings(ev) == []
+    with_qa(ev)
+    assert m.release_findings(ev, qa_app_id=QA_APP, release_app_id=REL_APP) == []
+    summary = m.decision("qa", [], ev)["summary"]
+    assert "PROVIDER-ADVISORY DETERMINISTIC QA" in summary
+    assert "no semantic review claimed" in summary
+
+
+def test_provider_advisory_rejects_when_source_review_decision_is_reject():
+    files = ["artifacts/wow-engine/v17/x.py"]
+    diff_sha = source_review.canonical_diff([{
+        "filename": files[0],
+        "previous_filename": None,
+        "status": "modified",
+        "patch": "@@ -1 +1 @@\n-old\n+new",
+        "additions": 1,
+        "deletions": 1,
+    }], expected_count=1)[1]
+    rejected = source_review_evidence(
+        files,
+        author="wow-engineering[bot]",
+        producer_context=True,
+        review_result={
+            "decision": "REJECT",
+            "summary": "A blocking security defect is present.",
+            "reviewed_head_sha": HEAD,
+            "reviewed_diff_sha256": diff_sha,
+            "reviewed_files": files,
+            "assessment": {
+                "source_review": "FAIL",
+                "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{
+                "severity": "high",
+                "file": files[0],
+                "detail": "Unsafe trust boundary.",
+                "evidence": "The handler accepts untrusted authority.",
+            }],
+        },
+    )
+    ev = _provider_advisory_evidence(source_review=rejected)
+    ev["source_review"]["producer_context"] = True
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_REJECTED" in m.qa_findings(ev)
+    with_qa(ev)
+    assert "RELEASE_QA_INDEPENDENT_SOURCE_REVIEW_REJECTED" in m.release_findings(
+        ev, qa_app_id=QA_APP, release_app_id=REL_APP,
+    )
+
+
+def test_provider_advisory_pass_artifact_is_advisory_not_authority():
+    review = source_review_evidence(
+        ["artifacts/wow-engine/v17/x.py"],
+        author="wow-engineering[bot]",
+        producer_context=True,
+    )
+    ev = _provider_advisory_evidence(source_review=review)
+    ev["source_review"]["producer_context"] = True
+    assert m.qa_findings(ev) == []
+    summary = m.decision("qa", [], ev)["summary"]
+    assert "PROVIDER-ADVISORY QA" in summary
+    assert "advisory source-review PASS" in summary
+    assert "not an independent semantic-review authority" in summary
+    out = m.decision("qa", [], ev)
+    assert out["can_execute"] is False and out["merge_or_release_authorized"] is False
+
+
+def test_provider_advisory_mode_conflict_when_mandatory_flag_true():
+    ev = _provider_advisory_evidence(source_review=None)
+    ev["independent_review_active"] = True
+    assert "QA_REVIEW_POLICY_MODE_CONFLICT" in m.qa_findings(ev)
+
+
+def test_provider_advisory_allowed_in_release_policy_set():
+    assert "provider_advisory" in m.QA_REVIEW_POLICY_MODES
+    ev = _provider_advisory_evidence(source_review=None)
+    with_qa(ev)
+    assert "RELEASE_QA_REVIEW_POLICY_INVALID" not in m.release_findings(
+        ev, qa_app_id=QA_APP, release_app_id=REL_APP,
+    )
+    ev["qa_review_policy"]["mode"] = "not_a_mode"
+    assert "RELEASE_QA_REVIEW_POLICY_INVALID" in m.release_findings(
+        ev, qa_app_id=QA_APP, release_app_id=REL_APP,
+    )
+
+
 # --- target resolution and evidence gathering ---------------------------------------
 
 
@@ -814,7 +912,11 @@ def test_qa_draft_at_exact_event_head_is_neutral_only_for_verified_workflow_run(
     # Without the automatic-callback flag the draft is still evaluated (QA_PR_DRAFT HOLD).
     strict = m.targets(REPO, workflow_run_prs=event_pr, fetch=routes)
     assert strict["targets"] == [{"pr": 7, "head": HEAD, "head_ref": "draft/x"}]
-    # Manual dispatch never neutralizes a draft.
+    # Manual dispatch is state-gated once the caller opts in.
+    assert m.targets(REPO, pr="7", neutral_superseded=True, fetch=routes) == {
+        "targets": [], "errors": [], "disposition": "neutral", "reason": "QA_SOURCE_PR_DRAFT",
+    }
+    # The strict library default is unchanged.
     assert m.targets(REPO, pr="7", fetch=routes)["targets"] == [
         {"pr": 7, "head": HEAD, "head_ref": "draft/x"}]
     # Multi-PR events stay strict.
@@ -823,6 +925,155 @@ def test_qa_draft_at_exact_event_head_is_neutral_only_for_verified_workflow_run(
                       fetch=Fake({f"repos/{REPO}/pulls/7": (200, live),
                                   f"repos/{REPO}/pulls/8": (404, {})}))
     assert multi.get("disposition") != "neutral"
+
+
+@pytest.mark.parametrize("merged_at", [None, "2026-11-22T22:46:39Z"])
+def test_closed_dispatch_target_is_neutral_and_never_a_dead_head_check(merged_at):
+    """#2535: a closed/merged exact head can never pass, so the dispatch path must
+    resolve it as a neutral non-target (no check published), exactly as the
+    automatic callback does. QA_PR_NOT_OPEN remains the decision-time finding for
+    a PR that closes after resolution."""
+    live = {"number": 7, "state": "closed", "draft": False, "merged_at": merged_at,
+            "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    routes = Fake({f"repos/{REPO}/pulls/7": (200, live)})
+    assert m.targets(REPO, pr="7", neutral_superseded=True, fetch=routes) == {
+        "targets": [], "errors": [], "disposition": "neutral", "reason": "QA_SOURCE_PR_CLOSED",
+    }
+    # The strict default still resolves the same PR, and decision-time evidence
+    # for a close after resolution is untouched.
+    assert m.targets(REPO, pr="7", fetch=routes)["targets"] == [
+        {"pr": 7, "head": HEAD, "head_ref": "fix/issue-1830"}]
+    assert "QA_PR_NOT_OPEN" in m.qa_findings(evidence(state="closed"))
+
+
+@pytest.mark.parametrize("change", [
+    {"head": {"sha": HEAD, "repo": {"full_name": "foreign/WOW-Dashboard"}}},
+    {"base": {"ref": "release", "repo": {"full_name": REPO}}},
+])
+def test_dispatch_state_gate_never_masks_foreign_or_off_base_identity(change):
+    live = {"number": 7, "state": "closed", "draft": True, "merged_at": None,
+            "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}, **change}
+    out = m.targets(REPO, pr="7", neutral_superseded=True,
+                    fetch=Fake({f"repos/{REPO}/pulls/7": (200, live)}))
+    assert out.get("disposition") != "neutral"
+    assert out["errors"] == ["TARGET_PR_IDENTITY_MISMATCH"]
+
+
+def _gate_live(*, state="open", draft=False, merged_at=None, sha=HEAD,
+               repo_full_name=REPO, base_ref="main", number=7):
+    return {"number": number, "state": state, "draft": draft, "merged_at": merged_at,
+            "head": {"sha": sha, "ref": "fix/qa-state-gate", "repo": {"full_name": repo_full_name}},
+            "base": {"ref": base_ref, "repo": {"full_name": REPO}}}
+
+
+@pytest.mark.parametrize(("live", "reason"), [
+    # Merged during the review window (#2837 at 02:31:01, published at 02:32:34).
+    (_gate_live(state="closed", merged_at="2026-12-04T02:31:01Z"), "QA_SOURCE_PR_CLOSED"),
+    (_gate_live(state="closed"), "QA_SOURCE_PR_CLOSED"),
+    (_gate_live(draft=True), "QA_SOURCE_PR_DRAFT"),
+    (_gate_live(sha=OLD), "QA_SOURCE_PR_HEAD_SUPERSEDED"),
+])
+def test_publish_gate_neutralizes_a_target_that_stopped_being_live(live, reason):
+    """A target resolved while open can stop being a live head before the POST.
+    The pre-POST gate resolves neutral so no HOLD (and no
+    QA_REVIEW_EXECUTION_FAILED:recheck) is stamped on the dead head."""
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=live)
+    assert out == {"disposition": "neutral", "reason": reason}
+
+
+def test_publish_gate_publishes_for_the_live_exact_head():
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=_gate_live())
+    assert out == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize("change", [
+    {"repo_full_name": "foreign/WOW-Dashboard"},
+    {"base_ref": "release"},
+    {"number": 8},
+])
+def test_publish_gate_never_neutralizes_unproved_identity(change):
+    """Foreign, off-base or renumbered identity is never a neutral shortcut: the
+    fail-closed decision is still published."""
+    out = m.publish_gate(REPO, pr=7, head=HEAD, live=_gate_live(**change))
+    assert out == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize("live", [
+    None,
+    ["unexpected"],
+    {"number": 7},
+    {"number": 7, "state": "closed", "head": {"sha": "malformed"}},
+])
+def test_publish_gate_publishes_when_live_state_is_unproved(live):
+    """Unreadable or unprovable state must never withhold the fail-closed HOLD."""
+    assert m.publish_gate(REPO, pr=7, head=HEAD, live=live) == {"disposition": "publish"}
+
+
+@pytest.mark.parametrize(("pr", "head"), [(0, HEAD), (-1, HEAD), (7, "abc"), (7, "Z" * 40)])
+def test_publish_gate_ignores_malformed_input(pr, head):
+    # A closed same-origin PR would neutralize, so this also pins validation order.
+    live = _gate_live(state="closed")
+    assert m.publish_gate(REPO, pr=pr, head=head, live=live) == {"disposition": "publish"}
+
+
+def test_publish_step_withholds_the_check_when_the_pr_merged_during_review(fake_gh):
+    """#2837 end to end: resolved open at 02:30:08, merged at 02:31:01, recheck
+    relabelled as QA_REVIEW_EXECUTION_FAILED:recheck at 02:32:33. The publish
+    step must re-prove live state, resolve neutral and post nothing."""
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "closed", "draft": False,
+            "merged_at": "2026-12-04T02:31:01Z",
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(json.dumps(
+        m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "::notice::QA_SOURCE_PR_CLOSED: no QA check published." in proc.stdout
+    assert not (fake_gh / "gh.log").exists()
+    reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
+    assert [read["path"] for read in reads] == [f"repos/{REPO}/pulls/7"]
+    assert reads[0]["token"] == "workflow-read-token"  # never the checks-only App token
+
+
+def test_publish_step_still_publishes_for_a_live_exact_head(fake_gh):
+    """The control for the gate above: nothing about an open exact head changes."""
+    runner = fake_gh / "runner"
+    (runner / "decisions").mkdir(parents=True)
+    live = {"number": 7, "state": "open", "draft": False, "merged_at": None,
+            "head": {"sha": HEAD, "ref": "fix/qa-state-gate", "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+    (fake_gh / "routes.json").write_text(json.dumps({f"repos/{REPO}/pulls/7": [200, live]}))
+    (runner / "wow-v17-qa-terminal-decision.json").write_text(json.dumps(
+        m.decision("qa", ["QA_REVIEW_EXECUTION_FAILED:recheck"], evidence())))
+    env = dict(os.environ, PATH=f"{fake_gh / 'bin'}:{os.environ['PATH']}",
+               FAKE_GH_ROUTES=str(fake_gh / "routes.json"), FAKE_GH_LOG=str(fake_gh / "gh.log"),
+               FAKE_GH_JSON_ONLY="1", FAKE_GH_GET_LOG=str(fake_gh / "get.log"),
+               GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
+               GITHUB_STEP_SUMMARY=str(fake_gh / "summary"), GH_TOKEN="qa-app-token",
+               PR_READ_TOKEN="workflow-read-token",
+               PR_NUMBER="7", HEAD_SHA=HEAD, DECIDE_OUTCOME="skipped", DECIDE_COUNT="")
+    proc = subprocess.run(["bash", "-c", _step_script(QA_WF, "Publish exact-head check")],
+                          cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    posted = [json.loads(line) for line in (fake_gh / "gh.log").read_text().splitlines()]
+    assert len(posted) == 1
+    assert posted[0]["payload"]["conclusion"] == "failure"
+    reads = [json.loads(line) for line in (fake_gh / "get.log").read_text().splitlines()]
+    assert reads[0]["path"] == f"repos/{REPO}/pulls/7"
+    assert reads[0]["token"] == "workflow-read-token"
 
 
 @pytest.mark.parametrize("change", [
@@ -873,18 +1124,71 @@ def test_qa_workflow_superseded_admission_skips_every_unconditional_downstream_s
         "Select exact-head review policy",
         "Build immutable QA review-policy receipt",
         "Upload immutable QA review-policy receipt",
-        "Decide at exact head (read-only)",
     ):
         # The empty-pr_number skip is unchanged; the added conjunct only makes
         # the step run less often (fail-fast under step-level isolation).
         assert steps[name]["if"] == (
             "steps.target.outputs.pr_number != '' && !contains(steps.*.outcome, 'failure')")
+    # provider_advisory Decide must still run when optional inference steps fail,
+    # so it uses an explicit hard-gate list instead of blanket step-failure contain.
+    decide_if = " ".join(str(steps["Decide at exact head (read-only)"]["if"]).split())
+    assert "steps.target.outputs.pr_number != ''" in decide_if
+    assert "steps.policy.outputs.mode == 'provider_advisory'" in decide_if
+    assert "!contains(steps.*.outcome, 'failure')" in decide_if
+    readiness_if = " ".join(str(steps["Defer inference until exact-head regression evidence is ready"]["if"]).split())
+    assert "steps.policy.outputs.review_active == 'true'" in readiness_if
+    assert "steps.policy.outputs.advisory_review == 'true'" in readiness_if
+    decide_run = steps["Decide at exact head (read-only)"]["run"]
+    assert "QA_PROVIDER_ADVISORY_SOURCE_REVIEW_EVIDENCE_INCOMPLETE" in decide_run
+    assert "local_receipt_without_artifact_id" in decide_run
+    assert "post_inference_receipt_missing" in decide_run
+    assert "SOURCE_REVIEW_RECEIPT_REUSE_HOLD" in decide_run
+    assert "GITHUB_RUN_ID" not in decide_run.split("provider_advisory", 1)[1]
+    assert "wow-v17-independent-source-review.json" in decide_run
+    reuse = steps["Discover verified same-evidence prior source-review receipt"]
+    reuse_if = " ".join(str(reuse["if"]).split())
+    assert "steps.readiness.outputs.ready == 'true'" in reuse_if
+    assert "--discover-reuse" in reuse["run"]
+    assert "SOURCE_REVIEW_RECEIPT_REUSED" in reuse["run"]
+    # Advisory inference requires successful preflight and capture before Gemini,
+    # and only after same-evidence reuse discovery reports absence.
+    capture_if = " ".join(str(steps["Capture complete exact-head source evidence"]["if"]).split())
+    assert "steps.preflight.outcome == 'success'" in capture_if
+    assert "steps.reuse.outputs.disposition == 'absent'" in capture_if
+    review_if = " ".join(str(steps["Run isolated read-only Gemini semantic review"]["if"]).split())
+    assert "steps.preflight.outcome == 'success'" in review_if
+    assert "steps.capture.outcome == 'success'" in review_if
+    assert "steps.reuse.outputs.disposition == 'absent'" in review_if
+    upload_if = " ".join(str(steps["Upload short-lived exact-head review receipt"]["if"]).split())
+    assert "steps.source_review.outcome == 'success'" in upload_if
+    assert "steps.reuse.outputs.disposition == 'absent'" in upload_if
+    terminal_run = steps["Preserve terminal QA decision for every resolved target"]["run"]
+    assert "QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING" in terminal_run
+    assert "exit 1" not in terminal_run.split("QA_PROVIDER_ADVISORY_DECIDE_OUTPUT_MISSING", 1)[1].split(
+        "QA_REVIEW_EXECUTION_FAILED", 1
+    )[0]
+    assert "reuse" in terminal_run
     # The original Release classifier already neutralizes a successful QA
     # job whose terminal outcome upload is deliberately skipped.
     assert steps["Upload terminal QA outcome"]["if"].startswith(
         "always() && steps.target.outputs.pr_number != ''"
     )
 
+
+
+def test_qa_dispatch_is_state_gated_before_any_check_publish():
+    workflow = yaml.load(QA_WF.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    steps = {step["name"]: step for step in workflow["jobs"]["qa"]["steps"]}
+    run = steps["Resolve one exact-head QA target"]["run"]
+    # One state-gated resolution serves both events, so no event path can
+    # reach the tool without the gate.
+    calls = [line for line in run.splitlines() if "targets --repo" in line]
+    assert len(calls) == 1 and "--neutral-superseded" in calls[0]
+    assert "${selector[@]}" in calls[0]
+    # The neutral exit is event-independent and precedes the pinned-head match.
+    assert 'if [ "$EVENT" = "workflow_run" ] && [ "$(jq -r' not in run
+    assert run.index("disposition // empty") < run.index("QA_INPUT_HEAD_SHA_STALE")
+    assert "QA_SOURCE_PR_CLOSED" in run
 
 
 @pytest.mark.parametrize(("status", "body", "suffix"), [
@@ -907,6 +1211,17 @@ def test_qa_pr_unreadable_fails_closed_with_safe_http_classification(status, bod
     assert dispatch == {"targets": [], "errors": [f"TARGET_PR_UNREADABLE:{suffix}"]}
 
 
+def test_non_object_pr_read_fails_closed_instead_of_raising():
+    """The read guard now precedes head/base extraction, so a 200 with a
+    non-object body is unreadable rather than an AttributeError, and the state
+    gate does not swallow that failure as a neutral non-target."""
+    event_pr = [{"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}}]
+    routes = Fake({f"repos/{REPO}/pulls/7": (200, ["unexpected"])})
+    assert m.targets(REPO, workflow_run_prs=event_pr, neutral_superseded=True,
+                     fetch=routes) == {
+        "targets": [], "errors": ["TARGET_PR_UNREADABLE:7:200"]}
+
+
 def test_dispatch_target_is_validated_and_resolved():
     assert m.targets(REPO, pr="7;rm", fetch=Fake({}))["errors"] == ["TARGET_PR_INVALID"]
     live = {"number": 7, "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
@@ -925,13 +1240,19 @@ def test_sweep_skips_drafts_and_forks_and_is_bounded():
 
 
 def _gather_routes(files=None, runs=None, changed=None):
-    files = files if files is not None else [{"filename": "artifacts/x.py"}]
+    files = files if files is not None else [{
+        "filename": "artifacts/x.py",
+        "status": "modified",
+        "patch": "@@ -1 +1 @@\n-old\n+new",
+        "additions": 1,
+        "deletions": 1,
+    }]
     runs = runs if runs is not None else [{"id": 1, "name": "n", "head_sha": HEAD, "status": "completed",
                                           "conclusion": "success", "app": {"id": GHA}}]
     return {
         f"repos/{REPO}": (200, {"owner": {"login": OWNER}}),
         f"repos/{REPO}/pulls/7": (200, {"number": 7, "body": "Incident: #2136", "state": "open", "draft": False, "merged": False, "head": {"sha": HEAD, "ref": "fix/issue-1830", "repo": {"full_name": REPO}},
-                                        "base": {"ref": "main", "repo": {"full_name": REPO}}, "user": {"id": 9001, "login": "bot"},
+                                        "base": {"ref": "main", "sha": OLD, "repo": {"full_name": REPO}}, "user": {"id": 9001, "login": "bot"},
                                         "changed_files": changed if changed is not None else len(files)}),
         f"repos/{REPO}/pulls/7/files?per_page=100&page=1": (200, files),
         f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&page=1": (200, {"total_count": len(runs), "check_runs": runs}),
@@ -978,6 +1299,220 @@ def test_zero_credit_gather_rejects_disallowed_file_operations(operation, previo
     else:
         assert ev["zero_credit_disallowed_file_operations"] == []
         assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in findings
+
+
+def test_provider_advisory_gather_tolerates_missing_source_review():
+    def unavailable(**_kwargs):
+        raise m._source_review_module.SourceReviewError(
+            "SOURCE_REVIEW_ARTIFACT_MISSING"
+        )
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,  # overridden by policy mode
+        source_review_resolver=unavailable,
+    )
+    assert ev["independent_review_active"] is False
+    assert ev["source_review"] is None
+    assert not any(err.startswith("SOURCE_REVIEW_UNAVAILABLE:") for err in ev["evidence_errors"])
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
+
+
+def test_provider_advisory_gather_attaches_reject_when_policy_present():
+    """Regression for a false Gemini REJECT on #3038: provider_advisory must
+    still attach source_review when qa_review_policy is present so REJECT vetoes."""
+    files = ["artifacts/x.py"]
+    diff_sha = source_review.canonical_diff([{
+        "filename": files[0],
+        "previous_filename": None,
+        "status": "modified",
+        "patch": "@@ -1 +1 @@\n-old\n+new",
+        "additions": 1,
+        "deletions": 1,
+    }], expected_count=1)[1]
+    rejected = source_review_evidence(
+        files,
+        author="bot",
+        producer_context=True,
+        review_result={
+            "decision": "REJECT",
+            "summary": "A blocking security defect is present.",
+            "reviewed_head_sha": HEAD,
+            "reviewed_diff_sha256": diff_sha,
+            "reviewed_files": files,
+            "assessment": {
+                "source_review": "FAIL",
+                "security_review": "FAIL",
+                "probability_integrity_review": "PASS",
+            },
+            "findings": [{
+                "severity": "high",
+                "file": files[0],
+                "detail": "Unsafe trust boundary.",
+                "evidence": "The handler accepts untrusted authority.",
+            }],
+        },
+    )
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_data=rejected,
+        source_review_producer_context=True,
+    )
+    assert ev["independent_review_active"] is False
+    assert isinstance(ev["source_review"], dict)
+    assert ev["source_review"]["artifact"]["review"]["decision"] == "REJECT"
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_REJECTED" in m.qa_findings(ev)
+
+
+@pytest.mark.parametrize("reason", [
+    "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
+    "SOURCE_REVIEW_GITHUB_TOKEN_MISSING",
+])
+def test_provider_advisory_gather_tolerates_unavailable_remote_resolve(reason):
+    def unavailable(**_kwargs):
+        raise m._source_review_module.SourceReviewError(reason)
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_resolver=unavailable,
+    )
+    assert ev["source_review"] is None
+    assert not any(err.startswith("SOURCE_REVIEW_UNAVAILABLE:") for err in ev["evidence_errors"])
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
+
+
+@pytest.mark.parametrize("reason", [
+    "SOURCE_REVIEW_ARTIFACT_DUPLICATE",
+    "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED",
+    "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED",
+    "SOURCE_REVIEW_ARTIFACT_CHECKSUM_MISMATCH",
+    "SOURCE_REVIEW_ARTIFACT_PROVENANCE_MISMATCH",
+    "SOURCE_REVIEW_DIFF_INVENTORY_MISMATCH",
+])
+def test_provider_advisory_gather_blocks_invalid_source_review_evidence(reason):
+    def corrupt(**_kwargs):
+        raise m._source_review_module.SourceReviewError(reason)
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_resolver=corrupt,
+    )
+    assert ev["independent_review_active"] is False
+    assert ev["source_review"] is None
+    assert f"SOURCE_REVIEW_UNAVAILABLE:{reason}" in ev["evidence_errors"]
+    findings = m.qa_findings(ev)
+    assert f"QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:{reason}" in findings
+
+
+def test_provider_advisory_duplicate_conflict_holds_through_qa_and_release():
+    """Two live exact-head matches must HOLD even under provider_advisory."""
+    def duplicate(**_kwargs):
+        raise m._source_review_module.SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE")
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "12345", "run_attempt": 1},
+    }
+    ev = m.gather(
+        REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+        qa_review_policy=qa_policy,
+        independent_review_active=True,
+        source_review_resolver=duplicate,
+    )
+    assert "SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE" in ev["evidence_errors"]
+    assert "QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE" in m.qa_findings(ev)
+    with_qa(ev)
+    assert (
+        "RELEASE_QA_EVIDENCE_INCOMPLETE:SOURCE_REVIEW_UNAVAILABLE:SOURCE_REVIEW_ARTIFACT_DUPLICATE"
+        in m.release_findings(ev, qa_app_id=QA_APP, release_app_id=REL_APP)
+    )
+
+
+
+def test_gather_reuses_prior_semantic_producer_not_current_decision_policy_run():
+    """Release/gather must bind the original semantic producer, not the current QA run."""
+    prior = source_review_evidence(["artifacts/x.py"], author="bot", producer_context=False)
+    prior["run"] = {**prior["run"], "id": 47525625104, "run_attempt": 1}
+    prior["artifact_id"] = 15935098370
+    prior["artifact"]["source"]["run_id"] = "47525625104"
+
+    def discover(**kwargs):
+        assert kwargs.get("current_run_id") == 47525646373
+        assert kwargs.get("base_sha") == OLD
+        return {
+            "disposition": "reuse",
+            "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+            "artifact_id": prior["artifact_id"],
+            "artifact": prior["artifact"],
+            "run": prior["run"],
+            "semantic_producer": {
+                "run_id": 47525625104,
+                "run_attempt": 1,
+                "source_artifact_id": 15935098370,
+            },
+            "evidence_identity": {"base_sha": OLD},
+            "decision": "PASS",
+            "matches": [],
+        }
+
+    qa_policy = {
+        "mode": "provider_advisory",
+        "target": {"pr_number": 7, "head_sha": HEAD, "head_ref": "fix/issue-1830"},
+        "source": {"run_id": "47525646373", "run_attempt": 1},
+    }
+    # Monkeypatch discover onto the gather-loaded module.
+    original = m._source_review_module.discover_same_evidence_source_review
+    m._source_review_module.discover_same_evidence_source_review = discover
+    try:
+        ev = m.gather(
+            REPO, 7, HEAD, fetch=Fake(_gather_routes()),
+            qa_review_policy=qa_policy,
+            independent_review_active=True,
+        )
+    finally:
+        m._source_review_module.discover_same_evidence_source_review = original
+    assert ev["qa_decision_producer"]["run_id"] == 47525646373
+    assert ev["source_review"]["reused"] is True
+    assert ev["source_review"]["artifact_id"] == 15935098370
+    assert ev["source_review"]["semantic_producer"]["run_id"] == 47525625104
+    assert ev["source_review"]["producer_context"] is False
+    assert "QA_INDEPENDENT_SOURCE_REVIEW_MISSING" not in m.qa_findings(ev)
+
+
+def test_advisory_absent_reasons_exclude_duplicate_and_download_failures():
+    assert "SOURCE_REVIEW_ARTIFACT_MISSING" in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_DUPLICATE" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
+    assert "SOURCE_REVIEW_ARTIFACT_INVENTORY_LIMIT_EXCEEDED" not in m.ADVISORY_ABSENT_SOURCE_REVIEW_REASONS
 
 
 def test_gather_collects_exact_head_evidence():
@@ -1438,7 +1973,13 @@ if "--method" in args:
 path = args[-1]
 routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
 status, body = routes.get(path, [404, {"message": "Not Found"}])
-print(f"HTTP/2.0 {status} OK\r\n\r\n" + json.dumps(body))
+if os.environ.get("FAKE_GH_GET_LOG"):
+    with open(os.environ["FAKE_GH_GET_LOG"], "a") as fh:
+        fh.write(json.dumps({"path": path, "token": os.environ.get("GH_TOKEN")}) + "\n")
+if os.environ.get("FAKE_GH_JSON_ONLY") == "1":
+    print(json.dumps(body))
+else:
+    print(f"HTTP/2.0 {status} OK\r\n\r\n" + json.dumps(body))
 '''
 
 
@@ -1463,9 +2004,35 @@ def fake_gh(tmp_path):
                     original_exec(target)
                     def _resolve(**kwargs):
                         if os.environ.get("FAKE_SOURCE_REVIEW_MODE") == "missing":
-                            raise target.SourceReviewError("SOURCE_REVIEW_ARTIFACT_DUPLICATE_OR_MISSING")
+                            raise target.SourceReviewError("SOURCE_REVIEW_ARTIFACT_MISSING")
                         return json.loads(os.environ["FAKE_SOURCE_REVIEW"])
                     target.resolve_current_source_review = _resolve
+                    def _discover(**kwargs):
+                        if os.environ.get("FAKE_SOURCE_REVIEW_MODE") == "missing":
+                            return {
+                                "disposition": "absent",
+                                "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
+                                "evidence_identity": {},
+                                "matches": [],
+                            }
+                        source = json.loads(os.environ["FAKE_SOURCE_REVIEW"])
+                        return {
+                            "disposition": "reuse",
+                            "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+                            "artifact_id": source["artifact_id"],
+                            "artifact": source["artifact"],
+                            "run": source["run"],
+                            "policy": (json.loads(os.environ.get("FAKE_QA_POLICY", "{}")) or {}).get("policy"),
+                            "semantic_producer": {
+                                "run_id": (source.get("run") or {}).get("id"),
+                                "run_attempt": (source.get("run") or {}).get("run_attempt", 1),
+                                "source_artifact_id": source["artifact_id"],
+                            },
+                            "evidence_identity": {},
+                            "decision": ((source.get("artifact") or {}).get("review") or {}).get("decision"),
+                            "matches": [],
+                        }
+                    target.discover_same_evidence_source_review = _discover
                     def _resolve_policy(**kwargs):
                         if os.environ.get("FAKE_QA_POLICY_MODE") == "missing":
                             raise target.SourceReviewError("QA_POLICY_ARTIFACT_DUPLICATE_OR_MISSING")
@@ -1511,11 +2078,18 @@ def _run_decide(tmp, wf, routes, env_extra):
     env = dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", FAKE_GH_ROUTES=str(tmp / "routes.json"),
                FAKE_GH_LOG=str(tmp / "gh.log"), GITHUB_REPOSITORY=REPO, RUNNER_TEMP=str(runner),
                GITHUB_OUTPUT=str(tmp / "out.txt"), GITHUB_STEP_SUMMARY=str(tmp / "summary.md"), GH_TOKEN="read-only",
-               PR_NUMBER="7", HEAD_SHA=HEAD, REVIEW_ACTIVE="true", REVIEW_ACTIVATION="false",
+               PR_NUMBER="7", HEAD_SHA=HEAD,
+               REVIEW_ACTIVE=("true" if review_active else "false"),
+               REVIEW_MODE=review_mode, REVIEW_ACTIVATION="false",
                SOURCE_REVIEW_ARTIFACT_ID="99", SOURCE_QA_RUN_ID="12345", SOURCE_QA_RUN_ATTEMPT="1",
                PYTHONPATH=f"{tmp}{os.pathsep}{os.environ.get('PYTHONPATH', '')}",
                FAKE_SOURCE_REVIEW=json.dumps(source), FAKE_QA_POLICY=json.dumps(qa_policy))
     env.update(env_extra)
+    # Keep REVIEW_MODE aligned with any REVIEW_ACTIVE override from env_extra.
+    if "REVIEW_MODE" not in env_extra and "REVIEW_ACTIVE" in env_extra:
+        env["REVIEW_MODE"] = (
+            "independent" if env.get("REVIEW_ACTIVE") == "true" else env.get("REVIEW_MODE", "legacy")
+        )
     proc = subprocess.run(["bash", "-c", _step_script(wf, "Decide at exact head (read-only)")],
                           cwd=ROOT, env=env, capture_output=True, text=True)
     return proc, runner, env
@@ -2231,10 +2805,12 @@ def test_activated_qa_review_requires_its_separate_provider_credential():
 @pytest.mark.parametrize(
     ("global_active", "canary_requested", "canary_pr", "canary_sha", "event", "expected"),
     [
-        ("false", "false", "", "", "workflow_dispatch", ("legacy", "false")),
-        ("false", "true", "7", HEAD, "workflow_dispatch", ("canary", "true")),
-        ("true", "false", "", "", "workflow_run", ("independent", "true")),
-        ("true", "true", "7", HEAD, "workflow_dispatch", ("independent", "true")),
+        # expected: (mode, review_active, advisory_review)
+        ("false", "false", "", "", "workflow_dispatch", ("legacy", "false", "false")),
+        ("false", "true", "7", HEAD, "workflow_dispatch", ("canary", "true", "false")),
+        # WOW_QA_INDEPENDENT_REVIEW_ACTIVE permanently selects provider_advisory.
+        ("true", "false", "", "", "workflow_run", ("provider_advisory", "false", "true")),
+        ("true", "true", "7", HEAD, "workflow_dispatch", ("provider_advisory", "false", "true")),
     ],
 )
 def test_qa_review_policy_selector_is_scoped_and_staged(
@@ -2246,6 +2822,7 @@ def test_qa_review_policy_selector_is_scoped_and_staged(
         env=dict(
             os.environ,
             REVIEW_ACTIVATION=global_active,
+            ZERO_CREDIT_ACTIVATION="false",
             CANARY_REQUESTED=canary_requested,
             CANARY_PR=canary_pr,
             CANARY_SHA=canary_sha,
@@ -2259,7 +2836,11 @@ def test_qa_review_policy_selector_is_scoped_and_staged(
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert (values["mode"], values["review_active"]) == expected
+    assert (
+        values["mode"],
+        values["review_active"],
+        values["advisory_review"],
+    ) == expected
 
 
 @pytest.mark.parametrize(("event", "pr", "sha"), [

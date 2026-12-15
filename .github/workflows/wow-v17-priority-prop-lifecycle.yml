@@ -277,7 +277,7 @@ jobs:
           fi
 
           settlement_failures=0
-          settlement_body="$(printf '{"routes":%s,"limit":20}' "${ROUTES_JSON}")"
+          settlement_body="$(printf '{"routes":%s,"limit":60}' "${ROUTES_JSON}")"
           if ! post_oidc_json "/v17/prop-priority-settlement-run" "${settlement_body}" "/tmp/${SPORT}-priority-settlement.json" 120; then
             settlement_failures=1
           else
@@ -289,8 +289,8 @@ jobs:
           if payload.get('automatic_certification') is not False: raise SystemExit(f'{sport}: settlement automatic certification must remain disabled')
           if payload.get('automatic_promotion') is not False: raise SystemExit(f'{sport}: settlement automatic promotion must remain disabled')
           print(json.dumps({
-              'sport':sport,'settlement_considered':payload.get('considered'),
-              'settled':payload.get('settled'),'held':payload.get('held'),'can_execute':False,
+              'sport':sport,'settlement_considered':payload.get('pending_predictions_considered'),
+              'settled':payload.get('settled_or_voided'),'held':payload.get('held'),'can_execute':False,
           }, sort_keys=True))
           PY
           fi
