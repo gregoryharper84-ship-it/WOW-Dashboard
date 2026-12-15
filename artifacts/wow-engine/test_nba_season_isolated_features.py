@@ -104,19 +104,28 @@ def test_wnba_rejected_and_cannot_execute():
     assert M.FEATURE_SCHEMA_VERSION == "NBA_SEASON_ISOLATED_SHRUNK_FORM_V1"
 
 
-def test_challenger_is_not_imported_by_any_serving_or_training_path():
+def _importers(module: str) -> set[str]:
     engine = Path(__file__).resolve().parent
-    pattern = re.compile(r"^\s*(from|import)\s+nba_season_isolated_features\b", re.M)
-    importers = []
-    for path in engine.rglob("*.py"):
-        rel = path.relative_to(engine).as_posix()
-        if rel.startswith("scripts/nba_locked_cohort_challenger_replay") or path.name.startswith("test_"):
-            continue
-        if rel == "nba_season_isolated_features.py":
-            continue
-        if pattern.search(path.read_text(encoding="utf-8", errors="ignore")):
-            importers.append(rel)
-    assert importers == []
+    pattern = re.compile(rf"^\s*(from|import)\s+(v17\.)?{module}\b|^\s*from\s+v17\s+import\s+.*\b{module}\b", re.M)
+    return {
+        path.relative_to(engine).as_posix() for path in engine.rglob("*.py")
+        if not path.name.startswith("test_")
+        and pattern.search(path.read_text(encoding="utf-8", errors="ignore"))
+    }
+
+
+def test_challenger_is_not_imported_by_any_serving_or_training_path():
+    # Exact sets: any new importer needs a deliberate change here.
+    assert _importers("nba_season_isolated_features") == {
+        "scripts/nba_locked_cohort_challenger_replay.py",
+        "scripts/fit_nba_season_isolated_challenger.py",
+        "v17/nba_challenger_forward_shadow.py",
+    }
+    # The research lane itself is reached only by the maintenance hook.
+    assert _importers("nba_challenger_forward_shadow") == {
+        "scripts/fit_nba_season_isolated_challenger.py",
+        "v17/basketball_model_maintenance.py",
+    }
 
 
 def _replay_module():
