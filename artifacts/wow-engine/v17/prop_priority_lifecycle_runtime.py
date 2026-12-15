@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from github_actions_oidc import scout_route_auth_dependency
 import v17.prop_exact_route_settlement as settlement_runtime
+from v17.prop_forward_settlement_counters import classify_outcome_rows, thesis_counters
 import v17.prop_lifecycle_autopilot as lifecycle_base
 from v17.prop_calibrator_candidate_runtime import (
     PropCalibratorCandidateRequest,
@@ -129,24 +130,20 @@ def _paginate(build: Callable[[], Any]) -> list[dict[str, Any]]:
         start += PAGE_SIZE
 
 
-def _settled_prediction_ids(db: Any, prediction_ids: list[str]) -> set[str]:
-    settled: set[str] = set()
+def _outcome_classes(db: Any, prediction_ids: list[str]) -> tuple[set[str], set[str], set[str]]:
+    rows: list[dict[str, Any]] = []
     for offset in range(0, len(prediction_ids), OUTCOME_CHUNK_SIZE):
         chunk = prediction_ids[offset:offset + OUTCOME_CHUNK_SIZE]
-        rows = _paginate(
+        rows.extend(_paginate(
             lambda chunk=chunk: db.table("wow_outcomes")
             .select("prediction_id,actual_stat,settlement_timestamp,void")
             .in_("prediction_id", chunk)
-        )
-        settled.update(
-            str(row["prediction_id"])
-            for row in rows
-            if row.get("prediction_id")
-            and row.get("actual_stat") is not None
-            and row.get("settlement_timestamp") is not None
-            and row.get("void") is not True
-        )
-    return settled
+        ))
+    return classify_outcome_rows(rows)
+
+
+def _settled_prediction_ids(db: Any, prediction_ids: list[str]) -> set[str]:
+    return _outcome_classes(db, prediction_ids)[0]
 
 
 def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str, Any]:
@@ -179,15 +176,7 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
         eligible.append(row)
 
     ids = [str(row["prediction_id"]) for row in eligible]
-    settled_ids = _settled_prediction_ids(db, ids) if ids else set()
-    route_theses = {_thesis_key(row) for row in eligible}
-    route_theses.discard(None)
-    settled_theses = {
-        _thesis_key(row)
-        for row in eligible
-        if str(row.get("prediction_id")) in settled_ids
-    }
-    settled_theses.discard(None)
+    settled_ids, _void_ids, incomplete_ids = _outcome_classes(db, ids) if ids else (set(), set(), set())
 
     grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in eligible:
@@ -198,14 +187,6 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
 
     artifact_cohorts: list[dict[str, Any]] = []
     for identity, group in sorted(grouped.items()):
-        theses = {_thesis_key(row) for row in group}
-        theses.discard(None)
-        settled = {
-            _thesis_key(row)
-            for row in group
-            if str(row.get("prediction_id")) in settled_ids
-        }
-        settled.discard(None)
         feature_schema, family, version, checksum, calibration = identity
         artifact_cohorts.append({
             "feature_schema_version": feature_schema,
@@ -213,9 +194,7 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
             "model_artifact_version": version,
             "model_artifact_checksum": checksum,
             "calibration_version": calibration,
-            "forward_prediction_n": len(theses),
-            "forward_settled_n": len(settled),
-            "forward_unsettled_n": max(0, len(theses) - len(settled)),
+            **thesis_counters(group, _thesis_key, settled_ids, incomplete_ids),
             "counting_basis": COUNTING_BASIS,
             "can_execute": False,
         })
@@ -223,9 +202,7 @@ def _durable_route_readiness(db: Any, *, sport: str, stat_type: str) -> dict[str
     return {
         "sport": sport,
         "stat_type": stat_type,
-        "forward_prediction_n": len(route_theses),
-        "forward_settled_n": len(settled_theses),
-        "forward_unsettled_n": max(0, len(route_theses) - len(settled_theses)),
+        **thesis_counters(eligible, _thesis_key, settled_ids, incomplete_ids),
         "artifact_cohorts": artifact_cohorts,
         "counting_basis": COUNTING_BASIS,
         "calibration_or_certification_performed": False,

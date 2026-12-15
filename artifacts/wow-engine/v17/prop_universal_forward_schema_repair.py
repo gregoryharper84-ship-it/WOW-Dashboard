@@ -122,29 +122,17 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
         .eq("model_provider_identity", runtime.PROVIDER),
     )
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
-    settled = runtime._settled_ids(db, ids) if ids else set()
+    settled, _void, incomplete = runtime._outcome_classes(db, ids) if ids else (set(), set(), set())
 
-    all_theses = {key for row in predictions if (key := runtime.thesis_key(row)) is not None}
-    all_settled_theses = {
-        key
-        for row in predictions
-        if str(row.get("prediction_id")) in settled
-        if (key := runtime.thesis_key(row)) is not None
-    }
-
-    grouped: dict[tuple[str, str, str, str, str], dict[str, set[Any]]] = {}
+    grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
     for row in predictions:
-        thesis = runtime.thesis_key(row)
         artifact = _artifact_key(row)
-        if thesis is None or artifact is None:
+        if runtime.thesis_key(row) is None or artifact is None:
             continue
-        bucket = grouped.setdefault(artifact, {"predicted": set(), "settled": set()})
-        bucket["predicted"].add(thesis)
-        if str(row.get("prediction_id")) in settled:
-            bucket["settled"].add(thesis)
+        grouped.setdefault(artifact, []).append(row)
 
     cohorts: list[dict[str, Any]] = []
-    for artifact, counts in sorted(grouped.items()):
+    for artifact, rows in sorted(grouped.items()):
         feature_schema, model_family, version, checksum, calibration_version = artifact
         cohorts.append({
             "feature_schema_version": feature_schema,
@@ -152,9 +140,7 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
             "model_artifact_version": version,
             "model_artifact_checksum": checksum,
             "calibration_version": calibration_version,
-            "forward_prediction_n": len(counts["predicted"]),
-            "forward_settled_n": len(counts["settled"]),
-            "forward_unsettled_n": max(0, len(counts["predicted"]) - len(counts["settled"])),
+            **runtime.thesis_counters(rows, runtime.thesis_key, settled, incomplete),
             "counting_basis": "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS_WITHIN_EXACT_ARTIFACT",
             "can_execute": False,
         })
@@ -163,9 +149,7 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
         "sport": sport,
         "stat_type": stat_type,
         # Cross-artifact numbers are operational coverage only.
-        "forward_prediction_n": len(all_theses),
-        "forward_settled_n": len(all_settled_theses),
-        "forward_unsettled_n": max(0, len(all_theses) - len(all_settled_theses)),
+        **runtime.thesis_counters(predictions, runtime.thesis_key, settled, incomplete),
         "artifact_cohorts": cohorts,
         "counting_basis": "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS",
         "certification_counting_basis": "EXACT_ARTIFACT_COHORT_ONLY",

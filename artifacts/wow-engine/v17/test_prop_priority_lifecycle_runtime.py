@@ -33,9 +33,10 @@ def test_durable_audit_counts_independent_theses_and_exact_artifact_identity():
     assert 'model_artifact_checksum' in runtime
     assert 'calibration_version' in runtime
     assert 'model_ts >= start or locked >= start' in runtime
-    assert 'route_theses = {_thesis_key(row) for row in eligible}' in runtime
+    assert 'thesis_counters(eligible, _thesis_key, settled_ids, incomplete_ids)' in runtime
     assert 'artifact_cohorts' in runtime
-    assert 'forward_unsettled_n' in runtime
+    counters = (repo_root / "artifacts" / "wow-engine" / "v17" / "prop_forward_settlement_counters.py").read_text()
+    assert 'forward_unsettled_n' in counters
 
 
 def test_priority_durable_audit_exposes_diagnostic_without_creating_a_new_gate():

@@ -29,6 +29,7 @@ from v17.fantasy_score_forward_cohort_runtime import (
     LANE_SPECS,
     run_fantasy_score_forward_cohort,
 )
+from v17.prop_forward_settlement_counters import classify_outcome_rows, thesis_counters
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION
@@ -428,43 +429,30 @@ def _route_predictions(db: Any, sport: str, stat_type: str) -> list[dict[str, An
     )
 
 
-def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:
-    settled: set[str] = set()
+def _outcome_classes(db: Any, prediction_ids: list[str]) -> tuple[set[str], set[str], set[str]]:
+    rows: list[dict[str, Any]] = []
     for chunk in _chunks(prediction_ids, IN_FILTER_CHUNK_SIZE):
-        rows = _paginate(
+        rows.extend(_paginate(
             "wow_outcomes.select_universal_settled_predictions",
             lambda chunk=chunk: db.table("wow_outcomes")
             .select("prediction_id,actual_stat,settlement_timestamp,void")
             .in_("prediction_id", chunk),
-        )
-        settled.update(
-            str(row["prediction_id"])
-            for row in rows
-            if row.get("prediction_id")
-            and row.get("actual_stat") is not None
-            and row.get("settlement_timestamp") is not None
-            and row.get("void") is not True
-        )
-    return settled
+        ))
+    return classify_outcome_rows(rows)
+
+
+def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:
+    return _outcome_classes(db, prediction_ids)[0]
 
 
 def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
     predictions = _route_predictions(db, sport, stat_type)
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
-    settled = _settled_ids(db, ids) if ids else set()
-    theses = {key for row in predictions if (key := thesis_key(row)) is not None}
-    settled_theses = {
-        key
-        for row in predictions
-        if str(row.get("prediction_id")) in settled
-        if (key := thesis_key(row)) is not None
-    }
+    settled, _void, incomplete = _outcome_classes(db, ids) if ids else (set(), set(), set())
     return {
         "sport": sport,
         "stat_type": stat_type,
-        "forward_prediction_n": len(theses),
-        "forward_settled_n": len(settled_theses),
-        "forward_unsettled_n": max(0, len(theses) - len(settled_theses)),
+        **thesis_counters(predictions, thesis_key, settled, incomplete),
         "counting_basis": "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS",
         "calibration_or_certification_performed": False,
         "can_execute": False,
