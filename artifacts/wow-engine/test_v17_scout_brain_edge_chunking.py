@@ -355,6 +355,49 @@ def test_tight_envelope_budget_keeps_serialized_posts_under_ceiling(tmp_path, re
     assert sync_mod.envelope_bytes(sync_mod.handoff_header(handoff_body)) + 8192 > ceiling
 
 
+def test_multi_row_post_over_ceiling_fails_closed(tmp_path, recorder, monkeypatch):
+    """Guardrail: only a solo oversized evidence row may exceed the ceiling."""
+    monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", "5000")
+
+    def bloated(event_id: str) -> dict:
+        return {
+            "can_execute": False,
+            "sport_key": "baseball_mlb",
+            "official_event_id": event_id,
+            "route": "LLP_TEAM_BETTING_ENGINE",
+            "market_evidence": [{
+                "bookmaker": "b", "market_key": "h2h", "price": -110, "blob": "z" * 4000,
+            }],
+            "evidence_slice": {"index": 0, "final": True, "offset": 0, "count": 1, "total": 1},
+        }
+
+    monkeypatch.setattr(
+        sync_mod,
+        "requests_for",
+        lambda *args, **kwargs: iter([[bloated("evt-guard"), bloated("evt-guard-2")]]),
+    )
+    src = tmp_path / "h.json"
+    src.write_text(json.dumps(handoff(team=1, props=0, rows=1)))
+
+    with pytest.raises(RuntimeError, match="SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING"):
+        sync_mod.sync(str(src), str(tmp_path / "r.json"))
+    assert recorder.appends() == []
+
+
+def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorder, monkeypatch):
+    monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", "800")
+    handoff_body = handoff(team=1, props=0, rows=1)
+    handoff_body["source_blockers"] = [
+        {"reason_code": "X", "detail": "y" * 2000}
+    ]
+    src = tmp_path / "h.json"
+    src.write_text(json.dumps(handoff_body))
+
+    with pytest.raises(RuntimeError, match="SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET"):
+        sync_mod.sync(str(src), str(tmp_path / "r.json"))
+    assert recorder.calls == []
+
+
 def test_a_single_evidence_row_over_the_ceiling_still_makes_progress(tmp_path, recorder, monkeypatch):
     """The one case the ceiling cannot hold, bounded to exactly one row.
 
