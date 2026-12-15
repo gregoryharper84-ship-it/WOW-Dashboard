@@ -16,6 +16,9 @@
 -- and cannot write, instead of the whole table.
 -- No probability, model, terminal-reducer or execution change. can_execute=false.
 -- Rollback: 20261215_scout_probe_rls_defense_in_depth_rollback.sql.
+-- 2026-12-15 00:43Z: the first production apply stopped with 42501 "must be
+-- owner of table bak_20261204_reservation" and rolled back in full (verified:
+-- 12 relations unchanged, 0 policies, no migration recorded).
 
 -- ALTER TABLE ... ROW LEVEL SECURITY is catalog-only but needs ACCESS EXCLUSIVE.
 -- Fail fast instead of queueing Scout writes behind a long query; retry later.
@@ -84,8 +87,12 @@ alter table wow_scout.source_snapshots enable row level security;
 alter table wow_scout.provider_entity_map enable row level security;
 alter table wow_scout.candidate_source_links enable row level security;
 alter table wow_scout.storage_compaction_progress enable row level security;
+-- The backups are owned by wow_quota_owner, and the migration role (production:
+-- postgres) is a member WITH SET but NOT INHERIT, so it must act as the owner.
+set local role wow_quota_owner;
 alter table wow_probe.bak_20261204_reservation enable row level security;
 alter table wow_probe.bak_20261204_window enable row level security;
+reset role;
 alter table wow_probe.pre_20261204 enable row level security;
 
 -- Mirror the existing pre_20261204 ACL. Policies only filter rows; the ACL
