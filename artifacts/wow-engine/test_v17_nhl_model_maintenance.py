@@ -45,6 +45,9 @@ class FakeQuery:
         self.filters[key] = value
         return self
 
+    def order(self, key, desc=False):
+        return self
+
     def limit(self, value):
         return self
 
@@ -260,6 +263,25 @@ def test_batch_persistence_is_idempotent_for_source_and_training_rows(monkeypatc
     assert len(db.rows["wow_d1_source_events"]) == 400
     assert len(db.rows["wow_d1_training_rows"]) == 400
     assert len(db.rows["wow_d1_candidate_artifacts"]) == 1
+
+
+def test_unchanged_refit_at_a_new_commit_reuses_the_registered_candidate(monkeypatch):
+    def build(years, **kwargs):
+        package = fake_package()
+        sha = kwargs["training_code_sha"]
+        package["candidate"].update(training_code_sha=sha, model_artifact_version=f"NHL-{sha[:12]}")
+        return package
+
+    monkeypatch.setattr(maintenance, "build_candidate", build)
+    db = FakeDB()
+    first = maintenance.run_nhl_model_maintenance(db, start_years=(2021,), training_code_sha="e" * 40)
+    second = maintenance.run_nhl_model_maintenance(db, start_years=(2021,), training_code_sha="f" * 40)
+
+    assert second["status"] == "CANDIDATE_EVIDENCE_UPDATED"
+    assert len(db.rows["wow_d1_candidate_artifacts"]) == 1
+    assert second["persistence"]["candidate"]["status"] == "ALREADY_REGISTERED_EQUIVALENT"
+    assert second["persistence"]["candidate"]["candidate_id"] == first["persistence"]["candidate"]["candidate_id"]
+    assert second["persistence"]["candidate"]["model_artifact_version"] == f"NHL-{'e' * 12}"
 
 
 def test_route_install_is_idempotent():
