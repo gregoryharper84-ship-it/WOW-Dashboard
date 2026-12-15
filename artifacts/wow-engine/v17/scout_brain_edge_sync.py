@@ -94,25 +94,30 @@ def handoff_header(handoff: dict[str, Any]) -> dict[str, Any]:
     return header
 
 
-def blocked_envelope_receipt(
+def blocked_persist_receipt(
     handoff: dict[str, Any],
     header: dict[str, Any],
     *,
     request_bytes: int,
-    code: str = "SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET",
+    code: str,
 ) -> dict[str, Any]:
-    """Durable fail-closed receipt when the APPEND envelope cannot fit.
+    """Durable fail-closed receipt for deterministic transport blockers.
 
-    Preserves run identity and artifact provenance without BEGIN/APPEND writes.
-    Recovery may classify the source as NOT_APPLICABLE; it must not retry the
-    oversized envelope as a successful persistence.
+    Preserves run/artifact provenance without BEGIN/APPEND writes. Resume must
+    treat recovery_class=NOT_APPLICABLE as terminal for that source run and must
+    not select it again. Transient failures that write no receipt remain retryable.
     """
+    research_run_id = header.get("research_run_id") or header.get("run_id")
+    source_workflow_run_id = str(os.environ.get("SOURCE_RUN_ID") or "").strip() or None
+    discovery_artifact_name = str(os.environ.get("ARTIFACT_NAME") or "").strip() or None
     return {
         "ok": False,
         "code": code,
         "status": "BLOCKED_WITH_EXACT_REASON",
         "recovery_class": "NOT_APPLICABLE",
-        "research_run_id": header.get("research_run_id") or header.get("run_id"),
+        "research_run_id": research_run_id,
+        "source_workflow_run_id": source_workflow_run_id,
+        "discovery_artifact_name": discovery_artifact_name,
         "source_status": handoff.get("status"),
         "candidate_count": 0,
         "changed_candidate_count": 0,
@@ -125,6 +130,53 @@ def blocked_envelope_receipt(
         "can_execute": False,
         "terminal_authority": "V17_TERMINAL_REDUCER",
     }
+
+
+# Backward-compatible alias used by earlier measured-envelope tests.
+blocked_envelope_receipt = blocked_persist_receipt
+
+
+def preflight_append_batches(
+    header: dict[str, Any],
+    rows: list[dict[str, Any]],
+    *,
+    request_bytes: int,
+    max_evidence_rows: int,
+) -> list[list[dict[str, Any]]]:
+    """Plan every APPEND batch and reject deterministic oversize before BEGIN."""
+    batches = list(
+        requests_for(
+            rows,
+            max_evidence_rows=max_evidence_rows,
+            max_bytes=request_bytes,
+            header=header,
+            request_bytes=request_bytes,
+        )
+    )
+    for batch in batches:
+        posted = _size(append_payload(header, batch))
+        if posted > request_bytes and not allows_single_evidence_overshoot(
+            batch, header=header, request_bytes=request_bytes,
+        ):
+            raise RuntimeError("SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING")
+    return batches
+
+
+def write_blocked_receipt(
+    receipt_path: str,
+    handoff: dict[str, Any],
+    header: dict[str, Any],
+    *,
+    request_bytes: int,
+    code: str,
+) -> dict[str, Any]:
+    receipt = blocked_persist_receipt(
+        handoff, header, request_bytes=request_bytes, code=code,
+    )
+    Path(receipt_path).write_text(
+        json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+    )
+    return receipt
 
 
 def allows_single_evidence_overshoot(
@@ -340,17 +392,26 @@ def sync(input_path: str, receipt_path: str) -> dict:
     expected_evidence = sum(len(evidence_list(row)) for row in rows)
 
     request_bytes = _int_env("WOW_SCOUT_PERSIST_REQUEST_BYTES", DEFAULT_REQUEST_BYTES)
-    # Fail closed before BEGIN if the envelope alone cannot fit the ceiling.
+    max_evidence_rows = _int_env("WOW_SCOUT_PERSIST_EVIDENCE_ROWS", DEFAULT_EVIDENCE_ROWS)
+    # Deterministic transport blockers fail closed before BEGIN and still leave a
+    # durable blocked receipt so resume can treat the source as terminal.
     try:
         content_budget(header, request_bytes)
-    except RuntimeError as exc:
-        if "SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET" not in str(exc):
-            raise
-        receipt = blocked_envelope_receipt(
-            handoff, header, request_bytes=request_bytes, code=str(exc),
+        batches = preflight_append_batches(
+            header,
+            rows,
+            request_bytes=request_bytes,
+            max_evidence_rows=max_evidence_rows,
         )
-        Path(receipt_path).write_text(
-            json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+    except RuntimeError as exc:
+        code = str(exc)
+        if code not in {
+            "SCOUT_PERSIST_ENVELOPE_EXCEEDS_REQUEST_BUDGET",
+            "SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING",
+        }:
+            raise
+        write_blocked_receipt(
+            receipt_path, handoff, header, request_bytes=request_bytes, code=code,
         )
         raise
 
@@ -359,19 +420,9 @@ def sync(input_path: str, receipt_path: str) -> dict:
     finalized = 0
     uploaded_evidence = 0
     request_count = 0
-    for batch in requests_for(
-        rows,
-        max_evidence_rows=_int_env("WOW_SCOUT_PERSIST_EVIDENCE_ROWS", DEFAULT_EVIDENCE_ROWS),
-        max_bytes=request_bytes,
-        header=header,
-        request_bytes=request_bytes,
-    ):
+    for batch in batches:
         payload = append_payload(header, batch)
         posted = _size(payload)
-        if posted > request_bytes and not allows_single_evidence_overshoot(
-            batch, header=header, request_bytes=request_bytes,
-        ):
-            raise RuntimeError("SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING")
         _post(url, payload)
         request_count += 1
         for entry in batch:

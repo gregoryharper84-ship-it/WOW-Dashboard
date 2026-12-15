@@ -379,9 +379,16 @@ def test_multi_row_post_over_ceiling_fails_closed(tmp_path, recorder, monkeypatc
     src = tmp_path / "h.json"
     src.write_text(json.dumps(handoff(team=1, props=0, rows=1)))
 
+    receipt_path = tmp_path / "r.json"
     with pytest.raises(RuntimeError, match="SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING"):
-        sync_mod.sync(str(src), str(tmp_path / "r.json"))
+        sync_mod.sync(str(src), str(receipt_path))
+    assert recorder.calls == [], "preflight must reject multi-row overshoot before BEGIN"
     assert recorder.appends() == []
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["status"] == "BLOCKED_WITH_EXACT_REASON"
+    assert receipt["recovery_class"] == "NOT_APPLICABLE"
+    assert receipt["code"] == "SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING"
+    assert receipt["can_execute"] is False
 
 
 def test_sync_fails_closed_when_envelope_alone_exceeds_ceiling(tmp_path, recorder, monkeypatch):
@@ -452,9 +459,16 @@ def test_bloated_metadata_single_row_overshoot_fails_closed(tmp_path, recorder, 
         "model_handoff": {"team_event_candidates": [row], "prop_candidates": []},
     }
     src.write_text(json.dumps(handoff_body))
+    receipt_path = tmp_path / "r.json"
 
     with pytest.raises(RuntimeError, match="SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING"):
-        sync_mod.sync(str(src), str(tmp_path / "r.json"))
+        sync_mod.sync(str(src), str(receipt_path))
     assert recorder.appends() == []
-    # BEGIN may have been sent before the oversized APPEND guard fires.
-    assert [c.get("persist_phase") for c in recorder.calls] == ["BEGIN"]
+    assert recorder.calls == [], "deterministic oversize must fail closed before BEGIN"
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["status"] == "BLOCKED_WITH_EXACT_REASON"
+    assert receipt["recovery_class"] == "NOT_APPLICABLE"
+    assert receipt["code"] == "SCOUT_PERSIST_REQUEST_EXCEEDS_CONFIGURED_CEILING"
+    assert receipt["uploaded_candidate_rows"] == 0
+    assert receipt["can_execute"] is False
+    assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"

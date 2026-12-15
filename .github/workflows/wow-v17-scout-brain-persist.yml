@@ -108,29 +108,42 @@ jobs:
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json"
       - name: Persist through direct database credential
         if: steps.artifact.outputs.present == 'true' && steps.credential.outputs.configured == 'true'
+        env:
+          ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
         run: |
           python -m v17.scout_brain_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \
             --receipt "$RUNNER_TEMP/scout-brain/persistence-receipt.json"
       - name: Persist through governed Supabase Edge OIDC
         if: steps.artifact.outputs.present == 'true' && steps.credential.outputs.configured != 'true'
+        env:
+          ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
         run: |
           python -m v17.scout_brain_edge_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \
             --receipt "$RUNNER_TEMP/scout-brain/persistence-receipt.json"
+      # Fail-closed sync writes a durable blocked receipt then raises. Report and
+      # upload must still run so resume can treat NOT_APPLICABLE as terminal and
+      # stop redispatches the same oversized source. Board materialize stays
+      # success-only so blocked receipts never refresh boards as if persisted.
       - name: Report persistence receipt
-        if: steps.artifact.outputs.present == 'true'
-        run: cat "$RUNNER_TEMP/scout-brain/persistence-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+        if: always() && !cancelled() && steps.artifact.outputs.present == 'true'
+        run: |
+          if [ -f "$RUNNER_TEMP/scout-brain/persistence-receipt.json" ]; then
+            cat "$RUNNER_TEMP/scout-brain/persistence-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No persistence receipt file was written (transient failure before durable receipt)." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload persistence receipt
-        if: steps.artifact.outputs.present == 'true'
+        if: always() && !cancelled() && steps.artifact.outputs.present == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: wow-v17-scout-brain-persistence-${{ env.SOURCE_RUN_ID }}
           path: ${{ runner.temp }}/scout-brain/persistence-receipt.json
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 90
       - name: Materialize current Scout boards after successful persistence
-        if: steps.artifact.outputs.present == 'true'
+        if: success() && steps.artifact.outputs.present == 'true'
         shell: bash
         run: |
           today=$(date -u +%F)
