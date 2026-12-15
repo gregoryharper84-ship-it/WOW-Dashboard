@@ -422,20 +422,24 @@ def test_watchdog_finding_type_respects_real_postgres_schema_constraint():
     assert store.opened[0][1]["evidence"]["finding_code"] == "WATCHDOG_HEARTBEAT_MISSING"
 
 
-def test_lifecycle_audit_reads_live_exact_head_metadata_not_stale_event():
-    """Metadata edits must not require a new PR code SHA or trust stale event data."""
+def test_lifecycle_audit_uses_authenticated_exact_head_event_snapshot_with_edit_trigger():
+    """PR body edits trigger a newer exact-head event; no API token/quota is needed."""
     text = WORKFLOW.read_text()
     assert "PR_BODY: ${{ github.event.pull_request.body" not in text
-    assert "github_pr_read_with_backoff.py" in text
-    assert "steps.pr_read.outputs.token || github.token" in text
-    assert "permission-pull-requests: read" in text
+    assert "types: [opened, synchronize, reopened, edited]" in text
+    assert "GITHUB_EVENT_PATH" in text
+    assert ".repository.full_name == $repo" in text
+    assert ".pull_request.number == $pr" in text
+    assert ".pull_request.state == \"open\"" in text
+    assert ".pull_request.base.ref == \"main\"" in text
+    assert ".pull_request.base.repo.full_name == $repo" in text
+    assert ".pull_request.head.sha == $sha" in text
+    assert "LIFECYCLE_PR_EVENT_IDENTITY_INVALID" in text
+    assert "python .github/scripts/github_pr_read_with_backoff.py" not in text
+    assert "steps.pr_read.outputs.token" not in text
+    assert "Mint least-privilege PR-read App token" not in text
+    assert "permission-pull-requests: read" not in text
     assert "permission-checks: write" not in text
-    assert ".base.repo.full_name == $repo and .head.sha == $sha" in text
-    assert "LIFECYCLE_PR_STALE_OR_WRONG_TARGET" in text
-    assert "LIFECYCLE_PR_READ_FAILED" in text
-    assert "LIFECYCLE_PR_READ_RATE_LIMITED" in text
-    assert "LIFECYCLE_PR_IDENTITY_INVALID" in text
-    assert 'jq -r \'.body // ""\'' in text
     assert "lifecycle-classify" in text
     assert "git diff --name-only HEAD^1 HEAD^2" in text
     assert "pull_request:" in text

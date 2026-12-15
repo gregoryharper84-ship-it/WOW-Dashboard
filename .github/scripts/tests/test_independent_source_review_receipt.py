@@ -1674,11 +1674,12 @@ def _runs_response(rows):
 def _prior_runs_path(page: int = 1) -> str:
     """Route key for QA producers, which run on protected main (not the PR head)."""
     created = quote(
-        ">=" + (NOW - review.MAX_REVIEW_AGE - review.PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        (NOW - review.MAX_REVIEW_AGE - review.PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ")
+        + ".." + NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
         safe="",
     )
     return (
-        f"/actions/workflows/{review.WORKFLOW_ID}/runs?branch=main&status=completed"
+        f"/actions/workflows/{review.WORKFLOW_ID}/runs?branch=main"
         f"&created={created}&per_page=100&page={page}"
     )
 
@@ -2258,7 +2259,7 @@ def test_older_created_run_with_fresh_review_is_inside_the_lookback_window():
         if requested == path:
             window_start = datetime.fromisoformat(
                 parse_qs(requested.split("?", 1)[1])["created"][0]
-                .removeprefix(">=")
+                .split("..", 1)[0]
                 .replace("Z", "+00:00")
             )
             # The listing window must reach back past the original run creation,
@@ -2328,3 +2329,41 @@ def test_malformed_exact_name_artifact_inventory_holds(listing):
     discovered = _discover(routes, archives, digest)
     assert discovered["disposition"] == "hold"
     assert discovered["reason"] == "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID"
+
+
+def test_797_run_inventory_keeps_late_rejection_and_frozen_query():
+    producer = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    others = _unrelated_runs(796)
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    rows = others + [producer]
+    for offset in range(0, len(rows), 100):
+        path = _prior_runs_path(offset // 100 + 1)
+        query = parse_qs(path.split("?", 1)[1])
+        assert "status" not in query
+        assert query["created"][0].endswith(".." + NOW.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        routes[path] = {"workflow_runs": rows[offset:offset + 100], "total_count": 797}
+    routes.update(_unrelated_routes(others))
+    result = _discover(routes, archives, digest)
+    assert result["disposition"] == "reuse"
+    assert result["decision"] == "REJECT"
+
+
+def test_changing_total_still_holds_even_with_closed_window():
+    rows = _unrelated_runs(101)
+    digest, routes, archives = _reject_scenario()
+    routes[_prior_runs_path(1)] = {"workflow_runs": rows[:100], "total_count": 101}
+    routes[_prior_runs_path(2)] = {"workflow_runs": rows[100:], "total_count": 102}
+    result = _discover(routes, archives, digest)
+    assert result["disposition"] == "hold"
+    assert result["reason"] == "QA_WORKFLOW_INVENTORY_INCOMPLETE"
+
+
+def test_in_progress_latest_attempt_preserves_earlier_rejection():
+    earlier = {**CONSUMER_RUN, "id": 3001, "run_attempt": 1, "event": "workflow_run"}
+    latest = {**earlier, "run_attempt": 2, "status": "in_progress", "conclusion": None}
+    digest, routes, archives = _reject_scenario(run_id=3001)
+    routes[_prior_runs_path()] = _runs_response([latest])
+    routes["/actions/runs/3001/attempts/1"] = earlier
+    result = _discover(routes, archives, digest)
+    assert result["disposition"] == "reuse"
+    assert result["decision"] == "REJECT"

@@ -33,7 +33,8 @@ MAX_ARTIFACT_INVENTORY = 2000
 # Bound prior-producer discovery: completed QA runs on protected main across a
 # conservative lookback, every attempt, then exact-name policy and source-review
 # artifact lookups. Never repo-wide inventory crawls.
-MAX_PRIOR_QA_RUNS_SCANNED = 500
+# GitHub's filtered workflow run search exposes at most 1,000 results.
+MAX_PRIOR_QA_RUNS_SCANNED = 1000
 MAX_PRIOR_QA_RUN_PAGES = (MAX_PRIOR_QA_RUNS_SCANNED + 99) // 100
 MAX_PRIOR_QA_RUN_ATTEMPTS = 10
 # A live review artifact is at most MAX_REVIEW_AGE old and the QA job timeout is
@@ -1605,7 +1606,7 @@ def discover_same_evidence_source_review(
 ) -> dict[str, Any]:
     """Bounded same-evidence prior-producer discovery before inference.
 
-    Lists completed QA workflow runs on protected main across a conservative
+    Lists QA workflow runs on protected main across a fixed, conservative
     lookback (QA producers head main, never the PR head), reconciles the listing
     against total_count or returns a typed HOLD, and traverses every attempt
     within a fixed bound. Each candidate is bound to this PR/head by the
@@ -1636,8 +1637,12 @@ def discover_same_evidence_source_review(
     # QA producers execute on protected main, so their head_sha is the main
     # commit, never the PR head. Exact PR/head binding is enforced by the
     # exact-name source artifact, the policy target and verify_artifact below.
+    # Freeze both ends of the search. Do not filter by mutable run status:
+    # completion during pagination would otherwise change the result set.
+    # Earlier completed attempts of a currently running rerun also matter.
     created_filter = quote(
-        ">=" + (clock - MAX_REVIEW_AGE - PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        (clock - MAX_REVIEW_AGE - PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ")
+        + ".." + clock.strftime("%Y-%m-%dT%H:%M:%SZ"),
         safe="",
     )
     def _hold(reason: str) -> dict[str, Any]:
@@ -1655,7 +1660,7 @@ def discover_same_evidence_source_review(
     for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
         response = json_fetch(
             f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
-            f"&status=completed&created={created_filter}"
+            f"&created={created_filter}"
             f"&per_page=100&page={page}"
         )
         if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
