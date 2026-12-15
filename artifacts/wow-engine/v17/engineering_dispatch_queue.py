@@ -38,22 +38,19 @@ def _issue_labels(issue: dict[str, Any]) -> list[str] | None:
     return sorted(set(names))
 
 
-def automation_hold_labels(record: dict[str, Any]) -> list[str]:
-    """Known hold labels on a dispatch record; unverified/missing labels fail open.
+AUTOMATION_HOLD_UNVERIFIED = "labels-unverified"
 
-    Workflows that feed AUTO selectors must request `labels` so a verified list
-    can stop selection. Legacy callers without label evidence keep their old
-    shape; every live AUTO workflow is pinned by regression tests to fetch labels.
-    """
-    if record.get("labels_verified") is False:
-        return []
+
+def automation_hold_labels(record: dict[str, Any]) -> list[str]:
+    """Known hold labels on a dispatch record; missing label evidence holds."""
     labels = record.get("labels")
-    if not isinstance(labels, list):
-        return []
-    normalized = {
-        label.strip().lower() for label in labels
-        if isinstance(label, str) and label.strip()
-    }
+    if record.get("labels_verified") is not True or not isinstance(labels, list):
+        return [AUTOMATION_HOLD_UNVERIFIED]
+    normalized = set()
+    for label in labels:
+        if not isinstance(label, str) or not label.strip():
+            return [AUTOMATION_HOLD_UNVERIFIED]
+        normalized.add(label.strip().lower())
     return sorted(AUTOMATION_HOLD_LABELS.intersection(normalized))
 
 
@@ -217,7 +214,7 @@ def standard_queue_excluding_rapid_conflicts(queue: dict[str, Any]) -> dict[str,
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["build", "validate", "standard", "check-standard"])
+    parser.add_argument("command", choices=["build", "validate", "standard", "check-standard", "check-hold"])
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--issues")
     parser.add_argument("--queue")
@@ -231,10 +228,25 @@ def main() -> None:
         print(json.dumps({"valid": True, "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER"}, sort_keys=True))
         return
 
-    if args.command in {"standard", "check-standard"}:
+    if args.command in {"standard", "check-standard", "check-hold"}:
         if not args.queue:
             raise SystemExit("--queue required for standard safety")
         queue = json.loads(Path(args.queue).read_text())
+        if args.command == "check-hold":
+            if not args.incident:
+                raise SystemExit("--incident required for exact target hold check")
+            records = queue.get("records")
+            if not isinstance(records, list):
+                raise SystemExit("QUEUE_RECORDS_INVALID")
+            selected = [r for r in records if isinstance(r, dict) and str(r.get("incident_id")) == args.incident]
+            if len(selected) != 1:
+                raise SystemExit("TARGET_INCIDENT_NOT_UNIQUE_OR_MISSING")
+            held = automation_hold_labels(selected[0])
+            if held:
+                print(json.dumps({"held": True, "keys": held, "can_execute": False}, sort_keys=True))
+                raise SystemExit("AUTOMATION_HOLD_LABEL:" + ",".join(held))
+            print(json.dumps({"held": False, "keys": [], "can_execute": False}, sort_keys=True))
+            return
         if args.command == "check-standard":
             if not args.incident:
                 raise SystemExit("--incident required for exact STANDARD target")

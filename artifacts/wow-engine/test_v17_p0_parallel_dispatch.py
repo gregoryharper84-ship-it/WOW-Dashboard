@@ -21,6 +21,8 @@ def row(incident, stream, lease, rank, keys):
         "lease_group": lease,
         "priority_rank": rank,
         "state": "OPEN",
+        "labels": [],
+        "labels_verified": True,
         "conflict_keys": keys,
         "can_execute": False,
         "terminal_authority": "V17_TERMINAL_REDUCER",
@@ -159,7 +161,7 @@ def test_full_queue_rotates_sports_in_real_bounded_opportunities():
 def test_manifest_routes_all_p0_sports_and_preserves_nfl():
     manifest = json.loads(MANIFEST_PATH.read_text())
     issues = [
-        {"number": number, "title": title, "state": "OPEN"}
+        {"number": number, "title": title, "state": "OPEN", "labels": []}
         for number, title in ((1841, "NFL"), (1950, "NBA"), (1952, "NHL"), (1951, "NCAAF"))
     ]
     queue = build_queue(manifest, issues)
@@ -218,8 +220,8 @@ def test_owner_held_p0_is_skipped_before_selection():
 def test_closed_issue_wrong_rapid_identity_and_fail_closed_rows_are_not_selected():
     manifest = json.loads(MANIFEST_PATH.read_text())
     queue = build_queue(manifest, [
-        {"number": 1950, "title": "NBA", "state": "CLOSED"},
-        {"number": 1952, "title": "NHL", "state": "OPEN"},
+        {"number": 1950, "title": "NBA", "state": "CLOSED", "labels": []},
+        {"number": 1952, "title": "NHL", "state": "OPEN", "labels": []},
     ])
     assert [record["incident_id"] for record in queue["records"]] == ["1952"]
     assert [item["incident_id"] for item in select_parallel(queue["records"])["selected"]] == ["1952"]

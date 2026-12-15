@@ -177,6 +177,13 @@ jobs:
           if [ -n "${TARGET_INCIDENT:-}" ]; then
             record=$(jq -c --arg id "$TARGET_INCIDENT" '[.records[] | select(.incident_id == $id)] | first // empty' "$RUNNER_TEMP/wow-dispatch-queue.json")
             [ -n "$record" ] || { echo "TARGET_INCIDENT_NOT_ACTIONABLE:$TARGET_INCIDENT" >&2; exit 1; }
+            python artifacts/wow-engine/v17/engineering_dispatch_queue.py check-hold \
+              --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
+              --queue "$RUNNER_TEMP/wow-dispatch-queue.json" \
+              --incident "$TARGET_INCIDENT" > /dev/null || {
+              echo "::error::TARGET_INCIDENT_AUTOMATION_HOLD:$TARGET_INCIDENT"
+              exit 1
+            }
             severity=$(jq -r '.severity' <<<"$record")
             lane=$(jq -r '.execution_lane' <<<"$record")
             lease_group=$(jq -r '.lease_group' <<<"$record")

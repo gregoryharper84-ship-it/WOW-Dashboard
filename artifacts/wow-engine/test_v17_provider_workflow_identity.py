@@ -213,6 +213,7 @@ class GeminiWorkerCompletionRouteTests(unittest.TestCase):
                 "title": "NCAAF restoration",
                 "body": "Issue content does not authorize routing.",
                 "state": issue_state,
+                "labels": [],
             }]
             selection = {
                 "status": "SELECTED",

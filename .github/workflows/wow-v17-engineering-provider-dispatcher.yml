@@ -444,7 +444,7 @@ jobs:
               return
             fi
             if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
-                --json number,title,body,state,updatedAt > "$issues_file" 2>/dev/null; then
+                --json number,title,body,state,updatedAt,labels > "$issues_file" 2>/dev/null; then
               gemini_child_held GEMINI_CHILD_INCIDENT_STATUS_UNVERIFIED
               return
             fi
