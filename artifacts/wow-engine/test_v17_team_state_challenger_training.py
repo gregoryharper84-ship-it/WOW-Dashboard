@@ -91,6 +91,18 @@ class _Query:
         self.table = table
         self.calls = calls
 
+    def select(self, *_columns):
+        return self
+
+    def eq(self, _key, _value):
+        return self
+
+    def order(self, _key, desc=False):
+        return self
+
+    def limit(self, _value):
+        return self
+
     def upsert(self, payload, **kwargs):
         self.calls.append((self.table, payload, kwargs))
         return self
