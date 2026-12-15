@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from forward_evidence_doubles import StaticQuery as _Q
 import v17.forward_evidence as fe
 from v17.forward_evidence import FORWARD_GATE_POLICIES, forward_certification_gate, scorecard
 
@@ -87,23 +88,6 @@ def test_invalid_rows_fail_the_gate(bad):
 def test_no_rows_is_insufficient():
     out = _gate([])
     assert out["status"] == "INSUFFICIENT_FORWARD_EVIDENCE" and out["graded_n"] == 0
-
-
-class _Q:
-    def __init__(self, data):
-        self.data = data
-
-    def select(self, *_a):
-        return self
-
-    def eq(self, *_a):
-        return self
-
-    def limit(self, *_a):
-        return self
-
-    def execute(self):
-        return self
 
 
 class _DB:
