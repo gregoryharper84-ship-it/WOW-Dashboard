@@ -2,7 +2,7 @@
 
 Production on 2026-12-15: 1,299 of 1,868 candidates repeated an earlier fit,
 because the version embeds the training commit. Fits of the same data also flip
-between two checksums across hosts; that noise never exceeded 4.4e-07, while
+between two checksums (likely host floating point); that noise never exceeded 4.4e-07, while
 genuine refits differed by whole units.
 """
 from __future__ import annotations
@@ -117,7 +117,7 @@ def test_same_fit_under_a_new_commit_is_not_registered_again():
     assert first == second == "MLB_V2_1ff1ae0a_aaaaaaaaaaaa"
 
 
-def test_host_rounding_noise_is_the_same_fit_even_though_the_checksum_differs():
+def test_rounding_noise_is_the_same_fit_even_though_the_checksum_differs():
     db = _Db()
     register_candidate_row(db, _row())
     noisy = _with(("artifact_payload", "coefficients"), [0.25 + 4.4e-07, -0.5])

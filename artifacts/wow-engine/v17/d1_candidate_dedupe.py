@@ -22,8 +22,8 @@ CAN_EXECUTE = False
 CANDIDATE_TABLE = "wow_d1_candidate_artifacts"
 LOG_PREFIX = "WOW_D1_CANDIDATE_REGISTRATION"
 
-# The same data fitted on different hosts differs by at most 4.4e-07 in
-# production; genuine refits differ by whole units.
+# Repeat fits of the same data differ by at most 4.4e-07 in production (likely
+# host floating point); genuine refits differ by whole units.
 FLOAT_TOLERANCE = 1e-6
 
 _LANE_FIELDS = ("sport", "league", "market_family", "model_family")
