@@ -1,6 +1,7 @@
 """NBA challenger forward shadow: frozen model, parity, pre-tipoff capture, pairing."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -56,7 +57,10 @@ def _game(row):
 
 def test_pinned_artifact_rebuilds_from_the_pinned_corpus():
     pinned = json.loads(lane.ARTIFACT_PATH.read_text())
-    rebuilt = fitter.build()
+    games = fitter.corpus_games()
+    assert {g.season for g in games} == {2024, 2025, 2026}
+    assert fitter.prior_games_text(games) == lane.PRIOR_GAMES_PATH.read_text()
+    rebuilt = fitter.build(games)
     assert set(rebuilt) == set(pinned)
     for key, value in pinned.items():
         if isinstance(value, float) or (isinstance(value, list) and isinstance(value[0], float)):
@@ -66,10 +70,15 @@ def test_pinned_artifact_rebuilds_from_the_pinned_corpus():
     assert (pinned["fit_rows"], pinned["calibration_rows"]) == (1230, 1230)
 
 
-def test_no_current_season_game_is_in_the_fitted_corpus():
-    games = lane.corpus_games()
-    assert {g.season for g in games} == {2024, 2025, 2026}
-    assert {g.season for g in lane._prior_season_games()} == {lane.CURRENT_SEASON - 1}
+def test_runtime_files_are_committed_and_cover_last_season_only():
+    # The full corpus is not in git, so capture must not need it.
+    for path in (lane.ARTIFACT_PATH, lane.PRIOR_GAMES_PATH):
+        assert path.parent.name == "data" and path.is_file()
+    games = lane._prior_season_games()
+    assert len(games) == 1230 and {g.season for g in games} == {lane.CURRENT_SEASON - 1}
+    assert len({t for g in games for t in (g.home_team_id, g.away_team_id)}) == 30
+    source = Path(lane.__file__).read_text()
+    assert "datasets" not in source and "ensure_corpus" not in source
 
 
 def test_tampered_or_missing_artifact_never_scores(tmp_path):
@@ -86,7 +95,7 @@ def test_tampered_or_missing_artifact_never_scores(tmp_path):
 
 
 @pytest.mark.parametrize("change", [
-    {"challenger_id": "OTHER"}, {"feature_schema_version": "OTHER"}, {"corpus_sha256": "0" * 64},
+    {"challenger_id": "OTHER"}, {"feature_schema_version": "OTHER"}, {"corpus_sha256": "0" * 64}, {"prior_games_sha256": "0" * 64},
     {"can_execute": True}, {"scales": [0.0] * 8}, {"means": [0.0] * 7}, {"platt_a": float("nan")},
     {"feature_names": list(reversed(FEATURE_NAMES))},
 ])
@@ -116,21 +125,18 @@ def test_score_standardizes_then_applies_platt():
 
 
 def test_live_features_equal_the_training_builder_on_a_whole_season():
-    games = lane.corpus_games()
-    season = {g.game_id: g.season for g in games}
-    trained = [r for r in build_season_isolated_features(games, "NBA") if season[r.game_id] == 2026]
-    by_id = {g.game_id: g for g in games}
-    for row in trained[::41]:
+    last = lane._prior_season_games()
+    this = [replace(g, game_id=f"{g.game_id}9", season=lane.CURRENT_SEASON, game_date=g.game_date + timedelta(days=364))
+            for g in last]
+    trained = [r for r in build_season_isolated_features([*last, *this], "NBA") if r.game_id.endswith("9") and len(r.game_id) == 15]
+    assert len(trained) == 1230
+    by_id = {g.game_id: g for g in this}
+    for row in trained[::31]:
         g = by_id[row.game_id]
         event = {"official_event_id": g.game_id, "event_game_date": g.game_date,
                  "home_team_id": g.home_team_id, "away_team_id": g.away_team_id}
-        shifted = [x for x in games if x.game_id != g.game_id]
-        lane_season = lane.CURRENT_SEASON
-        try:
-            lane.CURRENT_SEASON = 2026
-            assert lane.event_feature_values(shifted, event) == row.values
-        finally:
-            lane.CURRENT_SEASON = lane_season
+        unplayed = [x for x in (*last, *this) if x.game_id != g.game_id]
+        assert lane.event_feature_values(unplayed, event) == row.values
 
 
 def test_same_day_and_later_finals_never_change_the_pick():

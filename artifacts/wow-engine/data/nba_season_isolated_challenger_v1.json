@@ -43,6 +43,7 @@
  ],
  "platt_a": 0.04164643054378364,
  "platt_b": 1.0285621040345694,
+ "prior_games_sha256": "947a08dff3040f0070ce392929fdb5f095dcb48e5cfa17aac1f1273273bd58d5",
  "promoted": false,
  "scales": [
   0.15640655574480836,

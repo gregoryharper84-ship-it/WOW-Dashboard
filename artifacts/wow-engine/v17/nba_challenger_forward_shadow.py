@@ -7,7 +7,9 @@ that lane grades the latest capture per game whichever model made it.
 
 The model is frozen: ``data/nba_season_isolated_challenger_v1.json``, built by
 ``scripts/fit_nba_season_isolated_challenger.py`` from the hash-pinned 2024-2026
-standings corpus. No game from the current season is ever fitted.
+standings corpus. No game from the current season is ever fitted. That corpus is
+not stored in git, so the 2025-26 results needed at capture time are committed
+beside the model and pinned by the same artifact.
 
 Decision rule, fixed before the first capture (``REVIEW_RULE``): one review at
 300 paired games. Nothing here certifies, promotes, publishes, ranks or
@@ -27,7 +29,6 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import numpy as np
 
 from basketball_team_event_specialist import FEATURE_NAMES, TrainingGame
-from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, apply_fit_corpus_regime
 from nba_season_isolated_features import (
     FEATURE_SCHEMA_VERSION,
     build_season_isolated_features,
@@ -45,8 +46,9 @@ SCHEMA_VERSION = "NBA_CHALLENGER_FORWARD_SHADOW_V1"
 TABLE = "wow_nba_ml_challenger_forward_shadow"
 GRADES_VIEW = "wow_nba_ml_challenger_forward_grades"
 ARTIFACT_PATH = ENGINE_ROOT / "data" / "nba_season_isolated_challenger_v1.json"
-ARTIFACT_SHA256 = "29bfc175f4c7d971521b1b747855004752d16e66feaf841321b0b6dba28acb8f"
-CORPUS_PATH = ENGINE_ROOT / "v17" / "datasets" / "nba_team_event_fixed_window_2024_2026_settled.json"
+ARTIFACT_SHA256 = "c54ddecb3dc1a3b2703e6ce7ef54d4ebb6a289c90b897bdc86e1baa239a1b380"
+PRIOR_GAMES_PATH = ENGINE_ROOT / "data" / "nba_season_isolated_challenger_prior_games_v1.json"
+PRIOR_GAMES_SHA256 = "947a08dff3040f0070ce392929fdb5f095dcb48e5cfa17aac1f1273273bd58d5"
 CORPUS_SHA256 = "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e"
 CURRENT_SEASON = 2027
 REVIEW_RULE = {
@@ -74,7 +76,7 @@ def _fail(code: str, typed_failure: str) -> ShadowError:
     return ShadowError(code, typed_failure)
 
 
-def _pinned_json(path: Path, sha256: str, code: str) -> Mapping[str, Any]:
+def _pinned_json(path: Path, sha256: str, code: str) -> Any:
     try:
         raw = path.read_bytes()
     except OSError as exc:
@@ -107,6 +109,7 @@ def load_challenger(path: Path = ARTIFACT_PATH, sha256: str = "") -> Challenger:
         or body.get("feature_schema_version") != FEATURE_SCHEMA_VERSION
         or tuple(body.get("feature_names") or ()) != tuple(FEATURE_NAMES)
         or body.get("corpus_sha256") != CORPUS_SHA256
+        or body.get("prior_games_sha256") != PRIOR_GAMES_SHA256
         or body.get("can_execute") is not False
         or any(len(vec) != width for vec in vectors)
         or not all(math.isfinite(v) for v in numbers)
@@ -135,25 +138,18 @@ def score(model: Challenger, values: Sequence[float]) -> tuple[float, float]:
     return raw, p
 
 
-def corpus_games() -> list[TrainingGame]:
-    """The pinned 2024-2026 standings games the model was fitted on."""
-    body = _pinned_json(CORPUS_PATH, CORPUS_SHA256, "NBA_CHALLENGER_CORPUS")
-    games = [
-        TrainingGame(
-            game_id=str(r["game_id"]), sport="NBA", season=int(r["season"]),
-            game_date=date.fromisoformat(str(r["game_date"])[:10]),
-            home_team_id=str(r["home_team_id"]), away_team_id=str(r["away_team_id"]),
-            home_score=int(r["home_score"]), away_score=int(r["away_score"]),
-            source_provider=str(r.get("source_provider") or "").strip().upper(),
-        )
-        for r in body["rows"]
-    ]
-    return apply_fit_corpus_regime(games, NBA_STD_LAST3_SEASONS)
-
-
 @lru_cache(maxsize=1)
 def _prior_season_games() -> tuple[TrainingGame, ...]:
-    return tuple(g for g in corpus_games() if g.season == CURRENT_SEASON - 1)
+    """The pinned 2025-26 standings results, for last season's final form."""
+    rows = _pinned_json(PRIOR_GAMES_PATH, PRIOR_GAMES_SHA256, "NBA_CHALLENGER_PRIOR_GAMES")
+    return tuple(
+        TrainingGame(
+            game_id=gid, sport="NBA", season=CURRENT_SEASON - 1, game_date=date.fromisoformat(day),
+            home_team_id=home, away_team_id=away, home_score=hs, away_score=as_,
+            source_provider="SPORTSDATAVERSE_ESPN",
+        )
+        for gid, day, home, away, hs, as_ in rows
+    )
 
 
 def load_current_season_games(db: Any) -> list[tuple[TrainingGame, datetime]]:
