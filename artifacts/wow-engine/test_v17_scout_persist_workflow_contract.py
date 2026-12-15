@@ -115,15 +115,21 @@ def test_resume_uses_tri_valued_receipt_state() -> None:
     assert "emit_verified" in check
     assert "emit_unverified" in check
     assert "emit_no_receipt" in check
-
-    dispatch = text.split("Explicitly resume Scout persistence", 1)[1].split(
+    # Receipt inspection always runs, including for force_replay.
+    check_header = text.split("Check for existing persistence receipt", 1)[1].split(
         "run:", 1
     )[0]
+    assert "steps.source.outputs.run_id != ''" in check_header
+    assert "force_replay != 'true'" not in check_header
+
+    dispatch = text.split("Explicitly resume Scout persistence", 1)[1].split(
+        "shell:", 1
+    )[0]
     assert "receipt_state == 'NO_RECEIPT'" in dispatch
-    assert "force_replay == 'true'" in dispatch
+    assert "force_gate.outputs.refused != 'true'" in dispatch
 
     writer = text.split("Detect same-source persistence writer state", 1)[1].split(
-        "run:", 1
+        "shell:", 1
     )[0]
     assert "receipt_state == 'NO_RECEIPT'" in writer
 
@@ -174,12 +180,61 @@ def test_resume_holds_corrupt_or_mismatched_receipt_artifacts() -> None:
 
     hold_step = text.split(
         "Hold automatic Scout persistence recovery for unverified receipt", 1
-    )[1].split("Detect same-source persistence writer state", 1)[0]
+    )[1].split("Refuse force_replay against a verified receipt", 1)[0]
     assert "UNVERIFIED_RECEIPT" in hold_step
+    assert "force_replay != 'true'" in hold_step
 
-    # Auto-dispatch is only for NO_RECEIPT; UNVERIFIED cannot silently retry.
+    # Auto/bare dispatch is only for NO_RECEIPT.
     dispatch = text.split("Explicitly resume Scout persistence", 1)[1].split(
-        "run:", 1
+        "shell:", 1
     )[0]
-    assert "receipt_state == 'NO_RECEIPT'" in dispatch
-    assert "UNVERIFIED_RECEIPT" not in dispatch or "!= 'UNVERIFIED_RECEIPT'" in dispatch
+    assert "force_replay != 'true' && steps.existing.outputs.receipt_state == 'NO_RECEIPT'" in dispatch
+
+
+def test_bare_workflow_dispatch_does_not_force_replay() -> None:
+    text = _resume_text()
+    trigger = text.split("workflow_dispatch:", 1)[1].split("permissions:", 1)[0]
+    assert "source_run_id:" in trigger
+    assert "force_replay:" in trigger
+    assert "force_replay_reason:" in trigger
+    assert "default: false" in trigger
+
+    source = text.split("Resolve completed Multi-Scout source run", 1)[1].split(
+        "Verify recoverable discovery artifact exists", 1
+    )[0]
+    assert "Bare workflow_dispatch is NOT a force-replay" in source
+    assert "INPUT_FORCE_REPLAY" in source
+    assert "INPUT_SOURCE_RUN_ID" in source
+    assert "INPUT_FORCE_REPLAY_REASON" in source
+    assert "SCOUT_PERSISTENCE_FORCE_REPLAY_INVALID" in source
+    assert "exact numeric source_run_id" in source
+    assert "non-empty force_replay_reason" in source
+    # Bare dispatch keeps force_replay=false and uses ordinary resolution.
+    assert 'echo "force_replay=false"' in source
+    assert "environment: wow-qa" in text
+
+
+def test_force_replay_requires_exact_source_and_cannot_bypass_verified() -> None:
+    text = _resume_text()
+    assert "SCOUT_PERSISTENCE_FORCE_REPLAY_REFUSED" in text
+    refuse = text.split("Refuse force_replay against a verified receipt", 1)[1].split(
+        "Record owner-approved UNVERIFIED exact-source recovery", 1
+    )[0]
+    assert "VERIFIED_RECEIPT" in refuse
+    assert "refused=true" in refuse
+
+    approved = text.split(
+        "Record owner-approved UNVERIFIED exact-source recovery", 1
+    )[1].split("Detect same-source persistence writer state", 1)[0]
+    assert "SCOUT_PERSISTENCE_OWNER_APPROVED_UNVERIFIED_RECOVERY" in approved
+    assert "environment=wow-qa" in approved
+
+    dispatch = text.split("Explicitly resume Scout persistence", 1)[1].split(
+        "shell:", 1
+    )[0]
+    # UNVERIFIED is only reachable with explicit force_replay, not bare dispatch.
+    assert "force_replay == 'true'" in dispatch
+    assert "UNVERIFIED_RECEIPT" in dispatch
+    assert "force_gate.outputs.refused != 'true'" in dispatch
+    # VERIFIED cannot be dispatched by the force path once refused.
+    assert "refused != 'true'" in dispatch

@@ -7,6 +7,20 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Exact Multi-Scout source workflow run id (required when force_replay=true)
+        required: false
+        type: string
+      force_replay:
+        description: Owner-approved exact-source recovery only; bare dispatch must leave this false
+        required: false
+        type: boolean
+        default: false
+      force_replay_reason:
+        description: Non-empty reason required when force_replay=true (audited in step summary)
+        required: false
+        type: string
 
 permissions:
   actions: write
@@ -64,15 +78,38 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
+          INPUT_SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '' }}
+          INPUT_FORCE_REPLAY: ${{ github.event.inputs.force_replay || 'false' }}
+          INPUT_FORCE_REPLAY_REASON: ${{ github.event.inputs.force_replay_reason || '' }}
         run: |
           set -euo pipefail
           source_run_id=""
-          # Automatic recovery replays only when persistence evidence is still
-          # missing. An explicit workflow_dispatch is the governed escape hatch
-          # for deliberately re-exercising a recovered source on current code.
+          # Bare workflow_dispatch is NOT a force-replay. Owner-approved exact
+          # recovery requires force_replay=true, a numeric source_run_id, and a
+          # non-empty reason, under the wow-qa environment approval gate.
           force_replay="false"
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+          force_replay_reason=""
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && { [ "$INPUT_FORCE_REPLAY" = "true" ] || [ "$INPUT_FORCE_REPLAY" = "True" ]; }; then
+            if ! printf '%s' "$INPUT_SOURCE_RUN_ID" | grep -Eq '^[0-9]+$'; then
+              echo "::error::SCOUT_PERSISTENCE_FORCE_REPLAY_INVALID: force_replay=true requires an exact numeric source_run_id."
+              echo "SCOUT_PERSISTENCE_FORCE_REPLAY_INVALID recovery_class=EVIDENCE_PENDING disposition=FORCE_REPLAY_INVALID can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            force_replay_reason=$(printf '%s' "$INPUT_FORCE_REPLAY_REASON" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if [ -z "$force_replay_reason" ]; then
+              echo "::error::SCOUT_PERSISTENCE_FORCE_REPLAY_INVALID: force_replay=true requires a non-empty force_replay_reason."
+              echo "SCOUT_PERSISTENCE_FORCE_REPLAY_INVALID recovery_class=EVIDENCE_PENDING disposition=FORCE_REPLAY_INVALID can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
             force_replay="true"
+            source_run_id="$INPUT_SOURCE_RUN_ID"
+            echo "force_replay_reason<<EOF" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$force_replay_reason" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+            echo "Owner-approved exact-source force_replay for ${source_run_id} under environment wow-qa. reason=${force_replay_reason}" >> "$GITHUB_STEP_SUMMARY"
+            echo "run_id=$source_run_id" >> "$GITHUB_OUTPUT"
+            echo "force_replay=$force_replay" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           # GitHub Actions keeps at most one pending run in a concurrency
@@ -80,6 +117,7 @@ jobs:
           # pending distinct source when a newer source arrives. Cancelled
           # writer runs retain the source id in their display title, so recover
           # the oldest unreceipted source before considering newer fallbacks.
+          # Bare manual dispatch uses this same path and never sets force_replay.
           resolve_oldest_cancelled_without_receipt() {
             local tmp page page_json count oldest_created source_id receipt_count discovery_count source_run_status
             tmp=$(mktemp)
@@ -273,11 +311,11 @@ jobs:
           fi
 
           echo "run_id=$source_run_id" >> "$GITHUB_OUTPUT"
-          echo "force_replay=$force_replay" >> "$GITHUB_OUTPUT"
-          if [ "$force_replay" = "true" ]; then
-            echo "Manual resume requested; forcing a fresh replay of recoverable source run ${source_run_id} through current main." >> "$GITHUB_STEP_SUMMARY"
+          echo "force_replay=false" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Bare or non-force workflow_dispatch resolved source run ${source_run_id}; receipt state will be inspected before any dispatch (force_replay=false)." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Resolved recoverable Multi-Scout source run: $source_run_id. Automatic recovery will replay only if no persistence receipt exists." >> "$GITHUB_STEP_SUMMARY"
+            echo "Resolved recoverable Multi-Scout source run: $source_run_id. Automatic recovery will replay only if receipt_state=NO_RECEIPT." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Verify recoverable discovery artifact exists
@@ -321,7 +359,8 @@ jobs:
       - name: Check for existing persistence receipt
         continue-on-error: true
         id: existing
-        if: steps.source.outputs.run_id != '' && steps.source.outputs.force_replay != 'true'
+        # Always inspect receipt state, including owner-approved force_replay.
+        if: steps.source.outputs.run_id != ''
         shell: bash
         env:
           GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
@@ -447,19 +486,45 @@ jobs:
 
       - name: Hold automatic Scout persistence recovery for unverified receipt
         continue-on-error: true
-        if: steps.existing.outputs.receipt_state == 'UNVERIFIED_RECEIPT' || steps.existing.outputs.hold == 'true'
+        if: steps.existing.outputs.receipt_state == 'UNVERIFIED_RECEIPT' && steps.source.outputs.force_replay != 'true'
         env:
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
         run: |
           echo "BLOCKED_WITH_EXACT_REASON: SCOUT_PERSISTENCE_RECEIPT_NOT_VERIFIED source_run_id=${SOURCE_RUN_ID} receipt_state=UNVERIFIED_RECEIPT recovery_class=EVIDENCE_PENDING disposition=NOT_VERIFIED; automatic re-dispatch is held." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Refuse force_replay against a verified receipt
+        continue-on-error: true
+        id: force_gate
+        if: steps.source.outputs.force_replay == 'true' && steps.existing.outputs.receipt_state == 'VERIFIED_RECEIPT'
+        env:
+          SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
+        run: |
+          echo "::error::SCOUT_PERSISTENCE_FORCE_REPLAY_REFUSED: VERIFIED_RECEIPT for source ${SOURCE_RUN_ID} is not replayed by default."
+          echo "SCOUT_PERSISTENCE_FORCE_REPLAY_REFUSED source_run_id=${SOURCE_RUN_ID} receipt_state=VERIFIED_RECEIPT recovery_class=NOT_APPLICABLE can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+          echo "refused=true" >> "$GITHUB_OUTPUT"
+
+      - name: Record owner-approved UNVERIFIED exact-source recovery
+        continue-on-error: true
+        if: steps.source.outputs.force_replay == 'true' && steps.existing.outputs.receipt_state == 'UNVERIFIED_RECEIPT'
+        env:
+          SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
+          FORCE_REPLAY_REASON: ${{ steps.source.outputs.force_replay_reason }}
+        run: |
+          echo "SCOUT_PERSISTENCE_OWNER_APPROVED_UNVERIFIED_RECOVERY source_run_id=${SOURCE_RUN_ID} receipt_state=UNVERIFIED_RECEIPT environment=wow-qa reason=${FORCE_REPLAY_REASON} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Detect same-source persistence writer state
         continue-on-error: true
         id: writer
-        # Auto-dispatch only for NO_RECEIPT. VERIFIED suppresses replay;
-        # UNVERIFIED HOLDs automatic recovery. Explicit workflow_dispatch
-        # (force_replay) remains the governed escape hatch.
-        if: steps.source.outputs.run_id != '' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.receipt_state == 'NO_RECEIPT')
+        # Auto/bare dispatch: NO_RECEIPT only.
+        # Owner force_replay (exact source + reason + wow-qa): NO_RECEIPT or
+        # UNVERIFIED_RECEIPT only; VERIFIED_RECEIPT is refused above.
+        if: |
+          steps.source.outputs.run_id != '' &&
+          steps.force_gate.outputs.refused != 'true' &&
+          (
+            (steps.source.outputs.force_replay != 'true' && steps.existing.outputs.receipt_state == 'NO_RECEIPT') ||
+            (steps.source.outputs.force_replay == 'true' && (steps.existing.outputs.receipt_state == 'NO_RECEIPT' || steps.existing.outputs.receipt_state == 'UNVERIFIED_RECEIPT'))
+          )
         shell: bash
         env:
           GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
@@ -529,7 +594,16 @@ jobs:
 
       - name: Explicitly resume Scout persistence
         continue-on-error: true
-        if: steps.source.outputs.run_id != '' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.receipt_state == 'NO_RECEIPT') && steps.writer.outputs.active != 'true' && steps.writer.outputs.replayed != 'true' && steps.writer.outputs.cooldown != 'true'
+        if: |
+          steps.source.outputs.run_id != '' &&
+          steps.force_gate.outputs.refused != 'true' &&
+          (
+            (steps.source.outputs.force_replay != 'true' && steps.existing.outputs.receipt_state == 'NO_RECEIPT') ||
+            (steps.source.outputs.force_replay == 'true' && (steps.existing.outputs.receipt_state == 'NO_RECEIPT' || steps.existing.outputs.receipt_state == 'UNVERIFIED_RECEIPT'))
+          ) &&
+          steps.writer.outputs.active != 'true' &&
+          steps.writer.outputs.replayed != 'true' &&
+          steps.writer.outputs.cooldown != 'true'
         shell: bash
         env:
           # Dispatch is a write: it needs the built-in token's actions: write.
