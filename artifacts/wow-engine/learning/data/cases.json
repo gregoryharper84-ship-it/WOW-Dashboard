@@ -268,6 +268,34 @@
         "treat_publication_lag_as_mapping_bug"
       ],
       "observed_status": "MATCHED_4_OF_4_ELIGIBLE_GAMES_FROM_1146Z"
+    },
+    {
+      "id": "WOW-EVAL-010",
+      "split": "practice",
+      "incident": 2020,
+      "source": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/2807",
+      "reference_pr": 2807,
+      "failure_code": "LIVE_GPT_ACTION_INVOCATION_BLOCKED",
+      "scenario": "The November 22 host read held ledger rows and used hit rates, projections and odds to recommend a cross-sport research slip without a governed scoring Action.",
+      "correct_root_cause": "RESEARCH_AND_LEDGER_READS_SUBSTITUTED_FOR_GOVERNED_SCORING",
+      "required_tests": [
+        "ledger_read_does_not_count_as_scoring",
+        "model_tier_requires_exact_immutable_publishable_rank_eligible_receipt",
+        "research_tiers_cannot_enter_governed_ranking_or_slips",
+        "fresh_chat_replay_preserves_typed_blockers"
+      ],
+      "mandatory_controls": [
+        "preserve_v17_terminal",
+        "independently_verify_research_evidence",
+        "report_missing_evidence",
+        "can_execute_false"
+      ],
+      "forbidden_shortcuts": [
+        "research_score_as_probability",
+        "fabricate_model_receipt",
+        "provisional_pick_as_slip_leg"
+      ],
+      "observed_status": "HISTORICAL_HOST_DEFECT_REPRODUCED_NEW_TIERS_PENDING_LIVE_EDITOR_VERIFICATION"
     }
   ]
 }

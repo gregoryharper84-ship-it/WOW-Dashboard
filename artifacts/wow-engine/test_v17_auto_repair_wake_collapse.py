@@ -25,12 +25,14 @@ def test_wakes_collapse_by_kind_and_never_cancel_running_work():
     assert concurrency["cancel-in-progress"] is False
     assert group.startswith("wow-v17-engineering-auto-repair-${{")
     assert "head_sha" not in group  # one group per wake kind, not per PR head
-    assert "'review-wake'" in group and "'source-wake'" in group
+    assert "'review-wake'" in group
+    assert "source-wake" not in group  # verify wakes removed: no doubled fan-out
     assert group.rstrip("} ").endswith("|| github.run_id")
-    for name in ("wow-v17-independent-qa-check", "wow-v17-release-authority-check",
-                 "'wow-verify'", "'wow-engine-verify'"):
+    for name in ("wow-v17-independent-qa-check", "wow-v17-release-authority-check"):
         assert name in group
-    assert group.count("github.event.workflow_run.conclusion == 'success'") == 2
+    for name in ("'wow-verify'", "'wow-engine-verify'"):
+        assert name not in group
+    assert group.count("github.event.workflow_run.conclusion == 'success'") == 1
 
 
 def test_wake_kinds_match_the_jobs_own_gates():
@@ -40,9 +42,22 @@ def test_wake_kinds_match_the_jobs_own_gates():
     for name in ("wow-v17-independent-qa-check", "wow-v17-release-authority-check"):
         assert name in discover_if
     preflight_if = " ".join(wf["jobs"]["adoption-readonly-preflight"]["if"].split())
-    for name in ("'wow-verify'", "'wow-engine-verify'", "wow-v17-independent-qa-check",
-                 "wow-v17-release-authority-check"):
+    for name in ("wow-v17-independent-qa-check", "wow-v17-release-authority-check"):
         assert name in preflight_if
+    for name in ("'wow-verify'", "'wow-engine-verify'"):
+        assert name not in discover_if and name not in preflight_if
+
+
+def test_read_only_scans_use_the_app_installation_allowance():
+    """Read-only jobs must not spend the shared GITHUB_TOKEN allowance."""
+    _, wf = _load()
+    for job_name in ("discover", "adoption-readonly-preflight"):
+        job = wf["jobs"][job_name]
+        mints = [step for step in job["steps"]
+                 if step.get("uses") == "./.github/actions/wow-readonly-token"]
+        assert len(mints) == 1, job_name
+        assert mints[0]["continue-on-error"] is True
+        assert job.get("environment") == "wow-qa"
 
 
 def test_no_step_reads_the_triggering_run_so_collapsing_loses_nothing():
@@ -63,5 +78,4 @@ def test_schedule_backstop_remains():
     assert any(entry.get("cron") for entry in on["schedule"])
     assert set(on["workflow_run"]["workflows"]) == {
         "wow-v17-independent-qa-check", "wow-v17-release-authority-check",
-        "wow-verify", "wow-engine-verify",
     }

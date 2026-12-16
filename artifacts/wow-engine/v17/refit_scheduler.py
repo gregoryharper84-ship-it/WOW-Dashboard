@@ -16,7 +16,7 @@ from typing import Any, Mapping, Sequence
 
 CAN_EXECUTE = False
 AUTOMATIC_PROMOTION = False
-SCHEMA_VERSION = "WOW17_RECALIBRATION_CANDIDATE_V1"
+SCHEMA_VERSION = "WOW17_RECALIBRATION_CANDIDATE_V2"
 
 
 class RefitEvidenceError(ValueError):
@@ -128,7 +128,7 @@ def build_recalibration_candidate(
         model_at = _instant(raw.get("model_timestamp"), "REFIT_MODEL_TIME_REQUIRED")
         event_at = _instant(raw.get("event_start_time"), "REFIT_EVENT_TIME_REQUIRED")
         settled_at = _instant(raw.get("settlement_timestamp"), "REFIT_SETTLEMENT_TIME_REQUIRED")
-        if not model_at < event_at <= settled_at:
+        if not model_at < event_at < settled_at:
             raise RefitEvidenceError("REFIT_TEMPORAL_IDENTITY_INVALID")
         if eid in event_start_by_id and event_start_by_id[eid] != event_at:
             raise RefitEvidenceError("REFIT_EVENT_TIME_CONFLICT")
@@ -149,11 +149,17 @@ def build_recalibration_candidate(
     # Split events, not individual props on the same event.
     diagnostic_count = max(min_diagnostic_events, len(events) // 4)
     split_at = event_start_by_id[events[-diagnostic_count]]
-    fit = sorted((r for r in by_id.values()
-                  if r["event_start"] < split_at and r["settled_at"] < split_at),
-                 key=lambda r: (r["event_start"], r["prediction_id"]))
     diagnostic = sorted((r for r in by_id.values() if r["event_start"] >= split_at),
                         key=lambda r: (r["event_start"], r["prediction_id"]))
+    # All training labels must already have been available at the earliest
+    # diagnostic forecast issuance, not merely at the first diagnostic start.
+    # Keep all contracts from a training event together, including exclusions.
+    fit_cutoff = min(r["model_at"] for r in diagnostic)
+    unmatured = {r["event_id"] for r in by_id.values()
+                 if r["event_start"] < split_at and r["settled_at"] >= fit_cutoff}
+    fit = sorted((r for r in by_id.values()
+                  if r["event_start"] < split_at and r["event_id"] not in unmatured),
+                 key=lambda r: (r["event_start"], r["prediction_id"]))
     fit_event_n = len({r["event_id"] for r in fit})
     diagnostic_event_n = len({r["event_id"] for r in diagnostic})
     if fit_event_n < min_fit_events or diagnostic_event_n < min_diagnostic_events:
@@ -179,6 +185,7 @@ def build_recalibration_candidate(
         "min_diagnostic_events": min_diagnostic_events,
         "effective_diagnostic_events": diagnostic_count,
         "diagnostic_begin_utc": split_at.isoformat(),
+        "fit_label_cutoff_utc": fit_cutoff.isoformat(),
         "fit_event_n": fit_event_n,
         "diagnostic_event_n": diagnostic_event_n,
     }

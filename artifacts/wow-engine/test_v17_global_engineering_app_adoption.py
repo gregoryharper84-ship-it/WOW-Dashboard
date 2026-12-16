@@ -334,7 +334,12 @@ def test_controller_reuses_existing_schedule_and_app_not_owner_token():
     assert "workflow_dispatch" in triggers
     observer = wf["jobs"]["adoption-readonly-preflight"]
     assert "concurrency" not in observer
-    assert "environment" not in observer
+    # The observer may hold the read-only wow-qa identity (branch policy: main)
+    # so its reads use the App installation allowance, but never the protected
+    # implementation writer environment or its lease.
+    assert observer.get("environment") == "wow-qa"
+    assert "wow-v17-engineering-implementation-single-writer" not in str(
+        observer.get("concurrency", ""))
     assert "engineering_authorized_adoption.py discover" in str(observer["steps"])
     steps = wf["jobs"]["adopt-reviewed-owner-source"]["steps"]
     tokens = [step for step in steps if "Mint authenticated Engineering App token" == step.get("name")]
@@ -558,7 +563,12 @@ def test_overlarge_check_run_inventory_is_typed_hold(monkeypatch):
 def test_ci_completion_wakes_existing_single_writer_adoption():
     wf = yaml.safe_load((ROOT / ".github/workflows/wow-v17-engineering-auto-repair.yml").read_text())
     triggers = wf.get("on", wf.get(True))
-    assert {"wow-verify", "wow-engine-verify"} <= set(triggers["workflow_run"]["workflows"])
+    # QA/Release completion already follows verify completion, so the duplicate
+    # verify wakes are removed; adoption still resumes on the same cycle.
+    assert {"wow-verify", "wow-engine-verify"}.isdisjoint(
+        set(triggers["workflow_run"]["workflows"]))
+    assert {"wow-v17-independent-qa-check", "wow-v17-release-authority-check"} <= set(
+        triggers["workflow_run"]["workflows"])
     hold = wf["jobs"]["discover"]["if"]
     assert "wow-v17-independent-qa-check" in hold
     assert "wow-v17-release-authority-check" in hold
@@ -570,10 +580,12 @@ def test_ci_completion_wakes_existing_single_writer_adoption():
     assert adopter["if"] == "needs.adoption-readonly-preflight.outputs.status == 'SOURCE_READY'"
     assert "concurrency" not in observer
     assert "github.event.workflow_run.conclusion == 'success'" in expr
-    assert "github.event.workflow_run.event == 'pull_request'" in expr
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in expr
-    assert "github.event.workflow_run.name == 'wow-verify'" in expr
-    assert "github.event.workflow_run.name == 'wow-engine-verify'" in expr
+    assert "wow-v17-independent-qa-check" in expr
+    assert "wow-v17-release-authority-check" in expr
+    assert "wow-v17-independent-qa-check" in hold
+    assert "wow-verify" not in expr
+    assert "wow-engine-verify" not in expr
     assert "wow-v17-engineering-implementation-single-writer" in str(adopter["concurrency"])
     # Assert parsed workflow semantics, not Python's repr of YAML dicts:
     # str(steps) quotes keys/values and can false-fail correctly wired env.

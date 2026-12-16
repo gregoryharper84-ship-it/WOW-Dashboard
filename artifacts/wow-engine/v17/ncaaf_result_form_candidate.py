@@ -15,6 +15,8 @@ import json
 import math
 from typing import TYPE_CHECKING, Any, Mapping
 
+from v17.d1_candidate_dedupe import register_candidate_row
+
 if TYPE_CHECKING:  # annotation-only; the lifecycle (scikit-learn) stays lazily imported
     from v17.binary_candidate_lifecycle import BinaryTrainingRow
 
@@ -169,7 +171,7 @@ def train_and_persist(client: Any, *, training_code_sha: str) -> dict[str, Any]:
         "historical_reconstruction": True, "archived_pregame_snapshot": False,
         "market_features_used": False,
     }
-    client.table("wow_d1_candidate_artifacts").upsert({
+    version = register_candidate_row(client, {
         "sport": SPORT, "league": LEAGUE, "market_family": MARKET_FAMILY,
         "model_family": MODEL_FAMILY, "model_artifact_version": version,
         "feature_schema_version": FEATURE_SCHEMA_VERSION, "source_policy_id": SOURCE_POLICY_ID,
@@ -182,7 +184,7 @@ def train_and_persist(client: Any, *, training_code_sha: str) -> dict[str, Any]:
         "lifecycle_state": "CANDIDATE", "promoted": False, "active": False,
         "automatic_certification": False, "automatic_promotion": False,
         "probability_publishable": False, "can_execute": False,
-    }, on_conflict="model_artifact_version", ignore_duplicates=True).execute()
+    })
     return {
         "ok": True, "code": "NCAAF_RESULT_FORM_CANDIDATE_PERSISTED",
         "model_artifact_version": version, "feature_schema_version": FEATURE_SCHEMA_VERSION,
