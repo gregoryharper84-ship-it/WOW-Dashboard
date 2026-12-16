@@ -1,0 +1,16 @@
+{
+ "features": [
+  "form_gap",
+  "points_gap",
+  "rest_gap",
+  "travel_gap"
+ ],
+ "weights": [
+  0.55,
+  0.6,
+  0.25,
+  -0.2
+ ],
+ "intercept": 0.35,
+ "link": "logistic"
+}
