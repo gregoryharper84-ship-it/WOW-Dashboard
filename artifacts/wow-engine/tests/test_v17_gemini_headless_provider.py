@@ -31,7 +31,7 @@ def fixture():
         }],
         "acceleration": [],
     }
-    issues = [{"number": 1841, "title": "NFL stage-proof", "state": "OPEN"}]
+    issues = [{"number": 1841, "title": "NFL stage-proof", "state": "OPEN", "labels": []}]
     return manifest, issues
 
 
@@ -92,7 +92,7 @@ class GeminiHeadlessProviderTests(unittest.TestCase):
             ],
             "acceleration": [],
         }
-        std_issues = issues + [{"number": 1999, "title": "Standard conflict", "state": "OPEN"}]
+        std_issues = issues + [{"number": 1999, "title": "Standard conflict", "state": "OPEN", "labels": []}]
         conflict = gemini.select_incident(std_manifest, std_issues, target_incident="1999",
                                           requested_lease="GLOBAL")
         self.assertEqual(conflict["status"], "NO_ACTION")

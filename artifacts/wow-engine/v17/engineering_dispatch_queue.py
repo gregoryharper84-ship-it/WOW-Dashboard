@@ -12,6 +12,47 @@ import json
 from pathlib import Path
 from typing import Any
 
+# Issue labels that take an incident out of automatic (AUTO) selection. Same
+# set as engineering_24x7_selector.STOP_LABELS (a drift test pins them). A
+# standing incident-scoped refusal is recorded as `needs-owner`; the owner
+# removing the label is the authorized resolution (#1021, owner 2026-12-14).
+AUTOMATION_HOLD_LABELS = frozenset({
+    "needs-owner", "blocked", "security-hold", "do-not-automate",
+    "no-autobuild", "no-auto-build", "duplicate", "wontfix",
+})
+
+
+def _issue_labels(issue: dict[str, Any]) -> list[str] | None:
+    """Lower-cased label names, or None when the fetch did not request labels."""
+    if "labels" not in issue:
+        return None
+    raw = issue["labels"]
+    if not isinstance(raw, list):
+        raise ValueError("ISSUE_LABELS_INVALID")
+    names = []
+    for label in raw:
+        name = label.get("name") if isinstance(label, dict) else label
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("ISSUE_LABELS_INVALID")
+        names.append(name.strip().lower())
+    return sorted(set(names))
+
+
+AUTOMATION_HOLD_UNVERIFIED = "labels-unverified"
+
+
+def automation_hold_labels(record: dict[str, Any]) -> list[str]:
+    """Known hold labels on a dispatch record; missing label evidence holds."""
+    labels = record.get("labels")
+    if record.get("labels_verified") is not True or not isinstance(labels, list):
+        return [AUTOMATION_HOLD_UNVERIFIED]
+    normalized = set()
+    for label in labels:
+        if not isinstance(label, str) or not label.strip():
+            return [AUTOMATION_HOLD_UNVERIFIED]
+        normalized.add(label.strip().lower())
+    return sorted(AUTOMATION_HOLD_LABELS.intersection(normalized))
+
 
 def _validate_manifest(manifest: dict[str, Any]) -> None:
     if manifest.get("can_execute") is not False:
@@ -63,6 +104,7 @@ def build_queue(manifest: dict[str, Any], issues: list[dict[str, Any]]) -> dict[
             issue = open_issues.get(number)
             if issue is None:
                 continue
+            labels = _issue_labels(issue)
             records.append(
                 {
                     "incident_id": str(number),
@@ -78,6 +120,8 @@ def build_queue(manifest: dict[str, Any], issues: list[dict[str, Any]]) -> dict[
                     "work_stream": work_stream,
                     "conflict_keys": [str(k).strip().upper() for k in entry["conflict_keys"] if str(k).strip()],
                     "updated_utc": str(issue.get("updatedAt") or issue.get("updated_at") or ""),
+                    "labels": labels or [],
+                    "labels_verified": labels is not None,
                     "source": "GITHUB_ISSUE",
                     "can_execute": False,
                     "terminal_authority": "V17_TERMINAL_REDUCER",
@@ -155,6 +199,10 @@ def standard_queue_excluding_rapid_conflicts(queue: dict[str, Any]) -> dict[str,
             continue
         if item.get("execution_lane") != "STANDARD":
             raise ValueError("STANDARD_NON_P0_LANE_INVALID")
+        held = automation_hold_labels(item)
+        if held:
+            deferred.append({"incident_id": item["incident_id"], "reason": "AUTOMATION_HOLD_LABEL", "keys": held})
+            continue
         overlap = standard_conflicts_with_rapid(queue, str(item.get("incident_id")))
         if overlap:
             deferred.append({"incident_id": item["incident_id"], "reason": "OPEN_P0_CONFLICT_KEYS", "keys": list(overlap)})
@@ -166,7 +214,7 @@ def standard_queue_excluding_rapid_conflicts(queue: dict[str, Any]) -> dict[str,
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["build", "validate", "standard", "check-standard"])
+    parser.add_argument("command", choices=["build", "validate", "standard", "check-standard", "check-hold"])
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--issues")
     parser.add_argument("--queue")
@@ -180,10 +228,25 @@ def main() -> None:
         print(json.dumps({"valid": True, "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER"}, sort_keys=True))
         return
 
-    if args.command in {"standard", "check-standard"}:
+    if args.command in {"standard", "check-standard", "check-hold"}:
         if not args.queue:
             raise SystemExit("--queue required for standard safety")
         queue = json.loads(Path(args.queue).read_text())
+        if args.command == "check-hold":
+            if not args.incident:
+                raise SystemExit("--incident required for exact target hold check")
+            records = queue.get("records")
+            if not isinstance(records, list):
+                raise SystemExit("QUEUE_RECORDS_INVALID")
+            selected = [r for r in records if isinstance(r, dict) and str(r.get("incident_id")) == args.incident]
+            if len(selected) != 1:
+                raise SystemExit("TARGET_INCIDENT_NOT_UNIQUE_OR_MISSING")
+            held = automation_hold_labels(selected[0])
+            if held:
+                print(json.dumps({"held": True, "keys": held, "can_execute": False}, sort_keys=True))
+                raise SystemExit("AUTOMATION_HOLD_LABEL:" + ",".join(held))
+            print(json.dumps({"held": False, "keys": [], "can_execute": False}, sort_keys=True))
+            return
         if args.command == "check-standard":
             if not args.incident:
                 raise SystemExit("--incident required for exact STANDARD target")

@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timezone
 import hashlib
 import json
-from typing import Any
+from typing import Any, Mapping
 
 from basketball_specialist_pipeline import _client, fit_and_persist, load_games
 from basketball_team_event_specialist import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, build_pregame_features
@@ -221,6 +221,214 @@ def persist_feature_replay(client: Any, sport: str) -> dict[str, Any]:
     }
 
 
+def _persist_candidate_binding(
+    client: Any,
+    fit: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Persist the candidate's expected ordered-corpus identity after a fit.
+
+    NBA-only: it is the only lane with a candidate-bound certification replay.
+    A failure here is durable evidence rather than a fit failure — the candidate
+    simply stays unbound, which the certification bridge already fails closed on.
+    """
+    if str(fit.get("sport") or "").upper() != "NBA":
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_SPORT_UNSUPPORTED",
+            "persisted": False,
+            "can_execute": False,
+        }
+    from v17.nba_candidate_binding_producer import persist_candidate_corpus_binding
+
+    try:
+        return persist_candidate_corpus_binding(
+            client,
+            str(fit.get("model_artifact_version") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - keep typed evidence, never fail the fit
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_PRODUCER_EXCEPTION",
+            "error_type": type(exc).__name__,
+            "persisted": False,
+            "can_execute": False,
+        }
+
+
+def _run_candidate_bound_replay(
+    client: Any,
+    fit: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Replay the exact just-trained NBA candidate; never fall back to incumbent."""
+    sport = str(fit.get("sport") or "").upper().strip()
+    if sport != "NBA":
+        return {
+            "status": "NOT_APPLICABLE",
+            "candidate_scoped_replay": False,
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+    version = str(fit.get("model_artifact_version") or "").strip()
+    if not version:
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_MODEL_VERSION_MISSING",
+            "blockers": ["CANDIDATE_BINDING_MODEL_VERSION_MISSING"],
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+
+    try:
+        from v17.nba_candidate_binding_producer import build_candidate_binding_payload
+        from v17.nba_team_event_certification_replay import (
+            run_nba_team_event_certification_replay,
+        )
+
+        binding_receipt = build_candidate_binding_payload(client, version)
+    except Exception as exc:  # noqa: BLE001 - preserve a typed binding failure
+        native_code = str(getattr(exc, "code", "") or "").strip()
+        return {
+            "status": "HOLD",
+            "code": native_code or "CANDIDATE_BINDING_READ_FAILED",
+            "error_type": type(exc).__name__,
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+
+    candidate = binding_receipt.get("candidate") if isinstance(binding_receipt, Mapping) else None
+    if (
+        not isinstance(binding_receipt, Mapping)
+        or binding_receipt.get("bindings_complete") is not True
+        or not isinstance(candidate, Mapping)
+    ):
+        blockers = list(
+            binding_receipt.get("blockers") or []
+            if isinstance(binding_receipt, Mapping)
+            else []
+        )
+        return {
+            "status": "HOLD",
+            "code": (
+                str(binding_receipt.get("code") or "CANDIDATE_BINDING_INCOMPLETE")
+                if isinstance(binding_receipt, Mapping)
+                else "CANDIDATE_BINDING_INCOMPLETE"
+            ),
+            "blockers": blockers or ["CANDIDATE_BINDING_INCOMPLETE"],
+            "candidate_binding_complete": False,
+            "candidate_binding_receipt": dict(binding_receipt) if isinstance(binding_receipt, Mapping) else None,
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+
+    candidate = dict(candidate)
+    if candidate.get("can_execute") is not False:
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BINDING_EXECUTION_FLAG_INVALID",
+            "blockers": ["CANDIDATE_BINDING_EXECUTION_FLAG_INVALID"],
+            "candidate_binding_complete": False,
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+
+    try:
+        replay = run_nba_team_event_certification_replay(
+            client,
+            candidate_binding=candidate,
+        )
+    except Exception as exc:  # noqa: BLE001 - no incumbent fallback on replay failure
+        native_code = str(getattr(exc, "code", "") or "").strip()
+        return {
+            "status": "HOLD",
+            "code": native_code or "CANDIDATE_BOUND_REPLAY_FAILED",
+            "error_type": type(exc).__name__,
+            "candidate_binding_complete": True,
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+    if not isinstance(replay, Mapping):
+        return {
+            "status": "HOLD",
+            "code": "CANDIDATE_BOUND_REPLAY_OUTPUT_INVALID",
+            "blockers": ["CANDIDATE_BOUND_REPLAY_OUTPUT_INVALID"],
+            "candidate_binding_complete": True,
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+
+    result = dict(replay)
+    identity_pairs = (
+        ("model_artifact_id", "model_artifact_id"),
+        ("model_artifact_version", "model_artifact_version"),
+        ("artifact_checksum", "artifact_checksum"),
+        ("calibrator_id", "calibrator_id"),
+        ("calibrator_version", "calibrator_version"),
+        ("calibrator_digest", "calibrator_digest"),
+        ("feature_schema_version", "feature_schema_version"),
+        ("dataset_hash", "training_dataset_hash"),
+        ("code_hash", "training_code_sha"),
+        ("ordered_corpus_manifest_sha256", "ordered_corpus_manifest_sha256"),
+    )
+    mismatches = [
+        expected_key
+        for expected_key, observed_key in identity_pairs
+        if result.get(observed_key) is not None
+        and str(result.get(observed_key)) != str(candidate.get(expected_key))
+    ]
+    if result.get("status") == "PASS":
+        if (
+            result.get("candidate_scoped_replay") is not True
+            or result.get("replay_scope") != "CANDIDATE_BOUND"
+        ):
+            mismatches.append("candidate_replay_scope")
+        for expected_key, observed_key in identity_pairs:
+            if result.get(observed_key) is None:
+                mismatches.append(expected_key)
+    if mismatches:
+        blockers = list(result.get("blockers") or [])
+        blockers.append("CANDIDATE_BOUND_REPLAY_IDENTITY_MISMATCH")
+        result.update(
+            {
+                "status": "HOLD",
+                "code": "CANDIDATE_BOUND_REPLAY_IDENTITY_MISMATCH",
+                "blockers": list(dict.fromkeys(blockers)),
+                "identity_mismatch_fields": sorted(set(mismatches)),
+            }
+        )
+
+    result.update(
+        {
+            "candidate_binding_complete": True,
+            "candidate_binding_identity": {
+                key: candidate.get(key)
+                for key in (
+                    "model_artifact_id", "model_artifact_version", "artifact_checksum",
+                    "calibrator_id", "calibrator_version", "calibrator_digest",
+                    "feature_schema_version", "dataset_hash", "code_hash",
+                    "ordered_corpus_manifest_sha256",
+                )
+            },
+            "candidate_scoped_replay": True,
+            "replay_scope": "CANDIDATE_BOUND",
+            "incumbent_registry_consulted": False,
+            "can_execute": False,
+        }
+    )
+    return result
+
+
 def run_training_replay(sport: str, client: Any | None = None) -> dict[str, Any]:
     sport = sport.upper().strip()
     if sport not in TRAIN_TABLES:
@@ -237,6 +445,10 @@ def run_training_replay(sport: str, client: Any | None = None) -> dict[str, Any]
     fit["provenance_preflight"] = provenance
     fit["freshness_preflight"] = freshness
     fit["feature_replay"] = feature_replay
+    # Bind the candidate's expected corpus fingerprint from the rows just
+    # persisted, so certification replay can compare like with like.
+    fit["candidate_corpus_binding"] = _persist_candidate_binding(client, fit)
+    fit["candidate_certification_replay"] = _run_candidate_bound_replay(client, fit)
     fit["promotion_attempted"] = False
     fit["can_execute"] = False
     return fit

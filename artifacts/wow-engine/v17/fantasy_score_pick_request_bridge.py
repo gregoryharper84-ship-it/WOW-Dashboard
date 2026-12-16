@@ -138,6 +138,7 @@ def research_candidate_preflight(market_api: Any, sport: Any, stat_type: Any, pr
         "artifact_id": artifact.get("artifact_id"),
         "model_family": artifact.get("model_family"),
         "model_artifact_version": artifact.get("model_artifact_version"),
+        "specialist_version": artifact.get("specialist_version"),
         "controlling_specialist": specialist,
         "probability_publishable": False,
         "rank_eligible": False,

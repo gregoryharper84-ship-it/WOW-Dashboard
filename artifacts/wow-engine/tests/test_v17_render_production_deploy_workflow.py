@@ -166,7 +166,7 @@ def test_journal_preflight_holds_before_any_render_post():
     assert text.index('if journal_preflight["action"] == "HOLD":') < text.index(
         "created = guarded_render_post("
     )
-    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "off"' in text
+    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "checksPass"' in text
     assert "RELEASE_JOURNAL_PREFLIGHT_HOLD_NO_DEPLOY" in text
     assert "RELEASE_RENDER_CREDENTIAL_SCOPE_UNATTESTED" in text
     assert "service_lock_release_cas_verified" not in text
@@ -192,8 +192,12 @@ def test_secret_sync_request_enters_only_protected_controller_after_durable_arti
     assert "SECRET_ENV_CHANGED_RELEASE_REQUEST_HOLD_NO_DEPLOY" in text
     assert "source_sha != target_sha" in text
     assert sync_workflow.index("Persist typed secret-change release request") < sync_workflow.index(
-        "Dispatch protected Render release controller"
+        "Dispatch governed Render redeploy for the secret change"
     )
+    # The durable request still comes first, then the one writer that runs.
+    assert "gh workflow run wow-v17-required-checks-deploy.yml" in sync_workflow
+    assert "-f force_redeploy=true" in sync_workflow
+    assert "gh workflow run wow-v17-render-production-deploy.yml" not in sync_workflow
 
 
 def test_preflight_distinguishes_blueprint_from_live_render_writer_state():
@@ -209,8 +213,8 @@ def test_preflight_distinguishes_blueprint_from_live_render_writer_state():
         repo_root / "artifacts/wow-engine/v17/secret_sync.py"
     ).read_text(encoding="utf-8")
 
-    assert 'autoDeployTrigger: "off"' in render
-    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "off"' in _workflow_text()
+    assert 'autoDeployTrigger: "checksPass"' in render
+    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "checksPass"' in _workflow_text()
     assert "RELEASE_RENDER_CREDENTIAL_SCOPE_UNATTESTED" in _workflow_text()
     assert '"render_service_id": "srv-da7sa9gu01pc73brt80g"' in manifest
     assert "wow-v17-secret-sync" in sync_workflow

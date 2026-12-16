@@ -441,6 +441,28 @@ def test_robertson_style_common_game_hinge_across_three_cards_is_held():
         row["prop_matchup_evidence"]["sport"] = "NHL"
         row["official_fixture_evidence"]["sport"] = "NHL"
         row["news_evidence"]["sport"] = "NHL"
+        # Synthetic context isolates the event-concentration behavior; this is
+        # not an authenticated sporting receipt.
+        row["sport_prop_context_evidence"] = {
+            **{k: row[k] for k in (
+                "sport", "official_event_id", "official_player_id", "stat_type",
+                "side", "market_period", "settlement_basis", "exact_line",
+            )},
+            "observed_at_utc": "2026-11-19T23:40:00Z",
+            "available_at_utc": "2026-11-19T23:45:00Z",
+            "source_receipt_id": "synthetic-scoring-role-" + row["row_id"],
+            "active_roster_confirmed": True, "source_conflict": False,
+            "power_play_unit": "PP2", "expected_power_play_minutes": 2,
+            **{k: "synthetic-" + k for k in (
+                "active_roster_source_id", "even_strength_role_source_id",
+                "expected_even_strength_minutes_source_id", "rest_days_source_id",
+                "power_play_unit_source_id", "expected_power_play_minutes_source_id",
+                "linemate_shot_rate_source_id", "linemate_finishing_rate_source_id",
+                "opponent_penalty_rate_source_id", "opponent_penalty_kill_source_id",
+                "team_scoring_environment_source_id", "primary_assist_exposure_source_id",
+                "secondary_assist_exposure_source_id",
+            )},
+        }
     proposed = cards(
         [one, leg("other-a", "nba-a")],
         [two, leg("other-b", "nba-b")],
