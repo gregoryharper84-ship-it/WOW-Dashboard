@@ -586,6 +586,10 @@ def build_calibrator_candidate_packet(
         candidate_blockers: list[str] = []
         if not candidate_improves:
             candidate_blockers.append("UNTOUCHED_HOLDOUT_IMPROVEMENT_NOT_DEMONSTRATED")
+        # Same floor as the moneyline forward gates: a constant 50% scores exactly these values.
+        if not (calibrated_metrics["brier"] < 0.25 and calibrated_metrics["log_loss"] < math.log(2)):
+            candidate_blockers.append("UNTOUCHED_HOLDOUT_NOT_BETTER_THAN_COIN_FLIP")
+        review_ready = not candidate_blockers
         return CalibratorCandidatePacket(
             evidence_version=CANDIDATE_EVIDENCE_VERSION,
             **identity,
@@ -600,11 +604,11 @@ def build_calibrator_candidate_packet(
             calibrated_holdout_metrics=calibrated_metrics,
             fit_oof_metrics=selected_oof_metrics,
             evidence_hash=_canonical_hash(candidate_payload),
-            status="CALIBRATOR_CANDIDATE_REVIEW_PACKET_READY" if candidate_improves else "CALIBRATOR_CANDIDATE_HOLDOUT_BLOCKED",
+            status="CALIBRATOR_CANDIDATE_REVIEW_PACKET_READY" if review_ready else "CALIBRATOR_CANDIDATE_HOLDOUT_BLOCKED",
             blockers=tuple(candidate_blockers),
             purged_prediction_ids=tuple(row.prediction_id for row in purged),
             inner_windows=inner_audit,
-            certification_review_packet_ready=candidate_improves,
+            certification_review_packet_ready=review_ready,
         )
     except Exception as exc:
         blockers.append(f"CALIBRATOR_CANDIDATE_BUILD_FAILED:{type(exc).__name__}")

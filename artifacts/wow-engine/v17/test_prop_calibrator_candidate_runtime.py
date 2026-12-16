@@ -1,3 +1,4 @@
+import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -194,3 +195,32 @@ def test_isotonic_and_platt_are_compared_on_the_same_as_of_windows():
     isotonic, platt = promote.call_args.args
     assert packet.selected_method == "ISOTONIC_V1"
     assert packet.fit_oof_metrics["brier"] == isotonic.brier != platt.brier
+
+
+def ready_check(*, calibrated_brier, calibrated_log_loss):
+    """Build a packet whose holdout metrics are fixed and always beat the raw model."""
+    raw = dict(brier=0.30, log_loss=0.80, ece=0.20, calibration_bias=0.1)
+    calibrated = dict(brier=calibrated_brier, log_loss=calibrated_log_loss, ece=0.05, calibration_bias=0.0)
+    with patch.object(runtime, "_as_of_oof_metrics", return_value=None), \
+            patch.object(runtime, "_metrics", side_effect=[raw, calibrated]):
+        return runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
+
+
+def test_beating_the_raw_model_is_not_enough_without_beating_a_coin_flip():
+    ln2 = math.log(2)
+    for brier, log_loss in ((0.2507, 0.6946), (0.25, 0.69), (0.24, ln2)):  # Worse, then equal on each metric.
+        packet = ready_check(calibrated_brier=brier, calibrated_log_loss=log_loss)
+        assert packet.status == "CALIBRATOR_CANDIDATE_HOLDOUT_BLOCKED"
+        assert packet.blockers == ("UNTOUCHED_HOLDOUT_NOT_BETTER_THAN_COIN_FLIP",)
+        assert packet.certification_review_packet_ready is False
+    packet = ready_check(calibrated_brier=0.2499, calibrated_log_loss=0.6930)
+    assert packet.blockers == () and packet.certification_review_packet_ready is True
+
+
+def test_frozen_receiving_yards_cohort_is_held_by_the_coin_flip_floor():
+    from v17.research.prop_asof_split_20261216 import replay
+
+    packet = runtime.build_calibrator_candidate_packet(
+        {"sport": "NFL", "stat_type": "RECEIVING_YARDS", "can_execute": False}, replay.load("RECEIVING_YARDS"))
+    assert (packet.training_n, len(packet.purged_prediction_ids), packet.holdout_n) == (261, 0, 73)
+    assert packet.blockers == ("UNTOUCHED_HOLDOUT_NOT_BETTER_THAN_COIN_FLIP",)
