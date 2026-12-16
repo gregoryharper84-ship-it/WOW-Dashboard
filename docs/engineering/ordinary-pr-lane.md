@@ -19,7 +19,7 @@ Incident: #<issue number>
 ## What must hold at the exact head SHA
 
 1. A diff guard (`v17/ordinary_merge_guard.py`, run from protected `main`) finds nothing that contradicts the declared class. It denies a PR that contains any of the following:
-   - trust-root paths: `.github/**`, `render.yaml`, `CLAUDE.md`;
+   - trust-root paths: `.github/**`, `.agents/**`, `.claude/**`, `render.yaml`, and agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`);
    - paths in `.github/morning-green-protected-paths.txt`;
    - file names about release, review, merge, deploy, auth, model, calibration, specialist, terminal, threshold, challenger or migration;
    - any change-impact gate beyond base regression;

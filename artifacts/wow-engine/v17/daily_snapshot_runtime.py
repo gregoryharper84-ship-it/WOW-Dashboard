@@ -798,7 +798,7 @@ def _score_just_confirmed_pra(db: Any, market_api: Any, receipt: Any) -> dict[st
 
 
 def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
-    """#1988: freeze at most one exact pregame NBA PRA offer per Daily pass.
+    """#1988: select at most one confirmed pregame NBA PRA offer per Daily pass.
 
     Runs after this pass has selected and scored its rows, so it never changes
     the current run's rows, blockers or status. It is not prop-row acquisition,

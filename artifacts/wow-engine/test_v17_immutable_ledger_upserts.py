@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,7 +41,11 @@ def _immutable_upserts():
 
 def test_every_immutable_ledger_upsert_ignores_duplicates():
     found = list(_immutable_upserts())
-    assert len(found) >= 8
+    # Every trainer registers candidates through v17.d1_candidate_dedupe, so the
+    # candidate ledger has exactly one upsert site.
+    tables = [node.func.value.args[0].value for _, node in found]
+    assert tables.count("wow_d1_candidate_artifacts") == 1
+    assert tables.count("wow_d1_training_rows") >= 5
     offenders = []
     for path, node in found:
         kwargs = {kw.arg: kw.value for kw in node.keywords}
@@ -58,7 +63,27 @@ class _ImmutableTable:
         self._pending = (payload if isinstance(payload, list) else [payload], on_conflict, ignore_duplicates)
         return self
 
+    def select(self, *_columns):
+        self._filters = {}
+        return self
+
+    def eq(self, key, value):
+        self._filters[key] = value
+        return self
+
+    def order(self, _key, desc=False):
+        assert desc is True
+        return self
+
+    def limit(self, value):
+        self._limit = value
+        return self
+
     def execute(self):
+        if self._pending is None:
+            rows = [r for r in self.store.get(self.name, {}).values()
+                    if all(r.get(k) == v for k, v in self._filters.items())]
+            return SimpleNamespace(data=rows[::-1][: self._limit])
         rows, on_conflict, ignore = self._pending
         keys = on_conflict.split(",")
         existing = self.store.setdefault(self.name, {})
@@ -92,6 +117,10 @@ def test_soccer_lane_rerun_is_idempotent_against_immutable_ledgers(monkeypatch):
     assert counts["wow_d1_candidate_artifacts"] == 1
     assert counts["wow_d1_training_rows"] == first["eligible_rows"]
     assert second["probability_publishable"] is False and second["can_execute"] is False
+    # Unchanged data fitted at a later commit reports the registered version.
+    third = soccer.train_and_persist_competition(db, competition="EPL", code="en.1", training_code_sha="fedcba654321")
+    assert third["model_artifact_version"] == first["model_artifact_version"]
+    assert {name: len(rows) for name, rows in db.store.items()} == counts
 
 
 def test_fake_immutable_db_rejects_update_path():

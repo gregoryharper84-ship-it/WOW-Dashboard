@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -206,3 +207,16 @@ def test_research_fallback_actions_are_authenticated_non_predictive_and_containe
     assert "WebIntelligenceScoutRequest:" in text
     assert "additionalProperties: false" in text
     assert "FRESH_CHAT_SCOUT_RESEARCH_FALLBACK_FAIL_CLOSED" in module.build_packet()[1]["acceptance_required"]
+
+
+
+def test_cli_packages_governance_knowledge_with_three_tier_acceptance(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output-dir", str(tmp_path)])
+    module.main()
+
+    manifest = json.loads((tmp_path / "WOW_V17_GPT_EDITOR_SYNC_MANIFEST.json").read_text())
+    packaged = (tmp_path / manifest["governance_knowledge_output_file"]).read_bytes()
+    assert packaged == module.GOVERNANCE_KNOWLEDGE.read_bytes()
+    assert manifest["governance_knowledge_sha256"] == hashlib.sha256(packaged).hexdigest()
+    assert "ATTACH_CANONICAL_GOVERNANCE_KNOWLEDGE_FILE" in manifest["acceptance_required"]
+    assert "FRESH_CHAT_VERIFY_THREE_SELECTION_EVIDENCE_TIERS_AND_NO_RESEARCH_SLIPS" in manifest["acceptance_required"]

@@ -202,9 +202,12 @@ jobs:
           gh issue list \
             --repo "$GITHUB_REPOSITORY" \
             --state open \
-            --limit 200 \
-            --json number,title,body,state,updatedAt \
+            --limit 1000 \
+            --json number,title,body,state,updatedAt,labels \
             > "$RUNNER_TEMP/wow-open-issues.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-open-issues.json" > /dev/null || {
+            echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1;
+          }
           python artifacts/wow-engine/v17/engineering_dispatch_queue.py build \
             --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/wow-open-issues.json" \
@@ -1216,10 +1219,22 @@ jobs:
               echo "revisit_trigger=$revisit"
             } >> "$GITHUB_OUTPUT"
           }
+          # #1021 (owner 2026-12-14): an incident-scoped refusal is recorded on
+          # the incident as `needs-owner`, which takes it out of AUTO selection
+          # until the owner removes the label (the authorized resolution).
+          hold_label() {
+            [[ "${INCIDENT:-}" =~ ^[1-9][0-9]*$ ]] || return 0
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$INCIDENT/labels" \
+              -f 'labels[]=needs-owner' > /dev/null 2>&1 \
+              || echo "::warning::AUTOMATION_HOLD_LABEL_NOT_APPLIED incident=$INCIDENT"
+          }
           fail() {
             plan "$1"
             echo "code=$1" >> "$GITHUB_OUTPUT"
             echo "delivery=FAILED" >> "$GITHUB_OUTPUT"
+            case "$1" in
+              ACTIONABLE_REPAIR_POLICY_BOUNDARY|ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE) hold_label ;;
+            esac
             echo "::error::$1: incident=${INCIDENT:-UNKNOWN}; $2"
             echo "Repair delivery: \`$1\` for ${INCIDENT:-UNKNOWN} ($2)." >> "$GITHUB_STEP_SUMMARY"
             exit 1
