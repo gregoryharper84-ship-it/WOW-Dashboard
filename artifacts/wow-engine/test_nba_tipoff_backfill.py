@@ -54,6 +54,42 @@ def test_conflicting_identity_or_hash_never_applies(key,value):
     assert classify(old,source)=="SOURCE_IDENTITY_OR_HASH_CONFLICT"
 
 
+RELEASE = ("https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
+           "espn_nba_schedules/nba_schedule_{}.csv")
+
+
+def calendar_year_fixture():
+    """A November game of the 2027 season, stored under the 2026 release link."""
+    old, source = fixture()
+    old["source_endpoint"], source["source_endpoint"] = RELEASE.format(2026), RELEASE.format(2027)
+    return old, source
+
+
+def test_calendar_year_release_link_is_accepted_and_left_unchanged():
+    old, src = calendar_year_fixture(); db = DB(old)
+    assert classify(old, src) == "VERIFIED_BACKFILL_ELIGIBLE"
+    assert run(db, source_rows={src["game_id"]: src}, apply=True)["updated"] == 1
+    assert db.rows[0] == {**old, "scheduled_start_utc": src["scheduled_start_utc"]}
+
+
+@pytest.mark.parametrize("change", [
+    {"source_payload_sha256": "b"*64}, {"home_score": 100}, {"season": 2026},
+])
+def test_calendar_year_link_never_excuses_another_difference(change):
+    old, src = calendar_year_fixture()
+    assert classify(old, {**src, **change}) == "SOURCE_IDENTITY_OR_HASH_CONFLICT"
+
+
+@pytest.mark.parametrize("stored,source", [
+    (RELEASE.format(2025), RELEASE.format(2027)), (RELEASE.format(2026), RELEASE.format(2028)),
+    ("https://example.test/nba_schedule_2026.csv", RELEASE.format(2027)), (None, RELEASE.format(2027)),
+])
+def test_any_other_link_difference_is_still_a_conflict(stored, source):
+    old, src = calendar_year_fixture()
+    old["source_endpoint"], src["source_endpoint"] = stored, source
+    assert classify(old, src) == "SOURCE_IDENTITY_OR_HASH_CONFLICT"
+
+
 def test_missing_and_naive_times_remain_unverified():
     old,source=fixture(); source["scheduled_start_utc"]=None
     assert classify(old,source)=="SOURCE_TIME_UNVERIFIED"
