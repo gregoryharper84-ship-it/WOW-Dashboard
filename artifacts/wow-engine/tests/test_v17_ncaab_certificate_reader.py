@@ -175,6 +175,16 @@ def test_probability_outside_the_reviewed_range_is_held_not_stretched(p):
     assert "CALIBRATED_PROBABILITY_BOUNDS_INVALID" in row["blockers"]
 
 
+def test_a_certificate_never_restores_a_withheld_bound():
+    """Serving withholds a frozen bound above its own probability (#3212)."""
+    row, _ = _score(_certificate(), _tables(0.5001))
+    _assert_research_hold(row, "NCAAB_CERTIFIED_PACKAGE_INVALID")
+    assert row["lower_bound_status"] == "WITHHELD_EXCEEDS_PROBABILITY"
+    assert not any(key.endswith("_lower_bound") for key in row)
+    assert row["blockers"] == [*UNCERTIFIED_BLOCKERS, "FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY",
+                               "NCAAB_CERTIFIED_PACKAGE_INVALID", "CALIBRATED_PROBABILITY_BOUNDS_INVALID"]
+
+
 @pytest.mark.parametrize("value,blocker", [
     (base.NOW.isoformat(), "MODEL_STALE_AFTER_MATERIAL_UPDATE"),
     ("not-a-time", "LATEST_MATERIAL_UPDATE_TIMESTAMP_INVALID"),

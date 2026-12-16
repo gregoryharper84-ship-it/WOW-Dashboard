@@ -127,7 +127,10 @@ def _certified(db: Any, forecast: Mapping[str, Any], registration: Mapping[str, 
         raise _Refused("NCAAB_CERTIFICATE_NOT_YET_EFFECTIVE")
 
     side = forecast["selected_outcome"]
-    point, lower = forecast["selected_calibrated_probability"], forecast["selected_calibrated_lower_bound"]
+    point, lower = forecast["selected_calibrated_probability"], forecast.get("selected_calibrated_lower_bound")
+    if lower is None:
+        # Serving withheld the frozen bound because it is above this probability.
+        raise _Refused("NCAAB_CERTIFIED_PACKAGE_INVALID", ["CALIBRATED_PROBABILITY_BOUNDS_INVALID"])
     upper = _reviewed_upper_bound({"HOME": forecast["calibrated_home_probability"],
                                    "AWAY": forecast["calibrated_away_probability"]}, bins)
     point_method = str((candidate.get("calibrator_payload") or {}).get("method") or "")
