@@ -69,3 +69,19 @@ test("protected backend operations still fail closed without WOW_ACTION_API_KEY"
 
   assert.equal(fetchCalled, false);
 });
+
+
+test("LLP public backend health can be read without a backend key", async () => {
+  let request;
+  const result = await invokeV17Operation("getLlpV17BackendHealth", {}, {
+    backendKey: "",
+    llpBaseUrl: "https://supabase.example",
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return jsonResponse({ status: "ok", can_execute: false });
+    },
+  });
+  assert.equal(request.url, "https://supabase.example/functions/v1/wow-llp-action-gateway/health");
+  assert.equal(request.options.headers.Authorization, undefined);
+  assert.equal(result.mcp_gateway.engine_identity, "LLP_TEAM_BETTING_ENGINE");
+});

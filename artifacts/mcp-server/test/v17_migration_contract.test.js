@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   BACKEND_DEFAULT,
@@ -8,6 +11,8 @@ import {
   V17_OPERATIONS,
   V17_TOOLS,
   V17_TOOL_NAMES,
+  WOW_ACTION_OPERATION_IDS,
+  LLP_ACTION_OPERATION_IDS,
   assertV17Contract,
 } from "../src/v17_contract.js";
 import {
@@ -35,13 +40,47 @@ const EXPECTED_TOOLS = [
   "lookupWowV17PredictionReceipts",
   "recordWowV17Recommendations",
   "settleWowV17Recommendations",
+  "getWowV17OfflinePropsHealth",
+  "scoreWowV17OfflineProp",
+  "submitWowV17DailySnapshot",
+  "getWowV17DailySnapshotRun",
+  "submitWowV17NFLPickemBoard",
+  "getWowV17NFLPickemRun",
+  "scoreWowTeamEventRequest",
+  "scoreV17WebIntelligenceResearchFallback",
+  "scoreV17MultiSportResearchFromScoutEvidence",
+  "scoreWowV17SpreadForwardShadow",
+  "scoreWowV17NFLSpreadForwardShadow",
+  "scoreWowV17MLBRunLineForwardShadow",
+  "getWowV17PickRequestRunState",
+  "runWowV17ResumablePickRequest",
+  "closeWowV17PickRequestRun",
+  "getLlpV17BackendHealth",
+  "getLlpV17Governance",
+  "getLlpV17LiveProbabilityHealth",
+  "captureLlpV17LiveEventState",
+  "scoreLlpV17LiveEvent",
+  "getLlpV17HostContract",
+  "runLlpV17FullSlate",
+  "readLlpV17FullSlateRows",
+  "readLlpV17TeamIntelligenceEvents",
+  "scoreLlpV17TeamEvent",
+  "scoreLlpV17TeamEventBatch",
+  "scoreLlpV17SpreadForwardShadow",
+  "scoreLlpV17NFLSpreadForwardShadow",
+  "scoreLlpV17WNBASpreadForwardShadow",
+  "scoreLlpV17MLBRunLineForwardShadow",
+  "recordLlpV17Recommendations",
+  "settleLlpV17Recommendations"
 ];
 
 test("V17 MCP exposes exactly the governed Action replacement surface", () => {
   assert.equal(assertV17Contract(), true);
   assert.deepEqual(V17_TOOL_NAMES, EXPECTED_TOOLS);
-  assert.equal(V17_TOOLS.length, 16);
-  assert.equal(Object.keys(V17_OPERATIONS).length, 16);
+  assert.equal(V17_TOOLS.length, 48);
+  assert.equal(Object.keys(V17_OPERATIONS).length, 48);
+  assert.equal(WOW_ACTION_OPERATION_IDS.length, 31);
+  assert.equal(LLP_ACTION_OPERATION_IDS.length, 17);
 });
 
 test("migration invariants preserve terminal authority and no execution", () => {
@@ -62,6 +101,28 @@ test("read/write annotations do not mislabel stateful scoring as read-only", () 
     "scoreWowV17TeamEventFromWowHost",
     "recordWowV17Recommendations",
     "settleWowV17Recommendations",
+    "scoreWowV17OfflineProp",
+    "submitWowV17DailySnapshot",
+    "submitWowV17NFLPickemBoard",
+    "scoreWowTeamEventRequest",
+    "scoreV17WebIntelligenceResearchFallback",
+    "scoreV17MultiSportResearchFromScoutEvidence",
+    "scoreWowV17SpreadForwardShadow",
+    "scoreWowV17NFLSpreadForwardShadow",
+    "scoreWowV17MLBRunLineForwardShadow",
+    "runWowV17ResumablePickRequest",
+    "closeWowV17PickRequestRun",
+    "captureLlpV17LiveEventState",
+    "scoreLlpV17LiveEvent",
+    "runLlpV17FullSlate",
+    "scoreLlpV17TeamEvent",
+    "scoreLlpV17TeamEventBatch",
+    "scoreLlpV17SpreadForwardShadow",
+    "scoreLlpV17NFLSpreadForwardShadow",
+    "scoreLlpV17WNBASpreadForwardShadow",
+    "scoreLlpV17MLBRunLineForwardShadow",
+    "recordLlpV17Recommendations",
+    "settleLlpV17Recommendations",
   ]) {
     assert.equal(byName[name].annotations.readOnlyHint, false, name);
     assert.equal(byName[name].annotations.destructiveHint, false, name);
@@ -77,6 +138,16 @@ test("read/write annotations do not mislabel stateful scoring as read-only", () 
     "getWowV17CompactEspnDiscovery",
     "readWowV17DailySnapshotRowDetail",
     "lookupWowV17PredictionReceipts",
+    "getWowV17OfflinePropsHealth",
+    "getWowV17DailySnapshotRun",
+    "getWowV17NFLPickemRun",
+    "getWowV17PickRequestRunState",
+    "getLlpV17BackendHealth",
+    "getLlpV17Governance",
+    "getLlpV17LiveProbabilityHealth",
+    "getLlpV17HostContract",
+    "readLlpV17FullSlateRows",
+    "readLlpV17TeamIntelligenceEvents",
   ]) {
     assert.equal(byName[name].annotations.readOnlyHint, true, name);
   }
@@ -92,6 +163,12 @@ test("Action operation IDs map to the existing V17 backend routes", () => {
   assert.equal(V17_OPERATIONS.lookupWowV17PredictionReceipts.path, "/v17/prediction-receipts/lookup");
   assert.equal(V17_OPERATIONS.runWowV17DailySnapshot.path, "/v17/daily-snapshot-run");
   assert.equal(V17_OPERATIONS.scoreWowV17TeamEventFromWowHost.path, "/score-team-event");
+  assert.equal(V17_OPERATIONS.scoreV17WebIntelligenceResearchFallback.path, "/v17/research/web-intelligence-fallback");
+  assert.equal(V17_OPERATIONS.scoreV17MultiSportResearchFromScoutEvidence.path, "/v17/research/web-intelligence-fallback/from-scout");
+  assert.equal(V17_OPERATIONS.getWowV17PickRequestRunState.path, "/v17/pick-request-runs/{request_id}");
+  assert.equal(V17_OPERATIONS.closeWowV17PickRequestRun.path, "/v17/pick-request-runs/{request_id}/close");
+  assert.equal(V17_OPERATIONS.runWowV17ResumablePickRequest.path, "/v17/pick-request-runs/resumable");
+  assert.equal(V17_OPERATIONS.scoreLlpV17TeamEvent.target, "llp");
   assert.equal(V17_OPERATIONS.recordWowV17Recommendations.path, "/record-recommendations");
   assert.equal(V17_OPERATIONS.settleWowV17Recommendations.path, "/settle-recommendations");
 });
@@ -257,4 +334,73 @@ test("error payload remains typed and non-executable", () => {
 test("MCP server factory loads using the installed protocol SDK", () => {
   const server = createV17McpServer({ backend: { backendKey: "test-only" } });
   assert.ok(server);
+});
+
+
+test("MCP operation registry exactly matches both canonical OpenAPI Action schemas", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const wowSchema = readFileSync(path.join(root, "artifacts/wow-engine/v17/openapi.wow-betting-engine.v17.yaml"), "utf8");
+  const llpSchema = readFileSync(path.join(root, "artifacts/wow-engine/v17/openapi.llp-team-engine.v17.yaml"), "utf8");
+  const ids = (source) => [...source.matchAll(/operationId:\s*([A-Za-z0-9_]+)/g)].map((match) => match[1]);
+  assert.deepEqual([...ids(wowSchema)].sort(), [...WOW_ACTION_OPERATION_IDS].sort());
+  assert.deepEqual([...ids(llpSchema)].sort(), [...LLP_ACTION_OPERATION_IDS].sort());
+  assert.equal(new Set([...ids(wowSchema), ...ids(llpSchema)]).size, 48);
+});
+
+test("LLP operations use their canonical Supabase Edge route and server-held bearer", async () => {
+  let observed;
+  const result = await invokeV17Operation("scoreLlpV17TeamEvent", { event_key: "test" }, {
+    fetchImpl: async (url, request) => {
+      observed = { url, request };
+      return new Response(JSON.stringify({ ok: true, can_execute: false }), { status: 200 });
+    },
+    backendKey: "server-secret",
+    llpBaseUrl: "https://supabase.example",
+  });
+  assert.equal(observed.url, "https://supabase.example/functions/v1/wow-llp-action-gateway/score-team-event");
+  assert.equal(observed.request.headers.Authorization, "Bearer server-secret");
+  assert.equal(result.mcp_gateway.engine_identity, "LLP_TEAM_BETTING_ENGINE");
+  assert.equal(result.mcp_gateway.adapter, "LLP_V17_MCP_GATEWAY");
+  assert.equal(result.can_execute, false);
+});
+
+test("LLP public health read does not require or forward a backend key", async () => {
+  let observed;
+  const result = await invokeV17Operation("getLlpV17BackendHealth", {}, {
+    fetchImpl: async (url, request) => {
+      observed = { url, request };
+      return new Response(JSON.stringify({ ok: true, can_execute: false }), { status: 200 });
+    },
+    backendKey: "",
+    llpBaseUrl: "https://supabase.example",
+  });
+  assert.equal(observed.url, "https://supabase.example/functions/v1/wow-llp-action-gateway/health");
+  assert.equal(observed.request.headers.Authorization, undefined);
+  assert.equal(result.mcp_gateway.engine_identity, "LLP_TEAM_BETTING_ENGINE");
+});
+
+test("POST path parameters are interpolated into URL and removed from the JSON body", async () => {
+  let observed;
+  await invokeV17Operation("closeWowV17PickRequestRun", { request_id: "run/abc", closure_code: "CLOSED" }, {
+    fetchImpl: async (url, request) => {
+      observed = { url, body: JSON.parse(request.body) };
+      return new Response(JSON.stringify({ ok: true, can_execute: false }), { status: 200 });
+    },
+    backendKey: "secret",
+    baseUrl: "https://backend.example",
+  });
+  assert.equal(observed.url, "https://backend.example/v17/pick-request-runs/run%2Fabc/close");
+  assert.deepEqual(observed.body, { closure_code: "CLOSED" });
+});
+
+
+test("LLP full-slate and recommendation tool schemas match the canonical required envelopes", () => {
+  const byName = Object.fromEntries(V17_TOOLS.map((entry) => [entry.name, entry]));
+  assert.deepEqual(byName.runLlpV17FullSlate.inputSchema.required, [
+    "requested_slate_date", "requested_timezone", "lanes", "max_props", "max_team_events", "response_mode",
+  ]);
+  assert.deepEqual(byName.recordLlpV17Recommendations.inputSchema.required, [
+    "research_run_id", "host_identity", "model_identity", "source_type", "rows",
+  ]);
+  assert.deepEqual(byName.settleLlpV17Recommendations.inputSchema.required, ["rows"]);
 });

@@ -73,6 +73,6 @@ test("Streamable HTTP performs MCP initialize and exposes exactly the governed V
   const names = listed.tools.map((tool) => tool.name);
 
   assert.deepEqual(names, V17_TOOL_NAMES);
-  assert.equal(names.length, 16);
+  assert.equal(names.length, 48);
   assert.equal(names.some((name) => /bet|wager|order/i.test(name) && /place|execute|submit|cancel|approve/i.test(name)), false);
 });

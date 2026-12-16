@@ -140,6 +140,10 @@ test("tool calls use the pre-existing V17 operation permission map", () => {
     ["wow.predictions.score"],
   );
   assert.deepEqual(
+    [...requiredPermissionsForMcpBody({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "scoreLlpV17TeamEvent" } })],
+    ["llp.predictions.score"],
+  );
+  assert.deepEqual(
     [...requiredPermissionsForMcpBody({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })],
     ["wow.runtime.read"],
   );
@@ -182,6 +186,7 @@ test("protected-resource metadata advertises the exact audience-bound MCP resour
   assert.deepEqual(metadata.authorization_servers, [ISSUER]);
   assert.deepEqual(metadata.scopes_supported, ["openid", "email", "profile"]);
   assert.equal(metadata.wow_permissions_supported.includes("wow.predictions.score"), true);
+  assert.equal(metadata.wow_permissions_supported.includes("llp.predictions.score"), true);
   assert.equal(WOW_PERMISSION_SET.includes("wow.settlements.write"), true);
 });
 

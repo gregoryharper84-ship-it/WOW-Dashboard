@@ -1,5 +1,6 @@
 import {
   BACKEND_DEFAULT,
+  LLP_GATEWAY_DEFAULT,
   CAN_EXECUTE,
   RECOMMENDATION_ENVELOPE_IDENTITY_FIELDS,
   TERMINAL_AUTHORITY,
@@ -9,6 +10,8 @@ import {
 const PUBLIC_UNAUTHENTICATED_OPERATIONS = new Set([
   "getWowV17BackendHealth",
   "getWowV17Governance",
+  "getLlpV17BackendHealth",
+  "getLlpV17Governance",
 ]);
 const ACCEPTANCE_BACKEND_MARKER = "V17_MCP_ACCEPTANCE_ONLY";
 
@@ -38,6 +41,13 @@ function assertRecommendationEnvelope(args) {
 
 function baseUrl() {
   return (process.env.WOW_V17_BACKEND_URL || BACKEND_DEFAULT).replace(/\/$/, "");
+}
+
+function operationBaseUrl(operation, options) {
+  if (operation.target === "llp") {
+    return (options.llpBaseUrl || process.env.LLP_V17_GATEWAY_URL || LLP_GATEWAY_DEFAULT).replace(/\/$/, "");
+  }
+  return (options.baseUrl || baseUrl()).replace(/\/$/, "");
 }
 
 function backendCredentialMode() {
@@ -130,8 +140,11 @@ export function assertNoExecutionAuthority(payload) {
 }
 
 function gatewayMeta(operationName) {
+  const operation = V17_OPERATIONS[operationName];
+  const isLlp = operation?.target === "llp";
   return {
-    adapter: "WOW_V17_MCP_GATEWAY",
+    adapter: isLlp ? "LLP_V17_MCP_GATEWAY" : "WOW_V17_MCP_GATEWAY",
+    engine_identity: isLlp ? "LLP_TEAM_BETTING_ENGINE" : "WOW_BETTING_ENGINE",
     operation_id: operationName,
     terminal_authority: TERMINAL_AUTHORITY,
     can_execute: CAN_EXECUTE,
@@ -178,7 +191,7 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
 
   const path = interpolatePath(operation.path, args, operation.pathParams || []);
   const query = buildQuery(args, operation.query || []);
-  const url = `${options.baseUrl || baseUrl()}${path}${query}`;
+  const url = `${operationBaseUrl(operation, options)}${path}${query}`;
   const headers = {
     Accept: "application/json",
     "User-Agent": "wow-v17-mcp-gateway/1.0",
@@ -198,7 +211,9 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
 
   if (operation.method !== "GET") {
     headers["Content-Type"] = "application/json";
-    request.body = JSON.stringify(args ?? {});
+    const bodyArgs = { ...(args ?? {}) };
+    for (const name of operation.pathParams || []) delete bodyArgs[name];
+    request.body = JSON.stringify(bodyArgs);
   }
 
   const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -213,7 +228,7 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
     const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
     throw new V17GatewayError(
       timeout ? "ACTION_TRANSPORT_TIMEOUT" : "ACTION_TRANSPORT_FAILURE",
-      `WOW V17 backend request failed before a terminal response: ${error?.message || String(error)}`,
+      `V17 governed backend request failed before a terminal response: ${error?.message || String(error)}`,
       {
         operation_id: operationName,
         recovery_operation_id:
@@ -227,7 +242,7 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
   if (response.status === 401 || response.status === 403) {
     throw new V17GatewayError(
       "BACKEND_AUTH_FAILED",
-      `WOW V17 backend rejected the server-held credential with HTTP ${response.status}.`,
+      `V17 governed backend rejected the server-held credential with HTTP ${response.status}.`,
       { operation_id: operationName, upstream_status: response.status },
     );
   }
