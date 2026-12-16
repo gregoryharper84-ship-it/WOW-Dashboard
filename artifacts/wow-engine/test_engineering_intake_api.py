@@ -122,6 +122,14 @@ class IntakeTests(unittest.TestCase):
                               sleep=lambda _: None)
         self.assertEqual(result[0]['status'], 'in_progress')
 
+    def test_active_worker_with_non_null_conclusion_is_rejected(self):
+        m = load()
+        item = {**worker(23), 'status': 'in_progress', 'conclusion': 'success'}
+        payload = {'total_count': 1, 'workflow_runs': [item]}
+        with self.assertRaisesRegex(m.IntakeFailure, 'active worker cannot have a conclusion'):
+            m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'runs', '/runs',
+                          runner=FakeRun([payload] * 5), sleep=lambda _: None)
+
     def test_moving_page_cannot_hide_an_open_pr_or_issue(self):
         for kind in ('prs', 'issues'):
             with self.subTest(kind=kind):
@@ -401,6 +409,25 @@ class IntakeTests(unittest.TestCase):
         self.assertIn('head=markup', logged)
         self.assertIn('bytes=', logged)
         self.assertNotIn('Bad Gateway', logged)
+
+    def test_non_text_rejected_page_diagnostic_does_not_log_content(self):
+        m = load()
+        err = io.StringIO()
+        calls = []
+
+        def runner(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(
+                args, 0, stdout=b'<html>502 Bad Gateway SECRET PAGE TEXT</html>', stderr='')
+
+        with redirect_stderr(err):
+            with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_JSON_INVALID.*attempts=5'):
+                m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
+                              '/issues?state=open', runner=runner, sleep=lambda _: None)
+        self.assertEqual(len(calls), 5)
+        logged = err.getvalue()
+        self.assertIn('bytes=unknown', logged)
+        self.assertNotIn('SECRET PAGE TEXT', logged)
 
     def test_closed_row_snapshot_race_recovers_within_retry_budget(self):
         m = load()
