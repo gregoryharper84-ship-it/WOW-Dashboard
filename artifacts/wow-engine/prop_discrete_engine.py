@@ -19,6 +19,7 @@ from math import isfinite
 from time import perf_counter
 from typing import Any, Callable, Mapping, Optional
 
+from v17.interactive_latency_telemetry import stage_timer
 from ledger import PredictionRow, determine_publishability
 from market import MarketQuote, resolve_market_prior
 from prop_distribution_contract import LineProbabilities, PropInferenceRequest, derive_line_probabilities
@@ -37,7 +38,10 @@ def _model_stage_timer(stage: str):
     """Emit non-secret timing without changing scorer failure semantics."""
     started = perf_counter()
     try:
-        yield
+        # Observability-only; fitted_inference is nested in fitted_scoring, so
+        # only calibration_bounds is forwarded to the request-level record.
+        with stage_timer("calibration_bounds" if stage == "calibration_bounds" else ""):
+            yield
     except Exception:
         _LOG.warning(
             "WOW_V17_PROP_MODEL_STAGE stage=%s status=FAILED stage_ms=%.3f can_execute=false",
