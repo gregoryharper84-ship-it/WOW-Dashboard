@@ -34,18 +34,26 @@ if args[:2] == ["run", "list"]:
 if args[:1] == ["api"]:
     path = args[1]
     if "/runs?created=" in path:
-        print(json.dumps({"total_count": int(os.environ.get("FAKE_TODAY", "0"))})); sys.exit(0)
+        if os.environ.get("FAKE_TODAY_RUNS") == "unreadable":
+            sys.exit(4)
+        today = json.loads(os.environ.get("FAKE_TODAY_RUNS") or "null")
+        if today is None:
+            today = [{"id": 900 + i, "status": "completed"} for i in range(int(os.environ.get("FAKE_TODAY", "0")))]
+        print(json.dumps({"total_count": len(today), "workflow_runs": today})); sys.exit(0)
     if path.endswith("/jobs?per_page=100"):
         rid = int(path.split("/actions/runs/")[1].split("/")[0])
         kind = jobs.get(str(rid), "ran")
         if kind == "unreadable":
             sys.exit(4)
-        lead = "skipped" if kind.startswith("held") else "success"
-        auth = "failure" if kind == "held-auth-fail" else "success"
+        lead = "skipped" if kind.startswith("held") or kind.startswith("noclaude") else "success"
+        auth = "failure" if kind == "held-auth-fail" else "skipped" if kind.startswith("noclaude") else "success"
         steps = [{"name": "Verify Anthropic authentication", "status": "completed", "conclusion": auth},
-                 {"name": "Engineering Lead agent", "status": "completed", "conclusion": lead}]
+                 {"name": "Engineering Lead agent", "status": "completed", "conclusion": lead},
+                 {"name": "Implementation agent", "status": "completed",
+                  "conclusion": "success" if kind == "noclaude-but-agent" else "skipped" if kind.startswith(("held", "noclaude")) else "success"}]
         job = {"run_id": rid, "name": "WOW V17 Claude fallback engineering team",
-               "status": "completed", "conclusion": "failure", "steps": steps}
+               "status": "completed", "conclusion": "success" if kind.startswith("noclaude") else "failure",
+               "steps": steps}
         print(json.dumps({"total_count": 1, "jobs": [job]})); sys.exit(0)
 sys.exit(9)
 '''
@@ -64,7 +72,7 @@ def stamp(hours_ago: float) -> str:
     return (NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def secondary(runs, jobs, *, today=0):
+def secondary(runs, jobs, *, today=0, today_runs=None):
     if not shutil.which("jq"):
         pytest.skip("requires jq (present on GitHub Actions)")
     with tempfile.TemporaryDirectory() as directory:
@@ -77,7 +85,8 @@ def secondary(runs, jobs, *, today=0):
         env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
                    GITHUB_REPOSITORY=REPO, CLAUDE_CODE_OAUTH_TOKEN="x",
                    FAKE_RUNS=json.dumps(runs), FAKE_JOBS=json.dumps(jobs),
-                   FAKE_TODAY=str(today), target_incident="")
+                   FAKE_TODAY=str(today), target_incident="",
+                   FAKE_TODAY_RUNS=today_runs if isinstance(today_runs, str) else json.dumps(today_runs) if today_runs is not None else "")
         env.pop("GH_TOKEN", None)
         out = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
                              text=True, timeout=60)
@@ -146,3 +155,53 @@ def test_cancelled_run_stops_the_search():
 def test_daily_cap_still_applies():
     out = secondary(PRODUCTION, HELD, today=2)
     assert "CLAUDE_WORKER_DAILY_CAP_REACHED" in out and "rc=1" in out
+
+
+# #1021 (12-16): the cap counts only runs that invoked Claude. On 12-15 and
+# 12-16 a SELECTION_MODE NO_ACTION run (every agent and the Anthropic
+# authentication step skipped) used one of the two daily slots.
+def today_runs(*kinds):
+    return [{"id": 950 + i, "status": status} for i, status in enumerate(kinds)]
+
+
+def test_no_claude_run_does_not_use_the_daily_cap():
+    jobs = dict(HELD, **{"950": "ran", "951": "noclaude"})
+    out = secondary(PRODUCTION, jobs, today_runs=today_runs("completed", "completed"))
+    assert "CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:951" in out
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED" not in out and "rc=0" in out
+
+
+def test_two_runs_that_invoked_claude_still_reach_the_cap():
+    jobs = dict(HELD, **{"950": "ran", "951": "ran", "952": "noclaude"})
+    out = secondary(PRODUCTION, jobs, today_runs=today_runs("completed", "completed", "completed"))
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED:runs=2" in out and "rc=1" in out
+
+
+def test_unfinished_run_counts_toward_the_cap():
+    jobs = dict(HELD, **{"950": "ran", "951": "noclaude"})
+    out = secondary(PRODUCTION, jobs, today_runs=today_runs("completed", "in_progress"))
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED:runs=2" in out and "rc=1" in out
+
+
+def test_any_agent_step_that_ran_counts():
+    jobs = dict(HELD, **{"950": "ran", "951": "noclaude-but-agent"})
+    out = secondary(PRODUCTION, jobs, today_runs=today_runs("completed", "completed"))
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED:runs=2" in out and "rc=1" in out
+
+
+def test_admission_hold_with_authentication_counts():
+    # The authentication step talks to Anthropic, so a held run still counts.
+    jobs = dict(HELD, **{"950": "ran", "951": "held"})
+    out = secondary(PRODUCTION, jobs, today_runs=today_runs("completed", "completed"))
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED:runs=2" in out and "rc=1" in out
+
+
+def test_unreadable_job_evidence_counts():
+    jobs = dict(HELD, **{"950": "ran", "951": "unreadable"})
+    out = secondary(PRODUCTION, jobs, today_runs=today_runs("completed", "completed"))
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED:runs=2" in out and "rc=1" in out
+
+
+def test_unreadable_or_oversized_listing_fails_closed():
+    assert "rc=1" in secondary(PRODUCTION, HELD, today_runs="unreadable")
+    assert "rc=1" in secondary(PRODUCTION, HELD, today_runs=today_runs(*["completed"] * 101))
