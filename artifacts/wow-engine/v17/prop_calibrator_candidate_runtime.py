@@ -10,6 +10,11 @@ exact sport/stat route. Direction twins and refreshed snapshots count once.
 Candidate generation is deliberately stricter than the Phase-B fitting minimum:
 an untouched holdout is required in addition to >= PHASE_B_MIN_N training rows.
 This is an evidence-generation rule, not a certification threshold.
+
+Split policy AS_OF_PURGED_SPLIT_V1: every fit that is scored uses only labels
+recorded before the first forecast it is scored on. Later labels are purged from
+that fit's training rows and reported; the holdout never loses a row. The split
+depends on clocks and counts only, never on probabilities or outcomes.
 ``can_execute`` is always false.
 """
 from __future__ import annotations
@@ -30,6 +35,8 @@ from calibration import (
     PHASE_C_MIN_N,
     PHASE_C_MIN_PER_REGION,
     PlattFitMetrics,
+    _fit_platt_1d,
+    PlattCoefficients,
     phase_b_platt,
     phase_c_fit_isotonic,
     phase_c_promote,
@@ -44,8 +51,10 @@ OUTCOME_CHUNK_SIZE = 150
 MIN_HOLDOUT_ROWS = 30
 MIN_TIME_FOLDS = 6
 DEFAULT_HOLDOUT_FRACTION = 0.20
-# V2 packets passed the label-availability gate; V1 packets were fitted without it.
-CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V2"
+# V1 was fitted without a label-availability gate, V2 blocked on any late label,
+# and V3 purges late labels from training under SPLIT_POLICY.
+CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V3"
+SPLIT_POLICY = "AS_OF_PURGED_SPLIT_V1"
 
 
 class PropCalibratorCandidateRequest(BaseModel):
@@ -102,6 +111,9 @@ class CalibratorCandidatePacket:
     certification_review_packet_ready: bool
     blocked_prediction_ids: tuple[str, ...] = ()
     label_violations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    split_policy: str = SPLIT_POLICY
+    purged_prediction_ids: tuple[str, ...] = ()
+    inner_windows: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     probability_publishable: bool = False
     rank_eligible: bool = False
     can_execute: bool = CAN_EXECUTE
@@ -316,28 +328,37 @@ def _metrics(probabilities: Sequence[float], outcomes: Sequence[int], bins: int 
     return {"brier": brier, "log_loss": log_loss, "ece": ece, "calibration_bias": bias}
 
 
+def _as_of_split(
+    earlier: Iterable[RawForwardObservation], validation: Iterable[RawForwardObservation]
+) -> tuple[list[RawForwardObservation], list[RawForwardObservation]]:
+    """Split earlier rows into (available, purged) at validation's first forecast.
+
+    Called only after all four clocks have been validated.
+    """
+    cutoff = min(_aware(row.model_timestamp) for row in validation)
+    available: list[RawForwardObservation] = []
+    purged: list[RawForwardObservation] = []
+    for row in earlier:
+        (available if _aware(row.outcome_recorded_at) < cutoff else purged).append(row)
+    return available, purged
+
+
 def _chronological_holdout(
     rows: Sequence[RawForwardObservation], holdout_fraction: float
-) -> tuple[list[RawForwardObservation], list[RawForwardObservation]]:
+) -> tuple[list[RawForwardObservation], list[RawForwardObservation], list[RawForwardObservation]]:
+    """Return (training, holdout, purged) for the largest admissible holdout."""
     starts = sorted({_aware(row.event_start_time) for row in rows})
-    if None in starts:
-        raise ValueError("invalid event timestamp in calibration cohort")
     if len(starts) < MIN_TIME_FOLDS + 1:
         raise ValueError("not enough distinct event times for chronological holdout")
-    holdout_event_n = max(1, int(math.ceil(len(starts) * holdout_fraction)))
-    while holdout_event_n > 1:
-        holdout_starts = set(starts[-holdout_event_n:])
-        holdout = [row for row in rows if _aware(row.event_start_time) in holdout_starts]
-        training = [row for row in rows if _aware(row.event_start_time) not in holdout_starts]
+    for holdout_event_n in range(max(1, int(math.ceil(len(starts) * holdout_fraction))), 0, -1):
+        first = starts[-holdout_event_n]
+        holdout = [row for row in rows if _aware(row.event_start_time) >= first]
+        training, purged = _as_of_split(
+            (row for row in rows if _aware(row.event_start_time) < first), holdout
+        )
         if len(training) >= PHASE_B_MIN_N and len(holdout) >= MIN_HOLDOUT_ROWS:
-            return training, holdout
-        holdout_event_n -= 1
-    holdout_starts = {starts[-1]}
-    holdout = [row for row in rows if _aware(row.event_start_time) in holdout_starts]
-    training = [row for row in rows if _aware(row.event_start_time) not in holdout_starts]
-    if len(training) < PHASE_B_MIN_N or len(holdout) < MIN_HOLDOUT_ROWS:
-        raise ValueError("forward cohort is not large enough for >=200 training rows plus >=30 untouched holdout rows")
-    return training, holdout
+            return training, holdout, purged
+    raise ValueError("forward cohort is not large enough for >=200 available training rows plus >=30 untouched holdout rows")
 
 
 def _time_folds(rows: Sequence[RawForwardObservation], fold_count: int = MIN_TIME_FOLDS) -> list[int]:
@@ -356,13 +377,40 @@ def _time_folds(rows: Sequence[RawForwardObservation], fold_count: int = MIN_TIM
     return folds
 
 
-def _platt_metrics_dict(metrics: PlattFitMetrics) -> dict[str, float]:
-    return {
-        "brier": float(metrics.brier),
-        "log_loss": float(metrics.log_loss),
-        "ece": float(metrics.ece),
-        "calibration_bias": float(metrics.calibration_bias),
-    }
+def _inner_windows(
+    training: Sequence[RawForwardObservation], folds: Sequence[int]
+) -> dict[str, tuple[list[RawForwardObservation], list[RawForwardObservation], list[RawForwardObservation]]]:
+    """Return (available, purged, validation) for each expanding window."""
+    windows = {}
+    for fold in range(1, MIN_TIME_FOLDS):
+        validation = [row for row, group in zip(training, folds) if group == fold]
+        available, purged = _as_of_split(
+            (row for row, group in zip(training, folds) if group < fold), validation
+        )
+        windows[f"fold_{fold}"] = (available, purged, validation)
+    return windows
+
+
+def _as_of_oof_metrics(windows: Iterable[tuple], fit: Any) -> dict[str, float] | None:
+    """Score each evaluable window with a calibrator fitted on its available labels."""
+    predicted: list[float] = []
+    observed: list[int] = []
+    for available, _, validation in windows:
+        apply = fit([row.raw_model_probability for row in available], [row.outcome for row in available])
+        predicted.extend(apply(row.raw_model_probability) for row in validation)
+        observed.extend(row.outcome for row in validation)
+    return _metrics(predicted, observed) if observed else None
+
+
+def _platt_fit(raw: Sequence[float], y: Sequence[int]) -> Any:
+    return PlattCoefficients(*_fit_platt_1d(np.asarray(raw, dtype=float), np.asarray(y, dtype=float))).apply
+
+
+def _isotonic_fit(raw: Sequence[float], y: Sequence[int]) -> Any:
+    from sklearn.isotonic import IsotonicRegression  # Same settings as phase_c_fit_isotonic.
+
+    model = IsotonicRegression(out_of_bounds="clip", y_min=1e-9, y_max=1 - 1e-9).fit(raw, y)
+    return lambda p: float(model.predict([p])[0])
 
 
 def _canonical_hash(payload: Mapping[str, Any]) -> str:
@@ -377,14 +425,6 @@ def _valid_chronology(row: RawForwardObservation) -> bool:
     recorded = _aware(row.outcome_recorded_at)
     return (model is not None and event is not None and settled is not None
             and recorded is not None and model < event < settled <= recorded)
-
-
-def _late_labels(
-    training: Iterable[RawForwardObservation], validation: Iterable[RawForwardObservation]
-) -> tuple[str, ...]:
-    # Called only after all four clocks have been validated.
-    cutoff = min(_aware(row.model_timestamp) for row in validation)
-    return tuple(row.prediction_id for row in training if _aware(row.outcome_recorded_at) >= cutoff)
 
 
 def build_calibrator_candidate_packet(
@@ -419,7 +459,8 @@ def build_calibrator_candidate_packet(
         }
         for row in observations
     ]
-    training, holdout, folds = [], [], []
+    training, holdout, purged, folds = [], [], [], []
+    inner_audit: dict[str, dict[str, Any]] = {}
     violations = {}
     invalid = tuple(row.prediction_id for row in observations if not _valid_chronology(row))
     if invalid:
@@ -432,7 +473,8 @@ def build_calibrator_candidate_packet(
             "evidence_rows": evidence_rows, "label_violations": violations,
             "training_prediction_ids": [row.prediction_id for row in training],
             "holdout_prediction_ids": [row.prediction_id for row in holdout],
-            "folds": folds, "holdout_fraction": holdout_fraction,
+            "folds": folds, "holdout_fraction": holdout_fraction, "split_policy": SPLIT_POLICY,
+            "purged_prediction_ids": [row.prediction_id for row in purged], "inner_windows": inner_audit,
         }
         return CalibratorCandidatePacket(
             evidence_version=CANDIDATE_EVIDENCE_VERSION,
@@ -451,6 +493,8 @@ def build_calibrator_candidate_packet(
             status=status,
             blocked_prediction_ids=tuple(row.prediction_id for row in observations),
             label_violations=violations,
+            purged_prediction_ids=tuple(row.prediction_id for row in purged),
+            inner_windows=inner_audit,
             blockers=tuple(blockers),
             certification_review_packet_ready=False,
         )
@@ -459,33 +503,29 @@ def build_calibrator_candidate_packet(
         return blocked("CALIBRATOR_CANDIDATE_EVIDENCE_REQUIRED")
 
     try:
-        training, holdout = _chronological_holdout(observations, holdout_fraction)
+        training, holdout, purged = _chronological_holdout(observations, holdout_fraction)
         folds = _time_folds(training)
     except ValueError:
         blockers.append("CALIBRATOR_CANDIDATE_SPLIT_NOT_MATURE")
         return blocked("CALIBRATOR_CANDIDATE_BUILD_BLOCKED")
 
-    # Audit the exact expanding windows used by both fitters before either runs.
-    outer = _late_labels(training, holdout)
-    if outer:
-        violations["outer"] = outer
-        blockers.append("OUTER_TRAINING_LABEL_UNAVAILABLE")
-    for fold in range(1, MIN_TIME_FOLDS):
-        late = _late_labels(
-            (row for row, group in zip(training, folds) if group < fold),
-            (row for row, group in zip(training, folds) if group == fold),
-        )
-        if late:
-            violations[f"fold_{fold}"] = late
-    if any(key.startswith("fold_") for key in violations):
-        blockers.append("INNER_TRAINING_LABEL_UNAVAILABLE")
-    if blockers:
-        return blocked("CALIBRATOR_CANDIDATE_BUILD_BLOCKED")
+    # A window is scored only when its own fit would be a legal Phase-B fit.
+    windows = _inner_windows(training, folds)
+    evaluable = [window for window in windows.values() if len(window[0]) >= PHASE_B_MIN_N]
+    inner_audit.update({
+        name: {
+            "training_n": len(available), "purged_n": len(late), "validation_n": len(validation),
+            "evaluable": len(available) >= PHASE_B_MIN_N,
+        }
+        for name, (available, late, validation) in windows.items()
+    })
 
     try:
         raw_train = [row.raw_model_probability for row in training]
         y_train = [row.outcome for row in training]
         ts_train = [row.event_start_time for row in training]
+        # The ratified fitters supply the final coefficients. Their built-in OOF
+        # metrics order folds by event start only, so they are not used as evidence.
         platt = phase_b_platt(raw_train, y_train, folds, ts_train)
 
         selected_method = CalibrationStatus.PLATT_TIME_SPLIT_V1
@@ -494,9 +534,10 @@ def build_calibrator_candidate_packet(
             "a": float(platt.coefficients.a),
             "b": float(platt.coefficients.b),
         }
-        selected_oof_metrics = _platt_metrics_dict(platt.metrics)
+        platt_oof = _as_of_oof_metrics(evaluable, _platt_fit)
+        selected_oof_metrics = platt_oof
 
-        if len(training) >= PHASE_C_MIN_N:
+        if len(training) >= PHASE_C_MIN_N and len(evaluable) == len(windows):
             # Isotonic's minimum-per-region guard is evaluated on ten raw-probability
             # regions before fitting. The actual method is selected only if it beats
             # Platt under the already-ratified Phase-C comparison contract.
@@ -506,14 +547,15 @@ def build_calibrator_candidate_packet(
                 counts.append(sum(1 for p in raw_train if lo <= p < hi or (index == 9 and p == 1.0)))
             if all(count >= PHASE_C_MIN_PER_REGION for count in counts):
                 isotonic = phase_c_fit_isotonic(raw_train, y_train, folds, ts_train)
-                if phase_c_promote(isotonic.metrics, platt.metrics):
+                isotonic_oof = _as_of_oof_metrics(evaluable, _isotonic_fit)
+                if phase_c_promote(PlattFitMetrics(**isotonic_oof), PlattFitMetrics(**platt_oof)):
                     selected_method = CalibrationStatus.ISOTONIC_V1
                     selected_apply = lambda p: float(isotonic.model.predict([p])[0])
                     selected_parameters = {
                         "x_thresholds": [float(v) for v in isotonic.model.X_thresholds_],
                         "y_thresholds": [float(v) for v in isotonic.model.y_thresholds_],
                     }
-                    selected_oof_metrics = _platt_metrics_dict(isotonic.metrics)
+                    selected_oof_metrics = isotonic_oof
 
         raw_holdout = [row.raw_model_probability for row in holdout]
         y_holdout = [row.outcome for row in holdout]
@@ -530,6 +572,9 @@ def build_calibrator_candidate_packet(
             "fit_oof_metrics": selected_oof_metrics,
             "training_prediction_ids": [row.prediction_id for row in training],
             "holdout_prediction_ids": [row.prediction_id for row in holdout],
+            "split_policy": SPLIT_POLICY,
+            "purged_prediction_ids": [row.prediction_id for row in purged],
+            "inner_windows": inner_audit,
             "evidence_rows": evidence_rows,
             "can_execute": False,
         }
@@ -557,6 +602,8 @@ def build_calibrator_candidate_packet(
             evidence_hash=_canonical_hash(candidate_payload),
             status="CALIBRATOR_CANDIDATE_REVIEW_PACKET_READY" if candidate_improves else "CALIBRATOR_CANDIDATE_HOLDOUT_BLOCKED",
             blockers=tuple(candidate_blockers),
+            purged_prediction_ids=tuple(row.prediction_id for row in purged),
+            inner_windows=inner_audit,
             certification_review_packet_ready=candidate_improves,
         )
     except Exception as exc:
