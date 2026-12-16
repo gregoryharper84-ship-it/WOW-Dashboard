@@ -810,7 +810,24 @@ Reported as `forward_capture_status` beside the bridge's own failure, which is u
 | `FORWARD_CAPTURE_HISTORY_STALE` | Either team has played since the capture, so its features are out of date. | AWAIT_NEXT_CAPTURE | No |
 | `FORWARD_CAPTURE_PROBABILITIES_INVALID` | Stored probabilities are missing, out of domain or not normalized. | SOURCE_PROVENANCE_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_UNAVAILABLE` | The reviewed lower-bound calibrator is not ACTIVE or the capture carries no bound. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY` | The frozen bin bound is above the forecast's own probability. The probability stays visible; only the bound is withheld (`lower_bound_status=WITHHELD_EXCEEDS_PROBABILITY`). | CALIBRATION_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_MISMATCH` | Stored selected side or lower bound does not reproduce from the reviewed bins. | SOURCE_PROVENANCE_REVIEW | No |
+
+## NCAAB certificate reader (#433)
+
+Reported as `certificate_status` on every served NCAAB forecast, and added to `blockers` unless the answer is simply that no certificate exists. None of these codes hides, changes or publishes the stored forecast. Every row keeps `probability_publishable=false`, `rank_eligible=false` and `can_execute=false`.
+
+| Typed code | Condition | Recovery class | Rank eligible? |
+| --- | --- | --- | --- |
+| `TEAM_EVENT_SPECIALIST_CERTIFICATION_READY` | The certificate matches this exact artifact, calibrator and input contract. Sets `model_probability_publishable`; the row is `MODEL_QUALIFIED_HOLD` until the final gates run. | FINAL_GATES | No |
+| `TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED` | No active, publishable certificate. The normal state today. | INDEPENDENT_CERTIFICATION | No |
+| `TEAM_EVENT_SPECIALIST_CERTIFICATION_REVOKED` | The newest certificate is revoked. Applies at once; only the no-certificate answer is cached. | INDEPENDENT_CERTIFICATION | No |
+| `NCAAB_CERTIFICATE_IDENTITY_MISMATCH` | The certificate names another scope, specialist, model, artifact, feature schema, input contract or calibrator. See `certificate_mismatched_fields`. | SOURCE_PROVENANCE_REVIEW | No |
+| `NCAAB_CERTIFICATE_NOT_YET_EFFECTIVE` | `certified_at` is in the future. | SOURCE_PROVENANCE_REVIEW | No |
+| `NCAAB_CERTIFIED_PACKAGE_INVALID` | The certificate is valid but this game's package fails the shared rules. `CALIBRATED_PROBABILITY_BOUNDS_INVALID` means the probability is outside its reviewed range; the range is never widened to fit. | AWAIT_NEXT_CAPTURE, or Class C calibration review | No |
+| `NCAAB_CERTIFICATE_READ_FAILED` | Unexpected reader exception; error type logged only. | TOOLING | No |
+
+Codes from the shared certificate contract (`TEAM_EVENT_CERTIFICATION_*`, `TEAM_EVENT_INDEPENDENT_VERIFICATION_NOT_PASS`, `TEAM_EVENT_SPECIALIST_NOT_CERTIFIED`) and the frozen candidate read (`FORWARD_EVIDENCE_FROZEN_CANDIDATE_*`) pass through unchanged.
 
 ## Forward grade chronology audit (#3103, proposed)
 
