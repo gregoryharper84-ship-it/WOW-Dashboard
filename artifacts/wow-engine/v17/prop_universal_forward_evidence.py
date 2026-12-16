@@ -271,6 +271,15 @@ def _existing_thesis_directions(db: Any, sport: str, stat_type: str) -> set[tupl
 
 
 def _extract_output(scored: dict[str, Any], direction: str) -> dict[str, Any] | None:
+    """Normalize fitted/candidate scorer envelopes into a forward package.
+
+    Fantasy and NBA scalar research candidates emit ``raw_candidate_probability``
+    plus ``P(MORE)/P(LESS)/P(PUSH)``. The universal forward collector historically
+    only accepted governed ``raw_model_probability`` aliases, so confirmed NBA
+    specialist scores could score successfully and still fail package extraction
+    with ``FORWARD_MODEL_OUTPUT_MISSING``. Accept the candidate aliases without
+    promoting, calibrating, or publishing anything.
+    """
     for name in ("prediction", "research_model_output", "candidate_model_output"):
         value = scored.get(name)
         if isinstance(value, dict):
@@ -278,11 +287,24 @@ def _extract_output(scored: dict[str, Any], direction: str) -> dict[str, Any] | 
             break
     else:
         output = dict(scored)
+
+    if output.get("probability_more") is None and output.get("P(MORE)") is not None:
+        output["probability_more"] = output["P(MORE)"]
+    if output.get("probability_less") is None and output.get("P(LESS)") is not None:
+        output["probability_less"] = output["P(LESS)"]
+    if output.get("push_probability") is None and output.get("P(PUSH)") is not None:
+        output["push_probability"] = output["P(PUSH)"]
+
+    side = str(direction or "").strip().upper()
     raw = output.get("raw_model_probability")
     if raw is None:
         raw = output.get("raw_specialist_probability")
     if raw is None:
-        raw = output.get("raw_probability_more" if direction == "MORE" else "raw_probability_less")
+        raw = output.get("raw_candidate_probability")
+    if raw is None:
+        raw = output.get("raw_probability_more" if side == "MORE" else "raw_probability_less")
+    if raw is None:
+        raw = output.get("probability_more" if side == "MORE" else "probability_less")
     if raw is None:
         return None
     output["raw_model_probability"] = raw

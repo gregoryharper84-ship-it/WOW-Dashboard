@@ -336,3 +336,62 @@ def test_nfl_forward_capture_requires_exact_scored_snapshot_identity():
                     scored.get("probability_publishable") is True
                     and scored.get("research_only") is not True
                 )
+
+
+def test_nba_candidate_output_aliases_package_into_forward_payload():
+    """NBA scalar research emits raw_candidate_probability + P(MORE/LESS/PUSH)."""
+    from v17.prop_universal_forward_evidence import _extract_output, _prediction_payload
+
+    snapshot = _snapshot("snapshot-nba-pra")
+    snapshot.update(
+        sport="NBA",
+        event_id="NBA:0022600001",
+        player="Fixture Player",
+        stat_type="PRA",
+        line=22.5,
+    )
+    scored = {
+        "research_only": True,
+        "probability_publishable": False,
+        "candidate_model_output": {
+            "raw_candidate_probability": 0.62,
+            "P(MORE)": 0.62,
+            "P(LESS)": 0.35,
+            "P(PUSH)": 0.03,
+            "model_family": "NBA_JOINT_COMPONENT_RESIDUAL_V1",
+            "model_version": "NBA_PRA_JOINT_RESIDUAL_CANDIDATE_V1_fixture",
+            "model_artifact_checksum": "a" * 64,
+            "model_timestamp": NOW.isoformat(),
+            "feature_schema_version": "PROP_FEATURES_V1",
+        },
+    }
+
+    extracted = _extract_output(scored, "MORE")
+    assert extracted is not None
+    assert extracted["raw_model_probability"] == 0.62
+    assert extracted["probability_more"] == 0.62
+    assert extracted["probability_less"] == 0.35
+    assert extracted["push_probability"] == 0.03
+
+    payload, blockers = _prediction_payload(
+        sport="NBA",
+        stat_type="PRA",
+        snapshot=snapshot,
+        direction="MORE",
+        scored=scored,
+        now=NOW,
+    )
+    assert blockers == ()
+    assert payload is not None
+    assert payload["raw_model_probability"] == 0.62
+    assert payload["probability_more"] == 0.62
+    assert payload["probability_less"] == 0.35
+    assert payload["push_probability"] == 0.03
+    assert payload["probability_publishable"] is False
+    assert payload["model_artifact_version"] == "NBA_PRA_JOINT_RESIDUAL_CANDIDATE_V1_fixture"
+
+
+def test_nba_candidate_output_missing_raw_still_fails_closed():
+    from v17.prop_universal_forward_evidence import _extract_output
+
+    assert _extract_output({"candidate_model_output": {"model_family": "X"}}, "MORE") is None
