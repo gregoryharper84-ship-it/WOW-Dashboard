@@ -6,6 +6,8 @@ For Codex tasks started by the owner. `CLAUDE.md` is the full contract and wins 
 
 One task is one bug. Take it from reproduction to a pull request that contains a tested fix. Use the `wow-fix-it` skill for every bug.
 
+A task that asks for a model review is different. Use the `wow-model-review` skill, change no code, and post the verdict on the incident.
+
 The owner is usually away while you work. The steps below are already approved, so do them without asking.
 
 ## Before you edit
