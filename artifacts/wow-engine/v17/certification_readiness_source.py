@@ -34,7 +34,6 @@ from v17.certification_readiness_controller import (
     ProductionEvidenceSourceError,
     ProductionEvidenceSourceUnavailable,
     ReadOnlySourceAttestation,
-    TERMINAL_AUTHORITY,
     TERMINAL_RESULT_SOURCE_TABLE,
     _first_value,
     _issue_bound_source_attestation,
@@ -275,8 +274,10 @@ def _project_terminal_result(row: Mapping[str, Any]) -> dict[str, Any] | None:
     label = outcome.get("terminal_label")
     if label is None:
         return None
-    persisted_authority = _first_value(
-        outcome, keys=("terminal_authority", "global_terminal_reducer")
+    persisted_authority = _text(
+        _first_value(
+            outcome, keys=("terminal_authority", "global_terminal_reducer")
+        )
     )
     run_id = _text(row.get("run_id"))
     row_key = _text(row.get("row_key"))
@@ -286,11 +287,9 @@ def _project_terminal_result(row: Mapping[str, Any]) -> dict[str, Any] | None:
         else None
     )
     projected: dict[str, Any] = {
-        "terminal_authority": _text(persisted_authority) or TERMINAL_AUTHORITY,
+        "terminal_authority": persisted_authority,
         "terminal_authority_basis": (
-            "PERSISTED_ROW_OUTCOME"
-            if persisted_authority is not None
-            else "CANONICAL_V17_TERMINAL_ROW_STATE"
+            "PERSISTED_ROW_OUTCOME" if persisted_authority is not None else None
         ),
         "terminal_label": label,
         "terminal_status": status,
@@ -427,6 +426,16 @@ def _prop_evidence(
     )
     calibration_certified_pass = payload.get("calibration_certified_pass")
     calibration_policy = _as_mapping(payload.get("calibration_policy")) or None
+    calibration_cohort = _text(
+        _first_value(
+            payload,
+            snapshot_row,
+            keys=("calibration_cohort", "calibration_cohort_id", "health_key"),
+        )
+    )
+    calibration_method = _text(
+        _first_value(payload, snapshot_row, keys=("calibration_method",))
+    )
     model_adapter_registered = payload.get("model_adapter_registered")
     calibrator_adapter_registered = payload.get("calibrator_adapter_registered")
     hydration_registered = _first_value(
@@ -486,6 +495,8 @@ def _prop_evidence(
         ),
         calibration_metrics=_calibration_metrics_from_payload(payload),
         calibration_policy=calibration_policy,
+        calibration_cohort=calibration_cohort,
+        calibration_method=calibration_method,
         deterministic_replay_ready=payload.get("deterministic_replay_ready"),
         replay_status=_text(payload.get("replay_status")),
         leakage_free=payload.get("leakage_free"),
@@ -624,6 +635,16 @@ def _team_evidence(cert: Mapping[str, Any], *, source_id: str) -> CertificationR
         calibration_metrics=calibration_metrics,
         calibration_policy=(
             _as_mapping(receipt.get("calibration_policy")) or None
+        ),
+        calibration_cohort=_text(
+            _first_value(
+                receipt,
+                cert,
+                keys=("calibration_cohort", "calibration_cohort_id"),
+            )
+        ),
+        calibration_method=_text(
+            _first_value(receipt, cert, keys=("calibration_method",))
         ),
         deterministic_replay_ready=receipt.get("deterministic_replay_ready"),
         replay_status=_text(receipt.get("replay_status")),

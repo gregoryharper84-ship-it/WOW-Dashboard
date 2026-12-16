@@ -29,7 +29,10 @@ Callers may supply evidence observations for gates 1-5 (for example from a
 dated audit packet) or provide a read-only production evidence source.
 Production registry rows, canonical Action receipts, and terminal results are
 loaded through ``v17.certification_readiness_source.ReadOnlyProductionEvidenceSource``
-using SELECT-only queries against fixed production tables. Gate 6 requires
+using SELECT-only queries against fixed production tables. Gate 2 requires a
+controller-issued attestation for a reviewed policy bound to the exact route,
+artifact version and checksum, calibrator, feature schema, cohort, and method;
+caller-supplied policy mappings and weak bounds are rejected. Gate 6 requires
 source-issued attestations on both the Action receipt and the terminal result;
 caller-supplied production flags or source strings are never accepted as proof.
 The controller itself never writes to a production database and never grants
@@ -103,6 +106,20 @@ _ISSUED_SOURCE_ATTESTATIONS: weakref.WeakKeyDictionary["ReadOnlySourceAttestatio
     weakref.WeakKeyDictionary()
 )
 
+# Controller guardrails for reviewed gate-2 policies: a reviewed policy may be
+# stricter than these bounds, but it can never be weaker.
+_REVIEWED_POLICY_MIN_SAMPLE_N = 200
+_REVIEWED_POLICY_MAX_BRIER_SCORE = 0.30
+_REVIEWED_POLICY_MAX_LOG_LOSS = 0.75
+_REVIEWED_POLICY_MAX_ECE = 0.10
+_REVIEWED_POLICY_MAX_ABS_CALIBRATION_BIAS = 0.10
+_REVIEWED_POLICY_MIN_LOWER_BOUND_RELIABILITY_MARGIN = 0.0
+_REVIEWED_POLICY_REVIEW_TOKENS = frozenset({"APPROVED", "PASS", "REVIEWED", "CERTIFIED"})
+_REVIEWED_POLICY_REVIEWER_DENYLIST = frozenset(
+    {"SELF", "CALLER", "ANONYMOUS", "UNKNOWN", "NONE", "NULL", "TEST", "FIXTURE", "MOCK", "FAKE"}
+)
+_REVIEWED_CALIBRATION_POLICY_REGISTRY: dict[str, Mapping[str, Any]] = {}
+
 
 @dataclass(frozen=True, eq=False)
 class ReadOnlySourceAttestation:
@@ -121,6 +138,45 @@ class ReadOnlySourceAttestation:
     route_id: str | None = None
     prediction_id: str | None = None
     payload_sha256: str | None = None
+
+
+_ISSUED_REVIEWED_CALIBRATION_POLICY_ATTESTATIONS: weakref.WeakKeyDictionary[
+    "ReviewedCalibrationPolicyAttestation", bool
+] = weakref.WeakKeyDictionary()
+
+
+@dataclass(frozen=True, eq=False)
+class ReviewedCalibrationPolicyAttestation:
+    """Opaque controller proof for a reviewed, exact-artifact policy.
+
+    Gate 2 accepts only attestations issued by the controller's internal
+    reviewer. The attestation binds the reviewed policy to the exact route,
+    artifact version and checksum, calibrator, feature schema, cohort, and
+    calibration method. Caller-supplied policy mappings are never accepted.
+    """
+
+    policy_id: str
+    route_id: str
+    model_artifact_version: str
+    artifact_checksum: str
+    calibrator_version: str
+    feature_schema_version: str
+    calibration_cohort: str
+    calibration_method: str
+    review_status: str
+    reviewed_by: str
+    min_forward_validation_n: int | None
+    min_settled_predictions: int | None
+    max_brier_score: float
+    max_log_loss: float
+    max_ece: float
+    max_abs_calibration_bias: float
+    min_lower_bound_reliability_margin: float
+
+
+_REVIEWED_POLICY_FIELDS = frozenset(
+    ReviewedCalibrationPolicyAttestation.__dataclass_fields__
+)
 
 
 @dataclass(frozen=True)
@@ -775,6 +831,9 @@ class CertificationRouteEvidence:
     lower_bound_reliability: Any = None
     calibrated_lower_bound: Any = None
     calibration_policy: Mapping[str, Any] | None = None
+    calibration_cohort: str | None = None
+    calibration_method: str | None = None
+    calibration_policy_attestation: ReviewedCalibrationPolicyAttestation | None = None
 
     deterministic_replay_ready: bool | None = None
     replay_status: str | None = None
@@ -938,7 +997,6 @@ class CertificationRouteEvidence:
             keys=(
                 "forward_validation_sample_n",
                 "forward_validation_n",
-                "forward_settled_n",
                 "forward_n",
                 "holdout_n",
                 "forward_eligible_n",
@@ -1014,6 +1072,15 @@ class CertificationRouteEvidence:
         can_execute_raw = payload.get("can_execute", False)
         can_execute_value = _bool_or_none(can_execute_raw)
         can_execute = bool(can_execute_value) if can_execute_value is not None else bool(can_execute_raw)
+        policy_attestation_raw = (
+            payload.get("calibration_policy_attestation")
+            or calibration.get("calibration_policy_attestation")
+        )
+        calibration_policy_attestation = (
+            policy_attestation_raw
+            if type(policy_attestation_raw) is ReviewedCalibrationPolicyAttestation
+            else None
+        )
 
         leakage_free = _first_bool(
             payload, keys=("leakage_free", "leakage_ok", "leakage_passed")
@@ -1136,6 +1203,23 @@ class CertificationRouteEvidence:
             ),
             calibration_policy=_as_mapping(payload.get("calibration_policy"))
             or _as_mapping(calibration.get("policy")),
+            calibration_cohort=_text(
+                _first_value(
+                    payload,
+                    artifact,
+                    calibration,
+                    keys=("calibration_cohort", "calibration_cohort_id", "cohort_id"),
+                )
+            ),
+            calibration_method=_text(
+                _first_value(
+                    payload,
+                    artifact,
+                    calibration,
+                    keys=("calibration_method",),
+                )
+            ),
+            calibration_policy_attestation=calibration_policy_attestation,
             deterministic_replay_ready=_bool_or_none(
                 _first_value(
                     payload,
@@ -1727,113 +1811,293 @@ def _canonical_metrics(
     return output, holds, fails
 
 
+def _normalize_reviewed_calibration_policy(
+    policy: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
+    if not isinstance(policy, Mapping) or not policy:
+        return None, "CALIBRATION_POLICY_REQUIRED"
+    if any(key not in _REVIEWED_POLICY_FIELDS for key in policy):
+        return None, "CALIBRATION_POLICY_UNRECOGNIZED_FIELD"
+    normalized: dict[str, Any] = {}
+    text_fields = (
+        ("policy_id", "CALIBRATION_POLICY_ID_REQUIRED"),
+        ("reviewed_by", "CALIBRATION_POLICY_REVIEWER_REQUIRED"),
+        ("route_id", "CALIBRATION_POLICY_LANE_REQUIRED"),
+        ("model_artifact_version", "CALIBRATION_POLICY_ARTIFACT_VERSION_REQUIRED"),
+        ("artifact_checksum", "CALIBRATION_POLICY_ARTIFACT_CHECKSUM_REQUIRED"),
+        ("calibrator_version", "CALIBRATION_POLICY_CALIBRATOR_REQUIRED"),
+        ("feature_schema_version", "CALIBRATION_POLICY_FEATURE_SCHEMA_REQUIRED"),
+        ("calibration_cohort", "CALIBRATION_POLICY_COHORT_REQUIRED"),
+        ("calibration_method", "CALIBRATION_POLICY_METHOD_REQUIRED"),
+    )
+    for key, error_code in text_fields:
+        value = _valid_text_value(policy.get(key))
+        if value is None:
+            return None, error_code
+        normalized[key] = value
+    review = _valid_text_value(policy.get("review_status"))
+    review_token = _norm_token(review) if review is not None else ""
+    if review_token not in _REVIEWED_POLICY_REVIEW_TOKENS:
+        return None, "CALIBRATION_POLICY_REVIEW_REQUIRED"
+    normalized["review_status"] = review_token
+    if _upper(normalized["reviewed_by"]) in _REVIEWED_POLICY_REVIEWER_DENYLIST:
+        return None, "CALIBRATION_POLICY_REVIEWER_REQUIRED"
+    normalized["route_id"] = _upper(normalized["route_id"])
+    checksum, checksum_valid = _normalize_checksum(normalized["artifact_checksum"])
+    if checksum is None or not checksum_valid:
+        return None, "CALIBRATION_POLICY_ARTIFACT_CHECKSUM_INVALID"
+    normalized["artifact_checksum"] = checksum
+
+    sample_fields = (
+        ("min_forward_validation_n", _REVIEWED_POLICY_MIN_SAMPLE_N),
+        ("min_settled_predictions", _REVIEWED_POLICY_MIN_SAMPLE_N),
+    )
+    present_sample = 0
+    for key, minimum in sample_fields:
+        raw = policy.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            normalized[key] = None
+            continue
+        present_sample += 1
+        parsed, state = _sample_size(raw)
+        if state != "ok" or parsed is None:
+            return None, "CALIBRATION_POLICY_INVALID"
+        if parsed < minimum:
+            return None, f"CALIBRATION_POLICY_BOUND_TOO_WEAK:{key.upper()}"
+        normalized[key] = parsed
+    if present_sample == 0:
+        return None, "CALIBRATION_POLICY_MIN_SAMPLE_SIZE_REQUIRED"
+
+    numeric_fields = (
+        (
+            "max_brier_score",
+            "brier_score",
+            0.0,
+            1.0,
+            "le",
+            _REVIEWED_POLICY_MAX_BRIER_SCORE,
+        ),
+        (
+            "max_log_loss",
+            "log_loss",
+            0.0,
+            None,
+            "le",
+            _REVIEWED_POLICY_MAX_LOG_LOSS,
+        ),
+        (
+            "max_ece",
+            "expected_calibration_error",
+            0.0,
+            1.0,
+            "le",
+            _REVIEWED_POLICY_MAX_ECE,
+        ),
+        (
+            "max_abs_calibration_bias",
+            "calibration_bias",
+            0.0,
+            1.0,
+            "le",
+            _REVIEWED_POLICY_MAX_ABS_CALIBRATION_BIAS,
+        ),
+        (
+            "min_lower_bound_reliability_margin",
+            "lower_bound_reliability_margin",
+            -1.0,
+            1.0,
+            "ge",
+            _REVIEWED_POLICY_MIN_LOWER_BOUND_RELIABILITY_MARGIN,
+        ),
+    )
+    for key, metric_name, lo, hi, direction, weak_limit in numeric_fields:
+        raw = policy.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return None, f"CALIBRATION_POLICY_THRESHOLD_REQUIRED:{metric_name.upper()}"
+        parsed, state = _number(raw)
+        if (
+            state != "ok"
+            or parsed is None
+            or parsed < lo
+            or (hi is not None and parsed > hi)
+        ):
+            return None, "CALIBRATION_POLICY_INVALID"
+        if (direction == "le" and parsed > weak_limit) or (
+            direction == "ge" and parsed < weak_limit
+        ):
+            return None, f"CALIBRATION_POLICY_BOUND_TOO_WEAK:{metric_name.upper()}"
+        normalized[key] = parsed
+    return normalized, None
+
+
+def _issue_reviewed_calibration_policy_attestation(
+    policy_id: str,
+) -> ReviewedCalibrationPolicyAttestation:
+    """Issue an attestation only for a policy in the controller registry.
+
+    Caller-supplied policy mappings are never accepted here. The policy is
+    looked up by ID in ``_REVIEWED_CALIBRATION_POLICY_REGISTRY``, which is
+    owned by the controller and populated only by reviewed releases.
+    """
+    if not isinstance(policy_id, str):
+        raise ValueError("CALIBRATION_POLICY_NOT_REVIEWED")
+    normalized_id = _valid_text_value(policy_id)
+    if normalized_id is None:
+        raise ValueError("CALIBRATION_POLICY_NOT_REVIEWED")
+    policy = _REVIEWED_CALIBRATION_POLICY_REGISTRY.get(normalized_id)
+    if not isinstance(policy, Mapping) or not policy:
+        raise ValueError("CALIBRATION_POLICY_NOT_REVIEWED")
+    normalized, error = _normalize_reviewed_calibration_policy(policy)
+    if error is not None or normalized is None:
+        raise ValueError(error or "CALIBRATION_POLICY_INVALID")
+    if normalized["policy_id"] != normalized_id:
+        raise ValueError("CALIBRATION_POLICY_ID_MISMATCH")
+    attestation = ReviewedCalibrationPolicyAttestation(**normalized)
+    _ISSUED_REVIEWED_CALIBRATION_POLICY_ATTESTATIONS[attestation] = True
+    return attestation
+
+
+def _valid_reviewed_calibration_policy_attestation(
+    attestation: Any,
+) -> ReviewedCalibrationPolicyAttestation | None:
+    if type(attestation) is not ReviewedCalibrationPolicyAttestation:
+        return None
+    try:
+        if attestation not in _ISSUED_REVIEWED_CALIBRATION_POLICY_ATTESTATIONS:
+            return None
+    except TypeError:
+        return None
+    return attestation
+
+
 def _check_calibration_policy(
     policy: Mapping[str, Any] | None,
+    attestation: Any,
     *,
     route_id: str,
+    model_artifact_version: str | None,
+    artifact_checksum: Any,
+    calibrator_version: str | None,
+    feature_schema_version: str | None,
+    calibration_cohort: str | None,
+    calibration_method: str | None,
     forward_validation_n: int | None,
     forward_settled_n: int | None,
     metrics: Mapping[str, Any],
 ) -> tuple[list[str], list[str], dict[str, Any] | None]:
-    """Require a reviewed, lane-specific policy with complete numeric bounds.
+    """Require a controller-attested reviewed policy bound to exact evidence.
 
-    Accepted minimum sample keys are ``min_forward_validation_n`` and
-    ``min_settled_predictions``. Every present key is checked against its count.
+    Caller-supplied policy mappings are always rejected. Only an opaque
+    controller attestation can authorize gate 2, and it must match the exact
+    route, artifact version and checksum, calibrator, feature schema, cohort,
+    and calibration method. Reviewed-issued bounds may be stricter than the
+    controller guardrails but never weaker.
     """
-    if not isinstance(policy, Mapping) or not policy:
+    def empty_summary(**extra: Any) -> dict[str, Any]:
+        return {
+            "present": True,
+            "attested": False,
+            "policy_id": None,
+            "route_id": None,
+            "review_status": None,
+            "reviewer": None,
+            "thresholds": {},
+            "checks": [],
+            **extra,
+        }
+
+    if isinstance(policy, Mapping) and policy:
+        return (
+            [],
+            ["CALIBRATION_POLICY_NOT_CONTROLLER_ATTESTED"],
+            empty_summary(rejected_caller_policy=True),
+        )
+    if attestation is None:
         return ["CALIBRATION_POLICY_REQUIRED"], [], None
+    valid = _valid_reviewed_calibration_policy_attestation(attestation)
+    if valid is None:
+        return [], ["CALIBRATION_POLICY_ATTESTATION_INVALID"], empty_summary()
     holds: list[str] = []
     fails: list[str] = []
     summary: dict[str, Any] = {
         "present": True,
-        "policy_id": None,
-        "route_id": None,
-        "review_status": None,
-        "reviewer": None,
+        "attested": True,
+        "policy_id": valid.policy_id,
+        "route_id": valid.route_id,
+        "model_artifact_version": valid.model_artifact_version,
+        "artifact_checksum": valid.artifact_checksum,
+        "calibrator_version": valid.calibrator_version,
+        "feature_schema_version": valid.feature_schema_version,
+        "calibration_cohort": valid.calibration_cohort,
+        "calibration_method": valid.calibration_method,
+        "review_status": valid.review_status,
+        "reviewer": valid.reviewed_by,
         "thresholds": {},
         "checks": [],
     }
 
-    policy_id = _valid_text_value(policy.get("policy_id"))
-    if policy_id is None:
-        holds.append("CALIBRATION_POLICY_ID_REQUIRED")
-    else:
-        summary["policy_id"] = policy_id
-
-    review_raw = _valid_text_value(
-        _first_value(policy, keys=("review_status", "status", "policy_review_status"))
+    if valid.route_id != _upper(route_id):
+        fails.append("CALIBRATION_POLICY_LANE_MISMATCH")
+    binding_fields = (
+        (model_artifact_version, valid.model_artifact_version, "ARTIFACT_VERSION"),
+        (calibrator_version, valid.calibrator_version, "CALIBRATOR"),
+        (feature_schema_version, valid.feature_schema_version, "FEATURE_SCHEMA"),
+        (calibration_cohort, valid.calibration_cohort, "COHORT"),
+        (calibration_method, valid.calibration_method, "METHOD"),
     )
-    reviewer = _valid_text_value(
-        _first_value(policy, keys=("reviewed_by", "approved_by", "reviewer"))
-    )
-    if reviewer is None:
-        holds.append("CALIBRATION_POLICY_REVIEWER_REQUIRED")
-    else:
-        summary["reviewer"] = reviewer
-    if review_raw is None:
-        holds.append("CALIBRATION_POLICY_REVIEW_REQUIRED")
-    else:
-        review_token = _norm_token(review_raw)
-        summary["review_status"] = review_token
-        if review_token not in {"APPROVED", "PASS", "REVIEWED", "CERTIFIED"}:
-            holds.append("CALIBRATION_POLICY_REVIEW_REQUIRED")
-
-    lane_raw = _valid_text_value(policy.get("route_id"))
-    if lane_raw is None:
-        holds.append("CALIBRATION_POLICY_LANE_REQUIRED")
-    else:
-        lane_id = _upper(lane_raw)
-        summary["route_id"] = lane_id
-        if lane_id != route_id:
-            fails.append("CALIBRATION_POLICY_LANE_MISMATCH")
-
-    def threshold(key: str) -> Any:
-        return _first_value(policy, keys=(key,))
+    for observed, expected, label in binding_fields:
+        if not _valid_text_value(observed):
+            holds.append(f"CALIBRATION_POLICY_{label}_REQUIRED")
+        elif observed != expected:
+            fails.append(f"CALIBRATION_POLICY_{label}_MISMATCH")
+    evidence_checksum, evidence_checksum_valid = _normalize_checksum(artifact_checksum)
+    if evidence_checksum is None:
+        holds.append("CALIBRATION_POLICY_ARTIFACT_CHECKSUM_REQUIRED")
+    elif not evidence_checksum_valid:
+        fails.append("CALIBRATION_POLICY_ARTIFACT_CHECKSUM_INVALID")
+    elif evidence_checksum != valid.artifact_checksum:
+        fails.append("CALIBRATION_POLICY_ARTIFACT_CHECKSUM_MISMATCH")
 
     sample_thresholds = (
-        ("min_forward_validation_n", "forward_validation_sample_n", forward_validation_n),
-        ("min_settled_predictions", "forward_settled_n", forward_settled_n),
+        (
+            "min_forward_validation_n",
+            "forward_validation_sample_n",
+            forward_validation_n,
+            valid.min_forward_validation_n,
+        ),
+        (
+            "min_settled_predictions",
+            "forward_settled_n",
+            forward_settled_n,
+            valid.min_settled_predictions,
+        ),
     )
-    present_sample_thresholds = [
-        (policy_key, metric_name, observed_n)
-        for policy_key, metric_name, observed_n in sample_thresholds
-        if threshold(policy_key) is not None
-    ]
-    if not present_sample_thresholds:
-        holds.append("CALIBRATION_POLICY_MIN_SAMPLE_SIZE_REQUIRED")
-    for policy_key, metric_name, observed_n in present_sample_thresholds:
-        parsed_n, state = _sample_size(threshold(policy_key))
-        if state != "ok" or parsed_n is None:
-            fails.append("CALIBRATION_POLICY_INVALID")
+    for policy_key, metric_name, observed_n, threshold in sample_thresholds:
+        if threshold is None:
             continue
-        summary["thresholds"][policy_key] = parsed_n
+        summary["thresholds"][policy_key] = threshold
         if observed_n is None:
             holds.append("CALIBRATION_POLICY_FORWARD_N_REQUIRED")
             continue
         summary["checks"].append(
-            {"metric": metric_name, "min": parsed_n, "observed": observed_n}
+            {"metric": metric_name, "min": threshold, "observed": observed_n}
         )
-        if observed_n < parsed_n:
-            fails.append(
-                f"CALIBRATION_POLICY_THRESHOLD_FAILED:{policy_key.upper()}"
-            )
+        if observed_n < threshold:
+            fails.append(f"CALIBRATION_POLICY_THRESHOLD_FAILED:{policy_key.upper()}")
+
     numeric_thresholds = (
-        ("max_brier_score", "brier_score", 0.0, 1.0),
-        ("max_log_loss", "log_loss", 0.0, None),
-        ("max_ece", "expected_calibration_error", 0.0, 1.0),
-        ("max_abs_calibration_bias", "calibration_bias", 0.0, 1.0),
-        ("min_lower_bound_reliability_margin", "lower_bound_reliability_margin", -1.0, 1.0),
+        ("max_brier_score", "brier_score", valid.max_brier_score),
+        ("max_log_loss", "log_loss", valid.max_log_loss),
+        ("max_ece", "expected_calibration_error", valid.max_ece),
+        ("max_abs_calibration_bias", "calibration_bias", valid.max_abs_calibration_bias),
+        (
+            "min_lower_bound_reliability_margin",
+            "lower_bound_reliability_margin",
+            valid.min_lower_bound_reliability_margin,
+        ),
     )
-    for name, metric_name, lo, hi in numeric_thresholds:
-        raw = threshold(name)
-        if raw is None:
-            holds.append(f"CALIBRATION_POLICY_THRESHOLD_REQUIRED:{metric_name.upper()}")
-            continue
-        parsed, state = _number(raw)
-        if state != "ok" or parsed is None or parsed < lo or (hi is not None and parsed > hi):
-            fails.append("CALIBRATION_POLICY_INVALID")
-            continue
-        summary["thresholds"][name] = parsed
+    for name, metric_name, threshold in numeric_thresholds:
+        summary["thresholds"][name] = threshold
         observed = metrics.get(metric_name)
         if observed is None:
             holds.append(f"CALIBRATION_POLICY_METRIC_REQUIRED:{metric_name.upper()}")
@@ -1841,8 +2105,17 @@ def _check_calibration_policy(
         observed_for_check = (
             abs(observed) if name == "max_abs_calibration_bias" else observed
         )
-        failed = observed_for_check > parsed if name.startswith("max_") else observed < parsed
-        summary["checks"].append({"metric": metric_name, "threshold": parsed, "observed": observed, "passed": not failed})
+        failed = (
+            observed_for_check > threshold if name.startswith("max_") else observed < threshold
+        )
+        summary["checks"].append(
+            {
+                "metric": metric_name,
+                "threshold": threshold,
+                "observed": observed,
+                "passed": not failed,
+            }
+        )
         if failed:
             fails.append(f"CALIBRATION_POLICY_THRESHOLD_FAILED:{metric_name.upper()}")
     return holds, fails, summary
@@ -2504,11 +2777,7 @@ def _assess_route(
     if ev is not None:
         validation_n, _ = _sample_size(ev.forward_validation_sample_n)
         settled_n, _ = _sample_size(ev.forward_settled_n)
-        forward_raw = (
-            ev.forward_validation_sample_n
-            if ev.forward_validation_sample_n is not None
-            else ev.forward_settled_n
-        )
+        forward_raw = ev.forward_validation_sample_n
     else:
         validation_n = settled_n = None
     forward_n, forward_state = _sample_size(forward_raw)
@@ -2554,7 +2823,14 @@ def _assess_route(
     g2_fails.extend(metric_fails)
     policy_holds, policy_fails, policy_summary = _check_calibration_policy(
         ev.calibration_policy if ev is not None else None,
+        ev.calibration_policy_attestation if ev is not None else None,
         route_id=route["route_id"],
+        model_artifact_version=model_version,
+        artifact_checksum=checksum_raw,
+        calibrator_version=calibrator_version,
+        feature_schema_version=feature_schema_version,
+        calibration_cohort=ev.calibration_cohort if ev is not None else None,
+        calibration_method=ev.calibration_method if ev is not None else None,
         forward_validation_n=validation_n,
         forward_settled_n=settled_n,
         metrics=calibration_metrics,
@@ -2932,12 +3208,14 @@ def _assess_route(
         "training_code_sha": provenance_summary.get("training_code_sha"),
         "training_sample_n": training_n,
         "forward_validation_sample_n": forward_n,
-        "forward_settled_n": forward_n,
+        "forward_settled_n": settled_n,
         "calibration_status": calibration_status or None,
         "calibration_metrics": calibration_metrics,
         "lower_bound_reliability": calibration_metrics.get("lower_bound_reliability"),
         "lower_bound_reliability_margin": calibration_metrics.get("lower_bound_reliability_margin"),
         "calibration_policy": policy_summary,
+        "calibration_cohort": ev.calibration_cohort if ev is not None else None,
+        "calibration_method": ev.calibration_method if ev is not None else None,
         "leakage_status": leakage_result_status,
         "leakage_result": {
             "status": leakage_result_status,

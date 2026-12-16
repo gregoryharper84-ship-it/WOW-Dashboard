@@ -20,6 +20,7 @@ from v17.certification_readiness_controller import (
     build_certification_readiness_report_from_source,
     build_route_inventory,
     main,
+    _issue_reviewed_calibration_policy_attestation,
 )
 from v17.certification_readiness_source import ReadOnlyProductionEvidenceSource
 from v17.host_routing import accepted_full_model_operation_ids
@@ -28,6 +29,9 @@ from v17.team_event_capability_manifest import EXPECTED_TEAM_EVENT_SPORTS
 
 CHECKSUM = "a" * 64
 OTHER_CHECKSUM = "b" * 64
+PROP_COHORT = "ARTIFACT_COHORT|PLAYER_PROP:NFL:RECEIVING_YARDS"
+TEAM_COHORT = "ARTIFACT_COHORT|TEAM_EVENT:NBA:WINNER"
+CALIBRATION_METHOD = "PLATT_TIME_SPLIT_V1"
 
 
 def _prop_calibration_policy(**overrides) -> dict:
@@ -36,6 +40,12 @@ def _prop_calibration_policy(**overrides) -> dict:
         "route_id": "PLAYER_PROP:NFL:RECEIVING_YARDS",
         "review_status": "APPROVED",
         "reviewed_by": "owner-governance-reviewer-2026-12",
+        "model_artifact_version": "nfl-receiving-yards-v17.4",
+        "artifact_checksum": CHECKSUM,
+        "calibrator_version": "nfl-receiving-yards-cal-v2",
+        "feature_schema_version": "v17-prop-features-v3",
+        "calibration_cohort": PROP_COHORT,
+        "calibration_method": CALIBRATION_METHOD,
         "min_forward_validation_n": 200,
         "max_brier_score": 0.30,
         "max_log_loss": 0.75,
@@ -47,11 +57,42 @@ def _prop_calibration_policy(**overrides) -> dict:
     return policy
 
 
+def _issue_registered_policy(policy: dict):
+    import v17.certification_readiness_controller as controller_module
+
+    previous = controller_module._REVIEWED_CALIBRATION_POLICY_REGISTRY
+    raw_policy_id = policy.get("policy_id")
+    registry_key = (
+        raw_policy_id.strip()
+        if isinstance(raw_policy_id, str) and raw_policy_id.strip()
+        else "REGISTERED_TEST_POLICY"
+    )
+    try:
+        controller_module._REVIEWED_CALIBRATION_POLICY_REGISTRY = {
+            registry_key: policy
+        }
+        return _issue_reviewed_calibration_policy_attestation(registry_key)
+    finally:
+        controller_module._REVIEWED_CALIBRATION_POLICY_REGISTRY = previous
+
+
+def _prop_policy_attestation(**overrides):
+    return _issue_registered_policy(_prop_calibration_policy(**overrides))
+
+
 def _team_calibration_policy() -> dict:
     return _prop_calibration_policy(
         policy_id="V17_NBA_MONEYLINE_FORWARD_CERT_POLICY_V1",
         route_id="TEAM_EVENT:NBA:WINNER",
+        model_artifact_version="nba-moneyline-v17.2",
+        calibrator_version="nba-moneyline-cal-v1",
+        feature_schema_version="v17-nba-team-event-features-v2",
+        calibration_cohort=TEAM_COHORT,
     )
+
+
+def _team_policy_attestation():
+    return _issue_registered_policy(_team_calibration_policy())
 
 
 def _weak_calibration_metrics() -> dict:
@@ -112,7 +153,9 @@ def full_prop_evidence() -> dict:
         "forward_validation_sample_n": 400,
         "calibration_status": "CALIBRATION_CERTIFIED_PASS",
         "calibration_certified_pass": True,
-        "calibration_policy": _prop_calibration_policy(),
+        "calibration_cohort": PROP_COHORT,
+        "calibration_method": CALIBRATION_METHOD,
+        "calibration_policy_attestation": _prop_policy_attestation(),
         "calibration_metrics": {
             "brier_score": 0.21,
             "log_loss": 0.63,
@@ -168,7 +211,9 @@ def full_team_evidence() -> dict:
             "surface": "TEAM_EVENT",
             "market": "MONEYLINE",
             "prop_category": None,
-            "calibration_policy": _team_calibration_policy(),
+            "calibration_cohort": TEAM_COHORT,
+            "calibration_method": CALIBRATION_METHOD,
+            "calibration_policy_attestation": _team_policy_attestation(),
             "feature_schema_version": "v17-nba-team-event-features-v2",
             "controlling_specialist": "wow.nba-game-winner-expert",
             "model_family": "NBA_MONEYLINE",
@@ -326,6 +371,7 @@ def _terminal_row() -> dict:
         "rank_eligible": False,
         "prediction_id": "pred-nfl-rec-1",
         "outcome": {
+            "terminal_authority": TERMINAL_AUTHORITY,
             "terminal_status": "COMPLETED",
             "terminal_label": "HOLD",
             "prediction_id": "pred-nfl-rec-1",
@@ -396,6 +442,7 @@ def _production_tables(
             "forward_prediction_n": 400,
             "forward_settled_n": 400,
             "eligible_n": 400,
+            "calibration_method": CALIBRATION_METHOD,
             "brier_score": 0.21,
             "log_loss": 0.63,
             "expected_calibration_error": 0.04,
@@ -493,7 +540,10 @@ def _attested_prop_evidence(
         runtime_model_version="nfl-receiving-yards-v17.4",
         runtime_artifact_checksum=CHECKSUM,
         runtime_calibrator_version="nfl-receiving-yards-cal-v2",
-        calibration_policy=_prop_calibration_policy(),
+        calibration_policy=None,
+        calibration_cohort=PROP_COHORT,
+        calibration_method=CALIBRATION_METHOD,
+        calibration_policy_attestation=_prop_policy_attestation(),
     )
 
 
@@ -542,7 +592,10 @@ def _attested_team_evidence() -> CertificationRouteEvidence:
         promotion_model_version="nba-moneyline-v17.2",
         runtime_model_version="nba-moneyline-v17.2",
         runtime_calibrator_version="nba-moneyline-cal-v1",
-        calibration_policy=_team_calibration_policy(),
+        calibration_policy=None,
+        calibration_cohort=TEAM_COHORT,
+        calibration_method=CALIBRATION_METHOD,
+        calibration_policy_attestation=_team_policy_attestation(),
         canonical_action_receipt=receipt,
         action_receipts=(),
         terminal_result=None,
@@ -722,12 +775,14 @@ def test_mapping_input_and_nested_evidence_groups_normalize() -> None:
             "training_sample_n": 12000,
             "controlling_specialist": "wow.nfl-receiving-yards-prop-expert",
             "feature_schema_version": "v17-prop-features-v3",
+            "calibration_cohort": PROP_COHORT,
+            "calibration_method": CALIBRATION_METHOD,
         },
         "calibration": {
             "forward_validation_n": 400,
             "status": "CALIBRATION_CERTIFIED_PASS",
             "certified_pass": True,
-            "policy": _prop_calibration_policy(),
+            "calibration_policy_attestation": _prop_policy_attestation(),
             "metrics": {
                 "brier_score": 0.21,
                 "log_loss": 0.63,
@@ -864,39 +919,226 @@ def test_gate_two_calibration_evidence_and_lower_bound(
 
 
 @pytest.mark.parametrize(
-    ("policy_patch", "remove", "expected_status", "blocker"),
+    ("policy_patch", "remove", "error_code"),
     [
-        ({}, ("policy_id",), "HOLD", "CALIBRATION_POLICY_ID_REQUIRED"),
-        ({}, ("review_status",), "HOLD", "CALIBRATION_POLICY_REVIEW_REQUIRED"),
-        ({}, ("reviewed_by",), "HOLD", "CALIBRATION_POLICY_REVIEWER_REQUIRED"),
-        ({"review_status": "PENDING"}, (), "HOLD", "CALIBRATION_POLICY_REVIEW_REQUIRED"),
-        ({}, ("route_id",), "HOLD", "CALIBRATION_POLICY_LANE_REQUIRED"),
-        ({"route_id": "PLAYER_PROP:NFL:RUSHING_YARDS"}, (), "FAIL", "CALIBRATION_POLICY_LANE_MISMATCH"),
-        ({}, ("min_forward_validation_n",), "HOLD", "CALIBRATION_POLICY_MIN_SAMPLE_SIZE_REQUIRED"),
-        ({}, ("max_brier_score",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:BRIER_SCORE"),
-        ({}, ("max_log_loss",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:LOG_LOSS"),
-        ({}, ("max_ece",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:EXPECTED_CALIBRATION_ERROR"),
-        ({}, ("max_abs_calibration_bias",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:CALIBRATION_BIAS"),
-        ({}, ("min_lower_bound_reliability_margin",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:LOWER_BOUND_RELIABILITY_MARGIN"),
-        ({"max_brier_score": "weak"}, (), "FAIL", "CALIBRATION_POLICY_INVALID"),
-        ({"min_forward_validation_n": 0}, (), "FAIL", "CALIBRATION_POLICY_INVALID"),
+        ({}, ("policy_id",), "CALIBRATION_POLICY_ID_REQUIRED"),
+        ({}, ("review_status",), "CALIBRATION_POLICY_REVIEW_REQUIRED"),
+        ({}, ("reviewed_by",), "CALIBRATION_POLICY_REVIEWER_REQUIRED"),
+        ({"review_status": "PENDING"}, (), "CALIBRATION_POLICY_REVIEW_REQUIRED"),
+        ({"reviewed_by": "self"}, (), "CALIBRATION_POLICY_REVIEWER_REQUIRED"),
+        ({}, ("route_id",), "CALIBRATION_POLICY_LANE_REQUIRED"),
+        ({}, ("model_artifact_version",), "CALIBRATION_POLICY_ARTIFACT_VERSION_REQUIRED"),
+        ({}, ("artifact_checksum",), "CALIBRATION_POLICY_ARTIFACT_CHECKSUM_REQUIRED"),
+        ({}, ("calibrator_version",), "CALIBRATION_POLICY_CALIBRATOR_REQUIRED"),
+        ({}, ("feature_schema_version",), "CALIBRATION_POLICY_FEATURE_SCHEMA_REQUIRED"),
+        ({}, ("calibration_cohort",), "CALIBRATION_POLICY_COHORT_REQUIRED"),
+        ({}, ("calibration_method",), "CALIBRATION_POLICY_METHOD_REQUIRED"),
+        ({}, ("min_forward_validation_n",), "CALIBRATION_POLICY_MIN_SAMPLE_SIZE_REQUIRED"),
+        ({}, ("max_brier_score",), "CALIBRATION_POLICY_THRESHOLD_REQUIRED:BRIER_SCORE"),
+        ({}, ("max_log_loss",), "CALIBRATION_POLICY_THRESHOLD_REQUIRED:LOG_LOSS"),
+        ({}, ("max_ece",), "CALIBRATION_POLICY_THRESHOLD_REQUIRED:EXPECTED_CALIBRATION_ERROR"),
+        ({}, ("max_abs_calibration_bias",), "CALIBRATION_POLICY_THRESHOLD_REQUIRED:CALIBRATION_BIAS"),
+        ({}, ("min_lower_bound_reliability_margin",), "CALIBRATION_POLICY_THRESHOLD_REQUIRED:LOWER_BOUND_RELIABILITY_MARGIN"),
+        ({"max_brier_score": "weak"}, (), "CALIBRATION_POLICY_INVALID"),
+        ({"min_forward_validation_n": 0}, (), "CALIBRATION_POLICY_INVALID"),
     ],
 )
-def test_gate_two_requires_reviewed_lane_policy_with_bounds(
+def test_gate_two_reviewed_policy_requires_complete_fields(
     policy_patch: dict,
     remove: tuple[str, ...],
-    expected_status: str,
-    blocker: str,
+    error_code: str,
 ) -> None:
     policy = _prop_calibration_policy(**policy_patch)
     for key in remove:
         policy.pop(key, None)
-    evidence = replace(_attested_prop_evidence(), calibration_policy=policy)
+    with pytest.raises(ValueError, match=error_code):
+        _issue_registered_policy(policy)
+
+
+def test_policy_issuer_requires_controller_registry_entry(monkeypatch) -> None:
+    import v17.certification_readiness_controller as controller_module
+
+    monkeypatch.setattr(controller_module, "_REVIEWED_CALIBRATION_POLICY_REGISTRY", {})
+    with pytest.raises(ValueError, match="CALIBRATION_POLICY_NOT_REVIEWED"):
+        _issue_reviewed_calibration_policy_attestation(_prop_calibration_policy())
+    with pytest.raises(ValueError, match="CALIBRATION_POLICY_NOT_REVIEWED"):
+        _issue_reviewed_calibration_policy_attestation("CALLER_SELF_DECLARED")
+
+
+def test_policy_issuer_rejects_registry_id_mismatch(monkeypatch) -> None:
+    import v17.certification_readiness_controller as controller_module
+
+    monkeypatch.setattr(
+        controller_module,
+        "_REVIEWED_CALIBRATION_POLICY_REGISTRY",
+        {"CALLER_SELF_DECLARED": _prop_calibration_policy()},
+    )
+    with pytest.raises(ValueError, match="CALIBRATION_POLICY_ID_MISMATCH"):
+        _issue_reviewed_calibration_policy_attestation("CALLER_SELF_DECLARED")
+
+
+@pytest.mark.parametrize(
+    ("policy_patch", "error_code"),
+    [
+        (
+            {"min_forward_validation_n": 1},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:MIN_FORWARD_VALIDATION_N",
+        ),
+        (
+            {"min_settled_predictions": 1},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:MIN_SETTLED_PREDICTIONS",
+        ),
+        (
+            {"max_brier_score": 1.0},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:BRIER_SCORE",
+        ),
+        (
+            {"max_log_loss": 100.0},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:LOG_LOSS",
+        ),
+        (
+            {"max_ece": 1.0},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:EXPECTED_CALIBRATION_ERROR",
+        ),
+        (
+            {"max_abs_calibration_bias": 1.0},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:CALIBRATION_BIAS",
+        ),
+        (
+            {"min_lower_bound_reliability_margin": -1.0},
+            "CALIBRATION_POLICY_BOUND_TOO_WEAK:LOWER_BOUND_RELIABILITY_MARGIN",
+        ),
+    ],
+)
+def test_gate_two_reviewed_policy_rejects_weak_bounds(
+    policy_patch: dict, error_code: str
+) -> None:
+    with pytest.raises(ValueError, match=error_code):
+        _issue_registered_policy(_prop_calibration_policy(**policy_patch))
+
+
+@pytest.mark.parametrize(
+    ("policy_patch", "blocker"),
+    [
+        ({"route_id": "PLAYER_PROP:NFL:RUSHING_YARDS"}, "CALIBRATION_POLICY_LANE_MISMATCH"),
+        (
+            {"model_artifact_version": "nfl-receiving-yards-v17.5"},
+            "CALIBRATION_POLICY_ARTIFACT_VERSION_MISMATCH",
+        ),
+        (
+            {"artifact_checksum": OTHER_CHECKSUM},
+            "CALIBRATION_POLICY_ARTIFACT_CHECKSUM_MISMATCH",
+        ),
+        (
+            {"calibrator_version": "nfl-receiving-yards-cal-v3"},
+            "CALIBRATION_POLICY_CALIBRATOR_MISMATCH",
+        ),
+        (
+            {"feature_schema_version": "v17-prop-features-v4"},
+            "CALIBRATION_POLICY_FEATURE_SCHEMA_MISMATCH",
+        ),
+        (
+            {"calibration_cohort": "ARTIFACT_COHORT|PLAYER_PROP:NFL:RUSHING_YARDS"},
+            "CALIBRATION_POLICY_COHORT_MISMATCH",
+        ),
+        ({"calibration_method": "ISOTONIC_V1"}, "CALIBRATION_POLICY_METHOD_MISMATCH"),
+    ],
+)
+def test_gate_two_policy_attestation_binds_exact_evidence(
+    policy_patch: dict, blocker: str
+) -> None:
+    attestation = _prop_policy_attestation(**policy_patch)
+    evidence = replace(
+        _attested_prop_evidence(), calibration_policy_attestation=attestation
+    )
     row = assess_route(evidence)
     assert row["certified"] is False
     assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
-    assert row["first_failing_gate_status"] == expected_status
+    assert row["first_failing_gate_status"] == "FAIL"
     assert blocker in row["first_failing_gate_blockers"]
+
+
+def test_gate_two_rejects_caller_supplied_policy_mapping() -> None:
+    evidence = replace(
+        _attested_prop_evidence(),
+        calibration_policy_attestation=None,
+        calibration_policy=_prop_calibration_policy(),
+    )
+    row = assess_route(evidence)
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "FAIL"
+    assert "CALIBRATION_POLICY_NOT_CONTROLLER_ATTESTED" in row["first_failing_gate_blockers"]
+
+
+def test_mapping_caller_policy_is_rejected_without_controller_attestation() -> None:
+    evidence = full_prop_evidence()
+    evidence.pop("calibration_policy_attestation")
+    evidence["calibration_policy"] = _prop_calibration_policy()
+    row = assess_route(evidence)
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "FAIL"
+    assert "CALIBRATION_POLICY_NOT_CONTROLLER_ATTESTED" in row["first_failing_gate_blockers"]
+
+
+def test_gate_two_self_declared_weak_policy_cannot_certify_all_six_gates() -> None:
+    weak_policy = {
+        **_prop_calibration_policy(),
+        "policy_id": "CALLER_SELF_DECLARED",
+        "reviewed_by": "self",
+        "min_forward_validation_n": 1,
+        "max_brier_score": 1.0,
+        "max_log_loss": 100.0,
+        "max_ece": 1.0,
+        "max_abs_calibration_bias": 1.0,
+        "min_lower_bound_reliability_margin": -1.0,
+    }
+    evidence = replace(
+        _attested_prop_evidence(),
+        calibration_policy=weak_policy,
+        calibration_policy_attestation=None,
+        forward_validation_sample_n=1,
+        calibration_metrics=_weak_calibration_metrics(),
+    )
+    row = assess_route(evidence)
+    assert row["certified"] is False
+    assert row["certification_status"] == NOT_CERTIFIED
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "FAIL"
+    assert "CALIBRATION_POLICY_NOT_CONTROLLER_ATTESTED" in row["first_failing_gate_blockers"]
+    gate2 = next(gate for gate in row["gates"] if gate["gate_id"] == "CALIBRATION_EVIDENCE")
+    assert gate2["status"] == "FAIL"
+
+
+def test_gate_two_rejects_caller_policy_even_when_attestation_is_present() -> None:
+    weak_policy = {
+        **_prop_calibration_policy(),
+        "policy_id": "CALLER_SELF_DECLARED",
+        "max_brier_score": 1.0,
+    }
+    evidence = replace(_attested_prop_evidence(), calibration_policy=weak_policy)
+    row = assess_route(evidence)
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "FAIL"
+    assert "CALIBRATION_POLICY_NOT_CONTROLLER_ATTESTED" in row["first_failing_gate_blockers"]
+
+
+def test_forged_policy_attestation_is_rejected_without_controller_membership() -> None:
+    import v17.certification_readiness_controller as controller_module
+
+    base = _attested_prop_evidence()
+    real = base.calibration_policy_attestation
+    assert real is not None
+    forged = controller_module.ReviewedCalibrationPolicyAttestation(
+        **{field_name: getattr(real, field_name) for field_name in real.__dataclass_fields__}
+    )
+    row = assess_route(replace(base, calibration_policy_attestation=forged))
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "FAIL"
+    assert "CALIBRATION_POLICY_ATTESTATION_INVALID" in row["first_failing_gate_blockers"]
 
 
 @pytest.mark.parametrize("policy", [None, {}])
@@ -904,6 +1146,7 @@ def test_gate_two_weak_n1_without_policy_fails_closed(policy) -> None:
     evidence = replace(
         _attested_prop_evidence(),
         calibration_policy=policy,
+        calibration_policy_attestation=None,
         forward_validation_sample_n=1,
         calibration_metrics=_weak_calibration_metrics(),
     )
@@ -915,6 +1158,31 @@ def test_gate_two_weak_n1_without_policy_fails_closed(policy) -> None:
     gate2 = next(gate for gate in row["gates"] if gate["gate_id"] == "CALIBRATION_EVIDENCE")
     assert gate2["status"] == "HOLD"
     assert gate2["passed"] is False
+
+
+def test_mapping_settled_count_cannot_satisfy_forward_validation_count() -> None:
+    evidence = full_prop_evidence()
+    evidence.pop("forward_validation_sample_n")
+    evidence["forward_settled_n"] = 400
+    row = assess_route(evidence)
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "HOLD"
+    assert "FORWARD_VALIDATION_SAMPLE_SIZE_REQUIRED" in row["first_failing_gate_blockers"]
+    assert row["forward_validation_sample_n"] is None
+    assert row["forward_settled_n"] == 400
+
+
+def test_report_uses_actual_forward_settled_count() -> None:
+    evidence = replace(
+        _attested_prop_evidence(),
+        forward_validation_sample_n=400,
+        forward_settled_n=123,
+    )
+    row = assess_route(evidence)
+    assert row["certified"] is True
+    assert row["forward_validation_sample_n"] == 400
+    assert row["forward_settled_n"] == 123
 
 
 def test_gate_two_weak_sample_and_metrics_fail_reviewed_policy_bounds() -> None:
@@ -939,12 +1207,13 @@ def test_gate_two_weak_sample_and_metrics_fail_reviewed_policy_bounds() -> None:
 
 
 def test_gate_two_checks_every_present_min_sample_threshold() -> None:
-    policy = _prop_calibration_policy(min_settled_predictions=200)
+    attestation = _prop_policy_attestation(min_settled_predictions=200)
     evidence = replace(
         _attested_prop_evidence(),
         forward_validation_sample_n=400,
         forward_settled_n=1,
-        calibration_policy=policy,
+        calibration_policy=None,
+        calibration_policy_attestation=attestation,
     )
     row = assess_route(evidence)
     assert row["certified"] is False
@@ -1459,7 +1728,9 @@ def test_duplicate_normalized_routes_are_rejected() -> None:
 def test_cli_writes_json_report(tmp_path: Path) -> None:
     evidence_path = tmp_path / "evidence.json"
     output_path = tmp_path / "report.json"
-    evidence_path.write_text(json.dumps([full_prop_evidence()]), encoding="utf-8")
+    raw_evidence = full_prop_evidence()
+    raw_evidence.pop("calibration_policy_attestation")
+    evidence_path.write_text(json.dumps([raw_evidence]), encoding="utf-8")
     assert main(["--evidence", str(evidence_path), "--output", str(output_path)]) == 0
     report = json.loads(output_path.read_text(encoding="utf-8"))
     assert report["route_count"] == len(build_route_inventory())
@@ -1547,7 +1818,7 @@ def test_source_loads_registry_receipt_terminal_and_gate6_passes_without_flags()
     assert evidence.terminal_result is None
     terminal = evidence.terminal_results[0]
     assert terminal["terminal_authority"] == TERMINAL_AUTHORITY
-    assert terminal["terminal_authority_basis"] == "CANONICAL_V17_TERMINAL_ROW_STATE"
+    assert terminal["terminal_authority_basis"] == "PERSISTED_ROW_OUTCOME"
     assert terminal["terminal_result_id"] == "wow_pick_request_row_states:run-nfl-rec-1:row-nfl-rec-1"
     assert terminal["prediction_id"] == "pred-nfl-rec-1"
 
@@ -1588,7 +1859,7 @@ def test_source_loads_registry_receipt_terminal_and_gate6_passes_without_flags()
     assert cert_row["action_receipt_details"]["receipt"]["production_provenance"].startswith(
         "READ_ONLY_SOURCE:PRODUCTION_READ_ONLY_SUPABASE"
     )
-    assert cert_row["terminal_result"]["terminal_authority_basis"] == "CANONICAL_V17_TERMINAL_ROW_STATE"
+    assert cert_row["terminal_result"]["terminal_authority_basis"] == "PERSISTED_ROW_OUTCOME"
 
     call_names = {call[0] for call in db.calls}
     assert call_names <= {"table", "select", "eq", "order", "range", "execute"}
@@ -1749,6 +2020,60 @@ def test_source_ignores_extra_caller_flags_and_requires_exact_prediction_link() 
     gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
     assert gate6["status"] == "FAIL"
     assert "TERMINAL_RESULT_PREDICTION_MISMATCH" in gate6["blockers"]
+
+
+def test_source_missing_persisted_terminal_authority_does_not_pass_gate6() -> None:
+    tables = _production_tables()
+    outcome = tables["wow_pick_request_row_states"][0]["outcome"]
+    outcome.pop("terminal_authority", None)
+    outcome.pop("global_terminal_reducer", None)
+    source = ReadOnlyProductionEvidenceSource(_FakeDB(tables))
+    loaded = source.load()
+    assert loaded.metadata["row_counts"]["terminal_result_rows"] == 1
+    assert loaded.metadata["skipped_row_counts"]["terminal_result_rows"] == 0
+    evidence = next(
+        item
+        for item in loaded.observations
+        if isinstance(item, CertificationRouteEvidence)
+        and item.sport == "NFL"
+        and item.prop_category == "RECEIVING_YARDS"
+    )
+    terminal = evidence.terminal_results[0]
+    assert terminal["terminal_authority"] is None
+    assert terminal["terminal_authority_basis"] is None
+    report = build_certification_readiness_report_from_source(source)
+    row = next(
+        route for route in report["routes"] if route["route_id"] == "PLAYER_PROP:NFL:RECEIVING_YARDS"
+    )
+    assert row["certified"] is False
+    gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
+    assert gate6["status"] == "HOLD"
+    assert "TERMINAL_RESULT_AUTHORITY_REQUIRED" in gate6["blockers"]
+    assert row["terminal_result"]["terminal_authority"] is None
+    assert row["terminal_result"]["terminal_authority_basis"] is None
+
+
+def test_source_accepts_persisted_global_terminal_reducer_authority() -> None:
+    tables = _production_tables()
+    outcome = tables["wow_pick_request_row_states"][0]["outcome"]
+    outcome.pop("terminal_authority", None)
+    outcome["global_terminal_reducer"] = TERMINAL_AUTHORITY
+    source = ReadOnlyProductionEvidenceSource(_FakeDB(tables))
+    loaded = source.load()
+    evidence = next(
+        item
+        for item in loaded.observations
+        if isinstance(item, CertificationRouteEvidence)
+        and item.sport == "NFL"
+        and item.prop_category == "RECEIVING_YARDS"
+    )
+    terminal = evidence.terminal_results[0]
+    assert terminal["terminal_authority"] == TERMINAL_AUTHORITY
+    assert terminal["terminal_authority_basis"] == "PERSISTED_ROW_OUTCOME"
+    gate6 = next(
+        gate for gate in assess_route(evidence)["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE"
+    )
+    assert gate6["status"] == "PASS"
 
 
 def test_source_persisted_terminal_authority_conflict_stays_failed() -> None:
