@@ -27,6 +27,7 @@ import os
 from typing import Any, Callable, Mapping
 
 from v17.certification_readiness_controller import (
+    ACTION_RECEIPT_SOURCE_TABLE,
     CAN_EXECUTE,
     CertificationRouteEvidence,
     ProductionEvidenceLoadResult,
@@ -34,7 +35,9 @@ from v17.certification_readiness_controller import (
     ProductionEvidenceSourceUnavailable,
     ReadOnlySourceAttestation,
     TERMINAL_AUTHORITY,
+    TERMINAL_RESULT_SOURCE_TABLE,
     _first_value,
+    _issue_bound_source_attestation,
     _issue_source_attestation,
     _text,
     _upper,
@@ -46,8 +49,8 @@ PROP_PROVIDER_IDENTITY = "WOW_PROP_FITTED_MODEL_V1"
 PROP_ARTIFACT_TABLE = "wow_prop_fitted_model_artifacts"
 PROP_HEALTH_TABLE = "wow_prop_lifecycle_health_snapshots"
 TEAM_CERT_TABLE = "wow_team_event_specialist_certifications"
-ACTION_RECEIPT_TABLE = "wow_prop_action_canary_receipts"
-TERMINAL_RESULT_TABLE = "wow_pick_request_row_states"
+ACTION_RECEIPT_TABLE = ACTION_RECEIPT_SOURCE_TABLE
+TERMINAL_RESULT_TABLE = TERMINAL_RESULT_SOURCE_TABLE
 
 SOURCE_ID = "READ_ONLY_SUPABASE_PRODUCTION"
 SOURCE_KIND = "PRODUCTION_READ_ONLY_SUPABASE"
@@ -398,8 +401,8 @@ def _prop_evidence(
     source_id: str,
     receipts: tuple[dict[str, Any], ...] = (),
     terminals: tuple[dict[str, Any], ...] = (),
-    receipt_attestation: ReadOnlySourceAttestation | None = None,
-    terminal_attestation: ReadOnlySourceAttestation | None = None,
+    receipt_attestations: tuple[ReadOnlySourceAttestation, ...] = (),
+    terminal_attestations: tuple[ReadOnlySourceAttestation, ...] = (),
 ) -> CertificationRouteEvidence:
     sport = normalize_prop_sport(_upper(artifact.get("sport")))
     raw_stat = _text(artifact.get("stat_type"))
@@ -520,17 +523,14 @@ def _prop_evidence(
         canonical_action_receipt=receipts[0] if len(receipts) == 1 else None,
         action_receipts=receipts if len(receipts) != 1 else (),
         terminal_results=terminals,
-        action_receipt_source_attestation=(
-            receipt_attestation if receipts else None
-        ),
-        terminal_result_source_attestation=(
-            terminal_attestation if terminals else None
-        ),
+        action_receipt_source_attestations=receipt_attestations,
+        terminal_result_source_attestations=terminal_attestations,
         registry_source_attestation=_issue_source_attestation(
             source_id=source_id,
             source_kind=SOURCE_KIND,
             table=f"{PROP_ARTIFACT_TABLE}+{PROP_HEALTH_TABLE}",
         ),
+        evidence_source=source_id,
         can_execute=False,
     )
 
@@ -642,6 +642,7 @@ def _team_evidence(cert: Mapping[str, Any], *, source_id: str) -> CertificationR
             source_kind=SOURCE_KIND,
             table=TEAM_CERT_TABLE,
         ),
+        evidence_source=source_id,
         notes=TEAM_EVENT_GATE6_SOURCE_LIMITATIONS,
         can_execute=False,
     )
@@ -742,18 +743,10 @@ class ReadOnlyProductionEvidenceSource:
             max_rows=self.max_rows,
         )
 
-        receipt_attestation = _issue_source_attestation(
-            source_id=self.source_id,
-            source_kind=self.source_kind,
-            table=ACTION_RECEIPT_TABLE,
-        )
-        terminal_attestation = _issue_source_attestation(
-            source_id=self.source_id,
-            source_kind=self.source_kind,
-            table=TERMINAL_RESULT_TABLE,
-        )
-
         receipts_by_route: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        receipt_attestations_by_route: dict[
+            tuple[str, str], list[ReadOnlySourceAttestation]
+        ] = {}
         receipts_skipped = 0
         for raw in raw_receipts:
             receipt = _project_receipt(raw)
@@ -766,9 +759,24 @@ class ReadOnlyProductionEvidenceSource:
             if not stat:
                 receipts_skipped += 1
                 continue
-            receipts_by_route.setdefault((sport, stat), []).append(receipt)
+            route_key = (sport, stat)
+            receipts_by_route.setdefault(route_key, []).append(receipt)
+            attestation = _issue_bound_source_attestation(
+                source_id=self.source_id,
+                source_kind=self.source_kind,
+                table=ACTION_RECEIPT_TABLE,
+                route_id=f"PLAYER_PROP:{sport}:{stat}",
+                payload=receipt,
+            )
+            if attestation is not None:
+                receipt_attestations_by_route.setdefault(route_key, []).append(
+                    attestation
+                )
 
         terminals_by_route: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        terminal_attestations_by_route: dict[
+            tuple[str, str], list[ReadOnlySourceAttestation]
+        ] = {}
         terminal_rows_skipped = 0
         for raw in raw_terminal_rows:
             terminal = _project_terminal_result(raw)
@@ -784,7 +792,19 @@ class ReadOnlyProductionEvidenceSource:
             if not stat:
                 terminal_rows_skipped += 1
                 continue
-            terminals_by_route.setdefault((sport, stat), []).append(terminal)
+            route_key = (sport, stat)
+            terminals_by_route.setdefault(route_key, []).append(terminal)
+            attestation = _issue_bound_source_attestation(
+                source_id=self.source_id,
+                source_kind=self.source_kind,
+                table=TERMINAL_RESULT_TABLE,
+                route_id=f"PLAYER_PROP:{sport}:{stat}",
+                payload=terminal,
+            )
+            if attestation is not None:
+                terminal_attestations_by_route.setdefault(route_key, []).append(
+                    attestation
+                )
 
         artifact_map, artifacts_skipped = _best_artifact_rows(artifact_rows)
         health_map = _artifact_health_map(health_rows)
@@ -808,8 +828,12 @@ class ReadOnlyProductionEvidenceSource:
                 source_id=self.source_id,
                 receipts=tuple(receipts_by_route.get(route_key, ())),
                 terminals=tuple(terminals_by_route.get(route_key, ())),
-                receipt_attestation=receipt_attestation,
-                terminal_attestation=terminal_attestation,
+                receipt_attestations=tuple(
+                    receipt_attestations_by_route.get(route_key, ())
+                ),
+                terminal_attestations=tuple(
+                    terminal_attestations_by_route.get(route_key, ())
+                ),
             )
             observations.append(evidence)
 

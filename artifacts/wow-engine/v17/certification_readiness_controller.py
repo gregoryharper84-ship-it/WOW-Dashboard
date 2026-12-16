@@ -68,6 +68,8 @@ REPORT_ONLY = True
 AUTOMATIC_CERTIFICATION = False
 AUTOMATIC_PROMOTION = False
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
+ACTION_RECEIPT_SOURCE_TABLE = "wow_prop_action_canary_receipts"
+TERMINAL_RESULT_SOURCE_TABLE = "wow_pick_request_row_states"
 CONTROLLER_VERSION = "V17_CERTIFICATION_READINESS_CONTROLLER_V1"
 REPORT_SCHEMA_VERSION = "V17_CERTIFICATION_READINESS_REPORT_V1"
 
@@ -104,16 +106,21 @@ _ISSUED_SOURCE_ATTESTATIONS: weakref.WeakKeyDictionary["ReadOnlySourceAttestatio
 
 @dataclass(frozen=True, eq=False)
 class ReadOnlySourceAttestation:
-    """Opaque proof that a fixed read-only query produced an evidence item.
+    """Opaque proof that a fixed read-only query produced an exact payload.
 
-    Only attestations issued by the source adapter's internal issuer are valid.
-    Mapping inputs and caller-supplied production flags cannot populate one.
+    Gate-6 attestations bind to the payload digest, route, prediction ID,
+    source, and table. Only attestations issued by the source adapter's
+    internal issuer are valid. Mapping inputs and caller-supplied production
+    flags cannot populate one.
     """
 
     source_id: str
     source_kind: str
     table: str
     read_only: bool = True
+    route_id: str | None = None
+    prediction_id: str | None = None
+    payload_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,11 +131,33 @@ class ProductionEvidenceLoadResult:
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
+def _source_attestation_payload_sha256(payload: Mapping[str, Any]) -> str:
+    if not isinstance(payload, Mapping):
+        raise ValueError("source attestation payload must be a mapping")
+    canonical = json.dumps(
+        dict(payload),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _source_attestation_prediction_id(payload: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(payload, Mapping):
+        return None
+    return _valid_text_value(_first_value(payload, keys=("prediction_id",)))
+
+
 def _issue_source_attestation(
     *,
     source_id: str,
     source_kind: str,
     table: str,
+    route_id: str | None = None,
+    prediction_id: str | None = None,
+    payload_sha256: str | None = None,
 ) -> ReadOnlySourceAttestation:
     """Internal issuer used only by the fixed read-only evidence adapter."""
     attestation = ReadOnlySourceAttestation(
@@ -136,9 +165,34 @@ def _issue_source_attestation(
         source_kind=_text(source_kind) or "UNKNOWN_KIND",
         table=_text(table) or "UNKNOWN_TABLE",
         read_only=True,
+        route_id=_text(route_id),
+        prediction_id=_text(prediction_id),
+        payload_sha256=(_text(payload_sha256) or "").lower() or None,
     )
     _ISSUED_SOURCE_ATTESTATIONS[attestation] = True
     return attestation
+
+
+def _issue_bound_source_attestation(
+    *,
+    source_id: str,
+    source_kind: str,
+    table: str,
+    route_id: str | None,
+    payload: Mapping[str, Any],
+) -> ReadOnlySourceAttestation | None:
+    prediction_id = _source_attestation_prediction_id(payload)
+    normalized_route_id = _text(route_id)
+    if prediction_id is None or normalized_route_id is None:
+        return None
+    return _issue_source_attestation(
+        source_id=source_id,
+        source_kind=source_kind,
+        table=table,
+        route_id=normalized_route_id,
+        prediction_id=prediction_id,
+        payload_sha256=_source_attestation_payload_sha256(payload),
+    )
 
 
 def _valid_source_attestation(attestation: Any) -> ReadOnlySourceAttestation | None:
@@ -151,9 +205,45 @@ def _valid_source_attestation(attestation: Any) -> ReadOnlySourceAttestation | N
         return None
     if attestation.read_only is not True:
         return None
-    if not _valid_text_value(attestation.source_id) or not _valid_text_value(attestation.table):
+    if (
+        not _valid_text_value(attestation.source_id)
+        or not _valid_text_value(attestation.source_kind)
+        or not _valid_text_value(attestation.table)
+    ):
         return None
     return attestation
+
+
+def _valid_bound_source_attestation(
+    candidates: Iterable[Any],
+    *,
+    table: str,
+    route_id: str | None,
+    payload: Mapping[str, Any] | None,
+    source_id: str | None,
+) -> ReadOnlySourceAttestation | None:
+    if not route_id or not source_id or not isinstance(payload, Mapping):
+        return None
+    prediction_id = _source_attestation_prediction_id(payload)
+    if not prediction_id:
+        return None
+    try:
+        digest = _source_attestation_payload_sha256(payload)
+    except (TypeError, ValueError):
+        return None
+    for candidate in candidates:
+        valid = _valid_source_attestation(candidate)
+        if valid is None:
+            continue
+        if (
+            valid.table == table
+            and valid.route_id == route_id
+            and valid.source_id == source_id
+            and valid.prediction_id == prediction_id
+            and valid.payload_sha256 == digest
+        ):
+            return valid
+    return None
 
 
 def _attestation_summary(attestation: Any) -> dict[str, Any] | None:
@@ -726,8 +816,8 @@ class CertificationRouteEvidence:
     notes: tuple[str, ...] = ()
     evidence_source: str | None = None
     registry_source_attestation: ReadOnlySourceAttestation | None = None
-    action_receipt_source_attestation: ReadOnlySourceAttestation | None = None
-    terminal_result_source_attestation: ReadOnlySourceAttestation | None = None
+    action_receipt_source_attestations: tuple[ReadOnlySourceAttestation, ...] = ()
+    terminal_result_source_attestations: tuple[ReadOnlySourceAttestation, ...] = ()
     can_execute: bool = CAN_EXECUTE
 
     @classmethod
@@ -1612,6 +1702,10 @@ def _canonical_metrics(
             fails.append(f"CALIBRATION_METRIC_INVALID:{name.upper()}")
             output[name] = None
             continue
+        if name == "lower_bound_reliability_margin" and not (-1.0 <= parsed <= 1.0):
+            fails.append(f"CALIBRATION_METRIC_INVALID:{name.upper()}")
+            output[name] = None
+            continue
         output[name] = parsed
     output["lower_bound_reliability"] = output["lower_bound_reliability_margin"]
     for name, raw in optional_raw.items():
@@ -1636,55 +1730,104 @@ def _canonical_metrics(
 def _check_calibration_policy(
     policy: Mapping[str, Any] | None,
     *,
-    forward_n: int | None,
+    route_id: str,
+    forward_validation_n: int | None,
+    forward_settled_n: int | None,
     metrics: Mapping[str, Any],
 ) -> tuple[list[str], list[str], dict[str, Any] | None]:
+    """Require a reviewed, lane-specific policy with complete numeric bounds.
+
+    Accepted minimum sample keys are ``min_forward_validation_n`` and
+    ``min_settled_predictions``. Every present key is checked against its count.
+    """
     if not isinstance(policy, Mapping) or not policy:
-        return [], [], None
+        return ["CALIBRATION_POLICY_REQUIRED"], [], None
     holds: list[str] = []
     fails: list[str] = []
-    summary: dict[str, Any] = {"present": True, "thresholds": {}, "checks": []}
-    review_raw = policy.get("review_status") or policy.get("status")
-    if review_raw is not None:
+    summary: dict[str, Any] = {
+        "present": True,
+        "policy_id": None,
+        "route_id": None,
+        "review_status": None,
+        "reviewer": None,
+        "thresholds": {},
+        "checks": [],
+    }
+
+    policy_id = _valid_text_value(policy.get("policy_id"))
+    if policy_id is None:
+        holds.append("CALIBRATION_POLICY_ID_REQUIRED")
+    else:
+        summary["policy_id"] = policy_id
+
+    review_raw = _valid_text_value(
+        _first_value(policy, keys=("review_status", "status", "policy_review_status"))
+    )
+    reviewer = _valid_text_value(
+        _first_value(policy, keys=("reviewed_by", "approved_by", "reviewer"))
+    )
+    if reviewer is None:
+        holds.append("CALIBRATION_POLICY_REVIEWER_REQUIRED")
+    else:
+        summary["reviewer"] = reviewer
+    if review_raw is None:
+        holds.append("CALIBRATION_POLICY_REVIEW_REQUIRED")
+    else:
         review_token = _norm_token(review_raw)
         summary["review_status"] = review_token
         if review_token not in {"APPROVED", "PASS", "REVIEWED", "CERTIFIED"}:
             holds.append("CALIBRATION_POLICY_REVIEW_REQUIRED")
-    approved_raw = policy.get("approved")
-    if approved_raw is not None and _bool_or_none(approved_raw) is not True:
-        holds.append("CALIBRATION_POLICY_REVIEW_REQUIRED")
 
-    def threshold(keys: tuple[str, ...]) -> Any:
-        return _first_value(policy, keys=keys)
+    lane_raw = _valid_text_value(policy.get("route_id"))
+    if lane_raw is None:
+        holds.append("CALIBRATION_POLICY_LANE_REQUIRED")
+    else:
+        lane_id = _upper(lane_raw)
+        summary["route_id"] = lane_id
+        if lane_id != route_id:
+            fails.append("CALIBRATION_POLICY_LANE_MISMATCH")
 
-    min_n_raw = threshold(("min_forward_validation_n", "min_forward_settled_n", "min_settled_predictions", "min_n"))
-    if min_n_raw is not None:
-        parsed_n, state = _sample_size(min_n_raw)
+    def threshold(key: str) -> Any:
+        return _first_value(policy, keys=(key,))
+
+    sample_thresholds = (
+        ("min_forward_validation_n", "forward_validation_sample_n", forward_validation_n),
+        ("min_settled_predictions", "forward_settled_n", forward_settled_n),
+    )
+    present_sample_thresholds = [
+        (policy_key, metric_name, observed_n)
+        for policy_key, metric_name, observed_n in sample_thresholds
+        if threshold(policy_key) is not None
+    ]
+    if not present_sample_thresholds:
+        holds.append("CALIBRATION_POLICY_MIN_SAMPLE_SIZE_REQUIRED")
+    for policy_key, metric_name, observed_n in present_sample_thresholds:
+        parsed_n, state = _sample_size(threshold(policy_key))
         if state != "ok" or parsed_n is None:
             fails.append("CALIBRATION_POLICY_INVALID")
-        else:
-            summary["thresholds"]["min_forward_validation_n"] = parsed_n
-            if forward_n is None:
-                holds.append("CALIBRATION_POLICY_FORWARD_N_REQUIRED")
-            elif parsed_n > 0 and forward_n < parsed_n:
-                fails.append("CALIBRATION_POLICY_THRESHOLD_FAILED:MIN_FORWARD_VALIDATION_N")
-            summary["checks"].append({"metric": "forward_validation_sample_n", "min": parsed_n, "observed": forward_n})
+            continue
+        summary["thresholds"][policy_key] = parsed_n
+        if observed_n is None:
+            holds.append("CALIBRATION_POLICY_FORWARD_N_REQUIRED")
+            continue
+        summary["checks"].append(
+            {"metric": metric_name, "min": parsed_n, "observed": observed_n}
+        )
+        if observed_n < parsed_n:
+            fails.append(
+                f"CALIBRATION_POLICY_THRESHOLD_FAILED:{policy_key.upper()}"
+            )
     numeric_thresholds = (
-        ("max_brier_score", ("max_brier_score", "max_brier"), "brier_score", 0.0, 1.0),
-        ("max_log_loss", ("max_log_loss",), "log_loss", 0.0, None),
-        ("max_ece", ("max_expected_calibration_error", "max_ece"), "expected_calibration_error", 0.0, 1.0),
-        ("max_abs_calibration_bias", ("max_abs_calibration_bias", "max_abs_bias"), "calibration_bias", 0.0, 1.0),
-        (
-            "min_lower_bound_reliability_margin",
-            ("min_lower_bound_reliability_margin", "min_lower_bound_reliability"),
-            "lower_bound_reliability_margin",
-            -1.0,
-            1.0,
-        ),
+        ("max_brier_score", "brier_score", 0.0, 1.0),
+        ("max_log_loss", "log_loss", 0.0, None),
+        ("max_ece", "expected_calibration_error", 0.0, 1.0),
+        ("max_abs_calibration_bias", "calibration_bias", 0.0, 1.0),
+        ("min_lower_bound_reliability_margin", "lower_bound_reliability_margin", -1.0, 1.0),
     )
-    for name, keys, metric_name, lo, hi in numeric_thresholds:
-        raw = threshold(keys)
+    for name, metric_name, lo, hi in numeric_thresholds:
+        raw = threshold(name)
         if raw is None:
+            holds.append(f"CALIBRATION_POLICY_THRESHOLD_REQUIRED:{metric_name.upper()}")
             continue
         parsed, state = _number(raw)
         if state != "ok" or parsed is None or parsed < lo or (hi is not None and parsed > hi):
@@ -1698,10 +1841,7 @@ def _check_calibration_policy(
         observed_for_check = (
             abs(observed) if name == "max_abs_calibration_bias" else observed
         )
-        if name.startswith("max_"):
-            failed = observed_for_check > parsed
-        else:
-            failed = observed < parsed
+        failed = observed_for_check > parsed if name.startswith("max_") else observed < parsed
         summary["checks"].append({"metric": metric_name, "threshold": parsed, "observed": observed, "passed": not failed})
         if failed:
             fails.append(f"CALIBRATION_POLICY_THRESHOLD_FAILED:{metric_name.upper()}")
@@ -1832,8 +1972,10 @@ def _is_nonproduction_token(token: str) -> bool:
 def _source_verified_provenance(
     receipt: Mapping[str, Any],
     evidence: CertificationRouteEvidence | None,
-) -> tuple[list[str], list[str], str | None]:
-    """Require a source-issued read-only attestation; never trust caller flags.
+    *,
+    context: Mapping[str, Any],
+) -> tuple[list[str], list[str], str | None, ReadOnlySourceAttestation | None]:
+    """Require a bound source-issued attestation; never trust caller flags.
 
     Explicit non-production markers on a receipt still fail closed, but positive
     caller flags such as ``production=True`` or ``receipt_source=...`` are not
@@ -1852,7 +1994,7 @@ def _source_verified_provenance(
         if parsed is True or (
             parsed is None and str(value).strip().upper() not in {"FALSE", "0", "NO"}
         ):
-            return [], ["ACTION_RECEIPT_NON_PRODUCTION"], "NON_PRODUCTION"
+            return [], ["ACTION_RECEIPT_NON_PRODUCTION"], "NON_PRODUCTION", None
 
     for key in _PRODUCTION_BOOL_KEYS:
         if key not in receipt:
@@ -1861,7 +2003,7 @@ def _source_verified_provenance(
         if value is None or (isinstance(value, str) and not value.strip()):
             continue
         if _bool_or_none(value) is False:
-            return [], ["ACTION_RECEIPT_NON_PRODUCTION"], "NON_PRODUCTION"
+            return [], ["ACTION_RECEIPT_NON_PRODUCTION"], "NON_PRODUCTION", None
 
     for key in _PRODUCTION_TEXT_KEYS:
         raw = receipt.get(key)
@@ -1869,21 +2011,49 @@ def _source_verified_provenance(
             continue
         token = _norm_token(raw)
         if token and _is_nonproduction_token(token):
-            return [], ["ACTION_RECEIPT_NON_PRODUCTION"], "NON_PRODUCTION"
+            return [], ["ACTION_RECEIPT_NON_PRODUCTION"], "NON_PRODUCTION", None
 
-    attestation = _valid_source_attestation(
-        evidence.action_receipt_source_attestation if evidence is not None else None
-    )
+    attestation = None
+    if evidence is not None:
+        attestation = _valid_bound_source_attestation(
+            evidence.action_receipt_source_attestations,
+            table=ACTION_RECEIPT_SOURCE_TABLE,
+            route_id=_text(context.get("route_id")),
+            payload=receipt,
+            source_id=_text(evidence.evidence_source),
+        )
     if attestation is None:
         holds.append("ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED")
-        return _unique(holds), _unique(fails), None
-    return [], [], f"READ_ONLY_SOURCE:{attestation.source_kind}:{attestation.table}:{attestation.source_id}"
+        return _unique(holds), _unique(fails), None, None
+    return (
+        [],
+        [],
+        f"READ_ONLY_SOURCE:{attestation.source_kind}:{attestation.table}:{attestation.source_id}",
+        attestation,
+    )
+
+
+def _valid_terminal_source_attestation(
+    evidence: CertificationRouteEvidence | None,
+    *,
+    payload: Mapping[str, Any] | None,
+    route_id: str | None,
+) -> ReadOnlySourceAttestation | None:
+    if evidence is None:
+        return None
+    return _valid_bound_source_attestation(
+        evidence.terminal_result_source_attestations,
+        table=TERMINAL_RESULT_SOURCE_TABLE,
+        route_id=route_id,
+        payload=payload,
+        source_id=_text(evidence.evidence_source),
+    )
 
 
 def _terminal_source(
     evidence: CertificationRouteEvidence,
     receipt: Mapping[str, Any] | None,
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[str], dict[str, Any] | None]:
     """Select and merge the terminal result for the receipt prediction."""
     terminal: dict[str, Any] = {}
     conflicts: list[str] = []
@@ -1923,6 +2093,7 @@ def _terminal_source(
         selected = candidates
     else:
         selected = []
+    selected_payload = dict(selected[0]) if len(selected) == 1 else None
     for item in selected:
         for key, value in item.items():
             merge_field(str(key), value)
@@ -1945,7 +2116,7 @@ def _terminal_source(
         ):
             if key in receipt:
                 merge_field(key, receipt.get(key))
-    return terminal, _unique(conflicts)
+    return terminal, _unique(conflicts), selected_payload
 
 
 def _validate_terminal_result(
@@ -2053,6 +2224,8 @@ def _validate_action_receipt(
             "blockers": ["ACTION_RECEIPT_INVALID_SHAPE"],
             "summary": None,
             "terminal": None,
+            "receipt_source_attestation": None,
+            "terminal_source_attestation": None,
         }
     if _boolean_true(receipt.get("can_execute")):
         raise ValueError("execution authority forbidden in certification readiness evidence")
@@ -2077,7 +2250,9 @@ def _validate_action_receipt(
     artifact_holds, artifact_fails = _action_artifact_matches(receipt, context)
     holds.extend(artifact_holds)
     fails.extend(artifact_fails)
-    prov_holds, prov_fails, provenance = _source_verified_provenance(receipt, evidence)
+    prov_holds, prov_fails, provenance, receipt_attestation = _source_verified_provenance(
+        receipt, evidence, context=context
+    )
     holds.extend(prov_holds)
     fails.extend(prov_fails)
 
@@ -2131,7 +2306,9 @@ def _validate_action_receipt(
     ):
         fails.append("ACTION_RECEIPT_PROBABILITY_PACKAGE_INVALID")
 
-    terminal, terminal_conflicts = _terminal_source(evidence, receipt)
+    terminal, terminal_conflicts, selected_terminal_payload = _terminal_source(
+        evidence, receipt
+    )
     fails.extend(terminal_conflicts)
     term_holds, term_fails, terminal_summary = _validate_terminal_result(
         terminal,
@@ -2139,8 +2316,10 @@ def _validate_action_receipt(
     )
     holds.extend(term_holds)
     fails.extend(term_fails)
-    terminal_attestation = _valid_source_attestation(
-        evidence.terminal_result_source_attestation
+    terminal_attestation = _valid_terminal_source_attestation(
+        evidence,
+        payload=selected_terminal_payload,
+        route_id=_text(context.get("route_id")),
     )
     if bool(terminal) and terminal_attestation is None:
         holds.append("TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED")
@@ -2190,6 +2369,8 @@ def _validate_action_receipt(
         "blockers": blockers,
         "summary": summary,
         "terminal": terminal_summary,
+        "receipt_source_attestation": receipt_attestation,
+        "terminal_source_attestation": terminal_attestation,
     }
 
 
@@ -2321,11 +2502,15 @@ def _assess_route(
     g2_fails: list[str] = []
     forward_raw = None
     if ev is not None:
+        validation_n, _ = _sample_size(ev.forward_validation_sample_n)
+        settled_n, _ = _sample_size(ev.forward_settled_n)
         forward_raw = (
             ev.forward_validation_sample_n
             if ev.forward_validation_sample_n is not None
             else ev.forward_settled_n
         )
+    else:
+        validation_n = settled_n = None
     forward_n, forward_state = _sample_size(forward_raw)
     if forward_state == "missing":
         g2_holds.append("FORWARD_VALIDATION_SAMPLE_SIZE_REQUIRED")
@@ -2367,15 +2552,15 @@ def _assess_route(
         metric_fails = []
     g2_holds.extend(metric_holds)
     g2_fails.extend(metric_fails)
-    policy_summary = None
-    if ev is not None:
-        policy_holds, policy_fails, policy_summary = _check_calibration_policy(
-            ev.calibration_policy,
-            forward_n=forward_n,
-            metrics=calibration_metrics,
-        )
-        g2_holds.extend(policy_holds)
-        g2_fails.extend(policy_fails)
+    policy_holds, policy_fails, policy_summary = _check_calibration_policy(
+        ev.calibration_policy if ev is not None else None,
+        route_id=route["route_id"],
+        forward_validation_n=validation_n,
+        forward_settled_n=settled_n,
+        metrics=calibration_metrics,
+    )
+    g2_holds.extend(policy_holds)
+    g2_fails.extend(policy_fails)
 
     # Gate 3: deterministic replay, leakage, chronology, independent review.
     g3_holds: list[str] = []
@@ -2590,6 +2775,7 @@ def _assess_route(
     g6_holds: list[str] = []
     g6_fails: list[str] = []
     context = {
+        "route_id": route["route_id"],
         "sport": route["sport"],
         "surface": route["surface"],
         "market": route["market"],
@@ -2614,6 +2800,8 @@ def _assess_route(
 
     valid_receipt_results = []
     receipt_results = []
+    valid_receipt_attestation: ReadOnlySourceAttestation | None = None
+    valid_terminal_attestation: ReadOnlySourceAttestation | None = None
     if receipt_candidates:
         for candidate in receipt_candidates:
             validated = _validate_action_receipt(candidate, context=context, evidence=ev)  # type: ignore[arg-type]
@@ -2622,7 +2810,9 @@ def _assess_route(
                 valid_receipt_results.append(validated)
     if not receipt_candidates:
         g6_holds.append("CANONICAL_ACTION_RECEIPT_REQUIRED")
-        terminal, terminal_conflicts = _terminal_source(ev, None) if ev is not None else ({}, [])
+        terminal, terminal_conflicts, terminal_payload = (
+            _terminal_source(ev, None) if ev is not None else ({}, [], None)
+        )
         g6_fails.extend(terminal_conflicts)
         term_holds, term_fails, terminal_summary = _validate_terminal_result(
             terminal,
@@ -2630,10 +2820,12 @@ def _assess_route(
         )
         g6_holds.extend(term_holds)
         g6_fails.extend(term_fails)
-        if bool(terminal) and (
-            ev is None
-            or _valid_source_attestation(ev.terminal_result_source_attestation) is None
-        ):
+        valid_terminal_attestation = _valid_terminal_source_attestation(
+            ev,
+            payload=terminal_payload,
+            route_id=_text(route.get("route_id")),
+        )
+        if bool(terminal) and valid_terminal_attestation is None:
             g6_holds.append("TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED")
         receipt_overall_status = "FAIL" if terminal_conflicts or term_fails else "HOLD"
         receipt_summary = None
@@ -2643,6 +2835,8 @@ def _assess_route(
         g6_holds.extend([])
         receipt_summary = chosen["summary"]
         terminal_summary = chosen["terminal"]
+        valid_receipt_attestation = chosen.get("receipt_source_attestation")
+        valid_terminal_attestation = chosen.get("terminal_source_attestation")
         canonical_receipt_status = "PASS"
         receipt_overall_status = "PASS"
         # Still expose blockers from non-matching extra receipts without
@@ -2667,6 +2861,9 @@ def _assess_route(
         canonical_receipt_status = receipt_overall_status
         receipt_summary = None
         terminal_summary = receipt_results[0].get("terminal") if receipt_results else None
+        if receipt_results:
+            valid_receipt_attestation = receipt_results[0].get("receipt_source_attestation")
+            valid_terminal_attestation = receipt_results[0].get("terminal_source_attestation")
 
     gates = [
         _gate(1, "FITTED_CANDIDATE", holds=g1_holds, fails=g1_fails),
@@ -2794,22 +2991,16 @@ def _assess_route(
             "registry": _attestation_summary(
                 ev.registry_source_attestation if ev is not None else None
             ),
-            "action_receipt": _attestation_summary(
-                ev.action_receipt_source_attestation if ev is not None else None
-            ),
-            "terminal_result": _attestation_summary(
-                ev.terminal_result_source_attestation if ev is not None else None
-            ),
+            "action_receipt": _attestation_summary(valid_receipt_attestation),
+            "terminal_result": _attestation_summary(valid_terminal_attestation),
         },
         "action_receipt_details": {
             "receipt_count": len(receipt_candidates),
             "matched_receipt_count": len(valid_receipt_results),
             "status": canonical_receipt_status,
             "source_verified": bool(
-                ev is not None
-                and _valid_source_attestation(ev.action_receipt_source_attestation) is not None
-                and _valid_source_attestation(ev.terminal_result_source_attestation) is not None
-                and bool(receipt_candidates)
+                valid_receipt_attestation is not None
+                and valid_terminal_attestation is not None
                 and bool(valid_receipt_results)
             ),
             "blockers": _unique(

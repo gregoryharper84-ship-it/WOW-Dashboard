@@ -30,6 +30,41 @@ CHECKSUM = "a" * 64
 OTHER_CHECKSUM = "b" * 64
 
 
+def _prop_calibration_policy(**overrides) -> dict:
+    policy = {
+        "policy_id": "V17_NFL_RECEIVING_YARDS_FORWARD_CERT_POLICY_V1",
+        "route_id": "PLAYER_PROP:NFL:RECEIVING_YARDS",
+        "review_status": "APPROVED",
+        "reviewed_by": "owner-governance-reviewer-2026-12",
+        "min_forward_validation_n": 200,
+        "max_brier_score": 0.30,
+        "max_log_loss": 0.75,
+        "max_ece": 0.10,
+        "max_abs_calibration_bias": 0.10,
+        "min_lower_bound_reliability_margin": 0.0,
+    }
+    policy.update(overrides)
+    return policy
+
+
+def _team_calibration_policy() -> dict:
+    return _prop_calibration_policy(
+        policy_id="V17_NBA_MONEYLINE_FORWARD_CERT_POLICY_V1",
+        route_id="TEAM_EVENT:NBA:WINNER",
+    )
+
+
+def _weak_calibration_metrics() -> dict:
+    return {
+        "brier_score": 0.99,
+        "log_loss": 50.0,
+        "expected_calibration_error": 0.99,
+        "calibration_bias": 0.99,
+        "lower_bound_reliability_margin": -0.99,
+        "calibrated_lower_bound": 0.01,
+    }
+
+
 def _receipt() -> dict:
     return {
         "action_operation_id": "scoreWowV17PickRequest",
@@ -77,6 +112,7 @@ def full_prop_evidence() -> dict:
         "forward_validation_sample_n": 400,
         "calibration_status": "CALIBRATION_CERTIFIED_PASS",
         "calibration_certified_pass": True,
+        "calibration_policy": _prop_calibration_policy(),
         "calibration_metrics": {
             "brier_score": 0.21,
             "log_loss": 0.63,
@@ -132,6 +168,7 @@ def full_team_evidence() -> dict:
             "surface": "TEAM_EVENT",
             "market": "MONEYLINE",
             "prop_category": None,
+            "calibration_policy": _team_calibration_policy(),
             "feature_schema_version": "v17-nba-team-event-features-v2",
             "controlling_specialist": "wow.nba-game-winner-expert",
             "model_family": "NBA_MONEYLINE",
@@ -423,8 +460,10 @@ def _source_components(
     return source, db
 
 
-def _source_loaded_prop_evidence() -> CertificationRouteEvidence:
-    source, _ = _source_components()
+def _source_loaded_prop_evidence(
+    tables: dict[str, list[dict]] | None = None,
+) -> CertificationRouteEvidence:
+    source, _ = _source_components(tables=tables)
     loaded = source.load()
     return next(
         item
@@ -435,10 +474,12 @@ def _source_loaded_prop_evidence() -> CertificationRouteEvidence:
     )
 
 
-def _attested_prop_evidence() -> CertificationRouteEvidence:
+def _attested_prop_evidence(
+    tables: dict[str, list[dict]] | None = None,
+) -> CertificationRouteEvidence:
     """Source-attested evidence with independent-review fields filled for gates 1-5."""
     return replace(
-        _source_loaded_prop_evidence(),
+        _source_loaded_prop_evidence(tables),
         deterministic_replay_ready=True,
         replay_status="DETERMINISTIC_REPLAY_READY_FOR_INDEPENDENT_REVIEW",
         leakage_free=True,
@@ -452,6 +493,7 @@ def _attested_prop_evidence() -> CertificationRouteEvidence:
         runtime_model_version="nfl-receiving-yards-v17.4",
         runtime_artifact_checksum=CHECKSUM,
         runtime_calibrator_version="nfl-receiving-yards-cal-v2",
+        calibration_policy=_prop_calibration_policy(),
     )
 
 
@@ -500,6 +542,7 @@ def _attested_team_evidence() -> CertificationRouteEvidence:
         promotion_model_version="nba-moneyline-v17.2",
         runtime_model_version="nba-moneyline-v17.2",
         runtime_calibrator_version="nba-moneyline-cal-v1",
+        calibration_policy=_team_calibration_policy(),
         canonical_action_receipt=receipt,
         action_receipts=(),
         terminal_result=None,
@@ -648,13 +691,20 @@ def test_full_six_gate_prop_route_reports_certified_without_promoting() -> None:
     assert cert_row["certified"] is True
 
 
-def test_full_six_gate_team_event_route_uses_team_action_operation() -> None:
+def test_team_event_route_rejects_reused_prop_source_attestations() -> None:
     row = assess_route(_attested_team_evidence())
     assert row["route_id"] == "TEAM_EVENT:NBA:WINNER"
     assert row["market"] == "MONEYLINE"
-    assert row["certified"] is True
-    assert [gate["status"] for gate in row["gates"]] == ["PASS"] * 6
-    assert row["action_receipt_details"]["receipt"]["operation_id"] == "scoreWowTeamEventRequest"
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "PRODUCTION_ACCEPTANCE"
+    gate6 = next(
+        gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE"
+    )
+    assert gate6["status"] == "HOLD"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert row["source_verification"]["action_receipt"] is None
+    assert row["source_verification"]["terminal_result"] is None
     assert "scoreWowTeamEventRequest" in accepted_full_model_operation_ids("MONEYLINE")
 
 
@@ -677,6 +727,7 @@ def test_mapping_input_and_nested_evidence_groups_normalize() -> None:
             "forward_validation_n": 400,
             "status": "CALIBRATION_CERTIFIED_PASS",
             "certified_pass": True,
+            "policy": _prop_calibration_policy(),
             "metrics": {
                 "brier_score": 0.21,
                 "log_loss": 0.63,
@@ -746,7 +797,7 @@ def test_mapping_input_and_nested_evidence_groups_normalize() -> None:
     )
     assert next(
         route for route in team_report["routes"] if route["route_id"] == "TEAM_EVENT:NBA:WINNER"
-    )["certified"] is True
+    )["certified"] is False
 
 
 @pytest.mark.parametrize(
@@ -812,29 +863,94 @@ def test_gate_two_calibration_evidence_and_lower_bound(
     assert row["promotion_eligible"] is False
 
 
-def test_gate_two_optional_supplied_policy_cannot_be_weakened() -> None:
-    evidence = full_prop_evidence()
-    evidence["calibration_policy"] = {"min_forward_validation_n": 1000}
+@pytest.mark.parametrize(
+    ("policy_patch", "remove", "expected_status", "blocker"),
+    [
+        ({}, ("policy_id",), "HOLD", "CALIBRATION_POLICY_ID_REQUIRED"),
+        ({}, ("review_status",), "HOLD", "CALIBRATION_POLICY_REVIEW_REQUIRED"),
+        ({}, ("reviewed_by",), "HOLD", "CALIBRATION_POLICY_REVIEWER_REQUIRED"),
+        ({"review_status": "PENDING"}, (), "HOLD", "CALIBRATION_POLICY_REVIEW_REQUIRED"),
+        ({}, ("route_id",), "HOLD", "CALIBRATION_POLICY_LANE_REQUIRED"),
+        ({"route_id": "PLAYER_PROP:NFL:RUSHING_YARDS"}, (), "FAIL", "CALIBRATION_POLICY_LANE_MISMATCH"),
+        ({}, ("min_forward_validation_n",), "HOLD", "CALIBRATION_POLICY_MIN_SAMPLE_SIZE_REQUIRED"),
+        ({}, ("max_brier_score",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:BRIER_SCORE"),
+        ({}, ("max_log_loss",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:LOG_LOSS"),
+        ({}, ("max_ece",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:EXPECTED_CALIBRATION_ERROR"),
+        ({}, ("max_abs_calibration_bias",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:CALIBRATION_BIAS"),
+        ({}, ("min_lower_bound_reliability_margin",), "HOLD", "CALIBRATION_POLICY_THRESHOLD_REQUIRED:LOWER_BOUND_RELIABILITY_MARGIN"),
+        ({"max_brier_score": "weak"}, (), "FAIL", "CALIBRATION_POLICY_INVALID"),
+        ({"min_forward_validation_n": 0}, (), "FAIL", "CALIBRATION_POLICY_INVALID"),
+    ],
+)
+def test_gate_two_requires_reviewed_lane_policy_with_bounds(
+    policy_patch: dict,
+    remove: tuple[str, ...],
+    expected_status: str,
+    blocker: str,
+) -> None:
+    policy = _prop_calibration_policy(**policy_patch)
+    for key in remove:
+        policy.pop(key, None)
+    evidence = replace(_attested_prop_evidence(), calibration_policy=policy)
     row = assess_route(evidence)
+    assert row["certified"] is False
     assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
-    assert "CALIBRATION_POLICY_THRESHOLD_FAILED:MIN_FORWARD_VALIDATION_N" in row["first_failing_gate_blockers"]
+    assert row["first_failing_gate_status"] == expected_status
+    assert blocker in row["first_failing_gate_blockers"]
 
-    evidence["calibration_policy"] = {"status": "PENDING", "max_ece": 0.05}
+
+@pytest.mark.parametrize("policy", [None, {}])
+def test_gate_two_weak_n1_without_policy_fails_closed(policy) -> None:
+    evidence = replace(
+        _attested_prop_evidence(),
+        calibration_policy=policy,
+        forward_validation_sample_n=1,
+        calibration_metrics=_weak_calibration_metrics(),
+    )
     row = assess_route(evidence)
+    assert row["certified"] is False
     assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
-    assert "CALIBRATION_POLICY_REVIEW_REQUIRED" in row["first_failing_gate_blockers"]
+    assert row["first_failing_gate_status"] == "HOLD"
+    assert "CALIBRATION_POLICY_REQUIRED" in row["first_failing_gate_blockers"]
+    gate2 = next(gate for gate in row["gates"] if gate["gate_id"] == "CALIBRATION_EVIDENCE")
+    assert gate2["status"] == "HOLD"
+    assert gate2["passed"] is False
 
-    attested = replace(_attested_prop_evidence(), calibration_policy={"max_ece": 0.04})
-    row = assess_route(attested)
-    assert row["certified"] is True
 
-    evidence = full_prop_evidence()
-    evidence["calibration_bias"] = -0.5
-    evidence["calibration_policy"] = {"max_abs_calibration_bias": 0.1}
+def test_gate_two_weak_sample_and_metrics_fail_reviewed_policy_bounds() -> None:
+    evidence = replace(
+        _attested_prop_evidence(),
+        forward_validation_sample_n=1,
+        calibration_metrics=_weak_calibration_metrics(),
+    )
     row = assess_route(evidence)
+    assert row["certified"] is False
     assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
     assert row["first_failing_gate_status"] == "FAIL"
-    assert "CALIBRATION_POLICY_THRESHOLD_FAILED:CALIBRATION_BIAS" in row["first_failing_gate_blockers"]
+    for blocker in (
+        "CALIBRATION_POLICY_THRESHOLD_FAILED:MIN_FORWARD_VALIDATION_N",
+        "CALIBRATION_POLICY_THRESHOLD_FAILED:BRIER_SCORE",
+        "CALIBRATION_POLICY_THRESHOLD_FAILED:LOG_LOSS",
+        "CALIBRATION_POLICY_THRESHOLD_FAILED:EXPECTED_CALIBRATION_ERROR",
+        "CALIBRATION_POLICY_THRESHOLD_FAILED:CALIBRATION_BIAS",
+        "CALIBRATION_POLICY_THRESHOLD_FAILED:LOWER_BOUND_RELIABILITY_MARGIN",
+    ):
+        assert blocker in row["first_failing_gate_blockers"]
+
+
+def test_gate_two_checks_every_present_min_sample_threshold() -> None:
+    policy = _prop_calibration_policy(min_settled_predictions=200)
+    evidence = replace(
+        _attested_prop_evidence(),
+        forward_validation_sample_n=400,
+        forward_settled_n=1,
+        calibration_policy=policy,
+    )
+    row = assess_route(evidence)
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
+    assert row["first_failing_gate_status"] == "FAIL"
+    assert "CALIBRATION_POLICY_THRESHOLD_FAILED:MIN_SETTLED_PREDICTIONS" in row["first_failing_gate_blockers"]
 
 
 @pytest.mark.parametrize(
@@ -1100,14 +1216,12 @@ def test_caller_production_source_strings_do_not_satisfy_gate6() -> None:
 
     # Mapping input cannot populate the opaque source attestation either.
     payload = full_prop_evidence()
-    payload["action_receipt_source_attestation"] = {
-        "source_id": "forged",
-        "table": "forged",
-        "read_only": True,
-    }
+    payload["action_receipt_source_attestations"] = [
+        {"source_id": "forged", "table": "forged", "read_only": True}
+    ]
     normalized = CertificationRouteEvidence.from_mapping(payload)
-    assert normalized.action_receipt_source_attestation is None
-    assert normalized.terminal_result_source_attestation is None
+    assert normalized.action_receipt_source_attestations == ()
+    assert normalized.terminal_result_source_attestations == ()
 
 
 def test_missing_controlling_specialist_holds_gate_one() -> None:
@@ -1142,24 +1256,24 @@ def test_gate_six_terminal_results_require_source_attestation() -> None:
     assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in row["first_failing_gate_blockers"]
 
     # Source-attested terminal rows can carry any recognized persisted label.
-    base = _attested_prop_evidence()
-    terminal = {
-        **dict(base.terminal_results[0]),
-        "terminal_disposition": "SETTLED_REJECTED_NO_EDGE",
-        "terminal_label": "SETTLED_REJECTED_NO_EDGE",
-    }
-    attested = replace(base, terminal_results=(terminal,))
-    row = assess_route(attested)
+    tables = _production_tables()
+    tables["wow_pick_request_row_states"][0]["outcome"]["terminal_label"] = (
+        "SETTLED_REJECTED_NO_EDGE"
+    )
+    base = _attested_prop_evidence(tables)
+    row = assess_route(base)
     assert row["certified"] is True
     assert row["terminal_result"]["terminal_label"] == "SETTLED_REJECTED_NO_EDGE"
 
-    # Positive receipt flags are irrelevant once source attestation is present.
+    # Unchanged payload remains certified, but any added receipt field rejects it.
     receipt = deepcopy(dict(base.canonical_action_receipt or {}))
-    receipt.pop("production", None)
-    receipt.pop("receipt_source", None)
-    receipt["evidence_source"] = "PRODUCTION_DB"
     row = assess_route(replace(base, canonical_action_receipt=receipt))
     assert row["certified"] is True
+    receipt["evidence_source"] = "PRODUCTION_DB"
+    row = assess_route(replace(base, canonical_action_receipt=receipt))
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "PRODUCTION_ACCEPTANCE"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in row["first_failing_gate_blockers"]
 
 
 def test_gate_six_rejects_conflicting_terminal_and_multiple_receipts() -> None:
@@ -1415,8 +1529,8 @@ def test_source_loads_registry_receipt_terminal_and_gate6_passes_without_flags()
         and item.prop_category == "RECEIVING_YARDS"
     )
     assert evidence.registry_source_attestation is not None
-    assert evidence.action_receipt_source_attestation is not None
-    assert evidence.terminal_result_source_attestation is not None
+    assert len(evidence.action_receipt_source_attestations) == 1
+    assert len(evidence.terminal_result_source_attestations) == 1
     assert evidence.model_artifact_version == "nfl-receiving-yards-v17.4"
     assert evidence.artifact_checksum == CHECKSUM
     assert evidence.training_sample_n == 12000
@@ -1449,10 +1563,12 @@ def test_source_loads_registry_receipt_terminal_and_gate6_passes_without_flags()
         row for row in report["routes"] if row["route_id"] == "PLAYER_PROP:NFL:RECEIVING_YARDS"
     )
     gates = {gate["gate_id"]: gate for gate in cert_row["gates"]}
-    # Real dashboard payloads do not carry replay/leakage/chronology/review or
-    # runtime identity; those upstream gates must stay held, not fabricated.
+    # Real dashboard payloads carry policy id/review status but no reviewed
+    # thresholds, replay/leakage/chronology/review, or runtime identity; those
+    # gates must stay held, not fabricated.
     assert gates["FITTED_CANDIDATE"]["status"] == "PASS"
-    assert gates["CALIBRATION_EVIDENCE"]["status"] == "PASS"
+    assert gates["CALIBRATION_EVIDENCE"]["status"] == "HOLD"
+    assert "CALIBRATION_POLICY_REQUIRED" in gates["CALIBRATION_EVIDENCE"]["blockers"]
     assert gates["CERTIFICATION"]["status"] == "HOLD"
     for blocker in (
         "DETERMINISTIC_REPLAY_REQUIRED",
@@ -1465,7 +1581,7 @@ def test_source_loads_registry_receipt_terminal_and_gate6_passes_without_flags()
     assert gates["PRODUCTION_REGISTRATION"]["status"] == "HOLD"
     assert "RUNTIME_MODEL_VERSION_REQUIRED" in gates["PRODUCTION_REGISTRATION"]["blockers"]
     assert gates["PRODUCTION_ACCEPTANCE"]["status"] == "PASS"
-    assert cert_row["first_failing_gate"] == "CERTIFICATION"
+    assert cert_row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
     assert cert_row["first_failing_gate_status"] == "HOLD"
     assert cert_row["source_verification"]["action_receipt"]["table"] == "wow_prop_action_canary_receipts"
     assert cert_row["source_verification"]["terminal_result"]["table"] == "wow_pick_request_row_states"
@@ -1537,7 +1653,7 @@ def test_read_only_source_empty_receipts_hold_gate6_as_missing_not_unavailable()
     assert "TERMINAL_RESULT_REQUIRED" in gate6["blockers"]
     assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" not in gate6["blockers"]
     assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" not in gate6["blockers"]
-    assert row["first_failing_gate"] == "CERTIFICATION"
+    assert row["first_failing_gate"] == "CALIBRATION_EVIDENCE"
     assert row["first_failing_gate_status"] == "HOLD"
 
 
@@ -1726,8 +1842,8 @@ def test_source_team_event_registry_has_no_team_action_receipt_bypass() -> None:
     assert team_evidence.certification_id == "cert-nba-ml-1"
     assert team_evidence.independent_review_status == "PASS"
     assert team_evidence.registry_source_attestation is not None
-    assert team_evidence.action_receipt_source_attestation is None
-    assert team_evidence.terminal_result_source_attestation is None
+    assert team_evidence.action_receipt_source_attestations == ()
+    assert team_evidence.terminal_result_source_attestations == ()
     assert team_evidence.canonical_action_receipt is None
     assert team_evidence.action_receipts == ()
     assert team_evidence.terminal_results == ()
@@ -1802,8 +1918,7 @@ def test_forged_source_attestation_is_rejected_without_issuer_membership() -> No
     import v17.certification_readiness_controller as controller_module
 
     evidence = _attested_prop_evidence()
-    real_receipt_attestation = evidence.action_receipt_source_attestation
-    assert real_receipt_attestation is not None
+    real_receipt_attestation = evidence.action_receipt_source_attestations[0]
     forged = controller_module.ReadOnlySourceAttestation(
         source_id=real_receipt_attestation.source_id,
         source_kind=real_receipt_attestation.source_kind,
@@ -1813,8 +1928,8 @@ def test_forged_source_attestation_is_rejected_without_issuer_membership() -> No
     chosen = evidence.__class__(
         **{
             **evidence.__dict__,
-            "action_receipt_source_attestation": forged,
-            "terminal_result_source_attestation": forged,
+            "action_receipt_source_attestations": (forged,),
+            "terminal_result_source_attestations": (forged,),
         }
     )
     row = assess_route(chosen)
@@ -1823,6 +1938,107 @@ def test_forged_source_attestation_is_rejected_without_issuer_membership() -> No
     assert row["source_verification"]["terminal_result"] is None
     gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
     assert gate6["status"] != "PASS"
+
+
+def test_gate6_rejects_mutated_receipt_and_terminal_payloads() -> None:
+    base = _attested_prop_evidence()
+    receipt = deepcopy(dict(base.canonical_action_receipt or {}))
+    receipt["immutable_receipt_hash"] = "tampered-receipt-hash"
+    receipt["calibrated_probability"] = 0.999
+    row = assess_route(replace(base, canonical_action_receipt=receipt))
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "PRODUCTION_ACCEPTANCE"
+    assert row["first_failing_gate_status"] == "HOLD"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in row["first_failing_gate_blockers"]
+    assert row["source_verification"]["action_receipt"] is None
+    assert row["action_receipt_details"]["source_verified"] is False
+
+    terminal = deepcopy(dict(base.terminal_results[0]))
+    terminal["terminal_label"] = "SETTLED_HOME_WIN"
+    row = assess_route(
+        replace(base, terminal_results=(terminal,), terminal_result=None)
+    )
+    assert row["certified"] is False
+    assert row["first_failing_gate"] == "PRODUCTION_ACCEPTANCE"
+    assert row["first_failing_gate_status"] == "HOLD"
+    assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in row["first_failing_gate_blockers"]
+    assert row["source_verification"]["terminal_result"] is None
+    assert row["action_receipt_details"]["source_verified"] is False
+
+
+def test_gate6_rejects_transferred_source_attestations() -> None:
+    base = _attested_prop_evidence()
+    other_source = ReadOnlyProductionEvidenceSource(
+        _FakeDB(_production_tables()), source_id="OTHER_READ_ONLY_SOURCE"
+    )
+    other = next(
+        item
+        for item in other_source.load().observations
+        if isinstance(item, CertificationRouteEvidence)
+        and item.prop_category == "RECEIVING_YARDS"
+    )
+    cross_source = replace(
+        base,
+        action_receipt_source_attestations=other.action_receipt_source_attestations,
+        terminal_result_source_attestations=other.terminal_result_source_attestations,
+    )
+    row = assess_route(cross_source)
+    assert row["certified"] is False
+    gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
+    assert gate6["status"] == "HOLD"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert row["source_verification"]["action_receipt"] is None
+    assert row["source_verification"]["terminal_result"] is None
+
+    swapped = replace(
+        base,
+        action_receipt_source_attestations=base.terminal_result_source_attestations,
+        terminal_result_source_attestations=base.action_receipt_source_attestations,
+    )
+    row = assess_route(swapped)
+    assert row["certified"] is False
+    gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
+    assert gate6["status"] == "HOLD"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert row["source_verification"]["action_receipt"] is None
+    assert row["source_verification"]["terminal_result"] is None
+
+    other_prediction_tables = _production_tables()
+    other_prediction_tables["wow_prop_action_canary_receipts"][0]["prediction_id"] = (
+        "pred-other"
+    )
+    other_prediction_tables["wow_pick_request_row_states"][0]["prediction_id"] = (
+        "pred-other"
+    )
+    other_prediction_tables["wow_pick_request_row_states"][0]["outcome"][
+        "prediction_id"
+    ] = "pred-other"
+    other_prediction = _source_loaded_prop_evidence(other_prediction_tables)
+    cross_prediction = replace(
+        base,
+        action_receipt_source_attestations=other_prediction.action_receipt_source_attestations,
+        terminal_result_source_attestations=other_prediction.terminal_result_source_attestations,
+    )
+    row = assess_route(cross_prediction)
+    assert row["certified"] is False
+    gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
+    assert gate6["status"] == "HOLD"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert row["source_verification"]["action_receipt"] is None
+    assert row["source_verification"]["terminal_result"] is None
+
+    moved = replace(base, sport="NBA", prop_category="POINTS", stat_type="POINTS")
+    row = assess_route(moved)
+    assert row["certified"] is False
+    gate6 = next(gate for gate in row["gates"] if gate["gate_id"] == "PRODUCTION_ACCEPTANCE")
+    assert gate6["status"] != "PASS"
+    assert "ACTION_RECEIPT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert "TERMINAL_RESULT_SOURCE_VERIFICATION_REQUIRED" in gate6["blockers"]
+    assert row["source_verification"]["action_receipt"] is None
+    assert row["source_verification"]["terminal_result"] is None
 
 
 def test_source_skips_terminal_row_without_persisted_terminal_label() -> None:
