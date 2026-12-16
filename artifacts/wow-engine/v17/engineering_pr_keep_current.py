@@ -21,7 +21,13 @@ import urllib.request
 from typing import Any
 
 ENGINEERING_BOT_LOGIN = "wow-engineering[bot]"
+EXACT_REPLAY_REF_PREFIX = "wow-engineering/exact-replay-"
 PR_UPDATE_CONFLICT = "PR_UPDATE_CONFLICT"
+KEEP_CURRENT_DENIED_MARKER = "WOW_KEEP_CURRENT_DENIED"
+_KEEP_CURRENT_DENIED = re.compile(
+    rf"<!--\s*{KEEP_CURRENT_DENIED_MARKER}:"
+    r"head_sha=([0-9a-f]{40}):code=([^>]+?)\s*-->"
+)
 
 
 def _author_login(pr: dict[str, Any]) -> str | None:
@@ -143,6 +149,37 @@ class TargetedSyncError(Exception):
         super().__init__(f"{code}:{stage}:{status if status is not None else 'NA'}")
 
 
+def _app_exact_replay_ref(ref: str | None) -> bool:
+    return isinstance(ref, str) and ref.startswith(EXACT_REPLAY_REF_PREFIX)
+
+
+def keep_current_denial_comment(*, head_sha: str, error: TargetedSyncError) -> dict[str, Any]:
+    """Hidden PR marker after a typed update-branch 403 without a new head."""
+    if error.code != "BRANCH_SYNC_HTTP_ERROR" or error.stage != "update" or error.status != 403:
+        raise ValueError("not a typed keep-current update 403 denial")
+    if _SHA.fullmatch(head_sha) is None:
+        raise ValueError("invalid head_sha")
+    body = (
+        f"<!-- {KEEP_CURRENT_DENIED_MARKER}:head_sha={head_sha}:"
+        f"code={error.code}:{error.stage}:{error.status} -->"
+        f"{KEEP_CURRENT_DENIED_MARKER}: automatic update-branch denied for this exact head; "
+        "no keep-current redispatch until the PR head changes. can_execute=false."
+    )
+    return {"head_sha": head_sha, "error": str(error), "body": body}
+
+
+def redispatch_blocked_for_head(*, head_sha: str, comment_bodies: list[str]) -> bool:
+    """True when a prior typed update 403 denial still applies to this head."""
+    if _SHA.fullmatch(head_sha) is None:
+        return False
+    for body in comment_bodies:
+        match = _KEEP_CURRENT_DENIED.search(body or "")
+        if (match and match.group(1) == head_sha
+                and match.group(2) == "BRANCH_SYNC_HTTP_ERROR:update:403"):
+            return True
+    return False
+
+
 def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
                      attempts: int = 15, expected_head_sha: str | None = None) -> dict:
     """Mutate at most one requested branch, once; poll and prove current-main ancestry.
@@ -212,7 +249,28 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
             if (same_target(after) and after["head"]["sha"] == old
                     and after.get("mergeable_state") == "dirty"):
                 raise TargetedSyncError("PR_UPDATE_CONFLICT", "update", status)
-        raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "update", status)
+        if (status == 403 and not sync_only and app and _app_exact_replay_ref(ref)):
+            merge_status, _ = request(
+                "POST",
+                f"/repos/{repository}/merges",
+                {
+                    "base": ref,
+                    "head": "main",
+                    "commit_message": (
+                        f"Merge main into {ref} (App exact-replay keep-current fallback)"
+                    ),
+                },
+            )
+            if merge_status == 409:
+                after = read(path, "conflict_readback")
+                if (same_target(after) and after["head"]["sha"] == old
+                        and after.get("mergeable_state") == "dirty"):
+                    raise TargetedSyncError("PR_UPDATE_CONFLICT", "merge_fallback", merge_status)
+            if merge_status not in (201, 204):
+                raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "merge_fallback", merge_status)
+            _used_merge_fallback = True  # POST /merges instead of update-branch (#1021)
+        else:
+            raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", "update", status)
     for _ in range(attempts):
         sleep(2)
         after = read(path, "poll_head")
@@ -310,6 +368,20 @@ def _cmd_conflict_comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_denial_comment(args: argparse.Namespace) -> int:
+    exc = TargetedSyncError(args.code, args.stage, args.status)
+    print(json.dumps(keep_current_denial_comment(head_sha=args.head_sha, error=exc)))
+    return 0
+
+
+def _cmd_redispatch_blocked(args: argparse.Namespace) -> int:
+    comments = json.loads(_read_file(args.comments_json))
+    bodies = [c.get("body", "") for c in comments if isinstance(c, dict)]
+    blocked = redispatch_blocked_for_head(head_sha=args.head_sha, comment_bodies=bodies)
+    print(json.dumps({"blocked": blocked, "can_execute": False}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -335,6 +407,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     comment_parser.add_argument("--pr-number", required=True, type=int)
     comment_parser.set_defaults(func=_cmd_conflict_comment)
+
+    denial_parser = sub.add_parser(
+        "denial-comment", help="Emit a typed keep-current update 403 denial marker as JSON."
+    )
+    denial_parser.add_argument("--head-sha", required=True)
+    denial_parser.add_argument("--code", default="BRANCH_SYNC_HTTP_ERROR")
+    denial_parser.add_argument("--stage", default="update")
+    denial_parser.add_argument("--status", required=True, type=int)
+    denial_parser.set_defaults(func=_cmd_denial_comment)
+
+    block_parser = sub.add_parser(
+        "redispatch-blocked", help="True when auto-repair must not re-dispatch keep-current."
+    )
+    block_parser.add_argument("--head-sha", required=True)
+    block_parser.add_argument("--comments-json", required=True)
+    block_parser.set_defaults(func=_cmd_redispatch_blocked)
 
     args = parser.parse_args(argv)
     return args.func(args)

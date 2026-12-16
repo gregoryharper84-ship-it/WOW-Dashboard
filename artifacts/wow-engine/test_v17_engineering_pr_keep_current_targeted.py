@@ -16,6 +16,11 @@ def row(**over):
     return r
 
 
+def exact_replay_row(**over):
+    return row(head={'sha': OLD, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+                     'repo': {'full_name': REPO}}, **over)
+
+
 def updated(**over):
     r = row(mergeable_state='clean', **over)
     r['head']['sha'] = NEW
@@ -43,6 +48,10 @@ def put(status=202):
     return ('PUT', PATH+'/update-branch', status, {})
 
 
+def merge_main(status=201):
+    return ('POST', f'/repos/{REPO}/merges', status, {})
+
+
 def cmp(behind=0):
     return ('GET', f'/repos/{REPO}/compare/main...{NEW}', 200, {'behind_by': behind, 'base_commit': {'sha': BASE}})
 
@@ -68,11 +77,49 @@ def test_keep_current_polls_async_202_and_fails_closed_when_head_unchanged():
     assert sum(x[0] == 'PUT' for x in calls) == 1
 
 
-@pytest.mark.parametrize('status', [403, 429, 500, 503, 401])
+@pytest.mark.parametrize('status', [429, 500, 503, 401])
 def test_keep_current_separates_non_conflict_http_errors_from_merge_conflicts(status):
     _, execute = run([get(row()), put(status)])
     with pytest.raises(kc.TargetedSyncError, match=f'BRANCH_SYNC_HTTP_ERROR:update:{status}'):
         execute()
+
+
+def test_keep_current_update_403_still_fails_for_non_exact_replay_app_ref():
+    _, execute = run([get(row()), put(403)])
+    with pytest.raises(kc.TargetedSyncError, match='BRANCH_SYNC_HTTP_ERROR:update:403'):
+        execute()
+
+
+def test_exact_replay_update_403_falls_back_to_git_merge_contents_write():
+    over = dict(head={'sha': OLD, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+                      'repo': {'full_name': REPO}})
+    responses = [get(copy.deepcopy(row(**over))), put(403), merge_main(),
+                 get(copy.deepcopy(updated(**over))), cmp(),
+                 get(copy.deepcopy(updated(**over))), main()]
+    calls, execute = run(responses)
+    result = execute()
+    assert result['behind_by'] == 0 and result['new_head_sha'] == NEW
+    assert calls[1] == ('PUT', PATH+'/update-branch', {'expected_head_sha': OLD})
+    assert calls[2][0:2] == ('POST', f'/repos/{REPO}/merges')
+    assert calls[2][2]['base'] == 'wow-engineering/exact-replay-2908-abcd'
+    assert calls[2][2]['head'] == 'main'
+
+
+def test_exact_replay_merge_fallback_reports_merge_conflict_when_dirty():
+    over = dict(head={'sha': OLD, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+                      'repo': {'full_name': REPO}})
+    _, execute = run([get(copy.deepcopy(row(**over))), put(403), merge_main(409),
+                      get(copy.deepcopy(row(**over, mergeable_state='dirty')))])
+    with pytest.raises(kc.TargetedSyncError, match='PR_UPDATE_CONFLICT:merge_fallback:409'):
+        execute()
+
+
+def test_redispatch_blocked_only_for_matching_head_and_typed_403():
+    marker = kc.keep_current_denial_comment(
+        head_sha=OLD, error=kc.TargetedSyncError('BRANCH_SYNC_HTTP_ERROR', 'update', 403))
+    assert kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=[marker['body']])
+    assert not kc.redispatch_blocked_for_head(head_sha=NEW, comment_bodies=[marker['body']])
+    assert not kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=['unrelated'])
 
 
 @pytest.mark.parametrize('status', [409, 422])
@@ -165,6 +212,7 @@ def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
     ('empty', None, 0), ('dispatch_failed', 2985, 1), ('bad_inventory', None, 5),
     ('wrong_head', 2985, 0), ('newer_foreign', 2985, 0),
     ('sync_active', None, 0), ('bad_runs', None, 5),
+    ('typed_403_denied', 2953, 0),
 ])
 def test_hourly_controller_delegates_one_stale_app_integration(tmp_path, case, expected, code):
     import json
@@ -205,19 +253,32 @@ if '/actions/workflows/wow-v17-engineering-pr-keep-current.yml/runs' in args[-1]
 if 'pulls?' in args[-1]:
     if case=='bad_inventory': print('{}'); sys.exit()
     print(json.dumps([] if case=='empty' else [pr(2953),pr(2985)])); sys.exit()
-if '/pulls/' in args[-1]:
+if '/pulls/' in args[-1] and '?' not in args[-1]:
     n=int(args[-1].split('/')[-1]); r=pr(n)
     if n==2985:
         if case=='wrong_author': r['user']['login']='owner'
         if case in ('clean','dirty'): r['mergeable_state']=case
         if case=='auto_merge': r['auto_merge']={}
     print(json.dumps(r)); sys.exit()
+if any('/issues/' in a and 'comments' in a for a in args):
+    issue_path=next(a for a in args if '/issues/' in a and 'comments' in a)
+    if case=='typed_403_denied' and '/issues/2985/' in issue_path:
+        body=('<!-- WOW_KEEP_CURRENT_DENIED:head_sha='+('a'*40)
+              +':code=BRANCH_SYNC_HTTP_ERROR:update:403 -->')
+        print(json.dumps([dict(body=body)])); sys.exit()
+    print(json.dumps([])); sys.exit()
 # App keep-current no longer reads check-runs; ordinary sync-only still may.
 print(json.dumps(dict(total_count=0,check_runs=[])))
 ''')
     gh.chmod(0o755)
     log=tmp_path/'calls'; summary=tmp_path/'summary'
-    result=subprocess.run(['bash','-c',step['run']],env={**os.environ,'PATH':str(tmp_path)+':'+os.environ['PATH'],'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary)},capture_output=True,text=True)
+    repo_root = wf.parents[1].parent
+    py_bin = Path(__file__).resolve().parent / '.venv' / 'bin'
+    result=subprocess.run(['bash','-c',step['run']],
+        cwd=repo_root,
+        env={**os.environ,'PATH':f'{py_bin}:{tmp_path}:{os.environ["PATH"]}',
+             'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary)},
+        capture_output=True,text=True)
     assert result.returncode==code, result.stderr
     calls=[json.loads(x) for x in log.read_text().splitlines()]
     writes=[a for a in calls if a[0]=='workflow']
