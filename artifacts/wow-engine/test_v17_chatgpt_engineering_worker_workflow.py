@@ -91,7 +91,10 @@ def test_ci_postgres_images_avoid_public_ecr_data_limit():
     for workflow in ('wow-verify.yml', 'wow-engine-verify.yml'):
         text = (WORKFLOW.parent / workflow).read_text()
         assert 'image: public.ecr.aws/docker/library/postgres:16' not in text
-        assert 'image: postgres:16' in text
+        # Keep the historical ECR prohibition and require the reviewed private
+        # same-digest mirror instead of the now-throttled anonymous Docker Hub tag.
+        assert 'image: postgres:16' not in text
+        assert 'image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811' in text
 
 
 def test_attempt_marker_has_authenticated_writer_and_invalid_state_fails_closed():
