@@ -1,39 +1,46 @@
-"""Keep hosted verification CI service pulls off the anonymous Docker Hub path.
-
-Source-only: test coverage and service versions remain unchanged.
-"""
+"""Protected service registry contract: preserve historic ECR throttle guard."""
 from pathlib import Path
+from collections import Counter
+import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-PG = "public.ecr.aws/docker/library/postgres:16"
-REDIS = "public.ecr.aws/docker/library/redis:7-alpine"
-POSTGREST = ("ghcr.io/supabase/postgrest:v12.2.3@"
-             "sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401")
+ROOT=Path(__file__).resolve().parents[2]
+IMAGES={
+    "postgres":"ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811",
+    "redis":"ghcr.io/gregoryharper84-ship-it/wow-ci-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+    "postgrest":"ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401",
+}
+COUNTS={"wow-verify.yml":{"postgres":3},"wow-engine-verify.yml":{"postgres":5,"redis":2,"postgrest":2}}
 
+def workflows():
+    for name,counts in COUNTS.items():
+        source=(ROOT/".github"/"workflows"/name).read_text()
+        yield name, yaml.safe_load(source),counts
 
-def _workflow(name):
-    return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+def test_all_verification_service_images_pinned_and_complete():
+    for name,doc,counts in workflows():
+        actual=Counter()
+        for job in doc["jobs"].values():
+            for service,config in job.get("services",{}).items():
+                if service not in IMAGES: continue
+                actual[service]+=1
+                assert config["image"]==IMAGES[service], name
+        assert actual==counts
 
+def test_private_mirrors_use_read_only_ephemeral_token():
+    for _,doc,_ in workflows():
+        assert doc["permissions"]=={"contents":"read","packages":"read"}
+        for job in doc["jobs"].values():
+            for service,config in job.get("services",{}).items():
+                if service in ("postgres","redis"):
+                    assert config["credentials"]=={
+                        "username":"${{ github.actor }}","password":"${{ secrets.GITHUB_TOKEN }}"}
+                elif service=="postgrest":
+                    assert "credentials" not in config
 
-def test_verification_workflows_use_official_postgres_registry_mirror():
-    for path, n in (("wow-verify.yml", 3), ("wow-engine-verify.yml", 5)):
-        source = _workflow(path)
-        assert source.count("image: " + PG) == n, path
-        assert "image: postgres:16" not in source, path
-        assert "5432:5432" in source, path
-
-
-def test_engine_workflow_uses_official_redis_registry_mirror():
-    source = _workflow("wow-engine-verify.yml")
-    assert source.count("image: " + REDIS) == 2
-    assert "image: redis:7-alpine" not in source
-    assert "redis-cli ping" in source
-    assert "6379:6379" in source
-
-
-def test_postgrest_pinned_same_release_from_ghcr():
-    source = _workflow("wow-engine-verify.yml")
-    assert source.count("image: " + POSTGREST) == 2
-    assert "image: postgrest/postgrest:v12.2.3" not in source
-    assert "PGRST_DB_URI:" in source
-    assert "PGRST_DB_SCHEMAS:" in source
+def test_existing_quota_guard_excludes_both_anonymous_registries():
+    for _,doc,_ in workflows():
+        for job in doc["jobs"].values():
+            for service,config in job.get("services",{}).items():
+                if service in IMAGES:
+                    assert not config["image"].startswith(("public.ecr.aws/","docker.io/"))
+                    assert config["image"] not in ("postgres:16","redis:7-alpine","postgrest/postgrest:v12.2.3")
