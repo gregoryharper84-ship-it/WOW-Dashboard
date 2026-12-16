@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
-import {ownerConfig,verifyOwner} from '../src/v17_consent.js';
-import {oauthConfig} from '../src/v17_oauth.js';
+import {ownerConfig,assertVerifiedOwner} from '../src/v17_consent.js';
+import {oauthConfig,verifyOAuthAccessToken} from '../src/v17_oauth.js';
 const id=randomUUID(), client=randomUUID(), aud='https://wow-v17-mcp-acceptance.onrender.com/mcp';
 const env={WOW_MCP_OAUTH_ISSUER:'https://iczfhsmjrrafhvcpmqhr.supabase.co/auth/v1',
   WOW_MCP_OAUTH_ALLOWED_CLIENT_IDS:client, WOW_MCP_OAUTH_OWNER_SUBJECT:id,
@@ -19,7 +19,7 @@ function jwt(fields={},key=privateKey){
   const input=[{alg:'ES256',kid:'fixture'},{...payload,...fields}].map(v=>Buffer.from(JSON.stringify(v)).toString('base64url')).join('.');
   return input+'.'+sign('sha256',Buffer.from(input),{key,dsaEncoding:'ieee-p1363'}).toString('base64url');
 }
-const check=t=>verifyOwner(t,config,owner);
+const check=async t=>assertVerifiedOwner(await verifyOAuthAccessToken(t,{...config,clockSkewSeconds:0}),config,owner);
 test('only runtime read survives initial and renewed signed access tokens',async()=>{
   for(const exp of [now+300,now+600]) assert.deepEqual([...(await check(jwt({exp}))).permissions],['wow.runtime.read']);
 });

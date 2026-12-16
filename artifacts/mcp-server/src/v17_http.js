@@ -1,4 +1,4 @@
-import { consent, ownerConfig, verifyOwner } from "./v17_consent.js";
+import { consent, ownerConfig, assertVerifiedOwner } from "./v17_consent.js";
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -14,6 +14,7 @@ import {
   oauthConfig,
   oauthSessionFingerprint,
   requiredPermissionsForMcpBody,
+  verifyOAuthAccessToken,
 } from "./v17_oauth.js";
 import { createV17McpServer } from "./v17_server.js";
 
@@ -114,7 +115,8 @@ async function authenticate(req, res, origin) {
       return null;
     }
     try {
-      return await verifyOwner(token, OAUTH_CONFIG, owner);
+      const verifiedContext = await verifyOAuthAccessToken(token, { ...OAUTH_CONFIG, clockSkewSeconds: 0 });
+      return assertVerifiedOwner(verifiedContext, OAUTH_CONFIG, owner);
     } catch (error) {
       oauthFailure(res, error, origin);
       return null;

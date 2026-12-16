@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { V17OAuthError, verifyOAuthAccessToken } from './v17_oauth.js';
+import { V17OAuthError } from './v17_oauth.js';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export function ownerConfig(config, env = process.env) {
@@ -20,8 +20,8 @@ export function ownerConfig(config, env = process.env) {
   return { owner, client, callback, key, issuer: config.issuer };
 }
 
-export async function verifyOwner(token, config, binding) {
-  const ctx = await verifyOAuthAccessToken(token, { ...config, clockSkewSeconds: 0 });
+// Called only after successful signature and claim verification.
+export function assertVerifiedOwner(ctx, config, binding) {
   const p = ctx.payload;
   const grants = p.app_metadata?.wow_permissions;
   if (ctx.subject !== binding.owner || ctx.clientId !== binding.client ||
