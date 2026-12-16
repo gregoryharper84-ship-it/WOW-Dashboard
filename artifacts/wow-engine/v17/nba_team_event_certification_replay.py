@@ -14,11 +14,16 @@ from v17.multisport_team_event_calibration import (
 import hashlib
 import json
 import math
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
-from basketball_specialist_pipeline import _walk_forward_raw, evaluate_untouched_calibrated_holdout
+from basketball_specialist_pipeline import (
+    _training_dataset_identity,
+    _walk_forward_raw,
+    evaluate_untouched_calibrated_holdout,
+)
 from calibration import phase_b_platt
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
@@ -545,6 +550,78 @@ def _filter_corpus_to_fit_regime(
     return filtered_games, filtered_features
 
 
+def _rebuild_fit_window_features(
+    games: list[dict[str, Any]],
+    stored_features: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Feature rows as the windowed fit computed them.
+
+    The stored table is written from every season, so its values differ from the
+    ones a windowed model was fitted on. Only ``as_of`` is taken from it. The
+    result proves nothing by itself: both callers must also match
+    ``fit_window_dataset_sha256`` to the hash the fit recorded.
+    """
+    as_of_by_id: dict[str, Any] = {}
+    for row in stored_features:
+        game_id = str(row.get("game_id") or "").strip()
+        if not game_id or game_id in as_of_by_id:
+            raise NbaFitCorpusError("CANDIDATE_CORPUS_DUPLICATE_FEATURE_IDS", game_id)
+        as_of_by_id[game_id] = row.get("as_of")
+    try:
+        generated = build_pregame_features([_training_game(row) for row in games], SPORT)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NbaFitCorpusError("CANDIDATE_CORPUS_GAME_ROW_INVALID", type(exc).__name__) from None
+
+    rebuilt = []
+    for feature in generated:
+        if feature.game_id not in as_of_by_id:
+            raise NbaFitCorpusError("CANDIDATE_CORPUS_FEATURE_METADATA_MISSING", feature.game_id)
+        payload = {
+            "sport": SPORT,
+            "game_id": feature.game_id,
+            "game_date": feature.game_date.isoformat(),
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "features": {name: float(value) for name, value in zip(FEATURE_NAMES, feature.values)},
+        }
+        rebuilt.append({
+            "game_id": feature.game_id,
+            "as_of": as_of_by_id[feature.game_id],
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "feature_payload": payload,
+            "feature_payload_sha256": _sha256_json(payload),
+        })
+    return rebuilt
+
+
+def fit_window_dataset_sha256(games: list[dict[str, Any]]) -> str:
+    """Recompute the fit's ``training_dataset_hash`` from stored games.
+
+    Covers every score, source field and feature value, so it changes if any
+    training row changed after the fit. Returns "" when it cannot be computed.
+    """
+    try:
+        rows = [
+            replace(
+                _training_game(raw),
+                source_provider=str(raw.get("source_provider") or "").strip().upper(),
+                source_endpoint=str(raw.get("source_endpoint") or "").strip(),
+                source_retrieved_at=str(raw.get("source_retrieved_at") or "").strip(),
+                source_payload_sha256=str(raw.get("source_payload_sha256") or "").strip().lower(),
+            )
+            for raw in games
+        ]
+        identity = _training_dataset_identity(
+            SPORT, rows, build_pregame_features(rows, SPORT), provenance_complete=True
+        )
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return str(identity["training_dataset_hash"] or "")
+
+
 def load_governed_corpus(
     db: Any,
     *,
@@ -559,7 +636,7 @@ def load_governed_corpus(
 
     When ``fit_regime`` is supplied (approved NBA W3STD window from #3015), the
     reader fails closed on regime violations and returns only in-window standings
-    games plus features that still have a matching game.
+    games, with their features rebuilt from those games alone, as the fit did.
     """
     games = _read_training_games(db)
     features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
@@ -575,7 +652,8 @@ def load_governed_corpus(
         raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
     if fit_regime is None:
         return games, features
-    return _filter_corpus_to_fit_regime(games, features, fit_regime)
+    games, features = _filter_corpus_to_fit_regime(games, features, fit_regime)
+    return games, _rebuild_fit_window_features(games, features)
 
 
 CORPUS_MANIFEST_SCHEMA_VERSION = "NBA_ORDERED_CORPUS_MANIFEST_V1"
@@ -1705,6 +1783,15 @@ def run_nba_team_event_certification_replay(
             "can_execute": False,
         }
     blockers = list(artifact_blockers)
+    if apply_approved_window:
+        # Windowed features are rebuilt, so comparing them with themselves proves
+        # nothing. The hash recorded at fit time is the independent evidence.
+        recorded = str((artifact_row.get("artifact_payload") or {}).get("training_dataset_hash") or "").strip().lower()
+        dataset_matches = _is_sha256(recorded) and fit_window_dataset_sha256(games) == recorded
+        corpus_summary["training_dataset_hash_recomputed"] = dataset_matches
+        if not dataset_matches:
+            corpus_integrity_valid = False
+            blockers.append("CANDIDATE_TRAINING_DATASET_HASH_MISMATCH")
     if candidate_scoped and not candidate_evidence_bound:
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
@@ -2045,6 +2132,7 @@ __all__ = [
     "_settlement_identity_payload",
     "candidate_binding_complete",
     "_artifact_corpus_hash_bound",
+    "fit_window_dataset_sha256",
     "load_governed_corpus",
     "ordered_corpus_manifest_sha256",
     "run_nba_team_event_certification_replay",

@@ -849,3 +849,14 @@ These typed audit dispositions preserve all original selected grades in the rest
 | `NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED` | NHL forward evidence scorecard / independent holdout | The pinned original 1,226-game cohort is missing, incomplete, or contains duplicate event IDs. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
 | `NHL_HOLDOUT_REPLAY_CHECK_FAILED` | NHL forward evidence scorecard / independent holdout | Independent full held-out cohort is not PASS, regardless of aggregate result or overlap. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
 | `FORWARD_HOLDOUT_REPLAY_ROW_INVALID` | NHL forward evidence scorecard / independent holdout | Replay row shape or numerical outcome data are invalid. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+
+## NBA candidate link to its training data (#1950)
+
+Reported by `nba_candidate_binding_producer` and, for the first code, by the certification replay. A written link is permanent, so each of these writes nothing.
+
+| Code | Meaning | Recovery | Publication |
+|---|---|---|---|
+| `CANDIDATE_TRAINING_DATASET_HASH_MISMATCH` | The fit's `training_dataset_hash` cannot be rebuilt from the stored games: a score, source or feature value changed after the fit. | SOURCE_PROVENANCE_REVIEW, or refit | No |
+| `CANDIDATE_CORPUS_EVENT_START_MISSING` | A training game has no tip time. The link covers tip times, so it waits until they are filled. | BACKFILL_SCHEDULED_START | No |
+| `CANDIDATE_CORPUS_FEATURE_METADATA_MISSING` | A fitted game has no stored feature row to supply `as_of`. | RERUN_FEATURE_REPLAY | No |
+| `CANDIDATE_CORPUS_GAME_ROW_INVALID` | A stored training game has a missing, malformed or contradictory field. | SOURCE_PROVENANCE_REVIEW | No |

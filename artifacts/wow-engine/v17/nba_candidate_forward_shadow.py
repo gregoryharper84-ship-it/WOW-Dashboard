@@ -88,8 +88,6 @@ def _finite(value: Any, code: str) -> float:
     return parsed
 
 
-
-
 def _candidate_fit_regime_for_version(model_artifact_version: Any) -> Any | None:
     """Return the approved fit regime only for explicitly tagged W3STD artifacts."""
     version = str(model_artifact_version or "").strip()
@@ -109,7 +107,8 @@ def _require_candidate_binding(db: Any, model_artifact_version: str) -> Mapping[
             if isinstance(receipt, Mapping)
             else ""
         ) or "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE"
-        raise NBACandidateForwardShadowError(code, "MODEL_UNAVAILABLE")
+        # The model exists; the evidence tying it to its training data does not.
+        raise NBACandidateForwardShadowError(code, "MODEL_INPUTS_INSUFFICIENT")
     return receipt
 
 
@@ -117,16 +116,23 @@ def _candidate_history_for_fit_regime(
     candidate: Mapping[str, Any],
     known: Sequence[TrainingGame],
 ) -> list[TrainingGame]:
-    """Keep legacy incumbent history unchanged; W3STD candidates use W3STD only."""
+    """History for pregame features, matching the candidate's fit.
+
+    A windowed candidate starts at its first fitted season and then adds every
+    later final, which is how its locked replay was scored. Dropping the current
+    season would freeze team form and rest days at last April. Other candidates
+    keep the full history.
+    """
     regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
     if regime is None:
         return list(known)
     try:
-        return apply_fit_corpus_regime(list(known), regime)
+        window = apply_fit_corpus_regime(known, regime)
     except NbaFitCorpusError as exc:
         raise NBACandidateForwardShadowError(
             exc.code, "MODEL_INPUTS_INSUFFICIENT"
         ) from exc
+    return window + [game for game in known if game.season > max(regime.seasons)]
 
 
 def load_candidate(db: Any) -> dict[str, Any]:

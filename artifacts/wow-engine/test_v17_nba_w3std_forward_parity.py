@@ -192,13 +192,9 @@ def test_w3std_corpus_rebuilds_features_instead_of_reusing_all_history_rows():
     assert stored_target["away_games_prior"] == 11
 
     db = _DB(raw_games, persisted_features)
-    filtered_games, persisted_fit_features = replay.load_governed_corpus(
+    filtered_games, fit_features = replay.load_governed_corpus(
         db,
         fit_regime=NBA_STD_LAST3_SEASONS,
-    )
-    fit_features = binding._rebuild_w3std_feature_rows(
-        filtered_games,
-        persisted_fit_features,
     )
 
     target = next(row for row in fit_features if row["game_id"] == "target")
@@ -220,7 +216,7 @@ def test_w3std_corpus_rebuilds_features_instead_of_reusing_all_history_rows():
     assert target["feature_payload_sha256"] == replay._sha256_json(target["feature_payload"])
 
 
-def test_w3std_forward_history_is_windowed_but_legacy_candidate_is_unchanged():
+def test_w3std_forward_history_starts_at_the_window_and_keeps_this_season():
     games = [
         _training_game("legacy", 2023, date(2023, 1, 1), "h", "a", 100, 90),
         _training_game("s24", 2024, date(2024, 1, 1), "h", "a", 100, 90),
@@ -232,7 +228,8 @@ def test_w3std_forward_history_is_windowed_but_legacy_candidate_is_unchanged():
         {"model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_20261215T133315Z"},
         games,
     )
-    assert [game.season for game in w3std] == [2024, 2025, 2026]
+    # Fitted window first, then this season's finals; nothing from before it.
+    assert [game.game_id for game in w3std] == ["s24", "s25", "s26", "current"]
 
     incumbent = forward_shadow._candidate_history_for_fit_regime(
         {"model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"},
@@ -261,6 +258,7 @@ def test_w3std_forward_capture_requires_a_persisted_candidate_binding(monkeypatc
 
     assert observed == [version]
     assert caught.value.code == "CANDIDATE_BINDING_SCHEMA_UNAVAILABLE"
+    assert caught.value.typed_failure == "MODEL_INPUTS_INSUFFICIENT"  # the model is not unavailable
 
     # Existing all-history candidate behavior remains unaffected by the W3STD guard.
     assert forward_shadow._require_candidate_binding(
