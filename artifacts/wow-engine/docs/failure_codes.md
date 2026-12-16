@@ -788,6 +788,30 @@ This is a model-training and V17 enrollment hold, not a scorer fallback. Artifac
 | OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED | V17 offline prop trainer / enrollment | Feeder receipt lacks source provenance, or a trusted server-side verifier cannot independently authenticate source capture, model-training and production-use rights, no unresolved upstream rights, exact offer/settlement manifest and event/player/market/line binding, Parquet/feature hashes, and strictly pre-event capture timestamps. Recovery class: SOURCE_PROVENANCE_REVIEW; recover original source bytes and rights approval, then verify a new receipt before training or enrollment. | No |
 
 
+## Frozen forward forecast serving (#1644 NCAAB, #1951 NCAAF)
+
+Reported as `forward_capture_status` beside the bridge's own failure, which is unchanged (`NCAAB_CANONICAL_SERVER_HYDRATION_UNAVAILABLE` or `NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND`). Each code withholds the stored forecast. A served forecast is `MODEL_RESEARCH_ONLY_HOLD` / `MODELED_HELD`: uncertified, unpublished, unranked, `can_execute=false`.
+
+| Typed code | Condition | Recovery class | Rank eligible? |
+| --- | --- | --- | --- |
+| `FORWARD_CAPTURE_SERVING_UNAVAILABLE` | The read-only serving module cannot be imported. | TOOLING | No |
+| `FORWARD_CAPTURE_SERVING_FAILED` | Unexpected read-path exception; error type logged, no driver text returned. | TOOLING | No |
+| `FORWARD_CAPTURE_STORE_UNAVAILABLE` | Forward-evidence store client or read failed. | TRANSIENT | No |
+| `FORWARD_CAPTURE_REGISTRATION_UNAVAILABLE` | No single frozen EVALUATION registration of the expected model family. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_NOT_FOUND` | The frozen candidate has no stored forecast for this event (for example a non-D1 opponent). | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_ARTIFACT_MISMATCH` | Stored sport, model version or checksum differs from the frozen registration. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_AUTHORITY_INVALID` | A publication, ranking or execution flag on the stored row is not explicitly false. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_EVENT_TIME_INVALID` | Request start time missing, malformed or timezone-naive. | INPUT_INVALID | No |
+| `FORWARD_CAPTURE_EVENT_NOT_PREGAME` | The event has started; a pregame forecast is never reused live. | TERMINAL | No |
+| `FORWARD_CAPTURE_START_MISMATCH` | Request, capture and schedule start times differ by more than 30 minutes. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_CHRONOLOGY_INVALID` | Capture time is missing, in the future, or not before the event start. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_IDENTITY_SOURCE_UNAVAILABLE` | The NCAAB schedule that links team names to captured team ids could not be read. | TRANSIENT | No |
+| `FORWARD_CAPTURE_TEAM_IDENTITY_MISMATCH` | Ordered home/away teams cannot be proven, including a home/away swap after capture. | SOURCE_MISMATCH | No |
+| `FORWARD_CAPTURE_HISTORY_STALE` | Either team has played since the capture, so its features are out of date. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_PROBABILITIES_INVALID` | Stored probabilities are missing, out of domain or not normalized. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_BOUND_UNAVAILABLE` | The reviewed lower-bound calibrator is not ACTIVE or the capture carries no bound. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_BOUND_MISMATCH` | Stored selected side or lower bound does not reproduce from the reviewed bins. | SOURCE_PROVENANCE_REVIEW | No |
+
 ## Forward grade chronology audit (#3103, proposed)
 
 These typed audit dispositions preserve all original selected grades in the restricted companion view; only PASS is included in the qualified grade projection. Do not reselect an older forecast or change raw timestamps.
