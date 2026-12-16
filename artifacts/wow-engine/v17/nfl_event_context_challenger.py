@@ -42,6 +42,7 @@ from v17.binary_candidate_lifecycle import (
     _matrix,
     _select_calibrator,
 )
+from v17.d1_candidate_dedupe import register_candidate_row
 from v17.team_state_challenger_training import (
     TeamStateChallengerUnavailable,
     _persist_rows,
@@ -570,7 +571,8 @@ def _persist_candidate_artifact(
 ) -> str:
     artifact = dict(candidate.artifact_payload)
     version = f"{MODEL_FAMILY}_{candidate.dataset_hash[:16]}_{training_code_sha[:12]}"
-    client.table("wow_d1_candidate_artifacts").upsert(
+    return register_candidate_row(
+        client,
         {
             "sport": "NFL",
             "league": "NFL",
@@ -598,10 +600,7 @@ def _persist_candidate_artifact(
             "probability_publishable": False,
             "can_execute": False,
         },
-        on_conflict="model_artifact_version",
-        ignore_duplicates=True,
-    ).execute()
-    return version
+    )
 
 
 def train_and_persist(

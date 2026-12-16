@@ -19,6 +19,18 @@ artifacts/wow-engine/v17/engineering_pr_keep_current.py
 artifacts/wow-engine/test_v17_engineering_pr_keep_current.py
 render.yaml
 
+# Files agents load as instructions (#1779)
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+GEMINI.md
+**/AGENTS.md
+**/AGENTS.override.md
+**/CLAUDE.md
+**/GEMINI.md
+.agents/**
+.claude/**
+
 # Probability/governance-sensitive implementation families
 artifacts/wow-engine/**/*terminal*
 artifacts/wow-engine/**/*calibration*

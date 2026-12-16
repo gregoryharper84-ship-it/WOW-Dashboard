@@ -199,19 +199,122 @@ jobs:
               --log-file "$log_file"
           }
 
+          # #1021 (owner 2026-12-14, evidence window): a Claude worker run that
+          # failed before the Engineering Lead agent never invoked Claude (for
+          # example an admission HOLD), so it is not provider evidence. True only
+          # when GitHub's native step outcomes prove that; any doubt is false.
+          admission_only_run() {
+            local jobs
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" 2>/dev/null) || return 1
+            jq -e --argjson id "$1" '
+              .total_count == 1 and (.jobs | type == "array" and length == 1)
+              and .jobs[0].run_id == $id
+              and .jobs[0].name == "WOW V17 Claude fallback engineering team"
+              and .jobs[0].status == "completed" and .jobs[0].conclusion == "failure"
+              and (.jobs[0].steps | type == "array")
+              and ([.jobs[0].steps[] | select(.name == "Engineering Lead agent"
+                    and .status == "completed" and .conclusion == "skipped")] | length) == 1
+              and ([.jobs[0].steps[] | select(.name == "Verify Anthropic authentication"
+                    and .conclusion == "failure")] | length) == 0
+            ' <<<"$jobs" >/dev/null 2>&1
+          }
+
+          # The newest completed Claude run that did invoke Claude (last 20),
+          # as a one-element array like `gh run list`. Falls back to the
+          # newest run itself when that run is not admission-only, or on any
+          # read or shape doubt, so the existing rules apply unchanged.
+          provider_evidence_run() {
+            local newest="$1" runs count i row id conc
+            [ "$(jq -r '.[0].conclusion // empty' <<<"$newest")" = "failure" ] \
+              && admission_only_run "$(jq -r '.[0].databaseId' <<<"$newest")" \
+              || { printf '%s\n' "$newest"; return 0; }
+            if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" \
+                --workflow wow-v17-claude-engineering-worker.yml \
+                --branch main --status completed --limit 20 \
+                --json databaseId,conclusion,updatedAt 2>/dev/null) \
+                || ! jq -e 'type == "array" and length >= 1 and length <= 20
+                    and all(.[]; (.databaseId | type) == "number" and .databaseId > 0
+                      and .databaseId == (.databaseId | floor))' <<<"$runs" >/dev/null 2>&1; then
+              printf '%s\n' "$newest"; return 0
+            fi
+            count=$(jq 'length' <<<"$runs")
+            for ((i = 0; i < count; i++)); do
+              row=$(jq -c ".[$i]" <<<"$runs")
+              id=$(jq -r '.databaseId' <<<"$row")
+              conc=$(jq -r '.conclusion // empty' <<<"$row")
+              if [ "$conc" = "failure" ] && admission_only_run "$id"; then
+                continue
+              fi
+              if [ "$conc" = "failure" ] || [ "$conc" = "success" ]; then
+                printf '[%s]\n' "$row"; return 0
+              fi
+              break
+            done
+            printf '%s\n' "$newest"
+          }
+
+          # #1021 (12-16): the owner's daily cap counts runs that invoked
+          # Claude. True only when GitHub's native step outcomes prove a
+          # completed run skipped the Anthropic authentication step and every
+          # agent step (for example SELECTION_MODE NO_ACTION, or a rejected
+          # stale queued run). Any read or shape doubt is false, so the run counts.
+          claude_free_run() {
+            local jobs
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" 2>/dev/null) || return 1
+            jq -e --argjson id "$1" '
+              .total_count == 1 and (.jobs | type == "array" and length == 1)
+              and .jobs[0].run_id == $id
+              and .jobs[0].name == "WOW V17 Claude fallback engineering team"
+              and .jobs[0].status == "completed"
+              and (.jobs[0].steps | type == "array")
+              and ([.jobs[0].steps[] | select(.name == "Engineering Lead agent"
+                    and .status == "completed" and .conclusion == "skipped")] | length) == 1
+              and ([.jobs[0].steps[] | select(.name == "Verify Anthropic authentication"
+                    and .status == "completed" and .conclusion == "skipped")] | length) == 1
+              and ([.jobs[0].steps[] | select((.name | test("agent$|Anthropic authentication"))
+                    and (.status != "completed" or .conclusion != "skipped"))] | length) == 0
+            ' <<<"$jobs" >/dev/null 2>&1
+          }
+
+          # Sets claude_runs_counted (today's worker runs that may have invoked
+          # Claude; unfinished runs count) and claude_runs_excluded. Returns 1
+          # when the listing is unreadable or over one page, so the cap fails closed.
+          claude_runs_today() {
+            local listing count i id
+            claude_runs_counted=0
+            claude_runs_excluded=""
+            listing=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D$(date -u +%F)&per_page=100" 2>/dev/null) || return 1
+            jq -e '(.total_count | type == "number" and . >= 0 and . == floor and . <= 100)
+                and (.workflow_runs | type == "array") and (.workflow_runs | length) == .total_count
+                and all(.workflow_runs[]; (.id | type) == "number" and .id > 0 and .id == (.id | floor))' \
+                <<<"$listing" >/dev/null 2>&1 || return 1
+            count=$(jq '.total_count' <<<"$listing") || return 1
+            for ((i = 0; i < count; i++)); do
+              id=$(jq -r ".workflow_runs[$i].id" <<<"$listing") || return 1
+              if [ "$(jq -r ".workflow_runs[$i].status // empty" <<<"$listing")" = "completed" ] \
+                  && claude_free_run "$id"; then
+                claude_runs_excluded="${claude_runs_excluded:+$claude_runs_excluded,}$id"
+                continue
+              fi
+              claude_runs_counted=$((claude_runs_counted + 1))
+            done
+          }
+
           # Nightly scan completions are new engineering intake, not worker
           # failures. They follow the same credit-aware admission as cron.
           secondary_usable() {
             { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || return 1
             local recent conclusion run_id run_meta jobs attempt previous_log previous_incident classification
+            local previous_refusal previous_code
             local runs_today failure_age_minutes
             # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
             # owner's Claude subscription, so automatic dispatch is capped at 2
-            # runs per UTC day. An unreadable count fails closed.
-            local claude_daily_cap=2
-            if ! runs_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D$(date -u +%F)&per_page=1" 2>/dev/null \
-                | jq -er '.total_count | select(type == "number" and . >= 0 and . == floor)'); then
-              return 1
+            # runs per UTC day that invoked Claude. An unreadable count fails closed.
+            local claude_daily_cap=2 claude_runs_counted claude_runs_excluded
+            claude_runs_today || return 1
+            runs_today=$claude_runs_counted
+            if [ -n "$claude_runs_excluded" ]; then
+              echo "::notice::CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:${claude_runs_excluded}"
             fi
             if [ "$runs_today" -ge "$claude_daily_cap" ]; then
               echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=${runs_today}:cap=${claude_daily_cap}"
@@ -228,6 +331,12 @@ jobs:
               return 1
             fi
             [ "$(jq 'length' <<<"$recent")" = "0" ] && return 0
+            local newest_id
+            newest_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
+            recent=$(provider_evidence_run "$recent") || return 1
+            if [ "$(jq -r '.[0].databaseId' <<<"$recent")" != "$newest_id" ]; then
+              echo "::notice::CLAUDE_PROVIDER_EVIDENCE_RUN:$(jq -r '.[0].databaseId' <<<"$recent"):skipped_admission_only_after=$newest_id"
+            fi
             conclusion=$(jq -r '.[0].conclusion // empty' <<<"$recent") || return 1
             case "$conclusion" in
               success) return 0 ;;
@@ -282,17 +391,25 @@ jobs:
                 attempt=$(jq -er '.run_attempt | select(type == "number" and . >= 1 and . == floor)' <<<"$run_meta") || return 1
                 previous_log=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
                   --attempt "$attempt" --log-failed 2>/dev/null) || return 1
-                previous_incident=$(printf '%s\n' "$previous_log" | sed -n -E \
-                  's/^.*##\[error\]ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE: incident=([1-9][0-9]*);.*/\1/p') || return 1
-                [[ "$previous_incident" =~ ^[1-9][0-9]*$ \
-                   && "$previous_incident" != "$target_incident" ]] || return 1
+                # Incident-scoped refusals (#1021, owner 2026-12-14): the same
+                # typed pair as engineering_provider_worker_admission. Exactly one
+                # emitted refusal; it keeps holding only the incident it names.
+                previous_refusal=$(printf '%s\n' "$previous_log" | sed -n -E \
+                  's/^.*##\[error\](ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)): incident=([1-9][0-9]*);.*/\1 \3/p') || return 1
+                [[ "$previous_refusal" =~ ^ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)\ [1-9][0-9]*$ ]] || return 1
+                previous_code=${previous_refusal%% *}
+                previous_incident=${previous_refusal##* }
+                [[ "$previous_incident" != "$target_incident" ]] || return 1
                 printf '%s\n' "$previous_log" > "$RUNNER_TEMP/claude-prior-failure-$run_id.log"
                 classification=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
                   classify --provider anthropic \
                   --log-file "$RUNNER_TEMP/claude-prior-failure-$run_id.log") || return 1
-                jq -e '.code == "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE"
+                jq -e --arg code "$previous_code" '.code == $code
                   and .provider_signal == null
-                  and .disposition == "UNRESOLVED_TYPED_FAILURE"' \
+                  and .disposition == ({
+                    "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE": "UNRESOLVED_TYPED_FAILURE",
+                    "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON"
+                  }[$code])' \
                   <<<"$classification" >/dev/null 2>&1 || return 1
                 ;;
               *) return 1 ;;
@@ -374,9 +491,14 @@ jobs:
               gemini_child_held GEMINI_CHILD_ARTIFACT_INVALID
               return
             fi
-            if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
+            if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
                 --json number,title,body,state,updatedAt > "$issues_file" 2>/dev/null; then
               gemini_child_held GEMINI_CHILD_INCIDENT_STATUS_UNVERIFIED
+              return
+            fi
+            # A list that reaches the fetch limit may omit older open incidents.
+            if ! jq -e 'type == "array" and length < 1000' "$issues_file" > /dev/null; then
+              gemini_child_held OPEN_ISSUE_INVENTORY_TRUNCATED
               return
             fi
             result=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
