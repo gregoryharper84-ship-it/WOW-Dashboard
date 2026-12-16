@@ -16,9 +16,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 try:
-    from .engineering_dispatch_queue import build_queue
+    from .engineering_dispatch_queue import automation_hold_labels, build_queue
 except ImportError:
-    from engineering_dispatch_queue import build_queue
+    from engineering_dispatch_queue import automation_hold_labels, build_queue
 
 
 REPOSITORY = "gregoryharper84-ship-it/WOW-Dashboard"
@@ -319,6 +319,8 @@ def fallback(env, api, assignment_api, manifest, main_sha):
         selected = [r for r in queue["records"] if r["incident_id"] == issue]
         if len(selected) != 1:
             raise ProviderUnavailable("INCIDENT_NOT_IN_MANIFEST")
+        if automation_hold_labels(selected[0]):
+            raise ProviderUnavailable("INCIDENT_AUTOMATION_HOLD")
         domain = selected[0]["lease_group"] or "GLOBAL"
         if env.get("LEASE_GROUP") != domain:
             raise ProviderUnavailable("DOMAIN_LEASE_MISMATCH")
