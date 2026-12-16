@@ -412,6 +412,43 @@ def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch):
     assert calibrator["active"] is False and calibrator["promoted"] is False
     assert result["promotion_attempted"] is False and result["can_execute"] is False
 
+    payload = model["artifact_payload"]
+    notes = payload["certification_notes"]
+    assert notes["model_artifact_version"] == model["model_artifact_version"]
+    assert notes["calibration_training_cutoff"] == "2026-01-01"
+    assert notes["calibration_training_rows"] == 1
+    assert notes["calibration_holdout_overlap_rows"] == 0
+    assert notes["fit_corpus_regime"] == regime
+    assert notes["promotion_attempted"] is False and notes["can_execute"] is False
+    assert notes["untouched_holdout_evidence"] == {
+        "holdout_rows": 80,
+        "model_artifact_version": model["model_artifact_version"],
+    }
+
+
+def test_nba_fixed_regime_artifact_payload_evidence_is_replay_resolvable(monkeypatch):
+    from v17.nba_team_event_certification_replay import _resolve_candidate_replay_evidence
+
+    _result, writes, *_ = _run_fit(monkeypatch, "NBA")
+    model = writes["wow_basketball_team_event_model_artifacts"]
+    payload = model["artifact_payload"]
+    notes, bound = _resolve_candidate_replay_evidence(
+        candidate_scoped=True,
+        binding={},
+        certification_row=None,
+        artifact_row={
+            "artifact_payload": payload,
+            "model_artifact_version": model["model_artifact_version"],
+        },
+    )
+    assert bound is True
+    assert notes["model_artifact_version"] == model["model_artifact_version"]
+    assert notes["calibration_training_cutoff"] == "2026-01-01"
+    assert notes["calibration_training_rows"] == 1
+    assert notes["calibration_holdout_overlap_rows"] == 0
+    assert notes["untouched_holdout_evidence"]["holdout_rows"] == 80
+    assert notes["untouched_holdout_evidence"]["model_artifact_version"] == model["model_artifact_version"]
+
 
 def test_nba_fixed_regime_fit_returns_known_frozen_pointer_only(monkeypatch):
     frozen = {
@@ -449,6 +486,9 @@ def test_nba_no_regime_path_still_upserts_shared_certification_pointer(monkeypat
     assert decision_kwargs[0]["provenance_complete"] is True
     assert result["provenance_complete"] is True
     assert result["can_execute"] is False
+    payload = writes["wow_basketball_team_event_model_artifacts"]["artifact_payload"]
+    assert "certification_notes" not in payload
+    assert "untouched_holdout_evidence" not in payload
 
 
 def test_wnba_fit_path_is_unchanged(monkeypatch):
@@ -463,6 +503,9 @@ def test_wnba_fit_path_is_unchanged(monkeypatch):
     assert decision_kwargs[0]["provenance_complete"] is True
     assert result["provenance_complete"] is True
     assert result["can_execute"] is False
+    payload = writes["wow_basketball_team_event_model_artifacts"]["artifact_payload"]
+    assert "certification_notes" not in payload
+    assert "untouched_holdout_evidence" not in payload
 
 
 def test_forward_feature_and_replay_callers_keep_the_default_loader():
