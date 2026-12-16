@@ -40,6 +40,18 @@ def test_summary_counts_route_status_blocker_and_samples_only_typed_fields():
     assert len(settlement_held_summary(RESULT, sample_limit=1)["held_samples"]) == 1
 
 
+def test_held_sample_includes_roster_codes_without_player_name():
+    row = {
+        "route": "NFL:ANYTIME_TD", "status": "HELD", "player": "Secret Name",
+        "roster_blocker": "NFL_WEEKLY_ROSTER_PLAYER_ABSENT", "roster_status": "ACT",
+    }
+    summary = settlement_held_summary({"results": [row]})
+    sample, = summary["held_samples"]
+    assert sample["roster_blocker"] == row["roster_blocker"]
+    assert sample["roster_status"] == row["roster_status"]
+    assert "Secret Name" not in json.dumps(summary)
+
+
 def test_endpoint_logs_summary_and_keeps_settlement_response(monkeypatch, caplog):
     monkeypatch.setattr(settlement_runtime, "run_exact_route_settlement",
                         lambda req, db: json.loads(json.dumps(RESULT)))
