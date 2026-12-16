@@ -82,6 +82,32 @@ def test_protected_pr_sync_only_without_ordinary_auto_merge_or_lease():
     assert [x for x in calls if x[0] != 'GET'] == [('PUT', PATH + '/update-branch', {'expected_head_sha': OLD})]
 
 
+def test_owner_sync_only_preserves_draft_pr_while_synchronizing():
+    responses = [get(row(draft=True)), put(), get(newrow(draft=True)), cmp(),
+                 merge_commit(), get(newrow(draft=True)), main()]
+    calls, execute = run(responses)
+    result = execute()
+    assert result == dict(pr_number=PR, old_head_sha=OLD, new_head_sha=NEW,
+                          main_sha=BASE, behind_by=0, can_execute=False)
+    assert not responses
+    assert [x for x in calls if x[0] != 'GET'] == [('PUT', PATH + '/update-branch', {'expected_head_sha': OLD})]
+
+
+@pytest.mark.parametrize('before,after', [(True, False), (False, True)])
+def test_sync_only_rejects_any_draft_state_change(before, after):
+    calls, execute = run([get(row(draft=before)), put(), get(newrow(draft=after))])
+    with pytest.raises(kc.TargetedSyncError, match='TARGETED_PR_SYNC_INELIGIBLE'):
+        execute()
+    assert sum(c[0] == 'PUT' for c in calls) == 1
+
+
+def test_ordinary_targeted_sync_still_rejects_draft_without_exact_head():
+    calls, execute = run([get(row(draft=True))], expected=None)
+    with pytest.raises(kc.TargetedSyncError, match='TARGETED_PR_SYNC_INELIGIBLE'):
+        execute()
+    assert not any(c[0] == 'PUT' for c in calls)
+
+
 @pytest.mark.parametrize('expected', ['not-a-sha', 'd'*40])
 def test_rejects_invalid_or_stale_dispatch_head_without_put(expected):
     calls, execute = run([get(row())], expected=expected)
@@ -91,7 +117,7 @@ def test_rejects_invalid_or_stale_dispatch_head_without_put(expected):
 
 
 @pytest.mark.parametrize('overrides', [
-    dict(draft=True), dict(state='closed'), dict(number=3040),
+    dict(state='closed'), dict(number=3040),
     dict(user={}), dict(auto_merge={'enabled': True}),
     dict(mergeable_state='dirty'), dict(mergeable_state='clean'),
     dict(head={'sha': OLD, 'ref': 'main', 'repo': {'full_name': REPO}}),
