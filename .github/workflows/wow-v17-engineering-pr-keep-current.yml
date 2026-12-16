@@ -18,7 +18,9 @@ name: wow-v17-engineering-pr-keep-current
 #   QA/Release; an App-token update runs normal PR CI.
 # - Protected-main sync-only dispatch with a pinned expected_head_sha requires the
 #   actual owner, or the Actions bot plus fresh authenticated five-check evidence.
-#   This is synchronization, not source implementation or release approval.
+#   The owner path may refresh a draft PR and must preserve its draft state; the
+#   ordinary sweep and automatic App path still exclude drafts. This is
+#   synchronization, not source implementation or release approval.
 
 on:
   workflow_dispatch:

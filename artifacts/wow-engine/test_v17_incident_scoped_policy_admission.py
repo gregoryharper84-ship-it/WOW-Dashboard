@@ -373,6 +373,23 @@ def test_malformed_owner_events_do_not_resolve(event):
     assert admit(history, "487", events={"487": [event]})["code"] == REVIEW + POLICY
 
 
+def test_unreadable_later_owner_event_page_never_infers_resolution():
+    noise = [{"event": "labeled", "created_at": "2026-12-01T00:00:00Z",
+              "label": {"name": "p1"}, "actor": {"login": "bot"}}] * 100
+    history = [policy_run(80, "487")]
+    base = reader(history)
+
+    def read(cmd):
+        path = cmd[2] if len(cmd) > 2 else ""
+        if "/issues/487/events?" in path:
+            if path.endswith("&page=1"):
+                return json.dumps(noise)
+            raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
+        return base(cmd)
+    decision = module.admission("anthropic", SELF, read, now=NOW, selected_incident="487")
+    assert decision["code"] == REVIEW + POLICY
+
+
 def test_older_refusal_on_non_main_run_still_holds():
     # Fail-closed by design: an older refusal holds its incident whatever ran it.
     older = policy_run(70, "491", completed="2026-10-20T00:00:00Z")

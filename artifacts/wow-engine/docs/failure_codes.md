@@ -20,7 +20,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | Code | Owning lane/stage | Meaning | Rank eligible? |
 |---|---|---|---:|
 | `SOURCE_CAPTURE_PAYLOAD_INVALID` | NBA/NCAAB server-clock source capture attestation | Malformed feature serialization or audit mapping; recovery class: SOURCE_SNAPSHOT_RECONCILIATION. Reject before database access; clear stale attestation identifiers and keep all authority flags false. | No |
-| `TARGETED_PR_SYNC_INELIGIBLE` | Engineering keep-current targeted path | Requested PR fails identity, same-repository/main, open/non-draft, eligibility or App auto-merge guard; stops without further mutation. | No |
+| `TARGETED_PR_SYNC_INELIGIBLE` | Engineering keep-current targeted path | Requested PR fails identity, same-repository/main, open state, eligibility or App auto-merge guard; a draft is eligible only on the explicit owner-authorized exact-head sync-only lane and must stay a draft. Stops without further mutation. | No |
 | `BRANCH_SYNC_TIMEOUT` | Engineering keep-current targeted path | Accepted asynchronous update did not produce a changed head with verified current-main ancestry within the bounded polling window. No success or automatic retry claimed. | No |
 | `BRANCH_SYNC_HTTP_ERROR` | Engineering keep-current targeted path | API or transport failure with stage and actual HTTP status when available; 409/422 alone do not prove a merge conflict. | No |
 | `PR_UPDATE_CONFLICT` | Engineering keep-current | Confirmed dirty mergeability on the targeted PR; preserve the PR and stop. Legacy broad-sweep classification is outside this prerequisite repair. | No |
@@ -342,6 +342,7 @@ Emitted by `artifacts/wow-engine/v17/independent_release_checks.py` and the `wow
 | `RELEASE_QA_SOURCE_PR_SUPERSEDED` | release authority / workflow_run admission | The complete authenticated QA run/policy identifies a same-repository, main-based source PR that was subsequently closed or advanced to a different valid head. **Neutral only for the automatic historical workflow_run**: no release check is published and no PASS is asserted. A current PR head, invalid/foreign identity, stale artifact, or manual release stays fail-closed. Prevention: superseded-policy negative tests and exact-source required checks. | No |
 | `RELEASE_QA_POLICY_ARTIFACT_ABSENT` | release authority / workflow_run admission | Opt-in only (`--neutral-if-superseded` / `allow_superseded_target`). For an automatic main-scoped callback with zero matching `wow-v17-qa-policy-{run}-{attempt}` artifacts, authenticate the producer QA run (workflow/event/main SHA/repositories/completed status/conclusion) **before returning neutral**; forged/incomplete runs raise `QA_POLICY_RUN_PROVENANCE_MISMATCH` (resolver SourceReviewError; not a Phase-C `RELEASE_QA_*` registry row). Neutral publishes **no Release check or PASS** and does not add a red check to the unrelated protected-main tip (the Render `checksPass` auto-deploy that motivated this was retired 2026-11-25, and `wow-v17-required-checks-deploy` now gates only on the three ruleset-required checks). The artifact-present path instead validates GitHub artifact metadata and downloads the matching archive before `verify_qa_review_policy` authenticates the policy and its run provenance; it must not be described as a pre-download provenance check. Fail-closed distinctions: missing artifact in strict/manual mode or duplicates in any mode → `QA_POLICY_ARTIFACT_DUPLICATE_OR_MISSING`; expired GitHub artifact → `QA_POLICY_ARTIFACT_EXPIRED`; stale/future-dated GitHub artifact → `QA_POLICY_ARTIFACT_STALE_OR_FUTURE`; expired/future-dated policy payload → `QA_POLICY_EXPIRED_OR_FUTURE`. | No |
 | `QA_SOURCE_PR_HEAD_SUPERSEDED` | independent QA / workflow_run admission | Authenticated upstream event refers to a single main-based same-repository PR whose verified live head has changed or whose PR has closed. The obsolete event exits neutral **before** QA policy/decision/check creation, leaving any real current-head QA gate untouched. Foreign/malformed/ambiguous targets still fail closed, and a moved-head dispatch request keeps the strict identity mismatch. | No |
+| `QA_SOURCE_EXACT_HEAD_ALREADY_PASSED` | independent QA / duplicate workflow_run admission | A duplicate callback targets one same-repository PR head that already has a completed QA App PASS carrying the current versioned QA policy marker. The callback exits neutral without repeating live PR/source reads; legacy/unversioned checks and checks from other Apps never qualify. | No |
 | `QA_SOURCE_PR_CLOSED` | independent QA / admission | The requested exact-head target is a single proved same-repository, main-based PR that is already `closed` (including merged). A merged or otherwise closed head can never pass, so both the automatic callback and an explicit dispatch resolve it neutral **before** QA policy/decision/check creation: no check is published, so absence still blocks any live head and no `PASS` is asserted. The same gate re-runs immediately before the publish POST (`publish-gate`), so a target whose PR merges or closes **during** the review window also publishes no check instead of a fail-closed HOLD on the merged commit. `QA_PR_NOT_OPEN` remains the decision-time finding when live state cannot be re-proved before publishing. Foreign, malformed, ambiguous or off-base identity is never neutralized. | No |
 | `QA_SOURCE_PR_DRAFT` | independent QA / admission | The requested exact-head target is a single proved same-repository, main-based PR that is an open **draft** at that head. A draft cannot be merged, so both the automatic callback and an explicit dispatch exit neutral **before** QA policy/decision/check creation (mirrors Release `--neutral-if-draft-target`) and do not add a red check to the protected-main tip (the Render `checksPass` auto-deploy that motivated this was retired 2026-11-25). A moved-head draft keeps the strict identity mismatch; `QA_PR_DRAFT` remains the decision-time finding if the PR becomes a draft after resolution. Opt-in via `--neutral-superseded`. | No |
 | `RELEASE_UPSTREAM_QA_SKIPPED` | release authority | The upstream QA workflow conclusion is `skipped`. Neutral: no policy lookup and no Release check. | N/A |
@@ -786,6 +787,47 @@ This is a model-training and V17 enrollment hold, not a scorer fallback. Artifac
 |---|---|---|---:|
 | OFFLINE_PROP_SOURCE_PROVENANCE_UNVERIFIED | V17 offline prop trainer / enrollment | Feeder receipt lacks source provenance, or a trusted server-side verifier cannot independently authenticate source capture, model-training and production-use rights, no unresolved upstream rights, exact offer/settlement manifest and event/player/market/line binding, Parquet/feature hashes, and strictly pre-event capture timestamps. Recovery class: SOURCE_PROVENANCE_REVIEW; recover original source bytes and rights approval, then verify a new receipt before training or enrollment. | No |
 
+
+## Frozen forward forecast serving (#1644 NCAAB, #1951 NCAAF)
+
+Reported as `forward_capture_status` beside the bridge's own failure, which is unchanged (`NCAAB_CANONICAL_SERVER_HYDRATION_UNAVAILABLE` or `NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND`). Each code withholds the stored forecast. A served forecast is `MODEL_RESEARCH_ONLY_HOLD` / `MODELED_HELD`: uncertified, unpublished, unranked, `can_execute=false`.
+
+| Typed code | Condition | Recovery class | Rank eligible? |
+| --- | --- | --- | --- |
+| `FORWARD_CAPTURE_SERVING_UNAVAILABLE` | The read-only serving module cannot be imported. | TOOLING | No |
+| `FORWARD_CAPTURE_SERVING_FAILED` | Unexpected read-path exception; error type logged, no driver text returned. | TOOLING | No |
+| `FORWARD_CAPTURE_STORE_UNAVAILABLE` | Forward-evidence store client or read failed. | TRANSIENT | No |
+| `FORWARD_CAPTURE_REGISTRATION_UNAVAILABLE` | No single frozen EVALUATION registration of the expected model family. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_NOT_FOUND` | The frozen candidate has no stored forecast for this event (for example a non-D1 opponent). | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_ARTIFACT_MISMATCH` | Stored sport, model version or checksum differs from the frozen registration. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_AUTHORITY_INVALID` | A publication, ranking or execution flag on the stored row is not explicitly false. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_EVENT_TIME_INVALID` | Request start time missing, malformed or timezone-naive. | INPUT_INVALID | No |
+| `FORWARD_CAPTURE_EVENT_NOT_PREGAME` | The event has started; a pregame forecast is never reused live. | TERMINAL | No |
+| `FORWARD_CAPTURE_START_MISMATCH` | Request, capture and schedule start times differ by more than 30 minutes. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_CHRONOLOGY_INVALID` | Capture time is missing, in the future, or not before the event start. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_IDENTITY_SOURCE_UNAVAILABLE` | The NCAAB schedule that links team names to captured team ids could not be read. | TRANSIENT | No |
+| `FORWARD_CAPTURE_TEAM_IDENTITY_MISMATCH` | Ordered home/away teams cannot be proven, including a home/away swap after capture. | SOURCE_MISMATCH | No |
+| `FORWARD_CAPTURE_HISTORY_STALE` | Either team has played since the capture, so its features are out of date. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_PROBABILITIES_INVALID` | Stored probabilities are missing, out of domain or not normalized. | SOURCE_PROVENANCE_REVIEW | No |
+| `FORWARD_CAPTURE_BOUND_UNAVAILABLE` | The reviewed lower-bound calibrator is not ACTIVE or the capture carries no bound. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY` | The frozen bin bound is above the forecast's own probability. The probability stays visible; only the bound is withheld (`lower_bound_status=WITHHELD_EXCEEDS_PROBABILITY`). | CALIBRATION_REVIEW | No |
+| `FORWARD_CAPTURE_BOUND_MISMATCH` | Stored selected side or lower bound does not reproduce from the reviewed bins. | SOURCE_PROVENANCE_REVIEW | No |
+
+## NCAAB certificate reader (#433)
+
+Reported as `certificate_status` on every served NCAAB forecast, and added to `blockers` unless the answer is simply that no certificate exists. None of these codes hides, changes or publishes the stored forecast. Every row keeps `probability_publishable=false`, `rank_eligible=false` and `can_execute=false`.
+
+| Typed code | Condition | Recovery class | Rank eligible? |
+| --- | --- | --- | --- |
+| `TEAM_EVENT_SPECIALIST_CERTIFICATION_READY` | The certificate matches this exact artifact, calibrator and input contract. Sets `model_probability_publishable`; the row is `MODEL_QUALIFIED_HOLD` until the final gates run. | FINAL_GATES | No |
+| `TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED` | No active, publishable certificate. The normal state today. | INDEPENDENT_CERTIFICATION | No |
+| `TEAM_EVENT_SPECIALIST_CERTIFICATION_REVOKED` | The newest certificate is revoked. Applies at once; only the no-certificate answer is cached. | INDEPENDENT_CERTIFICATION | No |
+| `NCAAB_CERTIFICATE_IDENTITY_MISMATCH` | The certificate names another scope, specialist, model, artifact, feature schema, input contract or calibrator. See `certificate_mismatched_fields`. | SOURCE_PROVENANCE_REVIEW | No |
+| `NCAAB_CERTIFICATE_NOT_YET_EFFECTIVE` | `certified_at` is in the future. | SOURCE_PROVENANCE_REVIEW | No |
+| `NCAAB_CERTIFIED_PACKAGE_INVALID` | The certificate is valid but this game's package fails the shared rules. `CALIBRATED_PROBABILITY_BOUNDS_INVALID` means the probability is outside its reviewed range; the range is never widened to fit. | AWAIT_NEXT_CAPTURE, or Class C calibration review | No |
+| `NCAAB_CERTIFICATE_READ_FAILED` | Unexpected reader exception; error type logged only. | TOOLING | No |
+
+Codes from the shared certificate contract (`TEAM_EVENT_CERTIFICATION_*`, `TEAM_EVENT_INDEPENDENT_VERIFICATION_NOT_PASS`, `TEAM_EVENT_SPECIALIST_NOT_CERTIFIED`) and the frozen candidate read (`FORWARD_EVIDENCE_FROZEN_CANDIDATE_*`) pass through unchanged.
 
 ## Forward grade chronology audit (#3103, proposed)
 
