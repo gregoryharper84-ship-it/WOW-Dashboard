@@ -220,6 +220,47 @@ def test_away_selection_keeps_its_side(sport):
     assert "calibrated_home_lower_bound" not in out
 
 
+def _set_home_probability(tables, sport, home):
+    from v17.forward_evidence import bound_lower_bound
+
+    row = tables["wow_v17_forward_evidence_captures"][0]
+    row["probabilities"] = {"HOME": home, "AWAY": 1.0 - home}
+    row["selected_outcome"], row["calibrated_lower_bound"] = bound_lower_bound(row["probabilities"], _bins(sport))
+    return row
+
+
+def test_bound_above_its_own_probability_is_withheld_not_shown():
+    """Production 2026-12-16: p 0.928 was shown with lower bound 0.939.
+
+    The frozen NCAAB top bin pools 0.897-0.9999, so its Wilson lower exceeds the
+    probabilities at its low end. The forecast stays; the bound does not.
+    """
+    tables = _tables("NCAAB")
+    row = _set_home_probability(tables, "NCAAB", 0.928)
+    assert row["calibrated_lower_bound"] > 0.928  # the stored defect, unchanged
+    out = _score("NCAAB", tables)
+    assert out["selected_calibrated_probability"] == 0.928
+    assert not any(key.endswith("_lower_bound") for key in out)
+    assert out["lower_bound_status"] == "WITHHELD_EXCEEDS_PROBABILITY"
+    assert "FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY" in out["blockers"]
+    assert out["probability_publishable"] is out["rank_eligible"] is out["can_execute"] is False
+
+
+@pytest.mark.parametrize("sport", SPORTS)
+def test_any_bound_shown_is_at_or_below_its_probability(sport):
+    for step in range(501, 1000):
+        serving.reset_cache()
+        tables = _tables(sport)
+        row = _set_home_probability(tables, sport, step / 1000)
+        out = _score(sport, tables)
+        shown = out.get("selected_calibrated_lower_bound")
+        if shown is None:
+            assert row["calibrated_lower_bound"] > out["selected_calibrated_probability"]
+        else:
+            assert shown == row["calibrated_lower_bound"] <= out["selected_calibrated_probability"]
+            assert out["lower_bound_status"] == "FROZEN_SELECTED_SIDE"
+
+
 @pytest.mark.parametrize("sport", SPORTS)
 def test_newest_capture_wins(sport):
     tables = _tables(sport)

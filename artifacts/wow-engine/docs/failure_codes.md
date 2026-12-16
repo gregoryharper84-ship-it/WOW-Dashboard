@@ -810,6 +810,7 @@ Reported as `forward_capture_status` beside the bridge's own failure, which is u
 | `FORWARD_CAPTURE_HISTORY_STALE` | Either team has played since the capture, so its features are out of date. | AWAIT_NEXT_CAPTURE | No |
 | `FORWARD_CAPTURE_PROBABILITIES_INVALID` | Stored probabilities are missing, out of domain or not normalized. | SOURCE_PROVENANCE_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_UNAVAILABLE` | The reviewed lower-bound calibrator is not ACTIVE or the capture carries no bound. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY` | The frozen bin bound is above the forecast's own probability. The probability stays visible; only the bound is withheld (`lower_bound_status=WITHHELD_EXCEEDS_PROBABILITY`). | CALIBRATION_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_MISMATCH` | Stored selected side or lower bound does not reproduce from the reviewed bins. | SOURCE_PROVENANCE_REVIEW | No |
 
 ## NCAAB certificate reader (#433)

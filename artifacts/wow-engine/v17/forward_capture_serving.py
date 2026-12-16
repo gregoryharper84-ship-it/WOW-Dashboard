@@ -239,6 +239,21 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
     else:
         _verify_ncaaf(db, req, capture, captured_at, start)
 
+    blockers = [f"{sport}_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"]
+    # A frozen bin pools many probabilities, so its Wilson lower can exceed the
+    # probability of a forecast near the bin's low end. That is not a lower bound
+    # for this forecast: withhold it. Never cap or recompute it here.
+    if float(lower) <= probabilities[side]:
+        # The frozen calibrator bounds the selected side only.
+        bound = {
+            "selected_calibrated_lower_bound": float(lower),
+            f"calibrated_{side.lower()}_lower_bound": float(lower),
+            "lower_bound_status": "FROZEN_SELECTED_SIDE",
+        }
+    else:
+        bound = {"lower_bound_status": "WITHHELD_EXCEEDS_PROBABILITY"}
+        blockers.append("FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY")
+
     official_event_id = str(getattr(req, "official_event_id", "") or "")
     event_key = str(getattr(req, "event_key", "") or official_event_id)
     forecast = {
@@ -265,9 +280,7 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
         "selected_outcome": side,
         "selected_team": str(req.home_team if side == "HOME" else req.away_team),
         "selected_calibrated_probability": probabilities[side],
-        "selected_calibrated_lower_bound": float(lower),
-        # The frozen calibrator bounds the selected side only.
-        f"calibrated_{side.lower()}_lower_bound": float(lower),
+        **bound,
         "bound_calibrator_id": capture["bound_calibrator_id"],
         "sporting_probability_completed": True,
         "sporting_probability_status": "COMPLETED_HELD_UNCERTIFIED",
@@ -275,7 +288,7 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
         "code": HOLD_CODE,
         "model_status": HOLD_CODE,
         "terminal_label": HOLD_CODE,
-        "blockers": [f"{sport}_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"],
+        "blockers": blockers,
         "global_terminal_authority": "V17_TERMINAL_REDUCER",
         "probability_publishable": False,
         "rank_eligible": False,
