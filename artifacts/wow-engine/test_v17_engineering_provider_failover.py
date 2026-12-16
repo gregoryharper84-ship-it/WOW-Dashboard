@@ -290,6 +290,7 @@ def _gemini_child_fixture(*, conclusion: str = "failure"):
         "title": "NCAAF restoration",
         "body": "Issue text is not routing authority.",
         "state": "OPEN",
+        "labels": [],
     }]
     from engineering_gemini_headless import select_incident
     selection = select_incident(
@@ -323,6 +324,21 @@ def _verify_gemini_child(fixture):
         expected_run_attempt=str(attempt), repository=repository,
         manifest=manifest, issues=issues,
     )
+
+
+def test_gemini_child_cannot_verify_owner_held_incident():
+    fixture = _gemini_child_fixture()
+    module, run, artifacts, receipts, manifest, issues, repository, run_id, attempt = fixture
+    held_issues = [{**issues[0], "labels": [{"name": "needs-owner"}]}]
+    result = module.verify_gemini_worker_completion(
+        run, artifacts, receipts, expected_run_id=str(run_id),
+        expected_run_attempt=str(attempt), repository=repository,
+        manifest=manifest, issues=held_issues,
+    )
+    assert result["status"] == "HELD"
+    assert result["code"] == "GEMINI_CHILD_INCIDENT_NOT_CURRENTLY_OPEN"
+    assert result["fallback_eligible"] is False
+    assert result["can_execute"] is False
 
 
 def test_gemini_child_failure_requires_exact_run_artifact_and_open_issue_lease():

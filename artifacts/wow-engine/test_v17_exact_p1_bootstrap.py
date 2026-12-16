@@ -126,7 +126,7 @@ def test_worker_route_shell_execution_is_fail_closed(
     # production STANDARD fence. P0 and P1 keys are disjoint for the legacy
     # routing cases, so the new fence must not mask pre-existing lease errors.
     governed = [
-        {**row, "state": "OPEN",
+        {**row, "state": "OPEN", "labels": [], "labels_verified": True,
          "conflict_keys": (["TEST_P0_PRODUCTION"] if row["severity"] == "P0"
                            else ["TEST_P1_STANDARD"])}
         for row in records

@@ -26,9 +26,9 @@ def _manifest():
 
 def test_build_queue_uses_github_open_state_and_preserves_stream_metadata():
     issues = [
-        {"number": 502, "title": "restore", "state": "OPEN", "updatedAt": "2026-10-02T00:00:00Z"},
+        {"number": 502, "title": "restore", "state": "OPEN", "labels": [], "updatedAt": "2026-10-02T00:00:00Z"},
         {"number": 960, "title": "closed", "state": "CLOSED", "updatedAt": "2026-10-02T00:00:00Z"},
-        {"number": 1135, "title": "accelerate", "state": "OPEN", "updatedAt": "2026-10-02T00:00:00Z"},
+        {"number": 1135, "title": "accelerate", "state": "OPEN", "labels": [], "updatedAt": "2026-10-02T00:00:00Z"},
     ]
     queue = build_queue(_manifest(), issues)
     assert [row["incident_id"] for row in queue["records"]] == ["502", "1135"]
@@ -72,10 +72,10 @@ def test_repo_manifest_prioritizes_current_llp_restoration_incidents():
     path = Path(__file__).parents[1] / "v17" / "engineering_dispatch_manifest.json"
     manifest = json.loads(path.read_text())
     issues = [
-        {"number": 1388, "title": "runtime memory stability", "state": "OPEN", "updatedAt": "2026-10-07T02:00:00Z"},
-        {"number": 1313, "title": "full slate acceptance", "state": "OPEN", "updatedAt": "2026-10-07T01:30:00Z"},
-        {"number": 502, "title": "interactive user journey", "state": "OPEN", "updatedAt": "2026-10-07T01:00:00Z"},
-        {"number": 1247, "title": "stale unmanifested issue", "state": "OPEN", "updatedAt": "2026-10-07T02:10:00Z"},
+        {"number": 1388, "title": "runtime memory stability", "state": "OPEN", "labels": [], "updatedAt": "2026-10-07T02:00:00Z"},
+        {"number": 1313, "title": "full slate acceptance", "state": "OPEN", "labels": [], "updatedAt": "2026-10-07T01:30:00Z"},
+        {"number": 502, "title": "interactive user journey", "state": "OPEN", "labels": [], "updatedAt": "2026-10-07T01:00:00Z"},
+        {"number": 1247, "title": "stale unmanifested issue", "state": "OPEN", "labels": [], "updatedAt": "2026-10-07T02:10:00Z"},
     ]
     queue = build_queue(manifest, issues)
     decision = select_dual_stream_work(queue["records"])
@@ -111,7 +111,7 @@ def test_all_manifested_active_p0_incidents_are_in_rapid_lane():
         assert by_id[issue_id]["lease_group"] == "P0_LLP_RESTORE"
 
     issues = [
-        {"number": issue_id, "title": f"P0 {issue_id}", "state": "OPEN", "updatedAt": "2026-10-07T02:00:00Z"}
+        {"number": issue_id, "title": f"P0 {issue_id}", "state": "OPEN", "labels": [], "updatedAt": "2026-10-07T02:00:00Z"}
         for issue_id in sorted(active)
     ]
     queue = build_queue(manifest, issues)
@@ -148,12 +148,12 @@ def test_cross_sport_restoration_incidents_are_admitted_and_serialized():
     assert manifest["can_execute"] is False
 
     issues = [
-        {"number": 1388, "title": "runtime memory", "state": "OPEN", "updatedAt": "2026-10-16T18:00:00Z"},
-        {"number": 823, "title": "full-slate moneyline", "state": "OPEN", "updatedAt": "2026-10-16T19:00:00Z"},
-        {"number": 1806, "title": "publication proof", "state": "OPEN", "updatedAt": "2026-10-16T20:00:00Z"},
-        {"number": 1812, "title": "owner identity draft", "state": "OPEN", "updatedAt": "2026-10-16T21:00:00Z"},
-        {"number": 1822, "title": "owner publication draft", "state": "OPEN", "updatedAt": "2026-10-16T22:00:00Z"},
-        {"number": 1824, "title": "owner combined test draft", "state": "OPEN", "updatedAt": "2026-10-16T23:00:00Z"},
+        {"number": 1388, "title": "runtime memory", "state": "OPEN", "labels": [], "updatedAt": "2026-10-16T18:00:00Z"},
+        {"number": 823, "title": "full-slate moneyline", "state": "OPEN", "labels": [], "updatedAt": "2026-10-16T19:00:00Z"},
+        {"number": 1806, "title": "publication proof", "state": "OPEN", "labels": [], "updatedAt": "2026-10-16T20:00:00Z"},
+        {"number": 1812, "title": "owner identity draft", "state": "OPEN", "labels": [], "updatedAt": "2026-10-16T21:00:00Z"},
+        {"number": 1822, "title": "owner publication draft", "state": "OPEN", "labels": [], "updatedAt": "2026-10-16T22:00:00Z"},
+        {"number": 1824, "title": "owner combined test draft", "state": "OPEN", "labels": [], "updatedAt": "2026-10-16T23:00:00Z"},
     ]
     queue = build_queue(manifest, issues)
     assert [row["incident_id"] for row in queue["records"]] == ["1388", "823", "1806"]
