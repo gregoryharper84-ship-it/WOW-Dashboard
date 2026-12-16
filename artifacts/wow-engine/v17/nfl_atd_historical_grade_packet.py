@@ -13,6 +13,8 @@ from hashlib import sha256
 import json
 from typing import Any, Mapping, Sequence
 
+from v17.nfl_atd_historical_source_binding import SOURCE_REGISTRY
+
 CAN_EXECUTE = False
 COHORT = "NFL_ATD_2026_W06_HISTORICAL_EXACT10_V1"
 PINNED = {
@@ -27,10 +29,12 @@ PINNED = {
  "77cb462e-1b79-5a96-bf7b-1868aa56fdb0": ("2026_06_CHI_ATL","Kalif Raymond","LESS"),
  "e8a785a7-51ca-56e0-b7ef-cf20143628eb": ("2026_06_CHI_ATL","Kalif Raymond","MORE"),
 }
+# Packet sources must stay identical to the pinned binding registry.
 SOURCES = {
- "2026_06_CAR_PHI":"https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf",
+ "2026_06_CAR_PHI":"https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf",
  "2026_06_CHI_ATL":"https://static.www.nfl.com/image/upload/v1792409927/gamecenter/aab577eb-4feb-11f1-abca-2c54536568a9.pdf",
 }
+assert SOURCES == SOURCE_REGISTRY, "NFL_ATD_PACKET_SOURCES_MUST_MATCH_BINDING_REGISTRY"
 
 class HistoricalGradeHold(ValueError):
     pass

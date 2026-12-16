@@ -324,19 +324,25 @@ def test_secret_change_request_requires_exact_main_workflow_identity(manifest):
         )
 
 
-def test_secret_sync_workflow_archives_request_before_controller_dispatch():
+def test_secret_sync_workflow_archives_request_before_the_single_writer_dispatch():
     workflow = (REPO_ROOT / ".github/workflows/wow-v17-secret-sync.yml").read_text(encoding="utf-8")
 
     assert "actions: write" in workflow
     assert "--release-request-file" in workflow
     artifact_step = workflow.index("Persist typed secret-change release request")
-    dispatch_step = workflow.index("Dispatch protected Render release controller")
+    dispatch_step = workflow.index("Dispatch governed Render redeploy for the secret change")
     assert artifact_step < dispatch_step
     assert "if: always() && steps.release-request.outputs.release_request == 'true'" in workflow
     assert "if: always() && steps.release-request.outputs.release_request == 'true' && steps.persist-request.outcome == 'success'" in workflow
     assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in workflow
-    assert "wow-v17-render-production-deploy.yml" in workflow
-    assert "secret_sync_request_run_id" in workflow
+    # The secret-change redeploy goes to the one owner that may write, and it
+    # carries the run identity that the receipt check binds to.
+    assert "gh workflow run wow-v17-required-checks-deploy.yml" in workflow
+    assert "-f force_redeploy=true" in workflow
+    assert '-f secret_sync_run_id="$GITHUB_RUN_ID"' in workflow
+    assert '-f secret_sync_run_attempt="$GITHUB_RUN_ATTEMPT"' in workflow
+    assert '-f secret_sync_sha="$GITHUB_SHA"' in workflow
+    assert "gh workflow run wow-v17-render-production-deploy.yml" not in workflow
     assert "/deploys" not in (REPO_ROOT / "artifacts/wow-engine/v17/secret_sync.py").read_text(
         encoding="utf-8"
     )
@@ -450,3 +456,25 @@ def test_summary_never_contains_secret_values(manifest, tmp_path):
     assert "render-control" not in encoded
     assert summary.as_dict()["secret_values_exposed"] is False
     assert summary.as_dict()["can_execute"] is False
+
+
+
+def test_nonmanual_secret_sync_is_read_only_and_manual_mode_stays_explicit():
+    """A scheduled/push audit must never mutate Render/GitHub under auto-deploy."""
+    workflow = (REPO_ROOT / ".github/workflows/wow-v17-secret-sync.yml").read_text(
+        encoding="utf-8"
+    )
+    reconcile = workflow.split("      - name: Reconcile explicitly owned secrets", 1)[1].split(
+        "      - name: Detect durable secret-change request", 1
+    )[0]
+    assert 'if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then' in reconcile
+    assert 'dry_run="true"' in reconcile
+    assert 'if [ "$dry_run" = "true" ]; then' in reconcile
+    assert 'args+=(--dry-run)' in reconcile
+    assert 'mode="${{ inputs.mode }}"' in reconcile
+    assert 'dry_run="${{ inputs.dry_run }}"' in reconcile
+    # Actual mutation still uses the existing Render autoDeploy fail-closed preflight.
+    code = (REPO_ROOT / "artifacts/wow-engine/v17/secret_sync.py").read_text(
+        encoding="utf-8"
+    )
+    assert "render.assert_auto_deploy_disabled()" in code

@@ -14,6 +14,29 @@
   "source_pr": 1843,
   "active_worker": "EXISTING_AUTHENTICATED_ENGINEERING_WORKER_ONLY",
   "source_module": "v17.amrt_operational_lanes",
+  "operating_loop": {
+    "module": "v17.amrt_operating_loop",
+    "status": "WIRED_INTO_EXISTING_PROTECTED_WORKER_PENDING_LIVE_RUN",
+    "entrypoints": [
+      "admission",
+      "writer_claim",
+      "cycle_evidence_from_ledger",
+      "next_cycle",
+      "bounded_cycle",
+      "production_proof"
+    ],
+    "stages": [
+      "ADMIT", "INVESTIGATE", "REPAIR", "REGRESSION",
+      "REVIEW", "RELEASE", "PRODUCTION_VERIFY", "CLOSURE", "CLOSED"
+    ],
+    "stall_limit": 3,
+    "max_stall_seconds": 21600,
+    "admitted_gateway_incidents": [1021, 2136],
+    "self_approval_forbidden": true,
+    "worker_binding": "v17.amrt_protected_worker_adoption.run_operating_cycle",
+    "handoff_path": "artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json",
+    "closure_authority": "INDEPENDENT_VERIFICATION"
+  },
   "shared_lease_authority": "EXISTING_CONDUCTOR_ATOMIC_INCIDENT_LEASE",
   "receipts_table": "wow_engineering_attempt_receipts",
   "max_provider_attempts": 3,

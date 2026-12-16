@@ -40,6 +40,14 @@ from v17.wnba_composite_auto_hydration import (
     canonical_stat as _canonical_wnba_composite_stat,
     hydrate_wnba_composite_evidence,
 )
+from v17.nba_prop_auto_hydration import (
+    NBAPropHydrationError as _NBAPropHydrationError,
+    NBAPregameSourceTrace,
+    PROVIDER_ID as NBA_PROVIDER,
+    require_nba_prop_pregame_source_rights as _require_nba_prop_source_rights,
+    hydrate_nba_prop_evidence as _hydrate_nba,
+    is_supported_nba_prop_stat as _is_supported_nba_prop_stat,
+)
 import wnba_prop_auto_hydration as _wnba
 from wnba_injury_status import WNBAInjuryStatusError, availability_from_report as _strict_availability
 import nfl_prop_auto_hydration as _nfl
@@ -230,6 +238,8 @@ def provider_for_sport(sport: str, stat_type: Optional[str] = None) -> str:
     normalized_stat = str(stat_type or "").strip().upper()
     if normalized_sport == "WNBA":
         return WNBA_COMPOSITE_PROVIDER if _is_wnba_composite(normalized_stat) else WNBA_PROVIDER
+    if normalized_sport == "NBA":
+        return NBA_PROVIDER if _is_supported_nba_prop_stat(normalized_stat) else UNREGISTERED_PROVIDER
     if normalized_sport == "NFL":
         return NFL_PROVIDER
     if normalized_sport == "MLB" and normalized_stat == MLB_PITCHER_FANTASY_SCORE_STAT:
@@ -322,10 +332,19 @@ def _provider_event_ids(sport: str, role_status: Mapping[str, Any]) -> dict[str,
     if sport == "WNBA":
         value = role_status.get("official_game_id")
         return {"WNBA_OFFICIAL": str(value)} if str(value or "").strip() else {}
+    if sport == "NBA":
+        value = role_status.get("official_game_id")
+        return {"NBA_OFFICIAL": str(value)} if str(value or "").strip() else {}
     if sport == "MLB":
         value = role_status.get("official_game_pk")
         return {"MLB_STATS_API": str(value)} if str(value or "").strip() else {}
     return {}
+
+
+_PARSEABLE_CANONICAL_ALIASES: dict[str, tuple[str, str, str]] = {
+    "MLB": ("MLB:", "MLB_STATS_API", "MLB schedule"),
+    "NBA": ("NBA:", "NBA_OFFICIAL", "NBA CDN schedule"),
+}
 
 
 def _validate_parseable_canonical_alias(
@@ -334,23 +353,26 @@ def _validate_parseable_canonical_alias(
     canonical_event_id: Optional[str],
     provider_event_ids: Mapping[str, str],
 ) -> None:
-    # Daily's MLB canonical identity is explicitly MLB:<gamePk>. That prefix is
-    # safe to reconcile numerically. Opaque WOW NFL ids are deliberately NOT
-    # compared to ESPN ids; ESPN remains an alias only.
-    if sport != "MLB" or not canonical_event_id:
+    # Daily's MLB and NBA canonical identities are explicitly MLB:<gamePk> and
+    # NBA:<gameId>. Those prefixes are safe to reconcile with the official
+    # alias. Opaque WOW NFL ids are deliberately NOT compared to ESPN ids;
+    # ESPN remains an alias only.
+    spec = _PARSEABLE_CANONICAL_ALIASES.get(sport)
+    if spec is None or not canonical_event_id:
         return
+    prefix, provider, source_label = spec
     text = str(canonical_event_id).strip()
-    if not text.upper().startswith("MLB:"):
+    if not text.upper().startswith(prefix):
         return
     suffix = text.split(":", 1)[1].strip()
-    provider_value = str(provider_event_ids.get("MLB_STATS_API") or "").strip()
+    provider_value = str(provider_event_ids.get(provider) or "").strip()
     if suffix and provider_value and suffix != provider_value:
         raise PropAutoHydrationError(
             "PROP_EVENT_IDENTITY_CONFLICT",
-            "canonical MLB event id did not match the official MLB schedule alias",
+            f"canonical {sport} event id did not match the official {source_label} alias",
             detail={
                 "canonical_event_id": text,
-                "provider": "MLB_STATS_API",
+                "provider": provider,
                 "provider_event_id": provider_value,
             },
         )
@@ -497,6 +519,7 @@ def auto_hydrate_prop_evidence(
     source_label: str = "NORMALIZED_PICK_REQUEST",
     opponent: Optional[str] = None,
     canonical_event_id: Optional[str] = None,
+    record_nba_pregame_sources: Optional[Callable[[NBAPregameSourceTrace], None]] = None,
 ) -> dict[str, Any]:
     normalized_sport = str(sport or "").strip().upper()
     normalized_stat = str(stat_type or "").strip().upper()
@@ -538,6 +561,41 @@ def auto_hydrate_prop_evidence(
                 raise PropAutoHydrationError(exc.code, str(exc), detail=exc.detail) from exc
         finally:
             _WNBA_TARGET.reset(token)
+        result = dict(result)
+        result.pop("hydration_provider", None)
+        return _bind_event_identity(
+            result,
+            sport=normalized_sport,
+            canonical_event_id=canonical_event_id,
+            requested_opponent=opponent,
+        )
+
+    if normalized_sport == "NBA":
+        if not _is_supported_nba_prop_stat(normalized_stat):
+            raise PropAutoHydrationError(
+                "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
+                "automatic evidence hydration is not registered for this sport/stat route",
+                detail={
+                    "sport": normalized_sport,
+                    "stat_type": normalized_stat,
+                    "provider": UNREGISTERED_PROVIDER,
+                },
+            )
+        try:
+            _require_nba_prop_source_rights()
+            result = _hydrate_nba(
+                player=player,
+                stat_type=stat_type,
+                event_start_time=event_start_time,
+                http_get=http_get,
+                now=now,
+                source_capture_timestamp=source_capture_timestamp,
+                source_label=source_label,
+                opponent=opponent,
+                record_nba_pregame_sources=record_nba_pregame_sources,
+            )
+        except _NBAPropHydrationError as exc:
+            raise PropAutoHydrationError(exc.code, str(exc), detail=exc.detail) from exc
         result = dict(result)
         result.pop("hydration_provider", None)
         return _bind_event_identity(
@@ -610,6 +668,7 @@ def auto_hydrate_prop_evidence(
 
 
 __all__ = [
+    "NBA_PROVIDER",
     "NFL_PROVIDER",
     "UNREGISTERED_PROVIDER",
     "WNBA_PROVIDER",

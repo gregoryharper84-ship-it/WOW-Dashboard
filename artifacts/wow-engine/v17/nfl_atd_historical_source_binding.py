@@ -15,7 +15,7 @@ from v17.nfl_atd_official_settlement_proposals import propose_official_nfl_atd
 CAN_EXECUTE = False
 MAX_PDF_BYTES = 3_000_000
 SOURCE_REGISTRY = {
-    "2026_06_CAR_PHI":"https://www.nflgsis.com/2026/REG/06/60264/Gamebook.pdf",
+    "2026_06_CAR_PHI":"https://static.www.nfl.com/image/upload/v1792409923/gamecenter/aab588fe-4feb-11f1-abca-2c54536568a9.pdf",
     "2026_06_CHI_ATL":"https://static.www.nfl.com/image/upload/v1792409927/gamecenter/aab577eb-4feb-11f1-abca-2c54536568a9.pdf",
 }
 

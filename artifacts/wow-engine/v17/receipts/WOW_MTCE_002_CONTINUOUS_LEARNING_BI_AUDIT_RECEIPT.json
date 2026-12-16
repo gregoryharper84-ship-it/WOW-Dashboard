@@ -1,0 +1,44 @@
+{
+  "kind": "WOW_MTCE_002_CONTINUOUS_LEARNING_BI_AUDIT_RECEIPT",
+  "issue": 2164,
+  "probed_at_utc": "2026-12-05T22:43:16.951161+00:00",
+  "source_head_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "can_execute": false,
+  "automatic_promotion": false,
+  "auto_parameter_adoption": false,
+  "blanket_calibration_replacement": false,
+  "comments_audited": [
+    {
+      "id": 7446254907,
+      "title": "MTCE-LEARN-002 direction-twin refresh inflation",
+      "class": "HISTORICAL_REVIEW_AUDIT"
+    },
+    {
+      "id": 7446449193,
+      "title": "MTCE-LEARN-003 NFL anytime-TD calibration damage",
+      "class": "HISTORICAL_REVIEW_AUDIT"
+    },
+    {
+      "id": 7446514580,
+      "title": "MTCE-LEARN-004 cross-route Phase-A counterexamples",
+      "class": "HISTORICAL_REVIEW_AUDIT"
+    },
+    {
+      "id": 7446694382,
+      "title": "MTCE-RESEARCH-001 validation-ledger coverage inventory",
+      "class": "HISTORICAL_RESEARCH_INVENTORY"
+    },
+    {
+      "id": 7446698394,
+      "title": "MTCE-LEARN-005 MLB cross-route calibration audit",
+      "class": "HISTORICAL_REVIEW_AUDIT"
+    }
+  ],
+  "genuine_challenger_evals_separated": true,
+  "challenger_runtime_recommendation": "SHADOW_ONLY_NO_APPROVED_POLICY",
+  "approved_promotion_policy": null,
+  "dedupe_policy": "Preserve originals; provisional theses may dedupe for stats only",
+  "status": "AUDITED_NO_PROMOTION",
+  "owner": "#2164 / human review before any promotion",
+  "receipt_sha256": "df1774c0f73b345e9402984756279be9bc7c177b712e66b770c9b5a24938be48"
+}

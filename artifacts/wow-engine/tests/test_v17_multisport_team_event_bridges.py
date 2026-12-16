@@ -241,98 +241,69 @@ def test_soccer_history_backed_calibration_preserves_three_state_sum():
     assert validate_governed_scoring_package(calibrated).status == PASS
 
 
+@pytest.mark.usefixtures("clean_multisport_team_event_install")
 def test_exact_runtime_registration_remains_uncertified_without_fitted_artifact_receipt():
-    previous_registry = dict(bridge_runtime.TEAM_EVENT_BRIDGES)
-    previous_installed = multisport_bridges._INSTALLED
-    try:
-        multisport_bridges._INSTALLED = False
-        for sport in multisport_bridges.BRIDGE_SCORERS:
-            bridge_runtime.TEAM_EVENT_BRIDGES.pop(sport, None)
+    receipt = multisport_bridges.install_multisport_team_event_bridges()
+    assert receipt["status"] == "INSTALLED"
+    assert receipt["calibration_required"] is True
+    assert receipt["can_execute"] is False
+    assert set(receipt["registered_sports"]) == {"WNBA", "NHL", "SOCCER", "TENNIS", "MMA"}
 
-        receipt = multisport_bridges.install_multisport_team_event_bridges()
-        assert receipt["status"] == "INSTALLED"
-        assert receipt["calibration_required"] is True
-        assert receipt["can_execute"] is False
-        assert set(receipt["registered_sports"]) == {"WNBA", "NHL", "SOCCER", "TENNIS", "MMA"}
-
-        health = bridge_runtime.team_event_bridge_health()
-        for sport in ("WNBA", "NHL", "SOCCER", "TENNIS", "MMA"):
-            status, certification_id = certification_state(sport, registered=True)
-            assert status == CANDIDATE_REGISTERED_UNCERTIFIED
-            assert certification_id is None
-            assert health[sport]["registered_capability"] is True
-            assert health[sport]["certification_status"] == CANDIDATE_REGISTERED_UNCERTIFIED
-            assert health[sport]["certification_id"] is None
-            assert health[sport]["scorer_resolvable"] is True
-            assert health[sport]["model_artifact_present"] is False
-            assert health[sport]["can_execute"] is False
-            assert sport not in CERTIFIED_TEAM_EVENT_SPORTS
-    finally:
-        bridge_runtime.TEAM_EVENT_BRIDGES.clear()
-        bridge_runtime.TEAM_EVENT_BRIDGES.update(previous_registry)
-        multisport_bridges._INSTALLED = previous_installed
+    health = bridge_runtime.team_event_bridge_health()
+    for sport in ("WNBA", "NHL", "SOCCER", "TENNIS", "MMA"):
+        status, certification_id = certification_state(sport, registered=True)
+        assert status == CANDIDATE_REGISTERED_UNCERTIFIED
+        assert certification_id is None
+        assert health[sport]["registered_capability"] is True
+        assert health[sport]["certification_status"] == CANDIDATE_REGISTERED_UNCERTIFIED
+        assert health[sport]["certification_id"] is None
+        assert health[sport]["scorer_resolvable"] is True
+        assert health[sport]["model_artifact_present"] is False
+        assert health[sport]["can_execute"] is False
+        assert sport not in CERTIFIED_TEAM_EVENT_SPORTS
 
 
+@pytest.mark.usefixtures("clean_multisport_team_event_install")
 def test_governance_requires_fitted_artifact_certification_not_registration_plus_calibration():
-    previous_registry = dict(bridge_runtime.TEAM_EVENT_BRIDGES)
-    previous_installed = multisport_bridges._INSTALLED
-    try:
-        multisport_bridges._INSTALLED = False
-        for sport in multisport_bridges.BRIDGE_SCORERS:
-            bridge_runtime.TEAM_EVENT_BRIDGES.pop(sport, None)
+    request = _req("WNBA")
+    raw = score_wnba_team_event(request)
+    before = reduce_multisport_team_event(request, raw)
+    assert before["status"] == "HOLD"
+    assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in before["blockers"]
+    assert "CALIBRATION_HISTORY_NOT_PROVEN" in before["blockers"]
 
-        request = _req("WNBA")
-        raw = score_wnba_team_event(request)
-        before = reduce_multisport_team_event(request, raw)
-        assert before["status"] == "HOLD"
-        assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in before["blockers"]
-        assert "CALIBRATION_HISTORY_NOT_PROVEN" in before["blockers"]
+    multisport_bridges.install_multisport_team_event_bridges()
+    still_uncalibrated = reduce_multisport_team_event(request, raw)
+    assert still_uncalibrated["status"] == "HOLD"
+    assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in still_uncalibrated["blockers"]
+    assert "CALIBRATION_HISTORY_NOT_PROVEN" in still_uncalibrated["blockers"]
 
-        multisport_bridges.install_multisport_team_event_bridges()
-        still_uncalibrated = reduce_multisport_team_event(request, raw)
-        assert still_uncalibrated["status"] == "HOLD"
-        assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in still_uncalibrated["blockers"]
-        assert "CALIBRATION_HISTORY_NOT_PROVEN" in still_uncalibrated["blockers"]
-
-        calibrated = multisport_bridges._apply_governed_calibration(request, raw)
-        after = reduce_multisport_team_event(request, calibrated)
-        assert after["status"] == "HOLD"
-        assert after["terminal_label"] == MODEL_QUALIFIED_HOLD
-        assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in after["blockers"]
-        assert "CALIBRATION_HISTORY_NOT_PROVEN" not in after["blockers"]
-        assert after["probability_publishable"] is False
-        assert after["rank_eligible"] is False
-        assert after["can_execute"] is False
-    finally:
-        bridge_runtime.TEAM_EVENT_BRIDGES.clear()
-        bridge_runtime.TEAM_EVENT_BRIDGES.update(previous_registry)
-        multisport_bridges._INSTALLED = previous_installed
+    calibrated = multisport_bridges._apply_governed_calibration(request, raw)
+    after = reduce_multisport_team_event(request, calibrated)
+    assert after["status"] == "HOLD"
+    assert after["terminal_label"] == MODEL_QUALIFIED_HOLD
+    assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in after["blockers"]
+    assert "CALIBRATION_HISTORY_NOT_PROVEN" not in after["blockers"]
+    assert after["probability_publishable"] is False
+    assert after["rank_eligible"] is False
+    assert after["can_execute"] is False
 
 
+@pytest.mark.usefixtures("clean_multisport_team_event_install")
 def test_full_wnba_bridge_stays_hold_without_fitted_artifact_certification(monkeypatch):
-    previous_registry = dict(bridge_runtime.TEAM_EVENT_BRIDGES)
-    previous_installed = multisport_bridges._INSTALLED
-    try:
-        multisport_bridges._INSTALLED = False
-        for sport in multisport_bridges.BRIDGE_SCORERS:
-            bridge_runtime.TEAM_EVENT_BRIDGES.pop(sport, None)
-        multisport_bridges.install_multisport_team_event_bridges()
-        monkeypatch.setattr(
-            base_runtime,
-            "_run_mandatory_scout_research",
-            lambda req: {"status": "PASS", "research_run_id": req.research_run_id, "can_execute": False},
-        )
-        result = multisport_bridges.score_wnba_team_event_request(
-            _req("WNBA"), event_api=None
-        )
-        assert result["terminal_label"] == MODEL_QUALIFIED_HOLD
-        assert result["probability_publishable"] is False
-        assert result["rank_eligible"] is False
-        assert result["official_publication_guard"]["official_publication_allowed"] is False
-        assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in result["blockers"]
-        assert result["calibration_history_present"] is True
-        assert result["can_execute"] is False
-    finally:
-        bridge_runtime.TEAM_EVENT_BRIDGES.clear()
-        bridge_runtime.TEAM_EVENT_BRIDGES.update(previous_registry)
-        multisport_bridges._INSTALLED = previous_installed
+    multisport_bridges.install_multisport_team_event_bridges()
+    monkeypatch.setattr(
+        base_runtime,
+        "_run_mandatory_scout_research",
+        lambda req: {"status": "PASS", "research_run_id": req.research_run_id, "can_execute": False},
+    )
+    result = multisport_bridges.score_wnba_team_event_request(
+        _req("WNBA"), event_api=None
+    )
+    assert result["terminal_label"] == MODEL_QUALIFIED_HOLD
+    assert result["probability_publishable"] is False
+    assert result["rank_eligible"] is False
+    assert result["official_publication_guard"]["official_publication_allowed"] is False
+    assert "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED" in result["blockers"]
+    assert result["calibration_history_present"] is True
+    assert result["can_execute"] is False

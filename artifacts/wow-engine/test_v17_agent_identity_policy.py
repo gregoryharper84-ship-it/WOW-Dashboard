@@ -596,3 +596,259 @@ def test_missing_native_claude_owner_rule_fails_closed(missing_path):
     owner['codeowners'] = owner['codeowners'].replace(f'/.claude/ @{OWNER}\n', '')
     findings = run(owner)['findings']
     assert f'PROTECTION_CODEOWNERS_UNCOVERED:{missing_path}' in findings
+
+
+# --- Trust-root closure must not walk through test files (2026-11-25) ------------
+# A governance workflow that *runs* a test file does not make the code under test
+# a gate. Walking imports from named test files made 219 sport/model modules
+# (NCAAF/NHL maintenance, specialists, calibration) owner-approval roots.
+
+def _closure_repo(tmp_path):
+    wf = tmp_path / ".github/workflows"
+    wf.mkdir(parents=True)
+    for declared in m.DECLARED_TRUST_ROOT_PATHS:
+        if declared.startswith(".github/workflows/"):
+            (tmp_path / declared).write_text("on: push\n")
+    (wf / "wow-v17-existing-pr-governance-review.yml").write_text(
+        "run: verify --bootstrap TRUST_ROOT_BOOTSTRAP\n")
+    (wf / "wow-v17-change-impact-gate.yml").write_text(
+        "run: |\n"
+        "  python artifacts/wow-engine/v17/gate_tool.py\n"
+        "  python -m pytest -q artifacts/wow-engine/test_gate_suite.py\n")
+    v17 = tmp_path / "artifacts/wow-engine/v17"
+    v17.mkdir(parents=True)
+    (v17 / "gate_tool.py").write_text("from v17.gate_helper import X\n")
+    (v17 / "gate_helper.py").write_text("X = 1\n")
+    (v17 / "sport_model.py").write_text("import v17.sport_math\n")
+    (v17 / "sport_math.py").write_text("Y = 2\n")
+    (tmp_path / "artifacts/wow-engine/test_gate_suite.py").write_text(
+        "from v17.sport_model import *\nfrom v17.gate_helper import X\n")
+    return tmp_path
+
+
+def test_trust_root_closure_does_not_follow_imports_of_test_files(tmp_path):
+    roots = set(m.governance_trust_roots(_closure_repo(tmp_path)))
+    assert roots == {
+        "artifacts/wow-engine/v17/gate_tool.py",
+        "artifacts/wow-engine/v17/gate_helper.py",
+    }, roots
+
+
+def test_declared_security_roots_stay_protected_without_a_workflow_reference(tmp_path):
+    repo = _closure_repo(tmp_path)
+    for path in m.DECLARED_SECURITY_TRUST_ROOTS:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("TOKEN_CHECK = True\n")
+    roots = set(m.governance_trust_roots(repo))
+    assert set(m.DECLARED_SECURITY_TRUST_ROOTS) <= roots
+    assert "artifacts/wow-engine/v17/sport_model.py" not in roots
+
+
+def test_live_trust_roots_keep_gate_code_and_drop_sport_model_code():
+    gov = set(m.governance_trust_roots(ROOT))
+    for path in (
+        "artifacts/wow-engine/v17/ncaaf_model_maintenance.py",
+        "artifacts/wow-engine/v17/nhl_model_maintenance.py",
+        "artifacts/wow-engine/v17/first_six_open_data_maintenance.py",
+        "artifacts/wow-engine/v17/basketball_specialist_pipeline.py",
+        "artifacts/wow-engine/v17/slip_research_preflight.py",
+    ):
+        assert path not in gov, path
+    for path in (
+        "artifacts/wow-engine/v17/agent_identity_policy.py",
+        "artifacts/wow-engine/v17/independent_release_checks.py",
+        "artifacts/wow-engine/v17/engineering_effectiveness.py",
+        "artifacts/wow-engine/v17/governance_dispatcher.py",
+        ".github/scripts/independent_source_review_receipt.py",
+        "artifacts/wow-engine/github_actions_oidc.py",
+        "artifacts/wow-engine/mcp_acceptance_auth.py",
+    ):
+        assert path in gov, path
+
+
+def test_shared_retry_delay_honors_headers_and_refuses_unsafe_waits():
+    subject = _load()
+    import github_read_backoff
+
+    assert subject.retry_delay({"retry-after": "7"}) == 7.0
+    # A wait over the shared cap is refused, never clamped into an early retry.
+    assert subject.retry_delay({"retry-after": "9999"}) is None
+    # No usable header evidence means no retry: the caller keeps its typed failure.
+    assert subject.retry_delay({}) is None
+    assert subject.retry_delay({"retry-after": "0"}) == github_read_backoff.DEFAULT_MINIMUM_DELAY_SECONDS
+    assert subject.retry_delay({"retry-after": "-5"}) is None
+    assert subject.retry_delay({"retry-after": "junk"}) is None
+    # Unbounded limits would defeat the one shared bound, so they are refused.
+    assert subject.retry_delay({"retry-after": "7"}, max_sleep_seconds=float("inf")) is None
+    assert subject.retry_delay({"retry-after": "7"}, remaining_budget_seconds=float("inf")) is None
+    assert subject.retry_delay({"retry-after": "7"}, remaining_budget_seconds=7.0) is None
+
+
+def test_shared_retry_delay_reads_the_reset_header():
+    subject = _load()
+    import github_read_backoff
+
+    clock = datetime.fromtimestamp(1000, timezone.utc)
+    headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"}
+    assert subject.retry_delay(headers, now=clock) == 100.0
+    stale = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "900"}
+    assert subject.retry_delay(stale, now=clock) == github_read_backoff.DEFAULT_MINIMUM_DELAY_SECONDS
+    malformed = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "junk"}
+    assert subject.retry_delay(malformed, now=clock) is None
+    not_a_number = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "nan"}
+    assert subject.retry_delay(not_a_number, now=clock) is None
+    # Header parsing belongs to the shared decision, not to each lane.
+    mixed_case = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1100"}
+    assert subject.retry_delay(mixed_case, now=clock) == 100.0
+
+
+class _Proc:
+    def __init__(self, stdout: str) -> None:
+        self.stdout = stdout
+
+
+def test_gh_fetch_retries_a_rate_limit_then_succeeds(monkeypatch):
+    subject = _load()
+    responses = [
+        "HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}",
+        "HTTP/2.0 200 OK\n\n{\"ok\": true}",
+    ]
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        index = min(calls["n"], len(responses) - 1)
+        calls["n"] += 1
+        return _Proc(responses[index])
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/1") == (200, {"ok": True})
+    assert calls["n"] == 2
+    assert sleeps == [1.0]
+
+
+def test_gh_fetch_returns_typed_failure_after_bounded_retries(monkeypatch):
+    subject = _load()
+    body = "HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}"
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc(body)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/1") == (403, {"message": "API rate limit exceeded"})
+    assert calls["n"] == subject.DEFAULT_MAX_ATTEMPTS
+    assert len(sleeps) == subject.DEFAULT_MAX_ATTEMPTS - 1
+
+
+def test_gh_fetch_does_not_retry_an_unusable_or_over_limit_wait(monkeypatch):
+    subject = _load()
+    for stdout in (
+        "HTTP/2.0 403 Forbidden\nRetry-After: 9999\n\n{\"message\": \"API rate limit exceeded\"}",
+        "HTTP/2.0 429 Too Many Requests\n\n{\"message\": \"API rate limit exceeded\"}",
+    ):
+        calls = {"n": 0}
+
+        def fake_run(*_args, **_kwargs):
+            calls["n"] += 1
+            return _Proc(stdout)
+
+        sleeps: list[float] = []
+        monkeypatch.setattr(subject.subprocess, "run", fake_run)
+        monkeypatch.setattr(subject.time, "sleep", sleeps.append)
+        assert subject.gh_fetch("repos/o/r/pulls/1")[0] in (403, 429)
+        assert calls["n"] == 1
+        assert sleeps == []
+
+
+def test_gh_fetch_stops_when_the_shared_budget_cannot_hold_the_wait(monkeypatch):
+    subject = _load()
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc("HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}")
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject, "DEFAULT_TOTAL_BUDGET_SECONDS", 0.5)
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", sleeps.append)
+    assert subject.gh_fetch("repos/o/r/pulls/1")[0] == 403
+    assert calls["n"] == 1
+    assert sleeps == []
+
+
+def test_gh_fetch_waits_through_the_shared_decision(monkeypatch):
+    subject = _load()
+    responses = [
+        "HTTP/2.0 403 Forbidden\nRetry-After: 7\n\n{\"message\": \"API rate limit exceeded\"}",
+        "HTTP/2.0 200 OK\n\n{\"ok\": true}",
+    ]
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        index = min(calls["n"], len(responses) - 1)
+        calls["n"] += 1
+        return _Proc(responses[index])
+
+    seen: dict[str, object] = {}
+
+    def fake_delay(headers, **kwargs):
+        seen["headers"] = headers
+        seen.update(kwargs)
+        return 3.0
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject, "retry_delay", fake_delay)
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", sleeps.append)
+    assert subject.gh_fetch("repos/o/r/pulls/1") == (200, {"ok": True})
+    assert sleeps == [3.0]
+    assert seen["headers"]["retry-after"] == "7"
+    assert seen["max_sleep_seconds"] == subject.DEFAULT_MAX_SLEEP_SECONDS
+    assert 0 < seen["remaining_budget_seconds"] <= subject.DEFAULT_TOTAL_BUDGET_SECONDS
+
+
+def test_both_read_lanes_share_the_one_delay_decision():
+    subject = _load()
+    import github_read_backoff
+
+    assert subject.retry_delay is github_read_backoff.retry_delay
+    assert subject.DEFAULT_MAX_ATTEMPTS == github_read_backoff.DEFAULT_MAX_ATTEMPTS
+
+
+def test_gh_fetch_classifies_through_the_shared_helper(monkeypatch):
+    subject = _load()
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc("HTTP/2.0 403 Forbidden\nRetry-After: 1\n\n{\"message\": \"API rate limit exceeded\"}")
+
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject, "is_rate_limit_response", lambda *_a, **_k: False)
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/1")[0] == 403
+    assert calls["n"] == 1
+    assert sleeps == []
+
+
+def test_gh_fetch_does_not_retry_other_failures(monkeypatch):
+    subject = _load()
+    calls = {"n": 0}
+
+    def fake_run(*_args, **_kwargs):
+        calls["n"] += 1
+        return _Proc("HTTP/2.0 404 Not Found\n\n{\"message\": \"Not Found\"}")
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(subject.subprocess, "run", fake_run)
+    monkeypatch.setattr(subject.time, "sleep", lambda seconds: sleeps.append(seconds))
+    assert subject.gh_fetch("repos/o/r/pulls/999") == (404, {"message": "Not Found"})
+    assert calls["n"] == 1
+    assert sleeps == []

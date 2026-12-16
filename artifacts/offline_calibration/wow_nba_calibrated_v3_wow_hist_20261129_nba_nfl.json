@@ -1,0 +1,827 @@
+{
+  "schema_version": "wow_offline_calibration_v3",
+  "sport": "nba",
+  "source_run_id": "wow_hist_20261129_nba_nfl",
+  "source_parquet_sha256": "f9f1b588ae0288c6d01dfe4ac025a37b705c954202b70200e7afdba209112796",
+  "trained_seasons": [
+    "24/25",
+    "25/26"
+  ],
+  "holdout_season": "26/27",
+  "generated_at_utc": "2026-11-29T22:39:57.550271+00:00",
+  "can_execute": false,
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "certified_candidate_markets": [
+    "player-assists",
+    "player-blocks",
+    "player-points",
+    "player-rebounds",
+    "player-steals",
+    "player-threes",
+    "player-turnovers",
+    "pts-ast",
+    "pts-reb",
+    "pts-reb-ast",
+    "reb-ast"
+  ],
+  "markets": {
+    "player-assists": {
+      "market": "player-assists",
+      "distribution": "ridge_nb2",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "opp_overall_def_edge",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 32.90345,
+      "intercept": 2.75419,
+      "std_coefs": {
+        "prior_5g_avg": 0.39749,
+        "prior_10g_avg": 1.29209,
+        "prior_5g_minutes": 0.00397,
+        "prior_5g_fga": 0.19108,
+        "is_home": 0.02875,
+        "opp_overall_def_edge": 0.17302,
+        "pm_zone_edge": 0.00652
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 2.74962,
+        "prior_10g_avg": 2.71725,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "opp_overall_def_edge": -0.00318,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 2.07869,
+        "prior_10g_avg": 1.99758,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "opp_overall_def_edge": 0.59441,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 2.2,
+        "prior_10g_avg": 2.1,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "opp_overall_def_edge": 0.03448,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.086725,
+      "mean_sigma_val": 1.7535,
+      "holdout_metrics": {
+        "model_rmse": 1.9086,
+        "baseline_rmse": 1.9383,
+        "rmse_improvement_pct": 1.53,
+        "model_mae": 1.4232,
+        "baseline_mae": 1.4364,
+        "within_1sd_coverage": 0.6682,
+        "theo_1sd_coverage": 0.6955,
+        "brier_score": 0.2409,
+        "baseline_brier": 0.24752,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-blocks": {
+      "market": "player-blocks",
+      "distribution": "ridge_nb2",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 0.01,
+      "intercept": 0.49364,
+      "std_coefs": {
+        "prior_5g_avg": 0.0215,
+        "prior_10g_avg": 0.32371,
+        "prior_5g_minutes": 0.01657,
+        "prior_5g_fga": -0.002,
+        "is_home": 0.01409,
+        "pm_zone_edge": 0.03081
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 0.49692,
+        "prior_10g_avg": 0.49368,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 0.53016,
+        "prior_10g_avg": 0.4774,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 0.4,
+        "prior_10g_avg": 0.4,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.261651,
+      "mean_sigma_val": 0.7157,
+      "holdout_metrics": {
+        "model_rmse": 0.7533,
+        "baseline_rmse": 0.7701,
+        "rmse_improvement_pct": 2.17,
+        "model_mae": 0.5554,
+        "baseline_mae": 0.5383,
+        "within_1sd_coverage": 0.8386,
+        "theo_1sd_coverage": 0.8326,
+        "brier_score": 0.19176,
+        "baseline_brier": 0.202,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-fta": {
+      "market": "player-fta",
+      "distribution": "ridge_nb2",
+      "status": "HOLD_FAILED_GATE",
+      "gate_passed": false,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 0.01,
+      "intercept": 2.32553,
+      "std_coefs": {
+        "prior_5g_avg": 0.1812,
+        "prior_10g_avg": 1.201,
+        "prior_5g_minutes": -0.04973,
+        "prior_5g_fga": 0.43495,
+        "is_home": 0.02226,
+        "pm_zone_edge": 0.06693
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 2.33492,
+        "prior_10g_avg": 2.32383,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 2.09132,
+        "prior_10g_avg": 1.98589,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 1.8,
+        "prior_10g_avg": 1.71429,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.367266,
+      "mean_sigma_val": 2.0932,
+      "holdout_metrics": {
+        "model_rmse": 2.3507,
+        "baseline_rmse": 2.4095,
+        "rmse_improvement_pct": 2.44,
+        "model_mae": 1.7413,
+        "baseline_mae": 1.7689,
+        "within_1sd_coverage": 0.6825,
+        "theo_1sd_coverage": 0.7513,
+        "brier_score": 0.23742,
+        "baseline_brier": 0.2356,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-points": {
+      "market": "player-points",
+      "distribution": "ridge_gamma",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "opp_overall_def_edge",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 20.4336,
+      "intercept": 11.85738,
+      "std_coefs": {
+        "prior_5g_avg": -0.23518,
+        "prior_10g_avg": 4.16408,
+        "prior_5g_minutes": 0.31009,
+        "prior_5g_fga": 1.82805,
+        "is_home": 0.09181,
+        "opp_overall_def_edge": 0.2573,
+        "pm_zone_edge": 0.2662
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 11.85449,
+        "prior_10g_avg": 11.73114,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "opp_overall_def_edge": -0.00154,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 6.80598,
+        "prior_10g_avg": 6.61626,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "opp_overall_def_edge": 0.27542,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 10.4,
+        "prior_10g_avg": 10.3,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "opp_overall_def_edge": 0.04433,
+        "pm_zone_edge": -0.01076
+      },
+      "var_b0": 9.67589,
+      "var_b1": 2.50274,
+      "var_floor": 1.32462,
+      "mean_sigma_val": 6.0979,
+      "holdout_metrics": {
+        "model_rmse": 6.1825,
+        "baseline_rmse": 6.274,
+        "rmse_improvement_pct": 1.46,
+        "model_mae": 4.8103,
+        "baseline_mae": 4.8433,
+        "within_1sd_coverage": 0.6986,
+        "theo_1sd_coverage": 0.7353,
+        "brier_score": 0.24788,
+        "baseline_brier": 0.24914,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-rebounds": {
+      "market": "player-rebounds",
+      "distribution": "ridge_nb2",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "opp_overall_def_edge",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 12.68961,
+      "intercept": 4.46704,
+      "std_coefs": {
+        "prior_5g_avg": 0.44575,
+        "prior_10g_avg": 1.70866,
+        "prior_5g_minutes": 0.05622,
+        "prior_5g_fga": -0.01316,
+        "is_home": 0.00557,
+        "opp_overall_def_edge": 0.19602,
+        "pm_zone_edge": 0.02304
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 4.49142,
+        "prior_10g_avg": 4.44674,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "opp_overall_def_edge": -0.00485,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 2.5655,
+        "prior_10g_avg": 2.46134,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "opp_overall_def_edge": 0.59936,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 4.0,
+        "prior_10g_avg": 3.9,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "opp_overall_def_edge": -0.03448,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.095719,
+      "mean_sigma_val": 2.4622,
+      "holdout_metrics": {
+        "model_rmse": 2.554,
+        "baseline_rmse": 2.5785,
+        "rmse_improvement_pct": 0.95,
+        "model_mae": 1.9539,
+        "baseline_mae": 1.9621,
+        "within_1sd_coverage": 0.6825,
+        "theo_1sd_coverage": 0.6905,
+        "brier_score": 0.24356,
+        "baseline_brier": 0.24705,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-steals": {
+      "market": "player-steals",
+      "distribution": "ridge_nb2",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 0.01,
+      "intercept": 0.84577,
+      "std_coefs": {
+        "prior_5g_avg": 0.02029,
+        "prior_10g_avg": 0.19333,
+        "prior_5g_minutes": 0.09606,
+        "prior_5g_fga": 0.01284,
+        "is_home": -0.00544,
+        "pm_zone_edge": 0.03096
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 0.85075,
+        "prior_10g_avg": 0.84445,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 0.55941,
+        "prior_10g_avg": 0.47573,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 0.8,
+        "prior_10g_avg": 0.8,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.134296,
+      "mean_sigma_val": 0.9493,
+      "holdout_metrics": {
+        "model_rmse": 0.9563,
+        "baseline_rmse": 1.0008,
+        "rmse_improvement_pct": 4.44,
+        "model_mae": 0.7453,
+        "baseline_mae": 0.7632,
+        "within_1sd_coverage": 0.8152,
+        "theo_1sd_coverage": 0.8117,
+        "brier_score": 0.21783,
+        "baseline_brier": 0.23386,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-threes": {
+      "market": "player-threes",
+      "distribution": "ridge_nb2",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "opp_overall_def_edge",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 0.01,
+      "intercept": 1.38194,
+      "std_coefs": {
+        "prior_5g_avg": 0.05895,
+        "prior_10g_avg": 0.70421,
+        "prior_5g_minutes": 0.02393,
+        "prior_5g_fga": 0.06104,
+        "is_home": 0.02544,
+        "opp_overall_def_edge": 0.08293,
+        "pm_zone_edge": 0.01045
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 1.38805,
+        "prior_10g_avg": 1.37318,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "opp_overall_def_edge": -0.0062,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 1.06605,
+        "prior_10g_avg": 0.99115,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "opp_overall_def_edge": 0.59835,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 1.2,
+        "prior_10g_avg": 1.3,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "opp_overall_def_edge": 0.03448,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.136151,
+      "mean_sigma_val": 1.2213,
+      "holdout_metrics": {
+        "model_rmse": 1.3302,
+        "baseline_rmse": 1.3547,
+        "rmse_improvement_pct": 1.81,
+        "model_mae": 0.9962,
+        "baseline_mae": 0.9891,
+        "within_1sd_coverage": 0.7186,
+        "theo_1sd_coverage": 0.7313,
+        "brier_score": 0.21866,
+        "baseline_brier": 0.23739,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "player-turnovers": {
+      "market": "player-turnovers",
+      "distribution": "ridge_nb2",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 221.22163,
+      "intercept": 1.39812,
+      "std_coefs": {
+        "prior_5g_avg": 0.07604,
+        "prior_10g_avg": 0.43305,
+        "prior_5g_minutes": 0.02394,
+        "prior_5g_fga": 0.25425,
+        "is_home": -0.00957,
+        "pm_zone_edge": -0.02281
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 1.40096,
+        "prior_10g_avg": 1.39151,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 0.96338,
+        "prior_10g_avg": 0.89899,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 1.2,
+        "prior_10g_avg": 1.2,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "nb2_alpha": 0.046185,
+      "mean_sigma_val": 1.1936,
+      "holdout_metrics": {
+        "model_rmse": 1.2445,
+        "baseline_rmse": 1.2885,
+        "rmse_improvement_pct": 3.41,
+        "model_mae": 0.9665,
+        "baseline_mae": 0.9903,
+        "within_1sd_coverage": 0.7068,
+        "theo_1sd_coverage": 0.7102,
+        "brier_score": 0.2323,
+        "baseline_brier": 0.24206,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "pts-ast": {
+      "market": "pts-ast",
+      "distribution": "ridge_gamma",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 20.4336,
+      "intercept": 14.60681,
+      "std_coefs": {
+        "prior_5g_avg": 0.61408,
+        "prior_10g_avg": 5.30661,
+        "prior_5g_minutes": 0.31102,
+        "prior_5g_fga": 1.26933,
+        "is_home": 0.12195,
+        "pm_zone_edge": 0.58251
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 14.60411,
+        "prior_10g_avg": 14.44839,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 8.23486,
+        "prior_10g_avg": 8.05862,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 12.8,
+        "prior_10g_avg": 12.7,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "var_b0": 15.53077,
+      "var_b1": 2.17601,
+      "var_floor": 1.55127,
+      "mean_sigma_val": 6.7225,
+      "holdout_metrics": {
+        "model_rmse": 6.7585,
+        "baseline_rmse": 6.8391,
+        "rmse_improvement_pct": 1.18,
+        "model_mae": 5.2581,
+        "baseline_mae": 5.2823,
+        "within_1sd_coverage": 0.7043,
+        "theo_1sd_coverage": 0.7252,
+        "brier_score": 0.24728,
+        "baseline_brier": 0.24913,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "pts-reb": {
+      "market": "pts-reb",
+      "distribution": "ridge_gamma",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 32.90345,
+      "intercept": 16.31688,
+      "std_coefs": {
+        "prior_5g_avg": 1.08797,
+        "prior_10g_avg": 5.20162,
+        "prior_5g_minutes": 0.40009,
+        "prior_5g_fga": 0.67649,
+        "is_home": 0.09779,
+        "pm_zone_edge": 0.58156
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 16.3459,
+        "prior_10g_avg": 16.17788,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 8.22444,
+        "prior_10g_avg": 8.03414,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 14.8,
+        "prior_10g_avg": 14.6,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "var_b0": 21.0906,
+      "var_b1": 2.11979,
+      "var_floor": 1.92516,
+      "mean_sigma_val": 7.3392,
+      "holdout_metrics": {
+        "model_rmse": 7.2959,
+        "baseline_rmse": 7.3672,
+        "rmse_improvement_pct": 0.97,
+        "model_mae": 5.722,
+        "baseline_mae": 5.7229,
+        "within_1sd_coverage": 0.7016,
+        "theo_1sd_coverage": 0.7175,
+        "brier_score": 0.2488,
+        "baseline_brier": 0.24903,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "pts-reb-ast": {
+      "market": "pts-reb-ast",
+      "distribution": "ridge_gamma",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 32.90345,
+      "intercept": 19.07033,
+      "std_coefs": {
+        "prior_5g_avg": 1.5911,
+        "prior_10g_avg": 5.9788,
+        "prior_5g_minutes": 0.38185,
+        "prior_5g_fga": 0.75461,
+        "is_home": 0.12718,
+        "pm_zone_edge": 0.71177
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 19.09552,
+        "prior_10g_avg": 18.89513,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 9.57048,
+        "prior_10g_avg": 9.39002,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 17.4,
+        "prior_10g_avg": 17.0,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "var_b0": 29.13375,
+      "var_b1": 1.90508,
+      "var_floor": 2.38237,
+      "mean_sigma_val": 7.9775,
+      "holdout_metrics": {
+        "model_rmse": 7.9033,
+        "baseline_rmse": 7.981,
+        "rmse_improvement_pct": 0.97,
+        "model_mae": 6.1932,
+        "baseline_mae": 6.2065,
+        "within_1sd_coverage": 0.7007,
+        "theo_1sd_coverage": 0.7135,
+        "brier_score": 0.24896,
+        "baseline_brier": 0.2495,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    },
+    "reb-ast": {
+      "market": "reb-ast",
+      "distribution": "ridge_gamma",
+      "status": "CERTIFIED_CANDIDATE",
+      "gate_passed": true,
+      "train_rows": 43715,
+      "val_rows": 4400,
+      "active_features": [
+        "prior_5g_avg",
+        "prior_10g_avg",
+        "prior_5g_minutes",
+        "prior_5g_fga",
+        "is_home",
+        "pm_zone_edge"
+      ],
+      "ridge_alpha": 52.98317,
+      "intercept": 7.22052,
+      "std_coefs": {
+        "prior_5g_avg": 0.76074,
+        "prior_10g_avg": 2.22283,
+        "prior_5g_minutes": 0.09835,
+        "prior_5g_fga": 0.17545,
+        "is_home": 0.03495,
+        "pm_zone_edge": 0.25998
+      },
+      "scaler_mean": {
+        "prior_5g_avg": 7.24104,
+        "prior_10g_avg": 7.164,
+        "prior_5g_minutes": 24.71873,
+        "prior_5g_fga": 9.17573,
+        "is_home": 0.49912,
+        "pm_zone_edge": -0.0015
+      },
+      "scaler_scale": {
+        "prior_5g_avg": 3.65565,
+        "prior_10g_avg": 3.53656,
+        "prior_5g_minutes": 7.46584,
+        "prior_5g_fga": 4.81954,
+        "is_home": 0.5,
+        "pm_zone_edge": 0.29425
+      },
+      "impute_medians": {
+        "prior_5g_avg": 6.6,
+        "prior_10g_avg": 6.6,
+        "prior_5g_minutes": 25.2,
+        "prior_5g_fga": 8.2,
+        "is_home": 0.0,
+        "pm_zone_edge": -0.01076
+      },
+      "var_b0": 2.38126,
+      "var_b1": 1.41335,
+      "var_floor": 0.41684,
+      "mean_sigma_val": 3.4667,
+      "holdout_metrics": {
+        "model_rmse": 3.4932,
+        "baseline_rmse": 3.5236,
+        "rmse_improvement_pct": 0.86,
+        "model_mae": 2.6999,
+        "baseline_mae": 2.7107,
+        "within_1sd_coverage": 0.6993,
+        "theo_1sd_coverage": 0.7187,
+        "brier_score": 0.24638,
+        "baseline_brier": 0.24871,
+        "line_eval_mode": "pseudo_line_prior10g"
+      }
+    }
+  }
+}

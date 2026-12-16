@@ -6,6 +6,42 @@
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "restoration": [
     {
+      "issue_number": 1021,
+      "severity": "P0",
+      "priority_rank": 1,
+      "execution_lane": "RAPID",
+      "rapid_stream": "AUTONOMY_RESTORE",
+      "lease_group": "P0_ENGINEERING_AUTONOMY",
+      "conflict_keys": [
+        "ENGINEERING_AUTONOMY",
+        "DISPATCH_CONTROL_PLANE",
+        "WORKER_ADMISSION",
+        "RECOVERY_CONTROL_PLANE"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 2136,
+      "severity": "P0",
+      "priority_rank": 1,
+      "execution_lane": "RAPID",
+      "rapid_stream": "TRUST_ROOT_RESTORE",
+      "lease_group": "P0_TRUST_ROOT",
+      "conflict_keys": [
+        "TRUST_ROOT",
+        "INDEPENDENT_QA",
+        "RELEASE_AUTHORITY",
+        "QA_ADMISSION"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
       "issue_number": 1388,
       "severity": "P0",
       "priority_rank": 1,
@@ -103,7 +139,8 @@
       "lease_group": "P0_LLP_RESTORE",
       "amrt_owned": true,
       "change_class": "B",
-      "can_execute": false
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
     },
     {
       "issue_number": 1309,
@@ -227,6 +264,27 @@
         "NCAAF_TEAM_STATE",
         "NCAAF_GAME_WIN",
         "NCAAF_MODEL_CALIBRATION"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 2749,
+      "severity": "P0",
+      "priority_rank": 9,
+      "execution_lane": "RAPID",
+      "rapid_stream": "NEWS_RESTORE",
+      "lease_group": "P0_NEWS_RESTORE",
+      "conflict_keys": [
+        "SPORT_DISCOVERY",
+        "ACQUISITION",
+        "NEWS_RESEARCH",
+        "NEWS_TO_MODEL",
+        "NBA_PREGAME_FEATURES",
+        "NHL_PREGAME_FEATURES",
+        "NCAAF_TEAM_STATE"
       ],
       "amrt_owned": true,
       "change_class": "B",

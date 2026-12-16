@@ -13,10 +13,16 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from v17.amrt_authenticated_worker_handoff import persist_authenticated_specialist_handoff
+from v17.amrt_repair_binding import REPO_ROOT, bindable_numbers, load_candidates
+from v17.amrt_operating_loop import (
+    CycleDecision, bounded_cycle, cycle_evidence_from_ledger,
+)
 from v17.amrt_specialist_agents import AGENT_TO_EXISTING_ROLE
 from v17.persistent_worker_safety import Lease
 
@@ -24,8 +30,17 @@ REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 CAN_EXECUTE = False
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 MAX_COMMENT_PAGES = 10
-ALLOWED_GITHUB_PATH = re.compile(r"^/repos/gregoryharper84-ship-it/WOW-Dashboard/(?:issues/[0-9]+|issues/1138/comments\?per_page=100&page=[0-9]+)$")
+ALLOWED_GITHUB_PATH = re.compile(
+    r"^/repos/gregoryharper84-ship-it/WOW-Dashboard/"
+    r"(?:issues/[0-9]+"
+    r"|issues/1138/comments\?per_page=100&page=[0-9]+"
+    r"|pulls\?state=open&per_page=100&page=[0-9]+"
+    r"|pulls/[0-9]+/files\?per_page=100&page=1)$"
+)
+LEDGER_TABLE = "wow_engineering_attempt_receipts"
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
 HEARTBEAT_FIELD = re.compile(r"^- ([a-z_]+): ([^\r\n]+)$", re.MULTILINE)
+CYCLE_PATH = Path("artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json")
 
 
 def _must(condition: bool, code: str) -> None:
@@ -154,6 +169,155 @@ def admitted_context(
     return incident, lease
 
 
+def source_pr_inventory(
+    read: Callable[[str], Any], issue_number: str, *, root: Path = REPO_ROOT,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """(open PRs naming this incident, those this worker may repair).
+
+    One inventory and one predicate, shared with the resident supervisor and the
+    worker's own `Resolve AMRT repair target` step, so the operating loop can
+    never name an adoption the worker would refuse. A long-lived incident
+    accumulates stale source PRs; treating them as "no work" is what made a
+    repeated dispatch look like a fresh repair.
+
+    ``root`` defaults to the repository root derived from this file's location,
+    never the working directory: a run started inside ``artifacts/wow-engine``
+    must still resolve the governance trust roots.
+    """
+    incident = int(issue_number)
+    candidates = load_candidates(REPO, incident, fetch=read)
+    numbers = tuple(sorted({int(c["pr"]["number"]) for c in candidates}))
+    return numbers, bindable_numbers(incident, candidates, root=root)
+
+
+def read_incident_receipts(
+    url: str, credential: str, incident_id: str, *, limit: int = 50,
+    timeout_seconds: int = 10,
+) -> list[dict[str, Any]]:
+    """Read the existing append-only ledger for one incident. Read-only."""
+    parsed = urlparse(url or "")
+    secure = parsed.scheme == "https" and bool(parsed.hostname)
+    local = parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS
+    if not (secure or local):
+        raise ValueError("AMRT_LEDGER_READ_CONFIGURATION_MISSING")
+    if not isinstance(credential, str) or not credential:
+        raise ValueError("AMRT_LEDGER_READ_CREDENTIAL_MISSING")
+    if not isinstance(incident_id, str) or not incident_id.isdigit():
+        raise ValueError("AMRT_LEDGER_READ_INCIDENT_INVALID")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ValueError("AMRT_LEDGER_READ_LIMIT_INVALID")
+    # Newest-first so a long-lived incident keeps its latest QA/Release/
+    # production evidence instead of the oldest 50 attempts.
+    endpoint = (
+        url.rstrip("/") + "/rest/v1/" + LEDGER_TABLE
+        + "?incident_id=eq." + quote(incident_id, safe="")
+        + "&select=*&order=recorded_at.desc&limit=" + str(limit + 1)
+    )
+    request = Request(endpoint, headers={
+        "apikey": credential,
+        "Authorization": "Bearer " + credential,
+        "Accept": "application/json",
+        "User-Agent": "wow-amrt-operating-loop-readonly",
+    })
+    try:
+        with urlopen(request, timeout=timeout_seconds) as response:
+            rows = json.load(response)
+    except (HTTPError, URLError, TimeoutError, OSError):
+        raise ValueError("AMRT_LEDGER_READ_UNAVAILABLE") from None
+    except ValueError:
+        raise ValueError("AMRT_LEDGER_READ_MALFORMED") from None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("AMRT_LEDGER_READ_MALFORMED")
+    if len(rows) > limit:
+        # The ledger has more relevant history than this read can prove; refuse
+        # rather than silently reconstruct from a truncated window.
+        raise ValueError("AMRT_LEDGER_READ_NOT_EXHAUSTIVE")
+    return list(reversed(rows))
+
+
+def operating_cycle(
+    *,
+    manifest: dict[str, Any],
+    issue: dict[str, Any],
+    lease_data: dict[str, Any],
+    issue_number: str,
+    worker_id: str,
+    now: datetime,
+    source_pr_numbers: Sequence[int] = (),
+    bindable_source_prs: Sequence[int] | None = None,
+    receipts: Sequence[dict[str, Any]] = (),
+) -> CycleDecision:
+    """Ask the operating loop which governed action this dispatch may take.
+
+    Only admission and writer authority are observable at this point in the
+    existing worker: no repair branch exists yet, CI has not run against a
+    candidate SHA and no independent QA receipt exists. The loop therefore
+    either admits the dispatch or names the exact evidence that blocks it.
+    Later stages consume QA, Release and production-verification evidence.
+    """
+    entries = [
+        item for item in manifest.get("restoration", [])
+        if str(item.get("issue_number")) == issue_number
+    ]
+    evidence = cycle_evidence_from_ledger(
+        incident_id=issue_number,
+        now=now,
+        issue=issue,
+        manifest_entry=entries[0] if len(entries) == 1 else None,
+        lease={
+            "work_item_id": lease_data.get("work_item_id"),
+            "worker_id": lease_data.get("worker_id"),
+            "lease_epoch": lease_data.get("lease_epoch"),
+            "expires_at": lease_data.get("expires_at"),
+            "authority": "EXISTING_AUTHENTICATED_ENGINEERING_WORKER",
+        },
+        receipts=receipts,
+        implementation_actor=worker_id,
+    )
+    evidence["source_pr_numbers"] = list(source_pr_numbers)
+    if bindable_source_prs is not None:
+        evidence["bindable_source_prs"] = list(bindable_source_prs)
+    return bounded_cycle(evidence)
+
+
+def run_operating_cycle(
+    *, read: Callable[[str], Any], manifest: dict[str, Any],
+    lease_data: dict[str, Any], issue_number: str, lease_group: str,
+    worker_id: str, now: datetime,
+    receipts: Sequence[dict[str, Any]] = (),
+    root: Path = REPO_ROOT,
+) -> CycleDecision:
+    """Re-verify live ownership, compute the cycle and publish it to handoff."""
+    issue = read(f"/repos/{REPO}/issues/{issue_number}")
+    heartbeat = _canonical_heartbeat(read, lease_group=lease_group)
+    incident, _lease = admitted_context(
+        manifest=manifest, issue_number=issue_number, issue=issue,
+        heartbeat=heartbeat, lease_data=lease_data,
+        worker_id=worker_id, lease_group=lease_group,
+    )
+    source_pr_numbers, bindable_source_prs = source_pr_inventory(
+        read, issue_number, root=root,
+    )
+    decision = operating_cycle(
+        manifest=manifest, issue=issue, lease_data=lease_data,
+        issue_number=issue_number, worker_id=worker_id, now=now,
+        source_pr_numbers=source_pr_numbers,
+        bindable_source_prs=bindable_source_prs,
+        receipts=receipts,
+    )
+    payload = {
+        **decision.as_dict(),
+        "lease_group": lease_group,
+        "worker_id": worker_id,
+        "accountable_owner": incident["owner_id"],
+    }
+    CYCLE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CYCLE_PATH.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+    )
+    return decision
+
+
 def run_worker_handoffs(
     *, read: Callable[[str], Any], manifest: dict[str, Any],
     lease_data: dict[str, Any], issue_number: str, lease_group: str,
@@ -235,6 +399,43 @@ def main() -> int:
         for result in results:
             print("AMRT_SPECIALIST_PERSISTED:" + result["specialist"]
                   + ":" + result["disposition"])
+        try:
+            receipts: list[dict[str, Any]] = []
+            try:
+                receipts = read_incident_receipts(
+                    os.getenv("SUPABASE_URL", ""),
+                    os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
+                    issue_number,
+                )
+            except ValueError as exc:
+                print("AMRT_LEDGER_READ_HELD:" + str(exc), file=sys.stderr)
+            decision = run_operating_cycle(
+                read=lambda path: github_read(path, token),
+                manifest=manifest, lease_data=lease_data,
+                issue_number=issue_number, lease_group=lease_group,
+                worker_id=worker_id, now=datetime.now(timezone.utc),
+                receipts=receipts,
+            )
+            print("AMRT_CYCLE:" + decision.stage + ":" + decision.action
+                  + ":" + decision.next_owner)
+            summary = os.getenv("GITHUB_STEP_SUMMARY")
+            if summary:
+                with open(summary, "a", encoding="utf-8") as handle:
+                    handle.write("### WOW AMRT operating cycle\n")
+                    handle.write("- " + decision.summary_line() + "\n")
+                    for code in decision.reasons:
+                        handle.write("- reason: `" + code + "`\n")
+                    for item in decision.required_evidence:
+                        handle.write("- required evidence: " + item + "\n")
+        except Exception as exc:
+            # Sequencing evidence is advisory: an unread source must not turn a
+            # successful, lease-fenced handoff into a failed run (and thereby
+            # release the lease). Existing governance gates are unchanged.
+            reason = str(exc)
+            code = (reason if isinstance(exc, ValueError)
+                    and re.fullmatch(r"AMRT_[A-Z0-9_]{1,80}", reason)
+                    else type(exc).__name__.upper())
+            print("AMRT_CYCLE_HELD:" + code, file=sys.stderr)
         return 0
     except Exception as exc:
         # Only literal AMRT codes are safe to emit. Arbitrary upstream

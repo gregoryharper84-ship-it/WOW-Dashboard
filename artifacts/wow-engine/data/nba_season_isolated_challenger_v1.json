@@ -1,0 +1,59 @@
+{
+ "active": false,
+ "calibration_rows": 1230,
+ "calibration_season": 2026,
+ "can_execute": false,
+ "challenger_id": "NBA_SEASON_ISOLATED_FORM_LOGIT_PLATT_2024_2026_V1",
+ "coefficients": [
+  0.2902422814224866,
+  -0.08198226756314521,
+  0.3251994006156243,
+  -0.5415923998633503,
+  0.03144648928911581,
+  -0.1238771153526056,
+  -0.1517321122022804,
+  0.086955233343413
+ ],
+ "corpus_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e",
+ "feature_names": [
+  "home_win_rate_prior",
+  "away_win_rate_prior",
+  "home_point_diff_prior",
+  "away_point_diff_prior",
+  "home_rest_days_capped",
+  "away_rest_days_capped",
+  "home_back_to_back",
+  "away_back_to_back"
+ ],
+ "feature_schema_version": "NBA_SEASON_ISOLATED_SHRUNK_FORM_V1",
+ "fit_rows": 1230,
+ "fit_season": 2025,
+ "history_only_season": 2024,
+ "intercept": 0.20588563081248187,
+ "kind": "WOW_NBA_CHALLENGER_LOGIT_PLATT_V1",
+ "means": [
+  0.4987711296759926,
+  0.4999890438742041,
+  -0.03648058449358938,
+  0.003264491261787309,
+  1.2195121951219512,
+  1.1666666666666667,
+  0.1796747967479675,
+  0.1861788617886179
+ ],
+ "platt_a": 0.04164643054378364,
+ "platt_b": 1.0285621040345694,
+ "prior_games_sha256": "947a08dff3040f0070ce392929fdb5f095dcb48e5cfa17aac1f1273273bd58d5",
+ "promoted": false,
+ "scales": [
+  0.15640655574480836,
+  0.15567424688634415,
+  5.57792405217071,
+  5.585936000677653,
+  1.2173313833980264,
+  1.1408288718756951,
+  0.38391635047435096,
+  0.38925093861378124
+ ],
+ "shrinkage_games": 10.0
+}

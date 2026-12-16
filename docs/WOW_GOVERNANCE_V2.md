@@ -64,6 +64,20 @@ automatic ruleset mutation.
 4. Repository admin updates ruleset `24907422`: **require** `WOW Independent Security Review` pinned to GitHub App `5245832`, keeping `WOW required-three regression`, `WOW governed probability backend`, and `WOW additional required regression`. Set `strict_required_status_checks_policy=true` so advancing `main` requires recertification against the new base SHA. The direct review receipt binds **both PR head SHA and base SHA**, and its runner rejects either moving during review. Verify the effective branch protection rejects unreviewed trust-root changes and stale head/base check combinations. The GitHub ruleset is not automatically updated by adding this workflow.
 5. Only after that enforcement is verified, retire the obsolete trusted certifier/canary dependencies via a separately independently reviewed change. Keep release actor separation and independent postdeploy verification by SIRT. Release is not authorized merely because a reviewer check passed.
 
+## QA content ledger (Class B trust-root; P0 #2136)
+
+Identical changed-file blobs are fingerprinted and reserved on immutable sentinel
+SHA `79fa0c275a58cd9d397c5a1bc81d641b6dad7f75` as a QA App check-run store
+(`WOW Semantic Content Ledger <digest>`). Reservation occurs before semantic
+invocation; REJECT is committed before any PR-head PASS. A prior identical-content
+REJECT or orphaned in-progress reservation fails closed across PRs and bases.
+Failed sentinel PATCH never upgrades a REJECT to PASS. Companion orphan recovery
+is separate and never creates reservations or publishes PASS from recovery paths.
+Optional `WOW_QA_PRIMARY_PROVIDER` (wow-qa env only) may select Gemini-first among
+approved providers; a semantic REJECT still terminates immediately. Typed HTTP
+holds surface `GITHUB_HTTP_*` / `ANTHROPIC_HTTP_*` / `GEMINI_HTTP_*` without
+logging URLs or bodies. `can_execute=false`.
+
 ## Policy
 
 The reviewer does not author source, approve its own implementation, merge, deploy, or change sporting-probability semantics. Missing keys, provider outages, incomplete GitHub file patches, duplicate or stale identities, and malformed JSON fail closed. An authentic REJECT never triggers provider shopping. GitHub review/CI are for admission; Render LIVE SHA, behavior and reconciliation are separate production acceptance.

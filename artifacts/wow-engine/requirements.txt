@@ -1,6 +1,7 @@
-fastapi>=0.110
+fastapi>=0.110,<0.121  # 0.121+ native telemetry calls opentelemetry._logs.get_logger with positional args incompatible with opentelemetry-api 1.45.x
 uvicorn[standard]>=0.29
 numpy>=1.26
+scipy>=1.11,<2
 scikit-learn>=1.4
 supabase>=2.4
 pydantic>=2.6
@@ -15,7 +16,7 @@ redis>=5.0,<7  # Celery broker/backend and /health/ready queue check
 psycopg[binary]>=3.2,<4  # WOW Agent Runtime V1 + LangGraph Postgres checkpoint transport
 langgraph>=1.2.12,<2.0.0  # governed engineering orchestration control plane
 langgraph-checkpoint-postgres>=3.1.2,<4.0.0  # durable LangGraph checkpointing when explicitly enabled
-opentelemetry-api>=1.45.0,<2.0.0  # vendor-neutral engineering trace API
+opentelemetry-api>=1.45.0,<1.46.0  # vendor-neutral engineering trace API (<1.46.0 until fastapi adapts to opentelemetry.logs)
 sentry-sdk[fastapi]>=2.0,<3  # optional production telemetry; inert without SENTRY_DSN
 posthog~=7.60.2  # optional production error telemetry; inert without POSTHOG_PROJECT_API_KEY
 pandas>=2.2,<3

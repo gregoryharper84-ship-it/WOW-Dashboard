@@ -19,12 +19,23 @@ from datetime import datetime, timezone
 import urllib.request
 from urllib.error import HTTPError
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import parse_qs, urlparse
 
+from v17.amrt_repair_binding import (
+    NONE,
+    REPO_ROOT,
+    SELECTED,
+    RepairBinding,
+    incident_marker,
+    select_repair_target,
+)
 from v17.engineering_dispatch_queue import _validate_manifest
 from v17.amrt_operational_lanes import dispatch_preflight
-from v17.engineering_provider_failover import resident_provider_admission
+from v17.engineering_provider_failover import (
+    PROVIDER_CREDENTIAL_RECHECK_DUE,
+    resident_provider_admission,
+)
 from v17.engineering_remote_fallback import assert_no_remote_writer
 
 LOG = logging.getLogger("wow.v17.engineering_resident_supervisor")
@@ -49,6 +60,9 @@ PENDING_DISPATCH_KEY = LOCK_KEY + ":pending"
 DISPATCHER_HEARTBEAT_ID = "WOW_ENGINEERING_RESIDENT_DISPATCHER"
 OPEN_PR_PAGE_SIZE = 100
 MAX_OPEN_PR_PAGES = 10
+# REPO_ROOT is imported from the shared policy module so the supervisor, the
+# worker resolver and the operating loop cannot disagree on which checkout the
+# governance trust roots come from.
 _STOP = threading.Event()
 _THREAD: threading.Thread | None = None
 
@@ -289,6 +303,21 @@ class GitHubTransport:
                 and re.search(rf"\bresident={claim['dispatch_id']}(?:\s|$)",
                               run.get("display_title", ""))]
 
+    def get_pull_request_files(self, number: int) -> list[dict[str, Any]]:
+        """Bounded read of one PR's changed paths, for repair-bindability."""
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError("OPEN_PR_FILES_INVALID")
+        result = self.get(
+            f"pulls/{number}/files?per_page={OPEN_PR_PAGE_SIZE}&page=1"
+        )
+        if not isinstance(result, list) or len(result) > OPEN_PR_PAGE_SIZE:
+            raise ValueError("OPEN_PR_FILES_INVALID")
+        for row in result:
+            if (not isinstance(row, dict) or not isinstance(row.get("filename"), str)
+                    or not row["filename"]):
+                raise ValueError("OPEN_PR_FILES_INVALID")
+        return result
+
     def get_open_pull_request_page(self, page: int) -> tuple[Any, bool, bool]:
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("OPEN_PR_PAGE_INVALID")
@@ -300,7 +329,13 @@ class GitHubTransport:
         )
         return result, has_next, has_pagination_link
 
-    def dispatch(self, issue: dict[str, Any], *, dispatch_id: str = "") -> None:
+    def dispatch(
+        self,
+        issue: dict[str, Any],
+        *,
+        dispatch_id: str = "",
+        reason: str = "RESIDENT_SUPERVISOR_NEXT_TASK",
+    ) -> None:
         group = str(issue.get("lease_group") or "GLOBAL")
         incident = str(issue["issue_number"])
         if issue.get("severity") == "P0":
@@ -315,7 +350,7 @@ class GitHubTransport:
             f"/repos/{self.repo}/actions/workflows/{PROVIDER_WORKFLOW}/dispatches",
             {"ref": "main", "inputs": {
                 "force_provider": "auto",
-                "reason": "RESIDENT_SUPERVISOR_NEXT_TASK",
+                "reason": reason,
                 "target_incident": incident,
                 "lease_group": group,
                 **({"resident_dispatch_id": dispatch_id} if dispatch_id else {}),
@@ -443,14 +478,10 @@ def _validate_open_pr(pr: Any, *, repo: str) -> dict[str, Any]:
     return pr
 
 
-def pending_pr_for_issue(client: GitHubTransport, issue_number: int) -> bool:
+def _iter_open_prs(client: GitHubTransport) -> Iterator[dict[str, Any]]:
+    """Every validated open PR, failing closed on an unprovable inventory."""
     repo = getattr(client, "repo", REPO)
-    issue_ref = re.escape(str(issue_number))
-    body_pattern = re.compile(
-        r"(?im)^Incident:\s*(?:\x60)?#?" + issue_ref + r"(?:\x60)?\s*$",
-    )
     seen_numbers: set[int] = set()
-    matches_issue = False
 
     for page in range(1, MAX_OPEN_PR_PAGES + 1):
         result, has_next, has_pagination_link = client.get_open_pull_request_page(page)
@@ -469,19 +500,60 @@ def pending_pr_for_issue(client: GitHubTransport, issue_number: int) -> bool:
             if pr_number in seen_numbers:
                 raise RuntimeError("OPEN_PR_INVENTORY_INCOMPLETE")
             seen_numbers.add(pr_number)
-
-            # PR titles are untrusted descriptions, never incident-ownership proof.
-            if body_pattern.search(pr.get("body") or ""):
-                matches_issue = True
+            yield pr
 
         if len(result) < OPEN_PR_PAGE_SIZE:
-            return matches_issue
+            return
         if has_pagination_link and not has_next:
-            return matches_issue
+            return
         if page == MAX_OPEN_PR_PAGES:
             raise RuntimeError("OPEN_PR_INVENTORY_NOT_EXHAUSTIVE")
 
     raise RuntimeError("OPEN_PR_INVENTORY_NOT_EXHAUSTIVE")
+
+
+def pending_pr_for_issue(client: GitHubTransport, issue_number: int) -> bool:
+    issue_ref = re.escape(str(issue_number))
+    body_pattern = re.compile(
+        r"(?im)^Incident:\s*(?:\x60)?#?" + issue_ref + r"(?:\x60)?\s*$",
+    )
+    # Materialize first so every page is validated before any positive answer.
+    # PR titles are untrusted descriptions, never incident-ownership proof.
+    return any(
+        body_pattern.search(pr.get("body") or "")
+        for pr in list(_iter_open_prs(client))
+    )
+
+
+def bindable_repair_binding(
+    client: GitHubTransport, issue_number: int,
+) -> RepairBinding:
+    """Whether an AMRT incident already has exactly one bindable repair target.
+
+    Uses the same predicate the worker applies before binding, including the
+    repair-diff trust-root policy, so the supervisor never dispatches a binding
+    the worker must refuse afterwards.
+
+    Read-only. Any transport or inventory fault returns a holding binding, which
+    preserves today's ``AWAITING_EXISTING_PR_REVIEW_OR_REPAIR`` behavior.
+    """
+    try:
+        marker = incident_marker(int(issue_number))
+        candidates: list[dict[str, Any]] = []
+        for pr in _iter_open_prs(client):
+            if not marker.search(str(pr.get("body") or "")):
+                continue
+            files = client.get_pull_request_files(int(pr["number"]))
+            candidates.append({
+                "pr": pr,
+                "files": [row["filename"] for row in files],
+            })
+        return select_repair_target(int(issue_number), candidates, root=REPO_ROOT)
+    except Exception:  # never let a read fault open a second writer
+        return RepairBinding(
+            NONE, referencing=1,
+            reasons=("AMRT_REPAIR_INVENTORY_UNVERIFIED",),
+        )
 
 
 def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str, Any]) -> str:
@@ -506,11 +578,15 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
     except Exception:
         return "PROVIDER_STATUS_UNVERIFIED"
     if not isinstance(provider_state, str) or provider_state not in {
-        "PROVIDER_ADMITTED", "PROVIDER_QUOTA_BLOCKED", "PROVIDER_THROTTLED",
+        "PROVIDER_ADMITTED", PROVIDER_CREDENTIAL_RECHECK_DUE,
+        "PROVIDER_QUOTA_BLOCKED", "PROVIDER_THROTTLED",
         "PROVIDER_RECOVERY_UNVERIFIED",
     }:
         return "PROVIDER_STATUS_UNVERIFIED"
-    if provider_state != "PROVIDER_ADMITTED":
+    # A bounded KEY_MISSING re-probe is the only non-admitted state allowed to
+    # dispatch. It sends exactly one probe; the dispatcher's fresh receipt then
+    # governs the next cycle, and billing/quota/auth breakers never reach here.
+    if provider_state not in {"PROVIDER_ADMITTED", PROVIDER_CREDENTIAL_RECHECK_DUE}:
         return provider_state
     # An incident already at PR/review or retry cap must not starve every
     # other approved incident. Keep one shared writer and do not duplicate PRs.
@@ -549,7 +625,23 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
                             issue_number, ",".join(admission.reasons))
                 skipped.add(issue_number)
                 continue
-        if pending_pr_for_issue(client, issue_number):
+        if issue.get("amrt_owned") is True:
+            # An AMRT incident may run only when the worker has exactly one PR to
+            # bind, or when no PR references it yet. Otherwise dispatch would
+            # either open a duplicate PR or fail the worker's own bind gate.
+            binding = bindable_repair_binding(client, issue_number)
+            if not (
+                binding.state == SELECTED
+                or (binding.state == NONE and binding.referencing == 0)
+            ):
+                LOG.info(
+                    "AMRT dispatch held for issue %d binding=%s",
+                    issue_number, binding.describe(),
+                )
+                has_pending_pr = True
+                skipped.add(issue_number)
+                continue
+        elif pending_pr_for_issue(client, issue_number):
             has_pending_pr = True
             skipped.add(issue_number)
             continue
@@ -561,12 +653,15 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
             has_attempt_cap = True
             skipped.add(issue_number)
             continue
+        recheck_probe = provider_state == PROVIDER_CREDENTIAL_RECHECK_DUE
         claim = {
             "issue_number": issue_number,
             "lease_group": str(issue.get("lease_group") or "GLOBAL"),
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "attempts_before": attempts, "counted": False,
             "dispatch_id": owner,
+            "provider_admission": provider_state,
+            "credential_recheck_probe": recheck_probe,
             "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
         }
         encoded = json.dumps(claim, sort_keys=True)
@@ -581,7 +676,15 @@ def dispatch_once(client: GitHubTransport, redis_client: Any, manifest: dict[str
         if not reserved:
             return "DISPATCH_RECONCILIATION_REQUIRED"
         try:
-            client.dispatch(issue, dispatch_id=owner)
+            client.dispatch(
+                issue,
+                dispatch_id=owner,
+                reason=(
+                    "CREDENTIAL_RECHECK_PROBE"
+                    if recheck_probe
+                    else "RESIDENT_SUPERVISOR_NEXT_TASK"
+                ),
+            )
         except Exception:
             return "DISPATCH_RECONCILIATION_REQUIRED"
         if not count_accepted_dispatch(redis_client, encoded, claim):

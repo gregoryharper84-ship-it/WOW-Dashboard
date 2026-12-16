@@ -1,0 +1,222 @@
+name: wow-v17-pregame-stage-rescore
+
+on:
+  schedule:
+    # Daily 21:30 UTC (3:30 PM CST / 4:30 PM CDT) — strictly BEFORE evening NBA/CBB/NHL tipoffs (Patch-01)
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+    inputs:
+      raw_board_csv:
+        description: Optional repo-relative path under artifacts/wow-engine/v17/experiments/ to a raw board CSV (blank = newest under experiments/slates/incoming/ or experiments/slates/)
+        required: false
+        default: ""
+        type: string
+      n_draws:
+        description: Monte Carlo draws per prop (1000-50000, default 10000)
+        required: false
+        default: "10000"
+        type: string
+      require_board:
+        description: Fail closed if no incoming raw board CSV is staged (default false so empty days exit cleanly)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wow-v17-pregame-stage-rescore
+  cancel-in-progress: false
+
+jobs:
+  pregame-stage-rescore:
+    name: Daily pregame deterministic_only evidence hydration & prop rescoring (non-serving)
+    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout protected main (read-only, no persisted credentials)
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: artifacts/wow-engine/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r artifacts/wow-engine/requirements.txt
+
+      - name: Stage 0 — Sanitize inputs and locate pregame raw board CSV
+        id: resolve_board
+        shell: bash
+        env:
+          RAW_BOARD_CSV: ${{ inputs.raw_board_csv || '' }}
+          RAW_N_DRAWS: ${{ inputs.n_draws || '10000' }}
+          REQUIRE_BOARD: ${{ inputs.require_board || false }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          ALLOWED_PREFIX = "artifacts/wow-engine/v17/experiments/"
+          SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,240}\.csv$")
+          REPO_ROOT = Path(".").resolve()
+          ALLOWED_ROOT = (REPO_ROOT / ALLOWED_PREFIX).resolve()
+
+          raw_draws = os.environ.get("RAW_N_DRAWS", "10000").strip()
+          if not re.match(r"^[0-9]{4,5}$", raw_draws) or not (1000 <= int(raw_draws) <= 50000):
+              print(f"::error::INVALID_N_DRAWS: must be integer in [1000, 50000], got {raw_draws!r}", file=sys.stderr)
+              raise SystemExit(1)
+
+          def validate_rel_csv(raw_val: str) -> str:
+              val = raw_val.strip()
+              if not val:
+                  return ""
+              if not SAFE_PATH_RE.match(val):
+                  print(f"::error::INVALID_RAW_BOARD_PATH: disallowed characters or non-CSV: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              parts = val.split("/")
+              if val.startswith("/") or val.startswith("./") or ".." in parts or "." in parts:
+                  print(f"::error::INVALID_RAW_BOARD_TRAVERSAL: non-canonical path rejected: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              if not val.startswith(ALLOWED_PREFIX):
+                  print(f"::error::INVALID_RAW_BOARD_SCOPE: must reside under {ALLOWED_PREFIX}: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              candidate = REPO_ROOT / val
+              if candidate.is_symlink() or not candidate.is_file():
+                  print(f"::error::PREGAME_RAW_BOARD_MISSING_OR_SYMLINK: {val!r}", file=sys.stderr)
+                  raise SystemExit(1)
+              try:
+                  candidate.resolve().relative_to(ALLOWED_ROOT)
+              except ValueError:
+                  print("::error::INVALID_RAW_BOARD_ESCAPE: resolved path outside experiments sandbox", file=sys.stderr)
+                  raise SystemExit(1)
+              return val
+
+          board_csv = validate_rel_csv(os.environ.get("RAW_BOARD_CSV", ""))
+          require_board = os.environ.get("REQUIRE_BOARD", "false").strip().lower() == "true"
+
+          if not board_csv:
+              for search_dir in (
+                  REPO_ROOT / ALLOWED_PREFIX / "slates" / "incoming",
+                  REPO_ROOT / ALLOWED_PREFIX / "slates",
+              ):
+                  if search_dir.is_dir():
+                      matches = sorted(
+                          [
+                              p for p in search_dir.glob("*.csv")
+                              if p.is_file()
+                              and not p.is_symlink()
+                              and "rescored" not in p.name.lower()
+                              and "graded" not in p.name.lower()
+                          ],
+                          key=lambda p: p.name,
+                          reverse=True,
+                      )
+                      if matches:
+                          board_csv = matches[0].relative_to(REPO_ROOT).as_posix()
+                          break
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+
+          if not board_csv:
+              if require_board:
+                  print("::error::PREGAME_RAW_BOARD_MISSING: No raw board CSV staged under artifacts/wow-engine/v17/experiments/slates/incoming/.", file=sys.stderr)
+                  raise SystemExit(1)
+              print("::notice::PREGAME_NO_INCOMING_BOARD: No raw board CSV staged; exiting cleanly without mutation.")
+              if gh_summary:
+                  with open(gh_summary, "a", encoding="utf-8") as fh:
+                      fh.write("## WOW V17 Pregame Stage & Rescorer\n\n")
+                      fh.write("- **Status:** `PREGAME_NO_INCOMING_BOARD` (no raw board CSV staged under `artifacts/wow-engine/v17/experiments/slates/incoming/`)\n")
+                      fh.write("- **Governance:** `can_execute=false` · `terminal_authority=V17_TERMINAL_REDUCER` · `$0 deterministic_only`\n")
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as fh:
+                      fh.write("has_board=false\n")
+                      fh.write("raw_board_csv=\n")
+                      fh.write(f"n_draws={raw_draws}\n")
+              raise SystemExit(0)
+
+          print(f"RESOLVED_PREGAME_RAW_BOARD={board_csv}")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write("has_board=true\n")
+                  fh.write(f"raw_board_csv={board_csv}\n")
+                  fh.write(f"n_draws={raw_draws}\n")
+          PY
+
+      - name: Stage 1 — Run deterministic_only Pipe 1 fetcher + multi-sport rescorer
+        id: pregame_run
+        if: steps.resolve_board.outputs.has_board == 'true'
+        shell: bash
+        env:
+          RAW_BOARD_CSV: ${{ steps.resolve_board.outputs.raw_board_csv }}
+          N_DRAWS: ${{ steps.resolve_board.outputs.n_draws }}
+        run: |
+          set -euo pipefail
+          RUNNER="artifacts/wow-engine/v17/experiments/run_pregame_stage_pipeline.py"
+          if [ ! -f "${RUNNER}" ]; then
+            echo "::error::PREGAME_RUNNER_MISSING: ${RUNNER} not found on main."
+            exit 1
+          fi
+
+          OUT_DIR="${RUNNER_TEMP}/pregame_stage"
+          mkdir -p "${OUT_DIR}"
+
+          PYTHONPATH="artifacts/wow-engine" python "${RUNNER}" \
+            --raw-board "${RAW_BOARD_CSV}" \
+            --out-dir "${OUT_DIR}" \
+            --mode deterministic_only \
+            --n-draws "${N_DRAWS}" \
+            --seed 42
+
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Stage 2 — Publish pregame scorecard receipt to GitHub Step Summary
+        if: steps.resolve_board.outputs.has_board == 'true'
+        shell: bash
+        env:
+          OUT_DIR: ${{ steps.pregame_run.outputs.out_dir }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          out_dir = Path(os.environ["OUT_DIR"])
+          manifest = json.loads((out_dir / "pregame_sha256_manifest.json").read_text(encoding="utf-8"))
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gh_summary:
+              with open(gh_summary, "a", encoding="utf-8") as fh:
+                  fh.write("## WOW V17 Pregame Stage & Rescorer Receipt\n\n")
+                  fh.write(f"- **Recorded At (UTC):** `{manifest['recorded_at_utc']}`\n")
+                  fh.write(f"- **Mode:** `{manifest['mode']}` (`$0` deterministic)\n")
+                  fh.write(f"- **Rows:** `{manifest['row_count']}` (`{manifest['active_watch_count']}` active / `{manifest['hold_count']}` HOLD)\n")
+                  fh.write(f"- **Rescored CSV SHA-256:** `{manifest['rescored_csv_sha256']}`\n")
+                  fh.write(f"- **Raw Board SHA-256:** `{manifest['raw_board_csv_sha256']}`\n")
+                  fh.write("- **Governance:** `can_execute=false` · `production_change=false` · `terminal_authority=V17_TERMINAL_REDUCER`\n")
+          print("PREGAME_STEP_SUMMARY_PUBLISHED")
+          PY
+
+      - name: Stage 3 — Upload immutable pregame rescored artifact for next-morning grader
+        if: steps.resolve_board.outputs.has_board == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wow-v17-pregame-rescored-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.pregame_run.outputs.out_dir }}
+          retention-days: 14
+          if-no-files-found: error
