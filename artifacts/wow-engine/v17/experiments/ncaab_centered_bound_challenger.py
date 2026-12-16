@@ -90,8 +90,28 @@ def capped(p: float, bins: Sequence[Mapping[str, Any]]) -> Interval:
     return min(lower, p), max(upper, p)
 
 
+def envelope(p: float, bins: Sequence[Mapping[str, Any]]) -> Interval:
+    """POST HOC, added after the V1 result. The wider side of the incumbent and the centered interval."""
+    (old_lower, old_upper), (lower, upper) = incumbent(p, bins), centered(p, bins)
+    return min(old_lower, lower), max(old_upper, upper)
+
+
 ARMS: dict[str, Callable[[float, Sequence[Mapping[str, Any]]], Interval]] = {
-    "incumbent": incumbent, "challenger": centered, "capped": capped}
+    "incumbent": incumbent, "challenger": centered, "capped": capped,
+    "envelope_post_hoc": envelope}
+
+
+POST_HOC: dict[str, Any] = {
+    "arm": "envelope_post_hoc",
+    "status": "POST_HOC_NOT_PRE_REGISTERED",
+    "definition": "lower = min(incumbent, challenger); upper = max(incumbent, challenger).",
+    "why_it_is_safe_by_construction": (
+        "Its lower bound is never above the incumbent's and its upper bound is never below, for any forecast. "
+        "So it cannot pass a game that the incumbent would stop for a low bound, and any lower-bound gap "
+        "measured on the incumbent is a floor for it. That holds without using the results."
+    ),
+    "does_not_change": "The V1 decision, which is about the challenger arm only.",
+}
 
 
 def band_edges(bins: Sequence[Mapping[str, Any]]) -> list[float]:
@@ -166,6 +186,7 @@ def run(parts: Mapping[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
     slices = {name: evaluate(*part, bins) for name, part in parts.items()}
     pooled = evaluate(*(np.concatenate([part[i] for part in parts.values()]) for i in range(3)), bins)
     return {"protocol": PROTOCOL, "slices": slices, "pooled": pooled, **decide(slices, pooled),
+            "post_hoc": POST_HOC,
             "can_execute": False, "probability_publishable": False}
 
 

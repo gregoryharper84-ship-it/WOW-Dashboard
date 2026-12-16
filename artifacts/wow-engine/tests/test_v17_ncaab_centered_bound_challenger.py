@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -83,3 +85,19 @@ def test_bands_cover_every_game_once():
     report = challenger.evaluate(*_part(3), BINS)
     assert sum(band["n"] for band in report["challenger"]["bands"]) == 3000
     assert [band["in_top_bin"] for band in report["challenger"]["bands"]][-3:] == [False, True, True]
+
+
+def test_post_hoc_envelope_is_never_looser_than_the_incumbent():
+    for p in GRID:
+        (old_low, old_high), (low, high) = challenger.incumbent(float(p), BINS), challenger.envelope(float(p), BINS)
+        assert 0.0 < low <= old_low and old_high <= high <= 1.0 and low < p < high
+
+
+def test_committed_report_keeps_the_pre_registered_decision():
+    path = Path(__file__).resolve().parents[1] / "data" / "wow_ncaab_centered_bound_replay_report_v1.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["protocol"] == challenger.PROTOCOL
+    assert challenger.decide(report["slices"], report["pooled"])["checks"] == report["checks"]
+    assert report["decision"] == "NOT_SUPPORTED" and report["checks"]["top_bin_not_worse"] is False
+    assert report["post_hoc"]["status"] == "POST_HOC_NOT_PRE_REGISTERED"
+    assert report["reproduced"]["bins_sha256"] == frozen.load_frozen(frozen.NCAAB_BOUND_CALIBRATOR_ID)["bins_sha256"]
