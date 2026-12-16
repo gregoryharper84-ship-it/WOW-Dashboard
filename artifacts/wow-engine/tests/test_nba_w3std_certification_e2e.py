@@ -1,11 +1,11 @@
 """End-to-end evidence test for fixed-regime W3STD artifacts (#1950, Class C).
 
-One real fit creates a new W3STD artifact with certification notes embedded at
-insert time. The real producer binds that exact artifact, and the real
+One real fit inserts a new W3STD artifact with certification_notes embedded in
+artifact_payload. The real producer binds that exact artifact, and the real
 candidate-scoped replay re-derives the holdout and calibrator evidence.
 
-The existing immutable W3STD artifact is represented by a sentinel row. This
-test asserts that the fit, binding and replay leave that row untouched.
+The existing immutable W3STD artifact is represented by a sentinel row. The fit,
+binding and replay must leave that row untouched.
 """
 from __future__ import annotations
 
@@ -33,10 +33,17 @@ from v17.nba_team_event_certification_replay import (
 
 ARTIFACT_TABLE = "wow_basketball_team_event_model_artifacts"
 CALIBRATOR_TABLE = "wow_basketball_team_event_calibrators"
+CERTIFICATION_TABLE = "wow_basketball_team_event_certification"
 EXISTING_ARTIFACT_ID = "133fa1a7-05c7-4a35-8d01-c05824761557"
 EXISTING_VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_20261216T133444Z"
+EXISTING_CHECKSUM = "adc44fd62969d96336d83e1d796c6898028dee15e59f46ec3f7a1fae44167fea"
+EXISTING_CALIBRATOR_ID = "ddda10ef-8f0c-4354-aeac-aa56368d2aa7"
+EXISTING_MANIFEST_SHA256 = "64554f7356264fe6ad03eac50cac790284de05466caefb5cd60a4620aeea8786"
 NEW_ARTIFACT_ID = "22222222-2222-4222-8222-222222222222"
 NEW_CALIBRATOR_ID = "11111111-1111-4111-8111-111111111111"
+SEASON_TEAMS = 6
+SEASON_DAYS = 63
+INSERT_TIME = "2026-12-16T14:00:00+00:00"
 
 
 def _sha256_json(payload: dict) -> str:
@@ -44,27 +51,26 @@ def _sha256_json(payload: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _season(season_year: int, *, teams: int = 6, rounds: int = 63) -> list[dict]:
-    """A deterministic round-robin season with full team history after day 5."""
-    ids = [f"t{i}" for i in range(teams)]
-    games = []
+def _season(season_year: int) -> list[dict]:
+    """Build a deterministic season with enough history for W3STD training."""
+    team_ids = [f"t{i}" for i in range(SEASON_TEAMS)]
     start = date(season_year - 1, 11, 1)
-    for day in range(rounds):
-        turn = day % (teams - 1)
-        order = [ids[0]] + ids[1:][turn:] + ids[1:][:turn]
-        for slot in range(teams // 2):
-            home, away = order[slot], order[-1 - slot]
+    games = []
+    for day in range(SEASON_DAYS):
+        game_date = start + timedelta(days=day)
+        day_text = game_date.isoformat()
+        turn = day % (SEASON_TEAMS - 1)
+        order = [team_ids[0]] + team_ids[1:][turn:] + team_ids[1:][:turn]
+        for slot in range(SEASON_TEAMS // 2):
+            home_id, away_id = order[slot], order[-1 - slot]
             if day % 2:
-                home, away = away, home
-            edge = (int(home[1:]) - int(away[1:])) * 2 + (
+                home_id, away_id = away_id, home_id
+            edge = (int(home_id[1:]) - int(away_id[1:])) * 2 + (
                 5 if (day * 7 + slot * 3) % 5 < 3 else -6
             )
             if edge == 0:
                 edge = 1
-            home_score = 100 + edge
-            away_score = 100
-            game_date = start + timedelta(days=day)
-            day_text = game_date.isoformat()
+            home_score, away_score = 100 + edge, 100
             games.append(
                 {
                     "game_id": f"nba-{season_year}-{day:03d}-{slot}",
@@ -72,8 +78,8 @@ def _season(season_year: int, *, teams: int = 6, rounds: int = 63) -> list[dict]
                     "season": season_year,
                     "game_date": day_text,
                     "scheduled_start_utc": f"{day_text}T23:00:00Z",
-                    "home_team_id": home,
-                    "away_team_id": away,
+                    "home_team_id": home_id,
+                    "away_team_id": away_id,
                     "home_score": home_score,
                     "away_score": away_score,
                     "home_win": home_score > away_score,
@@ -111,10 +117,11 @@ def _training_games(rows: list[dict]) -> list[TrainingGame]:
 def _feature_rows(games: list[dict]) -> list[dict]:
     rows = []
     for feature in build_pregame_features(_training_games(games), "NBA"):
+        game_date = feature.game_date.isoformat()
         payload = {
             "sport": "NBA",
             "game_id": feature.game_id,
-            "game_date": feature.game_date.isoformat(),
+            "game_date": game_date,
             "feature_schema_version": FEATURE_SCHEMA_VERSION,
             "home_games_prior": feature.home_games_prior,
             "away_games_prior": feature.away_games_prior,
@@ -126,7 +133,7 @@ def _feature_rows(games: list[dict]) -> list[dict]:
         rows.append(
             {
                 "game_id": feature.game_id,
-                "as_of": f"{feature.game_date.isoformat()}T00:00:00Z",
+                "as_of": f"{game_date}T00:00:00Z",
                 "feature_schema_version": FEATURE_SCHEMA_VERSION,
                 "home_games_prior": feature.home_games_prior,
                 "away_games_prior": feature.away_games_prior,
@@ -137,16 +144,55 @@ def _feature_rows(games: list[dict]) -> list[dict]:
     return rows
 
 
-class _Query:
-    def __init__(self, db, table_name: str):
+def _existing_artifact_sentinel() -> dict:
+    """Minimal copy of the existing immutable W3STD row.
+
+    It is only a mutation sentinel, never parsed as the replay candidate, so an
+    abbreviated payload without certification_notes is enough.
+    """
+    return {
+        "artifact_id": EXISTING_ARTIFACT_ID,
+        "sport": "NBA",
+        "model_family": pipeline.MODEL_FAMILY,
+        "model_artifact_version": EXISTING_VERSION,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
+        "artifact_payload": {"model_artifact_version": EXISTING_VERSION},
+        "artifact_checksum": EXISTING_CHECKSUM,
+        "promoted": False,
+        "active": False,
+        "certified_at": None,
+        "created_at": "2026-12-16T13:34:44+00:00",
+        "calibrator_id": EXISTING_CALIBRATOR_ID,
+        "ordered_corpus_manifest_sha256": EXISTING_MANIFEST_SHA256,
+    }
+
+
+_INSERT_DEFAULTS = {
+    ARTIFACT_TABLE: {
+        "artifact_id": NEW_ARTIFACT_ID,
+        "created_at": INSERT_TIME,
+        "certified_at": None,
+        "calibrator_id": None,
+        "ordered_corpus_manifest_sha256": None,
+    },
+    CALIBRATOR_TABLE: {
+        "calibrator_id": NEW_CALIBRATOR_ID,
+        "created_at": INSERT_TIME,
+    },
+}
+
+
+class _FakeQuery:
+    def __init__(self, db: "_FakeDB", table_name: str):
         self.db = db
         self.table_name = table_name
         self._filters = []
-        self._order = []
+        self._orders = []
         self._limit = None
         self._range = None
-        self._update = None
         self._insert = None
+        self._update = None
 
     def select(self, *_args, **_kwargs):
         return self
@@ -155,8 +201,8 @@ class _Query:
         self._filters.append((field, value))
         return self
 
-    def order(self, field, desc=False, **_kwargs):
-        self._order.append((field, desc))
+    def order(self, field, desc=False):
+        self._orders.append((field, desc))
         return self
 
     def limit(self, count):
@@ -167,36 +213,25 @@ class _Query:
         self._range = (int(start), int(end))
         return self
 
-    def update(self, values):
-        self._update = dict(values)
-        return self
-
     def insert(self, values):
         self._insert = copy.deepcopy(dict(values))
         return self
 
-    upsert = insert
+    def update(self, values):
+        self._update = dict(values)
+        return self
 
     def execute(self):
-        table = self.db.tables.setdefault(self.table_name, [])
         if self._insert is not None:
-            row = self._insert
-            if self.table_name == ARTIFACT_TABLE:
-                row.setdefault("artifact_id", NEW_ARTIFACT_ID)
-                row.setdefault("created_at", "2026-12-16T00:00:00+00:00")
-                row.setdefault("certified_at", None)
-                row.setdefault("calibrator_id", None)
-                row.setdefault("ordered_corpus_manifest_sha256", None)
-            elif self.table_name == CALIBRATOR_TABLE:
-                row.setdefault("calibrator_id", NEW_CALIBRATOR_ID)
-                row.setdefault("created_at", "2026-12-16T00:00:00+00:00")
-            table.append(row)
-            self.db.inserts.append((self.table_name, copy.deepcopy(row)))
+            rows = self.db.tables.setdefault(self.table_name, [])
+            row = {**_INSERT_DEFAULTS.get(self.table_name, {}), **self._insert}
+            rows.append(row)
             return SimpleNamespace(data=[copy.deepcopy(row)])
-        rows = list(table)
+
+        rows = list(self.db.tables.get(self.table_name, []))
         for field, value in self._filters:
             rows = [row for row in rows if row.get(field) == value]
-        for field, desc in reversed(self._order):
+        for field, desc in reversed(self._orders):
             rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
         if self._range is not None:
             rows = rows[self._range[0] : self._range[1] + 1]
@@ -205,53 +240,43 @@ class _Query:
         if self._update is not None:
             for row in rows:
                 row.update(self._update)
-            self.db.updates.append((self.table_name, dict(self._update), len(rows)))
-            return SimpleNamespace(data=[copy.deepcopy(row) for row in rows])
         return SimpleNamespace(data=[copy.deepcopy(row) for row in rows])
 
 
-class FakeDB:
+class _FakeDB:
     def __init__(self, tables: dict[str, list[dict]]):
         self.tables = {name: copy.deepcopy(rows) for name, rows in tables.items()}
-        self.inserts = []
-        self.updates = []
 
-    def table(self, name: str):
-        return _Query(self, name)
+    def table(self, name: str) -> _FakeQuery:
+        return _FakeQuery(self, name)
+
+
+def _artifact_row(db: _FakeDB, version: str) -> dict:
+    rows = [
+        row
+        for row in db.tables[ARTIFACT_TABLE]
+        if row["model_artifact_version"] == version
+    ]
+    assert len(rows) == 1, version
+    return rows[0]
 
 
 def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     games = [row for season in (2024, 2025, 2026) for row in _season(season)]
-    features = _feature_rows(games)
-    existing_artifact = {
-        "artifact_id": EXISTING_ARTIFACT_ID,
-        "sport": "NBA",
-        "model_family": pipeline.MODEL_FAMILY,
-        "model_artifact_version": EXISTING_VERSION,
-        "feature_schema_version": FEATURE_SCHEMA_VERSION,
-        "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
-        "artifact_payload": {"model_artifact_version": EXISTING_VERSION},
-        "artifact_checksum": "adc44fd62969d96336d83e1d796c6898028dee15e59f46ec3f7a1fae44167fea",
-        "promoted": False,
-        "active": False,
-        "certified_at": None,
-        "created_at": "2026-12-16T13:34:44+00:00",
-        "calibrator_id": "ddda10ef-8f0c-4354-aeac-aa56368d2aa7",
-        "ordered_corpus_manifest_sha256": (
-            "64554f7356264fe6ad03eac50cac790284de05466caefb5cd60a4620aeea8786"
-        ),
-    }
-    before_existing = copy.deepcopy(existing_artifact)
-    db = FakeDB(
+    existing_artifact = _existing_artifact_sentinel()
+    assert "certification_notes" not in existing_artifact["artifact_payload"]
+    existing_snapshot = copy.deepcopy(existing_artifact)
+    db = _FakeDB(
         {
             "wow_nba_training_games": games,
-            "wow_nba_pregame_feature_rows": features,
+            "wow_nba_pregame_feature_rows": _feature_rows(games),
             ARTIFACT_TABLE: [existing_artifact],
             CALIBRATOR_TABLE: [],
-            "wow_basketball_team_event_certification": [],
+            CERTIFICATION_TABLE: [],
         }
     )
 
+    # 1. One real fit inserts a new W3STD version with evidence in its payload.
     fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
     version = fit["model_artifact_version"]
     assert fit["fit_corpus_regime"]["tag"] == "W3STD_2024_2026"
@@ -261,30 +286,34 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert version != EXISTING_VERSION
     assert fit["persisted_status"] == "SHADOW"
     assert fit["can_execute"] is False
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
-    inserted = [
-        row for table, row in db.inserts if table == ARTIFACT_TABLE
-    ]
-    assert len(inserted) == 1
-    inserted_artifact = inserted[0]
-    assert inserted_artifact["model_artifact_version"] == version
+    # Capture the row before the producer update to prove insert-time evidence.
+    inserted_artifact = copy.deepcopy(_artifact_row(db, version))
     assert inserted_artifact["artifact_id"] == NEW_ARTIFACT_ID
     assert inserted_artifact["promoted"] is False
     assert inserted_artifact["active"] is False
-    certified_notes = inserted_artifact["artifact_payload"]["certification_notes"]
-    assert certified_notes["model_artifact_version"] == version
-    assert certified_notes["fit_corpus_regime"]["tag"] == "W3STD_2024_2026"
-    assert certified_notes["calibration_training_rows"] == fit["calibration_training_rows"]
-    assert certified_notes["calibration_holdout_overlap_rows"] == 0
-    holdout = certified_notes["untouched_holdout_evidence"]
-    assert holdout["model_artifact_version"] == version
+    assert inserted_artifact["artifact_payload"]["model_artifact_version"] == version
+    notes = inserted_artifact["artifact_payload"]["certification_notes"]
+    assert notes["model_artifact_version"] == version
+    assert notes["fit_corpus_regime"] == fit["fit_corpus_regime"]
+    assert notes["calibration_training_cutoff"] == fit["calibration_training_cutoff"]
+    assert notes["calibration_training_rows"] == fit["calibration_training_rows"]
+    assert notes["calibration_holdout_overlap_rows"] == 0
+    assert notes["can_execute"] is False
+    holdout = notes["untouched_holdout_evidence"]
+    assert holdout == {
+        **fit["untouched_holdout_evidence"],
+        "model_artifact_version": version,
+    }
+    assert holdout["holdout_rows"] > 0
     assert holdout["publication_authorized"] is False
     assert holdout["can_execute"] is False
-    assert holdout["holdout_rows"] > 0
-    assert "certification_notes" not in before_existing["artifact_payload"]
 
-    binding_receipt = persist_candidate_corpus_binding(db, version)
-    assert binding_receipt["status"] == "BINDING_PERSISTED"
+    # 2. The real producer binds only the two mutable identity columns.
+    receipt = persist_candidate_corpus_binding(db, version)
+    assert receipt["status"] == "BINDING_PERSISTED"
+    assert receipt["persisted"] is True
     surfaced = build_candidate_binding_payload(db, version)
     assert surfaced["status"] == "BINDING_COMPLETE"
     assert surfaced["bindings_complete"] is True
@@ -293,38 +322,20 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert binding["model_artifact_id"] == NEW_ARTIFACT_ID
     assert binding["model_artifact_version"] == version
     assert binding["calibrator_id"] == NEW_CALIBRATOR_ID
-
-    updated = [item for item in db.updates if item[0] == ARTIFACT_TABLE]
-    assert len(updated) == 1
-    assert set(updated[0][1]) == {
-        "calibrator_id",
-        "ordered_corpus_manifest_sha256",
+    assert (
+        binding["ordered_corpus_manifest_sha256"]
+        == receipt["observed_corpus_manifest_sha256"]
+    )
+    assert _artifact_row(db, version) == {
+        **inserted_artifact,
+        "calibrator_id": NEW_CALIBRATOR_ID,
+        "ordered_corpus_manifest_sha256": binding["ordered_corpus_manifest_sha256"],
     }
-    assert updated[0][2] == 1
-    new_artifact_row = next(
-        row
-        for row in db.tables[ARTIFACT_TABLE]
-        if row["model_artifact_version"] == version
-    )
-    assert new_artifact_row["calibrator_id"] == NEW_CALIBRATOR_ID
-    assert (
-        new_artifact_row["ordered_corpus_manifest_sha256"]
-        == binding["ordered_corpus_manifest_sha256"]
-    )
-    assert new_artifact_row["artifact_payload"] == inserted_artifact["artifact_payload"]
-    assert new_artifact_row["artifact_checksum"] == inserted_artifact["artifact_checksum"]
-    assert (
-        next(
-            row
-            for row in db.tables[ARTIFACT_TABLE]
-            if row["model_artifact_version"] == EXISTING_VERSION
-        )
-        == before_existing
-    )
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
-    replay = run_nba_team_event_certification_replay(
-        db, candidate_binding=binding
-    )
+    # 3. Candidate-scoped replay clears holdout/calibrator blockers from the
+    #    embedded notes. Source attestation remains the only blocker.
+    replay = run_nba_team_event_certification_replay(db, candidate_binding=binding)
     assert replay["candidate_scoped_replay"] is True
     assert replay["replay_scope"] == "CANDIDATE_BOUND"
     assert replay["candidate_binding_attested"] is True
@@ -334,17 +345,9 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert replay["status"] == "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE"
     assert "CANDIDATE_HOLDOUT_EVIDENCE_MISSING" not in replay["blockers"]
     assert "CALIBRATOR_NOT_READY" not in replay["blockers"]
-    assert "CANDIDATE_PARTITION_METRICS_MISMATCH" not in replay["blockers"]
     assert replay["blockers"] == ["SOURCE_PROVENANCE_NOT_CERTIFIED"]
     assert replay["exact_bundle_match"] is False
     assert replay["probability_publishable"] is False
     assert replay["rank_eligible"] is False
     assert replay["can_execute"] is False
-    assert (
-        next(
-            row
-            for row in db.tables[ARTIFACT_TABLE]
-            if row["model_artifact_version"] == EXISTING_VERSION
-        )
-        == before_existing
-    )
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
