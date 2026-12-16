@@ -1,3 +1,4 @@
+import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -45,17 +46,79 @@ def check_block(rows, reason):
     return packet
 
 
-def test_outer_late_label():
+def spy_fit(rows, **kwargs):
+    """Build a packet and return it with the (raw, outcome) rows each production fit received."""
+    real, fitted = runtime.phase_b_platt, []
+    with patch.object(runtime, "phase_b_platt", side_effect=lambda raw, y, *a: (fitted.append(len(raw)), real(raw, y, *a))[1]):
+        packet = runtime.build_calibrator_candidate_packet(ARTIFACT, rows, **kwargs)
+    return packet, fitted
+
+
+def test_outer_late_label_is_purged_from_training_only():
     rows = cohort(created_at=(START + timedelta(days=24, minutes=-30)).isoformat())
-    packet = check_block(rows, "OUTER_TRAINING_LABEL_UNAVAILABLE")
-    assert (packet.training_n, packet.holdout_n) == (240, 60)
-    assert packet.label_violations["outer"] == ("0",)
+    packet, fitted = spy_fit(rows)
+    assert (packet.training_n, packet.holdout_n, fitted) == (239, 60, [239])
+    assert packet.purged_prediction_ids == ("0",)
+    assert packet.independent_settled_n == 300
+    assert packet.split_policy == "AS_OF_PURGED_SPLIT_V1"
 
 
-def test_inner_late_label():
+def test_inner_late_label_leaves_only_the_windows_that_forecast_before_it():
     rows = cohort(created_at=(START + timedelta(days=4, hours=-1)).isoformat())
-    packet = check_block(rows, "INNER_TRAINING_LABEL_UNAVAILABLE")
-    assert packet.label_violations == {"fold_1": ("0",)}
+    packet, fitted = spy_fit(rows)
+    assert packet.purged_prediction_ids == () and fitted == [240]
+    assert [packet.inner_windows[f"fold_{f}"]["purged_n"] for f in range(1, 6)] == [1, 0, 0, 0, 0]
+    assert [packet.inner_windows[f"fold_{f}"]["training_n"] for f in range(1, 6)] == [39, 80, 120, 160, 200]
+
+
+def test_late_label_values_cannot_reach_any_fit_or_metric():
+    """Flip every late outcome: nothing but the evidence digest may move."""
+    late = {str(i) for i in range(30)}
+    recorded = (START + timedelta(days=24)).isoformat()
+
+    def packet(flip):
+        predictions, outcomes = cohort_inputs()
+        for key in late:
+            outcomes[key].update(settlement_timestamp=recorded, created_at=recorded)
+            if flip:
+                outcomes[key]["hit"] = not outcomes[key]["hit"]
+        return runtime.build_calibrator_candidate_packet(
+            ARTIFACT, runtime.build_independent_raw_observations(predictions, outcomes)[0])
+
+    before, after = packet(False), packet(True)
+    assert set(before.purged_prediction_ids) == late and before.training_n == 210
+    for name in ("candidate_parameters", "calibrated_holdout_metrics", "raw_holdout_metrics", "fit_oof_metrics"):
+        assert getattr(before, name) == getattr(after, name)
+    assert before.evidence_hash != after.evidence_hash
+
+
+def test_too_few_available_labels_blocks_before_fitting():
+    predictions, outcomes = cohort_inputs()
+    for row in outcomes.values():  # Everything graded in one batch after the last game.
+        row["created_at"] = row["settlement_timestamp"] = (START + timedelta(days=40)).isoformat()
+    rows = runtime.build_independent_raw_observations(predictions, outcomes)[0]
+    check_block(rows, "CALIBRATOR_CANDIDATE_SPLIT_NOT_MATURE")
+
+
+def test_holdout_steps_down_until_enough_labels_were_available():
+    predictions, outcomes = cohort_inputs()
+    batch = (START + timedelta(days=25)).isoformat()
+    for i in range(100, 240):  # 100 labels on time; 140 arrive after the first six-day holdout cut.
+        outcomes[str(i)].update(settlement_timestamp=batch, created_at=batch)
+    never = (START + timedelta(days=40)).isoformat()
+    outcomes["0"].update(settlement_timestamp=never, created_at=never)
+    packet, fitted = spy_fit(runtime.build_independent_raw_observations(predictions, outcomes)[0])
+    assert (packet.training_n, packet.holdout_n, fitted) == (259, 40, [259])
+    assert packet.purged_prediction_ids == ("0",)
+
+
+def test_isotonic_needs_every_inner_window_to_be_evaluable():
+    with patch.object(runtime, "PHASE_C_MIN_N", 200), patch.object(runtime, "PHASE_C_MIN_PER_REGION", 0), \
+            patch.object(runtime, "phase_c_fit_isotonic") as iso:
+        packet = runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
+        iso.assert_not_called()
+    assert packet.selected_method == "PLATT_TIME_SPLIT_V1"
+    assert [w["evaluable"] for w in packet.inner_windows.values()] == [False, False, False, False, True]
 
 
 def test_valid_replay():
@@ -75,12 +138,11 @@ def test_invalid_outcome_clock(clock, bad):
 
 def test_strict_outer_boundary_and_digest():
     cutoff = START + timedelta(days=24, hours=-1)
-    rows = cohort(created_at=cutoff.astimezone(timezone(timedelta(hours=-4))).isoformat())
-    exact = check_block(rows, "OUTER_TRAINING_LABEL_UNAVAILABLE")
-    later = check_block(cohort(created_at=(cutoff + timedelta(seconds=1)).isoformat()),
-                        "OUTER_TRAINING_LABEL_UNAVAILABLE")
-    assert exact.evidence_hash != later.evidence_hash
-    assert len(exact.label_violations) == 6
+    local = cutoff.astimezone(timezone(timedelta(hours=-4))).isoformat()
+    exact, _ = spy_fit(cohort(created_at=local))
+    earlier, _ = spy_fit(cohort(created_at=(cutoff - timedelta(seconds=1)).isoformat()))
+    assert exact.purged_prediction_ids == ("0",) and earlier.purged_prediction_ids == ()
+    assert exact.evidence_hash != earlier.evidence_hash
 
 
 def test_small_split_keeps_ids_and_digest():
@@ -115,11 +177,50 @@ def test_latest_refresh_uses_absolute_time():
     outcomes["latest"] = dict(outcomes["0"], settlement_timestamp=(late - timedelta(minutes=1)).isoformat(),
                               created_at=late.isoformat())
     rows = runtime.build_independent_raw_observations([latest, *predictions], outcomes)[0]
-    packet = check_block(rows, "OUTER_TRAINING_LABEL_UNAVAILABLE")
-    assert packet.label_violations["outer"] == ("latest",)
+    packet, _ = spy_fit(rows)
+    assert packet.purged_prediction_ids == ("latest",)
 
 
 def test_gated_packets_have_their_own_evidence_version():
-    # V1 packets were fitted without the label-availability gate.
+    # V1 had no label-availability gate; V2 blocked instead of purging.
     packet = runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
-    assert packet.evidence_version == "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V2"
+    assert packet.evidence_version == "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V3"
+
+
+def test_isotonic_and_platt_are_compared_on_the_same_as_of_windows():
+    with patch.object(runtime, "PHASE_B_MIN_N", 30), patch.object(runtime, "PHASE_C_MIN_N", 200), \
+            patch.object(runtime, "PHASE_C_MIN_PER_REGION", 0), \
+            patch.object(runtime, "phase_c_promote", return_value=True) as promote:
+        packet = runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
+    isotonic, platt = promote.call_args.args
+    assert packet.selected_method == "ISOTONIC_V1"
+    assert packet.fit_oof_metrics["brier"] == isotonic.brier != platt.brier
+
+
+def ready_check(*, calibrated_brier, calibrated_log_loss):
+    """Build a packet whose holdout metrics are fixed and always beat the raw model."""
+    raw = dict(brier=0.30, log_loss=0.80, ece=0.20, calibration_bias=0.1)
+    calibrated = dict(brier=calibrated_brier, log_loss=calibrated_log_loss, ece=0.05, calibration_bias=0.0)
+    with patch.object(runtime, "_as_of_oof_metrics", return_value=None), \
+            patch.object(runtime, "_metrics", side_effect=[raw, calibrated]):
+        return runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
+
+
+def test_beating_the_raw_model_is_not_enough_without_beating_a_coin_flip():
+    ln2 = math.log(2)
+    for brier, log_loss in ((0.2507, 0.6946), (0.25, 0.69), (0.24, ln2)):  # Worse, then equal on each metric.
+        packet = ready_check(calibrated_brier=brier, calibrated_log_loss=log_loss)
+        assert packet.status == "CALIBRATOR_CANDIDATE_HOLDOUT_BLOCKED"
+        assert packet.blockers == ("UNTOUCHED_HOLDOUT_NOT_BETTER_THAN_COIN_FLIP",)
+        assert packet.certification_review_packet_ready is False
+    packet = ready_check(calibrated_brier=0.2499, calibrated_log_loss=0.6930)
+    assert packet.blockers == () and packet.certification_review_packet_ready is True
+
+
+def test_frozen_receiving_yards_cohort_is_held_by_the_coin_flip_floor():
+    from v17.research.prop_asof_split_20261216 import replay
+
+    packet = runtime.build_calibrator_candidate_packet(
+        {"sport": "NFL", "stat_type": "RECEIVING_YARDS", "can_execute": False}, replay.load("RECEIVING_YARDS"))
+    assert (packet.training_n, len(packet.purged_prediction_ids), packet.holdout_n) == (261, 0, 73)
+    assert packet.blockers == ("UNTOUCHED_HOLDOUT_NOT_BETTER_THAN_COIN_FLIP",)

@@ -101,8 +101,11 @@ certification policy. Parameters are not loaded by a runtime adapter or registry
 **Superseded (#3201).** That packet is `V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V1`:
 it was fitted before the label-availability gate, and 31 of its 547 training
 labels were recorded at or after the earliest holdout forecast. Keep it as
-history; do not use it for certification review. Only `..._EVIDENCE_V2` packets
-have passed the gate.
+history; do not use it for certification review. V2 packets blocked on any late
+label. Current packets are `..._EVIDENCE_V3`: under `AS_OF_PURGED_SPLIT_V1`, every
+scored fit uses only labels recorded before the first forecast it is scored on.
+A packet is review-ready only if its untouched holdout beats both the raw model
+and a constant 50% (Brier < 0.25 and log loss < ln 2).
 
 ## Production acceptance
 
