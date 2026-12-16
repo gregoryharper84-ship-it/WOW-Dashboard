@@ -1,0 +1,18 @@
+
+== NFL ANYTIME_TD: n=366 CALIBRATOR_CANDIDATE_HOLDOUT_BLOCKED ['UNTOUCHED_HOLDOUT_IMPROVEMENT_NOT_DEMONSTRATED']
+training=256 purged=28 holdout=82 (8 events) parameters={'a': -0.03673817187871706, 'b': 0.9750101861095274}
+raw        {'brier': 0.15549, 'log_loss': 0.479, 'ece': 0.10181, 'calibration_bias': 0.00625}
+calibrated {'brier': 0.15543, 'log_loss': 0.47888, 'ece': 0.10605, 'calibration_bias': 0.00499}
+inner      {'fold_1': (4, 0, False), 'fold_2': (4, 30, False), 'fold_3': (8, 54, False), 'fold_4': (8, 152, False), 'fold_5': (18, 175, False)} None
+holdout Brier change, event bootstrap {'events': 8, 'mean': -6e-05, 'ci80': [-0.00053, 0.00057], 'ci95': [-0.00073, 0.00103]}
+prequential n= 133 raw {'brier': 0.16031, 'log_loss': 0.492, 'ece': 0.07878, 'calibration_bias': -0.0143}
+            calibrated {'brier': 0.16272, 'log_loss': 0.49787, 'ece': 0.08864, 'calibration_bias': -0.02785} {'events': 15, 'mean': 0.00241, 'ci80': [5e-05, 0.0049], 'ci95': [-0.00105, 0.00633]}
+
+== NFL RECEIVING_YARDS: n=334 CALIBRATOR_CANDIDATE_REVIEW_PACKET_READY []
+training=261 purged=0 holdout=73 (9 events) parameters={'a': -0.34151571559102034, 'b': 0.8204716651182907}
+raw        {'brier': 0.27122, 'log_loss': 0.73551, 'ece': 0.19076, 'calibration_bias': 0.13644}
+calibrated {'brier': 0.25069, 'log_loss': 0.6946, 'ece': 0.10361, 'calibration_bias': 0.04719}
+inner      {'fold_1': (0, 3, False), 'fold_2': (5, 15, False), 'fold_3': (7, 49, False), 'fold_4': (7, 147, False), 'fold_5': (183, 65, False)} None
+holdout Brier change, event bootstrap {'events': 9, 'mean': -0.02053, 'ci80': [-0.03722, -0.0052], 'ci95': [-0.04616, 0.00177]}
+prequential n= 78 raw {'brier': 0.26854, 'log_loss': 0.73011, 'ece': 0.17525, 'calibration_bias': 0.12252}
+            calibrated {'brier': 0.25251, 'log_loss': 0.69815, 'ece': 0.08951, 'calibration_bias': 0.04016} {'events': 10, 'mean': -0.01603, 'ci80': [-0.0303, -0.00233], 'ci95': [-0.03836, 0.00416]}
