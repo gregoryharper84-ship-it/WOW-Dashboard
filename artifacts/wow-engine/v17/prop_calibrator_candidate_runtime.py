@@ -15,7 +15,7 @@ This is an evidence-generation rule, not a certification threshold.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import math
@@ -44,7 +44,8 @@ OUTCOME_CHUNK_SIZE = 150
 MIN_HOLDOUT_ROWS = 30
 MIN_TIME_FOLDS = 6
 DEFAULT_HOLDOUT_FRACTION = 0.20
-CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V1"
+# V2 packets passed the label-availability gate; V1 packets were fitted without it.
+CANDIDATE_EVIDENCE_VERSION = "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V2"
 
 
 class PropCalibratorCandidateRequest(BaseModel):
@@ -260,7 +261,7 @@ def build_independent_raw_observations(
             # An indeterminate refresh must block instead of silently falling back.
             key=lambda row: (
                 _aware(row.get("model_timestamp")) is None or _aware(row.get("event_start_time")) is None,
-                str(row.get("model_timestamp") or ""),
+                _aware(row.get("model_timestamp")) or datetime.min.replace(tzinfo=timezone.utc),
                 str(row.get("prediction_id") or ""),
             ),
         )[-1]

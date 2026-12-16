@@ -9,7 +9,7 @@ ARTIFACT = {"sport": "NFL", "stat_type": "ANYTIME_TD", "can_execute": False}
 START = datetime(2026, 9, 1, 12, tzinfo=timezone.utc)
 
 
-def cohort(**changes):
+def cohort_inputs():
     predictions, outcomes = [], {}
     for i in range(300):
         event = START + timedelta(days=i // 10)
@@ -24,6 +24,11 @@ def cohort(**changes):
             hit=i % 2 == 1, settlement_timestamp=(event + timedelta(hours=3)).isoformat(),
             created_at=(event + timedelta(hours=4)).isoformat(),
         )
+    return predictions, outcomes
+
+
+def cohort(**changes):
+    predictions, outcomes = cohort_inputs()
     outcomes["0"].update(changes)
     return runtime.build_independent_raw_observations(predictions, outcomes)[0]
 
@@ -100,3 +105,21 @@ def test_outcome_projection():
     runtime._outcome_map(db, ["0"])
     projection = db.table.return_value.select.call_args.args[0].split(",")
     assert {"settlement_timestamp", "created_at"} <= set(projection)
+
+
+def test_latest_refresh_uses_absolute_time():
+    predictions, outcomes = cohort_inputs()
+    latest = dict(predictions[0], prediction_id="latest", model_timestamp="2026-09-01T06:30:00-05:00",
+                  locked_at="2026-09-01T06:30:00-05:00")  # 11:30Z, after the 11:00Z refresh.
+    late = START + timedelta(days=24)
+    outcomes["latest"] = dict(outcomes["0"], settlement_timestamp=(late - timedelta(minutes=1)).isoformat(),
+                              created_at=late.isoformat())
+    rows = runtime.build_independent_raw_observations([latest, *predictions], outcomes)[0]
+    packet = check_block(rows, "OUTER_TRAINING_LABEL_UNAVAILABLE")
+    assert packet.label_violations["outer"] == ("latest",)
+
+
+def test_gated_packets_have_their_own_evidence_version():
+    # V1 packets were fitted without the label-availability gate.
+    packet = runtime.build_calibrator_candidate_packet(ARTIFACT, cohort())
+    assert packet.evidence_version == "V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V2"
