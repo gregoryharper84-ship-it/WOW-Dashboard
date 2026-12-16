@@ -153,29 +153,43 @@ def _app_exact_replay_ref(ref: str | None) -> bool:
     return isinstance(ref, str) and ref.startswith(EXACT_REPLAY_REF_PREFIX)
 
 
+def _is_denial_code(code: str) -> bool:
+    return (code == "BRANCH_SYNC_HTTP_ERROR:update:403"
+            or re.fullmatch(r"BRANCH_SYNC_HTTP_ERROR:merge_fallback:[1-5][0-9]{2}", code) is not None)
+
+
+def _is_denial_error(error: TargetedSyncError) -> bool:
+    if error.code != "BRANCH_SYNC_HTTP_ERROR":
+        return False
+    if error.stage == "update":
+        return error.status == 403
+    return (error.stage == "merge_fallback" and isinstance(error.status, int)
+            and 100 <= error.status <= 599)
+
+
 def keep_current_denial_comment(*, head_sha: str, error: TargetedSyncError) -> dict[str, Any]:
-    """Hidden PR marker after a typed update-branch 403 without a new head."""
-    if error.code != "BRANCH_SYNC_HTTP_ERROR" or error.stage != "update" or error.status != 403:
-        raise ValueError("not a typed keep-current update 403 denial")
+    """Hidden PR marker after a typed keep-current denial without a new head."""
+    if not _is_denial_error(error):
+        raise ValueError("not a typed keep-current denial")
     if _SHA.fullmatch(head_sha) is None:
         raise ValueError("invalid head_sha")
+    action = "update-branch" if error.stage == "update" else "merge fallback"
     body = (
         f"<!-- {KEEP_CURRENT_DENIED_MARKER}:head_sha={head_sha}:"
         f"code={error.code}:{error.stage}:{error.status} -->"
-        f"{KEEP_CURRENT_DENIED_MARKER}: automatic update-branch denied for this exact head; "
+        f"{KEEP_CURRENT_DENIED_MARKER}: automatic {action} denied for this exact head; "
         "no keep-current redispatch until the PR head changes. can_execute=false."
     )
     return {"head_sha": head_sha, "error": str(error), "body": body}
 
 
 def redispatch_blocked_for_head(*, head_sha: str, comment_bodies: list[str]) -> bool:
-    """True when a prior typed update 403 denial still applies to this head."""
+    """True when a prior typed keep-current denial still applies to this head."""
     if _SHA.fullmatch(head_sha) is None:
         return False
     for body in comment_bodies:
         match = _KEEP_CURRENT_DENIED.search(body or "")
-        if (match and match.group(1) == head_sha
-                and match.group(2) == "BRANCH_SYNC_HTTP_ERROR:update:403"):
+        if match and match.group(1) == head_sha and _is_denial_code(match.group(2)):
             return True
     return False
 
@@ -478,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     comment_parser.set_defaults(func=_cmd_conflict_comment)
 
     denial_parser = sub.add_parser(
-        "denial-comment", help="Emit a typed keep-current update 403 denial marker as JSON."
+        "denial-comment", help="Emit a typed keep-current denial marker as JSON."
     )
     denial_parser.add_argument("--head-sha", required=True)
     denial_parser.add_argument("--code", default="BRANCH_SYNC_HTTP_ERROR")

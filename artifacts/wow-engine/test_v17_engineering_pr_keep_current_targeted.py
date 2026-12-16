@@ -186,6 +186,22 @@ def test_redispatch_blocked_only_for_matching_head_and_typed_403():
     assert kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=[marker['body']])
     assert not kc.redispatch_blocked_for_head(head_sha=NEW, comment_bodies=[marker['body']])
     assert not kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=['unrelated'])
+    fallback = kc.keep_current_denial_comment(
+        head_sha=OLD, error=kc.TargetedSyncError('BRANCH_SYNC_HTTP_ERROR', 'merge_fallback', 403))
+    assert kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=[fallback['body']])
+    assert not kc.redispatch_blocked_for_head(head_sha=NEW, comment_bodies=[fallback['body']])
+    assert 'code=BRANCH_SYNC_HTTP_ERROR:merge_fallback:403' in fallback['body']
+    fallback_500 = kc.keep_current_denial_comment(
+        head_sha=OLD, error=kc.TargetedSyncError('BRANCH_SYNC_HTTP_ERROR', 'merge_fallback', 500))
+    assert kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=[fallback_500['body']])
+    assert not kc.redispatch_blocked_for_head(head_sha=OLD, comment_bodies=[
+        marker['body'].replace('update:403', 'merge_fallback:9999')])
+    with pytest.raises(ValueError):
+        kc.keep_current_denial_comment(
+            head_sha=OLD, error=kc.TargetedSyncError('BRANCH_SYNC_HTTP_ERROR', 'update', 500))
+    with pytest.raises(ValueError):
+        kc.keep_current_denial_comment(
+            head_sha=OLD, error=kc.TargetedSyncError('PR_UPDATE_CONFLICT', 'merge_fallback', 409))
 
 
 @pytest.mark.parametrize('status', [409, 422])
@@ -233,6 +249,127 @@ def test_cli_fails_nonzero_on_sync_timeout(monkeypatch, capsys):
     monkeypatch.setattr(kc, 'sync_targeted_pr', fail)
     assert kc.main(['sync-targeted', '--repository', REPO, '--pr-number', '2908']) == 1
     assert 'BRANCH_SYNC_TIMEOUT' in capsys.readouterr().err
+
+
+def test_exact_replay_merge_fallback_403_raises_typed_merge_fallback_error():
+    over = dict(head={'sha': OLD, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+                      'repo': {'full_name': REPO}})
+    _, execute = run([get(copy.deepcopy(row(**over))), put(403), merge_main(403)])
+    with pytest.raises(kc.TargetedSyncError, match='BRANCH_SYNC_HTTP_ERROR:merge_fallback:403'):
+        execute()
+
+
+def test_merge_fallback_denial_writes_marker_and_auto_repair_skips(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    keep_wf = repo_root / '.github/workflows/wow-v17-engineering-pr-keep-current.yml'
+    content = keep_wf.read_text()
+    marker = '          set -euo pipefail\n\n          if [ -n "${ORDINARY_PR:-}" ]; then\n'
+    shell = marker + content.split(marker, 1)[1]
+    keep_script = '\n'.join(line[10:] if line.startswith(' '*10) else line for line in shell.splitlines())
+
+    tools_a = tmp_path / 'a'
+    tools_b = tmp_path / 'b'
+    tools_a.mkdir()
+    tools_b.mkdir()
+    fake_python = tools_a / 'python'
+    fake_python.write_text(
+        '#!/bin/bash\n'
+        'if [ "$1" = "artifacts/wow-engine/v17/engineering_pr_keep_current.py" ]'
+        ' && [ "$2" = "sync-targeted" ]; then\n'
+        '  echo "GITHUB_HTTP_ERROR:method=PUT:endpoint=update-branch:status=403:message=Resource not accessible by integration" >&2\n'
+        '  echo "GITHUB_HTTP_ERROR:method=POST:endpoint=merge-fallback:status=403:message=Resource not accessible by integration" >&2\n'
+        '  echo "BRANCH_SYNC_HTTP_ERROR:merge_fallback:403" >&2\n'
+        '  exit 1\n'
+        'fi\n'
+        'exec "$REAL_PYTHON" "$@"\n'
+    )
+    fake_python.chmod(0o755)
+    keep_calls = tmp_path / 'keep_calls'
+    comment_body = tmp_path / 'comment_body'
+    keep_summary = tmp_path / 'keep_summary'
+    gh_keep = tools_a / 'gh'
+    gh_keep.write_text('#!' + sys.executable + '\n' + '''import json, os, sys
+args = sys.argv[1:]
+with open(os.environ['CALLS'], 'a') as f:
+    f.write(json.dumps(args) + '\\n')
+repo = os.environ['GITHUB_REPOSITORY']
+def pr():
+    return dict(number=2908, user={'login': 'wow-engineering[bot]'}, state='open', draft=False,
+        base={'ref': 'main', 'repo': {'full_name': repo}},
+        head={'repo': {'full_name': repo}, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+              'sha': os.environ['OLD_SHA']},
+        auto_merge=None, mergeable_state='behind')
+if args == ['api', f'/repos/{repo}/pulls/2908']:
+    print(json.dumps(pr())); sys.exit(0)
+if args[:2] == ['pr', 'comment']:
+    open(os.environ['COMMENT_BODY'], 'w').write(args[args.index('--body') + 1]); sys.exit(0)
+print('UNEXPECTED_GH', args, file=sys.stderr); sys.exit(99)
+''')
+    gh_keep.chmod(0o755)
+    env = {**os.environ, 'PATH': f'{tools_a}:{os.environ["PATH"]}', 'REAL_PYTHON': sys.executable,
+           'ORDINARY_PR': '2908', 'GITHUB_REPOSITORY': REPO, 'OLD_SHA': OLD,
+           'GITHUB_STEP_SUMMARY': str(keep_summary), 'CALLS': str(keep_calls),
+           'COMMENT_BODY': str(comment_body)}
+    result = subprocess.run(['bash', '-c', keep_script], cwd=repo_root, env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 1, result.stderr
+    marker_body = comment_body.read_text()
+    assert marker_body.startswith(
+        f'<!-- WOW_KEEP_CURRENT_DENIED:head_sha={OLD}:code=BRANCH_SYNC_HTTP_ERROR:merge_fallback:403 -->')
+    assert 'automatic merge fallback denied' in marker_body
+    assert (f'BRANCH_SYNC_HTTP_ERROR:merge_fallback:403' in keep_summary.read_text())
+
+    auto_wf = repo_root / '.github/workflows/wow-v17-engineering-auto-repair.yml'
+    workflow = yaml.safe_load(auto_wf.read_text())
+    step = next(s for s in workflow['jobs']['discover']['steps']
+                if s.get('name') == 'Delegate one stale App integration to keep-current')
+    comments = tmp_path / 'comments.json'
+    comments.write_text(json.dumps([{'body': marker_body}]))
+    auto_calls = tmp_path / 'auto_calls'
+    auto_summary = tmp_path / 'auto_summary'
+    gh_auto = tools_b / 'gh'
+    gh_auto.write_text('#!' + sys.executable + '\n' + '''import json, os, sys
+args = sys.argv[1:]
+with open(os.environ['CALLS'], 'a') as f:
+    f.write(json.dumps(args) + '\\n')
+repo = os.environ['GITHUB_REPOSITORY']
+def pr():
+    return dict(number=2908, user={'login': 'wow-engineering[bot]'}, state='open', draft=False,
+        base={'ref': 'main', 'repo': {'full_name': repo}},
+        head={'repo': {'full_name': repo}, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+              'sha': os.environ['OLD_SHA']},
+        auto_merge=None, mergeable_state='behind')
+if args and args[0] == 'workflow':
+    sys.exit(0)
+if '/actions/workflows/wow-v17-engineering-pr-keep-current.yml/runs' in args[-1]:
+    print(json.dumps({'workflow_runs': [{'status': 'completed'}]})); sys.exit(0)
+if 'pulls?' in args[-1]:
+    print(json.dumps([pr()])); sys.exit(0)
+if '/pulls/' in args[-1] and '?' not in args[-1]:
+    print(json.dumps(pr())); sys.exit(0)
+if any('/issues/' in a and 'comments' in a for a in args):
+    sys.stdout.write(open(os.environ['COMMENTS']).read()); sys.exit(0)
+print('UNEXPECTED_GH', args, file=sys.stderr); sys.exit(99)
+''')
+    gh_auto.chmod(0o755)
+    auto_env = {**os.environ, 'PATH': f'{tools_b}:{os.environ["PATH"]}',
+                'GITHUB_REPOSITORY': REPO, 'GITHUB_STEP_SUMMARY': str(auto_summary),
+                'CALLS': str(auto_calls), 'COMMENTS': str(comments),
+                'OLD_SHA': OLD, 'GH_TOKEN': 'mock-not-real'}
+    auto_env.pop('READ_TOKEN', None)
+    result = subprocess.run(['bash', '-c', step['run']], cwd=repo_root, env=auto_env,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in auto_calls.read_text().splitlines()]
+    writes = [args for args in calls if args and args[0] == 'workflow']
+    assert writes == []
+    assert f'KEEP_CURRENT_REDIRECT_SKIPPED:typed_403:#2908:head={OLD}' in auto_summary.read_text()
 
 
 @pytest.mark.parametrize('exit_code', [0, 1])
