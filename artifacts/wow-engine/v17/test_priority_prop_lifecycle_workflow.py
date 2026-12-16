@@ -107,3 +107,20 @@ def test_settlement_summary_reads_the_endpoint_result_keys():
         assert f"payload.get('{key}')" in text
     assert "payload.get('considered')" not in text
     assert "payload.get('settled')" not in text
+
+
+def test_priority_durable_audit_receipt_exposes_pregame_scoring_and_allows_scoring_budget():
+    # Dec 15 NFL audit timed out at the 120s client ceiling while the server
+    # still persisted lifecycle health; the printed receipt also omitted the
+    # PREGAME_FORWARD_SCORING stage, so hourly runs could not prove scoring.
+    repo_root = Path(__file__).resolve().parents[3]
+    text = (repo_root / ".github" / "workflows" / "wow-v17-priority-prop-lifecycle.yml").read_text()
+    runtime = (Path(__file__).resolve().parent / "prop_priority_lifecycle_runtime.py").read_text()
+
+    assert 'post_oidc_json "/v17/prop-priority-durable-audit-run"' in text
+    assert '"/tmp/${SPORT}-priority-audit.json" 300' in text
+    assert 'pregame_forward_scoring' in text
+    assert "pregame_forward_scoring_receipt" in text
+    assert "PREGAME_FORWARD_SCORING" in runtime
+    assert "WOW_PRIORITY_PREGAME_SCORING_SUMMARY" in runtime
+    assert "pregame_scoring_receipt" in runtime
