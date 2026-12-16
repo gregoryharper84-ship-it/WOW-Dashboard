@@ -299,12 +299,14 @@ def _extract_output(scored: dict[str, Any], direction: str) -> dict[str, Any] | 
     raw = output.get("raw_model_probability")
     if raw is None:
         raw = output.get("raw_specialist_probability")
-    if raw is None:
-        raw = output.get("raw_candidate_probability")
+    # Prefer the requested-side directional field before a side-bound candidate
+    # scalar, so extracting LESS from a MORE-scored envelope cannot invert.
     if raw is None:
         raw = output.get("raw_probability_more" if side == "MORE" else "raw_probability_less")
     if raw is None:
         raw = output.get("probability_more" if side == "MORE" else "probability_less")
+    if raw is None:
+        raw = output.get("raw_candidate_probability")
     if raw is None:
         return None
     output["raw_model_probability"] = raw

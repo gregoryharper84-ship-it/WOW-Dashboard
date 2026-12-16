@@ -395,3 +395,23 @@ def test_nba_candidate_output_missing_raw_still_fails_closed():
     from v17.prop_universal_forward_evidence import _extract_output
 
     assert _extract_output({"candidate_model_output": {"model_family": "X"}}, "MORE") is None
+
+
+def test_nba_candidate_directional_side_wins_over_raw_candidate():
+    from v17.prop_universal_forward_evidence import _extract_output
+
+    scored = {
+        "candidate_model_output": {
+            # Side-bound candidate scalar for MORE must not invert LESS extraction.
+            "raw_candidate_probability": 0.62,
+            "P(MORE)": 0.62,
+            "P(LESS)": 0.35,
+            "P(PUSH)": 0.03,
+        }
+    }
+    less = _extract_output(scored, "LESS")
+    assert less is not None
+    assert less["raw_model_probability"] == 0.35
+    more = _extract_output(scored, "MORE")
+    assert more is not None
+    assert more["raw_model_probability"] == 0.62

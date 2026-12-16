@@ -14,7 +14,12 @@ from v17.nba_scalar_candidate_bridge import (
     is_nba_scalar_candidate_request,
     score_nba_scalar_candidate_research as _score_nba_scalar_candidate_research,
 )
-from v17.prop_universal_forward_evidence import _persist_prediction, _prediction_payload
+from v17.prop_universal_forward_evidence import (
+    _aware,
+    _nba_pra_forward_cutoff,
+    _persist_prediction,
+    _prediction_payload,
+)
 
 
 def _snapshot_for_prediction(db: Any, source_snapshot_id: str) -> dict[str, Any] | None:
@@ -30,6 +35,31 @@ def _snapshot_for_prediction(db: Any, source_snapshot_id: str) -> dict[str, Any]
     )
     rows = [dict(row) for row in (result.data or [])]
     return rows[0] if len(rows) == 1 else None
+
+
+def _hold(
+    scored: dict[str, Any],
+    *,
+    traversal_status: str,
+    forward_status: str,
+    blockers: list[str] | None = None,
+    error_type: str | None = None,
+) -> dict[str, Any]:
+    traversal = dict(scored.get("backend_traversal") or {})
+    traversal["prediction_ledger_write"] = traversal_status
+    scored["backend_traversal"] = traversal
+    evidence = {
+        "status": forward_status,
+        "probability_publishable": False,
+        "rank_eligible": False,
+        "can_execute": False,
+    }
+    if blockers is not None:
+        evidence["blockers"] = list(blockers)
+    if error_type is not None:
+        evidence["error_type"] = error_type
+    scored["forward_evidence"] = evidence
+    return scored
 
 
 def score_nba_scalar_candidate_research(
@@ -53,104 +83,111 @@ def score_nba_scalar_candidate_research(
     scored["rank_eligible"] = False
     scored["can_execute"] = False
 
-    traversal = dict(scored.get("backend_traversal") or {})
-    source_snapshot_id = str(getattr(req, "source_snapshot_id", "") or "").strip()
+    requested_id = str(getattr(req, "source_snapshot_id", "") or "").strip()
+    effective_id = str(scored.get("effective_source_snapshot_id") or "").strip()
+    source_snapshot_id = effective_id or requested_id
     if not source_snapshot_id:
-        traversal["prediction_ledger_write"] = "NOT_ATTEMPTED_SOURCE_SNAPSHOT_REQUIRED"
-        scored["backend_traversal"] = traversal
-        scored.setdefault("forward_evidence", {})
-        scored["forward_evidence"].update(
-            {
-                "status": "HELD_SOURCE_SNAPSHOT_REQUIRED",
-                "probability_publishable": False,
-                "rank_eligible": False,
-                "can_execute": False,
-            }
+        return _hold(
+            scored,
+            traversal_status="NOT_ATTEMPTED_SOURCE_SNAPSHOT_REQUIRED",
+            forward_status="HELD_SOURCE_SNAPSHOT_REQUIRED",
         )
-        return scored
 
     db = market_api.prod.get_client()
     try:
         snapshot = _snapshot_for_prediction(db, source_snapshot_id)
     except Exception as exc:
-        traversal["prediction_ledger_write"] = "FAILED"
-        scored["backend_traversal"] = traversal
-        scored["forward_evidence"] = {
-            "status": "HELD_FORWARD_SNAPSHOT_LOOKUP_FAILED",
-            "error_type": type(exc).__name__,
-            "blockers": ["NBA_SCALAR_FORWARD_SNAPSHOT_LOOKUP_FAILED"],
-            "probability_publishable": False,
-            "rank_eligible": False,
-            "can_execute": False,
-        }
-        return scored
+        return _hold(
+            scored,
+            traversal_status="FAILED",
+            forward_status="HELD_FORWARD_SNAPSHOT_LOOKUP_FAILED",
+            blockers=["NBA_SCALAR_FORWARD_SNAPSHOT_LOOKUP_FAILED"],
+            error_type=type(exc).__name__,
+        )
 
     if snapshot is None:
-        traversal["prediction_ledger_write"] = "HELD_SOURCE_SNAPSHOT_NOT_FOUND"
-        scored["backend_traversal"] = traversal
-        scored["forward_evidence"] = {
-            "status": "HELD_SOURCE_SNAPSHOT_NOT_FOUND",
-            "blockers": ["NBA_SCALAR_SOURCE_SNAPSHOT_NOT_FOUND"],
-            "probability_publishable": False,
-            "rank_eligible": False,
-            "can_execute": False,
-        }
-        return scored
+        return _hold(
+            scored,
+            traversal_status="HELD_SOURCE_SNAPSHOT_NOT_FOUND",
+            forward_status="HELD_SOURCE_SNAPSHOT_NOT_FOUND",
+            blockers=["NBA_SCALAR_SOURCE_SNAPSHOT_NOT_FOUND"],
+        )
 
     if (
         snapshot.get("hydration_status") != "PASS"
         or snapshot.get("blockers") != []
         or snapshot.get("can_execute") is not False
     ):
-        traversal["prediction_ledger_write"] = "HELD_SNAPSHOT_NOT_FORWARD_ELIGIBLE"
-        scored["backend_traversal"] = traversal
-        scored["forward_evidence"] = {
-            "status": "HELD_SNAPSHOT_NOT_FORWARD_ELIGIBLE",
-            "blockers": ["NBA_SCALAR_SNAPSHOT_NOT_FORWARD_ELIGIBLE"],
-            "probability_publishable": False,
-            "rank_eligible": False,
-            "can_execute": False,
-        }
-        return scored
+        return _hold(
+            scored,
+            traversal_status="HELD_SNAPSHOT_NOT_FORWARD_ELIGIBLE",
+            forward_status="HELD_SNAPSHOT_NOT_FORWARD_ELIGIBLE",
+            blockers=["NBA_SCALAR_SNAPSHOT_NOT_FORWARD_ELIGIBLE"],
+        )
 
     now = datetime.now(timezone.utc)
+    stat_type = str(
+        (scored.get("requested_scope") or {}).get("stat_type")
+        or getattr(req, "stat_type", "")
+        or snapshot.get("stat_type")
+        or ""
+    ).strip().upper()
+    cutoff = _nba_pra_forward_cutoff(snapshot, "NBA", stat_type)
+    if cutoff is not None and (now >= cutoff or datetime.now(timezone.utc) >= cutoff):
+        return _hold(
+            scored,
+            traversal_status="HELD_INVALID_FORWARD_PACKAGE",
+            forward_status="HELD_INVALID_FORWARD_PACKAGE",
+            blockers=["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
+        )
+
     payload, blockers = _prediction_payload(
         sport="NBA",
-        stat_type=str(getattr(req, "stat_type", "") or snapshot.get("stat_type") or ""),
+        stat_type=stat_type,
         snapshot=snapshot,
         direction=str(getattr(req, "direction", "") or "").strip().upper(),
         scored=scored,
         now=now,
     )
     if payload is None:
-        traversal["prediction_ledger_write"] = "HELD_INVALID_FORWARD_PACKAGE"
-        scored["backend_traversal"] = traversal
-        scored["forward_evidence"] = {
-            "status": "HELD_INVALID_FORWARD_PACKAGE",
-            "blockers": list(blockers),
-            "probability_publishable": False,
-            "rank_eligible": False,
-            "can_execute": False,
-        }
-        return scored
+        return _hold(
+            scored,
+            traversal_status="HELD_INVALID_FORWARD_PACKAGE",
+            forward_status="HELD_INVALID_FORWARD_PACKAGE",
+            blockers=list(blockers),
+        )
+
+    if cutoff is not None:
+        lock_now = datetime.now(timezone.utc)
+        model_at = _aware(payload.get("model_timestamp"))
+        captured_at = _aware(snapshot.get("captured_at"))
+        if (
+            model_at is None
+            or captured_at is None
+            or not captured_at <= model_at <= lock_now < cutoff
+        ):
+            return _hold(
+                scored,
+                traversal_status="HELD_INVALID_FORWARD_PACKAGE",
+                forward_status="HELD_INVALID_FORWARD_PACKAGE",
+                blockers=["NBA_PRA_FORWARD_PREGAME_CUTOFF"],
+            )
+        payload["locked_at"] = lock_now.isoformat()
 
     # Research-only authority is mandatory for candidate forward rows.
     payload["probability_publishable"] = False
     try:
         _persist_prediction(db, payload)
     except Exception as exc:
-        traversal["prediction_ledger_write"] = "FAILED"
-        scored["backend_traversal"] = traversal
-        scored["forward_evidence"] = {
-            "status": "HELD_FORWARD_PERSISTENCE_FAILED",
-            "error_type": type(exc).__name__,
-            "blockers": ["NBA_SCALAR_FORWARD_PERSISTENCE_FAILED"],
-            "probability_publishable": False,
-            "rank_eligible": False,
-            "can_execute": False,
-        }
-        return scored
+        return _hold(
+            scored,
+            traversal_status="FAILED",
+            forward_status="HELD_FORWARD_PERSISTENCE_FAILED",
+            blockers=["NBA_SCALAR_FORWARD_PERSISTENCE_FAILED"],
+            error_type=type(exc).__name__,
+        )
 
+    traversal = dict(scored.get("backend_traversal") or {})
     traversal["prediction_ledger_write"] = "PASS"
     scored["backend_traversal"] = traversal
     scored["forward_evidence"] = {
