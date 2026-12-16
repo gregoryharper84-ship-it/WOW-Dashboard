@@ -7,6 +7,7 @@ label. Offline only; can_execute=false.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -87,10 +88,82 @@ def test_hold_labels_match_the_24x7_selector():
     assert AUTOMATION_HOLD_LABELS == frozenset(engineering_24x7_selector.STOP_LABELS)
 
 
+def test_unverified_labels_fail_closed_in_standard_gemini_and_p0():
+    from v17.engineering_gemini_headless import select_incident
+    from v17.p0_parallel_dispatch import select_parallel
+
+    first = int(standard_ids(issues())[0])
+    standard = standard_queue_excluding_rapid_conflicts(
+        build_queue(MANIFEST, issues(with_labels=False)))
+    assert all(r["incident_id"] != str(first) for r in standard["records"])
+    assert {"incident_id": str(first), "reason": "AUTOMATION_HOLD_LABEL",
+            "keys": ["labels-unverified"]} in standard["deferred_standard"]
+
+    entry = MANIFEST["restoration"][0]
+    number = int(entry["issue_number"])
+    unverified = {"number": number, "title": f"#{number}", "body": "", "state": "OPEN"}
+    gemini = select_incident(MANIFEST, [unverified])
+    assert gemini["code"] == "GEMINI_INCIDENT_AUTOMATION_HOLD"
+    p0 = select_parallel(build_queue(MANIFEST, [unverified])["records"])
+    assert p0["selected"] == []
+    assert any(row["reason"] == "AUTOMATION_HOLD_LABEL" and row["keys"] == ["labels-unverified"]
+               for row in p0["skipped"])
+
+
+def test_exact_target_workers_fail_closed_on_held_or_unverified_target(tmp_path):
+    for name in ("wow-v17-claude-engineering-worker.yml",
+                 "wow-v17-chatgpt-engineering-worker.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        assert "engineering_dispatch_queue.py check-hold" in text
+        assert "TARGET_INCIDENT_AUTOMATION_HOLD" in text
+    tool = ENGINE / "v17" / "engineering_dispatch_queue.py"
+    manifest = ENGINE / "v17" / "engineering_dispatch_manifest.json"
+    first = int(standard_ids(issues())[0])
+    path = tmp_path / "queue.json"
+    for rows, expected in (
+        (issues({first: ["needs-owner"]}), "needs-owner"),
+        (issues(with_labels=False), "labels-unverified"),
+    ):
+        path.write_text(json.dumps(build_queue(MANIFEST, rows)))
+        proc = subprocess.run(
+            [sys.executable, str(tool), "check-hold", "--manifest", str(manifest),
+             "--queue", str(path), "--incident", str(first)],
+            capture_output=True, text=True, check=False,
+        )
+        assert proc.returncode != 0
+        assert f"AUTOMATION_HOLD_LABEL:{expected}" in proc.stderr
+    path.write_text(json.dumps(build_queue(MANIFEST, issues())))
+    proc = subprocess.run(
+        [sys.executable, str(tool), "check-hold", "--manifest", str(manifest),
+         "--queue", str(path), "--incident", str(first)],
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0
+    assert json.loads(proc.stdout)["held"] is False
+
+
+def test_gemini_selector_skips_owner_held_incident_and_restores_after_label_removal():
+    from v17.engineering_gemini_headless import select_incident
+
+    entry = MANIFEST["restoration"][0]
+    number = int(entry["issue_number"])
+    issue = {"number": number, "title": f"#{number}", "body": "", "state": "OPEN",
+             "labels": [{"name": "needs-owner"}]}
+    held = select_incident(MANIFEST, [issue])
+    assert held["status"] == "NO_ACTION"
+    assert held["code"] == "GEMINI_INCIDENT_AUTOMATION_HOLD"
+    assert held["can_execute"] is False
+    restored = select_incident(MANIFEST, [{**issue, "labels": []}])
+    assert restored["status"] == "SELECTED"
+    assert restored["incident_id"] == str(number)
+
+
 @pytest.mark.parametrize("name", [
     "wow-v17-claude-engineering-worker.yml",
     "wow-v17-chatgpt-engineering-worker.yml",
     "wow-v17-gemini-engineering-worker.yml",
+    "wow-v17-p0-rapid-dispatch.yml",
+    "wow-v17-engineering-provider-dispatcher.yml",
 ])
 def test_auto_selection_workflows_fetch_labels(name):
     text = (ROOT / ".github" / "workflows" / name).read_text()

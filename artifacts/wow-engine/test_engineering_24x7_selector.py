@@ -71,6 +71,15 @@ class Test24x7(unittest.TestCase):
         result = mod.plan([issue(9, "P0", "needs-owner"), issue(10, "P1")], [])
         self.assertEqual(result["incident"], 10)
 
+    def test_owner_held_incident_is_never_selected_for_auto_admission(self):
+        held = issue(9, "P0", "needs-owner", updated_at="2026-12-15T14:30:00Z")
+        for target in (None, 9):
+            result = mod.plan([held], [], target=target)
+            self.assertEqual((result["action"], result["incident"]), ("IDLE", None))
+            self.assertFalse(result["can_execute"])
+        # Only explicit removal of the GitHub hold label restores eligibility.
+        self.assertEqual(mod.plan([issue(9, "P0")], [])["action"], "BUILD")
+
     def test_closed_duplicate_and_unlabeled_issues_are_ignored(self):
         result = mod.plan([issue(1, "P0", state="closed"),
                            issue(2, "P0", "duplicate"), issue(3)], [])
