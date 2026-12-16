@@ -502,8 +502,12 @@ def run_exact_route_settlement(
     # the already-installed overlay, which owns the NBA-specific safeguards.
     nba_overlay = sys.modules.get("v17.nba_prop_settlement_overlay")
     nba_supported = getattr(settlement, "NBA_SUPPORTED", frozenset())
-    if nba_overlay is None or not nba_overlay.nba_final_boxscore_ready():
+    if nba_overlay is None:
         supported_requested.difference_update(nba_supported)
+    else:
+        supported_requested.difference_update(
+            key for key in nba_supported if not nba_overlay.nba_settlement_route_ready(key)
+        )
     predictions = scope_guard._eligible_forward_predictions(
         db,
         requested_routes=supported_requested,
@@ -522,6 +526,9 @@ def run_exact_route_settlement(
         if row.get("source_snapshot_id")
     ]
     snapshot_map = settlement._snapshots(db, snapshot_ids) if snapshot_ids else {}
+    batch = nba_overlay.propline_batch(http_get=http_get) if nba_overlay is not None else None
+    if batch is not None:
+        nba_overlay.hydrate_propline_snapshots(db, pending, snapshot_map)
 
     results: list[dict[str, Any]] = []
     for prediction in pending:
@@ -551,6 +558,8 @@ def run_exact_route_settlement(
             result = settle_nfl_scalar(
                 prediction, snapshot, http_get=http_get, now=now
             )
+        elif nba_overlay is not None and key == ("NBA", "PRA") and batch is not None:
+            result = nba_overlay.settle_propline_pra(prediction, snapshot, batch=batch, now=now)
         elif nba_overlay is not None and key in nba_supported and callable(
             getattr(settlement, "settle_nba_scalar", None)
         ):
