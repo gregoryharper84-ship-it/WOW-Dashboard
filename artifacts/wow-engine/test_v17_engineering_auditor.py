@@ -25,6 +25,7 @@ from v17.engineering_auditor_github import (
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/wow-v17-engineering-auditor-code-health.yml"
+QA_WORKFLOW = ROOT / ".github/workflows/wow-v17-independent-qa-check.yml"
 WORKER = ROOT / "artifacts/wow-engine/v17/engineering_auditor_worker.py"
 GITHUB_RECONCILER = ROOT / "artifacts/wow-engine/v17/engineering_auditor_github.py"
 CELERY = ROOT / "artifacts/wow-engine/agent_runtime/celery_app.py"
@@ -422,20 +423,26 @@ def test_watchdog_finding_type_respects_real_postgres_schema_constraint():
     assert store.opened[0][1]["evidence"]["finding_code"] == "WATCHDOG_HEARTBEAT_MISSING"
 
 
-def test_lifecycle_audit_reads_live_exact_head_metadata_not_stale_event():
-    """Metadata edits must not require a new PR code SHA or trust stale event data."""
-    text = WORKFLOW.read_text()
-    assert "PR_BODY: ${{ github.event.pull_request.body" not in text
-    assert "github_pr_read_with_backoff.py" in text
-    assert "steps.pr_read.outputs.token || github.token" in text
-    assert "permission-pull-requests: read" in text
-    assert "permission-checks: write" not in text
-    assert ".base.repo.full_name == $repo and .head.sha == $sha" in text
-    assert "LIFECYCLE_PR_STALE_OR_WRONG_TARGET" in text
-    assert "LIFECYCLE_PR_READ_FAILED" in text
-    assert "LIFECYCLE_PR_READ_RATE_LIMITED" in text
-    assert "LIFECYCLE_PR_IDENTITY_INVALID" in text
-    assert 'jq -r \'.body // ""\'' in text
-    assert "lifecycle-classify" in text
-    assert "git diff --name-only HEAD^1 HEAD^2" in text
-    assert "pull_request:" in text
+def test_lifecycle_audit_reads_live_exact_head_metadata_from_protected_qa_context():
+    """Lifecycle metadata reads run from protected main, never PR-controlled code."""
+    code_health = WORKFLOW.read_text()
+    qa = QA_WORKFLOW.read_text()
+    assert "PR_BODY: ${{ github.event.pull_request.body" not in code_health
+    assert "WOW_QA_APP_PRIVATE_KEY" not in code_health
+    assert "Defer lifecycle change-class gate to protected Independent QA" in code_health
+    assert "steps.pr_read.outputs.token" not in code_health
+    assert "github_pr_read_with_backoff.py" in qa
+    assert "GH_TOKEN: ${{ steps.read_app.outputs.token }}" in qa
+    assert "permission-pull-requests: read" in qa
+    assert ".base.repo.full_name == $repo and .head.sha == $sha" in qa
+    assert "LIFECYCLE_PR_STALE_OR_WRONG_TARGET" in qa
+    assert "LIFECYCLE_PR_READ_FAILED" in qa
+    assert "LIFECYCLE_PR_READ_RATE_LIMITED" in qa
+    assert "LIFECYCLE_PR_IDENTITY_INVALID" in qa
+    assert 'jq -r \'.body // ""\'' in qa
+    assert "pulls/$PR_NUMBER/files?per_page=100" in qa
+    assert "lifecycle-classify" in qa
+    assert "steps.lifecycle.outcome != 'failure'" in qa
+    assert "LIFECYCLE_OUTCOME" in qa
+    assert "permission-checks: write" not in code_health
+    assert "pull_request:" in code_health
