@@ -42,7 +42,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --state open \
             --limit 1000 \
-            --json number,title,body,state,updatedAt \
+            --json number,title,body,state,updatedAt,labels \
             > "$RUNNER_TEMP/wow-open-issues.json"
           jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-open-issues.json" > /dev/null || {
             echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1;
