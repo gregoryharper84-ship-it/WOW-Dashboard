@@ -313,6 +313,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_GITHUB_HTTP_ERROR_LIMIT = 300
+_CREDENTIAL_TEXT = re.compile(
+    r"(?i)(?:\bgh[pousr]_[A-Za-z0-9]{8,}|\bgithub_pat_[A-Za-z0-9_]{8,}"
+    r"|\bBearer\s+[^\s\"']+|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"
+)
+
+
+def _secret_values(token: str) -> tuple[str, ...]:
+    values = {token} if token else set()
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if (len(value) >= 4
+                and any(marker in upper for marker in (
+                    "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "API_KEY", "CREDENTIAL"))):
+            values.add(value)
+    return tuple(sorted((value for value in values if value), key=len, reverse=True))
+
+
+def _redact_log_text(text: str, *, secrets: tuple[str, ...] = ()) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return _CREDENTIAL_TEXT.sub("[REDACTED]", text)
+
+
+def _safe_http_error_message(raw: bytes, *, secrets: tuple[str, ...] = ()) -> str:
+    """Return one bounded line from a GitHub error body; never return raw or secret text."""
+    try:
+        payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+    except (UnicodeDecodeError, ValueError):
+        return "<unparsed>"
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return "<no-message>"
+    text = _redact_log_text(message, secrets=secrets)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return "<no-message>"
+    if len(text) > _GITHUB_HTTP_ERROR_LIMIT:
+        text = text[:_GITHUB_HTTP_ERROR_LIMIT - 3] + "..."
+    return text
+
+
+def _http_error_endpoint(method: str, path: str) -> str:
+    if method == "PUT" and path.endswith("/update-branch"):
+        return "update-branch"
+    if method == "POST" and path.endswith("/merges"):
+        return "merge-fallback"
+    return "read" if method == "GET" else "other"
+
+
 def _cmd_sync_targeted(args: argparse.Namespace) -> int:
     token = os.environ.get("GH_TOKEN")
     if (not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository)
@@ -320,6 +372,7 @@ def _cmd_sync_targeted(args: argparse.Namespace) -> int:
         print("TARGETED_PR_SYNC_INELIGIBLE:credentials_or_arguments", file=sys.stderr)
         return 1
     opener = urllib.request.build_opener(_NoRedirect())
+    secrets = _secret_values(token)
 
     def request(method, path, body):
         data = json.dumps(body).encode() if body is not None else None
@@ -331,7 +384,23 @@ def _cmd_sync_targeted(args: argparse.Namespace) -> int:
                 raw = response.read()
                 return response.status, json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
-            # Preserve the exact HTTP status without printing untrusted or secret-bearing payloads.
+            if exc.code == 403:
+                try:
+                    raw = exc.read(8192)
+                except Exception:
+                    raw = b""
+                finally:
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                detail = _safe_http_error_message(raw, secrets=secrets)
+                print(
+                    f"GITHUB_HTTP_ERROR:method={method}:endpoint={_http_error_endpoint(method, path)}"
+                    f":status=403:message={detail}",
+                    file=sys.stderr,
+                )
+            # Preserve the exact HTTP status without printing raw payloads, headers, or tokens.
             return exc.code, {}
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             raise TargetedSyncError("BRANCH_SYNC_HTTP_ERROR", method + "_transport") from None

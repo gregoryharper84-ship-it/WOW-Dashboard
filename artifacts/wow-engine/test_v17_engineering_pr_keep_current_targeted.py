@@ -1,4 +1,7 @@
 import copy
+import io
+import json
+import urllib.error
 import pytest
 from v17 import engineering_pr_keep_current as kc
 
@@ -112,6 +115,69 @@ def test_exact_replay_merge_fallback_reports_merge_conflict_when_dirty():
                       get(copy.deepcopy(row(**over, mergeable_state='dirty')))])
     with pytest.raises(kc.TargetedSyncError, match='PR_UPDATE_CONFLICT:merge_fallback:409'):
         execute()
+
+
+def test_update_branch_403_logs_safe_response_message_and_falls_back(monkeypatch, capsys):
+    token = 'ghs_' + 'T' * 24
+    extra_secret = 'extra-secret-value-123456'
+    monkeypatch.setenv('GH_TOKEN', token)
+    monkeypatch.setenv('TEST_API_SECRET', extra_secret)
+    over = dict(head={'sha': OLD, 'ref': 'wow-engineering/exact-replay-2908-abcd',
+                      'repo': {'full_name': REPO}})
+    responses = [get(copy.deepcopy(row(**over))), put(403), merge_main(),
+                 get(copy.deepcopy(updated(**over))), cmp(),
+                 get(copy.deepcopy(updated(**over))), main()]
+
+    class Response:
+        def __init__(self, status, data):
+            self.status = status
+            self._raw = json.dumps(data).encode()
+        def read(self):
+            return self._raw
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+
+    calls = []
+    class Opener:
+        def open(self, req, timeout=15):
+            path = req.full_url.removeprefix('https://api.github.com')
+            method = req.get_method()
+            calls.append((method, path))
+            expected_method, expected_path, status, data = responses.pop(0)
+            assert (method, path) == (expected_method, expected_path)
+            if status == 403:
+                body = json.dumps({
+                    'message': (f'Resource not accessible by integration: {token} {extra_secret} '
+                                f'ghp_abcdefgh12345678\nsecond line'),
+                    'documentation_url': 'https://docs.github.com/rest/pulls/pulls',
+                    'token': token,
+                }).encode()
+                raise urllib.error.HTTPError(req.full_url, status, 'Forbidden', {}, io.BytesIO(body))
+            return Response(status, data)
+
+    monkeypatch.setattr(kc.urllib.request, 'build_opener', lambda *a, **k: Opener())
+    assert kc.main(['sync-targeted', '--repository', REPO, '--pr-number', '2908']) == 0
+    assert not responses
+    out = capsys.readouterr()
+    assert 'GITHUB_HTTP_ERROR:method=PUT:endpoint=update-branch:status=403:message=' in out.err
+    assert 'Resource not accessible by integration' in out.err
+    assert '[REDACTED]' in out.err
+    assert token not in out.err and extra_secret not in out.err
+    assert 'ghp_abcdefgh12345678' not in out.err
+    assert 'documentation_url' not in out.err
+    assert ('GITHUB_HTTP_ERROR:method=PUT:endpoint=update-branch:status=403:message='
+            'Resource not accessible by integration: [REDACTED] [REDACTED] [REDACTED] second line'
+            ) in out.err
+    assert ('POST', f'/repos/{REPO}/merges') in calls
+
+
+def test_safe_http_error_message_discards_raw_body_and_caps_length():
+    assert kc._safe_http_error_message(b'raw ghs_abcdefgh12345678 secret') == '<unparsed>'
+    long = kc._safe_http_error_message(json.dumps({'message': 'x' * 1000}).encode())
+    assert len(long) <= kc._GITHUB_HTTP_ERROR_LIMIT
+    assert long.endswith('...')
 
 
 def test_redispatch_blocked_only_for_matching_head_and_typed_403():
