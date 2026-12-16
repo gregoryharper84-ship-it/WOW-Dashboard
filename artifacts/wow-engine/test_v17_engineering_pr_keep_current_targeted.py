@@ -358,7 +358,8 @@ if any('/issues/' in a and 'comments' in a for a in args):
 print('UNEXPECTED_GH', args, file=sys.stderr); sys.exit(99)
 ''')
     gh_auto.chmod(0o755)
-    auto_env = {**os.environ, 'PATH': f'{tools_b}:{os.environ["PATH"]}',
+    py_bin = Path(__file__).resolve().parent / '.venv' / 'bin'
+    auto_env = {**os.environ, 'PATH': f'{py_bin}:{tools_b}:{os.environ["PATH"]}',
                 'GITHUB_REPOSITORY': REPO, 'GITHUB_STEP_SUMMARY': str(auto_summary),
                 'CALLS': str(auto_calls), 'COMMENTS': str(comments),
                 'OLD_SHA': OLD, 'GH_TOKEN': 'mock-not-real'}
