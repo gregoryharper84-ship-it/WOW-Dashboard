@@ -98,6 +98,12 @@ changed from 0.275179 to 0.256044, log loss from 0.753122 to 0.705981 and ECE fr
 they do not validate current inputs, production bounds, independent review or a
 certification policy. Parameters are not loaded by a runtime adapter or registry.
 
+**Superseded (#3201).** That packet is `V17_PROP_CALIBRATOR_CANDIDATE_EVIDENCE_V1`:
+it was fitted before the label-availability gate, and 31 of its 547 training
+labels were recorded at or after the earliest holdout forecast. Keep it as
+history; do not use it for certification review. Only `..._EVIDENCE_V2` packets
+have passed the gate.
+
 ## Production acceptance
 
 The source branch, protected checks, merge, migration application, deployment,
