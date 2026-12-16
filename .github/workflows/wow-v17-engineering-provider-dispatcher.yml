@@ -253,6 +253,53 @@ jobs:
             printf '%s\n' "$newest"
           }
 
+          # #1021 (12-16): the owner's daily cap counts runs that invoked
+          # Claude. True only when GitHub's native step outcomes prove a
+          # completed run skipped the Anthropic authentication step and every
+          # agent step (for example SELECTION_MODE NO_ACTION, or a rejected
+          # stale queued run). Any read or shape doubt is false, so the run counts.
+          claude_free_run() {
+            local jobs
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" 2>/dev/null) || return 1
+            jq -e --argjson id "$1" '
+              .total_count == 1 and (.jobs | type == "array" and length == 1)
+              and .jobs[0].run_id == $id
+              and .jobs[0].name == "WOW V17 Claude fallback engineering team"
+              and .jobs[0].status == "completed"
+              and (.jobs[0].steps | type == "array")
+              and ([.jobs[0].steps[] | select(.name == "Engineering Lead agent"
+                    and .status == "completed" and .conclusion == "skipped")] | length) == 1
+              and ([.jobs[0].steps[] | select(.name == "Verify Anthropic authentication"
+                    and .status == "completed" and .conclusion == "skipped")] | length) == 1
+              and ([.jobs[0].steps[] | select((.name | test("agent$|Anthropic authentication"))
+                    and (.status != "completed" or .conclusion != "skipped"))] | length) == 0
+            ' <<<"$jobs" >/dev/null 2>&1
+          }
+
+          # Sets claude_runs_counted (today's worker runs that may have invoked
+          # Claude; unfinished runs count) and claude_runs_excluded. Returns 1
+          # when the listing is unreadable or over one page, so the cap fails closed.
+          claude_runs_today() {
+            local listing count i id
+            claude_runs_counted=0
+            claude_runs_excluded=""
+            listing=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D$(date -u +%F)&per_page=100" 2>/dev/null) || return 1
+            jq -e '(.total_count | type == "number" and . >= 0 and . == floor and . <= 100)
+                and (.workflow_runs | type == "array") and (.workflow_runs | length) == .total_count
+                and all(.workflow_runs[]; (.id | type) == "number" and .id > 0 and .id == (.id | floor))' \
+                <<<"$listing" >/dev/null 2>&1 || return 1
+            count=$(jq '.total_count' <<<"$listing") || return 1
+            for ((i = 0; i < count; i++)); do
+              id=$(jq -r ".workflow_runs[$i].id" <<<"$listing") || return 1
+              if [ "$(jq -r ".workflow_runs[$i].status // empty" <<<"$listing")" = "completed" ] \
+                  && claude_free_run "$id"; then
+                claude_runs_excluded="${claude_runs_excluded:+$claude_runs_excluded,}$id"
+                continue
+              fi
+              claude_runs_counted=$((claude_runs_counted + 1))
+            done
+          }
+
           # Nightly scan completions are new engineering intake, not worker
           # failures. They follow the same credit-aware admission as cron.
           secondary_usable() {
@@ -262,11 +309,12 @@ jobs:
             local runs_today failure_age_minutes
             # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
             # owner's Claude subscription, so automatic dispatch is capped at 2
-            # runs per UTC day. An unreadable count fails closed.
-            local claude_daily_cap=2
-            if ! runs_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/wow-v17-claude-engineering-worker.yml/runs?created=%3E%3D$(date -u +%F)&per_page=1" 2>/dev/null \
-                | jq -er '.total_count | select(type == "number" and . >= 0 and . == floor)'); then
-              return 1
+            # runs per UTC day that invoked Claude. An unreadable count fails closed.
+            local claude_daily_cap=2 claude_runs_counted claude_runs_excluded
+            claude_runs_today || return 1
+            runs_today=$claude_runs_counted
+            if [ -n "$claude_runs_excluded" ]; then
+              echo "::notice::CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:${claude_runs_excluded}"
             fi
             if [ "$runs_today" -ge "$claude_daily_cap" ]; then
               echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=${runs_today}:cap=${claude_daily_cap}"
@@ -444,7 +492,7 @@ jobs:
               return
             fi
             if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
-                --json number,title,body,state,updatedAt > "$issues_file" 2>/dev/null; then
+                --json number,title,body,state,updatedAt,labels > "$issues_file" 2>/dev/null; then
               gemini_child_held GEMINI_CHILD_INCIDENT_STATUS_UNVERIFIED
               return
             fi

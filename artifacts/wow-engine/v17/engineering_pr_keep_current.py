@@ -116,11 +116,12 @@ def classify_update_result(pr_number: int, *, status_code: int) -> dict[str, Any
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def _target_identity(pr: dict, repository: str, number: int) -> bool:
+def _target_identity(pr: dict, repository: str, number: int, *, allow_draft: bool = False) -> bool:
     return (
         pr.get("number") == number
         and pr.get("state") == "open"
-        and pr.get("draft") is False
+        and isinstance(pr.get("draft"), bool)
+        and (allow_draft or pr.get("draft") is False)
         and (pr.get("base") or {}).get("ref") == "main"
         and ((pr.get("base") or {}).get("repo") or {}).get("full_name") == repository
         and ((pr.get("head") or {}).get("repo") or {}).get("full_name") == repository
@@ -151,6 +152,7 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
     expected_head_sha is only supplied by the protected-main authenticated sync-only lane;
     the caller must authenticate that authorization before minting the App token.
     In that lane prove the resulting merge binds the old head and current main.
+    A draft PR is eligible only in that explicit lane, and must remain a draft.
     """
     path = f"/repos/{repository}/pulls/{number}"
     def read(endpoint, stage):
@@ -165,12 +167,15 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
             break
         sleep(3)
         pr = read(path, "mergeability")
-    if not _target_identity(pr, repository, number):
+    sync_only = expected_head_sha is not None
+    # Only the explicit owner-authorized, exact-head lane may refresh a draft.
+    # The ordinary sweep and automatic App path still reject every draft PR.
+    if not _target_identity(pr, repository, number, allow_draft=sync_only):
         raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "identity")
     app = _author_login(pr) == ENGINEERING_BOT_LOGIN
+    draft = pr.get("draft")
     if pr.get("mergeable_state") == "dirty":
         raise TargetedSyncError("PR_UPDATE_CONFLICT", "preflight")
-    sync_only = expected_head_sha is not None
     if sync_only:
         # No merge opt-in or lease is needed to synchronize a pre-existing PR.
         # The exact expected head is an authorization boundary, not a hint.
@@ -194,7 +199,8 @@ def sync_targeted_pr(request, *, repository: str, number: int, sleep=time.sleep,
         raise TargetedSyncError("TARGETED_PR_SYNC_INELIGIBLE", "head_ref")
 
     def same_target(row):
-        return (_target_identity(row, repository, number)
+        return (_target_identity(row, repository, number, allow_draft=sync_only)
+                and row.get("draft") is draft
                 and _author_login(row) == author
                 and (row.get("head") or {}).get("ref") == ref
                 and (not (app or sync_only) or row.get("auto_merge") is None))

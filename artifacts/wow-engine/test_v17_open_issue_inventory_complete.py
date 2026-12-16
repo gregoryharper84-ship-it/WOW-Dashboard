@@ -70,7 +70,7 @@ def _open_issues(count: int, manifest_numbers: list[int]) -> list[dict]:
     filler = range(10_000, 10_000 + count - len(manifest_numbers))
     numbers = list(filler) + manifest_numbers
     return [{"number": n, "title": f"issue {n}", "body": "", "state": "OPEN",
-             "updatedAt": "2026-12-14T00:00:00Z"} for n in numbers]
+             "labels": [], "updatedAt": "2026-12-14T00:00:00Z"} for n in numbers]
 
 
 def test_newest_first_cap_hides_older_manifest_incidents():
