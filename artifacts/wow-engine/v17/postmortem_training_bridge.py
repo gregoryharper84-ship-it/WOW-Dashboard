@@ -281,6 +281,116 @@ def attach_trainer_handoffs(proposals: Sequence[Any]) -> tuple[list[dict[str, An
     return rows, handoffs
 
 
+def dispatch_trainer_handoff(
+    handoff: Mapping[str, Any],
+    *,
+    executed_handoff_ids: Sequence[str] = (),
+    fitting_authorized: bool = False,
+    training_rows: Sequence[Mapping[str, Any]] | None = None,
+    source_head_sha: str = "",
+    seed: int = 17,
+) -> dict[str, Any]:
+    """Governed, idempotent consumer for routed postmortem trainer handoffs.
+
+    Fail-closed invariants:
+    - Preserves HOLD handoffs without invoking any trainer.
+    - Blocks NORMAL_STATISTICAL_VARIANCE / INSUFFICIENT_EVIDENCE root causes from retraining.
+    - Enforces idempotency via ``handoff_id`` (duplicate handoffs cannot create duplicate candidates).
+    - Keeps MODEL_IMPROVEMENT_EXPERIMENT handoffs advisory-only.
+    - Returns ``CANARY_READY`` when preconditions pass but ``fitting_authorized`` is False.
+    - When ``fitting_authorized=True`` with valid frozen chronological rows, invokes
+      ``universal_inhouse_trainer.train_candidate`` in OFFLINE_RESEARCH mode only.
+    - Never promotes, certifies, publishes probability, or sets ``can_execute=True``.
+    """
+    from v17.universal_inhouse_trainer import RouteIdentity, TrainRequest, run_training
+
+    handoff_id = _text(handoff.get("handoff_id"))
+    status = _text(handoff.get("handoff_status")).upper()
+    kind = _text(handoff.get("handoff_kind")).upper()
+    route = _text(handoff.get("trainer_route"))
+    root_cause = _text(
+        handoff.get("root_cause_category")
+        or (handoff.get("proposal_recipe") or {}).get("root_cause_category")
+    ).upper()
+
+    def _dispatch_receipt(
+        dispatch_status: str,
+        *,
+        reason: str,
+        training_invoked: bool = False,
+        candidate_created: bool = False,
+        trainer_receipt: Mapping[str, Any] | None = None,
+        required_authorization: str | None = None,
+    ) -> dict[str, Any]:
+        artifact = dict((trainer_receipt or {}).get("artifact") or {})
+        out = {
+            "schema_version": HANDOFF_SCHEMA_VERSION,
+            "handoff_id": handoff_id,
+            "dispatch_status": dispatch_status,
+            "reason": reason,
+            "handoff_status": status,
+            "handoff_kind": kind,
+            "trainer_route": route or None,
+            "training_invoked": training_invoked,
+            "candidate_created": candidate_created,
+            "candidate_id": artifact.get("candidate_id") or artifact.get("artifact_id"),
+            "candidate_digest": artifact.get("artifact_sha256") or (trainer_receipt or {}).get("receipt_sha256"),
+            "required_authorization": required_authorization,
+            "trainer_receipt": dict(trainer_receipt) if trainer_receipt else None,
+            "automatic_certification": False,
+            "automatic_promotion": False,
+            "probability_publishable": False,
+            "can_execute": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+        out["dispatch_receipt_sha256"] = _hash(out)
+        return out
+
+    if not handoff_id:
+        return _dispatch_receipt("HOLD", reason="HANDOFF_ID_MISSING")
+    if handoff_id in set(executed_handoff_ids):
+        return _dispatch_receipt("DUPLICATE_HANDOFF_SKIPPED", reason="IDEMPOTENCY_GUARD_ALREADY_EXECUTED")
+    if status != "ROUTED":
+        return _dispatch_receipt("HOLD", reason=f"HANDOFF_NOT_ROUTED:{handoff.get('code') or status}")
+    if root_cause in {"NORMAL_STATISTICAL_VARIANCE", "INSUFFICIENT_EVIDENCE"}:
+        return _dispatch_receipt("HOLD", reason=f"NO_RETRAIN_ON_{root_cause}")
+    if kind == "MODEL_IMPROVEMENT_EXPERIMENT":
+        return _dispatch_receipt("ADVISORY_EXPERIMENT_ONLY", reason="EXPERIMENT_REQUIRES_MANUAL_ABLATION")
+    if kind not in {"UNIVERSAL_INHOUSE_TRAINER", "REFIT_SCHEDULER"}:
+        return _dispatch_receipt("HOLD", reason=f"DISPATCH_KIND_UNSUPPORTED:{kind}")
+    parts = tuple(route.split("."))
+    if len(parts) != 3 or parts not in SUPPORTED_ROUTES:
+        return _dispatch_receipt("HOLD", reason=f"TRAINER_ROUTE_UNSUPPORTED:{route or 'MISSING'}")
+    if not training_rows:
+        return _dispatch_receipt("HOLD", reason="FROZEN_CHRONOLOGICAL_TRAINING_ROWS_REQUIRED")
+    if not fitting_authorized:
+        return _dispatch_receipt(
+            "CANARY_READY",
+            reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
+            required_authorization="OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED",
+        )
+    if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
+        return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED")
+
+    req = TrainRequest(
+        route=RouteIdentity(sport=parts[0], surface=parts[1], market=parts[2]),
+        source_head_sha=source_head_sha,
+        seed=seed,
+        rows=training_rows,
+        mode="OFFLINE_RESEARCH",
+    )
+    trainer_receipt = run_training(req)
+    invoked = True
+    created = trainer_receipt.get("status") == "CANDIDATE_CREATED"
+    return _dispatch_receipt(
+        "CANDIDATE_CREATED" if created else "TRAINER_HOLD",
+        reason=str(trainer_receipt.get("code") or trainer_receipt.get("status") or "COMPLETED"),
+        training_invoked=invoked,
+        candidate_created=created,
+        trainer_receipt=trainer_receipt,
+    )
+
+
 __all__ = ["CAN_EXECUTE", "HANDOFF_SCHEMA_VERSION", "MIN_TRAINER_EVIDENCE_N",
            "attach_trainer_handoffs", "build_handoff_ledger_rows",
-           "build_postmortem_trainer_handoff"]
+           "build_postmortem_trainer_handoff", "dispatch_trainer_handoff"]
