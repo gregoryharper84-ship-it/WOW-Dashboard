@@ -1,10 +1,9 @@
 """Prospective immutable NBA team-event source payload archives (#1950 / #3200).
 
 Persists the exact UTF-8 preimage whose SHA-256 equals a training row's
-``source_payload_sha256``. Certification replay may set
-``source_payload_raw_bytes_persisted`` and
-``source_payload_hash_independently_recomputable`` only when every corpus game
-has a matching archive. Missing archives keep both flags False.
+``source_payload_sha256``. Archive rows and provenance counts are diagnostic
+inventory only. The raw-byte store is the sole authority that sets the two
+certification replay flags; archive rows alone never set them.
 
 This module never certifies, promotes, publishes, ranks, or executes.
 Historical pretip archives cannot be invented. ``can_execute=false``.
@@ -174,11 +173,13 @@ def evaluate_corpus_source_payload_provenance(
     training_rows: list[Mapping[str, Any]],
     archives: list[Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
-    """Compute the two provenance flags from authentic archives only.
+    """Compute archive-only diagnostic provenance counts.
 
-    Empty/missing archives → both False. Partial coverage → both False.
-    Full coverage with independent recomputation → both True.
-    Never invents True without matching bytes+hash proof.
+    The boolean fields describe archive coverage for this inventory only.
+    They must not set the two certification replay flags; the raw-byte store
+    is the sole authority for those flags. Missing archives or partial
+    coverage report False here, and coverage never counts without matching
+    bytes and hash proof.
     """
     rows = [row for row in training_rows if isinstance(row, Mapping)]
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -207,6 +208,8 @@ def evaluate_corpus_source_payload_provenance(
         if archive is not None and verify_archive_against_training_row(row, archive):
             matched += 1
 
+    # Diagnostic only: these booleans cannot set the replay flags, which
+    # require verified raw-byte evidence.
     complete = bool(rows) and matched == len(rows)
     return {
         "source_payload_archive_rows_loaded": len(by_key),
