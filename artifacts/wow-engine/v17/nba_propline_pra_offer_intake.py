@@ -266,6 +266,24 @@ def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[M
     return team, player, match.group(1)
 
 
+def _confirmed_first_offers(game: Mapping[str, Any], offers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use existing history slots on exact confirmed starters before provisional ones.
+
+    This is acquisition ordering only. The normal identity, deduplication,
+    freshness, chronology and verified snapshot gates still run for each offer.
+    Keep stable book/line order inside each priority class; an "official" label
+    is not the strict "confirmed" label required by the same-pass scorer.
+    """
+    def priority(offer: Mapping[str, Any]) -> int:
+        try:
+            _team, player, _person_id = _lineup_player(game, offer)
+        except _Hold:
+            return 1
+        return 0 if str(player.get("status") or "").strip().lower() == "confirmed" else 1
+
+    return sorted(offers, key=priority)
+
+
 def _stat(stats: Mapping[str, Any], name: str) -> float | None:
     for key in _STAT_KEYS[name]:
         if key in stats:
@@ -581,7 +599,7 @@ def capture_nba_pra_offer(
                 out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_PRA_OFFER",
                                      "books": len(odds.get("bookmakers") or [])})
                 continue
-            for offer in offers:
+            for offer in _confirmed_first_offers(game, offers):
                 if game_log_calls >= history_ceiling:
                     break
                 try:
