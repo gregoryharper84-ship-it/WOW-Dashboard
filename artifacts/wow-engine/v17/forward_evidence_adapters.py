@@ -90,7 +90,11 @@ class NCAAFResultFormAdapter:
     @staticmethod
     def season_for(now: datetime) -> int:
         # CFBD seasons are named for their autumn; January bowls belong to the prior year.
-        return now.year if now.month >= 7 else now.year - 1
+        # Authority lives on the identity module so current-event resolution and
+        # forward-capture discovery cannot drift onto different season keys.
+        from v17.ncaaf_event_identity import schedule_season_year
+
+        return schedule_season_year(now)
 
     def eligible_candidates(self, db: Any, now: datetime) -> Sequence[Mapping[str, Any]]:
         return _rows(
