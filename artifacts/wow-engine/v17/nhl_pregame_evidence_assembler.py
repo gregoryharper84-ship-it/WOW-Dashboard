@@ -385,6 +385,16 @@ def _identity_binds_to_request(identity: Mapping[str, Any], req: Any) -> bool:
     return abs((identity_start - request_start).total_seconds()) <= 60.0
 
 
+def _reject_unbound_identity(*, reason: str) -> None:
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+    raise NHLFittedSpecialistError(
+        "MODEL_INPUTS_INSUFFICIENT",
+        ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
+        {"reason": reason},
+    )
+
+
 def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
     """Build assembler identity from request + server-owned NHL resolution.
 
@@ -408,8 +418,12 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
             nested["neutral_site"] = evidence_map.get("neutral_site")
         if evidence_map.get("season") is not None and "season" not in nested:
             nested["season"] = evidence_map.get("season")
-        if _identity_receipt_complete(nested) and _identity_binds_to_request(nested, req):
-            return nested
+        if _identity_receipt_complete(nested):
+            if _identity_binds_to_request(nested, req):
+                return nested
+            # Complete-looking forged/cross-event receipt must fail closed
+            # immediately rather than silently falling through.
+            _reject_unbound_identity(reason="NHL_NESTED_IDENTITY_NOT_BOUND_TO_REQUEST")
 
     event_id = str(
         evidence_map.get("event_id")
@@ -458,8 +472,10 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
     elif "canonical_identity_match_sha256" in evidence_map:
         identity["identity_match_sha256"] = evidence_map["canonical_identity_match_sha256"]
 
-    if _identity_receipt_complete(identity) and _identity_binds_to_request(identity, req):
-        return identity
+    if _identity_receipt_complete(identity):
+        if _identity_binds_to_request(identity, req):
+            return identity
+        _reject_unbound_identity(reason="NHL_FLAT_IDENTITY_NOT_BOUND_TO_REQUEST")
 
     # Server-owned resolve: discovery often drops the schedule URL, so refresh.
     from v17.nhl_event_identity import (
@@ -524,13 +540,7 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
             {"reason": "NHL_SERVER_IDENTITY_RECEIPT_INCOMPLETE"},
         )
     if not _identity_binds_to_request(resolved, req):
-        from v17.nhl_fitted_specialist import NHLFittedSpecialistError
-
-        raise NHLFittedSpecialistError(
-            "MODEL_INPUTS_INSUFFICIENT",
-            ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
-            {"reason": "NHL_SERVER_IDENTITY_REQUEST_BINDING_FAILED"},
-        )
+        _reject_unbound_identity(reason="NHL_SERVER_IDENTITY_NOT_BOUND_TO_REQUEST")
     return resolved
 
 

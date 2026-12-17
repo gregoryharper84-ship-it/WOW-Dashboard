@@ -563,9 +563,14 @@ def test_nested_receipt_for_other_clubs_does_not_bind_to_request(monkeypatch):
         )
         with pytest.raises(NHLFittedSpecialistError) as caught:
             hydrate_nhl_team_event_request_evidence(req, as_of_utc=NOW)
-        assert resolve_calls, "unbound foreign receipt must fall through to server resolve"
+        assert not resolve_calls, (
+            "complete-looking foreign nested receipt must fail closed immediately"
+        )
         assert caught.value.code == "MODEL_INPUTS_INSUFFICIENT"
         assert "NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH" in caught.value.blockers
+        assert caught.value.detail.get("reason") == (
+            "NHL_NESTED_IDENTITY_NOT_BOUND_TO_REQUEST"
+        )
     finally:
         reset_nhl_pregame_action_seams()
 
@@ -654,3 +659,213 @@ def test_action_seams_do_not_cross_contaminate_contexts():
     assert seen["a"] == {"source": "EVENT_A_ONLY"}
     assert seen["b"] is None
     reset_nhl_pregame_action_seams()
+
+
+def test_hydrate_rejects_complete_nested_receipt_for_different_event():
+    """URL + 64-hex alone must not authorize a cross-event nested receipt."""
+    from types import SimpleNamespace
+
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+    from v17.nhl_pregame_evidence_assembler import (
+        hydrate_nhl_team_event_request_evidence,
+        install_nhl_pregame_action_seams,
+        reset_nhl_pregame_action_seams,
+    )
+
+    forged = _identity(
+        event_id="2026029999",
+        home_team="TOR",
+        away_team="MTL",
+        identity_source="https://api-web.nhle.com/v1/club-schedule-season/TOR/20262027",
+        identity_match_sha256="f" * 64,
+    )
+    reset_nhl_pregame_action_seams()
+    install_nhl_pregame_action_seams(
+        trusted_providers=TRUSTED,
+        attestation_key=ATTESTATION_KEY,
+        injury_report={"source": "TEST_FIXTURE", "home": [], "away": []},
+        starter_provider_receipts=_attested_receipts(),
+        get=_get,
+        capture=lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("capture must not run for unbound nested identity")
+        ),
+    )
+    try:
+        req = SimpleNamespace(
+            official_event_id=EVENT_ID,
+            home_team="BOS",
+            away_team="NYR",
+            event_start_time_utc=EVENT_START,
+            sport_specific_evidence={
+                "neutral_site": False,
+                "season": "20262027",
+                "canonical_identity_receipt": forged,
+            },
+        )
+        with pytest.raises(NHLFittedSpecialistError) as caught:
+            hydrate_nhl_team_event_request_evidence(req, as_of_utc=NOW)
+        assert caught.value.code == "MODEL_INPUTS_INSUFFICIENT"
+        assert "NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH" in caught.value.blockers
+        assert caught.value.detail.get("reason") == (
+            "NHL_NESTED_IDENTITY_NOT_BOUND_TO_REQUEST"
+        )
+    finally:
+        reset_nhl_pregame_action_seams()
+
+
+def test_gamecenter_rejects_forged_digest_and_mismatched_team_start():
+    """Downstream GameCenter still rejects forged digest / team / start drift."""
+    from v17.nhl_pregame_gamecenter_capture import capture_nhl_pregame_gamecenter
+
+    forged_digest = _identity(identity_match_sha256="c" * 64)
+    wrong_home = _identity(home_team="TOR")
+    wrong_start = _identity(
+        event_start_time=(EVENT_START + timedelta(hours=3)).isoformat()
+    )
+
+    ok_digest = capture_nhl_pregame_gamecenter(
+        EVENT_ID, resolved_identity=forged_digest, as_of_utc=NOW, get=_get
+    )
+    assert ok_digest["gamecenter_source_status"] == (
+        "OFFICIAL_PREGAME_CAPTURED_RESEARCH_ONLY"
+    )
+    assert ok_digest["probability_publishable"] is False
+    assert ok_digest["can_execute"] is False
+
+    mismatch_home = capture_nhl_pregame_gamecenter(
+        EVENT_ID, resolved_identity=wrong_home, as_of_utc=NOW, get=_get
+    )
+    assert mismatch_home["code"] == "NHL_GAMECENTER_CANONICAL_IDENTITY_MISMATCH"
+
+    mismatch_start = capture_nhl_pregame_gamecenter(
+        EVENT_ID, resolved_identity=wrong_start, as_of_utc=NOW, get=_get
+    )
+    assert mismatch_start["code"] == "NHL_GAMECENTER_START_TIME_MISMATCH"
+
+
+def test_seams_cannot_authorize_another_event_starters():
+    """Attested starter receipts for Event A must HOLD when scoring Event B."""
+    from types import SimpleNamespace
+
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+    from v17.nhl_pregame_evidence_assembler import (
+        hydrate_nhl_team_event_request_evidence,
+        install_nhl_pregame_action_seams,
+        reset_nhl_pregame_action_seams,
+    )
+
+    other_event = "2026020888"
+    other_start = EVENT_START + timedelta(hours=1)
+    other_now = NOW
+
+    def _other_payload():
+        return {
+            "id": int(other_event),
+            "gameState": "FUT",
+            "startTimeUTC": other_start.isoformat(),
+            "homeTeam": {"abbrev": "TOR"},
+            "awayTeam": {"abbrev": "MTL"},
+        }
+
+    class _OtherResponse:
+        status_code = 200
+
+        def __init__(self):
+            self.url = f"https://api-web.nhle.com/v1/gamecenter/{other_event}/boxscore"
+            self.content = json.dumps(_other_payload()).encode()
+
+    def _other_get(*_a, **_k):
+        return _OtherResponse()
+
+    def _other_capture(event_id, *, resolved_identity, as_of_utc, get=_other_get):
+        from v17.nhl_pregame_gamecenter_capture import capture_nhl_pregame_gamecenter
+
+        return capture_nhl_pregame_gamecenter(
+            event_id,
+            resolved_identity=resolved_identity,
+            as_of_utc=as_of_utc,
+            get=get,
+        )
+
+    reset_nhl_pregame_action_seams()
+    install_nhl_pregame_action_seams(
+        trusted_providers=TRUSTED,
+        attestation_key=ATTESTATION_KEY,
+        injury_report={"source": "TEST_FIXTURE", "home": [], "away": []},
+        starter_provider_receipts=_attested_receipts(),
+        get=_other_get,
+        capture=_other_capture,
+    )
+    try:
+        other_identity = {
+            "event_id": other_event,
+            "home_team": "TOR",
+            "away_team": "MTL",
+            "event_start_time": other_start.isoformat(),
+            "identity_provider": "NHL_PUBLIC_WEB_API",
+            "identity_source": (
+                "https://api-web.nhle.com/v1/club-schedule-season/TOR/20262027"
+            ),
+            "identity_match_sha256": "d" * 64,
+            "identity_verified_at": (other_now - timedelta(minutes=2)).isoformat(),
+            "neutral_site": False,
+            "season": "20262027",
+            "market_features_used": False,
+            "prediction_authority": False,
+            "can_execute": False,
+        }
+        req = SimpleNamespace(
+            official_event_id=other_event,
+            home_team="TOR",
+            away_team="MTL",
+            event_start_time_utc=other_start,
+            latest_material_update_timestamp=other_identity["identity_verified_at"],
+            sport_specific_evidence={
+                "neutral_site": False,
+                "season": "20262027",
+                "identity_provider": other_identity["identity_provider"],
+                "identity_source": other_identity["identity_source"],
+                "identity_match_sha256": other_identity["identity_match_sha256"],
+                "identity_verified_at": other_identity["identity_verified_at"],
+            },
+        )
+        with pytest.raises(NHLFittedSpecialistError) as caught:
+            hydrate_nhl_team_event_request_evidence(req, as_of_utc=other_now)
+        assert caught.value.code == "MODEL_INPUTS_INSUFFICIENT"
+        assert "NHL_STARTER_EVENT_IDENTITY_MISMATCH" in caught.value.blockers
+    finally:
+        reset_nhl_pregame_action_seams()
+
+
+def test_default_action_seams_are_fail_closed_plumbing_only():
+    """No production installer ships; unset seams must HOLD before scoring."""
+    from types import SimpleNamespace
+
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+    from v17.nhl_pregame_evidence_assembler import (
+        hydrate_nhl_team_event_request_evidence,
+        reset_nhl_pregame_action_seams,
+    )
+
+    reset_nhl_pregame_action_seams()
+    identity = _identity()
+    req = SimpleNamespace(
+        official_event_id=EVENT_ID,
+        home_team="BOS",
+        away_team="NYR",
+        event_start_time_utc=EVENT_START,
+        latest_material_update_timestamp=identity["identity_verified_at"],
+        sport_specific_evidence={
+            "neutral_site": False,
+            "season": "20262027",
+            "identity_provider": identity["identity_provider"],
+            "identity_source": identity["identity_source"],
+            "identity_match_sha256": identity["identity_match_sha256"],
+            "identity_verified_at": identity["identity_verified_at"],
+        },
+    )
+    with pytest.raises(NHLFittedSpecialistError) as caught:
+        hydrate_nhl_team_event_request_evidence(req, as_of_utc=NOW)
+    assert caught.value.code == "MODEL_INPUTS_INSUFFICIENT"
+    assert "NHL_INJURY_REPORT_UNAVAILABLE" in caught.value.blockers
+    assert "NHL_STARTER_SOURCE_NOT_TRUSTED" in caught.value.blockers
