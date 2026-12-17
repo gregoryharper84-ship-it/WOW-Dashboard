@@ -866,6 +866,25 @@ def test_corpus_replay_takes_both_flags_only_from_raw_evidence():
     )
     assert partial_summary["source_payload_raw_bytes_persisted"] is False
     assert partial_summary["source_payload_hash_independently_recomputable"] is False
+    assert partial_summary["raw_source_proof_kind"] == replay.RAW_SOURCE_PROOF_NONE
+
+    # #3200 counterexample: recomputable hash alone cannot clear either flag.
+    _rows, hash_only_summary, _ok = replay._corpus_replay(
+        [],
+        [],
+        None,
+        raw_source_evidence={
+            "source_payload_hash_independently_recomputable": True
+        },
+    )
+    assert hash_only_summary["source_payload_raw_bytes_persisted"] is False
+    assert (
+        hash_only_summary["source_payload_hash_independently_recomputable"]
+        is False
+    )
+    assert hash_only_summary["raw_source_proof_kind"] == (
+        replay.RAW_SOURCE_PROOF_NONE
+    )
 
 
 def test_replay_verifies_raw_bytes_recomputed_digest_and_ignores_start_backfill():

@@ -1488,6 +1488,8 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     assert archive_only["raw_source_proof_kind"] == (
         nba_replay_module.RAW_SOURCE_PROOF_NONE
     )
+    assert archive_only["pregame_corpus_ready"] is False
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in archive_only["blockers"]
 
     tables["wow_nba_team_event_source_payload_archives"] = []
     tables[RAW_SNAPSHOT_TABLE] = ctx.snapshots
@@ -1562,6 +1564,9 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     assert ctx.bucket_calls and all(
         bucket == RAW_BUCKET for bucket in ctx.bucket_calls
     )
+    # Both source flags true do not clear #3200's guard without attestations.
+    assert raw_only["pregame_corpus_ready"] is False
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in raw_only["blockers"]
     assert raw_only["probability_publishable"] is False
     assert raw_only["can_execute"] is False
 
