@@ -130,3 +130,25 @@ def test_incomplete_final_stats_permit_shapes_remain_denied(monkeypatch):
     monkeypatch.setattr(adapter, "_REVIEWED_FINAL_STATS_PERMIT", None)
     assert _REVIEWED_FINAL_STATS_PERMIT is None
     assert ready() is False
+
+
+def test_owner_receipt_alone_does_not_activate_permit(monkeypatch):
+    """Durable owner accept #7809162724 is not sufficient without SIRT."""
+    import v17.nba_propline_final_settlement as adapter
+
+    owner_only = FinalStatsPermit(
+        owner_receipt=(
+            "OWNER_ACCEPT:#1563#7809162724:PROPLINE_NBA_FINAL_PLAYER_STATS:"
+            "automated_fetch+retention+derived_modeling:republication=false:can_execute=false"
+        ),
+        sirt_receipt="",
+        decided_at=datetime(2026, 12, 17, 14, 28, 39, tzinfo=timezone.utc),
+        automated_fetch=True,
+        retention=True,
+        derived_modeling=True,
+        republication=False,
+    )
+    monkeypatch.setattr(adapter, "_REVIEWED_FINAL_STATS_PERMIT", owner_only)
+    assert adapter.ready() is False
+    monkeypatch.setattr(adapter, "_REVIEWED_FINAL_STATS_PERMIT", None)
+    assert ready() is False

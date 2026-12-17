@@ -6,7 +6,9 @@
   "generated_at": "2026-12-17T14:30:00+00:00",
   "request_kind": "SETTLEMENT_SOURCE_AUTHORIZATION",
   "engineering_role": "EVIDENCE_PACKET_ONLY_NOT_SELF_CERTIFYING",
-  "status": "AWAITING_OWNER_AND_SIRT_RECEIPTS",
+  "status": "OWNER_ACCEPT_LOCKED_AWAITING_SIRT_RECEIPT",
+  "owner_receipt_locked": "OWNER_ACCEPT:#1563#7809162724:PROPLINE_NBA_FINAL_PLAYER_STATS:automated_fetch+retention+derived_modeling:republication=false:can_execute=false",
+  "owner_comment_url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1563#issuecomment-7809162724",
   "can_execute": false,
   "terminal_authority": "V17_TERMINAL_REDUCER",
   "independent_ci_verification": {
