@@ -125,6 +125,7 @@ def build_sport_opportunity_readiness_summary() -> dict[str, Any]:
     """Return the priority-tiered 12-sport opportunity intelligence readiness summary."""
     sports: dict[str, dict[str, Any]] = {}
     for sport, spec in CROSS_SPORT_OPPORTUNITY_SCHEMAS.items():
+        feat_contracts = SPORT_OPPORTUNITY_FEATURE_CONTRACTS.get(sport, {})
         sports[sport] = {
             "priority_tier": spec["priority_tier"],
             "schema_implemented": bool(spec["schema_implemented"]),
@@ -132,10 +133,202 @@ def build_sport_opportunity_readiness_summary() -> dict[str, Any]:
             "team_event_source_coverage": spec["team_event_source_coverage"],
             "required_metrics": list(spec["required_metrics"]),
             "supported_markets": list(spec["supported_markets"]),
+            "feature_contract_count": len(feat_contracts),
+            "available_source_features": sorted(k for k, v in feat_contracts.items() if v["source_available"]),
+            "blocked_source_features": sorted(k for k, v in feat_contracts.items() if not v["source_available"]),
         }
     return {
         "sport_count": len(sports),
         "sports": sports,
+        "can_execute": False,
+        "probability_publishable": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+
+
+def _fspec(permitted_source: str, observation_kind: str, source_available: bool, blocker_code: str | None = None) -> dict[str, Any]:
+    return {
+        "permitted_source": permitted_source,
+        "observation_kind": observation_kind,  # OBSERVED_FACT | ESTIMATED_OPPORTUNITY
+        "source_available": source_available,
+        "blocker_code": None if source_available else (blocker_code or "OPPORTUNITY_SOURCE_UNAVAILABLE_BLOCKER"),
+    }
+
+
+SPORT_OPPORTUNITY_FEATURE_CONTRACTS: dict[str, dict[str, dict[str, Any]]] = {
+    "NBA": {
+        "confirmed_rotations": _fspec("ESPN_NBA_INJURY_AND_LINEUPS", "OBSERVED_FACT", True),
+        "minutes_redistribution": _fspec("NBA_PREGAME_BOX_AND_ON_OFF", "ESTIMATED_OPPORTUNITY", True),
+        "usage_rate": _fspec("NBA_PREGAME_BOX_AND_ON_OFF", "OBSERVED_FACT", True),
+        "potential_assists": _fspec("NBA_TRACKING_FEED_PENDING", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:NBA_POTENTIAL_ASSISTS"),
+        "rebound_opportunities": _fspec("NBA_TRACKING_FEED_PENDING", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:NBA_REBOUND_CHANCES"),
+        "trades_and_debut_effects": _fspec("ESPN_NBA_ROSTER_TRANSACTIONS", "OBSERVED_FACT", True),
+    },
+    "NFL": {
+        "snap_share": _fspec("NFLVERSE_SNAP_COUNTS", "OBSERVED_FACT", True),
+        "routes_run": _fspec("NFLVERSE_PARTICIPATION_PENDING", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:NFL_ROUTES"),
+        "target_share": _fspec("NFLVERSE_PLAYER_STATS", "OBSERVED_FACT", True),
+        "carries": _fspec("NFLVERSE_PLAYER_STATS", "OBSERVED_FACT", True),
+        "red_zone_usage": _fspec("NFLVERSE_PBP_ARCHIVE", "OBSERVED_FACT", True),
+        "offensive_line_continuity": _fspec("ESPN_NFL_INJURY_ROSTER", "OBSERVED_FACT", True),
+        "game_script": _fspec("WOW_NFL_TEAM_EVENT_PRIOR", "ESTIMATED_OPPORTUNITY", True),
+    },
+    "NHL": {
+        "starting_goalies": _fspec("NHL_PUBLIC_WEB_API_GAMECENTER", "OBSERVED_FACT", True),
+        "ice_time": _fspec("NHL_PUBLIC_WEB_API_BOXSCORE", "OBSERVED_FACT", True),
+        "line_combinations": _fspec("NHL_LINEUP_FEED_PENDING", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:NHL_LINE_COMBOS"),
+        "power_play_assignments": _fspec("NHL_PUBLIC_WEB_API_BOXSCORE", "OBSERVED_FACT", True),
+        "rest_and_b2b": _fspec("NHL_PUBLIC_WEB_API_SCHEDULE", "OBSERVED_FACT", True),
+        "shot_opportunities": _fspec("NHL_PUBLIC_WEB_API_BOXSCORE", "ESTIMATED_OPPORTUNITY", True),
+    },
+    "NCAAB": {
+        "opponent_adjusted_efficiency": _fspec("SPORTSDATAVERSE_ESPN_MBB", "ESTIMATED_OPPORTUNITY", True),
+        "rotation_continuity": _fspec("SPORTSDATAVERSE_ESPN_MBB", "OBSERVED_FACT", True),
+        "pace": _fspec("SPORTSDATAVERSE_ESPN_MBB", "OBSERVED_FACT", True),
+        "travel_load": _fspec("SPORTSDATAVERSE_ESPN_MBB_SCHEDULE", "OBSERVED_FACT", True),
+        "schedule_strength": _fspec("SPORTSDATAVERSE_ESPN_MBB", "ESTIMATED_OPPORTUNITY", True),
+    },
+    "NCAAF": {
+        "quarterback_availability": _fspec("CFBD_ROSTER_AND_INJURY", "OBSERVED_FACT", True),
+        "offensive_efficiency": _fspec("CFBD_GAMES_AND_STATS", "OBSERVED_FACT", True),
+        "roster_changes": _fspec("CFBD_ROSTER", "OBSERVED_FACT", True),
+        "opponent_strength": _fspec("CFBD_GAMES", "ESTIMATED_OPPORTUNITY", True),
+        "game_script": _fspec("WOW_NCAAF_TEAM_EVENT_PRIOR", "ESTIMATED_OPPORTUNITY", True),
+    },
+    "SOCCER": {
+        "expected_goals": _fspec("SOCCER_XG_FEED_PENDING", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:SOCCER_XG"),
+        "expected_goals_against": _fspec("SOCCER_XG_FEED_PENDING", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:SOCCER_XGA"),
+        "confirmed_lineups": _fspec("FOOTBALL_DATA_ORG_V4", "OBSERVED_FACT", True),
+        "fatigue_schedule": _fspec("OPENFOOTBALL_CC0_AND_FD_ORG", "OBSERVED_FACT", True),
+        "finishing_regression": _fspec("OPENFOOTBALL_CC0_RESULTS_V1", "ESTIMATED_OPPORTUNITY", True),
+        "draw_probability_context": _fspec("OPENFOOTBALL_CC0_RESULTS_V1", "ESTIMATED_OPPORTUNITY", True),
+    },
+    "MLB": {
+        "pitch_count": _fspec("MLB_STATSAPI_GAMELOG", "OBSERVED_FACT", True),
+        "workload_recent_pitches": _fspec("MLB_STATSAPI_GAMELOG", "OBSERVED_FACT", True),
+        "strikeout_opportunities": _fspec("MLB_STATSAPI_BATTERS_FACED", "ESTIMATED_OPPORTUNITY", True),
+        "opponent_contact_rates": _fspec("MLB_STATSAPI_TEAM_BATTING", "OBSERVED_FACT", True),
+        "bullpen_exposure": _fspec("MLB_STATSAPI_BULLPEN_USAGE", "OBSERVED_FACT", True),
+    },
+    "WNBA": {
+        "minutes": _fspec("ESPN_WNBA_BOXSCORE", "OBSERVED_FACT", True),
+        "rotation_stability": _fspec("ESPN_WNBA_BOXSCORE", "ESTIMATED_OPPORTUNITY", True),
+        "usage": _fspec("ESPN_WNBA_BOXSCORE", "OBSERVED_FACT", True),
+        "rest": _fspec("ESPN_WNBA_SCHEDULE", "OBSERVED_FACT", True),
+    },
+    "TENNIS": {
+        "surface_adjusted_performance": _fspec("TENNIS_MAIN_TOUR_RESULTS", "ESTIMATED_OPPORTUNITY", True),
+        "serve_return_strength": _fspec("TENNIS_MATCH_STATS_PENDING", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:TENNIS_SERVE_RETURN"),
+        "fatigue": _fspec("TENNIS_MAIN_TOUR_SCHEDULE", "OBSERVED_FACT", True),
+        "opponent_quality": _fspec("TENNIS_MAIN_TOUR_RESULTS", "ESTIMATED_OPPORTUNITY", True),
+    },
+    "GOLF": {
+        "course_fit": _fspec("GOLF_SOURCE_UNVERIFIED", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:GOLF_COURSE_FIT"),
+        "strokes_gained": _fspec("GOLF_SOURCE_UNVERIFIED", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:GOLF_STROKES_GAINED"),
+        "field_strength": _fspec("GOLF_SOURCE_UNVERIFIED", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:GOLF_FIELD_STRENGTH"),
+        "conditions": _fspec("GOLF_SOURCE_UNVERIFIED", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:GOLF_CONDITIONS"),
+    },
+    "MMA": {
+        "opponent_adjusted_striking": _fspec("MMA_SOURCE_UNVERIFIED", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:MMA_STRIKING"),
+        "grappling": _fspec("MMA_SOURCE_UNVERIFIED", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:MMA_GRAPPLING"),
+        "pace": _fspec("MMA_SOURCE_UNVERIFIED", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:MMA_PACE"),
+        "matchup_characteristics": _fspec("MMA_SOURCE_UNVERIFIED", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:MMA_MATCHUP"),
+    },
+    "BOXING": {
+        "opponent_quality": _fspec("BOXING_SOURCE_UNVERIFIED", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:BOXING_OPPONENT_QUALITY"),
+        "activity": _fspec("BOXING_SOURCE_UNVERIFIED", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:BOXING_ACTIVITY"),
+        "style_matchup": _fspec("BOXING_SOURCE_UNVERIFIED", "ESTIMATED_OPPORTUNITY", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:BOXING_STYLE_MATCHUP"),
+        "weight_class_context": _fspec("BOXING_SOURCE_UNVERIFIED", "OBSERVED_FACT", False, "OPPORTUNITY_SOURCE_UNAVAILABLE:BOXING_WEIGHT_CLASS"),
+    },
+}
+
+
+def validate_opportunity_feature_observations(
+    sport: str,
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    forecast_cutoff_utc: str,
+) -> dict[str, Any]:
+    """Validate sport-specific feature observations against permitted sources and pregame cutoff.
+
+    Distinguishes OBSERVED_FACT vs ESTIMATED_OPPORTUNITY, rejects fabricated values for
+    unavailable sources (emitting typed blockers instead), rejects future/contradictory
+    records, and preserves source-rights restrictions.
+    """
+    norm_sport = _SPORT_ALIASES.get(str(sport or "").strip().upper(), str(sport or "").strip().upper())
+    contracts = SPORT_OPPORTUNITY_FEATURE_CONTRACTS.get(norm_sport)
+    cutoff = _parse_utc(forecast_cutoff_utc)
+    if contracts is None:
+        return {
+            "status": CROSS_SPORT_CONTRACT_HOLD,
+            "sport": norm_sport or None,
+            "accepted_features": {},
+            "typed_blockers": ["OPPORTUNITY_SPORT_UNSUPPORTED"],
+            "can_execute": False,
+            "probability_publishable": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+    if cutoff is None:
+        return {
+            "status": CROSS_SPORT_CONTRACT_HOLD,
+            "sport": norm_sport,
+            "accepted_features": {},
+            "typed_blockers": ["OPPORTUNITY_FORECAST_CUTOFF_INVALID"],
+            "can_execute": False,
+            "probability_publishable": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+
+    accepted: dict[str, dict[str, Any]] = {}
+    blockers: list[str] = []
+    seen_vals: dict[str, Any] = {}
+
+    for obs in observations:
+        if not isinstance(obs, Mapping):
+            blockers.append("OPPORTUNITY_OBSERVATION_SHAPE_INVALID")
+            continue
+        fname = str(obs.get("feature_name") or "").strip().lower()
+        spec = contracts.get(fname)
+        if spec is None:
+            blockers.append(f"OPPORTUNITY_FEATURE_UNREGISTERED:{fname or 'EMPTY'}")
+            continue
+        if not spec["source_available"]:
+            blockers.append(str(spec["blocker_code"]))
+            continue
+        if obs.get("source_rights_authorized") is not True:
+            blockers.append(f"OPPORTUNITY_SOURCE_RIGHTS_UNVERIFIED:{fname}")
+            continue
+        if obs.get("is_synthetic_substitute") is True:
+            blockers.append(f"OPPORTUNITY_FABRICATED_VALUE_REJECTED:{fname}")
+            continue
+        kind = str(obs.get("observation_kind") or "").strip().upper()
+        if kind not in {"OBSERVED_FACT", "ESTIMATED_OPPORTUNITY"} or kind != spec["observation_kind"]:
+            blockers.append(f"OPPORTUNITY_OBSERVATION_KIND_MISMATCH:{fname}")
+            continue
+        avail = _parse_utc(obs.get("available_at_utc"))
+        if avail is None or avail >= cutoff:
+            blockers.append(f"OPPORTUNITY_PREGAME_AVAILABILITY_VIOLATION:{fname}")
+            continue
+        val = obs.get("value")
+        if fname in seen_vals and seen_vals[fname] != val:
+            blockers.append(f"OPPORTUNITY_CONTRADICTORY_VALUE:{fname}")
+            accepted.pop(fname, None)
+            continue
+        seen_vals[fname] = val
+        accepted[fname] = {
+            "value": val,
+            "observation_kind": kind,
+            "permitted_source": spec["permitted_source"],
+            "available_at_utc": avail.isoformat(),
+            "missingness": str(obs.get("missingness") or "COMPLETE").strip().upper(),
+        }
+
+    blockers = sorted(set(blockers))
+    return {
+        "status": CROSS_SPORT_CONTRACT_READY if (accepted and not blockers) else CROSS_SPORT_CONTRACT_HOLD,
+        "sport": norm_sport,
+        "accepted_features": accepted,
+        "typed_blockers": blockers,
         "can_execute": False,
         "probability_publishable": False,
         "terminal_authority": TERMINAL_AUTHORITY,
