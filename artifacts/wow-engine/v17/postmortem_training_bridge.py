@@ -287,6 +287,7 @@ def dispatch_trainer_handoff(
     executed_handoff_ids: Sequence[str] = (),
     fitting_authorized: bool = False,
     training_rows: Sequence[Mapping[str, Any]] | None = None,
+    corpus_manifest: Mapping[str, Any] | None = None,
     source_head_sha: str = "",
     seed: int = 17,
 ) -> dict[str, Any]:
@@ -297,11 +298,13 @@ def dispatch_trainer_handoff(
     - Blocks NORMAL_STATISTICAL_VARIANCE / INSUFFICIENT_EVIDENCE root causes from retraining.
     - Enforces idempotency via ``handoff_id`` (duplicate handoffs cannot create duplicate candidates).
     - Keeps MODEL_IMPROVEMENT_EXPERIMENT handoffs advisory-only.
+    - Routes ``REFIT_SCHEDULER`` handoffs (including ``NFL.PROP.RUSHING_YARDS``) through the
+      existing ``v17.refit_scheduler.build_recalibration_candidate`` owner rather than
+      whitelisting unsupported routes in ``universal_inhouse_trainer``.
     - Returns ``CANARY_READY`` when preconditions pass but ``fitting_authorized`` is False.
-    - When ``fitting_authorized=True`` with valid frozen chronological rows, invokes
-      ``universal_inhouse_trainer.train_candidate`` in OFFLINE_RESEARCH mode only.
     - Never promotes, certifies, publishes probability, or sets ``can_execute=True``.
     """
+    from v17.refit_scheduler import RefitEvidenceError, build_recalibration_candidate
     from v17.universal_inhouse_trainer import RouteIdentity, TrainRequest, run_training
 
     handoff_id = _text(handoff.get("handoff_id"))
@@ -317,12 +320,24 @@ def dispatch_trainer_handoff(
         dispatch_status: str,
         *,
         reason: str,
+        trainer_owner: str | None = None,
         training_invoked: bool = False,
         candidate_created: bool = False,
         trainer_receipt: Mapping[str, Any] | None = None,
         required_authorization: str | None = None,
     ) -> dict[str, Any]:
-        artifact = dict((trainer_receipt or {}).get("artifact") or {})
+        receipt_dict = dict(trainer_receipt) if trainer_receipt else {}
+        artifact = dict(receipt_dict.get("artifact") or {})
+        cand_id = (
+            receipt_dict.get("candidate_id")
+            or artifact.get("candidate_id")
+            or artifact.get("artifact_id")
+        )
+        cand_digest = (
+            receipt_dict.get("source_snapshot_sha256")
+            or artifact.get("artifact_sha256")
+            or receipt_dict.get("receipt_sha256")
+        )
         out = {
             "schema_version": HANDOFF_SCHEMA_VERSION,
             "handoff_id": handoff_id,
@@ -331,12 +346,15 @@ def dispatch_trainer_handoff(
             "handoff_status": status,
             "handoff_kind": kind,
             "trainer_route": route or None,
+            "trainer_owner": trainer_owner,
             "training_invoked": training_invoked,
             "candidate_created": candidate_created,
-            "candidate_id": artifact.get("candidate_id") or artifact.get("artifact_id"),
-            "candidate_digest": artifact.get("artifact_sha256") or (trainer_receipt or {}).get("receipt_sha256"),
+            "candidate_id": cand_id,
+            "candidate_digest": cand_digest,
+            "corpus_digest": (corpus_manifest or {}).get("corpus_sha256"),
+            "partition_digests": (corpus_manifest or {}).get("partition_digests"),
             "required_authorization": required_authorization,
-            "trainer_receipt": dict(trainer_receipt) if trainer_receipt else None,
+            "trainer_receipt": receipt_dict if receipt_dict else None,
             "automatic_certification": False,
             "automatic_promotion": False,
             "probability_publishable": False,
@@ -358,19 +376,71 @@ def dispatch_trainer_handoff(
         return _dispatch_receipt("ADVISORY_EXPERIMENT_ONLY", reason="EXPERIMENT_REQUIRES_MANUAL_ABLATION")
     if kind not in {"UNIVERSAL_INHOUSE_TRAINER", "REFIT_SCHEDULER"}:
         return _dispatch_receipt("HOLD", reason=f"DISPATCH_KIND_UNSUPPORTED:{kind}")
-    parts = tuple(route.split("."))
-    if len(parts) != 3 or parts not in SUPPORTED_ROUTES:
-        return _dispatch_receipt("HOLD", reason=f"TRAINER_ROUTE_UNSUPPORTED:{route or 'MISSING'}")
+
+    if corpus_manifest is not None:
+        if (
+            corpus_manifest.get("disposition") != "READY_FOR_OFFLINE_RESEARCH"
+            or corpus_manifest.get("reconciliation_exact") is not True
+            or not corpus_manifest.get("corpus_sha256")
+        ):
+            return _dispatch_receipt("HOLD", reason="CORPUS_MANIFEST_PREFLIGHT_FAILED")
+
     if not training_rows:
         return _dispatch_receipt("HOLD", reason="FROZEN_CHRONOLOGICAL_TRAINING_ROWS_REQUIRED")
+
+    if kind == "REFIT_SCHEDULER":
+        owner = "v17.refit_scheduler.build_recalibration_candidate"
+        if not route:
+            return _dispatch_receipt("HOLD", reason="REFIT_ROUTE_MISSING", trainer_owner=owner)
+        if not fitting_authorized:
+            return _dispatch_receipt(
+                "CANARY_READY",
+                reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
+                trainer_owner=owner,
+                required_authorization="OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED",
+            )
+        if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
+            return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED", trainer_owner=owner)
+        refit_proposal = {
+            "proposal_id": _text(handoff.get("proposal_id")),
+            "proposal_type": "RECALIBRATION_CHALLENGER",
+            "target_key": _text(handoff.get("target_key")),
+            "automatic_promotion": False,
+            "can_execute": False,
+        }
+        try:
+            candidate = build_recalibration_candidate(refit_proposal, training_rows)
+        except RefitEvidenceError as exc:
+            return _dispatch_receipt(
+                "TRAINER_HOLD",
+                reason=exc.code,
+                trainer_owner=owner,
+                training_invoked=True,
+                candidate_created=False,
+            )
+        return _dispatch_receipt(
+            "CANDIDATE_CREATED",
+            reason=str(candidate.get("status") or "RETROSPECTIVE_DIAGNOSTIC_ONLY"),
+            trainer_owner=owner,
+            training_invoked=True,
+            candidate_created=True,
+            trainer_receipt=candidate,
+        )
+
+    # UNIVERSAL_INHOUSE_TRAINER path: strictly enforce SUPPORTED_ROUTES
+    owner = "v17.universal_inhouse_trainer.run_training"
+    parts = tuple(route.split("."))
+    if len(parts) != 3 or parts not in SUPPORTED_ROUTES:
+        return _dispatch_receipt("HOLD", reason=f"TRAINER_ROUTE_UNSUPPORTED:{route or 'MISSING'}", trainer_owner=owner)
     if not fitting_authorized:
         return _dispatch_receipt(
             "CANARY_READY",
             reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
+            trainer_owner=owner,
             required_authorization="OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED",
         )
     if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
-        return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED")
+        return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED", trainer_owner=owner)
 
     req = TrainRequest(
         route=RouteIdentity(sport=parts[0], surface=parts[1], market=parts[2]),
@@ -380,12 +450,12 @@ def dispatch_trainer_handoff(
         mode="OFFLINE_RESEARCH",
     )
     trainer_receipt = run_training(req)
-    invoked = True
     created = trainer_receipt.get("status") == "CANDIDATE_CREATED"
     return _dispatch_receipt(
         "CANDIDATE_CREATED" if created else "TRAINER_HOLD",
         reason=str(trainer_receipt.get("code") or trainer_receipt.get("status") or "COMPLETED"),
-        training_invoked=invoked,
+        trainer_owner=owner,
+        training_invoked=True,
         candidate_created=created,
         trainer_receipt=trainer_receipt,
     )

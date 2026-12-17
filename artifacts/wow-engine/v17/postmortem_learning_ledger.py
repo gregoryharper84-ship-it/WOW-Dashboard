@@ -53,26 +53,35 @@ def classify_postmortem_root_cause(
     cohort_n: int = 1,
     min_systematic_n: int = 15,
     source_integrity_defect_proven: bool = False,
+    within_expected_variance: bool = False,
 ) -> dict[str, Any]:
-    """Deterministically classify postmortem root cause without inferring causality from a single loss."""
+    """Deterministically classify postmortem root cause without inferring causality from a single loss.
+
+    Distinguishes insufficient evidence (thin cohort or empty evidence) from proven
+    normal statistical variance (sufficient cohort within expected statistical bounds).
+    """
     cat = _norm(proposed_category)
     if cat not in POSTMORTEM_ROOT_CAUSE_CATEGORIES:
         cat = "INSUFFICIENT_EVIDENCE"
     evidence_items = [dict(x) for x in (supporting_evidence or []) if isinstance(x, Mapping)]
-    # Governance/scientific guard: a single losing prediction (or empty supporting evidence)
-    # cannot establish a systematic model error unless a deterministic data/integrity defect is proven.
+    valid_n = not isinstance(cohort_n, bool) and isinstance(cohort_n, int) and cohort_n >= min_systematic_n
+
     if cat in {"SOURCE_FRESHNESS_AND_INTEGRITY_ERROR", "INJURY_AND_AVAILABILITY_ERROR"} and source_integrity_defect_proven and evidence_items:
         resolved = cat
         confidence = "DETERMINISTIC_INTEGRITY_DEFECT"
     elif not evidence_items:
         resolved = "INSUFFICIENT_EVIDENCE"
         confidence = "INSUFFICIENT_EVIDENCE"
-    elif cat in {"NORMAL_STATISTICAL_VARIANCE", "INSUFFICIENT_EVIDENCE"}:
-        resolved = cat
-        confidence = "VARIANCE_OR_INSUFFICIENT"
-    elif isinstance(cohort_n, bool) or cohort_n < min_systematic_n:
+    elif cat == "INSUFFICIENT_EVIDENCE":
+        resolved = "INSUFFICIENT_EVIDENCE"
+        confidence = "INSUFFICIENT_EVIDENCE"
+    elif not valid_n:
+        # QA 7818841151: thin cohort is insufficient evidence, NOT proven normal variance
+        resolved = "INSUFFICIENT_EVIDENCE"
+        confidence = "THIN_COHORT_INSUFFICIENT_EVIDENCE"
+    elif cat == "NORMAL_STATISTICAL_VARIANCE" or within_expected_variance:
         resolved = "NORMAL_STATISTICAL_VARIANCE"
-        confidence = "SINGLE_OR_THIN_LOSS_NOT_CAUSAL"
+        confidence = "SUFFICIENT_COHORT_WITHIN_EXPECTED_VARIANCE"
     else:
         resolved = cat
         confidence = "SYSTEMATIC_HYPOTHESIS_RESEARCH_ONLY"
