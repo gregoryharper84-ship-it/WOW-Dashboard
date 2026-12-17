@@ -137,7 +137,7 @@ jobs:
           if [ -n "${ORDINARY_PR:-}" ]; then
             [[ "$ORDINARY_PR" =~ ^[0-9]+$ ]] || { echo "ORDINARY_PR_NUMBER_INVALID" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
             if [ -n "${EXPECTED_HEAD_SHA:-}" ]; then
-              python artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
+              python3 artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
                 --pr-number "$ORDINARY_PR" --repository "$GITHUB_REPOSITORY" \
                 --expected-head-sha "$EXPECTED_HEAD_SHA" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
@@ -151,11 +151,11 @@ jobs:
             done
             # App targets use isolated CAS + ancestry proof, never ordinary opt-in.
             if [ "$(jq -r '.user.login // empty' <<<"$detail")" = "wow-engineering[bot]" ]; then
-              python artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
+              python3 artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
                 --pr-number "$ORDINARY_PR" --repository "$GITHUB_REPOSITORY" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            plan=$(python artifacts/wow-engine/v17/engineering_pr_keep_current.py plan-ordinary \
+            plan=$(python3 artifacts/wow-engine/v17/engineering_pr_keep_current.py plan-ordinary \
               --pr-json <(printf '%s' "$detail") --repository "$GITHUB_REPOSITORY")
             target=$(jq -r '.[0].number // empty' <<<"$plan")
             head_sha=$(jq -r '.[0].expected_head_sha // empty' <<<"$plan")
@@ -179,7 +179,7 @@ jobs:
 
           for pr_number in $(jq -r '.[]' <<<"$candidates"); do
             detail=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")
-            plan=$(python artifacts/wow-engine/v17/engineering_pr_keep_current.py plan \
+            plan=$(python3 artifacts/wow-engine/v17/engineering_pr_keep_current.py plan \
               --prs-json <(jq -c '[.]' <<<"$detail"))
             target=$(jq -r '.[0].number // empty' <<<"$plan")
             head_sha=$(jq -r '.[0].expected_head_sha // empty' <<<"$plan")
@@ -198,7 +198,7 @@ jobs:
               continue
             fi
 
-            comment=$(python artifacts/wow-engine/v17/engineering_pr_keep_current.py conflict-comment --pr-number "$target")
+            comment=$(python3 artifacts/wow-engine/v17/engineering_pr_keep_current.py conflict-comment --pr-number "$target")
             body=$(jq -r '.body' <<<"$comment")
             gh pr comment "$target" --repo "$GITHUB_REPOSITORY" --body "$body"
             echo "PR #$target: PR_UPDATE_CONFLICT (preserved, not retried): $out" >> "$GITHUB_STEP_SUMMARY"
