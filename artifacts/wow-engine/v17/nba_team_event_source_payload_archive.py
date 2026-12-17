@@ -161,8 +161,12 @@ def verify_archive_against_training_row(
     except UnicodeEncodeError:
         return False
     declared_bytes = archive.get("payload_preimage_bytes")
-    if declared_bytes is not None and int(declared_bytes) != len(encoded):
-        return False
+    if declared_bytes is not None:
+        try:
+            if int(declared_bytes) != len(encoded):
+                return False
+        except (ValueError, TypeError):
+            return False
     return hashlib.sha256(encoded).hexdigest() == declared
 
 
@@ -178,6 +182,7 @@ def evaluate_corpus_source_payload_provenance(
     """
     rows = [row for row in training_rows if isinstance(row, Mapping)]
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    seen_keys: set[tuple[str, str]] = set()
     for raw in archives or []:
         if not isinstance(raw, Mapping):
             continue
@@ -187,9 +192,11 @@ def evaluate_corpus_source_payload_provenance(
             continue
         key = (game_id, digest)
         # Ambiguous duplicate archives fail closed for that key.
-        if key in by_key:
+        # Track seen_keys so an odd number of duplicates cannot re-admit the key.
+        if key in seen_keys:
             by_key.pop(key, None)
             continue
+        seen_keys.add(key)
         by_key[key] = dict(raw)
 
     matched = 0

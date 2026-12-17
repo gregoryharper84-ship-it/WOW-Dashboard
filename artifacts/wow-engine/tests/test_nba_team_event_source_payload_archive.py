@@ -135,6 +135,31 @@ def test_tampered_preimage_fails_verification():
     assert summary["source_payload_hash_independently_recomputable"] is False
 
 
+def test_odd_duplicate_archives_fail_closed_and_do_not_readmit():
+    """Three identical archives must not re-admit the ambiguous key."""
+    raw = _raw_row()
+    row = _training_row(raw)
+    archive = build_archive_insert_row(attach_preimage_to_normalized_row(row, raw))
+    summary = evaluate_corpus_source_payload_provenance(
+        [row], [archive, archive, archive]
+    )
+    assert summary["source_payload_archive_rows_loaded"] == 0
+    assert summary["source_payload_archive_rows_matched"] == 0
+    assert summary["source_payload_raw_bytes_persisted"] is False
+    assert summary["source_payload_hash_independently_recomputable"] is False
+    assert summary["can_execute"] is False
+
+
+def test_malformed_declared_bytes_returns_false_not_raise():
+    raw = _raw_row()
+    row = _training_row(raw)
+    archive = build_archive_insert_row(attach_preimage_to_normalized_row(row, raw))
+    archive["payload_preimage_bytes"] = "not-an-int"
+    assert verify_archive_against_training_row(row, archive) is False
+    archive["payload_preimage_bytes"] = {"nested": True}
+    assert verify_archive_against_training_row(row, archive) is False
+
+
 def test_persist_skips_when_archive_table_absent():
     class _MissingTable:
         def table(self, name):
