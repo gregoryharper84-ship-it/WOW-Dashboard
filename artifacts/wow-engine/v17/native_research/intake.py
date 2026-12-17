@@ -23,7 +23,7 @@ import re
 from typing import Any, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 
-from .contract import RESEARCH_SPECS, BlockerInput
+from .contract import RESEARCH_SPECS, BlockerInput, canonical_blocker_code
 from .discovery import SourceCandidate
 from .fetcher import NativeFetcher
 
@@ -86,7 +86,9 @@ def validate_submission(payload: Any, *, author: str, allowed_authors: Sequence[
         return None, "NRE_INTAKE_SCHEMA_INVALID"
     if _forbidden(payload):
         return None, "NRE_INTAKE_FORBIDDEN_FIELD"
-    if payload.get("blocker_code") not in RESEARCH_SPECS:
+    # A specialist may report its own code; it maps to the same research blocker.
+    blocker_code = canonical_blocker_code(payload.get("blocker_code"))
+    if blocker_code not in RESEARCH_SPECS:
         return None, "NRE_INTAKE_BLOCKER_UNMAPPED"
     sources = payload.get("sources")
     if not isinstance(sources, list) or not 1 <= len(sources) <= MAX_SOURCES:
@@ -101,7 +103,7 @@ def validate_submission(payload: Any, *, author: str, allowed_authors: Sequence[
         leads.append(lead)
     if not isinstance(payload.get("sport"), str) or not payload["sport"].strip():
         return None, "NRE_INTAKE_SCHEMA_INVALID"
-    return {**dict(payload), "leads": leads}, None
+    return {**dict(payload), "blocker_code": blocker_code, "leads": leads}, None
 
 
 def fetch_submissions(fetcher: NativeFetcher, issues: Sequence[int] = DEFAULT_INTAKE_ISSUES, *,

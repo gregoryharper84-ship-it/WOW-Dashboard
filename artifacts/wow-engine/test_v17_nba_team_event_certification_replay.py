@@ -637,7 +637,304 @@ def test_historical_training_tipoff_coverage_is_observed_not_inferred():
     assert corpus["event_start_timestamp_missing_rows"] == len(training) - 1
     assert corpus["event_start_timestamp_persisted"] is False
     assert corpus["event_start_independently_attested"] is False
+    assert corpus["official_settlement_attestation_persisted"] is False
     assert corpus["pregame_corpus_ready"] is False
+    assert report["can_execute"] is False
+    assert report["replay_scope"] == "REGISTERED_INCUMBENT"
+
+
+def _make_tipoff_receipt(row, *, receipt_id=None, producer=None, retrieved_at=None, mutate_payload=None):
+    from v17.nba_team_event_certification_replay import (
+        TRUSTED_EVENT_START_PRODUCERS,
+        _canonical_payload_sha256,
+        _event_start_identity_payload,
+    )
+
+    payload = _event_start_identity_payload(row)
+    if mutate_payload:
+        payload = mutate_payload(dict(payload))
+    day = str(row.get("game_date") or "2025-03-01")[:10]
+    return {
+        "receipt_id": receipt_id or f"tip-{row['game_id']}",
+        "kind": "EVENT_START",
+        "game_id": row["game_id"],
+        "producer": producer or next(iter(TRUSTED_EVENT_START_PRODUCERS)),
+        "retrieved_at": retrieved_at or f"{day}T19:00:00+00:00",
+        "attested_at": retrieved_at or f"{day}T19:00:00+00:00",
+        "payload": payload,
+        "payload_sha256": _canonical_payload_sha256(payload),
+    }
+
+
+def _make_settlement_receipt(row, *, receipt_id=None, producer=None, attested_at=None, mutate_payload=None):
+    from v17.nba_team_event_certification_replay import (
+        TRUSTED_SETTLEMENT_PRODUCERS,
+        _canonical_payload_sha256,
+        _settlement_identity_payload,
+    )
+
+    payload = _settlement_identity_payload(row)
+    if mutate_payload:
+        payload = mutate_payload(dict(payload))
+    day = str(row.get("game_date") or "2025-03-01")[:10]
+    return {
+        "receipt_id": receipt_id or f"settle-{row['game_id']}",
+        "kind": "OFFICIAL_SETTLEMENT",
+        "game_id": row["game_id"],
+        "producer": producer or next(iter(TRUSTED_SETTLEMENT_PRODUCERS)),
+        "retrieved_at": attested_at or f"{day}T23:00:00+00:00",
+        "attested_at": attested_at or f"{day}T23:00:00+00:00",
+        "payload": payload,
+        "payload_sha256": _canonical_payload_sha256(payload),
+    }
+
+
+def test_attestation_inventory_types_absent_read_error_and_empty():
+    from v17.nba_team_event_certification_replay import (
+        ATTESTATION_INVENTORY_ABSENT,
+        ATTESTATION_INVENTORY_EMPTY,
+        ATTESTATION_INVENTORY_READ_ERROR,
+        ATTESTATION_RECEIPT_TABLE,
+        SOURCE_CAPTURE_ATTESTATION_TABLE,
+        _read_attestation_inventory,
+    )
+
+    class _AbsentDB:
+        def table(self, name):
+            class _Q:
+                def select(self, *_a, **_k):
+                    return self
+
+                def eq(self, *_a, **_k):
+                    return self
+
+                def order(self, *_a, **_k):
+                    return self
+
+                def range(self, *_a, **_k):
+                    return self
+
+                def execute(self):
+                    raise RuntimeError(f'relation "{name}" does not exist')
+
+            return _Q()
+
+    dedicated, capture, status = _read_attestation_inventory(_AbsentDB())
+    assert dedicated == []
+    assert capture == []
+    assert status["dedicated_attestation_inventory_status"] == ATTESTATION_INVENTORY_ABSENT
+    assert status["source_capture_attestation_inventory_status"] == (
+        "SOURCE_CAPTURE_ATTESTATION_TABLE_ABSENT"
+    )
+
+    class _ReadErrorDB:
+        def table(self, name):
+            class _Q:
+                def select(self, *_a, **_k):
+                    return self
+
+                def eq(self, *_a, **_k):
+                    return self
+
+                def order(self, *_a, **_k):
+                    return self
+
+                def range(self, *_a, **_k):
+                    return self
+
+                def execute(self):
+                    raise RuntimeError(f"timeout reading {name}")
+
+            return _Q()
+
+    _, _, status = _read_attestation_inventory(_ReadErrorDB())
+    assert status["dedicated_attestation_inventory_status"] == ATTESTATION_INVENTORY_READ_ERROR
+    assert status["source_capture_attestation_inventory_status"] == (
+        "SOURCE_CAPTURE_ATTESTATION_READ_ERROR"
+    )
+
+    empty = _DB(
+        {
+            ATTESTATION_RECEIPT_TABLE: [],
+            SOURCE_CAPTURE_ATTESTATION_TABLE: [],
+        }
+    )
+    _, _, status = _read_attestation_inventory(empty)
+    assert status["dedicated_attestation_inventory_status"] == ATTESTATION_INVENTORY_EMPTY
+    assert status["source_capture_attestation_inventory_status"] == (
+        "SOURCE_CAPTURE_ATTESTATIONS_EMPTY_OR_UNMATCHED"
+    )
+
+
+def test_source_capture_attestation_adapts_only_when_tip_matches_training_row():
+    from v17.nba_team_event_certification_replay import (
+        TRUSTED_EVENT_START_PRODUCERS,
+        _adapt_source_capture_receipt_to_row,
+        _event_start_independently_attested,
+    )
+
+    row = {
+        "game_id": "espn-401584903",
+        "scheduled_start_utc": "2025-03-01T20:00:00+00:00",
+        "home_team_id": "A",
+        "away_team_id": "B",
+        "settled": True,
+        "home_score": 100,
+        "away_score": 90,
+        "home_win": True,
+    }
+    capture = {
+        "receipt_id": "att-1",
+        "kind": "EVENT_START",
+        "game_id": "espn-401584903",
+        "producer": next(iter(TRUSTED_EVENT_START_PRODUCERS - {"SPORTSDATAVERSE_ESPN_EVENT_START_V1"}) or TRUSTED_EVENT_START_PRODUCERS),
+        "retrieved_at": "2025-03-01T19:00:00+00:00",
+        "attested_at": "2025-03-01T19:00:00+00:00",
+        "event_start_time_utc": "2025-03-01T20:00:00+00:00",
+        "source_raw_sha256": "a" * 64,
+    }
+    # Prefer the server-clock producer explicitly.
+    capture["producer"] = "SUPABASE_SERVER_CLOCK_RECEIPT_V1"
+    adapted = _adapt_source_capture_receipt_to_row(row, capture)
+    assert adapted is not None
+    assert _event_start_independently_attested(row, adapted) is True
+    mismatch = dict(row, scheduled_start_utc="2025-03-01T21:00:00+00:00")
+    assert _adapt_source_capture_receipt_to_row(mismatch, capture) is None
+
+
+def test_calibrator_binding_digest_accepts_persisted_artifact_sha_not_only_row_digest():
+    """TestDriver major: row digest must not mask calibration_artifact_sha256."""
+    from v17.nba_team_event_certification_replay import _calibrator_binding_digests_match
+
+    row_digest = "a" * 64
+    artifact_sha = "b" * 64
+    assert _calibrator_binding_digests_match(
+        artifact_sha, row_digest=row_digest, artifact_sha256=artifact_sha
+    ) is True
+    assert _calibrator_binding_digests_match(
+        row_digest, row_digest=row_digest, artifact_sha256=artifact_sha
+    ) is True
+    assert _calibrator_binding_digests_match(
+        "c" * 64, row_digest=row_digest, artifact_sha256=artifact_sha
+    ) is False
+    # Boolean-or masking would have rejected binders that supply artifact SHA.
+    assert _calibrator_binding_digests_match(
+        artifact_sha, row_digest=row_digest, artifact_sha256=""
+    ) is False
+
+
+def test_attestation_flags_require_verified_persisted_evidence_not_hardcoded_true():
+    """MTCE-CERT-REPLAY-001: self-asserted row metadata never attests."""
+    from v17.nba_team_event_certification_replay import (
+        _event_start_independently_attested,
+        _official_settlement_attested,
+    )
+
+    bare_tipoff = {
+        "game_id": "g1",
+        "game_date": "2025-03-01",
+        "scheduled_start_utc": "2025-03-01T20:00:00+00:00",
+        "home_team_id": "A",
+        "away_team_id": "B",
+        "settled": True,
+        "home_score": 100,
+        "away_score": 90,
+        "home_win": True,
+        # Self-asserted columns must not satisfy independent attestation.
+        "event_start_attestation_source": "official-nba-tipoff",
+        "event_start_attestation_retrieved_at": "2025-03-01T19:00:00+00:00",
+        "event_start_attestation_sha256": "a" * 64,
+        "settlement_receipt_id": "nba-final-1",
+        "settlement_source": "official-nba-boxscore",
+        "official_settlement_at": "2025-03-01T22:30:00+00:00",
+        "settlement_payload_sha256": "b" * 64,
+    }
+    assert _event_start_independently_attested(bare_tipoff) is False
+    assert _official_settlement_attested(bare_tipoff) is False
+
+    tip_receipt = _make_tipoff_receipt(bare_tipoff)
+    assert _event_start_independently_attested(bare_tipoff, tip_receipt) is True
+    post_tip = _make_tipoff_receipt(
+        bare_tipoff, retrieved_at="2025-03-01T21:00:00+00:00"
+    )
+    assert _event_start_independently_attested(bare_tipoff, post_tip) is False
+
+    settlement = _make_settlement_receipt(bare_tipoff)
+    assert _official_settlement_attested(bare_tipoff, settlement) is True
+    assert _official_settlement_attested(bare_tipoff, None) is False
+
+
+def test_attestation_rejects_arbitrary_hash_untrusted_producer_tipoff_and_ties():
+    from v17.nba_team_event_certification_replay import (
+        _event_start_independently_attested,
+        _official_settlement_attested,
+    )
+
+    row = {
+        "game_id": "g1",
+        "game_date": "2025-03-01",
+        "scheduled_start_utc": "2025-03-01T20:00:00+00:00",
+        "home_team_id": "A",
+        "away_team_id": "B",
+        "settled": True,
+        "home_score": 100,
+        "away_score": 90,
+        "home_win": True,
+    }
+    forged = _make_tipoff_receipt(row)
+    forged["payload_sha256"] = "a" * 64
+    assert _event_start_independently_attested(row, forged) is False
+
+    untrusted = _make_tipoff_receipt(row, producer="INVENTED_SOURCE")
+    assert _event_start_independently_attested(row, untrusted) is False
+
+    at_tipoff = _make_settlement_receipt(
+        row, attested_at="2025-03-01T20:00:00+00:00"
+    )
+    assert _official_settlement_attested(row, at_tipoff) is False
+
+    tie = dict(row, home_score=100, away_score=100, home_win=False)
+    tie["scheduled_start_utc"] = row["scheduled_start_utc"]
+    tie_receipt = _make_settlement_receipt(tie)
+    assert _official_settlement_attested(tie, tie_receipt) is False
+
+    conflict = dict(row, home_win=False)
+    conflict_receipt = _make_settlement_receipt(conflict)
+    assert _official_settlement_attested(conflict, conflict_receipt) is False
+
+
+def test_corpus_attestation_passes_only_with_independent_verified_receipts():
+    tables = _fixture()
+    training = tables["wow_nba_training_games"]
+    receipts = []
+    for row in training:
+        day = str(row["game_date"])[:10]
+        tip = f"{day}T20:00:00+00:00"
+        row.update({"scheduled_start_utc": tip, "settled": True})
+        receipts.append(_make_tipoff_receipt(row))
+        receipts.append(_make_settlement_receipt(row))
+    tables["wow_nba_training_attestation_receipts"] = receipts
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    corpus = report["pregame_corpus"]
+    assert corpus["event_start_timestamp_persisted"] is True
+    assert corpus["event_start_independently_attested"] is True
+    assert corpus["official_settlement_attestation_persisted"] is True
+    assert report["can_execute"] is False
+
+
+def test_corpus_attestation_holds_on_duplicate_or_mismatched_receipts():
+    tables = _fixture()
+    training = tables["wow_nba_training_games"]
+    receipts = []
+    for row in training:
+        day = str(row["game_date"])[:10]
+        row.update({"scheduled_start_utc": f"{day}T20:00:00+00:00", "settled": True})
+        receipts.append(_make_tipoff_receipt(row, receipt_id="reused-tip"))
+        receipts.append(_make_settlement_receipt(row))
+    tables["wow_nba_training_attestation_receipts"] = receipts
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    corpus = report["pregame_corpus"]
+    assert corpus["event_start_independently_attested"] is False
     assert report["can_execute"] is False
 
 
@@ -862,3 +1159,47 @@ def test_holdout_boundary_drift_blocks_numerical_replay():
     assert report["probability_publishable"] is False
     assert report["can_execute"] is False
 
+
+def test_nba_numerical_replay_uses_registered_pair_not_newer_challenger():
+    tables = _fixture()
+    artifacts = tables["wow_basketball_team_event_model_artifacts"]
+    calibrators = tables["wow_basketball_team_event_calibrators"]
+    registered = artifacts[0]["model_artifact_version"]
+    registered_calibrator = calibrators[0]["calibrator_version"]
+    artifacts.append({
+        **artifacts[0],
+        "model_artifact_version": "UNREGISTERED_CHALLENGER",
+        "created_at": "2026-12-03T13:33:21+00:00",
+    })
+    calibrators.append({
+        **calibrators[0],
+        "calibrator_version": "UNREGISTERED_CALIBRATOR",
+        "created_at": "2026-12-03T13:33:21+00:00",
+    })
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    assert report["model_artifact_version"] == registered
+    assert report["calibrator_version"] == registered_calibrator
+    assert report["certification_binding_valid"] is True
+    assert report["numerical_replay_status"] == "PASS"
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_nba_numerical_replay_does_not_substitute_for_missing_registered_artifact():
+    tables = _fixture()
+    artifacts = tables["wow_basketball_team_event_model_artifacts"]
+    artifacts[0] = {**artifacts[0], "model_artifact_version": "UNREGISTERED_CHALLENGER"}
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    assert report["status"] == "CANDIDATE_ARTIFACT_MISSING"
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_nba_numerical_replay_does_not_substitute_for_missing_registered_calibrator():
+    tables = _fixture()
+    calibrators = tables["wow_basketball_team_event_calibrators"]
+    calibrators[0] = {**calibrators[0], "calibrator_version": "UNREGISTERED_CALIBRATOR"}
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    assert report["status"] == "CALIBRATOR_MISSING"
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from math import isfinite
+import logging
 import os
 from typing import Any, Literal, Optional
 
@@ -593,6 +594,11 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
     install_nhl_fitted_registry_provider(db_client_fn)
     if os.getenv("WOW_V17_ACTIVE", "0") == "1":
         install_nfl_team_event_publication(v17_team_event_base)
+        try:  # dormant unless the owner's source grant is set; never blocks startup
+            from v17.nba_server_hydration_install import install_nba_server_hydration
+            install_nba_server_hydration(event_api, db_client_fn=db_client_fn)
+        except Exception:
+            logging.getLogger("wow.v17.nba_server_hydration").exception("NBA_HYDRATION_INSTALL_FAILED")
         install_basketball_model_maintenance_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn,
                                                    event_api=event_api)
         install_ncaaf_model_maintenance_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn)

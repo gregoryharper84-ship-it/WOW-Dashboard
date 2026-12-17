@@ -39,6 +39,9 @@ import v17.mlb_1ip_exact_settlement_overlay  # noqa: F401
 # Exact NFL postgame settlement is evidence plumbing only. It does not alter the
 # fitted specialists, calibration, certification, publication, or execution gates.
 import v17.nfl_prop_settlement_overlay  # noqa: F401
+# Exact NBA P/R/A scalar and composite postgame settlement is evidence plumbing
+# only. It does not alter fitted specialists, calibration, or execution gates.
+import v17.nba_prop_settlement_overlay  # noqa: F401
 # Import after settlement overlays so the priority route sees the active exact
 # settlement implementation through the shared settlement module object.
 from v17.prop_priority_lifecycle_runtime import install_priority_prop_lifecycle_runtime

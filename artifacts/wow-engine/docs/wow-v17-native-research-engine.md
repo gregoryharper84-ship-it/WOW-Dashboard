@@ -74,8 +74,15 @@ and 1-10 `sources` with `url`, `title`, `claimed_license`, `note`). Rules:
 
 Mapped: `NFLVERSE_INJURY_REPORT_STALE`, `NFLVERSE_INJURY_REPORT_TIMESTAMP_UNVERIFIED`,
 `NHL_INJURY_REPORT_UNAVAILABLE`, `NHL_GOALIE_MISSING`, `TWO_INDEPENDENT_OFFICIAL_GOALIE_SOURCES_REQUIRED`,
-`NBA_LINEUP_EVIDENCE_SOURCE_MISSING`. They run through source discovery and rights evidence. No freshness
-verifier exists for these feeds yet, so they stop at `CANDIDATE_FOUND_UNVERIFIED`.
+`NBA_LINEUP_EVIDENCE_SOURCE_MISSING`. They run through source discovery and rights evidence. Discovery adds a
+current-season query, and a source whose own documentation names only a previous season is rejected as
+`PRIOR_SEASON_ONLY` before rights assessment or hydration. No per-event freshness verifier exists for these
+feeds yet, so a surviving candidate stops at `CANDIDATE_FOUND_UNVERIFIED`.
+
+The NBA specialist reports its own codes (`NBA_LINEUP_EVIDENCE_MISSING`,
+`NBA_STARTING_ROTATION_NOT_CONFIRMED`, `NBA_INJURY_REPORT_NOT_CURRENT`, ...). They resolve through
+`SPECIALIST_BLOCKER_ALIASES` to the mapped blocker, so both names share one task identity and one
+fingerprint instead of forking duplicate research.
 
 ## Persistence
 

@@ -178,7 +178,8 @@ def test_acceptance_repeats_exact_sha_readback_after_the_long_running_lanes():
     assert final_readback is not None, "a deployment may change while the acceptance lanes run"
     assert "lean_production_readback.py" in final_readback["run"]
     # Step isolation keeps this optional observer from failing the protected-main
-    # SHA (checksPass); the readback script itself remains fail-closed.
+    # SHA, as it would once have blocked a checksPass deploy (retired 2026-11-25);
+    # the readback script itself remains fail-closed.
     # BaseLoader yields YAML booleans as strings.
     assert final_readback.get("continue-on-error") in (True, "true")
     assert job["environment"] == "wow-release"

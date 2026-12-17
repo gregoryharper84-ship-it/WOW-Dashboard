@@ -29,15 +29,38 @@ jobs:
   continue-repair:
     name: Resume Morning-Green repair after CI
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+    # Read-only identity only (branch policy: main). Reads below use a
+    # read-only App token so they draw on the App installation allowance
+    # instead of the GITHUB_TOKEN allowance that CodeQL and attestation need.
+    environment: wow-qa
     runs-on: ubuntu-latest
     # 15: the ordinary lane may wait up to 8 min for QA/Release below.
     timeout-minutes: 15
     steps:
+      # A local composite action is resolved from the workspace, so fetch
+      # protected main before minting. The diff guard below also runs only
+      # from this trusted tree, never from the PR head.
+      - name: Checkout trusted Morning-Green guard from protected main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Mint read-only App token for exact-head reads
+        # Token plumbing only: a missing key or action must not fail this job,
+        # which then reads with github.token exactly as before.
+        continue-on-error: true
+        id: read_token
+        uses: ./.github/actions/wow-readonly-token
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          app-private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+
       - name: Resolve eligible Morning-Green PR
         id: resolve
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           EXPLICIT_PR: ${{ inputs.pr_number }}
           EVENT_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
@@ -106,7 +129,7 @@ jobs:
         if: steps.resolve.outputs.eligible == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           set -euo pipefail
@@ -147,19 +170,12 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "failed=false" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout trusted Morning-Green guard from protected main
-        if: steps.resolve.outputs.eligible == 'true' && steps.gates.outputs.ready == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-
       - name: Verify Morning-Green diff scope
         id: scope
         if: steps.resolve.outputs.eligible == 'true' && steps.gates.outputs.ready == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
           RISK: ${{ steps.resolve.outputs.risk }}
@@ -222,7 +238,7 @@ jobs:
         if: steps.resolve.outputs.eligible == 'true' && steps.resolve.outputs.lane == 'ordinary' && steps.gates.outputs.ready == 'true' && steps.scope.outputs.approved == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           # QA and Release always finish after the verify workflows that wake
@@ -248,7 +264,7 @@ jobs:
         if: steps.resolve.outputs.eligible == 'true' && steps.gates.outputs.ready == 'true' && steps.scope.outputs.approved == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.read_token.outputs.token || github.token }}
           HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
           PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
           LANE: ${{ steps.resolve.outputs.lane }}
@@ -370,7 +386,7 @@ jobs:
           INCIDENT_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           set -euo pipefail
-          echo "Morning-Green incident remains nonterminal (${CLOSURE_STATE}) on ${INCIDENT_HEAD_SHA}. Merge remains blocked; durable closure evidence has been persisted. The workflow_run continuation check is attached by GitHub to protected main, so this deferred state must not fail and poison an unrelated production checksPass deployment." >> "$GITHUB_STEP_SUMMARY"
+          echo "Morning-Green incident remains nonterminal (${CLOSURE_STATE}) on ${INCIDENT_HEAD_SHA}. Merge remains blocked; durable closure evidence has been persisted. The workflow_run continuation check is attached by GitHub to protected main, so this deferred state must not fail and poison an unrelated production deployment; Render's checksPass trigger, which such a red check would once have blocked here, was retired 2026-11-25." >> "$GITHUB_STEP_SUMMARY"
           echo "deferred=true" >> "$GITHUB_OUTPUT"
           exit 0
 
@@ -443,19 +459,49 @@ jobs:
     # wow-engine-verify completion, which happens many times an hour; the
     # schedule stays as a backstop.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'wow-engine-verify')
+    environment: wow-qa
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A local composite action is resolved from the workspace, so fetch
+      # protected main before minting. The sweep runs no repository code.
+      - name: Checkout protected main for the read-only token action
+        # Token plumbing only: this sweep must stay non-failing on main.
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Mint read-only App token for ordinary sweep reads
+        # Token plumbing only: this sweep must stay non-failing on main.
+        continue-on-error: true
+        id: read_token
+        uses: ./.github/actions/wow-readonly-token
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          app-private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+
       - name: Advance up to five ordinary PRs (never fails main)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          READ_TOKEN: ${{ steps.read_token.outputs.token }}
         run: |
           # Scheduled runs attach their check to main: report typed outcomes,
           # never fail. Merging still happens only in continue-repair, which
           # re-verifies the guard, all five exact-head checks and currency.
           set -uo pipefail
-          prs=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" 2>/dev/null |
+          # PR inventory reads use the read-only App allowance; only the
+          # workflow dispatches below use the built-in Actions token.
+          gh_read() {
+            if [ -n "${READ_TOKEN:-}" ]; then
+              GH_TOKEN="$READ_TOKEN" gh "$@"
+            else
+              gh "$@"
+            fi
+          }
+          prs=$(gh_read api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" 2>/dev/null |
             jq -rs --arg repo "$GITHUB_REPOSITORY" '
               [.[][] | select(.draft == false and .head.repo.full_name == $repo)
                      | select((.body // "") | gsub("\r"; "") | split("\n") | index("WOW-Ordinary-Auto-Merge: true"))
@@ -466,7 +512,7 @@ jobs:
             exit 0
           fi
           for n in $prs; do
-            pr=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${n}" 2>/dev/null) || { echo "ORDINARY_SWEEP_READ_FAILED:#${n}" >> "$GITHUB_STEP_SUMMARY"; continue; }
+            pr=$(gh_read api "/repos/${GITHUB_REPOSITORY}/pulls/${n}" 2>/dev/null) || { echo "ORDINARY_SWEEP_READ_FAILED:#${n}" >> "$GITHUB_STEP_SUMMARY"; continue; }
             state=$(jq -r '.mergeable_state // "unknown"' <<<"$pr")
             # GitHub computes mergeability lazily: the first read of a cold PR
             # returns "unknown" (observed 2026-11-20 on #2712, #1932, #2715,
@@ -474,7 +520,7 @@ jobs:
             tries=1
             while [ "$state" = "unknown" ] && [ "$tries" -lt 4 ]; do
               sleep 3
-              pr=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${n}" 2>/dev/null) || break
+              pr=$(gh_read api "/repos/${GITHUB_REPOSITORY}/pulls/${n}" 2>/dev/null) || break
               state=$(jq -r '.mergeable_state // "unknown"' <<<"$pr")
               tries=$((tries + 1))
             done

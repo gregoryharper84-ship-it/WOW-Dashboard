@@ -153,3 +153,76 @@ def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
         f'gh api /repos/{REPO}/pulls/2908',
         f'artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted --pr-number 2908 --repository {REPO}',
     ]
+
+
+@pytest.mark.parametrize('case,expected,code', [
+    # App exact-replay keep-current no longer requires five-check SUCCESS on the
+    # stale behind head (that gate permanently deadlocked WIP when QA/Release
+    # failed because the branch was behind). Dispatch the newest eligible App PR.
+    ('green', 2985, 0), ('wrong_author', 2953, 0), ('clean', 2953, 0),
+    ('dirty', 2953, 0), ('foreign_app', 2985, 0), ('pending', 2985, 0),
+    ('auto_merge', 2953, 0), ('incomplete_checks', 2985, 0),
+    ('empty', None, 0), ('dispatch_failed', 2985, 1), ('bad_inventory', None, 5),
+    ('wrong_head', 2985, 0), ('newer_foreign', 2985, 0),
+    ('sync_active', None, 0), ('bad_runs', None, 5),
+])
+def test_hourly_controller_delegates_one_stale_app_integration(tmp_path, case, expected, code):
+    import json
+    import os
+    import subprocess
+    from pathlib import Path
+    import yaml
+
+    wf = Path(__file__).resolve().parents[2] / '.github/workflows/wow-v17-engineering-auto-repair.yml'
+    workflow = yaml.safe_load(wf.read_text())
+    step = next(s for s in workflow['jobs']['discover']['steps']
+                if s.get('name') == 'Delegate one stale App integration to keep-current')
+    assert "github.event_name == 'schedule'" in step['if']
+    # The hourly cron is shed (3 runs in ~48 h on 12-01/02); QA/Release completions
+    # already wake discover many times an hour.
+    assert "github.event_name == 'workflow_run'" in step['if']
+    assert "github.ref == 'refs/heads/main'" in step['if']
+    assert "steps.targets.outputs.has_targets == 'false'" in step['if']
+    assert step['continue-on-error'] is True
+    assert step['env']['GH_TOKEN'] == '$' + '{{ github.token }}'
+    # App path must not re-introduce the stale-head five-check SUCCESS gate.
+    assert 'WOW Independent QA exact-head' not in step['run'].split(
+        '# Existing protected candidates may need sync without ordinary auto-merge.')[0]
+    assert 'fresh CI/QA/Release required after sync' in step['run']
+    gh = tmp_path / 'gh'
+    gh.write_text('''#!/usr/bin/env python3
+import json, os, sys
+args=sys.argv[1:]; repo=os.environ['GITHUB_REPOSITORY']; case=os.environ['CASE']
+with open(os.environ['CALLS'],'a') as f: f.write(json.dumps(args)+'\\n')
+def pr(n):
+    return dict(number=n,user={'login':'wow-engineering[bot]'},state='open',draft=False,
+        base={'ref':'main','repo':{'full_name':repo}},head={'repo':{'full_name':repo},'ref':'wow-engineering/exact-replay-'+str(n),'sha':('a' if n==2985 else 'b')*40},
+        auto_merge=None,mergeable_state='behind')
+if args[0]=='workflow': sys.exit(1 if case=='dispatch_failed' else 0)
+if '/actions/workflows/wow-v17-engineering-pr-keep-current.yml/runs' in args[-1]:
+    if case=='bad_runs': print('{}'); sys.exit()
+    print(json.dumps(dict(workflow_runs=[dict(status='completed'),dict(status='queued' if case=='sync_active' else 'completed')]))); sys.exit()
+if 'pulls?' in args[-1]:
+    if case=='bad_inventory': print('{}'); sys.exit()
+    print(json.dumps([] if case=='empty' else [pr(2953),pr(2985)])); sys.exit()
+if '/pulls/' in args[-1]:
+    n=int(args[-1].split('/')[-1]); r=pr(n)
+    if n==2985:
+        if case=='wrong_author': r['user']['login']='owner'
+        if case in ('clean','dirty'): r['mergeable_state']=case
+        if case=='auto_merge': r['auto_merge']={}
+    print(json.dumps(r)); sys.exit()
+# App keep-current no longer reads check-runs; ordinary sync-only still may.
+print(json.dumps(dict(total_count=0,check_runs=[])))
+''')
+    gh.chmod(0o755)
+    log=tmp_path/'calls'; summary=tmp_path/'summary'
+    result=subprocess.run(['bash','-c',step['run']],env={**os.environ,'PATH':str(tmp_path)+':'+os.environ['PATH'],'CASE':case,'CALLS':str(log),'GITHUB_REPOSITORY':REPO,'GITHUB_STEP_SUMMARY':str(summary)},capture_output=True,text=True)
+    assert result.returncode==code, result.stderr
+    calls=[json.loads(x) for x in log.read_text().splitlines()]
+    writes=[a for a in calls if a[0]=='workflow']
+    assert writes==([] if expected is None else [['workflow','run','wow-v17-engineering-pr-keep-current.yml','--repo',REPO,'--ref','main','-f',f'pr_number={expected}']])
+    assert not any('PUT' in a or 'merge' in a for a in calls)
+    # App path must not fetch check-runs before dispatch.
+    if expected is not None and case not in ('wrong_author', 'clean', 'dirty', 'auto_merge'):
+        assert not any('/check-runs' in ' '.join(a) for a in calls)

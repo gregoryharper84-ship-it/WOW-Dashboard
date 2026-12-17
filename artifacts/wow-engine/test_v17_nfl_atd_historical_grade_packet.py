@@ -5,6 +5,7 @@ import pytest
 from v17.nfl_atd_historical_grade_packet import (
     PINNED, SOURCES, HistoricalGradeHold, prepare_historical_packet,
 )
+from v17.nfl_atd_historical_source_binding import SOURCE_REGISTRY
 
 START = datetime(2026,10,18,17,tzinfo=timezone.utc)
 NOW = datetime(2026,10,21,23,tzinfo=timezone.utc)
@@ -52,6 +53,9 @@ def build(p=None,s=None,o=None):
     return prepare_historical_packet(p if p is not None else orig[0],
                                      s if s is not None else orig[1],
                                      o if o is not None else orig[2],now=NOW)
+
+def test_packet_sources_equal_binding_source_registry():
+    assert SOURCES == SOURCE_REGISTRY
 
 def test_historical_ten_receipts_are_not_ten_sporting_trials():
     result=build()

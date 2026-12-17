@@ -34,6 +34,9 @@ from basketball_training_replay import (
     run_training_replay, verify_training_provenance, verify_training_freshness,
 )
 from github_actions_oidc import scout_route_auth_dependency
+from v17.basketball_team_event_certification_replay import (
+    install_basketball_team_event_certification_replay_route,
+)
 from v17.team_event_model_development_manifest import development_lane
 
 CAN_EXECUTE = False
@@ -500,6 +503,27 @@ def nba_candidate_forward_shadow_after_refresh(db: Any, results: Iterable[Mappin
     return receipt
 
 
+def nba_challenger_forward_shadow_after_candidate(
+    db: Any, candidate_receipt: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Research-only capture of the frozen NBA challenger on the same games.
+
+    Runs only when the registered candidate's lane was allowed to run, so both
+    share one corpus check. Never raises and never changes maintenance status.
+    """
+    if candidate_receipt is None:
+        return None
+    if candidate_receipt.get("capture_corpus_verified") is not True:
+        return {"status": "SKIPPED", "reason_code": "NBA_CANDIDATE_CAPTURE_NOT_RUN",
+                "probability_publishable": False, "can_execute": False}
+    try:
+        from v17 import nba_challenger_forward_shadow as lane
+        return dict(lane.run_nba_challenger_forward_shadow(db))
+    except Exception as exc:  # noqa: BLE001 - never fail maintenance on research capture
+        return {"status": "FAILED", "reason_code": f"NBA_CHALLENGER_FORWARD_SHADOW_{type(exc).__name__.upper()}",
+                "probability_publishable": False, "can_execute": False}
+
+
 def run_basketball_model_maintenance(
     db: Any,
     *,
@@ -665,6 +689,7 @@ def run_basketball_model_maintenance(
             )
 
     nba_forward_shadow = nba_candidate_forward_shadow_after_refresh(db, results)
+    nba_challenger_shadow = nba_challenger_forward_shadow_after_candidate(db, nba_forward_shadow)
 
     updated = sum(row["status"] == "SHADOW_EVIDENCE_UPDATED" for row in results)
     degraded = sum(
@@ -694,6 +719,7 @@ def run_basketball_model_maintenance(
         "rows_no_new_settlements": no_new,
         "rows_fresh_acquisition_unverified": unverified,
         "nba_candidate_forward_shadow": nba_forward_shadow,
+        "nba_challenger_forward_shadow": nba_challenger_shadow,
         "automatic_certification": False,
         "automatic_promotion": False,
         "probability_publishable": False,
@@ -719,6 +745,9 @@ def install_basketball_model_maintenance_route(
     db_client_fn: Any,
     event_api: Any = None,
 ) -> None:
+    install_basketball_team_event_certification_replay_route(
+        app, auth_dependency=auth_dependency, db_client_fn=db_client_fn
+    )
     path = "/internal/v17/basketball-model-maintenance"
     if any(getattr(route, "path", None) == path for route in app.router.routes):
         return

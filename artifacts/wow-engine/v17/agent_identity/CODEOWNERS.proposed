@@ -5,9 +5,15 @@
 /.github/ @gregoryharper84-ship-it
 /.agents/ @gregoryharper84-ship-it
 /.claude/ @gregoryharper84-ship-it
+# Files agents load as instructions, at any depth (#1779).
+AGENTS.md @gregoryharper84-ship-it
+AGENTS.override.md @gregoryharper84-ship-it
+CLAUDE.md @gregoryharper84-ship-it
+GEMINI.md @gregoryharper84-ship-it
 # Files executed or read by governance workflows (changing them changes how the gates decide):
 /artifacts/flask-scoring-api/requirements.txt @gregoryharper84-ship-it
 /artifacts/wow-engine/requirements.txt @gregoryharper84-ship-it
+/artifacts/wow-engine/github_read_backoff.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
@@ -17,6 +23,7 @@
 /artifacts/wow-engine/v17/engineering_effectiveness.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_failover.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_worker_admission.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_inference_independence.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_gemini_headless.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_authorized_adoption.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_targeted_adoption_guard.py @gregoryharper84-ship-it
@@ -26,6 +33,8 @@
 /artifacts/wow-engine/v17/engineering_remote_writer_release.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/cursor_terminal_status_receipt.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/cursor_cloud_handoff.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_automation_pilot.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/cursor_automation_workflow.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/governance_dispatcher.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/governance_dispatcher_github.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/independent_release_checks.py @gregoryharper84-ship-it

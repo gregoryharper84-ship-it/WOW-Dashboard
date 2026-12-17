@@ -372,9 +372,13 @@ def select_incident(
     lease or grants shared-branch write/merge authority.
     """
     try:
-        from v17.engineering_dispatch_queue import build_queue, standard_conflicts_with_rapid
+        from v17.engineering_dispatch_queue import (
+            automation_hold_labels, build_queue, standard_conflicts_with_rapid,
+        )
     except ImportError:  # direct script execution from GitHub Actions
-        from engineering_dispatch_queue import build_queue, standard_conflicts_with_rapid
+        from engineering_dispatch_queue import (
+            automation_hold_labels, build_queue, standard_conflicts_with_rapid,
+        )
 
     if not _LEASE.fullmatch(requested_lease):
         raise ValueError("GEMINI_LEASE_GROUP_INVALID")
@@ -389,8 +393,11 @@ def select_incident(
         records = [r for r in records if r["incident_id"] == target_incident]
     elif requested_lease != "GLOBAL":
         records = [r for r in records if r["lease_group"] == requested_lease]
+    held = [r for r in records if automation_hold_labels(r)]
+    records = [r for r in records if not automation_hold_labels(r)]
     if not records:
-        return {"status": "NO_ACTION", "code": "GEMINI_NO_ELIGIBLE_EXISTING_INCIDENT", "can_execute": False}
+        code = "GEMINI_INCIDENT_AUTOMATION_HOLD" if held else "GEMINI_NO_ELIGIBLE_EXISTING_INCIDENT"
+        return {"status": "NO_ACTION", "code": code, "can_execute": False}
     record = records[0]
     group = record["lease_group"] or "GLOBAL"
     if target_incident and group != requested_lease:

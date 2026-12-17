@@ -34,6 +34,22 @@ from v17.nba_event_identity import (
 CAN_EXECUTE = False
 CONFIRMED_ROTATION_STATES = frozenset({"CONFIRMED", "OFFICIAL", "COMPLETE", "PASS"})
 
+# Typed evidence gaps this scorer can return. Each maps to a Native Research
+# Engine blocker (v17.native_research.contract.SPECIALIST_BLOCKER_ALIASES), so an
+# observed gap produces a research task instead of terminating unexamined.
+NBA_LINEUP_EVIDENCE_MISSING = "NBA_LINEUP_EVIDENCE_MISSING"
+NBA_INJURY_REPORT_NOT_CURRENT = "NBA_INJURY_REPORT_NOT_CURRENT"
+NBA_LINEUP_UPDATE_TIMESTAMP_MISSING = "NBA_LINEUP_UPDATE_TIMESTAMP_MISSING"
+NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED = "NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED"
+NBA_STARTING_ROTATION_NOT_CONFIRMED = "NBA_STARTING_ROTATION_NOT_CONFIRMED"
+LINEUP_EVIDENCE_GAP_CODES = (
+    NBA_LINEUP_EVIDENCE_MISSING,
+    NBA_INJURY_REPORT_NOT_CURRENT,
+    NBA_LINEUP_UPDATE_TIMESTAMP_MISSING,
+    NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED,
+    NBA_STARTING_ROTATION_NOT_CONFIRMED,
+)
+
 
 def _is_sha256(value: Any) -> bool:
     token = str(value or "").strip().lower()
@@ -244,30 +260,30 @@ def _rotation_blocker(
     feature_package: Mapping[str, Any],
 ) -> str | None:
     if not isinstance(lineup_evidence, Mapping):
-        return "NBA_LINEUP_EVIDENCE_MISSING"
+        return NBA_LINEUP_EVIDENCE_MISSING
     injury_report = lineup_evidence.get("injury_report")
     if not isinstance(injury_report, Mapping) or str(injury_report.get("status") or "").upper() not in {
         "CURRENT",
         "CONFIRMED",
         "OFFICIAL",
     }:
-        return "NBA_INJURY_REPORT_NOT_CURRENT"
+        return NBA_INJURY_REPORT_NOT_CURRENT
 
     feature_audit = feature_package.get("feature_audit")
     feature_audit = feature_audit if isinstance(feature_audit, Mapping) else {}
     feature_at = _timestamp(feature_audit.get("feature_timestamp"))
     latest_material_at = _timestamp(lineup_evidence.get("latest_material_update_timestamp"))
     if latest_material_at is None:
-        return "NBA_LINEUP_UPDATE_TIMESTAMP_MISSING"
+        return NBA_LINEUP_UPDATE_TIMESTAMP_MISSING
     if feature_at is None:
         return "NBA_FEATURE_TIMESTAMP_MISSING"
     if latest_material_at > feature_at:
         return "NBA_STARTER_CHANGED_AFTER_FEATURE_HYDRATION"
     rotation = str(lineup_evidence.get("expected_starters_rotation") or "").upper()
     if rotation == "CHANGED":
-        return "NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED"
+        return NBA_CHANGED_STARTERS_RECEIPT_UNVERIFIED
     if rotation not in CONFIRMED_ROTATION_STATES:
-        return "NBA_STARTING_ROTATION_NOT_CONFIRMED"
+        return NBA_STARTING_ROTATION_NOT_CONFIRMED
     return None
 
 
@@ -968,14 +984,18 @@ def score_nba_team_event_request(
 
     scout_research_barrier = base_runtime._run_mandatory_scout_research(req)
 
+    home_alias, away_alias = getattr(req, "_canonical_nba_team_aliases", None) or (
+        str(getattr(req, "home_team", "") or evidence_map.get("home_team_alias", "")),
+        str(getattr(req, "away_team", "") or evidence_map.get("away_team_alias", "")),
+    )
     receipt = prepare_nba_current_pregame_scorer_receipt(
         event_start_time=str(
             getattr(req, "event_start_time_utc", "")
             or getattr(req, "event_start_time", "")
             or evidence_map.get("event_start_time_utc", "")
         ),
-        home_team_alias=str(getattr(req, "home_team", "") or evidence_map.get("home_team_alias", "")),
-        away_team_alias=str(getattr(req, "away_team", "") or evidence_map.get("away_team_alias", "")),
+        home_team_alias=home_alias,
+        away_team_alias=away_alias,
         current_feature_package=feature_package,
         lineup_evidence=lineup_evidence,
         source_snapshot_id=server_snapshot_id,

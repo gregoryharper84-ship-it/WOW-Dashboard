@@ -12,6 +12,7 @@ Celery worker (see that file and .github/workflows/wow-engine-verify.yml),
 not this default in-process test run.
 """
 import os
+from importlib.util import find_spec
 
 import pytest
 
@@ -81,6 +82,12 @@ def isolated_team_event_registry():
     later test sees. This restores the pre-test baseline; tests that need an empty
     registry should request clean_team_event_registry.
     """
+    # The lean control-plane suite does not install FastAPI and cannot load
+    # this registry or its routes. Do not import the web stack just to test it.
+    if find_spec("fastapi") is None:
+        yield
+        return
+
     import api_prod_market_acceptance as production_base
     from v17 import multisport_team_event_bridges as multisport
     from v17 import team_event_bridge_runtime as bridges

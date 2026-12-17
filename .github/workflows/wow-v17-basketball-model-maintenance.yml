@@ -15,10 +15,12 @@ on:
       - "artifacts/wow-engine/basketball_specialist_pipeline.py"
       - "artifacts/wow-engine/basketball_team_event_specialist.py"
       - "artifacts/wow-engine/v17/basketball_model_maintenance.py"
+      - "artifacts/wow-engine/v17/basketball_team_event_certification_replay.py"
       - "artifacts/wow-engine/v17/team_state_challenger_training.py"
       - "artifacts/wow-engine/v17/team_state_scoped_maintenance.py"
       - "artifacts/wow-engine/team_event_request_runtime.py"
       - "artifacts/wow-engine/test_v17_basketball_model_maintenance.py"
+      - "artifacts/wow-engine/test_v17_basketball_team_event_certification_replay.py"
       - "artifacts/wow-engine/test_v17_basketball_hydration_fallback.py"
       - "artifacts/wow-engine/test_v17_team_state_challenger_training.py"
       - "artifacts/wow-engine/test_v17_team_state_scoped_maintenance.py"
@@ -33,10 +35,12 @@ on:
       - "artifacts/wow-engine/basketball_specialist_pipeline.py"
       - "artifacts/wow-engine/basketball_team_event_specialist.py"
       - "artifacts/wow-engine/v17/basketball_model_maintenance.py"
+      - "artifacts/wow-engine/v17/basketball_team_event_certification_replay.py"
       - "artifacts/wow-engine/v17/team_state_challenger_training.py"
       - "artifacts/wow-engine/v17/team_state_scoped_maintenance.py"
       - "artifacts/wow-engine/team_event_request_runtime.py"
       - "artifacts/wow-engine/test_v17_basketball_model_maintenance.py"
+      - "artifacts/wow-engine/test_v17_basketball_team_event_certification_replay.py"
       - "artifacts/wow-engine/test_v17_basketball_hydration_fallback.py"
       - "artifacts/wow-engine/test_v17_team_state_challenger_training.py"
       - "artifacts/wow-engine/test_v17_team_state_scoped_maintenance.py"
@@ -71,6 +75,7 @@ jobs:
         run: >-
           python -m pytest -q
           test_v17_basketball_model_maintenance.py
+          test_v17_basketball_team_event_certification_replay.py
           test_v17_basketball_hydration_fallback.py
           test_basketball_training_replay_boundaries.py
           test_basketball_team_event_specialist.py
