@@ -690,9 +690,36 @@ def _verify_raw_source_evidence(
 ) -> dict[str, Any]:
     """Read-only verification of raw bytes, snapshots, bindings and rows.
 
-    Both summary flags become true only when the evaluated game set is non-empty
-    and every row passes every check. Empty or malformed evidence never passes.
+    Both summary flags become true only when the in-scope game set is non-empty
+    and every row passes every check. Raw evidence scope starts at the earliest
+    release season present in raw snapshots; earlier seasons stay in the full
+    replay corpus but do not block the flags. Empty or malformed evidence never
+    passes.
     """
+    # Owner-approved scope rule: the earliest raw snapshot season is the cutover
+    # season. Earlier release seasons stay in the full corpus but do not block
+    # the flags; every settled row from that season forward must pass.
+    snapshot_seasons = sorted({
+        row.get("season")
+        for row in (snapshots or [])
+        if isinstance(row, Mapping)
+        and type(row.get("season")) is int
+        and row.get("season") > 0
+    })
+    scope_min_season = snapshot_seasons[0] if snapshot_seasons else None
+    corpus_game_rows = list(games or [])
+    if scope_min_season is None:
+        game_rows = corpus_game_rows
+        out_of_scope = 0
+    else:
+        game_rows = [
+            game
+            for game in corpus_game_rows
+            if not isinstance(game, Mapping)
+            or type(game.get("season")) is not int
+            or game.get("season") >= scope_min_season
+        ]
+        out_of_scope = len(corpus_game_rows) - len(game_rows)
     blocker_counts: dict[str, int] = {}
 
     def add(code: str, count: int = 1) -> None:
@@ -811,7 +838,6 @@ def _verify_raw_source_evidence(
             continue
         binding_by_game[game_id] = binding
 
-    game_rows = list(games or [])
     evaluated = len(game_rows)
     raw_verified = 0
     hash_verified = 0
@@ -939,7 +965,9 @@ def _verify_raw_source_evidence(
         "source_payload_hash_independently_recomputable": evidence_ready,
         "raw_source_snapshot_inventory_status": snapshot_status,
         "raw_source_binding_inventory_status": binding_status,
+        "raw_source_scope_min_season": scope_min_season,
         "raw_source_evaluated_game_rows": evaluated,
+        "raw_source_out_of_scope_game_rows": out_of_scope,
         "raw_source_raw_object_verified_rows": raw_verified,
         "raw_source_digest_recomputed_rows": hash_verified,
         "raw_source_blocked_game_rows": blocked_rows,
@@ -1621,6 +1649,12 @@ def _corpus_replay(
         ),
         "raw_source_blocked_game_rows": int(
             raw_evidence.get("raw_source_blocked_game_rows", 0) or 0
+        ),
+        "raw_source_scope_min_season": raw_evidence.get(
+            "raw_source_scope_min_season"
+        ),
+        "raw_source_out_of_scope_game_rows": int(
+            raw_evidence.get("raw_source_out_of_scope_game_rows", 0) or 0
         ),
         "raw_source_blockers": list(raw_evidence.get("raw_source_blockers") or []),
         "raw_source_blocker_counts": dict(
