@@ -25,12 +25,11 @@ from v17.nba_team_event_certification_replay import run_nba_team_event_certifica
 from v17 import nba_raw_source_extractor as raw_extractor
 from v17.nba_raw_source_storage import (
     BINDING_TABLE as RAW_BINDING_TABLE,
-    EXTRACTOR_CODE_SHA256 as RAW_EXTRACTOR_CODE_SHA256,
-    EXTRACTOR_VERSION as RAW_EXTRACTOR_VERSION,
     RAW_BUCKET,
     SNAPSHOT_TABLE as RAW_SNAPSHOT_TABLE,
     canonical_source_url as raw_canonical_source_url,
     object_key as raw_object_key,
+    preserve_new_nba_source_rows,
 )
 from v17.nba_team_event_source_payload_archive import (
     attach_preimage_to_normalized_row,
@@ -52,20 +51,29 @@ class _Result:
 
 
 class _Query:
-    def __init__(self, rows):
+    def __init__(self, db, table, rows):
+        self.db = db
+        self.table = table
         self.rows = list(rows)
         self.filters = []
+        self.in_filters = []
         self.orderings = []
         self.ordering = None
         self.start = None
         self.end = None
         self.max_rows = None
+        self.op = "select"
+        self.insert_payload = None
 
     def select(self, _fields):
         return self
 
     def eq(self, field, value):
         self.filters.append((field, value))
+        return self
+
+    def in_(self, field, values):
+        self.in_filters.append((field, set(values)))
         return self
 
     def order(self, field, desc=False):
@@ -81,10 +89,23 @@ class _Query:
         self.max_rows = count
         return self
 
+    def insert(self, payload):
+        self.op = "insert"
+        self.insert_payload = dict(payload)
+        return self
+
     def execute(self):
+        if self.op == "insert":
+            table_rows = self.db.tables.setdefault(self.table, [])
+            record = dict(self.insert_payload)
+            if self.table == "wow_nba_source_snapshots" and not record.get("snapshot_id"):
+                record["snapshot_id"] = f"raw-e2e-snapshot-{len(table_rows) + 1}"
+            table_rows.append(record)
+            return _Result([dict(record)])
         rows = [
             row for row in self.rows
             if all(row.get(field) == value for field, value in self.filters)
+            and all(row.get(field) in values for field, values in self.in_filters)
         ]
         if self.ordering:
             field, desc = self.ordering
@@ -102,7 +123,7 @@ class _DB:
         self.queries = []
 
     def table(self, name):
-        query = _Query(self.tables.get(name, []))
+        query = _Query(self, name, self.tables.get(name, []))
         self.queries.append((name, query))
         return query
 
@@ -1268,7 +1289,7 @@ def test_nba_replay_keeps_source_flags_false_when_archive_table_absent():
 
 
 def _raw_replay_context():
-    """Build replay tables plus one raw snapshot, binding set and stored CSV."""
+    """Build replay tables and seed raw evidence through the storage writer."""
     observed_at = "2026-11-10T12:00:00+00:00"
     tables = _fixture()
     artifact_row = tables["wow_basketball_team_event_model_artifacts"][0]
@@ -1361,7 +1382,6 @@ def _raw_replay_context():
             "feature_payload_sha256": _sha(payload),
         })
     assert len(raw_features) == 3
-    tables["wow_nba_training_games"] = normalized
     tables["wow_nba_pregame_feature_rows"] = raw_features
 
     archives = []
@@ -1377,35 +1397,51 @@ def _raw_replay_context():
     raw_sha = hashlib.sha256(raw_bytes).hexdigest()
     source_url = raw_canonical_source_url(2027)
     raw_key = raw_object_key(2027, raw_sha)
-    snapshot_id = "raw-e2e-snapshot-1"
-    snapshots = [{
-        "snapshot_id": snapshot_id,
-        "provider": raw_extractor.PROVIDER,
-        "dataset": raw_extractor.DATASET,
-        "season": 2027,
-        "source_url": source_url,
-        "source_raw_sha256": raw_sha,
-        "raw_byte_count": len(raw_bytes),
-        "can_execute": False,
-    }]
-    bindings = [{
-        "game_id": row["game_id"],
-        "snapshot_id": snapshot_id,
-        "source_payload_sha256": row["source_payload_sha256"],
-        "extractor_version": RAW_EXTRACTOR_VERSION,
-        "extractor_code_sha256": RAW_EXTRACTOR_CODE_SHA256,
-        "can_execute": False,
-    } for row in normalized]
 
     raw_objects = {}
     bucket_calls = []
 
+    class _Bucket:
+        def upload(self, *, path, file, file_options):
+            assert file_options == {
+                "content-type": "text/csv",
+                "upsert": "false",
+            }
+            raw_objects[path] = bytes(file)
+            return {"Key": path}
+
+        def download(self, path):
+            return raw_objects[path]
+
     def _bucket(bucket):
         bucket_calls.append(bucket)
-        return SimpleNamespace(download=lambda path: raw_objects[path])
+        return _Bucket()
 
+    # Match hydration order: store raw bytes and bindings before the training
+    # rows exist, then add the normalized rows to the replay corpus.
+    tables["wow_nba_training_games"] = []
+    tables[RAW_SNAPSHOT_TABLE] = []
+    tables[RAW_BINDING_TABLE] = []
     db = _DB(tables)
     db.storage = SimpleNamespace(from_=_bucket)
+    stored = preserve_new_nba_source_rows(
+        db,
+        season=2027,
+        source_url=source_url,
+        raw_bytes=raw_bytes,
+        observed_at=observed_at,
+        candidates=normalized,
+    )
+    assert stored["stored"] is True
+    assert stored["binding_game_ids"] == sorted(
+        row["game_id"] for row in normalized
+    )
+    snapshots = tables[RAW_SNAPSHOT_TABLE]
+    bindings = tables[RAW_BINDING_TABLE]
+    assert len(snapshots) == 1
+    assert len(bindings) == len(normalized)
+    tables["wow_nba_training_games"] = normalized
+
     return SimpleNamespace(
         tables=tables,
         db=db,
@@ -1444,7 +1480,6 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     tables["wow_nba_team_event_source_payload_archives"] = []
     tables[RAW_SNAPSHOT_TABLE] = ctx.snapshots
     tables[RAW_BINDING_TABLE] = ctx.bindings
-    raw_objects[ctx.raw_key] = ctx.raw_bytes
     raw_only = run_nba_team_event_certification_replay(ctx.db)
     raw_corpus = raw_only["pregame_corpus"]
     assert raw_corpus["source_payload_raw_bytes_persisted"] is True
@@ -1491,7 +1526,6 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
     tables["wow_nba_team_event_source_payload_archives"] = []
     tables[RAW_SNAPSHOT_TABLE] = ctx.snapshots
     tables[RAW_BINDING_TABLE] = ctx.bindings
-    ctx.raw_objects[ctx.raw_key] = ctx.raw_bytes
 
     scoped_report = run_nba_team_event_certification_replay(ctx.db)
     scoped_corpus = scoped_report["pregame_corpus"]
@@ -1551,7 +1585,6 @@ def test_nba_replay_raw_scope_ignores_extra_and_malformed_snapshot_seasons(monke
     tables["wow_nba_training_games"] = [*ctx.normalized, old_history]
     tables["wow_nba_team_event_source_payload_archives"] = []
     tables[RAW_BINDING_TABLE] = ctx.bindings
-    ctx.raw_objects[ctx.raw_key] = ctx.raw_bytes
     extra_old_snapshot = {
         "snapshot_id": "raw-e2e-extra-old-snapshot",
         "provider": raw_extractor.PROVIDER,
