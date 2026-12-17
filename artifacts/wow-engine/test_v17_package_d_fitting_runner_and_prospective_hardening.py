@@ -288,3 +288,104 @@ def test_chunk4_fitting_runner_blocks_unauthorized_and_zero_budget(tmp_path):
     assert "FITTING_NOT_AUTHORIZED" in res["blockers"]
     assert "OWNER_AUTHORIZATION_RECEIPT_REQUIRED" in res["blockers"]
     assert called["n"] == 0
+
+
+def test_chunk3_nfl_operational_outcome_reconciliation_preserves_refs_and_blocks_cal_admission():
+    from research.wow_rvi_001.rvi_package_d_nfl_outcome_reconciliation import (
+        reconcile_nfl_operational_outcomes,
+    )
+
+    snap = "d" * 64
+    stl_sha = "e" * 64
+    candidates = [
+        {
+            "prediction_id": "PRED_NFL_1",
+            "sport": "NFL",
+            "event_id": "NFL_2026_W12_KC_BUF",
+            "participant_id": "PLAYER_MAHOMES",
+            "market_family": "PASSING_YARDS",
+            "direction": "MORE",
+            "line": 275.5,
+            "snapshot_sha256": snap,
+            "expected_snapshot_sha256": snap,
+            "event_start_time_utc": "2026-11-22T21:25:00+00:00",
+        },
+        # Exact duplicate candidate -> must suppress duplicate outcome!
+        {
+            "prediction_id": "PRED_NFL_1_DUP",
+            "sport": "NFL",
+            "event_id": "NFL_2026_W12_KC_BUF",
+            "participant_id": "PLAYER_MAHOMES",
+            "market_family": "PASSING_YARDS",
+            "direction": "MORE",
+            "line": 275.5,
+            "snapshot_sha256": snap,
+            "expected_snapshot_sha256": snap,
+            "event_start_time_utc": "2026-11-22T21:25:00+00:00",
+        },
+        # Identity conflict (snapshot mismatch) -> must reject!
+        {
+            "prediction_id": "PRED_NFL_BAD_SNAP",
+            "sport": "NFL",
+            "event_id": "NFL_2026_W12_KC_BUF",
+            "participant_id": "PLAYER_ALLEN",
+            "market_family": "PASSING_YARDS",
+            "direction": "MORE",
+            "line": 265.5,
+            "snapshot_sha256": "1" * 64,
+            "expected_snapshot_sha256": snap,
+            "event_start_time_utc": "2026-11-22T21:25:00+00:00",
+        },
+        # Ambiguous provenance (untrusted settlement source) -> must reject!
+        {
+            "prediction_id": "PRED_NFL_UNTRUSTED",
+            "sport": "NFL",
+            "event_id": "NFL_2026_W12_DAL_PHI",
+            "participant_id": "PLAYER_LAMB",
+            "market_family": "RECEIVING_YARDS",
+            "direction": "MORE",
+            "line": 84.5,
+            "snapshot_sha256": snap,
+            "event_start_time_utc": "2026-11-22T18:00:00+00:00",
+        },
+    ]
+    settlements = [
+        {
+            "event_id": "NFL_2026_W12_KC_BUF",
+            "participant_id": "PLAYER_MAHOMES",
+            "market_family": "PASSING_YARDS",
+            "direction": "MORE",
+            "line": 275.5,
+            "outcome": "WIN",
+            "settlement_id": "STL_NFL_9001",
+            "settlement_source": "NFLVERSE_OFFICIAL",
+            "settlement_sha256": stl_sha,
+            "settled_at_utc": "2026-11-23T01:10:00+00:00",
+        },
+        {
+            "event_id": "NFL_2026_W12_DAL_PHI",
+            "participant_id": "PLAYER_LAMB",
+            "market_family": "RECEIVING_YARDS",
+            "direction": "MORE",
+            "line": 84.5,
+            "outcome": "WIN",
+            "settlement_id": "STL_NFL_9002",
+            "settlement_source": "UNVERIFIED_SCRAPER",
+            "settlement_sha256": stl_sha,
+            "settled_at_utc": "2026-11-22T22:00:00+00:00",
+        },
+    ]
+    res = reconcile_nfl_operational_outcomes(candidates, settlements)
+    assert res["reconciled_count"] == 1
+    assert res["duplicate_suppressed_count"] == 1
+    assert res["identity_conflict_count"] == 1
+    assert res["ambiguous_provenance_count"] == 1
+    assert res["admitted_to_calibration_count"] == 0
+    assert res["automatic_calibration_admission"] is False
+    assert res["can_execute"] is False
+    assert res["probability_publishable"] is False
+    rec = res["reconciled_records"][0]
+    assert rec["original_settlement_reference"]["settlement_id"] == "STL_NFL_9001"
+    assert rec["original_settlement_reference"]["settlement_sha256"] == stl_sha
+    assert rec["admitted_to_calibration"] is False
+
