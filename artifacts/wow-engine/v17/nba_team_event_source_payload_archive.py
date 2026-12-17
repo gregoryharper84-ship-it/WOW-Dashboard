@@ -173,13 +173,11 @@ def evaluate_corpus_source_payload_provenance(
     training_rows: list[Mapping[str, Any]],
     archives: list[Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
-    """Compute archive-only diagnostic provenance counts.
+    """Compute archive-only diagnostic coverage counts.
 
-    The boolean fields describe archive coverage for this inventory only.
-    They must not set the two certification replay flags; the raw-byte store
-    is the sole authority for those flags. Missing archives or partial
-    coverage report False here, and coverage never counts without matching
-    bytes and hash proof.
+    Counts describe archive inventory only. They never set the two replay
+    flags; the raw-byte store is the sole authority for those flags. A row
+    counts only when archive bytes and hash match the training row.
     """
     rows = [row for row in training_rows if isinstance(row, Mapping)]
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -208,15 +206,10 @@ def evaluate_corpus_source_payload_provenance(
         if archive is not None and verify_archive_against_training_row(row, archive):
             matched += 1
 
-    # Diagnostic only: these booleans cannot set the replay flags, which
-    # require verified raw-byte evidence.
-    complete = bool(rows) and matched == len(rows)
     return {
         "source_payload_archive_rows_loaded": len(by_key),
         "source_payload_archive_rows_matched": matched,
         "source_payload_archive_rows_required": len(rows),
-        "source_payload_raw_bytes_persisted": complete,
-        "source_payload_hash_independently_recomputable": complete,
         "can_execute": False,
     }
 
