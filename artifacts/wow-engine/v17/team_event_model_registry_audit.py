@@ -120,6 +120,31 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
             "Champion promotion remains a runtime/database condition."
         ),
     },
+    # NCAAF and NCAAB are registered from the bridge runtime module itself, so
+    # their adapter/scorer coverage is recorded here. Their fitted providers are
+    # named in the notes only: a provider module is not a promoted serving
+    # artifact, and artifact presence must stay fail-closed until a governed
+    # runtime proof resolves one. Both resolvers return lifecycle-CERTIFIED rows
+    # only, so declaring presence would assert an unproven database row.
+    "NCAAF": {
+        "adapter_module": "v17.team_event_bridge_runtime",
+        "scorer_symbol": "score_ncaaf_team_event_request",
+        "notes": (
+            "ncaaf_fitted_provider and ncaaf_logistic_adapter are present and the registered "
+            "bridge resolves a lifecycle-certified artifact from the governed registry, "
+            "failing closed with MODEL_UNAVAILABLE when none exists. No promoted artifact "
+            "is proven here, so no fitted-module presence is claimed."
+        ),
+    },
+    "NCAAB": {
+        "adapter_module": "v17.team_event_bridge_runtime",
+        "scorer_symbol": "score_ncaab_team_event_request",
+        "notes": (
+            "Registered NCAAB scorer validates server-owned pregame hydration and returns "
+            "MODEL_RESEARCH_ONLY_HOLD. The fitted SportsDataverse candidate is not a "
+            "promoted serving artifact, so no fitted-module presence is claimed."
+        ),
+    },
     # These implementations remain useful research/shadow scorers, but they are
     # deliberately not advertised as fitted production artifacts. Their fitted
     # candidate pipelines and certification work are tracked separately below.
@@ -166,19 +191,9 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
 }
 
 _KNOWN_PARTIAL_WORK: dict[str, str] = {
-    "NCAAF": (
-        "Fitted-artifact provider (ncaaf_fitted_provider), logistic model-family adapter, live "
-        "feature snapshots and static calibrator registry exist, but the team/event publication "
-        "bridge still lacks the complete failure-path/dynamic-bound/governor chain."
-    ),
     "NBA": (
         "NBA has an independent fitted basketball candidate/training/calibration pipeline and a "
         "certified-artifact RPC, but no complete current-pregame feature hydration + publication bridge."
-    ),
-    "NCAAB": (
-        "NCAAB has a fitted SportsDataverse prior-form logistic candidate with chronological "
-        "calibration/test partitions, but it remains immutable CANDIDATE evidence pending replay, "
-        "promotion, current-event feature hydration and a governed publication bridge."
     ),
     "PGA": "No calibrated field-distribution or head-to-head fitted model, adapter or scorer.",
     "BOXING": "No fitted fight-winner specialist, adapter or scorer in the repository.",
