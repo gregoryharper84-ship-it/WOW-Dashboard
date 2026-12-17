@@ -5,12 +5,24 @@ certification, Action canary, or PropLine FINAL_STATS source permits.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from dataclasses import replace
+
 from v17.nba_official_source_rights import _REVIEWED_PERMITS
-from v17.nba_propline_final_settlement import _REVIEWED_FINAL_STATS_PERMIT, ready
+from v17.nba_propline_final_settlement import (
+    FinalStatsPermit,
+    _REVIEWED_FINAL_STATS_PERMIT,
+    ready,
+)
 from v17.nba_scalar_candidate_registry import CALIBRATOR_VERSION
 from v17.nba_scalar_fitted_candidate import derive_candidate_payload
 from v17.prop_certification_runtime import REVIEWED_ROUTE_POLICIES
 from v17.prop_production_registration import REVIEWED_CERTIFICATION_RELEASES
+from v17.prop_route_lifecycle import (
+    CALIBRATION_EVIDENCE_REQUIRED,
+    PropRouteLifecycleEvidence,
+    assess_prop_route,
+)
 
 
 REQUIRED_BLOCKERS = {
@@ -66,3 +78,55 @@ def test_derived_candidate_payload_stays_uncalibrated():
         "NBA_SCALAR_FORWARD_COHORT_NOT_CERTIFIED",
         "NBA_SCALAR_CANONICAL_ACTION_CANARY_MISSING",
     }
+
+
+def test_nba_pra_lifecycle_requires_forward_calibration_without_cert_evidence():
+    result = assess_prop_route(
+        PropRouteLifecycleEvidence(
+            sport="NBA",
+            stat_type="PRA",
+            declared_route=True,
+            controlling_specialist_ready=True,
+            model_build_exists=True,
+            fitted_model_present=True,
+            model_family="NBA_PLAYER_PROP_EMPIRICAL_RESIDUAL_JOINT_V1",
+            model_artifact_version="NBA_PRA_JOINT_RESIDUAL_CANDIDATE_V1_TEST",
+            artifact_checksum="a" * 64,
+            calibrator_version="UNAVAILABLE_CANDIDATE_ONLY",
+            source_provenance_ready=True,
+        )
+    )
+    assert result.status == CALIBRATION_EVIDENCE_REQUIRED
+    assert "FORWARD_CALIBRATION_CERTIFICATION_REQUIRED" in result.blockers
+    assert result.can_execute is False
+    assert result.production_numerical_authority is False
+
+
+def test_incomplete_final_stats_permit_shapes_remain_denied(monkeypatch):
+    base = FinalStatsPermit(
+        owner_receipt="synthetic-owner",
+        sirt_receipt="synthetic-sirt",
+        decided_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        automated_fetch=True,
+        retention=True,
+        derived_modeling=True,
+        republication=False,
+    )
+    import v17.nba_propline_final_settlement as adapter
+
+    for kwargs in (
+        dict(sirt_receipt=""),
+        dict(owner_receipt=""),
+        dict(automated_fetch=False),
+        dict(retention=False),
+        dict(derived_modeling=False),
+        dict(republication=True),
+    ):
+        monkeypatch.setattr(
+            adapter, "_REVIEWED_FINAL_STATS_PERMIT", replace(base, **kwargs)
+        )
+        assert adapter.ready() is False
+    # Production binding stays empty after the incomplete-shape probe.
+    monkeypatch.setattr(adapter, "_REVIEWED_FINAL_STATS_PERMIT", None)
+    assert _REVIEWED_FINAL_STATS_PERMIT is None
+    assert ready() is False

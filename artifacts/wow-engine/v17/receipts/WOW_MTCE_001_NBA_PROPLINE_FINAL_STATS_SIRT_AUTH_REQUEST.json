@@ -1,0 +1,69 @@
+{
+  "receipt_id": "WOW_MTCE_001_NBA_PROPLINE_FINAL_STATS_SIRT_AUTH_REQUEST",
+  "incident": "#2285",
+  "sirt_issue": "#1563",
+  "parent_product": "#1562",
+  "generated_at": "2026-12-17T14:30:00+00:00",
+  "request_kind": "SETTLEMENT_SOURCE_AUTHORIZATION",
+  "engineering_role": "EVIDENCE_PACKET_ONLY_NOT_SELF_CERTIFYING",
+  "status": "AWAITING_OWNER_AND_SIRT_RECEIPTS",
+  "can_execute": false,
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "independent_ci_verification": {
+    "pr": 3226,
+    "head": "dcf1f5edd49dea56f9967b06ac70760eeb213384",
+    "required_checks_failing": 0,
+    "total_checks_observed": 29,
+    "mergeable": "MERGEABLE",
+    "draft": true
+  },
+  "live_runtime": {
+    "service": "wow-governed-probability-engine",
+    "deployed_sha": "d6598a5ab17b050c53ce21a4afb392b374583d25",
+    "includes_adapter_pr": 3224,
+    "permit_populated": false
+  },
+  "requested_scope": {
+    "source_code": "PROPLINE_NBA_FINAL_PLAYER_STATS",
+    "endpoint_pattern": "https://api.prop-line.com/v1/sports/basketball_nba/events/{propline_event_id}/stats",
+    "module": "artifacts/wow-engine/v17/nba_propline_final_settlement.py",
+    "stat_routes": ["PRA"],
+    "settlement_rule": "OFFICIAL_NBA_FULL_GAME_PTS_REB_AST_SUM",
+    "push_rule": "EXACT_LINE_PUSH",
+    "automated_fetch": true,
+    "retention": true,
+    "derived_modeling": true,
+    "republication": false,
+    "additional_spending": false,
+    "live_trading_or_market_orders": false,
+    "max_events_per_batch": 2,
+    "secret_env": "PROPLINE_API_KEY",
+    "secret_must_not_appear_in_outcome_source": true
+  },
+  "fail_closed_today": {
+    "_REVIEWED_FINAL_STATS_PERMIT": null,
+    "blocker": "PROPLINE_FINAL_STATS_SOURCE_UNAPPROVED",
+    "ready()": false,
+    "network_fetch_without_permit": false
+  },
+  "identity_preflight_required_before_fetch": [
+    "IMMUTABLE_PREGAME_SETTLED",
+    "CONFIRMED_STARTER from PROPLINE_NBA_LINEUPS_V1",
+    "two-sided PROPLINE quoted offer",
+    "chronology capture <= model <= lock < start < observed",
+    "exact event/player/line/direction match"
+  ],
+  "accept_templates": {
+    "owner_receipt_example": "OWNER_ACCEPT:#1563#<comment_id>:PROPLINE_NBA_FINAL_PLAYER_STATS:automated_fetch+retention+derived_modeling:republication=false:can_execute=false",
+    "sirt_receipt_example": "SIRT_ACCEPT:#1563#<comment_id>:PROPLINE_NBA_FINAL_PLAYER_STATS:rights_verified:retention_ok:derived_modeling_ok:republication=false",
+    "decided_at": "ISO-8601 UTC with offset, e.g. 2026-12-17T15:00:00+00:00"
+  },
+  "not_authorization": [
+    "Prior read-only canary",
+    "#1752/#1759 release fencing archive",
+    "Engineering candidate readiness alone",
+    "Draft Class C PR #3226",
+    "Synthetic test permits in unit tests"
+  ],
+  "next_engineering_step_after_receipts": "Protected permit PR populating _REVIEWED_FINAL_STATS_PERMIT only; then PROPLINE_API_KEY bind; then settlement validation; then calibration/Action canary."
+}
