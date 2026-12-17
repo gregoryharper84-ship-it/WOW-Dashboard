@@ -435,6 +435,9 @@ def normalize_sportsdataverse_game(
             return None
     except (ValueError, TypeError, OverflowError, InvalidOperation):
         return None
+    # Local helpers only: the persisted training-row dict below uses the
+    # archive contract keys (source_provider / source_endpoint /
+    # source_retrieved_at / source_payload_sha256), not these local names.
     source_url = SPORTSDATAVERSE_RELEASE_URLS[normalized].format(year=release_year)
     # Exact preimage bytes for prospective immutable archive capture (#1950).
     # Transient; stripped before training-table upsert. Never invents history.
@@ -603,6 +606,21 @@ def _persist_rows(client: Any, sport: str, rows: list[dict[str, Any]]) -> int:
         for row in rows
         if isinstance(row, dict) and "_wow_source_payload_preimage" in row
     ]
+    # Fail closed before any training-table write when archive identity wiring
+    # is incomplete. Local variable names must never be confused with these
+    # persisted keys; silent skip after a successful upsert is forbidden.
+    for archive_row in archive_source_rows:
+        if (
+            str(archive_row.get("source_provider") or "").strip().upper()
+            != "SPORTSDATAVERSE_ESPN"
+            or not str(archive_row.get("source_endpoint") or "").strip()
+            or not str(archive_row.get("source_retrieved_at") or "").strip()
+            or not str(archive_row.get("source_payload_sha256") or "").strip()
+            or not str(archive_row.get("_wow_source_payload_preimage") or "")
+        ):
+            raise BasketballHydrationError(
+                "BASKETBALL_SOURCE_PAYLOAD_ARCHIVE_IDENTITY_INVALID"
+            )
     rows = [
         {k: v for k, v in row.items() if k != "_wow_source_payload_preimage"}
         if isinstance(row, dict) else row

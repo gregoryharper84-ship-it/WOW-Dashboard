@@ -183,3 +183,94 @@ def test_build_archive_insert_row_scope_and_hash():
     assert insert["source_payload_sha256"] == hashlib.sha256(
         insert["payload_preimage_utf8"].encode("utf-8")
     ).hexdigest()
+
+
+def test_nba_sdv_normalize_row_keys_wire_to_archive_persist():
+    """Contract: hydration dict keys (not local vars) feed archive persist.
+
+    Independent QA previously rejected on a false reading that local names
+    ``source_url`` / ``payload_sha`` were the persisted keys. This test pins
+    the real contract keys and proves ``persist_source_payload_archives``
+    builds an insert from a live ``normalize_sportsdataverse_game`` NBA row.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    import basketball_event_hydration_runtime as hydration
+
+    game_date = "2026-09-20"
+    retrieved = "2026-09-22T19:00:00+00:00"
+    raw = {
+        "_wow_source_observed_at": (
+            datetime.fromisoformat(game_date).replace(tzinfo=timezone.utc)
+            + timedelta(days=1, hours=6)
+        ).isoformat(),
+        "game_id": "401585601",
+        "game_date": game_date,
+        "game_date_time": f"{game_date}T19:00:00-04:00",
+        "home_id": "10",
+        "away_id": "20",
+        "home_score": "110",
+        "away_score": "108",
+        "status_type_completed": "True",
+        "status_type_name": "STATUS_FINAL",
+        "status_type_state": "post",
+        "status_type_description": "Final",
+        "season": "2026",
+        "season_type": "2",
+        "type_abbreviation": "STD",
+    }
+    normalized = hydration.normalize_sportsdataverse_game(raw, "NBA", retrieved)
+    assert normalized is not None
+    for key in (
+        "source_provider",
+        "source_endpoint",
+        "source_retrieved_at",
+        "source_payload_sha256",
+        PREIMAGE_ROW_KEY,
+    ):
+        assert key in normalized, key
+        assert normalized[key], key
+    assert "source_url" not in normalized
+    assert "payload_sha" not in normalized
+    assert normalized["source_provider"] == "SPORTSDATAVERSE_ESPN"
+
+    recorded: list[dict] = []
+
+    class _CaptureClient:
+        def table(self, name):
+            assert name == "wow_nba_team_event_source_payload_archives"
+            return self
+
+        def upsert(self, rows, **kwargs):
+            recorded.extend(rows)
+            return self
+
+        def execute(self):
+            return type("R", (), {"data": list(recorded)})()
+
+    result = persist_source_payload_archives(_CaptureClient(), [normalized])
+    assert result["status"] == "SOURCE_PAYLOAD_ARCHIVES_PERSISTED"
+    assert result["persisted"] == 1
+    assert recorded[0]["source_provider"] == "SPORTSDATAVERSE_ESPN"
+    assert recorded[0]["source_endpoint"] == normalized["source_endpoint"]
+    assert recorded[0]["source_payload_sha256"] == normalized["source_payload_sha256"]
+    assert recorded[0]["can_execute"] is False
+
+
+def test_persist_rows_rejects_broken_archive_identity_before_write():
+    """Broken archive identity must fail before any training upsert."""
+    import basketball_event_hydration_runtime as hydration
+
+    class _NoWriteClient:
+        def table(self, name):
+            raise AssertionError(f"unexpected table access: {name}")
+
+    broken = {
+        "game_id": "espn-1",
+        "source_provider": "WRONG",
+        "_wow_source_payload_preimage": "{}",
+        "source_payload_sha256": "a" * 64,
+    }
+    with pytest.raises(hydration.BasketballHydrationError) as exc:
+        hydration._persist_rows(_NoWriteClient(), "NBA", [broken])
+    assert "BASKETBALL_SOURCE_PAYLOAD_ARCHIVE_IDENTITY_INVALID" in str(exc.value)
