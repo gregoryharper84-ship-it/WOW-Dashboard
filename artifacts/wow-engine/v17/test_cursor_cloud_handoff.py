@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from urllib import error
 from unittest.mock import patch
 
@@ -51,7 +51,7 @@ class FakeApi:
                  pr_next=None, issue_data=None, stale_pr_read=None,
                  malformed_pr_read=None, post_result=None, post_error=None,
                  moved_branch_read=None,
-                 fail_ledger_write=False):
+                 fail_ledger_write=False, identity=None, repositories=None):
         self.calls = []
         self.comments = []
         self.cursor_posts = []
@@ -67,6 +67,13 @@ class FakeApi:
         self.post_result = post_result
         self.post_error = post_error
         self.fail_ledger_write = fail_ledger_write
+        self.identity = identity if identity is not None else {
+            "apiKeyName": "private key label", "createdAt": "2026-01-01T00:00:00Z",
+            "userId": 42, "userEmail": "private@example.invalid",
+        }
+        self.repositories = repositories if repositories is not None else {
+            "items": [{"url": f"https://github.com/{REPO}"}],
+        }
 
     def __call__(self, url, **kwargs):
         self.calls.append((url, kwargs))
@@ -93,6 +100,10 @@ class FakeApi:
             return self.issue_data
         if "/commits/main" in url:
             return {"sha": MAIN_SHA}
+        if url == mod.CURSOR_API + "/v1/me":
+            return self.identity
+        if url == mod.CURSOR_API + "/v1/repositories":
+            return self.repositories
         if "/v1/agents" in url:
             if kwargs.get("method") == "POST":
                 self.cursor_posts.append(kwargs)
@@ -115,6 +126,165 @@ class FakeApi:
 
 
 class HandoffTests(unittest.TestCase):
+    def test_entitlement_preflight_is_read_only_and_minimal(self):
+        api = FakeApi(repositories={"items": [
+            {"url": "https://github.com/another/private-repo"},
+            {"url": f"https://github.com/{REPO.lower()}"},
+        ]})
+        receipt = mod.repository_entitlement(REPO, "cursor", api)
+        self.assertEqual(receipt, {"credential_kind": "user",
+                                  "repository_entitled": True})
+        self.assertEqual([u for u, _ in api.calls], [
+            mod.CURSOR_API + "/v1/me", mod.CURSOR_API + "/v1/repositories",
+        ])
+        self.assertTrue(all(k.get("basic") and k.get("method", "GET") == "GET"
+                            for _, k in api.calls))
+        self.assertNotIn("private", json.dumps(receipt))
+        self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
+
+    def test_absent_repo_blocks_before_reservation_and_create(self):
+        api = FakeApi(repositories={"items": [
+            {"url": f"https://github.com/{REPO}-different"},
+        ]})
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix it", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_NOT_ENTITLED")
+        self.assertIs(cm.exception.details["repository_entitled"], False)
+        self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
+
+    def test_service_key_empty_inventory_is_unverified_not_denied(self):
+        api = FakeApi(identity={"apiKeyName": "service", "createdAt": "2026-01-01T00:00:00Z"},
+                      repositories={"items": []})
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            dispatch(REPO, 1948, SHA, "Fix it", "gh", "cursor", api)
+        self.assertEqual(cm.exception.code, "CURSOR_SERVICE_ACCOUNT_ENTITLEMENT_UNVERIFIED")
+        self.assertIsNone(cm.exception.details["repository_entitled"])
+        self.assertEqual(api.cursor_posts, [])
+        self.assertEqual(api.comments, [])
+
+    def test_malformed_entitlement_inventory_fails_closed(self):
+        for value in ([], {}, {"items": [] , "nextCursor": "more"},
+                      {"items": [{"url": f"https://github.com/{REPO}"}, {"url": None}]},
+                      {"items": [{"url": f"https://github.com/{REPO}?fake=1"}]}):
+            with self.subTest(value=value):
+                api = FakeApi(repositories=value)
+                with self.assertRaises(mod.HandoffBlocked) as cm:
+                    dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+                self.assertEqual(cm.exception.code, "CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+                self.assertEqual(api.cursor_posts, [])
+                self.assertEqual(api.comments, [])
+
+    def test_invalid_identity_response_fails_before_repository_read(self):
+        for identity in ({}, {"apiKeyName": "key", "createdAt": "date", "userId": True},
+                         {"apiKeyName": "key", "createdAt": "date", "userId": None}):
+            with self.subTest(identity=identity):
+                api = FakeApi(identity=identity)
+                with self.assertRaises(mod.HandoffBlocked) as cm:
+                    dispatch(REPO, 1948, SHA, "Fix", "gh", "cursor", api)
+                self.assertEqual(cm.exception.code, "CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED")
+                self.assertFalse(any(u.endswith("/v1/repositories") for u, _ in api.calls))
+                self.assertEqual(api.cursor_posts, [])
+
+    def test_400_classifies_allowlisted_code_but_never_message(self):
+        for raw_code, expected in (
+            ("VALIDATION_ERROR", "CURSOR_REQUEST_VALIDATION_FAILED"),
+            ("repository_access", "CURSOR_PROVIDER_REPOSITORY_ACCESS_DENIED"),
+            ("unknown-private-code", "CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS"),
+        ):
+            with self.subTest(raw_code=raw_code):
+                body = json.dumps({"error": {"code": raw_code, "message": "private-token"}}).encode()
+                exc = error.HTTPError("https://api.cursor.com/v1/agents", 400, "blocked", {}, BytesIO(body))
+                with patch.object(mod.request, "urlopen", side_effect=exc):
+                    with self.assertRaises(mod.HandoffBlocked) as cm:
+                        mod.api_json("https://api.cursor.com/v1/agents", token="fake", basic=True,
+                                     method="POST", body={"agentId": "test"})
+                self.assertEqual(cm.exception.code, expected)
+                self.assertEqual(cm.exception.details["provider_http_status"], 400)
+                self.assertNotIn("private", json.dumps(cm.exception.details))
+
+    def test_400_untrusted_or_oversized_body_stays_generic(self):
+        for raw in (b'{"error":{"message":"validation_error"}}',
+                    b'{"error":{"code":"validation_error","code":"repository_access"}}',
+                    b'{"error":{"code":"validation_error","message":"' + b'x'*5000 + b'"}}',
+                    b'not JSON', b'[]'):
+            with self.subTest(raw=raw[:100]):
+                exc = error.HTTPError("https://api.cursor.com/v1/agents", 400, "blocked", {}, BytesIO(raw))
+                with patch.object(mod.request, "urlopen", side_effect=exc):
+                    with self.assertRaises(mod.HandoffBlocked) as cm:
+                        mod.api_json("https://api.cursor.com/v1/agents", token="fake", basic=True,
+                                     method="POST", body={"agentId": "test"})
+                self.assertEqual(cm.exception.code, "CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS")
+
+    def test_entitlement_mode_never_enters_provider_control_or_launch_pilot(self):
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows/wow-v17-engineering-provider-dispatcher.yml").read_text()
+        )
+        inputs = workflow[True]["workflow_dispatch"]["inputs"]
+        self.assertIn("entitlement", inputs["cursor_verification_pilot"]["options"])
+        control = workflow["jobs"]["provider-control"]
+        self.assertIn("inputs.cursor_verification_pilot != 'entitlement'", control["if"])
+        job = workflow["jobs"]["cursor-entitlement-preflight"]
+        self.assertIn("github.actor == 'gregoryharper84-ship-it'", job["if"])
+        self.assertIn("github.triggering_actor == github.actor", job["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+        self.assertIn("inputs.cursor_verification_pilot == 'entitlement'", job["if"])
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        command = " ".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("--preflight-only", command)
+        self.assertNotIn("--task", command)
+        self.assertNotIn("gh workflow run", command)
+        self.assertNotIn("'entitlement'", workflow["jobs"]["cursor-verification-pilot"]["if"])
+        self.assertIn("inputs.cursor_verification_pilot == 'entitlement'", workflow["concurrency"]["group"])
+        self.assertEqual(job["steps"][0]["with"]["persist-credentials"], False)
+        self.assertEqual(job["steps"][1]["env"], {"CURSOR_API_KEY": "${{ secrets.CURSOR_API_KEY }}"})
+
+    def test_preflight_cli_never_dispatches_and_writes_redacted_receipt(self):
+        for extra, result, expected, exit_code in (
+            ([], {"credential_kind": "user", "repository_entitled": True},
+             "CURSOR_REPOSITORY_ENTITLEMENT_VERIFIED", 0),
+            ([], mod.HandoffBlocked("CURSOR_SERVICE_ACCOUNT_ENTITLEMENT_UNVERIFIED",
+                                    credential_kind="service_account", repository_entitled=None),
+             "CURSOR_SERVICE_ACCOUNT_ENTITLEMENT_UNVERIFIED", 1),
+            (["--pr-number", "private-input"], None,
+             "CURSOR_PREFLIGHT_LAUNCH_INPUTS_NOT_ALLOWED", 1),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temp:
+                receipt_path = pathlib.Path(temp) / "entitlement.json"
+                args = ["cursor_cloud_handoff.py", "--repo", REPO, "--preflight-only",
+                        "--receipt", str(receipt_path), *extra]
+                stdout = StringIO()
+                with patch.object(sys, "argv", args), \
+                        patch.dict(os.environ, {"CURSOR_API_KEY": "private-key"}), \
+                        patch.object(mod, "dispatch", side_effect=AssertionError("launch forbidden")) as launch, \
+                        patch.object(mod, "repository_entitlement") as preflight, redirect_stdout(stdout):
+                    if isinstance(result, Exception):
+                        preflight.side_effect = result
+                    else:
+                        preflight.return_value = result
+                    self.assertEqual(mod.main(), exit_code)
+                    launch.assert_not_called()
+                    if extra:
+                        preflight.assert_not_called()
+                    else:
+                        preflight.assert_called_once_with(REPO, "private-key")
+                raw = receipt_path.read_text()
+                receipt = json.loads(raw)
+                self.assertEqual(receipt.get("code", receipt["status"]), expected)
+                self.assertFalse(receipt["can_execute"])
+                self.assertFalse(receipt["production_verified"])
+                self.assertEqual(receipt["terminal_authority"], "V17_TERMINAL_REDUCER")
+                self.assertNotIn("private", raw)
+                self.assertNotIn("private", stdout.getvalue())
+
+    def test_preflight_missing_key_makes_no_network_call(self):
+        api = FakeApi()
+        with self.assertRaises(mod.HandoffBlocked) as cm:
+            mod.repository_entitlement(REPO, "", api)
+        self.assertEqual(cm.exception.code, "CURSOR_API_KEY_MISSING")
+        self.assertEqual(api.calls, [])
+
     def test_stable_deterministic_agent_id(self):
         first = mod.agent_id(REPO, 1948, SHA)
         self.assertEqual(first, mod.agent_id(REPO, 1948, SHA))

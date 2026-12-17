@@ -16,11 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       cursor_verification_pilot:
-        description: Read-only Cursor verification pilot. Preflight sends no launch.
+        description: Cursor verification pilot. Entitlement and preflight send no launch.
         type: choice
         default: "off"
         options:
           - "off"
+          - entitlement
           - preflight
           - launch
       resident_dispatch_id:
@@ -83,7 +84,7 @@ concurrency:
     github.event_name == 'workflow_dispatch' &&
     inputs.force_provider == 'cursor' && 'CURSOR_SINGLE_AGENT' ||
     github.event_name == 'workflow_dispatch' &&
-    (inputs.cursor_verification_pilot == 'preflight' || inputs.cursor_verification_pilot == 'launch') && 'CURSOR_SINGLE_AGENT' ||
+    (inputs.cursor_verification_pilot == 'entitlement' || inputs.cursor_verification_pilot == 'preflight' || inputs.cursor_verification_pilot == 'launch') && 'CURSOR_SINGLE_AGENT' ||
     github.event_name == 'workflow_dispatch' &&
     inputs.lease_group != '' && inputs.lease_group != 'GLOBAL' &&
     inputs.lease_group ||
@@ -101,7 +102,8 @@ jobs:
       github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
       && github.ref == 'refs/heads/main'
       && (github.event_name != 'workflow_dispatch'
-        || (inputs.cursor_verification_pilot != 'preflight' && inputs.cursor_verification_pilot != 'launch'))
+        || (inputs.cursor_verification_pilot != 'preflight' && inputs.cursor_verification_pilot != 'launch'
+            && inputs.cursor_verification_pilot != 'entitlement'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -1283,6 +1285,40 @@ jobs:
           path: |
             ${{ runner.temp }}/independent-provider-receipt.json
             ${{ runner.temp }}/cursor-handoff.json
+          if-no-files-found: error
+          retention-days: 14
+
+  cursor-entitlement-preflight:
+    name: WOW V17 Cursor repository entitlement (read-only)
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'workflow_dispatch'
+      && github.actor == 'gregoryharper84-ship-it'
+      && github.triggering_actor == github.actor
+      && inputs.cursor_verification_pilot == 'entitlement'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify handoff credential repository entitlement
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: >-
+          python artifacts/wow-engine/v17/cursor_cloud_handoff.py
+          --repo "$GITHUB_REPOSITORY" --preflight-only
+          --receipt "$RUNNER_TEMP/cursor-entitlement.json"
+      - name: Upload entitlement receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-v17-cursor-entitlement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-entitlement.json
           if-no-files-found: error
           retention-days: 14
 
