@@ -3,9 +3,10 @@
 -- Apply only after protected owner review. This agent does not apply it.
 --
 -- Purpose: persist the exact UTF-8 preimage bytes whose SHA-256 equals the
--- training row's source_payload_sha256 so certification replay can set
+-- training row's source_payload_sha256. Archive rows are diagnostic inventory
+-- only and never set replay flags. Only the raw-byte store sets
 -- source_payload_raw_bytes_persisted and
--- source_payload_hash_independently_recomputable from authentic evidence.
+-- source_payload_hash_independently_recomputable.
 --
 -- Does NOT certify, promote, publish, rank, or execute.
 -- can_execute remains false. Historical backfill of pretip archives is forbidden.
