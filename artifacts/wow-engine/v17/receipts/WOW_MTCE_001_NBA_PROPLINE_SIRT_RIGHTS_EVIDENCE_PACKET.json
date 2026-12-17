@@ -70,6 +70,12 @@
       "note": "Name-only list_environment_variables; secret value not read"
     },
     {
+      "check": "PROPLINE_API_KEY_NAME_ON_RENDER_WORKER",
+      "result": "PRESENT",
+      "service": "srv-dapkbc0473hc73c1978g",
+      "note": "Name-only; secret value not read"
+    },
+    {
       "check": "ACCOUNT_PLAN_TIER_AUTHENTICATED",
       "result": "EVIDENCE_UNAVAILABLE",
       "note": "No authenticated quota/plan response inspected this turn; free-tier entitlement not proven from live API"
