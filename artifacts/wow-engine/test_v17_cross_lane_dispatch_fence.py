@@ -22,7 +22,7 @@ def row(id_, keys, *, p0=False, state="OPEN"):
                 rapid_stream=("LLP_RESTORE" if str(id_) == "1388" else "B") if p0 else "",
                 lease_group="P0_LLP_RESTORE" if p0 else "GLOBAL",
                 priority_rank=(1 if str(id_) == "1388" else 5) if p0 else 7,
-                conflict_keys=keys, can_execute=False,
+                conflict_keys=keys, labels=[], labels_verified=True, can_execute=False,
                 terminal_authority="V17_TERMINAL_REDUCER")
 
 def queue(*records):

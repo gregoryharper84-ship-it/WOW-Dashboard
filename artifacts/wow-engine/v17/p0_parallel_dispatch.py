@@ -12,6 +12,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+try:
+    from .engineering_dispatch_queue import automation_hold_labels
+except ImportError:
+    from engineering_dispatch_queue import automation_hold_labels
+
 STREAM_ORDER = ("LLP_RESTORE", "AUTONOMY_RESTORE", "GOVERNANCE", "A", "B", "C")
 MAX_PARALLEL_WRITERS = 3
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
@@ -176,6 +181,17 @@ def select_parallel(
                         "incident_id": incident,
                         "rapid_stream": stream,
                         "reason": "MISSING_EXPLICIT_LEASE_OR_CONFLICT_METADATA",
+                    }
+                )
+                continue
+            held = automation_hold_labels(row)
+            if held:
+                skipped.append(
+                    {
+                        "incident_id": incident,
+                        "rapid_stream": stream,
+                        "reason": "AUTOMATION_HOLD_LABEL",
+                        "keys": held,
                     }
                 )
                 continue

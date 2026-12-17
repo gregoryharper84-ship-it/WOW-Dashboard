@@ -38,6 +38,48 @@ jobs:
           # CodeQL statically analyzes PR data; do not retain a token in git.
           persist-credentials: false
 
+      - name: Wait for a usable GitHub installation API budget (bounded, fail closed)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIN_REMAINING: "100"
+          MAX_WAIT_SECONDS: "600"
+        run: |
+          set -uo pipefail
+          # GitHub shares one 1,000-request/hour allowance per installation
+          # across every GITHUB_TOKEN caller. CodeQL must upload SARIF with the
+          # built-in Actions token, so a sibling workflow can exhaust the pool
+          # and fail this scan. /rate_limit is free and reports the shared
+          # pool: wait (bounded) instead of weakening or skipping the scan.
+          deadline=$(( $(date +%s) + MAX_WAIT_SECONDS ))
+          left=unknown
+          while :; do
+            parsed=$(gh api rate_limit --jq '
+              .resources.core | "\(.remaining) \(.reset)"' 2>/dev/null || printf 'unknown 0')
+            set -- $parsed
+            left="${1:-unknown}"
+            reset="${2:-0}"
+            if [[ "$left" =~ ^[0-9]+$ ]] && [ "$left" -ge "$MIN_REMAINING" ]; then
+              echo "GITHUB_INSTALLATION_BUDGET_READY:remaining=${left}"
+              exit 0
+            fi
+            now=$(date +%s)
+            if [ "$now" -ge "$deadline" ]; then
+              echo "::error::GITHUB_INSTALLATION_BUDGET_UNAVAILABLE:remaining=${left}"
+              echo "GITHUB_INSTALLATION_BUDGET_UNAVAILABLE:remaining=${left} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            wait_seconds=20
+            if [[ "$reset" =~ ^[0-9]+$ ]] && [ "$reset" -gt "$now" ]; then
+              until_reset=$(( reset - now ))
+              if [ "$until_reset" -lt "$wait_seconds" ]; then
+                wait_seconds=$(( until_reset > 5 ? until_reset : 5 ))
+              fi
+              [ "$wait_seconds" -le 60 ] || wait_seconds=60
+            fi
+            sleep "$wait_seconds"
+          done
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:

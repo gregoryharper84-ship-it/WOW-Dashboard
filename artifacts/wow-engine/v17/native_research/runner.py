@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -674,7 +674,11 @@ def soccer_results_research_after_forward(db: Any, forward: Mapping[str, Any], *
         try:
             subs = fetch_submissions(fetcher, intake_issues)
             intake = {"accepted": len(subs["accepted"]), "rejected": subs["rejected"][:50]}
-            blockers.extend(blockers_from_submissions(subs["accepted"]))
+            # The dedicated NBA maintenance hook owns these two stable task identities.
+            blockers.extend(blockers_from_submissions([
+                item for item in subs["accepted"]
+                if not _nba_personnel_submission(item["submission"])
+            ]))
         except FetchBlocked as exc:
             intake = {"accepted": 0, "rejected": [], "code": exc.code}
     if not blockers:
@@ -706,8 +710,18 @@ def nba_lineup_source_bound(event_api: Any) -> bool:
         getattr(event_api, NBA_LINEUP_SOURCE_AUTHORIZED_ATTR, False) is True
 
 
+def _nba_personnel_submission(sub: Mapping[str, Any]) -> bool:
+    """Recognize the existing canonical NBA personnel lane, never a new task."""
+    return (str(sub.get("sport", "")).strip().upper() == "NBA"
+            and not sub.get("league") and not sub.get("candidate_id")
+            and sub.get("market_route") == "NBA:TEAM_EVENT:OUTRIGHT_WINNER"
+            and sub.get("specialist_id") == "NBA_GAME_WIN_PROBABILITY_EXPERT_V1"
+            and sub.get("blocker_code") in NBA_LINEUP_BLOCKERS)
+
+
 def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now: datetime | None = None,
-                                          fetcher: NativeFetcher | None = None) -> dict[str, Any]:
+                                          fetcher: NativeFetcher | None = None,
+                                          intake_issues: Sequence[int] | None = None) -> dict[str, Any]:
     """Maintenance hook: until the NBA producer declares an authorized lineup
     source, research free, rights-usable sources for the two pieces of evidence
     it must supply (a current injury report and a confirmed starting rotation).
@@ -732,8 +746,39 @@ def nba_lineup_research_after_maintenance(db: Any, *, event_api: Any = None, now
         context={"producer": NBA_LINEUP_PRODUCER, "producer_present": producer_present,
                  "hydration_blocker": "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"})
         for code in NBA_LINEUP_BLOCKERS]
-    receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now,
-                                  fetcher=fetcher or NativeFetcher(deadline_s=60))
+    from .intake import DEFAULT_INTAKE_ISSUES, fetch_submissions
+
+    fetcher = fetcher or NativeFetcher(deadline_s=60)
+    if intake_issues is None:
+        intake_issues = DEFAULT_INTAKE_ISSUES
+    intake: dict[str, Any] = {"accepted": 0, "rejected": []}
+    if intake_issues:
+        try:
+            subs = fetch_submissions(fetcher, intake_issues)
+            accepted = [item for item in subs["accepted"]
+                        if _nba_personnel_submission(item["submission"])
+                        and item["submission"].get("season") == season]
+            intake = {"accepted": len(accepted), "rejected": subs["rejected"][:50]}
+            leads: dict[str, dict[str, SourceCandidate]] = {}
+            for item in accepted:
+                sub = item["submission"]
+                by_id = leads.setdefault(sub["blocker_code"], {})
+                for lead in sub["leads"]:
+                    by_id.setdefault(lead.source_id, lead)
+            # Preserve the canonical producer context and task identity; only
+            # distinct reported sources change the existing evidence fingerprint.
+            blockers = [replace(b, leads=tuple(
+                lead for _, lead in sorted(leads.get(b.blocker_code, {}).items())))
+                for b in blockers]
+        except FetchBlocked as exc:
+            # An unavailable intake is not evidence that previously seen leads vanished.
+            # Preserve the existing tasks and their evidence fingerprints until recovery.
+            return {"status": "FAILED", "producer": NBA_LINEUP_PRODUCER,
+                    "producer_present": producer_present, "lineup_source_authorized": False,
+                    "tasks": [], "intake": {"accepted": 0, "rejected": [], "code": exc.code},
+                    "spend_usd": 0, **INERT}
+    receipt = run_native_research(SupabaseResearchStore(db), blockers, now=now, fetcher=fetcher)
+    receipt["intake"] = intake
     receipt["producer"] = NBA_LINEUP_PRODUCER
     receipt["producer_present"] = producer_present
     receipt["lineup_source_authorized"] = False

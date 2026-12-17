@@ -38,7 +38,7 @@ class MissingTable(Exception):
 class Query:
     def __init__(self, db, table):
         self.db, self.table, self.filters, self.op, self.payload = db, table, [], "select", None
-        self._order, self._limit, self._range = [], None, None
+        self._order, self._limit, self._range, self._in = [], None, None, 0
 
     def select(self, *_):
         return self
@@ -57,6 +57,7 @@ class Query:
 
     def in_(self, k, values):
         values = set(values)
+        self._in = len(values)
         self.filters.append(lambda r: r.get(k) in values)
         return self
 
@@ -80,8 +81,16 @@ class Query:
         if self.table in self.db.missing:
             raise MissingTable("relation does not exist")
         if self.op == "insert":
-            self.db.insert(self.table, self.payload)
-            return type("R", (), {"data": [self.payload]})()
+            payload = self.payload if isinstance(self.payload, list) else [self.payload]
+            before = {name: list(rows) for name, rows in self.db.tables.items()}
+            self.db.inserts[self.table] = self.db.inserts.get(self.table, 0) + 1
+            try:
+                for row in payload:
+                    self.db.insert(self.table, row)
+            except Exception:
+                self.db.tables.update(before)  # one statement: all rows or none
+                raise
+            return type("R", (), {"data": payload})()
         rows = [r for r in self.db.rows(self.table) if all(f(r) for f in self.filters)]
         for key, desc in reversed(self._order):
             rows.sort(key=lambda r: str(r.get(key)), reverse=desc)
@@ -89,6 +98,8 @@ class Query:
             rows = rows[self._range[0]:self._range[1] + 1]
         if self._limit is not None:
             rows = rows[:self._limit]
+        rows = rows[:self.db.max_rows]  # PostgREST caps every response, whatever limit was asked for
+        self.db.largest_in = max(self.db.largest_in, self._in)
         return type("R", (), {"data": copy.deepcopy(rows)})()
 
 
@@ -101,6 +112,9 @@ class FakeDB:
                        "wow_d1_candidate_artifacts": [], "wow_ncaaf_training_games": []}
         self.missing = set()
         self.seq = 0
+        self.max_rows = 1000
+        self.largest_in = 0
+        self.inserts = {}
 
     def table(self, name):
         return Query(self, name)
@@ -154,6 +168,7 @@ class FakeDB:
                 continue
             p = c["probabilities"]
             out.append({"registration_id": reg_id, "official_event_id": event_id, "outcome": s["outcome"],
+                        "capture_id": c["capture_id"],
                         "probabilities": p, "outcome_probability": p[s["outcome"]],
                         "brier": ((p["HOME"] - (s["outcome"] == "HOME")) ** 2 if reg["outcome_space"] == "BINARY_HOME_AWAY"
                                   else sum((v - (k == s["outcome"])) ** 2 for k, v in p.items())),
@@ -547,6 +562,37 @@ def test_soccer_hook_isolates_each_league(monkeypatch):
     assert others and all(v["status"] in ("BLOCKED", "FAILED") for v in others.values())
 
 
+def test_soccer_hook_reports_typed_overlay_status_per_league(monkeypatch):
+    import json
+    from v17 import soccer_football_data_overlay as fd
+
+    def fetch(self, code, season):
+        return soccer_season() if season == "2026-27" else []
+
+    calls = []
+
+    def loader(league, year, openfootball):
+        calls.append((league, year))
+        if league == "EPL":
+            return {("1", "alpha fc", "beta fc"): {"score": None}}, "FOOTBALL_DATA_OVERLAY_LOADED"
+        return {}, "FOOTBALL_DATA_HTTP_403"
+
+    monkeypatch.setenv(fd.TOKEN_ENV, "secret-token-value")
+    monkeypatch.setattr(SoccerOpenFootballAdapter, "_fetch_season", fetch)
+    monkeypatch.setattr(fd, "load_overlay", loader)
+    real_run = fe.run_forward_evidence
+    monkeypatch.setattr(fe, "run_forward_evidence", lambda db_, adapter: real_run(db_, adapter, now=SOCCER_NOW))
+    out = soccer_forward_evidence_after_maintenance(soccer_db())
+    assert calls, "the overlay must be consulted"
+    epl = out["leagues"]["EPL"]["football_data_overlay"]
+    assert epl == {"2026-27": {"status": "FOOTBALL_DATA_OVERLAY_LOADED", "paired_matches": 1}}
+    # Leagues that stop before loading context (no registered candidate here) report no overlay attempt.
+    others = [v["football_data_overlay"] for k, v in out["leagues"].items() if k != "EPL"]
+    assert others and all(o == {} for o in others)
+    assert "secret-token-value" not in json.dumps(out)
+    assert out["can_execute"] is False
+
+
 def test_soccer_untimed_placeholder_fixture_is_blocked_not_captured():
     # OpenFootball lists future rounds with one placeholder date and no time;
     # the real kickoff can be days earlier, so no pregame anchor is provable.
@@ -582,7 +628,7 @@ def test_soccer_stale_source_results_block_only_affected_teams():
 import sys as _sys
 
 _sys.path.insert(0, str(Path(__file__).parent))
-import test_v17_nhl_fitted_specialist as nhlt  # noqa: E402
+import _v17_nhl_fitted_fixtures as nhlt  # noqa: E402
 import v17.nhl_fitted_specialist as nhl_mod  # noqa: E402
 from v17.forward_evidence_adapters import NHLRegularSeasonAdapter  # noqa: E402
 
@@ -758,6 +804,101 @@ def test_ncaab_history_source_failure_is_typed():
     receipt = fe.run_forward_evidence(ncaab_db(), NCAABResultFormAdapter(fetch_schedule=ncaab_schedule, fetch_games=boom),
                                       now=NCAAB_NOW)
     assert receipt["status"] == "BLOCKED" and receipt["code"] == "NCAAB_SPORTSDATAVERSE_HTTP_FAILED"
+
+
+def _many_captures(db, games, *, copies=1):
+    """Seed `games` pregame captures, oldest first, `copies` inputs per game."""
+    reg = db.tables[fe.REGISTRATION_TABLE][0]["registration_id"]
+    db.tables[fe.CAPTURE_TABLE].clear()
+    finals = []
+    for i in range(games):
+        start = NCAAB_TIP + timedelta(minutes=10 * i)
+        for copy_no in range(copies):
+            db.tables[fe.CAPTURE_TABLE].append({
+                "capture_id": f"{copy_no:04d}-{i:06d}", "registration_id": reg, "official_event_id": f"5{i:08d}",
+                "event_start_time_utc": start.isoformat(), "feature_payload_sha256": f"{i}-{copy_no}",
+                "created_at": (start - timedelta(hours=9 - copy_no)).isoformat(),
+                "probabilities": {"HOME": 0.6, "AWAY": 0.4}})
+        finals.append({"game_id": f"5{i:08d}", "event_start": start, "home_team_id": "2250", "away_team_id": "2",
+                       "home_score": 70, "away_score": 60, "home": {}, "away": {}})
+    return finals
+
+
+@pytest.mark.parametrize("games,copies", [(1000, 1), (1001, 1), (700, 3)])
+def test_every_started_game_settles_and_grades_past_the_1000_row_response_cap(games, copies):
+    # Production 2026-12-06 to 12-15: NCAAB passed 1,000 captures, the read
+    # returned the first 1,000 only, and newer games were never settled.
+    db = ncaab_db()
+    adapter = NCAABResultFormAdapter(fetch_schedule=ncaab_schedule, fetch_games=lambda seasons: ncaab_games())
+    fe.run_forward_evidence(db, adapter, now=NCAAB_NOW)
+    finals = _many_captures(db, games, copies=copies)
+    later = finals[-1]["event_start"] + timedelta(hours=5)
+    db.clock = lambda: later
+    settler = NCAABResultFormAdapter(fetch_schedule=ncaab_schedule, fetch_games=lambda seasons: finals)
+
+    receipt = fe.run_forward_evidence(db, settler, now=later, capture=False)
+
+    assert receipt["status"] == "FORWARD_EVIDENCE_UPDATED", receipt
+    assert receipt["settled"] == games and receipt["settlement_blocked_by_code"] == {}
+    card = receipt["scorecard"]
+    assert (card["capture_rows"], card["captured_events"], card["graded_n"]) == (games * copies, games, games)
+    again = fe.run_forward_evidence(db, settler, now=later, capture=False)
+    assert again["settled"] == 0 and again["settlement_blocked_by_code"] == {}
+    assert db.largest_in <= 200  # event ids travel in the URL
+    # The job has 180 s and uses about 135 s, so a backlog must not cost a call per game.
+    assert db.inserts[fe.SETTLEMENT_TABLE] == -(-games // 100)
+
+
+def test_one_rejected_settlement_does_not_cost_the_rest_of_its_batch(monkeypatch):
+    db = ncaab_db()
+    adapter = NCAABResultFormAdapter(fetch_schedule=ncaab_schedule, fetch_games=lambda seasons: ncaab_games())
+    fe.run_forward_evidence(db, adapter, now=NCAAB_NOW)
+    finals = _many_captures(db, 5)
+    later = finals[-1]["event_start"] + timedelta(hours=5)
+    db.clock = lambda: later
+    real_insert = db.insert
+
+    def insert(name, row):
+        if name == fe.SETTLEMENT_TABLE and row["official_event_id"] == "500000002":
+            raise DuplicateError("duplicate key")
+        if name == fe.SETTLEMENT_TABLE and row["official_event_id"] == "500000003":
+            raise RuntimeError("rejected")
+        real_insert(name, row)
+
+    monkeypatch.setattr(db, "insert", insert)
+    settler = NCAABResultFormAdapter(fetch_schedule=ncaab_schedule, fetch_games=lambda seasons: finals)
+    receipt = fe.run_forward_evidence(db, settler, now=later, capture=False)
+    assert receipt["settled"] == 3 and len(db.tables[fe.SETTLEMENT_TABLE]) == 3
+    assert receipt["settlement_blocked_by_code"] == {
+        "FORWARD_EVIDENCE_SETTLEMENT_DUPLICATE": 1, "FORWARD_EVIDENCE_SETTLEMENT_WRITE_FAILED": 1}
+
+
+@pytest.mark.parametrize("cap", [1, 7])
+def test_a_lower_server_cap_still_reads_every_row(cap):
+    db = ncaab_db()
+    adapter = NCAABResultFormAdapter(fetch_schedule=ncaab_schedule, fetch_games=lambda seasons: ncaab_games())
+    fe.run_forward_evidence(db, adapter, now=NCAAB_NOW)
+    _many_captures(db, 20)
+    db.max_rows = cap
+    reg = db.tables[fe.REGISTRATION_TABLE][0]
+    assert fe.scorecard(db, reg)["capture_rows"] == 20
+
+
+def test_unreadable_or_stalled_pages_fail_typed():
+    class Stuck:
+        def __getattr__(self, _name):
+            return lambda *a, **k: self
+
+        def execute(self):
+            self.reads += 1
+            assert self.reads < 5, "a stuck page must not loop"
+            return type("R", (), {"data": self.rows})()
+
+    for rows in ([{"capture_id": "a"}], [{"other": 1}]):
+        stuck = Stuck()
+        stuck.rows, stuck.reads = rows, 0
+        with pytest.raises(fe.ForwardEvidenceBlocked, match="FORWARD_EVIDENCE_PAGE_CURSOR_INVALID"):
+            fe._read_all(lambda: stuck)
 
 
 def test_ncaab_season_naming():

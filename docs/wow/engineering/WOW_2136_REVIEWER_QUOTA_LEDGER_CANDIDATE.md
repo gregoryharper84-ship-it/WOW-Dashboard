@@ -33,6 +33,8 @@ by itself, enable paid inference.
 | File | Role |
 | --- | --- |
 | `artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql` | Schema: default-deny schema, 3 roles (owner/controller/auditor), reservation state machine, append-only audit |
+| `artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql` | B2 delta: per-attempt `input_tokens`/`output_tokens`/`usage_attempt`, per-window token totals, `fn_complete_with_usage` |
+| `artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql` | 2026-12-04 accounting fix: `reserved_count` = outstanding (`state = RESERVED`), `consumed_count` = spent, admission judges their sum; reconciles existing windows |
 | `artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py` | Python ledger client: reserve / consume-before-transport / quarantine / recover-unsent / reconcile |
 | `artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py` | Real ephemeral-PostgreSQL regressions (contract, concurrency, crash-recovery, expiration, late-response, authorization) |
 | `.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml` | CI lane: ephemeral `postgres:17.6`, `psycopg[binary]==3.2.10`, `pytest==8.4.2`, OIDC-backed evidence, fails the job if any mandatory test is skipped |
@@ -118,7 +120,15 @@ applied, and `WOW_REVIEWER_QUOTA_TEST_DSN` pointing at it:
 
 ```bash
 python -m pip install 'psycopg[binary]==3.2.10' 'pytest==8.4.2'
-psql "$DSN" -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+# Apply all three, in filename order. Every one is required: applying only the
+# first (or the first two) leaves the ledger's counters and admission gate at
+# their previous definitions. The 20261204 file is the one that makes
+# reserved_count mean "outstanding", consumed_count mean "spent", and admits a
+# call only while reserved_count + consumed_count is under limit_count. It also
+# reconciles existing windows to the reservations they actually hold.
+psql "$DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+psql "$DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql
+psql "$DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql
 WOW_REVIEWER_QUOTA_TEST_DSN="$DSN" python -m pytest -q \
   artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py
 ```

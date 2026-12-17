@@ -36,6 +36,14 @@ Changes to `.github/**`, reviewer decision behavior, secret/permission boundarie
 ### Category interaction
 A change to probability logic, model artifacts, calibration or thresholds may also be protected engineering, but **model activation is a separate gate**, below. Engineering admission does not authorize probability publication.
 
+### Source proposals, synchronization, and mutation authority (owner-directed Dec 7, 2026)
+
+- Diagnosis, read-only evidence, isolated patch preparation/testing, and QA/release verification never require a source-writer lease.
+- The authenticated repository owner may explicitly authorize an isolated source proposal: create a previously nonexistent, uniquely named candidate branch from a verified protected-main SHA, publish only the scoped proposal on that branch using exact expected-head checks, and open a PR. This is source submission, not Engineering App admission, security clearance, protected acceptance, merge authority, or production authorization. No additional credentials or autonomous writer permissions are granted. Stop on branch collision, unexpected head, or ambiguous identity; no force push, shared-branch edit, or direct main write. Preserve one concurrent engineering execution.
+- Existing shared/provider-owned branches and autonomous implementation mutations retain the existing authenticated single-writer/epoch fencing, conflict checks and atomic eligible claim/reclaim through the existing Conductor. Do not self-grant a lease, infer authority from an empty row, or weaken the durable mutation boundary. Owner-source proposals do not alter these requirements.
+- Existing PR synchronization is a separate operation: use the protected-main keep-current workflow, authenticated owner or existing controller with genuine exact-head evidence, compare-and-set expected head, one update-branch request, conflict/identity/ancestry readback, and fresh CI/QA/Release on the new head. Never opt a protected change into ordinary auto-merge merely to synchronize it.
+- Every proposal, including this governance change, retains applicable protected-change acceptance, actual required checks, authentic distinct QA/Release evidence, substantive security REJECT handling, and production readback. No automatic release from proposal creation. Keep V17 terminal authority and `can_execute=false` unchanged.
+
 ## 3. Current GitHub release policy — live checks, not a frozen count
 
 The original three native regressions are `WOW required-three regression`, `WOW governed probability backend`, and `WOW additional required regression`. **They are not necessarily the entire required check set.** Historical review chains and obsolete three-check snapshots must not become new merge blockers or waive current checks.

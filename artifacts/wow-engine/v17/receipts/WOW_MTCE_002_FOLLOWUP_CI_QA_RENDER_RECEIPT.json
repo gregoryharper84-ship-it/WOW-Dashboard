@@ -1,0 +1,63 @@
+{
+  "kind": "WOW_MTCE_002_FOLLOWUP_CI_QA_RENDER_RECEIPT",
+  "tip_sha": "0d885f603e47072a4d61fce763a849a6f54caca6",
+  "pr": 3039,
+  "probed_at_utc": "2026-12-05T23:01:16.715693+00:00",
+  "can_execute": false,
+  "merge_performed": false,
+  "ci": {
+    "actions": "27 pass / 3 skipping / 0 fail",
+    "mergeStateStatus": "CLEAN",
+    "isDraft": false
+  },
+  "independent_qa": {
+    "hold_check_run_id": 145859245998,
+    "hold_head_sha": "6387c40605a5aa33052c05eddfa149f85ff2b876",
+    "finding": "QA_REVIEW_EXECUTION_FAILED:capture",
+    "meaning": "wow-v17-independent-qa-check capture step failed; terminal decision stamped HOLD",
+    "current_tip_qa_check_runs": 0,
+    "workflow_dispatch_attempt": {
+      "result": "HTTP_403_Resource_not_accessible_by_integration",
+      "actor": "cursor[bot]",
+      "inputs": {
+        "pr_number": "3039",
+        "head_sha": "0d885f603e47072a4d61fce763a849a6f54caca6"
+      }
+    },
+    "minimal_fix_on_branch": "NOT_APPLICABLE_capture_is_exact_head_evidence_tooling_not_tip_diff",
+    "status": "HOLD_ON_SUPERSEDED_TIP_REQUIRES_OWNER_RERUN_ON_CURRENT_TIP"
+  },
+  "render_env_grant": {
+    "attempted": true,
+    "key": "WOW_NBA_SCOREBOARD_CAPTURE_AUTHORIZED",
+    "value_set_to": "true",
+    "services": {
+      "web": {
+        "id": "srv-da7sa9gu01pc73brt80g",
+        "deploy_id": "dep-dca9djou01pc73cc5abg",
+        "deploy_status": "live",
+        "commit": "84c42ec170984d2365e15266468e11625a18f39f"
+      },
+      "worker": {
+        "id": "srv-dapkbc0473hc73c1978g",
+        "deploy_id": "dep-dca9dk0jo6nc73ak0dj0",
+        "deploy_status": "live",
+        "commit": "84c42ec170984d2365e15266468e11625a18f39f"
+      }
+    },
+    "secret_values_printed": false,
+    "health_probe": {
+      "http": 200,
+      "deployed_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+      "can_execute": false,
+      "nba_readiness_blockers_observed": [
+        "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+        "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE"
+      ],
+      "note": "team_event_bridge_health hardcodes NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE whenever NBA is registered; /health cannot clear that blocker even after env grant. No NBA_HYDRATION_INSTALL_FAILED in Render app logs after deploy."
+    }
+  },
+  "statistical_certification_claimed": false,
+  "authentic_nba_prop_snapshot": false,
+  "receipt_sha256": "4fe24686bf17d3bda843554f8f8ccd0722fa915a60e2e58528eb82ef93220b8d"
+}

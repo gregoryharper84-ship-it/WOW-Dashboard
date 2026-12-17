@@ -269,6 +269,27 @@
       "change_class": "B",
       "can_execute": false,
       "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 2749,
+      "severity": "P0",
+      "priority_rank": 9,
+      "execution_lane": "RAPID",
+      "rapid_stream": "NEWS_RESTORE",
+      "lease_group": "P0_NEWS_RESTORE",
+      "conflict_keys": [
+        "SPORT_DISCOVERY",
+        "ACQUISITION",
+        "NEWS_RESEARCH",
+        "NEWS_TO_MODEL",
+        "NBA_PREGAME_FEATURES",
+        "NHL_PREGAME_FEATURES",
+        "NCAAF_TEAM_STATE"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
     }
   ],
   "acceleration": []

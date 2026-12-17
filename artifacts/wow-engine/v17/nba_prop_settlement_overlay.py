@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping
 import httpx
 
 from v17 import nba_official_source_rights as source_rights
+from v17 import nba_propline_final_settlement as propline
 import v17.prop_exact_route_settlement as settlement
 import v17.prop_exact_route_settlement_scope_guard as scope_guard
 from v17.nba_points_official_history import BOX_BASE, HEADERS as NBA_CDN_HEADERS
@@ -59,6 +60,41 @@ def nba_final_boxscore_ready() -> bool:
     return source_rights.nba_official_source_ready(FINAL_BOXSCORE_PURPOSE) is True
 
 
+def nba_settlement_route_ready(key: tuple[str, str]) -> bool:
+    return key in NBA_SUPPORTED and (
+        nba_final_boxscore_ready() or (key == ("NBA", "PRA") and propline.ready())
+    )
+
+
+def propline_batch(*, http_get: Callable[..., Any]) -> propline.Batch | None:
+    return propline.Batch(http_get=http_get) if propline.ready() else None
+
+
+def hydrate_propline_snapshots(db: Any, pending: list[dict[str, Any]],
+                              snapshot_map: dict[str, dict[str, Any]]) -> None:
+    """Read full pregame clearance only for PRA when the alternate is approved."""
+    if not propline.ready():
+        return
+    ids = list(dict.fromkeys(str(row["source_snapshot_id"]) for row in pending
+                           if route_key(row.get("sport"), row.get("stat_type")) == ("NBA", "PRA")
+                           and row.get("source_snapshot_id")))
+    for chunk in settlement._chunks(ids):
+        rows = settlement._paginate(
+            "wow_prop_evidence_snapshots.select_propline_final_settlement_identity",
+            lambda chunk=chunk: db.table("wow_prop_evidence_snapshots")
+            .select("source_snapshot_id,event_id,event_start_time,sport,player,stat_type,line,"
+                    "role_status,opportunity_ledger,captured_at,hydration_status,blockers,can_execute")
+            .in_("source_snapshot_id", chunk),
+        )
+        snapshot_map.update({str(row["source_snapshot_id"]): row for row in rows
+                             if row.get("source_snapshot_id") in chunk})
+
+
+def settle_propline_pra(prediction: Mapping[str, Any], snapshot: Mapping[str, Any],
+                        *, batch: propline.Batch, now: datetime) -> dict[str, Any]:
+    return batch.grade(prediction, snapshot, now=now, settlement_result=settlement._settlement_result)
+
+
 def nba_final_boxscore_rights_hold() -> dict[str, Any]:
     return {
         "status": "OFFICIAL_SOURCE_UNAVAILABLE",
@@ -76,6 +112,8 @@ def _final_boxscore_url_allowed(url: str) -> bool:
 
 def nba_final_boxscore_outcome_allowed(snapshot: Mapping[str, Any], outcome: Mapping[str, Any]) -> bool:
     """Revalidate current permission and the exact endpoint before durable writes."""
+    if outcome.get("settlement_source") == propline.source_url(snapshot):
+        return propline.outcome_allowed(snapshot, outcome)
     role = snapshot.get("role_status")
     game_id = str(role.get("official_game_id") or "").strip() if isinstance(role, Mapping) else ""
     if not _GAME_ID_RE.fullmatch(game_id):
@@ -86,6 +124,8 @@ def nba_final_boxscore_outcome_allowed(snapshot: Mapping[str, Any], outcome: Map
 
 def _route_status(key: tuple[str, str]) -> tuple[str, str | None, str | None]:
     if key in NBA_SUPPORTED:
+        if key == ("NBA", "PRA") and propline.ready():
+            return settlement.SETTLEMENT_READY, propline.SOURCE, None
         if not nba_final_boxscore_ready():
             return "OFFICIAL_SOURCE_UNAVAILABLE", None, NBA_SOURCE_RIGHTS_BLOCKER
         return settlement.SETTLEMENT_READY, OFFICIAL_SOURCE, None
@@ -95,8 +135,8 @@ def _route_status(key: tuple[str, str]) -> tuple[str, str | None, str | None]:
 def _extract_players(game: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
     """Return both teams' player rows, or None when either roster is missing or empty.
 
-    Absence from the roster settles as a permanent DNP void, so that rule may only
-    be applied to a final boxscore that lists both teams' players.
+    Both rosters must be present; an absent player is unresolved, not proof of
+    nonparticipation. Only an explicit matched player row can establish DNP.
     """
     players: list[Mapping[str, Any]] = []
     for side in ("homeTeam", "awayTeam"):
@@ -194,14 +234,8 @@ def settle_nba_scalar(
     matches = [p for p in players if str(p.get("personId") or "").strip() == player_id]
     if not matches:
         return {
-            "status": "SETTLED_VOID_DNP",
-            "outcome": settlement._settlement_result(
-                prediction=prediction,
-                actual_stat=None,
-                source=url,
-                now=now,
-                void_reason="PLAYER_DNP",
-            ),
+            "status": "IDENTITY_UNRESOLVED",
+            "blocker": "NBA_FINAL_BOXSCORE_PLAYER_MISSING",
             "can_execute": False,
         }
     if len(matches) != 1:
@@ -212,7 +246,27 @@ def settle_nba_scalar(
         }
 
     player_row = matches[0]
-    if str(player_row.get("played") or "").strip() == "0":
+    played = player_row.get("played")
+    # The official feed may encode its 0/1 flag as a string or an integer.
+    # Do not turn missing, boolean or malformed flags into participation proof.
+    flag = str(played).strip() if type(played) in (str, int) else None
+    if flag not in ("0", "1"):
+        return {
+            "status": "OFFICIAL_SOURCE_INVALID",
+            "blocker": "NBA_FINAL_BOXSCORE_PARTICIPATION_UNVERIFIED",
+            "can_execute": False,
+        }
+    if flag == "0":
+        stats = player_row.get("statistics")
+        # A DNP flag with positive or invalid P/R/A counts is contradictory.
+        if isinstance(stats, Mapping):
+            for column in NBA_STAT_COMPONENTS["PRA"]:
+                if column in stats and _non_negative_int(stats[column]) != 0:
+                    return {
+                        "status": "OFFICIAL_SOURCE_INVALID",
+                        "blocker": "NBA_FINAL_BOXSCORE_PARTICIPATION_CONFLICT",
+                        "can_execute": False,
+                    }
         return {
             "status": "SETTLED_VOID_DNP",
             "outcome": settlement._settlement_result(
@@ -271,8 +325,7 @@ def run_exact_route_settlement(
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     requested_routes = settlement._parse_routes(req.routes)
     supported_requested = set(requested_routes) & set(settlement.SUPPORTED_SETTLEMENT_ROUTES)
-    if not nba_final_boxscore_ready():
-        supported_requested.difference_update(NBA_SUPPORTED)
+    supported_requested.difference_update(key for key in NBA_SUPPORTED if not nba_settlement_route_ready(key))
     predictions = scope_guard._eligible_forward_predictions(
         db,
         requested_routes=supported_requested,
@@ -290,6 +343,10 @@ def run_exact_route_settlement(
         if row.get("source_snapshot_id")
     ]
     snapshot_map = settlement._snapshots(db, snapshot_ids) if snapshot_ids else {}
+
+    batch = propline_batch(http_get=http_get)
+    if batch is not None:
+        hydrate_propline_snapshots(db, pending, snapshot_map)
 
     nfl_supported = getattr(settlement, "NFL_SUPPORTED", frozenset())
     settle_nfl_fn = getattr(settlement, "settle_nfl_scalar", None)
@@ -322,6 +379,8 @@ def run_exact_route_settlement(
             result = settle_nfl_fn(
                 prediction, snapshot, http_get=http_get, now=now
             )
+        elif key == ("NBA", "PRA") and batch is not None:
+            result = settle_propline_pra(prediction, snapshot, batch=batch, now=now)
         elif key in NBA_SUPPORTED:
             result = settle_nba_scalar(
                 prediction, snapshot, http_get=http_get, now=now

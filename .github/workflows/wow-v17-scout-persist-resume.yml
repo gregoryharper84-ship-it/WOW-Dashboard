@@ -23,6 +23,11 @@ concurrency:
 jobs:
   resume-persistence:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # Read-only identity only (branch policy: main). Artifact and run reads
+    # below use a read-only App token, which draws on the App installation
+    # allowance instead of the GITHUB_TOKEN allowance CodeQL and attestation
+    # need; the persistence dispatch keeps the built-in Actions token.
+    environment: wow-qa
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -34,10 +39,31 @@ jobs:
       SCOUT_PERSIST_LOSSLESS_RECOVERY_EPOCH: "2026-10-03T04:44:53Z"
       SCOUT_PERSIST_RECOVERY_MAX_PAGES: "20"
     steps:
+      # A local composite action is resolved from the workspace, so fetch
+      # protected main before minting. This job runs no repository code.
+      - name: Checkout protected main for the read-only token action
+        # Token plumbing only: a checkout failure must not publish a failing
+        # check on protected main. The mint then falls back to github.token.
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Mint read-only App token for source reads
+        continue-on-error: true
+        id: read_token
+        uses: ./.github/actions/wow-readonly-token
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          app-private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+
       - name: Resolve completed Multi-Scout source run
         continue-on-error: true
         id: source
         shell: bash
+        env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
         run: |
           set -euo pipefail
           source_run_id=""
@@ -55,7 +81,7 @@ jobs:
           # writer runs retain the source id in their display title, so recover
           # the oldest unreceipted source before considering newer fallbacks.
           resolve_oldest_cancelled_without_receipt() {
-            local tmp page page_json count oldest_created source_id receipt_count discovery_count
+            local tmp page page_json count oldest_created source_id receipt_count discovery_count source_run_status
             tmp=$(mktemp)
             page=1
 
@@ -106,7 +132,12 @@ jobs:
                     return 2
                   fi
                   if ! discovery_job_state=$(printf '%s' "$source_jobs" | jq -er '
-                    if (.jobs | type) != "array"
+                    if (.jobs | type) == "array"
+                       and (.total_count | type) == "number"
+                       and .total_count == 0
+                       and (.jobs | length) == 0
+                    then "NEVER_STARTED"
+                    elif (.jobs | type) != "array"
                        or (.total_count | type) != "number"
                        or .total_count != (.jobs | length)
                     then "UNVERIFIED"
@@ -118,6 +149,26 @@ jobs:
                     end
                   '); then
                     echo "SCOUT_DISCOVERY_ARTIFACT_UNOBTAINABLE source_run_id=${source_id} provenance=discovery_jobs_invalid recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
+                    return 2
+                  fi
+                  # A source run with a provably empty job inventory never
+                  # started a job, so it never produced discovery bytes. That is
+                  # authenticated by a consistent total_count of zero plus an
+                  # empty job array. Every other non-SKIPPED state still holds
+                  # below; only the terminal never-started state is exempt.
+                  if [ "$discovery_job_state" = "NEVER_STARTED" ]; then
+                    # An empty inventory is only final once the source run is
+                    # terminal: a manual dispatch can name a run that is still
+                    # queued, and its jobs could appear later.
+                    if ! source_run_status=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${source_id}" --jq '.status'); then
+                      echo "SCOUT_SOURCE_NEVER_STARTED_UNVERIFIED source_run_id=${source_id} provenance=source_run_unreadable recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
+                      return 2
+                    fi
+                    if [ "$source_run_status" = "completed" ]; then
+                      echo "SCOUT_SOURCE_NEVER_STARTED source_run_id=${source_id} recovery_class=NOT_APPLICABLE" >> "$GITHUB_STEP_SUMMARY"
+                      continue
+                    fi
+                    echo "SCOUT_SOURCE_NEVER_STARTED_UNVERIFIED source_run_id=${source_id} provenance=source_run_not_terminal status=${source_run_status:-unknown} recovery_class=EVIDENCE_PENDING" >> "$GITHUB_STEP_SUMMARY"
                     return 2
                   fi
                   if [ "$discovery_job_state" != "SKIPPED" ]; then
@@ -234,6 +285,7 @@ jobs:
         if: steps.source.outputs.run_id != ''
         shell: bash
         env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
         run: |
           set -euo pipefail
@@ -251,6 +303,7 @@ jobs:
         id: baseline
         shell: bash
         env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
         run: |
           set -euo pipefail
@@ -271,6 +324,7 @@ jobs:
         if: steps.source.outputs.run_id != '' && steps.source.outputs.force_replay != 'true'
         shell: bash
         env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
         run: |
           set -euo pipefail
@@ -290,6 +344,7 @@ jobs:
         if: steps.source.outputs.run_id != '' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.present != 'true')
         shell: bash
         env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
           FORCE_REPLAY: ${{ steps.source.outputs.force_replay }}
         run: |
@@ -348,6 +403,7 @@ jobs:
         continue-on-error: true
         if: steps.writer.outputs.cooldown == 'true'
         env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
           RECENT_FAILED_RUN_ID: ${{ steps.writer.outputs.recent_failed_run_id }}
         run: |
@@ -358,6 +414,9 @@ jobs:
         if: steps.source.outputs.run_id != '' && (steps.source.outputs.force_replay == 'true' || steps.existing.outputs.present != 'true') && steps.writer.outputs.active != 'true' && steps.writer.outputs.replayed != 'true' && steps.writer.outputs.cooldown != 'true'
         shell: bash
         env:
+          # Dispatch is a write: it needs the built-in token's actions: write.
+          # A read-only installation token can never dispatch a workflow.
+          GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
         run: |
           set -euo pipefail
@@ -369,6 +428,7 @@ jobs:
         if: steps.source.outputs.run_id != '' && steps.writer.outputs.cooldown != 'true'
         shell: bash
         env:
+          GH_TOKEN: ${{ steps.read_token.outputs.actions-token || github.token }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
           BASELINE_COUNT: ${{ steps.baseline.outputs.count }}
           # Only a replay this run actually dispatched may demand a *new*

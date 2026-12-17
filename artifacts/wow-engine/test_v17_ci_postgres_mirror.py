@@ -1,6 +1,8 @@
 """Pin required PostgreSQL CI services to a working official image source.
 
 Incidents: #1388 and #1688. Public ECR returned toomanyrequests/Data limit exceeded.
+#1693: Docker Hub token 429; use an authenticated private GHCR mirror of the
+verified official PostgreSQL 16 OCI index (bootstrap run 49901486035).
 Only the distribution registry changes, not PostgreSQL major version,
 job matrices, test selection, authorization checks, or protected summaries.
 """
@@ -10,7 +12,14 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-OFFICIAL_IMAGE = "postgres:16"
+OFFICIAL_IMAGE = (
+    "ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@"
+    "sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811"
+)
+MIRROR_CREDENTIALS = {
+    "username": "${{ github.actor }}",
+    "password": "${{ secrets.GITHUB_TOKEN }}",
+}
 
 
 def test_all_required_postgres_services_use_verified_official_image():
@@ -65,6 +74,8 @@ def test_all_required_postgres_services_use_verified_official_image():
         for job in service_jobs:
             service = job["services"]["postgres"]
             assert service["image"] == OFFICIAL_IMAGE
+            assert service["credentials"] == MIRROR_CREDENTIALS
+            assert workflow["permissions"]["packages"] == "read"
             assert service["env"]["POSTGRES_USER"]
             assert service["env"]["POSTGRES_DB"]
             assert service["env"]["POSTGRES_PASSWORD"]

@@ -1,0 +1,97 @@
+{
+  "kind": "WOW_MTCE_002_MAIN_SYNC_RECEIPT",
+  "pr": 3039,
+  "incident": 433,
+  "can_execute": false,
+  "merge_performed": false,
+  "promotion_claimed": false,
+  "statistical_certification_claimed": false,
+  "probed_at_utc": "2026-12-07T16:20:00+00:00",
+  "handoff_comment_id": 7487718459,
+  "pre_sync": {
+    "head_sha": "3c370e7b03827b97af4e0d2972de5fa1c1b7e934",
+    "base_sha": "84c42ec170984d2365e15266468e11625a18f39f",
+    "mergeStateStatus": "BEHIND",
+    "ahead_by": 28,
+    "behind_by": 50,
+    "overlapping_file": ".github/workflows/wow-engine-verify.yml",
+    "independent_qa": "PASS",
+    "release_authority": "PASS"
+  },
+  "sync_action": {
+    "method": "git_merge_origin_main_into_pr_branch",
+    "not_used": [
+      "gh_pr_update_branch",
+      "force_push",
+      "direct_main_write",
+      "auto_merge"
+    ],
+    "merge_commit_sha": "e216299d36810577df9a92f72650a772bf1d8b4e",
+    "merged_main_sha": "2adc2b3ca1b7253beb1e1878596b697855b49389",
+    "conflict": false,
+    "workflow_overlap_resolved": "auto_ort_preserves_corpus_retrieve_step_and_main_checksPass_assertions",
+    "evidence_commit_sha": "31e0550052940fa6bea5f6a43a8818c517c0ae5b",
+    "tracker_tip_sha": "3db6b5389d8604b295bc0b93f2eebc5f830dcb28",
+    "final_merge_commit_sha": "ff5b50482ac4770b29c2b528dbadba57303fe8b6"
+  },
+  "local_exact_head_verification": {
+    "pytest": {
+      "files": [
+        "test_v17_universal_inhouse_trainer.py",
+        "test_v17_independent_certification_runner.py",
+        "test_v17_mtce_native_bridges.py",
+        "test_v17_nba_team_event_empirical_corpus_retrieve.py",
+        "test_v17_nba_team_event_identity_mapping.py",
+        "test_v17_nba_points_forward_capture_attempt.py"
+      ],
+      "result": "66 passed"
+    },
+    "corpus_retrieve": {
+      "status": "OK",
+      "dataset_sha256": "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e"
+    }
+  },
+  "validation_db_readback": {
+    "project_ref": "iczfhsmjrrafhvcpmqhr",
+    "training_rows": 649583,
+    "candidate_artifacts": 1726,
+    "research_screen_pass": 1072,
+    "cert_receipts": 4,
+    "d1_promoted": 0,
+    "d1_publishable": 0,
+    "challenger_proposals": 38,
+    "challenger_evaluations": 0
+  },
+  "render_live_main": {
+    "web_service": "srv-da7sa9gu01pc73brt80g",
+    "web_deploy_id": "dep-dcbcnkoae00c73f2bmo0",
+    "web_commit": "e8e9158f921aa9c5647db3cab23eaae339a021e2",
+    "web_status": "live",
+    "worker_service": "srv-dapkbc0473hc73c1978g",
+    "note": "Worker parity confirmed separately; backend remains main until authorized merge+deploy of #3039"
+  },
+  "remaining_blockers": [
+    "PR_NOT_MERGED_GOVERNED_ONLY",
+    "EXACT_HEAD_CI_REQUIRES_REVALIDATION_AFTER_SYNC",
+    "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING",
+    "NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT",
+    "CERT_COMPARISON_NO_APPROVED_POLICY",
+    "CHALLENGER_EVALUATION_LEDGER_EMPTY",
+    "NO_D1_PROMOTED_OR_PUBLISHABLE_MODELS"
+  ],
+  "next_required_actions": [
+    "Push synchronized tip and revalidate required CI + distinct Independent QA + Release Authority on new exact head",
+    "Owner Class C acceptance and authorized merge of #3039 only",
+    "Post-merge Render web+worker deploy verification; empirical certification remains separate"
+  ],
+  "re_sync": {
+    "reason": "main advanced with #3055 during first sync push",
+    "merged_main_sha": "2adc2b3ca1b7253beb1e1878596b697855b49389",
+    "merge_commit_sha": "ff5b50482ac4770b29c2b528dbadba57303fe8b6",
+    "conflict": false,
+    "behind_by_after": 0,
+    "ahead_by_after": 33,
+    "at_utc": "2026-12-07T16:24:23.162971+00:00"
+  },
+  "receipt_sha256": "03ec3483163ac887ff852007e815e241d212de57650dfb1ccd84656d58c88162"
+}

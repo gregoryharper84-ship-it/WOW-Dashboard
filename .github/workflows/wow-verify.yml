@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 # PR runs may supersede older PR runs. A push to protected main is authoritative
 # for the deploy gate and must always reach a terminal check conclusion;
@@ -41,7 +42,10 @@ jobs:
         working-directory: artifacts/flask-scoring-api
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_ci
           POSTGRES_PASSWORD: wow_ci
@@ -118,7 +122,10 @@ jobs:
         working-directory: artifacts/flask-scoring-api
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_ci
           POSTGRES_PASSWORD: wow_ci
@@ -187,7 +194,10 @@ jobs:
         working-directory: artifacts/flask-scoring-api
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_ci
           POSTGRES_PASSWORD: wow_ci
