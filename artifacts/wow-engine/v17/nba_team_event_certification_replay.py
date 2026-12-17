@@ -132,8 +132,16 @@ RAW_SOURCE_BINDING_INVENTORY_READY = "RAW_SOURCE_BINDINGS_LOADED"
 # Owner-set raw-byte replay cutover. Rows from this NBA release season forward
 # must pass raw verification; earlier seasons stay in the full replay corpus
 # but do not block the two source payload flags. Never derive this from
-# snapshot rows.
+# snapshot rows. The cutover and exact evaluated/excluded cohort are bound to
+# the release evidence digest included in replay_evidence_sha256.
 RAW_SOURCE_REPLAY_CUTOVER_SEASON = 2027
+RAW_SOURCE_REPLAY_SCOPE_POLICY = "EXPLICIT_CUTOVER_SEASON_V1"
+RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION = (
+    "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V1"
+)
+RAW_SOURCE_PROOF_NONE = "NO_RAW_SOURCE_PROOF"
+RAW_SOURCE_PROOF_PROSPECTIVE = "PROSPECTIVE_COHORT_PROOF"
+RAW_SOURCE_PROOF_HISTORICAL = "HISTORICAL_CORPUS_PROOF"
 REQUIRED_CANDIDATE_BINDING_KEYS = (
     "model_artifact_id",
     "model_artifact_version",
@@ -641,6 +649,27 @@ def _raw_source_row_matches(
     return True
 
 
+def _raw_source_cohort_sha256(rows: Iterable[Any]) -> str:
+    """Bind an exact game cohort without relying on row order or metadata."""
+    entries: list[list[str]] = []
+    for row in rows:
+        if isinstance(row, Mapping):
+            game_id = str(row.get("game_id") or "").strip()
+            season = row.get("season")
+            season_token = (
+                str(season) if type(season) is int else f"INVALID:{type(season).__name__}"
+            )
+        else:
+            game_id = ""
+            season_token = f"MALFORMED:{type(row).__name__}"
+        entries.append([game_id, season_token])
+    entries.sort()
+    encoded = json.dumps(
+        entries, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _verify_raw_source_snapshot_object(
     db: Any,
     snapshot: Mapping[str, Any],
@@ -703,14 +732,17 @@ def _verify_raw_source_evidence(
     """
     scope_min_season = RAW_SOURCE_REPLAY_CUTOVER_SEASON
     corpus_game_rows = list(games or [])
-    game_rows = [
-        game
-        for game in corpus_game_rows
-        if not isinstance(game, Mapping)
-        or type(game.get("season")) is not int
-        or game.get("season") >= scope_min_season
-    ]
-    out_of_scope = len(corpus_game_rows) - len(game_rows)
+
+    def _in_scope(game: Any) -> bool:
+        if not isinstance(game, Mapping):
+            return True
+        season = game.get("season")
+        return type(season) is not int or season >= scope_min_season
+
+    game_rows = [game for game in corpus_game_rows if _in_scope(game)]
+    excluded_rows = [game for game in corpus_game_rows if not _in_scope(game)]
+    full_corpus_rows = len(corpus_game_rows)
+    out_of_scope = len(excluded_rows)
     blocker_counts: dict[str, int] = {}
 
     def add(code: str, count: int = 1) -> None:
@@ -830,6 +862,9 @@ def _verify_raw_source_evidence(
         binding_by_game[game_id] = binding
 
     evaluated = len(game_rows)
+    scope_reconciliation_valid = full_corpus_rows == evaluated + out_of_scope
+    if not scope_reconciliation_valid:
+        add("RAW_SOURCE_COHORT_RECONCILIATION_FAILED")
     raw_verified = 0
     hash_verified = 0
     blocked_rows = 0
@@ -943,22 +978,60 @@ def _verify_raw_source_evidence(
             for code in sorted(set(row_blockers)):
                 add(code)
 
+    evaluated_cohort_sha256 = _raw_source_cohort_sha256(game_rows)
+    excluded_cohort_sha256 = _raw_source_cohort_sha256(excluded_rows)
     evidence_ready = bool(
         game_rows
         and len(set(game_ids)) == len(game_ids)
         and all(game_ids)
         and raw_verified == evaluated
         and hash_verified == evaluated
+        and scope_reconciliation_valid
         and not blocker_counts
     )
+    prospective_cohort_proven = bool(evidence_ready)
+    historical_corpus_proven = bool(
+        evidence_ready and full_corpus_rows > 0 and out_of_scope == 0
+    )
+    proof_kind = (
+        RAW_SOURCE_PROOF_HISTORICAL
+        if historical_corpus_proven
+        else RAW_SOURCE_PROOF_PROSPECTIVE
+        if prospective_cohort_proven
+        else RAW_SOURCE_PROOF_NONE
+    )
+    scope_evidence = {
+        "schema_version": RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION,
+        "scope_policy": RAW_SOURCE_REPLAY_SCOPE_POLICY,
+        "cutover_season": scope_min_season,
+        "full_corpus_game_rows": full_corpus_rows,
+        "evaluated_game_rows": evaluated,
+        "excluded_game_rows": out_of_scope,
+        "cohort_reconciliation_valid": scope_reconciliation_valid,
+        "evaluated_cohort_sha256": evaluated_cohort_sha256,
+        "excluded_cohort_sha256": excluded_cohort_sha256,
+        "proof_kind": proof_kind,
+        "prospective_cohort_proven": prospective_cohort_proven,
+        "historical_corpus_proven": historical_corpus_proven,
+    }
     return {
         "source_payload_raw_bytes_persisted": evidence_ready,
         "source_payload_hash_independently_recomputable": evidence_ready,
         "raw_source_snapshot_inventory_status": snapshot_status,
         "raw_source_binding_inventory_status": binding_status,
         "raw_source_scope_min_season": scope_min_season,
+        "raw_source_full_corpus_game_rows": full_corpus_rows,
         "raw_source_evaluated_game_rows": evaluated,
         "raw_source_out_of_scope_game_rows": out_of_scope,
+        "raw_source_excluded_game_rows": out_of_scope,
+        "raw_source_cohort_reconciliation_valid": scope_reconciliation_valid,
+        "raw_source_evaluated_cohort_sha256": evaluated_cohort_sha256,
+        "raw_source_excluded_cohort_sha256": excluded_cohort_sha256,
+        "raw_source_proof_kind": proof_kind,
+        "raw_source_prospective_cohort_proven": prospective_cohort_proven,
+        "raw_source_historical_corpus_proven": historical_corpus_proven,
+        "raw_source_scope_evidence": scope_evidence,
+        "raw_source_scope_evidence_sha256": _sha256_json(scope_evidence),
         "raw_source_raw_object_verified_rows": raw_verified,
         "raw_source_digest_recomputed_rows": hash_verified,
         "raw_source_blocked_game_rows": blocked_rows,
@@ -1629,6 +1702,9 @@ def _corpus_replay(
         "raw_source_binding_inventory_status": raw_evidence.get(
             "raw_source_binding_inventory_status", RAW_SOURCE_BINDING_INVENTORY_EMPTY
         ),
+        "raw_source_full_corpus_game_rows": int(
+            raw_evidence.get("raw_source_full_corpus_game_rows", 0) or 0
+        ),
         "raw_source_evaluated_game_rows": int(
             raw_evidence.get("raw_source_evaluated_game_rows", 0) or 0
         ),
@@ -1646,6 +1722,30 @@ def _corpus_replay(
         ),
         "raw_source_out_of_scope_game_rows": int(
             raw_evidence.get("raw_source_out_of_scope_game_rows", 0) or 0
+        ),
+        "raw_source_excluded_game_rows": int(
+            raw_evidence.get("raw_source_excluded_game_rows", 0) or 0
+        ),
+        "raw_source_cohort_reconciliation_valid": bool(
+            raw_evidence.get("raw_source_cohort_reconciliation_valid")
+        ),
+        "raw_source_evaluated_cohort_sha256": raw_evidence.get(
+            "raw_source_evaluated_cohort_sha256"
+        ),
+        "raw_source_excluded_cohort_sha256": raw_evidence.get(
+            "raw_source_excluded_cohort_sha256"
+        ),
+        "raw_source_proof_kind": raw_evidence.get(
+            "raw_source_proof_kind", RAW_SOURCE_PROOF_NONE
+        ),
+        "raw_source_prospective_cohort_proven": bool(
+            raw_evidence.get("raw_source_prospective_cohort_proven")
+        ),
+        "raw_source_historical_corpus_proven": bool(
+            raw_evidence.get("raw_source_historical_corpus_proven")
+        ),
+        "raw_source_scope_evidence": dict(
+            raw_evidence.get("raw_source_scope_evidence") or {}
         ),
         "raw_source_blockers": list(raw_evidence.get("raw_source_blockers") or []),
         "raw_source_blocker_counts": dict(
@@ -2450,6 +2550,26 @@ def run_nba_team_event_certification_replay(
         "calibrator_fit_replay_status": calibrator_fit_replay_status,
         "calibrator_fit_replay_sha256": calibrator_fit_replay_sha256,
     })
+    raw_source_release_evidence = {
+        **dict(corpus_summary.get("raw_source_scope_evidence") or {}),
+        "schema_version": RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION,
+        "scope_policy": RAW_SOURCE_REPLAY_SCOPE_POLICY,
+        "cutover_season": corpus_summary.get(
+            "raw_source_scope_min_season", RAW_SOURCE_REPLAY_CUTOVER_SEASON
+        ),
+        "artifact_id": artifact_row.get("artifact_id"),
+        "model_artifact_version": version,
+        "artifact_checksum": artifact_row.get("artifact_checksum"),
+        "training_dataset_hash": dataset_hash,
+        "training_code_sha": training_code_sha,
+        "ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
+        "observed_corpus_manifest_sha256": observed_corpus_manifest or None,
+    }
+    raw_source_release_evidence_sha256 = _sha256_json(raw_source_release_evidence)
+    corpus_summary.update({
+        "raw_source_release_evidence": raw_source_release_evidence,
+        "raw_source_release_evidence_sha256": raw_source_release_evidence_sha256,
+    })
     if persisted_manifest_blockers:
         corpus_summary["artifact_ordered_corpus_manifest_blockers"] = list(
             persisted_manifest_blockers
@@ -2463,6 +2583,12 @@ def run_nba_team_event_certification_replay(
         and corpus_summary.get("artifact_corpus_hash_bound")
         and corpus_summary.get("source_payload_raw_bytes_persisted")
         and corpus_summary.get("source_payload_hash_independently_recomputable")
+        and corpus_summary.get("raw_source_scope_min_season")
+        == RAW_SOURCE_REPLAY_CUTOVER_SEASON
+        and corpus_summary.get("raw_source_cohort_reconciliation_valid") is True
+        and corpus_summary.get("raw_source_evaluated_game_rows", 0)
+        + corpus_summary.get("raw_source_excluded_game_rows", 0)
+        == corpus_summary.get("raw_source_full_corpus_game_rows", -1)
         and corpus_summary.get("event_start_timestamp_persisted")
         and corpus_summary.get("event_start_independently_attested")
         and corpus_summary.get("official_settlement_attestation_persisted")
@@ -2507,6 +2633,15 @@ def run_nba_team_event_certification_replay(
         "observed_corpus_manifest_sha256": corpus_summary.get("observed_corpus_manifest_sha256"),
         "artifact_ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
         "artifact_ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
+        "raw_source_proof_kind": corpus_summary.get("raw_source_proof_kind"),
+        "raw_source_prospective_cohort_proven": corpus_summary.get(
+            "raw_source_prospective_cohort_proven"
+        ),
+        "raw_source_historical_corpus_proven": corpus_summary.get(
+            "raw_source_historical_corpus_proven"
+        ),
+        "raw_source_release_evidence": raw_source_release_evidence,
+        "raw_source_release_evidence_sha256": raw_source_release_evidence_sha256,
         "feature_reconstruction_status": corpus_summary.get("feature_reconstruction_status"),
         "artifact_ready": artifact_ready,
         "calibrator_ready": calibrator_ready,
@@ -2553,6 +2688,30 @@ def run_nba_team_event_certification_replay(
             "calibration_bias": calibrator_row.get("calibration_bias"),
         },
         "pregame_corpus": corpus_summary,
+        "raw_source_release_evidence": raw_source_release_evidence,
+        "raw_source_release_evidence_sha256": raw_source_release_evidence_sha256,
+        "raw_source_proof_kind": corpus_summary.get("raw_source_proof_kind"),
+        "raw_source_prospective_cohort_proven": corpus_summary.get(
+            "raw_source_prospective_cohort_proven"
+        ),
+        "raw_source_historical_corpus_proven": corpus_summary.get(
+            "raw_source_historical_corpus_proven"
+        ),
+        "raw_source_cohort_reconciliation_valid": corpus_summary.get(
+            "raw_source_cohort_reconciliation_valid"
+        ),
+        "raw_source_scope_min_season": corpus_summary.get(
+            "raw_source_scope_min_season"
+        ),
+        "raw_source_full_corpus_game_rows": corpus_summary.get(
+            "raw_source_full_corpus_game_rows"
+        ),
+        "raw_source_evaluated_game_rows": corpus_summary.get(
+            "raw_source_evaluated_game_rows"
+        ),
+        "raw_source_excluded_game_rows": corpus_summary.get(
+            "raw_source_excluded_game_rows"
+        ),
         "forward_shadow_audit": forward_shadow_audit,
         "post_original_holdout_feature_rows": post_original_holdout_feature_rows,
         "pregame_corpus_ready": pregame_corpus_ready,
@@ -2591,7 +2750,12 @@ __all__ = [
     "RAW_SOURCE_BINDING_INVENTORY_READY",
     "RAW_SOURCE_BINDING_INVENTORY_READ_ERROR",
     "RAW_SOURCE_BINDING_TABLE",
+    "RAW_SOURCE_PROOF_HISTORICAL",
+    "RAW_SOURCE_PROOF_NONE",
+    "RAW_SOURCE_PROOF_PROSPECTIVE",
+    "RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION",
     "RAW_SOURCE_REPLAY_CUTOVER_SEASON",
+    "RAW_SOURCE_REPLAY_SCOPE_POLICY",
     "RAW_SOURCE_SNAPSHOT_INVENTORY_ABSENT",
     "RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY",
     "RAW_SOURCE_SNAPSHOT_INVENTORY_READY",

@@ -1476,6 +1476,18 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
         nba_replay_module.RAW_SOURCE_REPLAY_CUTOVER_SEASON
     )
     assert archive_corpus["raw_source_out_of_scope_game_rows"] == 0
+    assert archive_corpus["raw_source_full_corpus_game_rows"] == len(normalized)
+    assert archive_corpus["raw_source_evaluated_game_rows"] == len(normalized)
+    assert archive_corpus["raw_source_excluded_game_rows"] == 0
+    assert archive_corpus["raw_source_cohort_reconciliation_valid"] is True
+    assert archive_corpus["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_NONE
+    )
+    assert archive_corpus["raw_source_prospective_cohort_proven"] is False
+    assert archive_corpus["raw_source_historical_corpus_proven"] is False
+    assert archive_only["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_NONE
+    )
 
     tables["wow_nba_team_event_source_payload_archives"] = []
     tables[RAW_SNAPSHOT_TABLE] = ctx.snapshots
@@ -1491,6 +1503,55 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     assert raw_corpus["raw_source_blockers"] == []
     assert raw_corpus["raw_source_scope_min_season"] == 2027
     assert raw_corpus["raw_source_out_of_scope_game_rows"] == 0
+    assert raw_corpus["raw_source_full_corpus_game_rows"] == len(normalized)
+    assert raw_corpus["raw_source_excluded_game_rows"] == 0
+    assert raw_corpus["raw_source_evaluated_game_rows"] == len(normalized)
+    assert raw_corpus["raw_source_cohort_reconciliation_valid"] is True
+    assert raw_corpus["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_HISTORICAL
+    )
+    assert raw_corpus["raw_source_prospective_cohort_proven"] is True
+    assert raw_corpus["raw_source_historical_corpus_proven"] is True
+    assert raw_only["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_HISTORICAL
+    )
+    assert raw_only["raw_source_prospective_cohort_proven"] is True
+    assert raw_only["raw_source_historical_corpus_proven"] is True
+    assert raw_only["raw_source_cohort_reconciliation_valid"] is True
+    assert raw_only["raw_source_scope_min_season"] == 2027
+    assert raw_only["raw_source_full_corpus_game_rows"] == len(normalized)
+    assert raw_only["raw_source_evaluated_game_rows"] == len(normalized)
+    assert raw_only["raw_source_excluded_game_rows"] == 0
+    assert len(raw_only["raw_source_release_evidence_sha256"]) == 64
+    assert (
+        raw_only["raw_source_release_evidence_sha256"]
+        == raw_corpus["raw_source_release_evidence_sha256"]
+    )
+    release_evidence = raw_only["raw_source_release_evidence"]
+    assert release_evidence["schema_version"] == (
+        nba_replay_module.RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION
+    )
+    assert release_evidence["cutover_season"] == 2027
+    assert release_evidence["scope_policy"] == (
+        nba_replay_module.RAW_SOURCE_REPLAY_SCOPE_POLICY
+    )
+    assert release_evidence["full_corpus_game_rows"] == len(normalized)
+    assert release_evidence["evaluated_game_rows"] == len(normalized)
+    assert release_evidence["excluded_game_rows"] == 0
+    assert release_evidence["cohort_reconciliation_valid"] is True
+    assert release_evidence["proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_HISTORICAL
+    )
+    assert release_evidence["prospective_cohort_proven"] is True
+    assert release_evidence["historical_corpus_proven"] is True
+    assert release_evidence["artifact_checksum"] == (
+        ctx.tables["wow_basketball_team_event_model_artifacts"][0][
+            "artifact_checksum"
+        ]
+    )
+    assert release_evidence["observed_corpus_manifest_sha256"] == (
+        raw_corpus["observed_corpus_manifest_sha256"]
+    )
     assert raw_corpus["source_payload_archive_rows_matched"] == 0
     assert raw_corpus["raw_source_snapshot_inventory_status"] == (
         nba_replay_module.RAW_SOURCE_SNAPSHOT_INVENTORY_READY
@@ -1535,7 +1596,31 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
         nba_replay_module.RAW_SOURCE_REPLAY_CUTOVER_SEASON
     )
     assert scoped_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized)
+    assert scoped_corpus["raw_source_excluded_game_rows"] == 1
     assert scoped_corpus["raw_source_out_of_scope_game_rows"] == 1
+    assert scoped_corpus["raw_source_full_corpus_game_rows"] == len(ctx.normalized) + 1
+    assert (
+        scoped_corpus["raw_source_evaluated_game_rows"]
+        + scoped_corpus["raw_source_excluded_game_rows"]
+        == scoped_corpus["raw_source_full_corpus_game_rows"]
+    )
+    assert scoped_corpus["raw_source_cohort_reconciliation_valid"] is True
+    assert scoped_corpus["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_PROSPECTIVE
+    )
+    assert scoped_corpus["raw_source_prospective_cohort_proven"] is True
+    assert scoped_corpus["raw_source_historical_corpus_proven"] is False
+    assert scoped_report["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_PROSPECTIVE
+    )
+    assert scoped_report["raw_source_prospective_cohort_proven"] is True
+    assert scoped_report["raw_source_historical_corpus_proven"] is False
+    assert scoped_report["raw_source_full_corpus_game_rows"] == len(ctx.normalized) + 1
+    assert scoped_report["raw_source_evaluated_game_rows"] == len(ctx.normalized)
+    assert scoped_report["raw_source_excluded_game_rows"] == 1
+    assert len(scoped_report["raw_source_release_evidence_sha256"]) == 64
+    assert scoped_report["raw_source_release_evidence"]["cutover_season"] == 2027
+    assert scoped_report["raw_source_release_evidence"]["historical_corpus_proven"] is False
     assert scoped_corpus["settled_game_rows"] == len(ctx.normalized) + 1
     assert scoped_corpus["raw_source_blockers"] == []
 
@@ -1560,6 +1645,19 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
     assert gap_corpus["source_payload_hash_independently_recomputable"] is False
     assert gap_corpus["raw_source_scope_min_season"] == 2027
     assert gap_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized) + 1
+    assert gap_corpus["raw_source_excluded_game_rows"] == 1
+    assert gap_corpus["raw_source_full_corpus_game_rows"] == len(ctx.normalized) + 2
+    assert (
+        gap_corpus["raw_source_evaluated_game_rows"]
+        + gap_corpus["raw_source_excluded_game_rows"]
+        == gap_corpus["raw_source_full_corpus_game_rows"]
+    )
+    assert gap_corpus["raw_source_cohort_reconciliation_valid"] is True
+    assert gap_corpus["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_NONE
+    )
+    assert gap_corpus["raw_source_prospective_cohort_proven"] is False
+    assert gap_corpus["raw_source_historical_corpus_proven"] is False
     assert gap_corpus["raw_source_out_of_scope_game_rows"] == 1
     assert gap_corpus["raw_source_blocked_game_rows"] == 1
     assert "RAW_SOURCE_BINDING_MISSING" in gap_corpus["raw_source_blockers"]
@@ -1614,7 +1712,13 @@ def test_nba_replay_raw_scope_ignores_extra_and_malformed_snapshot_seasons(monke
         nba_replay_module.RAW_SOURCE_REPLAY_CUTOVER_SEASON
     )
     assert malformed_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized)
+    assert malformed_corpus["raw_source_excluded_game_rows"] == 1
+    assert malformed_corpus["raw_source_full_corpus_game_rows"] == len(ctx.normalized) + 1
+    assert malformed_corpus["raw_source_cohort_reconciliation_valid"] is True
     assert malformed_corpus["raw_source_out_of_scope_game_rows"] == 1
+    assert malformed_corpus["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_NONE
+    )
     assert malformed_corpus["raw_source_blockers"] == ["RAW_SOURCE_SNAPSHOT_MALFORMED"]
     assert malformed_corpus["source_payload_raw_bytes_persisted"] is False
     assert malformed_corpus["source_payload_hash_independently_recomputable"] is False
@@ -1624,7 +1728,62 @@ def test_nba_replay_raw_scope_ignores_extra_and_malformed_snapshot_seasons(monke
     clean_corpus = clean_report["pregame_corpus"]
     assert clean_corpus["raw_source_scope_min_season"] == 2027
     assert clean_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized)
+    assert clean_corpus["raw_source_excluded_game_rows"] == 1
+    assert clean_corpus["raw_source_full_corpus_game_rows"] == len(ctx.normalized) + 1
+    assert clean_corpus["raw_source_cohort_reconciliation_valid"] is True
     assert clean_corpus["raw_source_out_of_scope_game_rows"] == 1
+    assert clean_corpus["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_PROSPECTIVE
+    )
+    assert clean_corpus["raw_source_prospective_cohort_proven"] is True
+    assert clean_corpus["raw_source_historical_corpus_proven"] is False
+    assert clean_report["raw_source_proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_PROSPECTIVE
+    )
+    assert clean_report["raw_source_historical_corpus_proven"] is False
     assert clean_corpus["raw_source_blockers"] == []
     assert clean_corpus["source_payload_raw_bytes_persisted"] is True
     assert clean_corpus["source_payload_hash_independently_recomputable"] is True
+
+
+def test_raw_source_release_evidence_binds_cutover_exact_cohort_and_replay_hash(monkeypatch):
+    """Cutover and exact cohort are bound into immutable replay evidence."""
+    monkeypatch.delenv("WOW_NBA_RAW_SOURCE_STORAGE_ENABLED", raising=False)
+    ctx = _raw_replay_context()
+    tables = ctx.tables
+    tables["wow_nba_team_event_source_payload_archives"] = []
+    tables[RAW_SNAPSHOT_TABLE] = ctx.snapshots
+    tables[RAW_BINDING_TABLE] = ctx.bindings
+
+    report = run_nba_team_event_certification_replay(ctx.db)
+    evidence = report["raw_source_release_evidence"]
+    assert report["raw_source_release_evidence_sha256"] == _sha(evidence)
+    assert evidence["cutover_season"] == 2027
+    assert evidence["full_corpus_game_rows"] == len(ctx.normalized)
+    assert evidence["evaluated_game_rows"] == len(ctx.normalized)
+    assert evidence["excluded_game_rows"] == 0
+    assert evidence["cohort_reconciliation_valid"] is True
+    assert evidence["evaluated_cohort_sha256"] == (
+        report["pregame_corpus"]["raw_source_evaluated_cohort_sha256"]
+    )
+    assert evidence["excluded_cohort_sha256"] == (
+        report["pregame_corpus"]["raw_source_excluded_cohort_sha256"]
+    )
+    base_release_sha = report["raw_source_release_evidence_sha256"]
+    base_replay_sha = report["replay_evidence_sha256"]
+
+    monkeypatch.setattr(
+        nba_replay_module, "RAW_SOURCE_REPLAY_CUTOVER_SEASON", 2028
+    )
+    changed = run_nba_team_event_certification_replay(ctx.db)
+    changed_evidence = changed["raw_source_release_evidence"]
+    assert changed_evidence["cutover_season"] == 2028
+    assert changed_evidence["full_corpus_game_rows"] == len(ctx.normalized)
+    assert changed_evidence["evaluated_game_rows"] == 0
+    assert changed_evidence["excluded_game_rows"] == len(ctx.normalized)
+    assert changed_evidence["cohort_reconciliation_valid"] is True
+    assert changed_evidence["proof_kind"] == (
+        nba_replay_module.RAW_SOURCE_PROOF_NONE
+    )
+    assert changed["raw_source_release_evidence_sha256"] != base_release_sha
+    assert changed["replay_evidence_sha256"] != base_replay_sha

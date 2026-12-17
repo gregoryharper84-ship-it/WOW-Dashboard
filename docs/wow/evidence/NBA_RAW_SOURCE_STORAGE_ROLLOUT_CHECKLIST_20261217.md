@@ -111,12 +111,24 @@ misused service-role credential.
       non-empty evaluated corpus where every evaluated row passes raw readback,
       snapshot/binding checks, extractor hash and digest/row comparison. Archive
       rows are diagnostic inventory only and cannot set either flag.
-- [ ] **Cutover scope:** confirm `RAW_SOURCE_REPLAY_CUTOVER_SEASON = 2027` is
-      explicit and owner-set. Every settled row from release season 2027
-      forward must pass; earlier unbound seasons stay in the corpus but do not
-      block the flags. Extra or malformed snapshot rows cannot move the scope,
-      and an unbound or malformed settled row inside scope keeps both flags
-      false.
+- [ ] **Cutover scope and evidence binding:** confirm
+      `RAW_SOURCE_REPLAY_CUTOVER_SEASON = 2027` is explicit and owner-set. Every
+      settled row from release season 2027 forward must pass; earlier unbound
+      seasons stay in the corpus but do not block the flags. Confirm
+      `raw_source_evaluated_game_rows + raw_source_excluded_game_rows ==
+      raw_source_full_corpus_game_rows` and
+      `raw_source_cohort_reconciliation_valid` is true. Confirm
+      `raw_source_release_evidence` and `raw_source_release_evidence_sha256` bind
+      the cutover and exact evaluated/excluded cohorts to the artifact and
+      corpus evidence, and the release-evidence digest is included in
+      `replay_evidence_sha256`. Extra or malformed snapshot rows cannot move the
+      scope, and an unbound or malformed settled row inside scope keeps both
+      flags false.
+- [ ] **Proof kind:** require `raw_source_proof_kind =
+      PROSPECTIVE_COHORT_PROOF` when excluded rows exist; that proves only the
+      evaluated prospective cohort, not the historical corpus. Report
+      `raw_source_historical_corpus_proven = true` only when every row in the
+      full corpus was evaluated and passed, with zero excluded rows.
 - [ ] **Activation approval:** after all checks pass, record owner approval,
       then set `WOW_NBA_RAW_SOURCE_STORAGE_ENABLED=true` only in the server
       environment. Confirm the first controlled canary writes the derived object

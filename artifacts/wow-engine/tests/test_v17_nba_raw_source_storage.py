@@ -898,6 +898,69 @@ def test_replay_empty_corpus_never_sets_either_flag():
     assert result["source_payload_raw_bytes_persisted"] is False
     assert result["source_payload_hash_independently_recomputable"] is False
     assert "RAW_SOURCE_EVIDENCE_EMPTY" in result["raw_source_blockers"]
+    assert result["raw_source_proof_kind"] == replay.RAW_SOURCE_PROOF_NONE
+    assert result["raw_source_prospective_cohort_proven"] is False
+    assert result["raw_source_historical_corpus_proven"] is False
+
+
+def test_replay_scope_counts_reconcile_and_distinguish_proof_kinds():
+    raw = _csv_bytes([_raw_row()])
+    client = FakeRawSourceClient()
+    _snapshots, _bindings, normalized = _seed_evidence(client, raw)
+    current_row = dict(normalized[0])
+
+    full_corpus = _verify(client, [current_row])
+    assert full_corpus["raw_source_scope_min_season"] == 2027
+    assert full_corpus["raw_source_full_corpus_game_rows"] == 1
+    assert full_corpus["raw_source_evaluated_game_rows"] == 1
+    assert full_corpus["raw_source_excluded_game_rows"] == 0
+    assert full_corpus["raw_source_out_of_scope_game_rows"] == 0
+    assert (
+        full_corpus["raw_source_evaluated_game_rows"]
+        + full_corpus["raw_source_excluded_game_rows"]
+        == full_corpus["raw_source_full_corpus_game_rows"]
+    )
+    assert full_corpus["raw_source_cohort_reconciliation_valid"] is True
+    assert full_corpus["raw_source_proof_kind"] == (
+        replay.RAW_SOURCE_PROOF_HISTORICAL
+    )
+    assert full_corpus["raw_source_prospective_cohort_proven"] is True
+    assert full_corpus["raw_source_historical_corpus_proven"] is True
+    assert len(full_corpus["raw_source_evaluated_cohort_sha256"]) == 64
+    assert len(full_corpus["raw_source_excluded_cohort_sha256"]) == 64
+
+    old_row = dict(current_row)
+    old_row.update({
+        "game_id": "espn-history-2026-0",
+        "season": 2026,
+        "game_date": "2025-12-01",
+    })
+    prospective = _verify(client, [old_row, current_row])
+    assert prospective["raw_source_full_corpus_game_rows"] == 2
+    assert prospective["raw_source_evaluated_game_rows"] == 1
+    assert prospective["raw_source_excluded_game_rows"] == 1
+    assert prospective["raw_source_out_of_scope_game_rows"] == 1
+    assert (
+        prospective["raw_source_evaluated_game_rows"]
+        + prospective["raw_source_excluded_game_rows"]
+        == prospective["raw_source_full_corpus_game_rows"]
+    )
+    assert prospective["raw_source_cohort_reconciliation_valid"] is True
+    assert prospective["raw_source_proof_kind"] == (
+        replay.RAW_SOURCE_PROOF_PROSPECTIVE
+    )
+    assert prospective["raw_source_prospective_cohort_proven"] is True
+    assert prospective["raw_source_historical_corpus_proven"] is False
+    assert prospective["source_payload_raw_bytes_persisted"] is True
+    assert prospective["source_payload_hash_independently_recomputable"] is True
+    assert (
+        prospective["raw_source_evaluated_cohort_sha256"]
+        == full_corpus["raw_source_evaluated_cohort_sha256"]
+    )
+    assert (
+        prospective["raw_source_excluded_cohort_sha256"]
+        != full_corpus["raw_source_excluded_cohort_sha256"]
+    )
 
 
 @pytest.mark.parametrize(
