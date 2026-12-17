@@ -483,3 +483,172 @@ def test_cached_lineup_is_not_a_newer_confirmation_receipt():
     # it must not be transformed into a confirmed successor.
     db, second = _run(db, lineups=_confirmed_lineup(NOW - timedelta(minutes=1)))
     assert second["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 1
+
+
+@pytest.mark.parametrize(
+    ("first_history_usable", "first_status", "third_lineup_valid"),
+    [(True, "expected", True), (False, "expected", True),
+     (True, "official", True), (True, "expected", False)],
+)
+def test_two_eligible_games_share_the_existing_provider_budget(
+    first_history_usable, first_status, third_lineup_valid, monkeypatch, caplog,
+):
+    second_tip = TIP + timedelta(minutes=30)
+    second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip),
+                    "home_team": "Boston Celtics", "away_team": "Atlanta Hawks"}
+    first_game = deepcopy(LINEUPS["games"][0])
+    first_game["teams"][0]["players"][0]["status"] = first_status
+    second_game = {
+        **first_game, "event_id": "991180", "source_game_id": "0022601230",
+        "game_date": probe._eastern_date(second_tip).isoformat(),
+        "teams": [{"team_abbr": "BOS", "home": True, "players": [
+            _player("nba:1628369", "Jayson Tatum", status="confirmed")]},
+            {"team_abbr": "ATL", "home": False, "players": []}],
+    }
+    first_odds = deepcopy(ODDS)
+    first_odds["bookmakers"][0]["markets"][0]["outcomes"].extend(
+        [_outcome("Over", -115, point=25.5), _outcome("Under", -105, point=25.5)])
+    second_odds = deepcopy(ODDS)
+    second_odds.update(id="991180", commence_time=_z(second_tip))
+    second_odds["bookmakers"][0]["markets"][0]["outcomes"] = [
+        _outcome(side, -110, name="Jayson Tatum", pid="nba:1628369")
+        for side in ("Over", "Under")
+    ]
+    third_tip = second_tip + timedelta(minutes=20)
+    third_event = {**EVENTS[0], "id": "991181", "commence_time": _z(third_tip)}
+    third_game = {**first_game, "event_id": "991181", "source_game_id": "0022601231",
+                  "game_date": probe._eastern_date(third_tip).isoformat()}
+    logs = []
+    static = _fetcher(events=[*EVENTS, second_event, third_event],
+                      lineups={"games": [first_game, second_game] + ([third_game] if third_lineup_valid else [])})
+
+    def fetch(url, timeout):
+        path = urlsplit(url).path
+        if path.endswith("/odds"):
+            event = path.split("/")[-2]
+            logs.append(("odds", event))
+            payload = first_odds if event == "991179" else second_odds
+        elif path.endswith("/games"):
+            first = "Dyson" in path
+            logs.append(("history", "991179" if first else "991180"))
+            payload = (_games(n=12 if first_history_usable else 0) if first else
+                       {**_games(team="BOS"), "player_name": "Jayson Tatum"})
+        else:
+            return static(url, timeout)
+        return 200, {"x-daily-remaining": "900", "x-daily-used": "100"}, json.dumps(payload).encode()
+
+    db, out = _run(fetch=fetch)
+    assert logs == [("odds", "991179"), ("history", "991179"),
+                    ("odds", "991180"), ("history", "991180")]
+    second = [r for r in db.snapshots.rows.values() if r["event_id"] == "NBA:0022601230"]
+    assert len(second) == 1
+    assert second[0]["role_status"]["availability"]["basis"] == "CONFIRMED_STARTER"
+    first = [r for r in db.snapshots.rows.values() if r["event_id"] == "NBA:0022601229"]
+    assert len(first) == int(first_history_usable)
+    assert all(
+        r["role_status"]["availability"]["basis"] ==
+        ("CONFIRMED_STARTER" if first_status == "official" else "PROBABLE_STARTER")
+        for r in first
+    )
+    assert out["capture"]["source_snapshot_id"] == second[0]["source_snapshot_id"]
+
+    assert [(r["event_id"], r["status"]) for r in out["game_outcomes"]] == [
+        ("NBA:0022601229", "READBACK_VERIFIED" if first_history_usable else "HELD"),
+        ("NBA:0022601230", "READBACK_VERIFIED"),
+        ("NBA:0022601231" if third_lineup_valid else None, "NOT_ATTEMPTED"),
+    ]
+    assert out["game_outcomes"][2]["reason"] == "PASS_REQUEST_BUDGET_EXHAUSTED"
+    if not third_lineup_valid:
+        assert out["game_outcomes"][2]["identity_hold"]
+
+    from v17 import daily_snapshot_runtime as daily
+    from v17 import prop_forward_cohort_market_adapter as adapter
+    from v17 import prop_universal_forward_evidence as forward
+
+    calls = []
+    monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
+
+    def route(**kwargs):
+        calls.append(kwargs["source_snapshot_id"])
+        assert kwargs["max_snapshots"] == 1
+        # Exercise the real exact-row guard against the independently read fixture.
+        assert forward._eligible_exact_pra_snapshot(db, calls[-1], kwargs["now"])
+        return {"status": "COMPLETED", "snapshots_considered": 1,
+                "captured_forward_predictions": 0, "held": 2}
+
+    monkeypatch.setattr(forward, "run_generic_forward_route", route)
+    monkeypatch.setattr(intake, "capture_nba_pra_offer", lambda _db: out)
+    daily._run_nba_pra_offer_intake(db, object())
+    assert "COMPLETED" in caplog.text
+    monkeypatch.undo()
+    _, retry = _run(db, fetch=fetch)
+    monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
+    monkeypatch.setattr(forward, "run_generic_forward_route", route)
+    monkeypatch.setattr(intake, "capture_nba_pra_offer", lambda _db: retry)
+    caplog.clear()
+    daily._run_nba_pra_offer_intake(db, object())
+    assert any(code in caplog.text for code in ("NO_VERIFIED_CAPTURE", "NO_CONFIRMED_CAPTURE"))
+    assert calls == [second[0]["source_snapshot_id"]]
+
+
+@pytest.mark.parametrize("malformed_later", [False, True])
+def test_unusable_later_lineup_does_not_reserve_history(malformed_later):
+    second_tip = TIP + timedelta(minutes=30)
+    second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip)}
+    lineups = deepcopy(LINEUPS)
+    if malformed_later:
+        later_game = deepcopy(lineups["games"][0])
+        later_game.update(event_id="991180", source_game_id="0022601230",
+                          game_date=probe._eastern_date(second_tip).isoformat())
+        later_game["teams"][0]["home"] = []
+        lineups["games"].append(later_game)
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["outcomes"].extend(
+        [_outcome(side, -110, name="Jayson Tatum", pid="nba:1628369")
+         for side in ("Over", "Under")]
+    )
+    static = _fetcher(events=[*EVENTS, second_event], lineups=lineups, odds=odds)
+    histories = []
+
+    def fetch(url, timeout):
+        path = urlsplit(url).path
+        if not path.endswith("/games"):
+            return static(url, timeout)
+        first = "Dyson" in path
+        histories.append("Dyson" if first else "Jayson")
+        payload = _games(n=0) if first else {**_games(team="BOS"), "player_name": "Jayson Tatum"}
+        return 200, {"x-daily-remaining": "900", "x-daily-used": "100"}, json.dumps(payload).encode()
+
+    db, out = _run(fetch=fetch)
+    assert histories == ["Dyson", "Jayson"]
+    assert db.snapshots.upserts == 1
+    assert out["status"] == "READBACK_VERIFIED"
+    assert out["capture"]["player"] == "Jayson Tatum"
+    assert out["game_outcomes"][1]["status"] == "NOT_ATTEMPTED"
+    assert out["game_outcomes"][1]["reason"] == "PASS_REQUEST_BUDGET_EXHAUSTED"
+    assert out["game_outcomes"][1]["identity_hold"] == (
+        "LINEUP_TEAMS_INVALID" if malformed_later else "LINEUP_EVENT_NOT_LISTED"
+    )
+
+
+@pytest.mark.parametrize("invalid_home", [[], {}, None, "true", 1])
+def test_malformed_skipped_lineup_preserves_confirmed_handoff(invalid_home):
+    second_tip = TIP + timedelta(minutes=30)
+    second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip)}
+    lineups = _confirmed_lineup(NOW - timedelta(minutes=1))
+    later_game = deepcopy(lineups["games"][0])
+    later_game.update(event_id="991180", source_game_id="0022601230",
+                      game_date=probe._eastern_date(second_tip).isoformat())
+    later_game["teams"][0]["home"] = invalid_home
+    lineups["games"].append(later_game)
+    calls = []
+    db, out = _run(events=[*EVENTS, second_event], lineups=lineups, calls=calls)
+    assert [kind for kind, _query in calls] == ["EVENTS", "LINEUPS", "ODDS", "GAMES"]
+    assert out["status"] == "READBACK_VERIFIED"
+    assert out["capture"]["lineup_status"] == "confirmed"
+    assert out["capture"]["snapshot_blockers"] == []
+    assert out["game_outcomes"][1]["status"] == "NOT_ATTEMPTED"
+    assert out["game_outcomes"][1]["reason"] == "CONFIRMED_OFFER_ALREADY_SELECTED"
+    assert out["game_outcomes"][1]["identity_hold"] == "LINEUP_TEAMS_INVALID"
+    from v17 import prop_universal_forward_evidence as forward
+    assert forward._eligible_exact_pra_snapshot(db, out["capture"]["source_snapshot_id"], NOW)

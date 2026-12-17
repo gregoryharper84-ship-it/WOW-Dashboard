@@ -271,6 +271,15 @@ def _existing_thesis_directions(db: Any, sport: str, stat_type: str) -> set[tupl
 
 
 def _extract_output(scored: dict[str, Any], direction: str) -> dict[str, Any] | None:
+    """Normalize fitted/candidate scorer envelopes into a forward package.
+
+    Fantasy and NBA scalar research candidates emit ``raw_candidate_probability``
+    plus ``P(MORE)/P(LESS)/P(PUSH)``. The universal forward collector historically
+    only accepted governed ``raw_model_probability`` aliases, so confirmed NBA
+    specialist scores could score successfully and still fail package extraction
+    with ``FORWARD_MODEL_OUTPUT_MISSING``. Accept the candidate aliases without
+    promoting, calibrating, or publishing anything.
+    """
     for name in ("prediction", "research_model_output", "candidate_model_output"):
         value = scored.get(name)
         if isinstance(value, dict):
@@ -278,11 +287,26 @@ def _extract_output(scored: dict[str, Any], direction: str) -> dict[str, Any] | 
             break
     else:
         output = dict(scored)
+
+    if output.get("probability_more") is None and output.get("P(MORE)") is not None:
+        output["probability_more"] = output["P(MORE)"]
+    if output.get("probability_less") is None and output.get("P(LESS)") is not None:
+        output["probability_less"] = output["P(LESS)"]
+    if output.get("push_probability") is None and output.get("P(PUSH)") is not None:
+        output["push_probability"] = output["P(PUSH)"]
+
+    side = str(direction or "").strip().upper()
     raw = output.get("raw_model_probability")
     if raw is None:
         raw = output.get("raw_specialist_probability")
+    # Prefer the requested-side directional field before a side-bound candidate
+    # scalar, so extracting LESS from a MORE-scored envelope cannot invert.
     if raw is None:
-        raw = output.get("raw_probability_more" if direction == "MORE" else "raw_probability_less")
+        raw = output.get("raw_probability_more" if side == "MORE" else "raw_probability_less")
+    if raw is None:
+        raw = output.get("probability_more" if side == "MORE" else "probability_less")
+    if raw is None:
+        raw = output.get("raw_candidate_probability")
     if raw is None:
         return None
     output["raw_model_probability"] = raw
@@ -307,6 +331,22 @@ def _prediction_payload(
     blockers: list[str] = []
     if output is None:
         return None, ("FORWARD_MODEL_OUTPUT_MISSING",)
+
+    if sport == "NFL":
+        # An acquisition receipt cannot prove the identity of a persisted score.
+        acquisition = scored.get("acquisition_evidence")
+        persisted = isinstance(scored.get("prediction"), dict)
+        requested = str(snapshot.get("source_snapshot_id") or "").strip()
+        output_id = output.get("source_snapshot_id")
+        acquisition_id = acquisition.get("evidence_snapshot_id") if isinstance(acquisition, dict) else None
+        authoritative_id = output_id if persisted else acquisition_id
+        if not requested or not isinstance(authoritative_id, str) or not authoritative_id.strip():
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
+        bound_ids = [value for value in (output_id, acquisition_id) if value is not None]
+        if any(not isinstance(value, str) or not value.strip() for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_UNPROVEN",)
+        if any(value.strip() != requested for value in bound_ids):
+            return None, ("NFL_FORWARD_SCORED_SNAPSHOT_MISMATCH",)
 
     model_timestamp = _aware(output.get("model_timestamp") or scored.get("model_timestamp"))
     event_start = _aware(snapshot.get("event_start_time"))

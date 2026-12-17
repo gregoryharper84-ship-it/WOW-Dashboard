@@ -156,11 +156,14 @@ def test_targeted_workflow_never_invokes_default_sweep(tmp_path, exit_code):
 
 
 @pytest.mark.parametrize('case,expected,code', [
+    # App exact-replay keep-current no longer requires five-check SUCCESS on the
+    # stale behind head (that gate permanently deadlocked WIP when QA/Release
+    # failed because the branch was behind). Dispatch the newest eligible App PR.
     ('green', 2985, 0), ('wrong_author', 2953, 0), ('clean', 2953, 0),
-    ('dirty', 2953, 0), ('foreign_app', 2953, 0), ('pending', 2953, 0),
-    ('auto_merge', 2953, 0), ('incomplete_checks', 2953, 0),
+    ('dirty', 2953, 0), ('foreign_app', 2985, 0), ('pending', 2985, 0),
+    ('auto_merge', 2953, 0), ('incomplete_checks', 2985, 0),
     ('empty', None, 0), ('dispatch_failed', 2985, 1), ('bad_inventory', None, 5),
-    ('wrong_head', 2953, 0), ('newer_foreign', 2953, 0),
+    ('wrong_head', 2985, 0), ('newer_foreign', 2985, 0),
     ('sync_active', None, 0), ('bad_runs', None, 5),
 ])
 def test_hourly_controller_delegates_one_stale_app_integration(tmp_path, case, expected, code):
@@ -182,6 +185,10 @@ def test_hourly_controller_delegates_one_stale_app_integration(tmp_path, case, e
     assert "steps.targets.outputs.has_targets == 'false'" in step['if']
     assert step['continue-on-error'] is True
     assert step['env']['GH_TOKEN'] == '$' + '{{ github.token }}'
+    # App path must not re-introduce the stale-head five-check SUCCESS gate.
+    assert 'WOW Independent QA exact-head' not in step['run'].split(
+        '# Existing protected candidates may need sync without ordinary auto-merge.')[0]
+    assert 'fresh CI/QA/Release required after sync' in step['run']
     gh = tmp_path / 'gh'
     gh.write_text('''#!/usr/bin/env python3
 import json, os, sys
@@ -205,15 +212,8 @@ if '/pulls/' in args[-1]:
         if case in ('clean','dirty'): r['mergeable_state']=case
         if case=='auto_merge': r['auto_merge']={}
     print(json.dumps(r)); sys.exit()
-sha=args[-1].split('/commits/')[1].split('/')[0]
-checks=[dict(name=n,app={'id':a},id=i+1,head_sha=sha,status='completed',conclusion='success') for i,(n,a) in enumerate([
- ('WOW required-three regression',15368),('WOW governed probability backend',15368),('WOW additional required regression',15368),('WOW Independent QA exact-head',5245832),('WOW Release Authority exact-head',5245853)])]
-if sha=='a'*40:
-    if case=='foreign_app': checks[0]['app']['id']=1
-    if case=='pending': checks[0]['status']='in_progress'
-    if case=='wrong_head': checks[0]['head_sha']='c'*40
-    if case=='newer_foreign': checks.append(dict(checks[0],id=99,app={'id':1}))
-print(json.dumps(dict(total_count=len(checks)+(1 if sha=='a'*40 and case=='incomplete_checks' else 0),check_runs=checks)))
+# App keep-current no longer reads check-runs; ordinary sync-only still may.
+print(json.dumps(dict(total_count=0,check_runs=[])))
 ''')
     gh.chmod(0o755)
     log=tmp_path/'calls'; summary=tmp_path/'summary'
@@ -223,3 +223,6 @@ print(json.dumps(dict(total_count=len(checks)+(1 if sha=='a'*40 and case=='incom
     writes=[a for a in calls if a[0]=='workflow']
     assert writes==([] if expected is None else [['workflow','run','wow-v17-engineering-pr-keep-current.yml','--repo',REPO,'--ref','main','-f',f'pr_number={expected}']])
     assert not any('PUT' in a or 'merge' in a for a in calls)
+    # App path must not fetch check-runs before dispatch.
+    if expected is not None and case not in ('wrong_author', 'clean', 'dirty', 'auto_merge'):
+        assert not any('/check-runs' in ' '.join(a) for a in calls)

@@ -199,7 +199,9 @@ def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str,
     if str(game.get("game_date") or "")[:10] != _probe._eastern_date(tip).isoformat():
         raise _Hold("LINEUP_GAME_DATE_MISMATCH")
     teams = game.get("teams")
-    if not isinstance(teams, list) or len(teams) != 2 or {t.get("home") for t in teams if isinstance(t, Mapping)} != {True, False}:
+    if (not isinstance(teams, list) or len(teams) != 2
+            or any(not isinstance(t, Mapping) or not isinstance(t.get("home"), bool) for t in teams)
+            or {t["home"] for t in teams} != {True, False}):
         raise _Hold("LINEUP_TEAMS_INVALID")
     return game
 
@@ -262,6 +264,24 @@ def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[M
     if str(player.get("status") or "").strip().lower() not in _STARTER_STATUS_BASIS:
         raise _Hold("PLAYER_LINEUP_STATUS_NOT_PLAYABLE")
     return team, player, match.group(1)
+
+
+def _confirmed_first_offers(game: Mapping[str, Any], offers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use existing history slots on exact confirmed starters before provisional ones.
+
+    This is acquisition ordering only. The normal identity, deduplication,
+    freshness, chronology and verified snapshot gates still run for each offer.
+    Keep stable book/line order inside each priority class; an "official" label
+    is not the strict "confirmed" label required by the same-pass scorer.
+    """
+    def priority(offer: Mapping[str, Any]) -> int:
+        try:
+            _team, player, _person_id = _lineup_player(game, offer)
+        except _Hold:
+            return 1
+        return 0 if str(player.get("status") or "").strip().lower() == "confirmed" else 1
+
+    return sorted(offers, key=priority)
 
 
 def _stat(stats: Mapping[str, Any], name: str) -> float | None:
@@ -500,9 +520,9 @@ def capture_nba_pra_offer(
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Freeze at most one new exact pregame PRA offer and read it back. Never raises."""
+    """Visit eligible games within existing shared caps, selecting at most one confirmed offer."""
     out: dict[str, Any] = {"intake": INTAKE_VERSION, "sport": SPORT, "stat_type": STAT_TYPE,
-                           "market_key": MARKET_KEY, "can_execute": False, "holds": []}
+                           "market_key": MARKET_KEY, "can_execute": False, "holds": [], "game_outcomes": []}
     try:
         if not source_use_authorized(SOURCE_USE_PERMIT if permit is None else permit):
             raise _Hold("PROPLINE_NBA_PROP_SOURCE_USE_NOT_AUTHORIZED")
@@ -525,24 +545,62 @@ def capture_nba_pra_offer(
         lineup_receipt = {"sha256": sha256(slate["body"]).hexdigest(), "bytes": len(slate["body"]),
                           "http_date": slate.get("source_http_date"), "fetched_at": slate["fetched_at"]}
         odds_calls = game_log_calls = 0
-        for tip, event_id, _event in upcoming:
-            if odds_calls >= MAX_ODDS_CALLS or game_log_calls >= MAX_GAME_LOG_CALLS:
-                break
+        selected_confirmed = False
+        for index, (tip, event_id, _event) in enumerate(upcoming):
+            game_outcome = {"event_id": None, "propline_event_id": event_id,
+                            "status": "NOT_ATTEMPTED"}
+            out["game_outcomes"].append(game_outcome)
+            skip_reason = (
+                "PASS_REQUEST_BUDGET_EXHAUSTED"
+                if odds_calls >= MAX_ODDS_CALLS or game_log_calls >= MAX_GAME_LOG_CALLS
+                else "CONFIRMED_OFFER_ALREADY_SELECTED" if selected_confirmed else None
+            )
             try:
                 game = _lineup_game(games, event_id, tip)
+            except _Hold as hold:
+                if skip_reason:
+                    game_outcome.update(reason=skip_reason, identity_hold=hold.code)
+                else:
+                    game_outcome.update(status="HELD", reason=hold.code)
+                    out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
+                continue
+            game_outcome["event_id"] = f"NBA:{game['source_game_id']}"
+            if skip_reason:
+                game_outcome["reason"] = skip_reason
+                continue
+            if clock().astimezone(timezone.utc) + MIN_LEAD >= tip:
+                game_outcome.update(status="HELD", reason="EVENT_TOO_CLOSE_TO_TIP")
+                continue
+            # Reserve a history attempt for a later event when it can still get
+            # its own odds request. The total allowances remain unchanged.
+            history_ceiling = MAX_GAME_LOG_CALLS
+            if odds_calls + 1 < MAX_ODDS_CALLS:
+                for later_tip, later_id, _later_event in upcoming[index + 1:]:
+                    if clock().astimezone(timezone.utc) + MIN_LEAD >= later_tip:
+                        continue
+                    try:
+                        _lineup_game(games, later_id, later_tip)
+                    except _Hold:
+                        continue
+                    history_ceiling = max(game_log_calls + 1, MAX_GAME_LOG_CALLS - 1)
+                    break
+            game_outcome.update(status="HELD", reason="NO_NEW_OFFER_FROZEN")
+            try:
                 odds_calls += 1
                 odds, odds_receipt = _get_json(ODDS_URL.format(event_id=event_id), {"markets": MARKET_KEY},
                                                key, fetch, clock, "ODDS")
                 offers = _two_sided_offers(odds, event_id, tip, _utc(odds_receipt["fetched_at"]))
             except _Hold as hold:
+                game_outcome["reason"] = hold.code
                 out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
                 continue
             if not offers:
+                game_outcome["reason"] = "NO_TWO_SIDED_PRA_OFFER"
                 out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_PRA_OFFER",
                                      "books": len(odds.get("bookmakers") or [])})
                 continue
-            for offer in offers:
-                if game_log_calls >= MAX_GAME_LOG_CALLS:
+            for offer in _confirmed_first_offers(game, offers):
+                if game_log_calls >= history_ceiling:
                     break
                 try:
                     team, player, person_id = _lineup_player(game, offer)
@@ -561,21 +619,35 @@ def capture_nba_pra_offer(
                     recent = _recent_games(payload, offer["player"], str(team.get("team_abbr") or ""), tip)
                     if clock().astimezone(timezone.utc) + MIN_LEAD >= tip:
                         raise _Hold("EVENT_TOO_CLOSE_TO_TIP")
-                    out["capture"] = _freeze(
+                    capture = _freeze(
                         db, offer=offer, game=game, team=team, player=player, person_id=person_id,
                         games=recent, tip=tip, event_id=event_id,
                         receipts={"events": events_receipt, "lineups": lineup_receipt,
                                   "odds": odds_receipt, "games": games_receipt},
                         now=clock().astimezone(timezone.utc))
-                    out["status"] = out["capture"]["status"]
-                    return out
+                    confirmed = (
+                        capture["status"] == "READBACK_VERIFIED"
+                        # Match the existing exact-snapshot scorer's strict label.
+                        and capture["lineup_status"] == "confirmed"
+                        and capture["availability_basis"] == "CONFIRMED_STARTER"
+                        and capture["snapshot_blockers"] == []
+                    )
+                    game_outcome.update(
+                        status=capture["status"], reason=capture["availability_basis"],
+                        source_snapshot_id=capture["source_snapshot_id"],
+                    )
+                    if "capture" not in out or confirmed:
+                        out["capture"] = capture
+                    selected_confirmed = confirmed
+                    break
                 except _Hold as hold:
+                    game_outcome["reason"] = hold.code
                     out["holds"].append({"propline_event_id": event_id, "player": offer["player"][:48],
                                          "code": hold.code, **hold.detail})
                 except ValueError as exc:  # the V17 evidence validator's typed rejection
                     out["holds"].append({"propline_event_id": event_id, "player": offer["player"][:48],
                                          "code": f"EVIDENCE_REJECTED:{str(exc)[:80]}"})
-        out["status"] = "NO_OFFER_FROZEN"
+        out["status"] = out.get("capture", {}).get("status", "NO_OFFER_FROZEN")
     except _Hold as hold:
         out["status"] = hold.code
         out.update(hold.detail)

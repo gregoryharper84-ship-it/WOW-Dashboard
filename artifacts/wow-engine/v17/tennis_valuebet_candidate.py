@@ -21,6 +21,7 @@ from typing import Any
 import requests
 
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
+from v17.d1_candidate_dedupe import register_candidate_row
 
 CAN_EXECUTE = False
 SPORT = "TENNIS"
@@ -235,7 +236,7 @@ def train_all(client: Any, *, training_code_sha: str) -> dict[str, Any]:
             "retirement_rows_excluded": True, "surface_feature_required": True,
             "supported_categories": sorted(SUPPORTED_CATEGORIES),
         }
-        client.table("wow_d1_candidate_artifacts").upsert({
+        version = register_candidate_row(client, {
             "sport": SPORT, "league": tour, "market_family": MARKET_FAMILY,
             "model_family": family, "model_artifact_version": version,
             "feature_schema_version": FEATURE_SCHEMA_VERSION, "source_policy_id": SOURCE_POLICY_ID,
@@ -247,7 +248,7 @@ def train_all(client: Any, *, training_code_sha: str) -> dict[str, Any]:
             "source_review_status": "CC_BY_4_0_PROVENANCE_READY", "lifecycle_state": "CANDIDATE",
             "promoted": False, "active": False, "automatic_certification": False,
             "automatic_promotion": False, "probability_publishable": False, "can_execute": False,
-        }, on_conflict="model_artifact_version", ignore_duplicates=True).execute()
+        })
         output.append({
             "tour": tour, "model_artifact_version": version, "eligible_rows": len(rows),
             "metrics": metrics, "research_screen_pass": candidate.research_screen_pass,

@@ -11,6 +11,7 @@ sport adapter and pass its own certification/acceptance work before registration
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -53,6 +54,7 @@ from v17.team_event_model_registry_audit import (
 )
 
 CAN_EXECUTE = False
+_LOGGER = logging.getLogger("wow.v17.team_event_bridge")
 DISCOVERY_ONLY_LABEL = "DISCOVERY CANDIDATE — NOT MODEL-SUPPORTED"
 NO_VERIFIED_THREE_TEAM_PARLAY = (
     "NO VERIFIED 3-TEAM PARLAY — insufficient model-supported cross-sport rows."
@@ -843,6 +845,28 @@ def _register_nba_bridge_if_available() -> bool:
     return True
 
 
+def _frozen_forward_forecast(
+    req: Any, *, sport: str, event_api: Any
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The frozen candidate's own stored pregame forecast, or the typed reason not.
+
+    Read-only fallback for a sport whose live hydration or certified artifact is
+    absent. It never rescores, certifies or publishes; the caller keeps its
+    original typed failure whenever this returns a reason.
+    """
+    try:
+        from v17.forward_capture_serving import ForwardCaptureUnavailable, load_frozen_forecast
+    except Exception:  # noqa: BLE001 - absence is a typed reason, not a crash
+        return None, "FORWARD_CAPTURE_SERVING_UNAVAILABLE"
+    try:
+        return load_frozen_forecast(req, sport=sport, event_api=event_api), None
+    except ForwardCaptureUnavailable as exc:
+        return None, exc.code
+    except Exception as exc:  # noqa: BLE001 - keep the bridge's own typed hold
+        _LOGGER.warning("FORWARD_CAPTURE_SERVING_FAILED sport=%s error_type=%s", sport, type(exc).__name__)
+        return None, "FORWARD_CAPTURE_SERVING_FAILED"
+
+
 def _validated_ncaab_server_hydration(req: Any, event_api: Any) -> tuple[dict[str, Any], str] | None:
     """Accept pregame features only from an authenticated server-owned producer.
 
@@ -897,12 +921,16 @@ def score_ncaab_team_event_request(
     # Only the backend's server-owned hydrate_ncaab_features(req) may pass.
     hydrated = _validated_ncaab_server_hydration(req, event_api)
     if hydrated is None:
+        forecast, forecast_reason = _frozen_forward_forecast(req, sport="NCAAB", event_api=event_api)
+        if forecast is not None:
+            return forecast
         raise _model_failure_detail(
             req,
             code=MODEL_INPUTS_INSUFFICIENT,
             blocker="NCAAB_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
             status_code=422,
             extra={
+                "forward_capture_status": forecast_reason,
                 "model_invoked": False,
                 "canonical_hydration_required": canonical_hydration_required,
                 "scout_barrier_passed": bool(scout_research_barrier.get("pass_scout_research_barrier")),
@@ -978,12 +1006,16 @@ def score_ncaaf_team_event_request(
         artifact = None
 
     if artifact is None:
+        forecast, forecast_reason = _frozen_forward_forecast(req, sport="NCAAF", event_api=event_api)
+        if forecast is not None:
+            return forecast
         raise _model_failure_detail(
             req,
             code=MODEL_UNAVAILABLE,
             blocker="NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND",
             status_code=409,
             extra={
+                "forward_capture_status": forecast_reason,
                 "model_invoked": False,
                 "canonical_hydration_required": canonical_hydration_required,
                 "scout_barrier_passed": bool(scout_research_barrier.get("pass_scout_research_barrier")),

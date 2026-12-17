@@ -168,6 +168,9 @@ GOVERNANCE_WORKFLOWS_EXTRA = (
     ".github/workflows/wow-v17-engineering-auto-repair.yml",
 )
 TRUST_ROOT_PREFIXES = (".github/", ".agents/", ".claude/")
+# Files agents load as instructions, at any depth (#1779). They tell an agent what
+# it may do, so a change needs the owner even when the file is new.
+AGENT_INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md")
 # Credential verifiers for automation callers. No governance workflow names them
 # directly, so they are declared here rather than reached by the import closure.
 DECLARED_SECURITY_TRUST_ROOTS = (
@@ -237,7 +240,28 @@ def governance_trust_roots(repo_root: Path) -> list[str]:
                     nxt.append(dep)
         frontier = nxt
     rel = {str(f.relative_to(repo_root)) for f in found}
+    rel -= _untracked_ignored(repo_root, rel)
     return sorted(r for r in rel if not _is_test_path(Path(r)))
+
+
+def _untracked_ignored(repo_root: Path, rels: set[str]) -> set[str]:
+    """Paths git ignores and does not track, such as the engineering worker's
+    in-run `.agent-handoff` state (#1021). No commit can change them, so they
+    gate no PR. `git check-ignore` never reports a tracked file, so a path a PR
+    force-adds stays a root. Fail closed: any git error drops nothing."""
+    if not rels:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "check-ignore", "--stdin", "-z"],
+            input="\0".join(sorted(rels)) + "\0",
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode not in (0, 1):
+        return set()
+    return {p for p in proc.stdout.split("\0") if p} & rels
 
 
 def _is_test_path(rel: Path) -> bool:
@@ -245,7 +269,8 @@ def _is_test_path(rel: Path) -> bool:
 
 
 def is_trust_root(path: str, governance_files: set[str] | frozenset[str]) -> bool:
-    return path.startswith(TRUST_ROOT_PREFIXES) or path in governance_files
+    return (path.startswith(TRUST_ROOT_PREFIXES) or path in governance_files
+            or path.rsplit("/", 1)[-1] in AGENT_INSTRUCTION_FILES)
 
 
 def _codeowners_regex(pattern: str) -> re.Pattern[str]:
@@ -446,7 +471,7 @@ def evaluate(owner: dict[str, Any], *, principals: list[dict] | None = None,
                   ".agents/skills/__new_skill__/SKILL.md",
                   ".claude/skills/__new_skill__/SKILL.md",
                   ".claude/agents/__new_agent__.md",
-                  ".claude/settings.json"]
+                  ".claude/settings.json", *AGENT_INSTRUCTION_FILES]
         for path in trust_roots + probes:
             if f"@{owner_login}" not in _codeowners_owners(codeowners, path):
                 findings.append(f"PROTECTION_CODEOWNERS_UNCOVERED:{path}")

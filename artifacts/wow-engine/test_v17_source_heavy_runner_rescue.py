@@ -18,6 +18,21 @@ class _FakeTable:
         self.db = db
         self.name = name
 
+    def select(self, *_columns):
+        return self
+
+    def eq(self, _key, _value):
+        return self
+
+    def order(self, _key, desc=False):
+        return self
+
+    def limit(self, _value):
+        return self
+
+    def execute(self):
+        return type("Result", (), {"data": []})()
+
     def upsert(self, rows, *, on_conflict, ignore_duplicates):
         self.db.calls.append(
             {
