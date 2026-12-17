@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+import json
 from math import isfinite
 from statistics import mean, pstdev
 from typing import Any
@@ -55,6 +57,12 @@ def _number(value: Any, *, signed: bool = False) -> float:
     if not isfinite(number) or (not signed and number < 0):
         raise ValueError("NUMERIC_INVALID")
     return number
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(
+        char in "0123456789abcdef" for char in value
+    )
 
 
 def _layer(name: str, status: str, *, evidence: Mapping[str, Any] | None = None,
@@ -229,13 +237,35 @@ def build_symmetric_team_availability_layer(payload: Mapping[str, Any] | None) -
                     materiality == "MAJOR_USAGE" or item.get("role_critical") is True
                 ):
                     blockers.append(f"UNRESOLVED_MAJOR_USAGE:{team}:{str(item.get('player_id') or 'UNKNOWN')}")
+            players_list = report.get("players") or []
+            if isinstance(players_list, Sequence) and not isinstance(players_list, (str, bytes)):
+                seen_players: dict[str, str] = {}
+                for prow in players_list:
+                    if not isinstance(prow, Mapping):
+                        blockers.append(f"TEAM_PLAYER_ROW_SHAPE_INVALID:{team}")
+                        continue
+                    pid = str(prow.get("player_id") or "").strip()
+                    pstatus = str(prow.get("status") or "").strip().upper()
+                    if not pid:
+                        blockers.append(f"TEAM_PLAYER_ID_MISSING:{team}")
+                        continue
+                    if pid in seen_players:
+                        blockers.append(f"TEAM_PLAYER_AVAILABILITY_CONFLICT:{team}:{pid}")
+                    else:
+                        seen_players[pid] = pstatus
         candidate_report = by_team.get(candidate_team)
         candidate_row = None
         if candidate_report is not None:
             players = candidate_report.get("players") or []
             if isinstance(players, Sequence) and not isinstance(players, (str, bytes)):
-                candidate_row = next((row for row in players if isinstance(row, Mapping)
-                                      and str(row.get("player_id") or "") == candidate_player), None)
+                matching_rows = [
+                    row for row in players
+                    if isinstance(row, Mapping) and str(row.get("player_id") or "").strip() == candidate_player
+                ]
+                if len(matching_rows) > 1:
+                    blockers.append("CANDIDATE_PLAYER_AVAILABILITY_CONFLICT")
+                elif len(matching_rows) == 1:
+                    candidate_row = matching_rows[0]
         if candidate_row is None:
             blockers.append("CANDIDATE_PLAYER_AVAILABILITY_MISSING")
         else:
@@ -288,6 +318,9 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
         target_event_id = str(payload.get("target_event_id") or "").strip()
         if not target_event_id:
             raise ValueError("ROLE_HISTORY_TARGET_EVENT_ID_MISSING")
+        expected_player_id = str(payload.get("player_id") or "").strip()
+        expected_team_id = str(payload.get("current_team_id") or payload.get("team_id") or "").strip()
+        expected_sport = str(payload.get("sport") or "").strip().upper()
         current_role = str(payload.get("current_role") or "").upper()
         if current_role not in ROLE_NAMES:
             raise ValueError("CURRENT_ROLE_UNCONFIRMED")
@@ -298,11 +331,32 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
         if not isinstance(history, Sequence) or isinstance(history, (str, bytes)):
             raise ValueError("ROLE_HISTORY_INVALID")
         seen: set[str] = set()
+        seen_player_ids: set[str] = set()
+        seen_sports: set[str] = set()
         normalized: list[dict[str, Any]] = []
         for row in history:
             if not isinstance(row, Mapping):
                 raise ValueError("ROLE_HISTORY_ROW_INVALID")
             event = str(row.get("event_id") or "").strip()
+            if event == target_event_id:
+                raise ValueError("ROLE_HISTORY_TARGET_EVENT_LEAKAGE")
+            row_player_id = str(row.get("player_id") or "").strip()
+            if expected_player_id:
+                if row_player_id != expected_player_id:
+                    raise ValueError("ROLE_HISTORY_PLAYER_IDENTITY_MISMATCH")
+            elif row_player_id:
+                seen_player_ids.add(row_player_id)
+                if len(seen_player_ids) > 1:
+                    raise ValueError("ROLE_HISTORY_PLAYER_IDENTITY_MISMATCH")
+            row_sport = str(row.get("sport") or "").strip().upper()
+            if expected_sport:
+                if row_sport and row_sport != expected_sport:
+                    raise ValueError("ROLE_HISTORY_SPORT_MISMATCH")
+            elif row_sport:
+                seen_sports.add(row_sport)
+                if len(seen_sports) > 1:
+                    raise ValueError("ROLE_HISTORY_SPORT_MISMATCH")
+            row_team_id = str(row.get("team_id") or "").strip()
             role = str(row.get("role") or "").upper()
             if (not str(row.get("source_id") or "").strip()
                     or row.get("verification_status") != "PASS"
@@ -318,15 +372,57 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
             components = row.get("components")
             if not isinstance(components, Mapping):
                 raise ValueError("ROLE_HISTORY_COMPONENTS_MISSING")
-            item = {"event_id": event, "role": role, "minutes": minutes}
+            item = {
+                "event_id": event,
+                "event_start_utc": start,
+                "team_id": row_team_id or None,
+                "player_id": row_player_id or None,
+                "role": role,
+                "minutes": minutes,
+            }
             for key in COMPONENTS:
                 item[key] = _number(components.get(key))
             item["teammate_states"] = row.get("teammate_states") if isinstance(row.get("teammate_states"), Mapping) else {}
             seen.add(event)
             normalized.append(item)
-        cohorts = {role: _summary([row for row in normalized if row["role"] == role])
+
+        # Validate team-regime history: allow valid chronological trade transitions,
+        # reject alternating/interleaved invalid team histories, and never pool prior-team rows.
+        chronological = sorted(normalized, key=lambda r: r["event_start_utc"])
+        team_sequence = [r["team_id"] for r in chronological if r["team_id"]]
+        team_transition_detected = False
+        prior_team_cohorts: dict[str, dict[str, Any] | None] = {}
+        if team_sequence:
+            if expected_team_id and any(r["team_id"] is None for r in chronological):
+                raise ValueError("ROLE_HISTORY_TEAM_REGIME_INVALID")
+            # A valid team history is a contiguous sequence of team tenures: once a player
+            # leaves a team, returning to that same team repeatedly within the window indicates
+            # invalid/mixed team-regime history unless explicitly marked as a multi-stint trade.
+            closed_teams: set[str] = set()
+            prev_team: str | None = None
+            for tid in team_sequence:
+                if prev_team is not None and tid != prev_team:
+                    closed_teams.add(prev_team)
+                    if tid in closed_teams:
+                        raise ValueError("ROLE_HISTORY_TEAM_REGIME_INVALID")
+                    team_transition_detected = True
+                prev_team = tid
+            if expected_team_id and team_sequence[-1] != expected_team_id and expected_team_id in closed_teams:
+                raise ValueError("ROLE_HISTORY_TEAM_REGIME_INVALID")
+
+        if expected_team_id and any(r["team_id"] is not None for r in normalized):
+            current_team_rows = [r for r in normalized if r["team_id"] == expected_team_id]
+            prior_teams = sorted({r["team_id"] for r in normalized if r["team_id"] and r["team_id"] != expected_team_id})
+            if prior_teams:
+                team_transition_detected = True
+                for pt in prior_teams:
+                    prior_team_cohorts[pt] = _summary([r for r in normalized if r["team_id"] == pt])
+        else:
+            current_team_rows = normalized
+
+        cohorts = {role: _summary([row for row in current_team_rows if row["role"] == role])
                    for role in ("STARTER", "BENCH")}
-        current_rows = [row for row in normalized if row["role"] == current_role]
+        current_rows = [row for row in current_team_rows if row["role"] == current_role]
         current = _summary(current_rows)
         status = "COMPLETE" if len(current_rows) >= minimum else "PARTIAL"
         blocker = None if status == "COMPLETE" else "CURRENT_ROLE_COHORT_THIN"
@@ -352,8 +448,19 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
             digest = str(prior.get("source_artifact_sha256") or "")
             if (prior.get("verification_status") != "PASS"
                     or prior.get("source_use_authorized") is not True
-                    or len(digest) != 64 or fit_cutoff > as_of or strength <= 0):
+                    or not _is_sha256(digest) or fit_cutoff > as_of or strength <= 0):
                 raise ValueError("ROLE_PRIOR_NOT_VERIFIED")
+            raw_bytes = prior.get("source_artifact_bytes")
+            if raw_bytes is not None:
+                if not isinstance(raw_bytes, (bytes, bytearray)) or sha256(bytes(raw_bytes)).hexdigest() != digest:
+                    raise ValueError("ROLE_PRIOR_DIGEST_MISMATCH")
+            raw_payload = prior.get("source_artifact_payload")
+            if raw_payload is not None:
+                if not isinstance(raw_payload, Mapping):
+                    raise ValueError("ROLE_PRIOR_DIGEST_MISMATCH")
+                encoded = json.dumps(dict(raw_payload), sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+                if sha256(encoded).hexdigest() != digest:
+                    raise ValueError("ROLE_PRIOR_DIGEST_MISMATCH")
             if current is not None:
                 weight = len(current_rows) / (len(current_rows) + strength)
                 shrinkage = {
@@ -369,11 +476,13 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
                 "role_cohorts": cohorts, "current_role_sample_size": len(current_rows),
                 "minimum_role_games": minimum, "teammate_id": teammate_id or None,
                 "current_role_teammate_on_off": teammate_splits,
+                "team_transition_detected": team_transition_detected,
+                "prior_team_cohorts": prior_team_cohorts,
                 "empirical_bayes_shrinkage": shrinkage, "pooled_role_fallback_used": False,
                 "role_cohorts_are_descriptive_not_probabilities": True,
             },
             blocker=blocker,
-            notes="Starter and bench records remain separate. Shrinkage requires an explicitly verified prior artifact.",
+            notes="Starter and bench records remain separate. Prior-team cohorts are isolated across trades. Shrinkage requires an explicitly verified prior artifact.",
         )
     except (ValueError, TypeError, KeyError) as exc:
         return _layer("Role-regime and teammate cohorts", "NOT_VERIFIED",
@@ -403,7 +512,7 @@ def build_component_budget_layer(payload: Mapping[str, Any] | None) -> dict[str,
             raise ValueError("TEAM_ROSTER_COVERAGE_MISSING")
         roster_ids = [str(value) for value in roster]
         projection_ids = [str(row.get("player_id") or "") for row in projections if isinstance(row, Mapping)]
-        if not payload.get("roster_complete") or not roster_ids or len(set(roster_ids)) != len(roster_ids):
+        if payload.get("roster_complete") is not True or not roster_ids or len(set(roster_ids)) != len(roster_ids):
             raise ValueError("TEAM_ROSTER_COVERAGE_INCOMPLETE")
         if len(projection_ids) != len(projections) or len(set(projection_ids)) != len(projection_ids) or set(projection_ids) != set(roster_ids):
             raise ValueError("TEAM_PLAYER_PROJECTION_COVERAGE_MISMATCH")

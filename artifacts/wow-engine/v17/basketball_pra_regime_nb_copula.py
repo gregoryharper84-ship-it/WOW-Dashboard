@@ -78,6 +78,7 @@ def _validate_regime(regime: Mapping[str, Any], *, role: str):
         raise ValueError("REGIME_ROLE_OR_NAME_INVALID")
     weight = _number(regime.get("weight"), minimum=0.0, maximum=1.0)
     minutes = _number(regime.get("minutes_mean"), minimum=0.01, maximum=70.0)
+    minutes_std = _number(regime.get("minutes_std", 0.0), minimum=0.0, maximum=25.0)
     if (not str(regime.get("weight_source_id") or "").strip()
             or not _is_sha256(regime.get("weight_artifact_sha256"))
             or regime.get("weight_verification_status") != "PASS"):
@@ -88,13 +89,66 @@ def _validate_regime(regime: Mapping[str, Any], *, role: str):
         raise ValueError("REGIME_MARGINALS_MISSING")
     means = np.asarray([_number(means_raw.get(key), minimum=0.0) for key in COMPONENTS], dtype=float)
     shapes = np.asarray([_number(shapes_raw.get(key), minimum=0.000001) for key in COMPONENTS], dtype=float)
+    rates: np.ndarray | None = None
+    rates_raw = regime.get("component_rates_per_minute")
+    if rates_raw is not None:
+        if not isinstance(rates_raw, Mapping):
+            raise ValueError("REGIME_RATES_INVALID")
+        if (not str(regime.get("rate_source_id") or "").strip()
+                or not _is_sha256(regime.get("rate_artifact_sha256"))
+                or regime.get("rate_verification_status") != "PASS"):
+            raise ValueError("REGIME_RATE_PROVENANCE_MISSING")
+        rates = np.asarray([_number(rates_raw.get(key), minimum=0.0) for key in COMPONENTS], dtype=float)
     corr = np.asarray(regime.get("copula_correlation"), dtype=float)
     if corr.shape != (3, 3) or not np.isfinite(corr).all():
         raise ValueError("COPULA_CORRELATION_INVALID")
     if not np.allclose(corr, corr.T, atol=1e-8) or not np.allclose(np.diag(corr), 1.0, atol=1e-8):
         raise ValueError("COPULA_CORRELATION_NOT_SYMMETRIC")
     np.linalg.cholesky(corr)
-    return name, weight, minutes, means, shapes, corr
+    return name, weight, minutes, minutes_std, means, rates, shapes, corr
+
+
+def _opportunity_hold_receipt(
+    *,
+    sport: str,
+    event_id: str,
+    player_id: str,
+    role: str,
+    stat: str,
+    line: float,
+    direction: str,
+    expected_digest: str,
+    blocker: str,
+    simulation_count: int,
+    seed: int,
+) -> dict[str, Any]:
+    return {
+        "status": "HOLD_OPPORTUNITY_UNSUPPORTED",
+        "blocker": blocker,
+        "sport": sport,
+        "event_id": event_id,
+        "player_id": player_id,
+        "role": role,
+        "stat_type": stat,
+        "exact_line": line,
+        "direction": direction,
+        "model_family": VERSION,
+        "simulation_count": simulation_count,
+        "seed": seed,
+        "P(MORE)": None,
+        "P(PUSH)": None,
+        "P(LESS)": None,
+        "raw_candidate_probability": None,
+        "conditional_probability_given_no_push": None,
+        "artifact_sha256": expected_digest,
+        "calibrated_probability": None,
+        "calibrated_lower_bound": None,
+        "calibrated_upper_bound": None,
+        "probability_publishable": False,
+        "rank_eligible": False,
+        "can_execute": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
 
 
 def score_regime_nb_copula_candidate(
@@ -150,49 +204,193 @@ def score_regime_nb_copula_candidate(
         regimes = [_validate_regime(row, role=role) for row in regimes_raw if isinstance(row, Mapping)]
         if len(regimes) != len(regimes_raw):
             raise ValueError("REGIME_ROW_INVALID")
+        normalized_names = [row[0].upper() for row in regimes]
+        if len(set(normalized_names)) != len(normalized_names):
+            raise ValueError("DUPLICATE_REGIME_NAME")
         weights = np.asarray([row[1] for row in regimes], dtype=float)
         if np.any(weights <= 0) or abs(float(weights.sum()) - 1.0) > 1e-6:
             raise ValueError("REGIME_WEIGHTS_INVALID")
+
+        has_empirical_rates = all(row[5] is not None for row in regimes)
+        opp_adj = candidate.get("opportunity_adjustment")
+        minutes_scale_override: float | None = None
+        minutes_delta_override: float = 0.0
+        extra_minutes_std: float = 0.0
+        usage_multipliers = np.ones(3, dtype=float)
+        applied_opportunity_factors: list[str] = []
+
+        if opp_adj is not None:
+            if not isinstance(opp_adj, Mapping):
+                raise ValueError("OPPORTUNITY_ADJUSTMENT_INVALID")
+            adj_kind = str(opp_adj.get("kind") or "").strip().upper()
+            provenance_ok = (
+                opp_adj.get("verification_status") == "PASS"
+                and opp_adj.get("source_use_authorized") is True
+                and _is_sha256(opp_adj.get("evidence_sha256"))
+            )
+            if not provenance_ok:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_ADJUSTMENT_PROVENANCE_UNVERIFIED",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if opp_adj.get("regime_weights_override") is not None:
+                override_map = opp_adj.get("regime_weights_override")
+                if not isinstance(override_map, Mapping):
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker="OPPORTUNITY_REGIME_WEIGHT_OVERRIDE_INVALID",
+                        simulation_count=simulation_count, seed=seed,
+                    )
+                try:
+                    override_weights = np.asarray(
+                        [_number(override_map.get(row[0]), minimum=0.0, maximum=1.0) for row in regimes],
+                        dtype=float,
+                    )
+                except ValueError:
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker="OPPORTUNITY_REGIME_WEIGHT_OVERRIDE_INVALID",
+                        simulation_count=simulation_count, seed=seed,
+                    )
+                if np.any(override_weights <= 0) or abs(float(override_weights.sum()) - 1.0) > 1e-6:
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker="OPPORTUNITY_REGIME_WEIGHT_OVERRIDE_INVALID",
+                        simulation_count=simulation_count, seed=seed,
+                    )
+                weights = override_weights
+                applied_opportunity_factors.append("REGIME_WEIGHT_SHIFT")
+
+            needs_rates = any(
+                opp_adj.get(k) is not None
+                for k in ("expected_minutes_delta", "expected_minutes_scale", "usage_multipliers", "rotation_uncertainty_std")
+            ) or adj_kind in {
+                "MINUTES_SHIFT", "STARTER_BENCH_TRANSITION", "TEAMMATE_ABSENCE",
+                "INJURY_RETURN", "TRADE_TEAM_DEBUT", "USAGE_REDISTRIBUTION",
+                "ROTATION_UNCERTAINTY",
+            }
+            if needs_rates and not has_empirical_rates:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_ADJUSTMENT_UNSUPPORTED_WITHOUT_EMPIRICAL_RATES",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if adj_kind == "TRADE_TEAM_DEBUT" and opp_adj.get("team_transition_cohort_verified") is not True:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="TRADE_DEBUT_TRANSITION_UNSUPPORTED",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if opp_adj.get("expected_minutes_scale") is not None:
+                minutes_scale_override = _number(opp_adj.get("expected_minutes_scale"), minimum=0.05, maximum=2.5)
+                applied_opportunity_factors.append("MINUTES_SCALE")
+            if opp_adj.get("expected_minutes_delta") is not None:
+                minutes_delta_override = _number(opp_adj.get("expected_minutes_delta"), minimum=-40.0, maximum=40.0)
+                applied_opportunity_factors.append("MINUTES_DELTA")
+            if opp_adj.get("rotation_uncertainty_std") is not None:
+                extra_minutes_std = _number(opp_adj.get("rotation_uncertainty_std"), minimum=0.0, maximum=20.0)
+                applied_opportunity_factors.append("ROTATION_UNCERTAINTY")
+            if opp_adj.get("usage_multipliers") is not None:
+                um = opp_adj.get("usage_multipliers")
+                if not isinstance(um, Mapping):
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker="OPPORTUNITY_USAGE_REDISTRIBUTION_UNSUPPORTED",
+                        simulation_count=simulation_count, seed=seed,
+                    )
+                usage_multipliers = np.asarray(
+                    [_number(um.get(key, 1.0), minimum=0.1, maximum=3.0) for key in COMPONENTS],
+                    dtype=float,
+                )
+                applied_opportunity_factors.append("USAGE_REDISTRIBUTION")
+
         rng = np.random.default_rng(seed)
         chosen = rng.choice(len(regimes), size=simulation_count, p=weights)
         totals = np.zeros(simulation_count, dtype=np.int64)
         component_draws = np.zeros((simulation_count, 3), dtype=np.int64)
         regime_counts: dict[str, int] = {}
         weighted_minutes = 0.0
-        for index, (name, weight, minutes, means, shapes, corr) in enumerate(regimes):
+        independent_component_marginals: dict[str, dict[str, float]] = {
+            key: {"expected_mean": 0.0} for key in COMPONENTS
+        }
+        for index, (name, _base_weight, minutes, minutes_std, means, rates, shapes, corr) in enumerate(regimes):
+            weight = float(weights[index])
+            eff_minutes = float(minutes)
+            if minutes_scale_override is not None:
+                eff_minutes *= minutes_scale_override
+            eff_minutes = max(0.5, min(70.0, eff_minutes + minutes_delta_override))
+            eff_std = max(float(minutes_std), extra_minutes_std)
             mask = np.flatnonzero(chosen == index)
             count = int(mask.size)
             regime_counts[name] = count
-            weighted_minutes += weight * minutes
+            weighted_minutes += weight * eff_minutes
+            if rates is not None:
+                eff_means = rates * eff_minutes * usage_multipliers
+            else:
+                eff_means = means
+            for c_idx, key in enumerate(COMPONENTS):
+                independent_component_marginals[key]["expected_mean"] += weight * float(eff_means[c_idx])
             if count == 0:
                 continue
             latent = rng.standard_normal((count, 3)) @ np.linalg.cholesky(corr).T
             uniforms = np.clip(norm.cdf(latent), 1e-12, 1.0 - 1e-12)
             draws = np.zeros((count, 3), dtype=np.int64)
+            if rates is not None and eff_std > 0.0:
+                sim_minutes = np.clip(rng.normal(eff_minutes, eff_std, size=count), 0.5, 70.0)
+            else:
+                sim_minutes = None
             for component_index in range(3):
-                mu = float(means[component_index])
                 shape = float(shapes[component_index])
-                if mu > 0:
-                    probability = shape / (shape + mu)
-                    values = nbinom.ppf(uniforms[:, component_index], shape, probability)
-                    if not np.isfinite(values).all():
-                        raise ValueError("NEGATIVE_BINOMIAL_DRAW_INVALID")
-                    draws[:, component_index] = values.astype(np.int64)
+                if sim_minutes is not None:
+                    mu_vec = rates[component_index] * sim_minutes * usage_multipliers[component_index]
+                    positive = mu_vec > 0.0
+                    if np.any(positive):
+                        prob_vec = shape / (shape + mu_vec[positive])
+                        vals = nbinom.ppf(uniforms[positive, component_index], shape, prob_vec)
+                        if not np.isfinite(vals).all():
+                            raise ValueError("NEGATIVE_BINOMIAL_DRAW_INVALID")
+                        draws[positive, component_index] = vals.astype(np.int64)
+                else:
+                    mu = float(eff_means[component_index])
+                    if mu > 0:
+                        probability = shape / (shape + mu)
+                        values = nbinom.ppf(uniforms[:, component_index], shape, probability)
+                        if not np.isfinite(values).all():
+                            raise ValueError("NEGATIVE_BINOMIAL_DRAW_INVALID")
+                        draws[:, component_index] = values.astype(np.int64)
             component_draws[mask] = draws
             if stat == "PRA":
                 totals[mask] = draws.sum(axis=1)
             else:
                 totals[mask] = draws[:, COMPONENTS.index(components[0])]
+        if sum(regime_counts.values()) != simulation_count:
+            raise ValueError("SIMULATION_COUNT_CONSERVATION_VIOLATED")
         p_more = float(np.mean(totals > line))
         p_push = float(np.mean(totals == line))
         p_less = float(np.mean(totals < line))
         selected = p_more if direction == "MORE" else p_less
         non_push = 1.0 - p_push
+        for c_idx, key in enumerate(COMPONENTS):
+            independent_component_marginals[key]["simulated_mean"] = float(np.mean(component_draws[:, c_idx]))
+            independent_component_marginals[key]["simulated_std"] = float(np.std(component_draws[:, c_idx]))
         return {
             "status": "RESEARCH_ONLY_UNCALIBRATED", "sport": sport,
             "event_id": event_id, "player_id": player_id, "role": role,
             "stat_type": stat, "exact_line": line, "direction": direction,
             "model_family": VERSION, "simulation_count": simulation_count, "seed": seed,
+            "opportunity_parameterization_mode": (
+                "EMPIRICAL_PER_MINUTE_RATES" if has_empirical_rates else "CALLER_FITTED_FIXED_MARGINALS"
+            ),
+            "applied_opportunity_factors": applied_opportunity_factors,
+            "independent_component_marginals": independent_component_marginals,
             "P(MORE)": p_more, "P(PUSH)": p_push, "P(LESS)": p_less,
             "raw_candidate_probability": selected,
             "conditional_probability_given_no_push": selected / non_push if non_push > 0 else None,

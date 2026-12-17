@@ -281,3 +281,287 @@ def test_market_consensus_excludes_extreme_american_price_quotes():
     assert consensus["status"] == "COMPLETE"
     assert consensus["evidence"]["books"] == 2
     assert consensus["evidence"]["excluded_extreme_price_quote_count"] == 2
+
+
+# ── Milestone 1: Six reproduced structural defect regressions ────────────────
+
+
+def test_m1_defect1_role_history_rejects_target_event_id_leakage():
+    payload = role_history()
+    payload["history"][0]["event_id"] = payload["target_event_id"]
+    result = build_role_regime_layer(payload)
+    assert result["status"] == "NOT_VERIFIED"
+    assert result["blocker"] == "ROLE_HISTORY_TARGET_EVENT_LEAKAGE"
+
+
+def test_m1_defect2_role_history_rejects_mixed_players_and_invalid_alternating_teams():
+    # Mixed player_id in history must fail closed
+    payload = role_history()
+    payload["player_id"] = "p1"
+    payload["team_id"] = "A"
+    for idx, row in enumerate(payload["history"]):
+        row["player_id"] = "p1" if idx % 2 == 0 else "p2"
+        row["team_id"] = "A"
+    result = build_role_regime_layer(payload)
+    assert result["status"] == "NOT_VERIFIED"
+    assert result["blocker"] == "ROLE_HISTORY_PLAYER_IDENTITY_MISMATCH"
+
+    # Alternating invalid team-regime history (A -> B -> A -> B) must fail closed
+    payload_alt = role_history()
+    payload_alt["player_id"] = "p1"
+    payload_alt["team_id"] = "A"
+    for idx, row in enumerate(payload_alt["history"]):
+        row["player_id"] = "p1"
+        row["team_id"] = "A" if idx % 2 == 0 else "B"
+    result_alt = build_role_regime_layer(payload_alt)
+    assert result_alt["status"] == "NOT_VERIFIED"
+    assert result_alt["blocker"] == "ROLE_HISTORY_TEAM_REGIME_INVALID"
+
+
+def test_m1_defect2_preserves_valid_chronological_trade_transition_without_pooling():
+    payload = role_history()
+    payload["player_id"] = "p1"
+    payload["team_id"] = "NEW_TEAM"
+    # history[0..2] are the 3 most recent games on NEW_TEAM; history[3..11] are older games on OLD_TEAM
+    for idx, row in enumerate(payload["history"]):
+        row["player_id"] = "p1"
+        row["team_id"] = "NEW_TEAM" if idx < 3 else "OLD_TEAM"
+    result = build_role_regime_layer(payload)
+    # Valid trade history is accepted, isolated (not pooled with OLD_TEAM), and thin cohort returns PARTIAL
+    assert result["status"] == "PARTIAL"
+    assert result["blocker"] == "CURRENT_ROLE_COHORT_THIN"
+    assert result["evidence"]["team_transition_detected"] is True
+    assert result["evidence"]["current_role_sample_size"] == 3
+    assert result["evidence"]["pooled_role_fallback_used"] is False
+    assert "OLD_TEAM" in result["evidence"]["prior_team_cohorts"]
+
+
+def test_m1_defect3_symmetric_availability_rejects_contradictory_player_records():
+    payload = availability_payload()
+    payload["team_reports"][0]["players"].append(
+        {"player_id": "p1", "status": "OUT", "role": "BENCH", "role_confirmed": True}
+    )
+    result = build_symmetric_team_availability_layer(payload)
+    assert result["status"] == "NOT_VERIFIED"
+    assert result["evidence"]["gate_status"] == "HOLD"
+    assert any("AVAILABILITY_CONFLICT" in b for b in result["evidence"]["blockers"])
+
+
+def test_m1_defect4_component_budget_rejects_string_false_for_roster_complete():
+    payload = budget_payload()
+    payload["roster_complete"] = "false"
+    result = build_component_budget_layer(payload)
+    assert result["status"] == "NOT_VERIFIED"
+    assert result["blocker"] == "TEAM_ROSTER_COVERAGE_INCOMPLETE"
+
+
+def test_m1_defect5_role_prior_rejects_non_hex_sha256_and_verifies_artifact_bytes():
+    payload = role_history()
+    payload["empirical_bayes_prior"] = {
+        "fit_cutoff_utc": "2026-12-01T00:00:00Z",
+        "prior_strength_games": 5.0,
+        "prior_mean_pra": 22.0,
+        "verification_status": "PASS",
+        "source_use_authorized": True,
+        "source_artifact_sha256": "z" * 64,
+    }
+    result = build_role_regime_layer(payload)
+    assert result["status"] == "NOT_VERIFIED"
+    assert result["blocker"] == "ROLE_PRIOR_NOT_VERIFIED"
+
+    # Also verify artifact bytes digest mismatch fails closed
+    payload_bytes = role_history()
+    payload_bytes["empirical_bayes_prior"] = {
+        "fit_cutoff_utc": "2026-12-01T00:00:00Z",
+        "prior_strength_games": 5.0,
+        "prior_mean_pra": 22.0,
+        "verification_status": "PASS",
+        "source_use_authorized": True,
+        "source_artifact_sha256": "a" * 64,
+        "source_artifact_bytes": b"tampered-prior-bytes",
+    }
+    result_bytes = build_role_regime_layer(payload_bytes)
+    assert result_bytes["status"] == "NOT_VERIFIED"
+    assert result_bytes["blocker"] == "ROLE_PRIOR_DIGEST_MISMATCH"
+
+
+def test_m1_defect6_regime_nb_copula_rejects_duplicate_regime_names_preserving_draw_count():
+    artifact = make_artifact()
+    artifact["regimes"][1]["name"] = artifact["regimes"][0]["name"]
+    candidate = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 32.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+    }
+    with pytest.raises(ValueError, match="DUPLICATE_REGIME_NAME"):
+        score_regime_nb_copula_candidate(candidate, simulation_count=10_000, seed=17)
+
+
+# ── Milestone 2: Opportunity intelligence sensitivity tests ──────────────────
+
+
+def make_rate_parameterized_artifact(role: str = "STARTER"):
+    artifact = make_artifact()
+    artifact["role"] = role
+    for regime in artifact["regimes"]:
+        regime["role"] = role
+        minutes = regime["minutes_mean"]
+        regime["component_rates_per_minute"] = {
+            k: regime["component_means"][k] / minutes for k in ("PTS", "REB", "AST")
+        }
+        regime["rate_source_id"] = f"empirical-rates-{regime['name']}"
+        regime["rate_artifact_sha256"] = "c" * 64
+        regime["rate_verification_status"] = "PASS"
+    return artifact
+
+
+def _verified_opp_adj(**kwargs):
+    base = {
+        "verification_status": "PASS",
+        "source_use_authorized": True,
+        "evidence_sha256": "d" * 64,
+    }
+    base.update(kwargs)
+    return base
+
+
+def test_m2_minutes_halving_unsupported_without_empirical_rates_fails_closed():
+    artifact = make_artifact()
+    candidate = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+        "opportunity_adjustment": _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_scale=0.5),
+    }
+    res = score_regime_nb_copula_candidate(candidate, simulation_count=10_000, seed=17)
+    assert res["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res["blocker"] == "OPPORTUNITY_ADJUSTMENT_UNSUPPORTED_WITHOUT_EMPIRICAL_RATES"
+    assert res["raw_candidate_probability"] is None
+    assert res["probability_publishable"] is False
+    assert res["can_execute"] is False
+
+
+def test_m2_minutes_increase_and_decrease_propagate_through_empirical_rates():
+    artifact = make_rate_parameterized_artifact()
+    base_cand = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+    }
+    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17)
+
+    # Halve minutes from 29.9 -> 14.95
+    half_cand = copy.deepcopy(base_cand)
+    half_cand["opportunity_adjustment"] = _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_scale=0.5)
+    halved = score_regime_nb_copula_candidate(half_cand, simulation_count=10_000, seed=17)
+
+    # Increase minutes by +6
+    inc_cand = copy.deepcopy(base_cand)
+    inc_cand["opportunity_adjustment"] = _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_delta=6.0)
+    increased = score_regime_nb_copula_candidate(inc_cand, simulation_count=10_000, seed=17)
+
+    assert base["opportunity_parameterization_mode"] == "EMPIRICAL_PER_MINUTE_RATES"
+    assert halved["weighted_minutes_mean"] == pytest.approx(base["weighted_minutes_mean"] * 0.5)
+    assert halved["simulated_mean"] < base["simulated_mean"] < increased["simulated_mean"]
+    assert halved["P(MORE)"] < base["P(MORE)"] < increased["P(MORE)"]
+    # PTS, REB, AST evaluated independently before joint PRA
+    for comp in ("PTS", "REB", "AST"):
+        assert halved["independent_component_marginals"][comp]["simulated_mean"] < base["independent_component_marginals"][comp]["simulated_mean"]
+
+
+def test_m2_teammate_absence_usage_redistribution_and_injury_return():
+    artifact = make_rate_parameterized_artifact()
+    base_cand = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+    }
+    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17)
+
+    # Teammate absence: verified usage redistribution (+18% PTS, +12% AST, 0% REB) + 3 min
+    abs_cand = copy.deepcopy(base_cand)
+    abs_cand["opportunity_adjustment"] = _verified_opp_adj(
+        kind="TEAMMATE_ABSENCE",
+        expected_minutes_delta=3.0,
+        usage_multipliers={"PTS": 1.18, "REB": 1.0, "AST": 1.12},
+    )
+    teammate_out = score_regime_nb_copula_candidate(abs_cand, simulation_count=10_000, seed=17)
+    assert teammate_out["P(MORE)"] > base["P(MORE)"]
+    assert teammate_out["independent_component_marginals"]["PTS"]["expected_mean"] > base["independent_component_marginals"]["PTS"]["expected_mean"]
+
+    # Injury return minutes restriction (-8 min)
+    inj_cand = copy.deepcopy(base_cand)
+    inj_cand["opportunity_adjustment"] = _verified_opp_adj(
+        kind="INJURY_RETURN",
+        expected_minutes_delta=-8.0,
+    )
+    inj_ret = score_regime_nb_copula_candidate(inj_cand, simulation_count=10_000, seed=17)
+    assert inj_ret["P(MORE)"] < base["P(MORE)"]
+
+
+def test_m2_trade_debut_holds_without_verified_transition_and_blowout_plus_rotation_uncertainty():
+    artifact = make_rate_parameterized_artifact()
+    base_cand = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+    }
+    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17)
+
+    # Trade/team debut without verified transition cohort must HOLD
+    trade_hold = copy.deepcopy(base_cand)
+    trade_hold["opportunity_adjustment"] = _verified_opp_adj(
+        kind="TRADE_TEAM_DEBUT",
+        expected_minutes_delta=-4.0,
+        team_transition_cohort_verified=False,
+    )
+    res_hold = score_regime_nb_copula_candidate(trade_hold, simulation_count=10_000, seed=17)
+    assert res_hold["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res_hold["blocker"] == "TRADE_DEBUT_TRANSITION_UNSUPPORTED"
+
+    # Rotation uncertainty widens simulated std
+    rot_cand = copy.deepcopy(base_cand)
+    rot_cand["opportunity_adjustment"] = _verified_opp_adj(
+        kind="ROTATION_UNCERTAINTY",
+        rotation_uncertainty_std=6.0,
+    )
+    rot_res = score_regime_nb_copula_candidate(rot_cand, simulation_count=10_000, seed=17)
+    assert rot_res["simulated_std"] > base["simulated_std"]
+
+    # Blowout-related opportunity shift (COMPETITIVE 0.7->0.2, BLOWOUT 0.3->0.8) lowers mean & P(MORE)
+    blow_cand = copy.deepcopy(base_cand)
+    blow_cand["opportunity_adjustment"] = _verified_opp_adj(
+        kind="BLOWOUT_SHIFT",
+        regime_weights_override={"COMPETITIVE": 0.2, "BLOWOUT": 0.8},
+    )
+    blow_res = score_regime_nb_copula_candidate(blow_cand, simulation_count=10_000, seed=17)
+    assert blow_res["weighted_minutes_mean"] < base["weighted_minutes_mean"]
+    assert blow_res["P(MORE)"] < base["P(MORE)"]
+    assert blow_res["probability_publishable"] is False
+    assert blow_res["can_execute"] is False
+
+
+def test_m2_starter_bench_transition_uses_role_conditioned_artifact():
+    starter_art = make_rate_parameterized_artifact("STARTER")
+    bench_art = make_rate_parameterized_artifact("BENCH")
+    for r in bench_art["regimes"]:
+        r["minutes_mean"] = 18.0
+        r["component_means"] = {k: r["component_rates_per_minute"][k] * 18.0 for k in ("PTS", "REB", "AST")}
+    s_res = score_regime_nb_copula_candidate({
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 24.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": starter_art, "artifact_sha256": artifact_digest(starter_art),
+    }, simulation_count=10_000, seed=17)
+    b_res = score_regime_nb_copula_candidate({
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "BENCH",
+        "stat_type": "PRA", "exact_line": 24.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": bench_art, "artifact_sha256": artifact_digest(bench_art),
+    }, simulation_count=10_000, seed=17)
+    assert s_res["P(MORE)"] > b_res["P(MORE)"]
