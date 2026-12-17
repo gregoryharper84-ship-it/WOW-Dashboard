@@ -129,6 +129,11 @@ RAW_SOURCE_BINDING_INVENTORY_ABSENT = "RAW_SOURCE_BINDINGS_TABLE_ABSENT"
 RAW_SOURCE_BINDING_INVENTORY_READ_ERROR = "RAW_SOURCE_BINDINGS_READ_ERROR"
 RAW_SOURCE_BINDING_INVENTORY_EMPTY = "RAW_SOURCE_BINDINGS_EMPTY"
 RAW_SOURCE_BINDING_INVENTORY_READY = "RAW_SOURCE_BINDINGS_LOADED"
+# Owner-set raw-byte replay cutover. Rows from this NBA release season forward
+# must pass raw verification; earlier seasons stay in the full replay corpus
+# but do not block the two source payload flags. Never derive this from
+# snapshot rows.
+RAW_SOURCE_REPLAY_CUTOVER_SEASON = 2027
 REQUIRED_CANDIDATE_BINDING_KEYS = (
     "model_artifact_id",
     "model_artifact_version",
@@ -691,35 +696,21 @@ def _verify_raw_source_evidence(
     """Read-only verification of raw bytes, snapshots, bindings and rows.
 
     Both summary flags become true only when the in-scope game set is non-empty
-    and every row passes every check. Raw evidence scope starts at the earliest
-    release season present in raw snapshots; earlier seasons stay in the full
-    replay corpus but do not block the flags. Empty or malformed evidence never
-    passes.
+    and every row passes every check. Scope is fixed by
+    ``RAW_SOURCE_REPLAY_CUTOVER_SEASON``; snapshot rows never move it. Earlier
+    seasons stay in the full replay corpus but do not block the flags. Empty or
+    malformed evidence never passes.
     """
-    # Owner-approved scope rule: the earliest raw snapshot season is the cutover
-    # season. Earlier release seasons stay in the full corpus but do not block
-    # the flags; every settled row from that season forward must pass.
-    snapshot_seasons = sorted({
-        row.get("season")
-        for row in (snapshots or [])
-        if isinstance(row, Mapping)
-        and type(row.get("season")) is int
-        and row.get("season") > 0
-    })
-    scope_min_season = snapshot_seasons[0] if snapshot_seasons else None
+    scope_min_season = RAW_SOURCE_REPLAY_CUTOVER_SEASON
     corpus_game_rows = list(games or [])
-    if scope_min_season is None:
-        game_rows = corpus_game_rows
-        out_of_scope = 0
-    else:
-        game_rows = [
-            game
-            for game in corpus_game_rows
-            if not isinstance(game, Mapping)
-            or type(game.get("season")) is not int
-            or game.get("season") >= scope_min_season
-        ]
-        out_of_scope = len(corpus_game_rows) - len(game_rows)
+    game_rows = [
+        game
+        for game in corpus_game_rows
+        if not isinstance(game, Mapping)
+        or type(game.get("season")) is not int
+        or game.get("season") >= scope_min_season
+    ]
+    out_of_scope = len(corpus_game_rows) - len(game_rows)
     blocker_counts: dict[str, int] = {}
 
     def add(code: str, count: int = 1) -> None:
@@ -2600,6 +2591,7 @@ __all__ = [
     "RAW_SOURCE_BINDING_INVENTORY_READY",
     "RAW_SOURCE_BINDING_INVENTORY_READ_ERROR",
     "RAW_SOURCE_BINDING_TABLE",
+    "RAW_SOURCE_REPLAY_CUTOVER_SEASON",
     "RAW_SOURCE_SNAPSHOT_INVENTORY_ABSENT",
     "RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY",
     "RAW_SOURCE_SNAPSHOT_INVENTORY_READY",

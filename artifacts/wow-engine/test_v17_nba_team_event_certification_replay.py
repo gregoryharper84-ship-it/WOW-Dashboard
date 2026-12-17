@@ -1271,12 +1271,26 @@ def _raw_replay_context():
     """Build replay tables plus one raw snapshot, binding set and stored CSV."""
     observed_at = "2026-11-10T12:00:00+00:00"
     tables = _fixture()
+    artifact_row = tables["wow_basketball_team_event_model_artifacts"][0]
+    artifact_row["train_start_date"] = "2026-11-06"
+    artifact_row["train_end_date"] = "2026-11-07"
+    artifact_payload = artifact_row["artifact_payload"]
+    artifact_payload["train_start_date"] = "2026-11-06"
+    artifact_payload["train_end_date"] = "2026-11-07"
+    certification_notes = tables[
+        "wow_basketball_team_event_certification"
+    ][0]["certification_notes"]
+    certification_notes["calibration_training_cutoff"] = "2026-11-07"
+    holdout_evidence = certification_notes["untouched_holdout_evidence"]
+    holdout_evidence["holdout_start_date"] = "2026-11-08"
+    holdout_evidence["holdout_end_date"] = "2026-11-08"
     raw_rows = []
     for fixture_row in tables["wow_nba_training_games"]:
+        game_date = fixture_row["game_date"].replace("2025-03-", "2026-11-")
         raw_rows.append({
             "game_id": fixture_row["game_id"],
-            "game_date": fixture_row["game_date"],
-            "game_date_time": fixture_row["game_date"] + "T19:00:00-05:00",
+            "game_date": game_date,
+            "game_date_time": game_date + "T19:00:00-05:00",
             "home_id": fixture_row["home_team_id"],
             "away_id": fixture_row["away_team_id"],
             "home_score": str(fixture_row["home_score"]),
@@ -1285,7 +1299,7 @@ def _raw_replay_context():
             "status_type_name": "STATUS_FINAL",
             "status_type_description": "Final",
             "status_type_state": "post",
-            "season": "2025",
+            "season": "2027",
             "season_type": "2",
             "type_abbreviation": "STD",
         })
@@ -1299,7 +1313,7 @@ def _raw_replay_context():
     normalized = []
     for game_id, grouped in raw_extractor.index_raw_rows_by_game_id(raw_bytes).items():
         admitted = raw_extractor.admit_schedule_rows(
-            grouped, sport="NBA", season=2025, observed_at=observed_at
+            grouped, sport="NBA", season=2027, observed_at=observed_at
         )
         assert len(admitted) == 1
         raw_row, normalized_row = admitted[0]
@@ -1361,14 +1375,14 @@ def _raw_replay_context():
         archives.append(archive)
 
     raw_sha = hashlib.sha256(raw_bytes).hexdigest()
-    source_url = raw_canonical_source_url(2025)
-    raw_key = raw_object_key(2025, raw_sha)
+    source_url = raw_canonical_source_url(2027)
+    raw_key = raw_object_key(2027, raw_sha)
     snapshot_id = "raw-e2e-snapshot-1"
     snapshots = [{
         "snapshot_id": snapshot_id,
         "provider": raw_extractor.PROVIDER,
         "dataset": raw_extractor.DATASET,
-        "season": 2025,
+        "season": 2027,
         "source_url": source_url,
         "source_raw_sha256": raw_sha,
         "raw_byte_count": len(raw_bytes),
@@ -1422,7 +1436,9 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     assert archive_corpus["source_payload_archive_rows_matched"] == len(normalized)
     assert archive_corpus["source_payload_raw_bytes_persisted"] is False
     assert archive_corpus["source_payload_hash_independently_recomputable"] is False
-    assert archive_corpus["raw_source_scope_min_season"] is None
+    assert archive_corpus["raw_source_scope_min_season"] == (
+        nba_replay_module.RAW_SOURCE_REPLAY_CUTOVER_SEASON
+    )
     assert archive_corpus["raw_source_out_of_scope_game_rows"] == 0
 
     tables["wow_nba_team_event_source_payload_archives"] = []
@@ -1438,7 +1454,7 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     assert raw_corpus["raw_source_digest_recomputed_rows"] == len(normalized)
     assert raw_corpus["raw_source_blocked_game_rows"] == 0
     assert raw_corpus["raw_source_blockers"] == []
-    assert raw_corpus["raw_source_scope_min_season"] == 2025
+    assert raw_corpus["raw_source_scope_min_season"] == 2027
     assert raw_corpus["raw_source_out_of_scope_game_rows"] == 0
     assert raw_corpus["source_payload_archive_rows_matched"] == 0
     assert raw_corpus["raw_source_snapshot_inventory_status"] == (
@@ -1461,15 +1477,15 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
     tables = ctx.tables
     old_history = dict(ctx.normalized[0])
     old_history.update({
-        "game_id": "espn-history-2024-0",
-        "game_date": "2024-12-01",
-        "season": 2024,
-        "home_team_id": "espn-HISTORY-2024-HOME",
-        "away_team_id": "espn-HISTORY-2024-AWAY",
+        "game_id": "espn-history-2026-0",
+        "game_date": "2025-12-01",
+        "season": 2026,
+        "home_team_id": "espn-HISTORY-2026-HOME",
+        "away_team_id": "espn-HISTORY-2026-AWAY",
         "home_score": 101,
         "away_score": 99,
         "home_win": True,
-        "scheduled_start_utc": "2024-12-02T00:00:00+00:00",
+        "scheduled_start_utc": "2025-12-02T00:00:00+00:00",
     })
     tables["wow_nba_training_games"] = [*ctx.normalized, old_history]
     tables["wow_nba_team_event_source_payload_archives"] = []
@@ -1481,7 +1497,9 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
     scoped_corpus = scoped_report["pregame_corpus"]
     assert scoped_corpus["source_payload_raw_bytes_persisted"] is True
     assert scoped_corpus["source_payload_hash_independently_recomputable"] is True
-    assert scoped_corpus["raw_source_scope_min_season"] == 2025
+    assert scoped_corpus["raw_source_scope_min_season"] == (
+        nba_replay_module.RAW_SOURCE_REPLAY_CUTOVER_SEASON
+    )
     assert scoped_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized)
     assert scoped_corpus["raw_source_out_of_scope_game_rows"] == 1
     assert scoped_corpus["settled_game_rows"] == len(ctx.normalized) + 1
@@ -1489,14 +1507,14 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
 
     unbound_current = dict(ctx.normalized[0])
     unbound_current.update({
-        "game_id": "espn-unbound-2025-0",
-        "game_date": "2025-03-09",
-        "home_team_id": "espn-UNBOUND-2025-HOME",
-        "away_team_id": "espn-UNBOUND-2025-AWAY",
+        "game_id": "espn-unbound-2027-0",
+        "game_date": "2026-11-09",
+        "home_team_id": "espn-UNBOUND-2027-HOME",
+        "away_team_id": "espn-UNBOUND-2027-AWAY",
         "home_score": 104,
         "away_score": 100,
         "home_win": True,
-        "scheduled_start_utc": "2025-03-10T00:00:00+00:00",
+        "scheduled_start_utc": "2026-11-10T00:00:00+00:00",
         "source_payload_sha256": "a" * 64,
     })
     tables["wow_nba_training_games"] = [
@@ -1506,8 +1524,74 @@ def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_ga
     gap_corpus = gap_report["pregame_corpus"]
     assert gap_corpus["source_payload_raw_bytes_persisted"] is False
     assert gap_corpus["source_payload_hash_independently_recomputable"] is False
-    assert gap_corpus["raw_source_scope_min_season"] == 2025
+    assert gap_corpus["raw_source_scope_min_season"] == 2027
     assert gap_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized) + 1
     assert gap_corpus["raw_source_out_of_scope_game_rows"] == 1
     assert gap_corpus["raw_source_blocked_game_rows"] == 1
     assert "RAW_SOURCE_BINDING_MISSING" in gap_corpus["raw_source_blockers"]
+
+
+def test_nba_replay_raw_scope_ignores_extra_and_malformed_snapshot_seasons(monkeypatch):
+    """Snapshot rows cannot move the fixed cutover season or scope counts."""
+    monkeypatch.delenv("WOW_NBA_RAW_SOURCE_STORAGE_ENABLED", raising=False)
+    ctx = _raw_replay_context()
+    tables = ctx.tables
+    old_history = dict(ctx.normalized[0])
+    old_history.update({
+        "game_id": "espn-history-2026-0",
+        "game_date": "2025-12-01",
+        "season": 2026,
+        "home_team_id": "espn-HISTORY-2026-HOME",
+        "away_team_id": "espn-HISTORY-2026-AWAY",
+        "home_score": 101,
+        "away_score": 99,
+        "home_win": True,
+        "scheduled_start_utc": "2025-12-02T00:00:00+00:00",
+    })
+    tables["wow_nba_training_games"] = [*ctx.normalized, old_history]
+    tables["wow_nba_team_event_source_payload_archives"] = []
+    tables[RAW_BINDING_TABLE] = ctx.bindings
+    ctx.raw_objects[ctx.raw_key] = ctx.raw_bytes
+    extra_old_snapshot = {
+        "snapshot_id": "raw-e2e-extra-old-snapshot",
+        "provider": raw_extractor.PROVIDER,
+        "dataset": raw_extractor.DATASET,
+        "season": 2026,
+        "source_url": raw_canonical_source_url(2026),
+        "source_raw_sha256": "b" * 64,
+        "raw_byte_count": 10,
+        "can_execute": False,
+    }
+    malformed_old_snapshot = {
+        "snapshot_id": "raw-e2e-malformed-old-snapshot",
+        "provider": "WRONG_PROVIDER",
+        "dataset": raw_extractor.DATASET,
+        "season": 2024,
+        "source_url": raw_canonical_source_url(2024),
+        "source_raw_sha256": "c" * 64,
+        "raw_byte_count": 10,
+        "can_execute": False,
+    }
+    tables[RAW_SNAPSHOT_TABLE] = [
+        *ctx.snapshots, extra_old_snapshot, malformed_old_snapshot
+    ]
+    malformed_report = run_nba_team_event_certification_replay(ctx.db)
+    malformed_corpus = malformed_report["pregame_corpus"]
+    assert malformed_corpus["raw_source_scope_min_season"] == (
+        nba_replay_module.RAW_SOURCE_REPLAY_CUTOVER_SEASON
+    )
+    assert malformed_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized)
+    assert malformed_corpus["raw_source_out_of_scope_game_rows"] == 1
+    assert malformed_corpus["raw_source_blockers"] == ["RAW_SOURCE_SNAPSHOT_MALFORMED"]
+    assert malformed_corpus["source_payload_raw_bytes_persisted"] is False
+    assert malformed_corpus["source_payload_hash_independently_recomputable"] is False
+
+    tables[RAW_SNAPSHOT_TABLE] = [*ctx.snapshots, extra_old_snapshot]
+    clean_report = run_nba_team_event_certification_replay(ctx.db)
+    clean_corpus = clean_report["pregame_corpus"]
+    assert clean_corpus["raw_source_scope_min_season"] == 2027
+    assert clean_corpus["raw_source_evaluated_game_rows"] == len(ctx.normalized)
+    assert clean_corpus["raw_source_out_of_scope_game_rows"] == 1
+    assert clean_corpus["raw_source_blockers"] == []
+    assert clean_corpus["source_payload_raw_bytes_persisted"] is True
+    assert clean_corpus["source_payload_hash_independently_recomputable"] is True
