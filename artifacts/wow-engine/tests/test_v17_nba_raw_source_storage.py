@@ -843,6 +843,31 @@ def test_fetch_source_capture_uses_exact_bytes_and_rejects_bad_payloads(monkeypa
 # --- Replay verification ---------------------------------------------------
 
 
+def test_corpus_replay_takes_both_flags_only_from_raw_evidence():
+    _rows, raw_summary, _ok = replay._corpus_replay(
+        [],
+        [],
+        None,
+        source_payload_archives=[],
+        raw_source_evidence={
+            "source_payload_raw_bytes_persisted": True,
+            "source_payload_hash_independently_recomputable": True,
+        },
+    )
+    assert raw_summary["source_payload_raw_bytes_persisted"] is True
+    assert raw_summary["source_payload_hash_independently_recomputable"] is True
+    assert raw_summary["source_payload_archive_rows_matched"] == 0
+
+    _rows, partial_summary, _ok = replay._corpus_replay(
+        [],
+        [],
+        None,
+        raw_source_evidence={"source_payload_raw_bytes_persisted": True},
+    )
+    assert partial_summary["source_payload_raw_bytes_persisted"] is False
+    assert partial_summary["source_payload_hash_independently_recomputable"] is False
+
+
 def test_replay_verifies_raw_bytes_recomputed_digest_and_ignores_start_backfill():
     raw = _csv_bytes([_raw_row()], bom=True, crlf=True)
     client = FakeRawSourceClient()

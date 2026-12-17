@@ -1205,8 +1205,8 @@ def test_nba_numerical_replay_does_not_substitute_for_missing_registered_calibra
     assert report["can_execute"] is False
 
 
-def test_nba_replay_sets_source_payload_flags_only_from_authentic_archives():
-    """Complete archives clear the two source flags; not a certification claim."""
+def test_nba_replay_archive_rows_do_not_set_raw_source_flags():
+    """#3230 archive rows stay diagnostic; only raw-byte evidence sets flags."""
     tables = _fixture()
     archives = []
     for index, row in enumerate(tables["wow_nba_training_games"]):
@@ -1229,8 +1229,8 @@ def test_nba_replay_sets_source_payload_flags_only_from_authentic_archives():
 
     report = run_nba_team_event_certification_replay(_DB(tables))
     corpus = report["pregame_corpus"]
-    assert corpus["source_payload_raw_bytes_persisted"] is True
-    assert corpus["source_payload_hash_independently_recomputable"] is True
+    assert corpus["source_payload_raw_bytes_persisted"] is False
+    assert corpus["source_payload_hash_independently_recomputable"] is False
     assert corpus["source_payload_archive_rows_matched"] == len(archives)
     # Tipoff/settlement attestations remain absent → provenance still held.
     assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in report["blockers"]

@@ -1579,26 +1579,20 @@ def _corpus_replay(
         and source_provenance_fields_valid
         and feature_hashes_valid
     )
-    # Flags stay False unless every training row has authentic archive bytes
-    # or verified raw source bytes whose SHA-256 recomputes source_payload_sha256.
+    # The raw-byte store is the only authority for the two source payload
+    # flags. #3230 archive rows remain diagnostic inventory and cannot set
+    # them independently.
     source_payload_provenance = evaluate_corpus_source_payload_provenance(
         list(games_by_id.values()),
         source_payload_archives,
     )
     raw_evidence = dict(raw_source_evidence or {})
-    raw_source_flags_ready = bool(
+    source_payload_flags_ready = bool(
         raw_evidence.get("source_payload_raw_bytes_persisted") is True
         and raw_evidence.get(
             "source_payload_hash_independently_recomputable"
         ) is True
     )
-    archive_flags_ready = bool(
-        source_payload_provenance.get("source_payload_raw_bytes_persisted") is True
-        and source_payload_provenance.get(
-            "source_payload_hash_independently_recomputable"
-        ) is True
-    )
-    source_payload_flags_ready = raw_source_flags_ready or archive_flags_ready
     summary = {
         "settled_game_rows": len(games_raw),
         "distinct_settled_game_ids": len(games_by_id),
