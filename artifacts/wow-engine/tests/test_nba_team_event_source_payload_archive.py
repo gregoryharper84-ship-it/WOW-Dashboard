@@ -185,14 +185,8 @@ def test_build_archive_insert_row_scope_and_hash():
     ).hexdigest()
 
 
-def test_nba_sdv_normalize_row_keys_wire_to_archive_persist():
-    """Contract: hydration dict keys (not local vars) feed archive persist.
-
-    Independent QA previously rejected on a false reading that local names
-    ``source_url`` / ``payload_sha`` were the persisted keys. This test pins
-    the real contract keys and proves ``persist_source_payload_archives``
-    builds an insert from a live ``normalize_sportsdataverse_game`` NBA row.
-    """
+def _nba_sdv_normalized_training_row():
+    """Executable evidence: live normalize → training-row dict (not locals)."""
     from datetime import datetime, timedelta, timezone
 
     import basketball_event_hydration_runtime as hydration
@@ -221,6 +215,40 @@ def test_nba_sdv_normalize_row_keys_wire_to_archive_persist():
     }
     normalized = hydration.normalize_sportsdataverse_game(raw, "NBA", retrieved)
     assert normalized is not None
+    return normalized
+
+
+def test_nba_sdv_normalize_row_keys_wire_to_archive_persist():
+    """Contract: hydration dict keys (not local vars) feed archive persist.
+
+    Independent QA previously rejected on a false reading that local names
+    ``source_url`` / ``payload_sha`` were the persisted keys. This test pins
+    the real contract keys and proves ``persist_source_payload_archives``
+    builds an insert from a live ``normalize_sportsdataverse_game`` NBA row.
+    """
+    normalized = _nba_sdv_normalized_training_row()
+    # Trace the actual training-row dictionary through the persistence boundary.
+    assert sorted(normalized) == sorted(
+        {
+            "game_id",
+            "season",
+            "game_date",
+            "status",
+            "home_team_id",
+            "away_team_id",
+            "home_score",
+            "away_score",
+            "home_win",
+            "scheduled_start_utc",
+            "source_provider",
+            "source_endpoint",
+            "source_retrieved_at",
+            "source_payload_sha256",
+            "settled",
+            "updated_at",
+            PREIMAGE_ROW_KEY,
+        }
+    )
     for key in (
         "source_provider",
         "source_endpoint",
@@ -233,6 +261,7 @@ def test_nba_sdv_normalize_row_keys_wire_to_archive_persist():
     assert "source_url" not in normalized
     assert "payload_sha" not in normalized
     assert normalized["source_provider"] == "SPORTSDATAVERSE_ESPN"
+    assert normalized["source_endpoint"].endswith("nba_schedule_2026.csv")
 
     recorded: list[dict] = []
 
@@ -253,24 +282,77 @@ def test_nba_sdv_normalize_row_keys_wire_to_archive_persist():
     assert result["persisted"] == 1
     assert recorded[0]["source_provider"] == "SPORTSDATAVERSE_ESPN"
     assert recorded[0]["source_endpoint"] == normalized["source_endpoint"]
+    assert recorded[0]["source_retrieved_at"] == normalized["source_retrieved_at"]
     assert recorded[0]["source_payload_sha256"] == normalized["source_payload_sha256"]
+    assert recorded[0]["payload_preimage_utf8"] == normalized[PREIMAGE_ROW_KEY]
     assert recorded[0]["can_execute"] is False
 
 
-def test_persist_rows_rejects_broken_archive_identity_before_write():
-    """Broken archive identity must fail before any training upsert."""
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda r: r.__setitem__("source_provider", "WRONG"), id="mismatched_provider"),
+        pytest.param(lambda r: r.__setitem__("source_provider", ""), id="empty_provider"),
+        pytest.param(lambda r: r.pop("source_provider", None), id="missing_provider"),
+        pytest.param(lambda r: r.__setitem__("source_endpoint", ""), id="empty_endpoint"),
+        pytest.param(lambda r: r.pop("source_endpoint", None), id="missing_endpoint"),
+        pytest.param(lambda r: r.__setitem__("source_retrieved_at", ""), id="empty_retrieved_at"),
+        pytest.param(lambda r: r.pop("source_retrieved_at", None), id="missing_retrieved_at"),
+        pytest.param(lambda r: r.__setitem__("source_payload_sha256", ""), id="empty_digest"),
+        pytest.param(lambda r: r.pop("source_payload_sha256", None), id="missing_digest"),
+        pytest.param(lambda r: r.__setitem__(PREIMAGE_ROW_KEY, ""), id="empty_preimage"),
+    ],
+)
+def test_persist_rows_rejects_broken_archive_identity_before_any_db_write(mutate):
+    """Missing/mismatched archive identity must prevent every DB write.
+
+    Archive candidates retain ``_wow_source_payload_preimage``. The gate runs
+    before any training or archive table access; ``_NoWriteClient`` proves no
+    write occurs when identity is incomplete.
+    """
     import basketball_event_hydration_runtime as hydration
 
     class _NoWriteClient:
         def table(self, name):
             raise AssertionError(f"unexpected table access: {name}")
 
-    broken = {
-        "game_id": "espn-1",
-        "source_provider": "WRONG",
-        "_wow_source_payload_preimage": "{}",
-        "source_payload_sha256": "a" * 64,
-    }
+    row = _nba_sdv_normalized_training_row()
+    mutate(row)
+    assert PREIMAGE_ROW_KEY in row  # still an archive candidate
     with pytest.raises(hydration.BasketballHydrationError) as exc:
-        hydration._persist_rows(_NoWriteClient(), "NBA", [broken])
+        hydration._persist_rows(_NoWriteClient(), "NBA", [row])
     assert "BASKETBALL_SOURCE_PAYLOAD_ARCHIVE_IDENTITY_INVALID" in str(exc.value)
+
+
+def test_without_preimage_key_archive_table_is_never_touched():
+    """No preimage → not an archive candidate; archive table stays untouched."""
+    import basketball_event_hydration_runtime as hydration
+
+    class _TrainingOnlyClient:
+        def __init__(self):
+            self.touched: list[str] = []
+
+        def table(self, name):
+            self.touched.append(name)
+            if name == "wow_nba_team_event_source_payload_archives":
+                raise AssertionError("archive table must not be touched")
+            return self
+
+        def select(self, *_a, **_k):
+            return self
+
+        def in_(self, *_a, **_k):
+            return self
+
+        def upsert(self, *_a, **_k):
+            return self
+
+        def execute(self):
+            return type("R", (), {"data": []})()
+
+    row = _nba_sdv_normalized_training_row()
+    row.pop(PREIMAGE_ROW_KEY)
+    client = _TrainingOnlyClient()
+    hydration._persist_rows(client, "NBA", [row])
+    assert "wow_nba_team_event_source_payload_archives" not in client.touched
+    assert client.touched  # training path still exercised
