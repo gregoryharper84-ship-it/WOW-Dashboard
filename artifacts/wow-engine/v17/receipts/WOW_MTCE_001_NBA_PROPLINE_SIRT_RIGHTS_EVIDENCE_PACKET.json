@@ -1,0 +1,101 @@
+{
+  "receipt_id": "WOW_MTCE_001_NBA_PROPLINE_SIRT_RIGHTS_EVIDENCE_PACKET",
+  "incident": "#2285",
+  "sirt_issue": "#1563",
+  "class_c_prep_pr": 3226,
+  "generated_at": "2026-12-17T14:45:00+00:00",
+  "role": "ENGINEERING_PROVIDED_READ_ONLY_EVIDENCE_NOT_SIRT_SIGNATURE",
+  "self_certifies": false,
+  "sirt_receipt": null,
+  "decided_at": null,
+  "can_execute": false,
+  "independent_reverification_this_turn": {
+    "pr_3226_head": "e09bb049d89c9d65e3f8e815f69def61cc81ed38",
+    "ci_failing": 0,
+    "ci_total_observed": 29,
+    "draft": true,
+    "mergeable": "MERGEABLE",
+    "merge_state": "BEHIND",
+    "owner_comment_id": 7809162724,
+    "owner_comment_verified": true,
+    "sirt_accept_present_on_1563": false
+  },
+  "requested_scope": {
+    "source": "PROPLINE_NBA_FINAL_PLAYER_STATS",
+    "endpoint": "GET https://api.prop-line.com/v1/sports/basketball_nba/events/{propline_event_id}/stats",
+    "stat_fields_only": ["points", "rebounds", "assists", "minutes", "points_rebounds_assists"],
+    "automated_fetch": true,
+    "retention": true,
+    "derived_modeling": true,
+    "republication": false,
+    "additional_spending": false,
+    "live_trading": false
+  },
+  "documentary_checks": [
+    {
+      "check": "ENDPOINT_DOCUMENTED_FREE_TIER",
+      "result": "SUPPORTIVE",
+      "evidence": "prop-line.com/docs Player Stats: Free tier; status final = official box score; NBA includes points,rebounds,assists,minutes,points_rebounds_assists",
+      "fetched_at": "2026-12-17T14:42:00+00:00"
+    },
+    {
+      "check": "TERMS_ALLOW_RETENTION_AND_RESEARCH",
+      "result": "SUPPORTIVE",
+      "evidence": "prop-line.com/terms updated 2026-11-20: keep own records including after cancel; store locally for research and backtests",
+      "fetched_at": "2026-12-17T14:42:00+00:00"
+    },
+    {
+      "check": "TERMS_ALLOW_DERIVED_MODELING",
+      "result": "SUPPORTIVE",
+      "evidence": "terms: Build models and use AI tools on the data: yes; internal use including models/tools that consume data",
+      "fetched_at": "2026-12-17T14:42:00+00:00"
+    },
+    {
+      "check": "TERMS_PROHIBIT_BULK_REPUBLICATION",
+      "result": "ALIGNED_WITH_REPUBLICATION_FALSE",
+      "evidence": "terms section 2: bulk redistribution/resale as feed/API/dataset prohibited; key confidentiality required",
+      "fetched_at": "2026-12-17T14:42:00+00:00"
+    },
+    {
+      "check": "NARROW_STAT_SCOPE_REQUIRED",
+      "result": "REQUIRED",
+      "evidence": "docs also deliver NBA.com tracking/advanced/hustle stats on /stats after final; permit must remain limited to exact P/R/A/minutes(+composite) used by settlement adapter"
+    }
+  ],
+  "runtime_checks": [
+    {
+      "check": "PROPLINE_API_KEY_NAME_ON_RENDER_WEB",
+      "result": "PRESENT",
+      "service": "wow-governed-probability-engine",
+      "note": "Name-only list_environment_variables; secret value not read"
+    },
+    {
+      "check": "ACCOUNT_PLAN_TIER_AUTHENTICATED",
+      "result": "EVIDENCE_UNAVAILABLE",
+      "note": "No authenticated quota/plan response inspected this turn; free-tier entitlement not proven from live API"
+    },
+    {
+      "check": "PERMANENT_SETTLEMENT_SOURCE_PERMIT",
+      "result": "NOT_ACTIVE",
+      "evidence": "_REVIEWED_FINAL_STATS_PERMIT remains None on main/deployed SHA"
+    },
+    {
+      "check": "PRIOR_ONE_READ_CANARY_AUTH",
+      "result": "NOT_PERMANENT_APPROVAL",
+      "comment_id": 7795276612,
+      "note": "Owner-scoped diagnostic single-event read; explicitly separate from settlement-source activation"
+    }
+  ],
+  "engineering_verdict_for_sirt": {
+    "documentary_terms_and_docs": "CONSISTENT_WITH_REQUESTED_BOUNDED_SCOPE",
+    "account_entitlement": "EVIDENCE_UNAVAILABLE",
+    "may_engineering_issue_sirt_accept": false,
+    "recommended_sirt_actions": [
+      "Independently re-read terms/docs and #3226 evidence packets",
+      "Optionally require one authenticated free-tier FINAL_STATS canary with quota headers before SIRT_ACCEPT",
+      "If rights established for bounded P/R/A/minutes only: post SIRT_ACCEPT on #1563 with decided_at",
+      "If not: post EVIDENCE_UNAVAILABLE or explicit denial — never PASS"
+    ]
+  },
+  "ready_sirt_accept_template_not_issued": "SIRT_ACCEPT:#1563#<comment_id>:PROPLINE_NBA_FINAL_PLAYER_STATS:rights_verified:retention_ok:derived_modeling_ok:republication=false"
+}
