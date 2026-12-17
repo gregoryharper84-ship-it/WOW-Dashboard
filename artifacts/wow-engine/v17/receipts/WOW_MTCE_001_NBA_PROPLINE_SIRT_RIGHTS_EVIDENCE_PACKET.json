@@ -3,22 +3,32 @@
   "incident": "#2285",
   "sirt_issue": "#1563",
   "class_c_prep_pr": 3226,
-  "generated_at": "2026-12-17T14:45:00+00:00",
+  "generated_at": "2026-12-17T17:40:00+00:00",
   "role": "ENGINEERING_PROVIDED_READ_ONLY_EVIDENCE_NOT_SIRT_SIGNATURE",
   "self_certifies": false,
   "sirt_receipt": null,
   "decided_at": null,
   "can_execute": false,
   "independent_reverification_this_turn": {
-    "pr_3226_head": "e09bb049d89c9d65e3f8e815f69def61cc81ed38",
+    "pr_3226_head": "778811adcf22906503c60b11569febf62bc0da45",
     "ci_failing": 0,
     "ci_total_observed": 29,
+    "ci_success": 27,
+    "ci_skipped": 1,
+    "ci_neutral": 1,
     "draft": true,
-    "mergeable": "MERGEABLE",
-    "merge_state": "BEHIND",
+    "mergeable_state": "behind",
     "owner_comment_id": 7809162724,
     "owner_comment_verified": true,
-    "sirt_accept_present_on_1563": false
+    "owner_actor_login": "gregoryharper84-ship-it",
+    "authentic_sirt_accept_pattern_SIRT_ACCEPT_hash_1563_hash_digits": false,
+    "sirt_accept_present_on_1563": false,
+    "live_deployed_sha": "d0babfc7cb4de11ab5ef03da2404ab42d358ed8f",
+    "live_can_execute": false,
+    "docs_http_status": 200,
+    "terms_http_status": 200,
+    "docs_fetched_at": "2026-12-17T17:38:00+00:00",
+    "terms_fetched_at": "2026-12-17T17:38:00+00:00"
   },
   "requested_scope": {
     "source": "PROPLINE_NBA_FINAL_PLAYER_STATS",
@@ -35,31 +45,32 @@
     {
       "check": "ENDPOINT_DOCUMENTED_FREE_TIER",
       "result": "SUPPORTIVE",
-      "evidence": "prop-line.com/docs Player Stats: Free tier; status final = official box score; NBA includes points,rebounds,assists,minutes,points_rebounds_assists",
-      "fetched_at": "2026-12-17T14:42:00+00:00"
+      "evidence": "prop-line.com/docs Player Stats: Returns raw player and team stats from official box scores; Free tier; when status=final they are the official box score; NBA includes points/rebounds/assists/minutes/points_rebounds_assists",
+      "fetched_at": "2026-12-17T17:38:00+00:00"
     },
     {
       "check": "TERMS_ALLOW_RETENTION_AND_RESEARCH",
       "result": "SUPPORTIVE",
-      "evidence": "prop-line.com/terms updated 2026-11-20: keep own records including after cancel; store locally for research and backtests",
-      "fetched_at": "2026-12-17T14:42:00+00:00"
+      "evidence": "prop-line.com/terms Updated 2026-11-20: Keep your own records including after cancel: yes; Store data locally for research and backtests: yes",
+      "fetched_at": "2026-12-17T17:38:00+00:00"
     },
     {
       "check": "TERMS_ALLOW_DERIVED_MODELING",
       "result": "SUPPORTIVE",
-      "evidence": "terms: Build models and use AI tools on the data: yes; internal use including models/tools that consume data",
-      "fetched_at": "2026-12-17T14:42:00+00:00"
+      "evidence": "terms: Build models and use AI tools (ChatGPT, Claude and others) on the data: yes",
+      "fetched_at": "2026-12-17T17:38:00+00:00"
     },
     {
       "check": "TERMS_PROHIBIT_BULK_REPUBLICATION",
       "result": "ALIGNED_WITH_REPUBLICATION_FALSE",
-      "evidence": "terms section 2: bulk redistribution/resale as feed/API/dataset prohibited; key confidentiality required",
-      "fetched_at": "2026-12-17T14:42:00+00:00"
+      "evidence": "terms: Republish in bulk or resell as a feed/API/dataset: no; section 2 Bulk redistribution of PropLine data is prohibited",
+      "fetched_at": "2026-12-17T17:38:00+00:00"
     },
     {
       "check": "NARROW_STAT_SCOPE_REQUIRED",
       "result": "REQUIRED",
-      "evidence": "docs also deliver NBA.com tracking/advanced/hustle stats on /stats after final; permit must remain limited to exact P/R/A/minutes(+composite) used by settlement adapter"
+      "evidence": "docs: /stats also returns NBA.com tracking/advanced/hustle numbers after final; permit must remain limited to exact P/R/A/minutes(+composite) used by settlement adapter",
+      "fetched_at": "2026-12-17T17:38:00+00:00"
     }
   ],
   "runtime_checks": [
@@ -67,23 +78,25 @@
       "check": "PROPLINE_API_KEY_NAME_ON_RENDER_WEB",
       "result": "PRESENT",
       "service": "wow-governed-probability-engine",
+      "service_id": "srv-da7sa9gu01pc73brt80g",
       "note": "Name-only list_environment_variables; secret value not read"
     },
     {
       "check": "PROPLINE_API_KEY_NAME_ON_RENDER_WORKER",
       "result": "PRESENT",
-      "service": "srv-dapkbc0473hc73c1978g",
+      "service": "wow-agent-worker",
+      "service_id": "srv-dapkbc0473hc73c1978g",
       "note": "Name-only; secret value not read"
     },
     {
       "check": "ACCOUNT_PLAN_TIER_AUTHENTICATED",
       "result": "EVIDENCE_UNAVAILABLE",
-      "note": "No authenticated quota/plan response inspected this turn; free-tier entitlement not proven from live API"
+      "note": "No authenticated quota/plan response inspected this turn; free-tier entitlement not proven from live API; no spend authorized"
     },
     {
       "check": "PERMANENT_SETTLEMENT_SOURCE_PERMIT",
       "result": "NOT_ACTIVE",
-      "evidence": "_REVIEWED_FINAL_STATS_PERMIT remains None on main/deployed SHA"
+      "evidence": "_REVIEWED_FINAL_STATS_PERMIT remains None on main/PR head; blocker PROPLINE_FINAL_STATS_SOURCE_UNAPPROVED"
     },
     {
       "check": "PRIOR_ONE_READ_CANARY_AUTH",
@@ -103,5 +116,6 @@
       "If not: post EVIDENCE_UNAVAILABLE or explicit denial — never PASS"
     ]
   },
-  "ready_sirt_accept_template_not_issued": "SIRT_ACCEPT:#1563#<comment_id>:PROPLINE_NBA_FINAL_PLAYER_STATS:rights_verified:retention_ok:derived_modeling_ok:republication=false"
+  "ready_sirt_accept_template_not_issued": "SIRT_ACCEPT:#1563#<comment_id>:PROPLINE_NBA_FINAL_PLAYER_STATS:rights_verified:retention_ok:derived_modeling_ok:republication=false",
+  "blocker_string": "SIRT_RECEIPT_MISSING: no authentic SIRT_ACCEPT:#1563#<comment_id>:... on issue #1563; decided_at null; permit PR held"
 }

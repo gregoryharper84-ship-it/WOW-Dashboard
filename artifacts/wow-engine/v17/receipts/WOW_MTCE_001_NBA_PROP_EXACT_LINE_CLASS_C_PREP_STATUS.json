@@ -2,7 +2,8 @@
   "receipt_id": "WOW_MTCE_001_NBA_PROP_EXACT_LINE_CLASS_C_PREP_STATUS",
   "incident": "#2285",
   "sirt_parent": "#1563",
-  "generated_at": "2026-12-17T13:30:00+00:00",
+  "class_c_prep_pr": 3226,
+  "generated_at": "2026-12-17T17:40:00+00:00",
   "class": "C_PREP",
   "certification_status": "NOT_CERTIFIED",
   "probability_publishable": false,
@@ -12,15 +13,20 @@
     "forward_persist": "#3219",
     "confirmed_handoff": "#3220",
     "propline_final_stats_adapter": "#3224",
-    "deployed_sha_verified": "d6598a5ab17b050c53ce21a4afb392b374583d25"
+    "deployed_sha_verified_at_class_b": "d6598a5ab17b050c53ce21a4afb392b374583d25",
+    "live_deployed_sha_this_reverify": "d0babfc7cb4de11ab5ef03da2404ab42d358ed8f"
   },
   "permit_wall": {
     "propline_final_stats_permit": null,
     "official_cdn_permits": [],
     "blocker": "PROPLINE_FINAL_STATS_SOURCE_UNAPPROVED",
-    "owner_receipt": null,
+    "owner_receipt": "OWNER_ACCEPT:#1563#7809162724:PROPLINE_NBA_FINAL_PLAYER_STATS:automated_fetch+retention+derived_modeling:republication=false:can_execute=false",
+    "owner_comment_id": 7809162724,
+    "owner_comment_url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1563#issuecomment-7809162724",
+    "owner_status": "LOCKED",
     "sirt_receipt": null,
-    "decided_at": null
+    "decided_at": null,
+    "sirt_status": "MISSING_AUTHENTIC_SIRT_ACCEPT"
   },
   "class_c_blockers": [
     "BLOCKED_NO_EXACT_LINE_CALIBRATION_ARTIFACT",
@@ -29,20 +35,34 @@
     "NBA_SCALAR_CANONICAL_ACTION_CANARY_MISSING",
     "FORWARD_CALIBRATION_CERTIFICATION_REQUIRED",
     "CANONICAL_ACTION_CANARY_REQUIRED",
-    "CERTIFICATION_POLICY_REVIEW_REQUIRED"
+    "CERTIFICATION_POLICY_REVIEW_REQUIRED",
+    "PROPLINE_FINAL_STATS_SOURCE_UNAPPROVED"
   ],
-  "prep_actions": [
+  "prep_actions_completed": [
     "Register dormant NBA_PROP_EXACT_LINE_CANDIDATE_V1 adapter (fail-closed, no evidence bundle)",
     "Regression: empty REVIEWED_ROUTE_POLICIES / REVIEWED_CERTIFICATION_RELEASES",
-    "Regression: empty FinalStatsPermit and official permits"
+    "Regression: empty FinalStatsPermit and official permits",
+    "Package PropLine FINAL_STATS SIRT auth request + rights evidence (engineering supportive only)"
+  ],
+  "remaining_eligible_class_c_prep_without_promotion": [
+    "Keep #3226 draft; refresh supportive evidence while SIRT pending",
+    "Do not invent calibration artifacts, Action canaries, or publishable promotion"
   ],
   "out_of_scope": [
-    "Invent owner_receipt or sirt_receipt",
-    "Populate _REVIEWED_FINAL_STATS_PERMIT",
-    "Bind PROPLINE_API_KEY",
+    "Invent sirt_receipt or decided_at",
+    "Populate _REVIEWED_FINAL_STATS_PERMIT without authentic dual receipts",
+    "Bind or spend PROPLINE_API_KEY",
     "Promote probability_publishable",
     "Synthetic Action canary"
   ],
+  "ci_this_reverify": {
+    "pr": 3226,
+    "head": "778811adcf22906503c60b11569febf62bc0da45",
+    "checks_observed": 29,
+    "failing": 0,
+    "draft": true,
+    "mergeable_state": "behind"
+  },
   "requested_authorization_scope": {
     "source": "PROPLINE_NBA_FINAL_PLAYER_STATS",
     "automated_fetch": true,

@@ -1,0 +1,42 @@
+{
+  "receipt_id": "WOW_MTCE_001_DUAL_LANE_REVERIFY_20261217",
+  "generated_at": "2026-12-17T17:40:00+00:00",
+  "worktree": "/tmp/wow-worktrees/dual-lane-1563-3226-bf60",
+  "writer_check": {
+    "lane_a_settlement_permit": "none found (no permit PR; correctly held)",
+    "lane_b_class_c_prep": "reuse #3226 on cursor/nba-pra-class-c-prep-6eb6"
+  },
+  "lane_a_settlement_source_acceptance": {
+    "incident": "#1563",
+    "status": "BLOCKED_WITH_EXACT_REASON",
+    "blocker": "SIRT_RECEIPT_MISSING_AND_DECIDED_AT_NULL",
+    "owner_receipt": "OWNER_ACCEPT:#1563#7809162724:PROPLINE_NBA_FINAL_PLAYER_STATS:automated_fetch+retention+derived_modeling:republication=false:can_execute=false",
+    "owner_comment_id": 7809162724,
+    "owner_status": "LOCKED",
+    "sirt_receipt": null,
+    "decided_at": null,
+    "permit_pr": null,
+    "permit_pr_opened": false,
+    "reason_permit_pr_not_opened": "Authentic dual receipts incomplete: sirt_receipt missing; decided_at missing"
+  },
+  "lane_b_calibration_readiness": {
+    "pr": 3226,
+    "pr_url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3226",
+    "status": "DRAFT_CLASS_C_PREP_CI_GREEN_NO_PROMOTION",
+    "head": "778811adcf22906503c60b11569febf62bc0da45",
+    "ci_failing": 0,
+    "ci_total_observed": 29,
+    "draft": true,
+    "probability_publishable": false,
+    "certification_status": "NOT_CERTIFIED",
+    "remaining_eligible_prep": "supportive evidence refresh only; no calibration artifact invention",
+    "blocker": "FORWARD_CALIBRATION_CERTIFICATION_REQUIRED_PLUS_PROPLINE_FINAL_STATS_SOURCE_UNAPPROVED"
+  },
+  "safeguards": {
+    "can_execute": false,
+    "no_spend": true,
+    "no_unauthorized_prod_changes": true,
+    "did_not_invent_sirt_receipt": true,
+    "did_not_invent_decided_at": true
+  }
+}

@@ -3,6 +3,7 @@
   "incident": "#2285",
   "sirt_issue": "#1563",
   "locked_at": "2026-12-17T14:35:00+00:00",
+  "last_reverified_at": "2026-12-17T17:40:00+00:00",
   "status": "OWNER_ACCEPT_LOCKED_SIRT_PENDING",
   "can_execute": false,
   "permit_activation": false,
