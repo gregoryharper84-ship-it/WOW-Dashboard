@@ -286,6 +286,7 @@ def dispatch_trainer_handoff(
     *,
     executed_handoff_ids: Sequence[str] = (),
     fitting_authorized: bool = False,
+    authorized_sports: Sequence[str] | None = None,
     training_rows: Sequence[Mapping[str, Any]] | None = None,
     corpus_manifest: Mapping[str, Any] | None = None,
     source_head_sha: str = "",
@@ -301,16 +302,21 @@ def dispatch_trainer_handoff(
     - Routes ``REFIT_SCHEDULER`` handoffs (including ``NFL.PROP.RUSHING_YARDS``) through the
       existing ``v17.refit_scheduler.build_recalibration_candidate`` owner rather than
       whitelisting unsupported routes in ``universal_inhouse_trainer``.
-    - Returns ``CANARY_READY`` when preconditions pass but ``fitting_authorized`` is False.
+    - Routes ``EXISTING_MAINTENANCE_LANE`` handoffs (e.g., Soccer/Tennis) through their
+      existing single-sourced maintenance owner without duplicating trainers.
+    - Enforces sport-scoped fitting authorization (NFL-only authorization never leaks to other sports).
+    - Returns ``CANARY_READY`` when preconditions pass but ``fitting_authorized`` is False
+      or the target sport is outside ``authorized_sports``.
     - Never promotes, certifies, publishes probability, or sets ``can_execute=True``.
     """
     from v17.refit_scheduler import RefitEvidenceError, build_recalibration_candidate
-    from v17.universal_inhouse_trainer import RouteIdentity, TrainRequest, run_training
+    from v17.universal_inhouse_trainer import MAINTENANCE_LANES, RouteIdentity, TrainRequest, run_training
 
     handoff_id = _text(handoff.get("handoff_id"))
     status = _text(handoff.get("handoff_status")).upper()
     kind = _text(handoff.get("handoff_kind")).upper()
     route = _text(handoff.get("trainer_route"))
+    sport = _text((handoff.get("identity") or {}).get("sport") or (route.split(".")[0] if "." in route else "")).upper()
     root_cause = _text(
         handoff.get("root_cause_category")
         or (handoff.get("proposal_recipe") or {}).get("root_cause_category")
@@ -374,7 +380,7 @@ def dispatch_trainer_handoff(
         return _dispatch_receipt("HOLD", reason=f"NO_RETRAIN_ON_{root_cause}")
     if kind == "MODEL_IMPROVEMENT_EXPERIMENT":
         return _dispatch_receipt("ADVISORY_EXPERIMENT_ONLY", reason="EXPERIMENT_REQUIRES_MANUAL_ABLATION")
-    if kind not in {"UNIVERSAL_INHOUSE_TRAINER", "REFIT_SCHEDULER"}:
+    if kind not in {"UNIVERSAL_INHOUSE_TRAINER", "REFIT_SCHEDULER", "EXISTING_MAINTENANCE_LANE"}:
         return _dispatch_receipt("HOLD", reason=f"DISPATCH_KIND_UNSUPPORTED:{kind}")
 
     if corpus_manifest is not None:
@@ -388,16 +394,43 @@ def dispatch_trainer_handoff(
     if not training_rows:
         return _dispatch_receipt("HOLD", reason="FROZEN_CHRONOLOGICAL_TRAINING_ROWS_REQUIRED")
 
+    allowed_sports = {str(s).strip().upper() for s in authorized_sports} if authorized_sports is not None else None
+    sport_fitting_authorized = bool(fitting_authorized) and (allowed_sports is None or sport in allowed_sports)
+
+    if kind == "EXISTING_MAINTENANCE_LANE":
+        lane_meta = MAINTENANCE_LANES.get(route)
+        if not lane_meta:
+            return _dispatch_receipt("HOLD", reason=f"MAINTENANCE_LANE_MISSING:{route or 'MISSING'}")
+        owner = str(lane_meta["candidate_module"])
+        if not sport_fitting_authorized:
+            return _dispatch_receipt(
+                "CANARY_READY",
+                reason="MAINTENANCE_LANE_PRECONDITIONS_SATISFIED_AWAITING_CONSOLIDATED_FITTING_AUTHORIZATION",
+                trainer_owner=owner,
+                required_authorization="CONSOLIDATED_MULTISPORT_FITTING_AUTHORIZATION_REQUIRED",
+            )
+        return _dispatch_receipt(
+            "CANARY_READY",
+            reason="DELEGATE_TO_EXISTING_MAINTENANCE_LANE_ENDPOINT",
+            trainer_owner=owner,
+            required_authorization=str(lane_meta["lane_route"]),
+        )
+
     if kind == "REFIT_SCHEDULER":
         owner = "v17.refit_scheduler.build_recalibration_candidate"
         if not route:
             return _dispatch_receipt("HOLD", reason="REFIT_ROUTE_MISSING", trainer_owner=owner)
-        if not fitting_authorized:
+        if not sport_fitting_authorized:
+            auth_code = (
+                "CONSOLIDATED_MULTISPORT_FITTING_AUTHORIZATION_REQUIRED"
+                if (fitting_authorized and allowed_sports is not None and sport not in allowed_sports)
+                else "OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED"
+            )
             return _dispatch_receipt(
                 "CANARY_READY",
                 reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
                 trainer_owner=owner,
-                required_authorization="OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED",
+                required_authorization=auth_code,
             )
         if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
             return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED", trainer_owner=owner)
@@ -432,12 +465,17 @@ def dispatch_trainer_handoff(
     parts = tuple(route.split("."))
     if len(parts) != 3 or parts not in SUPPORTED_ROUTES:
         return _dispatch_receipt("HOLD", reason=f"TRAINER_ROUTE_UNSUPPORTED:{route or 'MISSING'}", trainer_owner=owner)
-    if not fitting_authorized:
+    if not sport_fitting_authorized:
+        auth_code = (
+            "CONSOLIDATED_MULTISPORT_FITTING_AUTHORIZATION_REQUIRED"
+            if (fitting_authorized and allowed_sports is not None and sport not in allowed_sports)
+            else "OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED"
+        )
         return _dispatch_receipt(
             "CANARY_READY",
             reason="PRECONDITIONS_SATISFIED_AWAITING_FITTING_AUTHORIZATION",
             trainer_owner=owner,
-            required_authorization="OWNER_OFFLINE_FITTING_AUTHORIZATION_REQUIRED",
+            required_authorization=auth_code,
         )
     if len(source_head_sha) != 40 or any(c not in "0123456789abcdef" for c in source_head_sha):
         return _dispatch_receipt("HOLD", reason="SOURCE_HEAD_SHA40_REQUIRED", trainer_owner=owner)
@@ -461,6 +499,61 @@ def dispatch_trainer_handoff(
     )
 
 
+def build_multisport_trainer_readiness_matrix() -> dict[str, Any]:
+    """Inventory existing trainer routes across all 12 WOW sports without duplicating trainers."""
+    from v17.universal_inhouse_trainer import MAINTENANCE_LANES
+
+    sport_tiers = {
+        "NBA": "P0", "NFL": "P0", "NHL": "P0",
+        "NCAAB": "P1", "NCAAF": "P1", "SOCCER": "P1",
+        "MLB": "P2", "WNBA": "P2", "TENNIS": "P2",
+        "GOLF": "P2", "MMA": "P2", "BOXING": "P2",
+    }
+    aliases = {"GOLF": "PGA"}
+    matrix: dict[str, dict[str, Any]] = {}
+    for sport, tier in sport_tiers.items():
+        trainer_sport = aliases.get(sport, sport)
+        team_route = f"{trainer_sport}.TEAM_EVENT.WINNER"
+        team_supported = (trainer_sport, "TEAM_EVENT", "WINNER") in SUPPORTED_ROUTES
+        adapter = ADAPTER_STATUS.get(team_route, "UNSUPPORTED")
+        prop_routes = sorted(
+            ".".join(r) for r in SUPPORTED_ROUTES if r[0] == trainer_sport and r[1] == "PROP"
+        )
+        if "MAINTENANCE_LANE" in adapter:
+            owner = MAINTENANCE_LANES.get(team_route, {}).get("candidate_module", "EXISTING_MAINTENANCE_LANE")
+            readiness = "CANARY_READY_VIA_MAINTENANCE_LANE"
+        elif adapter == "NATIVE_FACTORY_RECIPE" or "EMPIRICAL_FIXED_WINDOW" in adapter:
+            owner = "v17.universal_inhouse_trainer.run_training"
+            readiness = "CANARY_READY_AWAITING_FITTING_AUTHORIZATION"
+        elif "NO_FITTED_LANE" in adapter:
+            owner = "NONE"
+            readiness = "HOLD_NO_FITTED_LANE"
+        else:
+            owner = "v17.universal_inhouse_trainer.run_training"
+            readiness = f"HOLD_{adapter}"
+        matrix[sport] = {
+            "priority_tier": tier,
+            "team_event_route": team_route,
+            "team_event_route_supported": team_supported,
+            "team_event_adapter_status": adapter,
+            "team_event_owner": owner,
+            "team_event_readiness": readiness,
+            "supported_prop_routes": prop_routes,
+            "prop_recalibration_owner": "v17.refit_scheduler.build_recalibration_candidate",
+            "consolidated_fitting_authorization_required": sport != "NFL",
+        }
+    return {
+        "schema_version": HANDOFF_SCHEMA_VERSION,
+        "trainer_version": TRAINER_VERSION,
+        "sports": matrix,
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_promotion": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+
+
 __all__ = ["CAN_EXECUTE", "HANDOFF_SCHEMA_VERSION", "MIN_TRAINER_EVIDENCE_N",
            "attach_trainer_handoffs", "build_handoff_ledger_rows",
+           "build_multisport_trainer_readiness_matrix",
            "build_postmortem_trainer_handoff", "dispatch_trainer_handoff"]

@@ -23,78 +23,123 @@ CROSS_SPORT_CONTRACT_HOLD = "CROSS_SPORT_CONTRACT_HOLD"
 
 CROSS_SPORT_OPPORTUNITY_SCHEMAS: dict[str, dict[str, Any]] = {
     "NBA": {
+        "priority_tier": "P0",
         "required_metrics": ("minutes", "rotation", "usage", "potential_assists", "rebound_chances"),
-        "supported_markets": ("PRA", "POINTS", "REBOUNDS", "ASSISTS", "THREE_POINTERS"),
+        "supported_markets": ("PRA", "POINTS", "REBOUNDS", "ASSISTS", "THREE_POINTERS", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "PARTIAL_PREGAME_SNAPSHOTS_VERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_AND_FORWARD_SHADOW",
     },
     "WNBA": {
+        "priority_tier": "P2",
         "required_metrics": ("minutes", "rotation", "usage", "potential_assists", "rebound_chances"),
-        "supported_markets": ("PRA", "POINTS", "REBOUNDS", "ASSISTS"),
+        "supported_markets": ("PRA", "POINTS", "REBOUNDS", "ASSISTS", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_CORPUS",
     },
     "NFL": {
+        "priority_tier": "P0",
         "required_metrics": ("snaps", "routes", "targets", "carries", "red_zone_usage"),
-        "supported_markets": ("ANYTIME_TD", "RECEIVING_YARDS", "RUSHING_YARDS", "PASSING_YARDS"),
+        "supported_markets": ("ANYTIME_TD", "RECEIVING_YARDS", "RUSHING_YARDS", "PASSING_YARDS", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "PREGAME_SNAPSHOTS_VERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_AND_FORWARD_SHADOW",
     },
     "NCAAF": {
+        "priority_tier": "P1",
         "required_metrics": ("snaps", "routes", "targets", "carries", "red_zone_usage"),
-        "supported_markets": ("ANYTIME_TD", "RECEIVING_YARDS", "RUSHING_YARDS", "PASSING_YARDS"),
+        "supported_markets": ("ANYTIME_TD", "RECEIVING_YARDS", "RUSHING_YARDS", "PASSING_YARDS", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_AND_FORWARD_SETTLED",
     },
     "NHL": {
+        "priority_tier": "P0",
         "required_metrics": ("ice_time", "line_assignments", "power_play_usage", "shot_attempts"),
-        "supported_markets": ("POINTS", "ASSISTS", "SHOTS_ON_GOAL"),
+        "supported_markets": ("POINTS", "ASSISTS", "SHOTS_ON_GOAL", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_AND_FORWARD_SETTLED",
     },
     "NCAAB": {
+        "priority_tier": "P1",
         "required_metrics": ("rotation", "minutes_volatility", "pace", "foul_risk"),
-        "supported_markets": ("PRA", "POINTS", "REBOUNDS", "ASSISTS"),
+        "supported_markets": ("PRA", "POINTS", "REBOUNDS", "ASSISTS", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_AND_FORWARD_SETTLED",
     },
     "MLB": {
+        "priority_tier": "P2",
         "required_metrics": ("lineup_position", "plate_appearances", "pitch_count", "bullpen_exposure"),
-        "supported_markets": ("PITCHER_STRIKEOUTS", "PITCHING_OUTS", "PLATE_APPEARANCES", "STRIKES_THROWN", "BALLS_THROWN"),
+        "supported_markets": ("PITCHER_STRIKEOUTS", "PITCHING_OUTS", "PLATE_APPEARANCES", "STRIKES_THROWN", "BALLS_THROWN", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "PREGAME_SNAPSHOTS_VERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_CORPUS",
     },
     "SOCCER": {
+        "priority_tier": "P1",
         "required_metrics": ("starting_xi", "minutes", "tactical_roles", "set_pieces"),
-        "supported_markets": ("SHOTS", "SHOTS_ON_TARGET", "ASSISTS", "GOALS"),
+        "supported_markets": ("SHOTS", "SHOTS_ON_TARGET", "ASSISTS", "GOALS", "OUTRIGHT_WINNER", "1X2", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_AND_FORWARD_SETTLED_1X2",
     },
     "TENNIS": {
+        "priority_tier": "P2",
         "required_metrics": ("surface", "serve", "return_metrics", "match_duration"),
-        "supported_markets": ("ACES", "GAMES_WON", "TOTAL_GAMES"),
+        "supported_markets": ("ACES", "GAMES_WON", "TOTAL_GAMES", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "VERIFIED_HISTORICAL_CORPUS",
     },
     "GOLF": {
+        "priority_tier": "P2",
         "required_metrics": ("course_fit", "conditions", "expected_rounds"),
-        "supported_markets": ("BIRDIES_OR_BETTER", "ROUND_SCORE", "FINISHING_POSITION"),
+        "supported_markets": ("BIRDIES_OR_BETTER", "ROUND_SCORE", "FINISHING_POSITION", "OUTRIGHT_WINNER"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
     },
     "MMA": {
+        "priority_tier": "P2",
         "required_metrics": ("matchup_style", "pace", "expected_duration"),
-        "supported_markets": ("SIGNIFICANT_STRIKES", "TAKEDOWNS", "FIGHT_MINUTES"),
+        "supported_markets": ("SIGNIFICANT_STRIKES", "TAKEDOWNS", "FIGHT_MINUTES", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
     },
     "BOXING": {
+        "priority_tier": "P2",
         "required_metrics": ("matchup_style", "pace", "expected_duration"),
-        "supported_markets": ("PUNCHES_LANDED", "ROUNDS_FOUGHT"),
+        "supported_markets": ("PUNCHES_LANDED", "ROUNDS_FOUGHT", "OUTRIGHT_WINNER", "MONEYLINE"),
         "schema_implemented": True,
         "verified_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
+        "team_event_source_coverage": "SCHEMA_ONLY_SOURCE_UNVERIFIED",
     },
 }
+
+
+def build_sport_opportunity_readiness_summary() -> dict[str, Any]:
+    """Return the priority-tiered 12-sport opportunity intelligence readiness summary."""
+    sports: dict[str, dict[str, Any]] = {}
+    for sport, spec in CROSS_SPORT_OPPORTUNITY_SCHEMAS.items():
+        sports[sport] = {
+            "priority_tier": spec["priority_tier"],
+            "schema_implemented": bool(spec["schema_implemented"]),
+            "verified_source_coverage": spec["verified_source_coverage"],
+            "team_event_source_coverage": spec["team_event_source_coverage"],
+            "required_metrics": list(spec["required_metrics"]),
+            "supported_markets": list(spec["supported_markets"]),
+        }
+    return {
+        "sport_count": len(sports),
+        "sports": sports,
+        "can_execute": False,
+        "probability_publishable": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
 
 _SPORT_ALIASES = {"PGA": "GOLF", "CBB": "NCAAB", "CFB": "NCAAF"}
 _FRESHNESS_VALID = frozenset({"FRESH", "STALE", "EXPIRED", "UNKNOWN"})

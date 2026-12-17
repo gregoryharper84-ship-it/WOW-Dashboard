@@ -26,7 +26,7 @@ TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 MANIFEST_SCHEMA_VERSION = "WOW17_IMMUTABLE_TRAINING_EVIDENCE_MANIFEST_V2"
 
 VALID_SETTLEMENTS = frozenset({"WIN", "LOSS", "PUSH", "VOID", "DNP", "UNSETTLED"})
-VALID_SIDES = frozenset({"MORE", "LESS", "OVER", "UNDER", "HOME", "AWAY", "YES", "NO"})
+VALID_SIDES = frozenset({"MORE", "LESS", "OVER", "UNDER", "HOME", "AWAY", "DRAW", "YES", "NO"})
 DEFAULT_MIN_SETTLED_EVIDENCE = 50
 
 
@@ -52,11 +52,19 @@ def _canonical_digest(payload: Any) -> str:
 
 
 def _canonical_obs_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str]:
+    participant = (
+        row.get("player_id")
+        or row.get("player")
+        or row.get("participant_id")
+        or row.get("selected_participant")
+        or row.get("home_participant")
+        or ""
+    )
     return (
         str(row.get("sport") or "").strip().upper(),
         str(row.get("event_id") or "").strip(),
-        str(row.get("player_id") or row.get("player") or "").strip().lower(),
-        str(row.get("stat_type") or row.get("market") or "").strip().upper(),
+        str(participant).strip().lower(),
+        str(row.get("stat_type") or row.get("market") or row.get("market_family") or "").strip().upper(),
         str(row.get("line") if row.get("line") is not None else ""),
         str(row.get("side") or row.get("direction") or "").strip().upper(),
     )
@@ -275,6 +283,27 @@ def build_immutable_evidence_manifest(
     cal_graded = sum(1 for r in cal_rows if r["settlement_status"] in {"WIN", "LOSS"})
     holdout_graded = sum(1 for r in holdout_rows if r["settlement_status"] in {"WIN", "LOSS"})
 
+    # Independent per-direction (MORE / LESS / HOME / AWAY / DRAW) sufficiency breakdown
+    by_direction: dict[str, dict[str, Any]] = {}
+    all_sides = sorted({r["side"] or "UNSPECIFIED" for r in dedup_rows})
+    for side in all_sides:
+        d_dedup = [r for r in dedup_rows if (r["side"] or "UNSPECIFIED") == side]
+        d_train = [r for r in train_rows if (r["side"] or "UNSPECIFIED") == side]
+        d_cal = [r for r in cal_rows if (r["side"] or "UNSPECIFIED") == side]
+        d_hold = [r for r in holdout_rows if (r["side"] or "UNSPECIFIED") == side]
+        dt_g = sum(1 for r in d_train if r["settlement_status"] in {"WIN", "LOSS"})
+        dc_g = sum(1 for r in d_cal if r["settlement_status"] in {"WIN", "LOSS"})
+        dh_g = sum(1 for r in d_hold if r["settlement_status"] in {"WIN", "LOSS"})
+        by_direction[side] = {
+            "deduplicated_rows": len(d_dedup),
+            "distinct_events": len({r["event_id"] for r in d_dedup}),
+            "graded_win_loss": dt_g + dc_g + dh_g,
+            "train_graded": dt_g,
+            "calibration_graded": dc_g,
+            "holdout_graded": dh_g,
+            "per_partition_sufficient": dt_g >= req_train and dc_g >= req_cal and dh_g >= req_hold,
+        }
+
     per_partition_sufficient = (
         train_graded >= req_train
         and cal_graded >= req_cal
@@ -328,6 +357,7 @@ def build_immutable_evidence_manifest(
         },
         "corpus_sha256": corpus_sha256,
         "partition_digests": partition_digests,
+        "by_direction": by_direction,
         "rejected_reasons": sorted({r["reason"] for r in rejected}),
         "can_execute": False,
         "probability_publishable": False,

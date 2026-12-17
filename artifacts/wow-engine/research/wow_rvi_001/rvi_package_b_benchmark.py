@@ -253,6 +253,72 @@ def evaluate_paired_predictive_acceptance(
     accepted = (brier_ci[1] < 0.0) and (ll_ci[1] < 0.0) and (cha_m["ece"] <= inc_m["ece"] + 0.02) and lb_ok
     disposition = "CHALLENGER_ACCEPTED_FOR_REVIEW" if accepted else "CHALLENGER_DISPROVED_REJECT"
 
+    # Independent per-direction validation (e.g., MORE and LESS evaluated separately)
+    by_direction_acceptance: dict[str, dict[str, Any]] = {}
+    directions_present = sorted({r["direction"] for r in inc})
+    dir_min_events = max(1, min_events // 2)
+    dir_min_rows = max(1, min_rows // 2)
+    for direction in directions_present:
+        d_inc = [r for r in inc if r["direction"] == direction]
+        d_cha = [r for r in cha if r["direction"] == direction]
+        d_events = sorted({r["event_id"] for r in d_inc})
+        if len(d_events) < dir_min_events or len(d_inc) < dir_min_rows:
+            by_direction_acceptance[direction] = {
+                "disposition": "INSUFFICIENT_SAMPLE",
+                "distinct_events": len(d_events),
+                "row_count": len(d_inc),
+            }
+            continue
+        d_inc_m = _core_metrics([r["prob"] for r in d_inc], [r["target"] for r in d_inc])
+        d_cha_m = _core_metrics([r["prob"] for r in d_cha], [r["target"] for r in d_cha])
+        d_by_ev: dict[str, list[tuple[float, float, int]]] = {}
+        d_harmed = 0
+        for ri, rc in zip(d_inc, d_cha):
+            d_by_ev.setdefault(ri["event_id"], []).append((ri["prob"], rc["prob"], ri["target"]))
+            if (ri["target"] == 1 and ri["prob"] >= 0.5 and rc["prob"] < 0.5) or (
+                ri["target"] == 0 and ri["prob"] < 0.5 and rc["prob"] >= 0.5
+            ):
+                d_harmed += 1
+        d_rng = np.random.default_rng(seed + sum(ord(ch) for ch in direction))
+        d_db = np.empty(bootstrap_resamples, dtype=float)
+        d_dll = np.empty(bootstrap_resamples, dtype=float)
+        dn_ev = len(d_events)
+        for b in range(bootstrap_resamples):
+            s_idx = d_rng.integers(0, dn_ev, size=dn_ev)
+            sbi, sbc, slli, sllc, cnt = 0.0, 0.0, 0.0, 0.0, 0
+            for idx in s_idx:
+                for pi, pc, y in d_by_ev[d_events[int(idx)]]:
+                    pic, pcc = _clip_prob(pi), _clip_prob(pc)
+                    sbi += (pic - y) ** 2
+                    sbc += (pcc - y) ** 2
+                    slli += -(y * log(pic) + (1 - y) * log(1.0 - pic))
+                    sllc += -(y * log(pcc) + (1 - y) * log(1.0 - pcc))
+                    cnt += 1
+            d_db[b] = (sbc - sbi) / cnt
+            d_dll[b] = (sllc - slli) / cnt
+        d_b_ci = [float(np.quantile(d_db, 0.025)), float(np.quantile(d_db, 0.975))]
+        d_l_ci = [float(np.quantile(d_dll, 0.025)), float(np.quantile(d_dll, 0.975))]
+        d_ok = (d_b_ci[1] < 0.0) and (d_l_ci[1] < 0.0) and (d_cha_m["ece"] <= d_inc_m["ece"] + 0.02)
+        by_direction_acceptance[direction] = {
+            "disposition": "CHALLENGER_ACCEPTED_FOR_REVIEW" if d_ok else "CHALLENGER_DISPROVED_REJECT",
+            "distinct_events": len(d_events),
+            "row_count": len(d_inc),
+            "incumbent_metrics": d_inc_m,
+            "challenger_metrics": d_cha_m,
+            "delta_brier": d_cha_m["brier"] - d_inc_m["brier"],
+            "delta_brier_ci_95": d_b_ci,
+            "delta_log_loss": d_cha_m["log_loss"] - d_inc_m["log_loss"],
+            "delta_log_loss_ci_95": d_l_ci,
+            "correct_picks_harmed": d_harmed,
+        }
+
+    both_more_and_less_validated = (
+        "MORE" in by_direction_acceptance
+        and "LESS" in by_direction_acceptance
+        and by_direction_acceptance["MORE"]["disposition"] == "CHALLENGER_ACCEPTED_FOR_REVIEW"
+        and by_direction_acceptance["LESS"]["disposition"] == "CHALLENGER_ACCEPTED_FOR_REVIEW"
+    )
+
     result = {
         "schema_version": SCHEMA_VERSION,
         "milestone": "M9_PAIRED_PREDICTIVE_ACCEPTANCE",
@@ -270,6 +336,8 @@ def evaluate_paired_predictive_acceptance(
         "delta_log_loss_ci_95": list(ll_ci),
         "lower_bound_empirical_gap": lb_gap,
         "correct_picks_harmed": correct_picks_harmed,
+        "by_direction_acceptance": by_direction_acceptance,
+        "both_more_and_less_validated": both_more_and_less_validated,
         "bootstrap_resamples": bootstrap_resamples,
         "seed": seed,
         "can_execute": False,
@@ -281,6 +349,191 @@ def evaluate_paired_predictive_acceptance(
     return result
 
 
+def evaluate_postmortem_learning_efficacy(
+    future_rows: Sequence[Mapping[str, Any]],
+    *,
+    postmortem_cutoff_utc: str,
+    handoff_id: str,
+    incumbent_artifact_id: str,
+    postmortem_challenger_id: str,
+    corpus_sha256: str,
+    min_events: int = 10,
+    min_rows: int = 20,
+    bootstrap_resamples: int = 400,
+    seed: int = 17,
+) -> dict[str, Any]:
+    """Measure whether a postmortem-triggered learning update improves strictly future predictions.
+
+    Rejects any row whose ``event_start_time_utc`` is not strictly after ``postmortem_cutoff_utc``
+    so retrospective in-sample gains can never masquerade as forward learning.
+    """
+    from datetime import datetime, timezone
+
+    cutoff_dt = datetime.fromisoformat(postmortem_cutoff_utc.replace("Z", "+00:00")).astimezone(timezone.utc)
+    strictly_future: list[Mapping[str, Any]] = []
+    rejected_pre_cutoff = 0
+    for r in future_rows:
+        ts = str(r.get("event_start_time_utc") or "").strip()
+        if not ts:
+            rejected_pre_cutoff += 1
+            continue
+        ev_dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
+        if ev_dt <= cutoff_dt:
+            rejected_pre_cutoff += 1
+            continue
+        strictly_future.append(r)
+
+    if not strictly_future:
+        out = {
+            "schema_version": SCHEMA_VERSION,
+            "milestone": "POSTMORTEM_LEARNING_EFFICACY",
+            "disposition": "INSUFFICIENT_POSTMORTEM_HOLDOUT",
+            "handoff_id": handoff_id,
+            "postmortem_cutoff_utc": postmortem_cutoff_utc,
+            "rejected_pre_cutoff_rows": rejected_pre_cutoff,
+            "future_rows_evaluated": 0,
+            "learning_improved_future_predictions": False,
+            "can_execute": False,
+            "probability_publishable": False,
+            "automatic_promotion": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+        out["efficacy_sha256"] = _digest(out)
+        return out
+
+    paired = evaluate_paired_predictive_acceptance(
+        strictly_future,
+        challenger_artifact_id=postmortem_challenger_id,
+        incumbent_artifact_id=incumbent_artifact_id,
+        corpus_sha256=corpus_sha256,
+        min_events=min_events,
+        min_rows=min_rows,
+        bootstrap_resamples=bootstrap_resamples,
+        seed=seed,
+    )
+    if paired["disposition"] == "INSUFFICIENT_SAMPLE":
+        disp = "INSUFFICIENT_POSTMORTEM_HOLDOUT"
+        improved = False
+    elif paired["disposition"] == "CHALLENGER_ACCEPTED_FOR_REVIEW":
+        disp = "POSTMORTEM_LEARNING_VERIFIED_IMPROVEMENT"
+        improved = True
+    else:
+        disp = "POSTMORTEM_LEARNING_NO_IMPROVEMENT"
+        improved = False
+
+    out = {
+        "schema_version": SCHEMA_VERSION,
+        "milestone": "POSTMORTEM_LEARNING_EFFICACY",
+        "disposition": disp,
+        "handoff_id": handoff_id,
+        "postmortem_cutoff_utc": postmortem_cutoff_utc,
+        "rejected_pre_cutoff_rows": rejected_pre_cutoff,
+        "future_rows_evaluated": len(strictly_future),
+        "learning_improved_future_predictions": improved,
+        "paired_acceptance": paired,
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_promotion": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+    out["efficacy_sha256"] = _digest(out)
+    return out
+
+
+def run_multisport_package_b_suite(
+    cohorts: Sequence[Mapping[str, Any]],
+    *,
+    min_events: int = 20,
+    min_rows: int = 50,
+    bootstrap_resamples: int = 300,
+    seed: int = 17,
+) -> dict[str, Any]:
+    """Run M7/M8/M9 independently across multiple sports/markets.
+
+    When one sport encounters an evidence sufficiency hold, other eligible sports
+    continue uninterrupted and receive independent receipts.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    held_cohorts: list[str] = []
+    evaluated_cohorts: list[str] = []
+    for cohort in cohorts:
+        sport = str(cohort.get("sport") or "UNKNOWN").strip().upper()
+        market = str(cohort.get("market_family") or "UNKNOWN").strip().upper()
+        key = f"{sport}.{market}"
+        rows = list(cohort.get("holdout_rows") or [])
+        corpus_sha = str(cohort.get("corpus_sha256") or "")
+        inc_id = str(cohort.get("incumbent_artifact_id") or "")
+        cha_id = str(cohort.get("challenger_artifact_id") or "")
+        feat_keys = dict(cohort.get("feature_probability_keys") or {})
+        c_min_events = int(cohort.get("min_events", min_events))
+        c_min_rows = int(cohort.get("min_rows", min_rows))
+
+        distinct_events = len({str(r.get("event_id") or "").strip() for r in rows if r.get("event_id")})
+        if not rows or len(corpus_sha) != 64 or not inc_id or distinct_events < c_min_events or len(rows) < c_min_rows:
+            held_cohorts.append(key)
+            results[key] = {
+                "sport": sport,
+                "market_family": market,
+                "status": "EVIDENCE_SUFFICIENCY_HOLD",
+                "row_count": len(rows),
+                "distinct_events": distinct_events,
+                "min_events": c_min_events,
+                "min_rows": c_min_rows,
+                "can_execute": False,
+                "probability_publishable": False,
+                "automatic_promotion": False,
+                "terminal_authority": TERMINAL_AUTHORITY,
+            }
+            continue
+
+        m7 = evaluate_frozen_incumbent_benchmark(rows, incumbent_artifact_id=inc_id, corpus_sha256=corpus_sha)
+        m8 = (
+            run_opportunity_feature_ablation(rows, feature_probability_keys=feat_keys, corpus_sha256=corpus_sha)
+            if feat_keys else None
+        )
+        has_cha = bool(cha_id) and all("challenger_probability" in r for r in rows)
+        m9 = (
+            evaluate_paired_predictive_acceptance(
+                rows,
+                challenger_artifact_id=cha_id,
+                incumbent_artifact_id=inc_id,
+                corpus_sha256=corpus_sha,
+                min_events=c_min_events,
+                min_rows=c_min_rows,
+                bootstrap_resamples=bootstrap_resamples,
+                seed=seed,
+            )
+            if has_cha else None
+        )
+        evaluated_cohorts.append(key)
+        results[key] = {
+            "sport": sport,
+            "market_family": market,
+            "status": "EVALUATED",
+            "m7_benchmark": m7,
+            "m8_ablation": m8,
+            "m9_acceptance": m9,
+            "can_execute": False,
+            "probability_publishable": False,
+            "automatic_promotion": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+
+    suite = {
+        "schema_version": SCHEMA_VERSION,
+        "milestone": "MULTISPORT_PACKAGE_B_SUITE",
+        "evaluated_cohorts": sorted(evaluated_cohorts),
+        "held_cohorts": sorted(held_cohorts),
+        "cohorts": results,
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_promotion": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+    suite["suite_sha256"] = _digest(suite)
+    return suite
+
+
 __all__ = [
     "AUTOMATIC_PROMOTION",
     "CAN_EXECUTE",
@@ -289,5 +542,7 @@ __all__ = [
     "TERMINAL_AUTHORITY",
     "evaluate_frozen_incumbent_benchmark",
     "evaluate_paired_predictive_acceptance",
+    "evaluate_postmortem_learning_efficacy",
+    "run_multisport_package_b_suite",
     "run_opportunity_feature_ablation",
 ]
