@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+import csv
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -20,6 +22,20 @@ from basketball_team_event_specialist import (
 )
 import v17.nba_team_event_certification_replay as nba_replay_module
 from v17.nba_team_event_certification_replay import run_nba_team_event_certification_replay
+from v17 import nba_raw_source_extractor as raw_extractor
+from v17.nba_raw_source_storage import (
+    BINDING_TABLE as RAW_BINDING_TABLE,
+    EXTRACTOR_CODE_SHA256 as RAW_EXTRACTOR_CODE_SHA256,
+    EXTRACTOR_VERSION as RAW_EXTRACTOR_VERSION,
+    RAW_BUCKET,
+    SNAPSHOT_TABLE as RAW_SNAPSHOT_TABLE,
+    canonical_source_url as raw_canonical_source_url,
+    object_key as raw_object_key,
+)
+from v17.nba_team_event_source_payload_archive import (
+    attach_preimage_to_normalized_row,
+    build_archive_insert_row,
+)
 from v17.multisport_team_event_calibration import calibration_payload_sha256
 from v17.team_event_certification_replay import run_certification_replay
 
@@ -1249,3 +1265,164 @@ def test_nba_replay_keeps_source_flags_false_when_archive_table_absent():
         "SOURCE_PAYLOAD_ARCHIVE_TABLE_ABSENT",
         "SOURCE_PAYLOAD_ARCHIVES_EMPTY",
     }
+
+
+def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(monkeypatch):
+    """Stored raw bytes flow through the real replay; archive rows stay diagnostic."""
+    monkeypatch.delenv("WOW_NBA_RAW_SOURCE_STORAGE_ENABLED", raising=False)
+    observed_at = "2026-11-10T12:00:00+00:00"
+    tables = _fixture()
+    raw_rows = []
+    for fixture_row in tables["wow_nba_training_games"]:
+        raw_rows.append({
+            "game_id": fixture_row["game_id"],
+            "game_date": fixture_row["game_date"],
+            "game_date_time": fixture_row["game_date"] + "T19:00:00-05:00",
+            "home_id": fixture_row["home_team_id"],
+            "away_id": fixture_row["away_team_id"],
+            "home_score": str(fixture_row["home_score"]),
+            "away_score": str(fixture_row["away_score"]),
+            "status_type_completed": "True",
+            "status_type_name": "STATUS_FINAL",
+            "status_type_description": "Final",
+            "status_type_state": "post",
+            "season": "2025",
+            "season_type": "2",
+            "type_abbreviation": "STD",
+        })
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(raw_rows[0]), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(raw_rows)
+    raw_bytes = buffer.getvalue().encode("utf-8")
+
+    raw_rows_by_game = {}
+    normalized = []
+    for game_id, grouped in raw_extractor.index_raw_rows_by_game_id(raw_bytes).items():
+        admitted = raw_extractor.admit_schedule_rows(
+            grouped, sport="NBA", season=2025, observed_at=observed_at
+        )
+        assert len(admitted) == 1
+        raw_row, normalized_row = admitted[0]
+        raw_rows_by_game[game_id] = raw_row
+        normalized.append(normalized_row)
+    assert len(normalized) == len(raw_rows)
+
+    training_games = [
+        TrainingGame(
+            game_id=row["game_id"],
+            sport="NBA",
+            season=row["season"],
+            game_date=date.fromisoformat(row["game_date"]),
+            home_team_id=row["home_team_id"],
+            away_team_id=row["away_team_id"],
+            home_score=row["home_score"],
+            away_score=row["away_score"],
+        )
+        for row in normalized
+    ]
+    raw_features = []
+    for generated_row in build_pregame_features(training_games, "NBA"):
+        values = {
+            name: float(value)
+            for name, value in zip(FEATURE_NAMES, generated_row.values)
+        }
+        payload = {
+            "sport": "NBA",
+            "game_id": generated_row.game_id,
+            "game_date": generated_row.game_date.isoformat(),
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": generated_row.home_games_prior,
+            "away_games_prior": generated_row.away_games_prior,
+            "features": values,
+        }
+        raw_features.append({
+            "game_id": generated_row.game_id,
+            "as_of": datetime.combine(
+                generated_row.game_date, time.min, tzinfo=timezone.utc
+            ).isoformat(),
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": generated_row.home_games_prior,
+            "away_games_prior": generated_row.away_games_prior,
+            "feature_payload": payload,
+            "feature_payload_sha256": _sha(payload),
+        })
+    assert len(raw_features) == 3
+    tables["wow_nba_training_games"] = normalized
+    tables["wow_nba_pregame_feature_rows"] = raw_features
+
+    archives = []
+    for index, row in enumerate(normalized):
+        with_preimage = attach_preimage_to_normalized_row(
+            row, raw_rows_by_game[row["game_id"]]
+        )
+        archive = build_archive_insert_row(with_preimage)
+        archive["archive_id"] = f"raw-e2e-archive-{index}"
+        archive["archived_at"] = "2026-12-17T00:00:00+00:00"
+        archives.append(archive)
+
+    raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+    source_url = raw_canonical_source_url(2025)
+    raw_key = raw_object_key(2025, raw_sha)
+    snapshot_id = "raw-e2e-snapshot-1"
+    snapshots = [{
+        "snapshot_id": snapshot_id,
+        "provider": raw_extractor.PROVIDER,
+        "dataset": raw_extractor.DATASET,
+        "season": 2025,
+        "source_url": source_url,
+        "source_raw_sha256": raw_sha,
+        "raw_byte_count": len(raw_bytes),
+        "can_execute": False,
+    }]
+    bindings = [{
+        "game_id": row["game_id"],
+        "snapshot_id": snapshot_id,
+        "source_payload_sha256": row["source_payload_sha256"],
+        "extractor_version": RAW_EXTRACTOR_VERSION,
+        "extractor_code_sha256": RAW_EXTRACTOR_CODE_SHA256,
+        "can_execute": False,
+    } for row in normalized]
+
+    raw_objects = {}
+    bucket_calls = []
+
+    def _bucket(bucket):
+        bucket_calls.append(bucket)
+        return SimpleNamespace(download=lambda path: raw_objects[path])
+
+    db = _DB(tables)
+    db.storage = SimpleNamespace(from_=_bucket)
+
+    tables["wow_nba_team_event_source_payload_archives"] = archives
+    tables[RAW_SNAPSHOT_TABLE] = []
+    tables[RAW_BINDING_TABLE] = []
+    archive_only = run_nba_team_event_certification_replay(db)
+    archive_corpus = archive_only["pregame_corpus"]
+    assert archive_corpus["source_payload_archive_rows_matched"] == len(normalized)
+    assert archive_corpus["source_payload_raw_bytes_persisted"] is False
+    assert archive_corpus["source_payload_hash_independently_recomputable"] is False
+
+    tables["wow_nba_team_event_source_payload_archives"] = []
+    tables[RAW_SNAPSHOT_TABLE] = snapshots
+    tables[RAW_BINDING_TABLE] = bindings
+    raw_objects[raw_key] = raw_bytes
+    raw_only = run_nba_team_event_certification_replay(db)
+    raw_corpus = raw_only["pregame_corpus"]
+    assert raw_corpus["source_payload_raw_bytes_persisted"] is True
+    assert raw_corpus["source_payload_hash_independently_recomputable"] is True
+    assert raw_corpus["raw_source_evaluated_game_rows"] == len(normalized)
+    assert raw_corpus["raw_source_raw_object_verified_rows"] == len(normalized)
+    assert raw_corpus["raw_source_digest_recomputed_rows"] == len(normalized)
+    assert raw_corpus["raw_source_blocked_game_rows"] == 0
+    assert raw_corpus["raw_source_blockers"] == []
+    assert raw_corpus["source_payload_archive_rows_matched"] == 0
+    assert raw_corpus["raw_source_snapshot_inventory_status"] == (
+        nba_replay_module.RAW_SOURCE_SNAPSHOT_INVENTORY_READY
+    )
+    assert raw_corpus["raw_source_binding_inventory_status"] == (
+        nba_replay_module.RAW_SOURCE_BINDING_INVENTORY_READY
+    )
+    assert bucket_calls and all(bucket == RAW_BUCKET for bucket in bucket_calls)
+    assert raw_only["probability_publishable"] is False
+    assert raw_only["can_execute"] is False
