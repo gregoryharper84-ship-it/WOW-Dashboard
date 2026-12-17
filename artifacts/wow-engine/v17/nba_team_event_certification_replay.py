@@ -31,9 +31,30 @@ from basketball_team_event_specialist import (
     build_pregame_features,
 )
 from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
+
+from v17.nba_raw_source_extractor import (
+    NbaRawSourceExtractorError,
+    admit_schedule_rows as _admit_raw_schedule_rows,
+    index_raw_rows_by_game_id,
+    source_payload_sha256 as _raw_source_payload_sha256,
+)
 from v17.nba_team_event_source_payload_archive import (
     evaluate_corpus_source_payload_provenance,
     read_source_payload_archives,
+)
+from v17.nba_raw_source_storage import (
+    BINDING_FIELDS as RAW_SOURCE_BINDING_FIELDS,
+    BINDING_TABLE as RAW_SOURCE_BINDING_TABLE,
+    DATASET as RAW_SOURCE_DATASET,
+    MAX_RAW_SOURCE_BYTES,
+    NbaRawSourceStorageError,
+    PROVIDER as RAW_SOURCE_PROVIDER,
+    RAW_BUCKET,
+    SNAPSHOT_FIELDS as RAW_SOURCE_SNAPSHOT_FIELDS,
+    SNAPSHOT_TABLE as RAW_SOURCE_SNAPSHOT_TABLE,
+    canonical_source_url,
+    object_key,
+    resolve_allowlisted_extractor,
 )
 
 CAN_EXECUTE = False
@@ -100,6 +121,14 @@ ATTESTATION_INVENTORY_ABSENT = "ATTESTATION_RECEIPT_TABLE_ABSENT"
 ATTESTATION_INVENTORY_READ_ERROR = "ATTESTATION_RECEIPT_READ_ERROR"
 ATTESTATION_INVENTORY_EMPTY = "ATTESTATION_RECEIPTS_EMPTY"
 ATTESTATION_INVENTORY_READY = "ATTESTATION_RECEIPTS_LOADED"
+RAW_SOURCE_SNAPSHOT_INVENTORY_ABSENT = "RAW_SOURCE_SNAPSHOTS_TABLE_ABSENT"
+RAW_SOURCE_SNAPSHOT_INVENTORY_READ_ERROR = "RAW_SOURCE_SNAPSHOTS_READ_ERROR"
+RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY = "RAW_SOURCE_SNAPSHOTS_EMPTY"
+RAW_SOURCE_SNAPSHOT_INVENTORY_READY = "RAW_SOURCE_SNAPSHOTS_LOADED"
+RAW_SOURCE_BINDING_INVENTORY_ABSENT = "RAW_SOURCE_BINDINGS_TABLE_ABSENT"
+RAW_SOURCE_BINDING_INVENTORY_READ_ERROR = "RAW_SOURCE_BINDINGS_READ_ERROR"
+RAW_SOURCE_BINDING_INVENTORY_EMPTY = "RAW_SOURCE_BINDINGS_EMPTY"
+RAW_SOURCE_BINDING_INVENTORY_READY = "RAW_SOURCE_BINDINGS_LOADED"
 REQUIRED_CANDIDATE_BINDING_KEYS = (
     "model_artifact_id",
     "model_artifact_version",
@@ -121,6 +150,14 @@ FEATURE_FIELDS = (
 def _is_sha256(value: Any) -> bool:
     token = str(value or "").strip().lower()
     return len(token) == 64 and all(char in "0123456789abcdef" for char in token)
+
+
+def _is_strict_lower_sha256(value: Any) -> bool:
+    return bool(
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
 
 
 def _aware_timestamp(value: Any) -> datetime | None:
@@ -492,6 +529,425 @@ def _adapt_source_capture_receipt_to_row(
     adapted["payload"] = payload
     adapted["payload_sha256"] = _canonical_payload_sha256(payload)
     return adapted
+
+
+def _read_raw_source_inventory(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Load raw source snapshots/bindings with typed inventory statuses."""
+    def read_table(
+        table: str,
+        fields: str,
+        order_by: str,
+        absent: str,
+        read_error: str,
+        empty: str,
+        ready: str,
+    ) -> tuple[list[dict[str, Any]], str]:
+        try:
+            rows = _read_all(db, table, fields, order_by=order_by)
+        except Exception as exc:  # noqa: BLE001 - classify absence vs transport failure
+            if _is_undefined_relation(exc):
+                return [], absent
+            return [], read_error
+        if not rows:
+            return [], empty
+        return rows, ready
+
+    snapshots, snapshot_status = read_table(
+        RAW_SOURCE_SNAPSHOT_TABLE,
+        RAW_SOURCE_SNAPSHOT_FIELDS,
+        "snapshot_id",
+        RAW_SOURCE_SNAPSHOT_INVENTORY_ABSENT,
+        RAW_SOURCE_SNAPSHOT_INVENTORY_READ_ERROR,
+        RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY,
+        RAW_SOURCE_SNAPSHOT_INVENTORY_READY,
+    )
+    bindings, binding_status = read_table(
+        RAW_SOURCE_BINDING_TABLE,
+        RAW_SOURCE_BINDING_FIELDS,
+        "game_id",
+        RAW_SOURCE_BINDING_INVENTORY_ABSENT,
+        RAW_SOURCE_BINDING_INVENTORY_READ_ERROR,
+        RAW_SOURCE_BINDING_INVENTORY_EMPTY,
+        RAW_SOURCE_BINDING_INVENTORY_READY,
+    )
+    return snapshots, bindings, {
+        "raw_source_snapshot_inventory_status": snapshot_status,
+        "raw_source_binding_inventory_status": binding_status,
+        "raw_source_snapshot_row_count": len(snapshots),
+        "raw_source_binding_row_count": len(bindings),
+    }
+
+
+def _is_missing_storage_object(exc: BaseException) -> bool:
+    status = (
+        getattr(exc, "status_code", None)
+        or getattr(exc, "status", None)
+        or getattr(exc, "statusCode", None)
+    )
+    code = str(getattr(exc, "code", "") or "").lower()
+    text = str(exc).lower()
+    if str(status) == "404" or code in {"404", "not_found"}:
+        return True
+    return any(
+        token in text
+        for token in ("not found", "no such object", "object not found", "404")
+    )
+
+
+def _raw_source_row_matches(
+    extracted: Mapping[str, Any],
+    game: Mapping[str, Any],
+    snapshot: Mapping[str, Any],
+) -> bool:
+    """Compare source-derived identity/result fields, never acquisition claims."""
+    if game.get("game_id") != extracted.get("game_id"):
+        return False
+    if game.get("settled") is not True:
+        return False
+    season = game.get("season")
+    if (
+        type(season) is not int
+        or season != snapshot["season"]
+        or extracted.get("season") != snapshot["season"]
+    ):
+        return False
+    if str(game.get("game_date") or "")[:10] != extracted.get("game_date"):
+        return False
+    for key in ("home_team_id", "away_team_id", "status"):
+        if str(game.get(key) or "") != str(extracted.get(key) or ""):
+            return False
+    for key in ("home_score", "away_score"):
+        if type(game.get(key)) is not int or game.get(key) != extracted.get(key):
+            return False
+    if type(game.get("home_win")) is not bool or game.get("home_win") is not extracted.get("home_win"):
+        return False
+    if (
+        game.get("source_provider") != snapshot["provider"]
+        or extracted.get("source_provider") != snapshot["provider"]
+    ):
+        return False
+    if (
+        game.get("source_endpoint") != snapshot["source_url"]
+        or extracted.get("source_endpoint") != snapshot["source_url"]
+    ):
+        return False
+    return True
+
+
+def _verify_raw_source_snapshot_object(
+    db: Any,
+    snapshot: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Read one raw object once and verify length, digest and byte parsing."""
+    result: dict[str, Any] = {"blockers": [], "row_index": {}}
+    try:
+        key = object_key(snapshot["season"], snapshot["source_raw_sha256"])
+    except NbaRawSourceStorageError:
+        result["blockers"].append("RAW_SOURCE_OBJECT_KEY_INVALID")
+        return result
+    try:
+        raw = db.storage.from_(RAW_BUCKET).download(key)
+    except Exception as exc:  # noqa: BLE001 - unreadable object fails closed
+        if _is_missing_storage_object(exc):
+            result["blockers"].append("RAW_SOURCE_OBJECT_MISSING")
+        else:
+            result["blockers"].append("RAW_SOURCE_OBJECT_READ_ERROR")
+        return result
+    if raw is None:
+        result["blockers"].append("RAW_SOURCE_OBJECT_MISSING")
+        return result
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        result["blockers"].append("RAW_SOURCE_OBJECT_READ_ERROR")
+        return result
+    payload = bytes(raw)
+    if not payload:
+        result["blockers"].append("RAW_SOURCE_OBJECT_EMPTY")
+        return result
+    if len(payload) > MAX_RAW_SOURCE_BYTES:
+        result["blockers"].append("RAW_SOURCE_OBJECT_OVERSIZE")
+        return result
+    if len(payload) != snapshot["raw_byte_count"]:
+        result["blockers"].append("RAW_SOURCE_OBJECT_LENGTH_MISMATCH")
+        return result
+    if hashlib.sha256(payload).hexdigest() != snapshot["source_raw_sha256"]:
+        result["blockers"].append("RAW_SOURCE_OBJECT_DIGEST_MISMATCH")
+        return result
+    try:
+        result["row_index"] = index_raw_rows_by_game_id(payload)
+    except NbaRawSourceExtractorError:
+        result["blockers"].append("RAW_SOURCE_EXTRACTOR_FAILED")
+    return result
+
+
+def _verify_raw_source_evidence(
+    db: Any,
+    games: list[dict[str, Any]] | None,
+    snapshots: list[Mapping[str, Any]] | None,
+    bindings: list[Mapping[str, Any]] | None,
+    inventory: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read-only verification of raw bytes, snapshots, bindings and rows.
+
+    Both summary flags become true only when the evaluated game set is non-empty
+    and every row passes every check. Empty or malformed evidence never passes.
+    """
+    blocker_counts: dict[str, int] = {}
+
+    def add(code: str, count: int = 1) -> None:
+        blocker_counts[code] = blocker_counts.get(code, 0) + count
+
+    inventory_map = dict(inventory or {})
+    snapshot_status = str(
+        inventory_map.get("raw_source_snapshot_inventory_status")
+        or (
+            RAW_SOURCE_SNAPSHOT_INVENTORY_READY
+            if snapshots
+            else RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY
+        )
+    )
+    binding_status = str(
+        inventory_map.get("raw_source_binding_inventory_status")
+        or (
+            RAW_SOURCE_BINDING_INVENTORY_READY
+            if bindings
+            else RAW_SOURCE_BINDING_INVENTORY_EMPTY
+        )
+    )
+    for status in (snapshot_status, binding_status):
+        if status in {
+            RAW_SOURCE_SNAPSHOT_INVENTORY_ABSENT,
+            RAW_SOURCE_SNAPSHOT_INVENTORY_READ_ERROR,
+            RAW_SOURCE_BINDING_INVENTORY_ABSENT,
+            RAW_SOURCE_BINDING_INVENTORY_READ_ERROR,
+        }:
+            add(status)
+
+    # Index and validate snapshot rows without trusting stored metadata.
+    snapshot_groups: dict[str, list[dict[str, Any]]] = {}
+    for raw in snapshots or []:
+        if not isinstance(raw, Mapping):
+            add("RAW_SOURCE_SNAPSHOT_MALFORMED")
+            continue
+        snapshot_id = raw.get("snapshot_id")
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            add("RAW_SOURCE_SNAPSHOT_MALFORMED")
+            continue
+        snapshot_groups.setdefault(snapshot_id, []).append(dict(raw))
+
+    snapshot_by_id: dict[str, dict[str, Any]] = {}
+    invalid_snapshot_reasons: dict[str, str] = {}
+    natural_keys: dict[tuple[Any, ...], list[str]] = {}
+    for snapshot_id, rows in snapshot_groups.items():
+        if len(rows) != 1:
+            invalid_snapshot_reasons[snapshot_id] = "RAW_SOURCE_SNAPSHOTS_DUPLICATE"
+            add("RAW_SOURCE_SNAPSHOTS_DUPLICATE")
+            continue
+        snapshot = rows[0]
+        season = snapshot.get("season")
+        valid_season = type(season) is int and season > 0
+        valid = bool(
+            snapshot.get("provider") == RAW_SOURCE_PROVIDER
+            and snapshot.get("dataset") == RAW_SOURCE_DATASET
+            and valid_season
+            and snapshot.get("source_url") == canonical_source_url(season)
+            and _is_strict_lower_sha256(snapshot.get("source_raw_sha256"))
+            and type(snapshot.get("raw_byte_count")) is int
+            and 1 <= snapshot.get("raw_byte_count") <= MAX_RAW_SOURCE_BYTES
+            and snapshot.get("can_execute") is False
+        )
+        if not valid:
+            invalid_snapshot_reasons[snapshot_id] = "RAW_SOURCE_SNAPSHOT_MALFORMED"
+            add("RAW_SOURCE_SNAPSHOT_MALFORMED")
+            continue
+        natural = (
+            snapshot["provider"],
+            snapshot["dataset"],
+            season,
+            snapshot["source_raw_sha256"],
+        )
+        natural_keys.setdefault(natural, []).append(snapshot_id)
+        snapshot_by_id[snapshot_id] = snapshot
+    for ids in natural_keys.values():
+        if len(ids) > 1:
+            add("RAW_SOURCE_SNAPSHOTS_DUPLICATE")
+            for snapshot_id in ids:
+                invalid_snapshot_reasons[snapshot_id] = "RAW_SOURCE_SNAPSHOTS_DUPLICATE"
+                snapshot_by_id.pop(snapshot_id, None)
+
+    # Index and validate binding rows. Duplicates and malformed rows fail closed.
+    binding_groups: dict[str, list[dict[str, Any]]] = {}
+    for raw in bindings or []:
+        if not isinstance(raw, Mapping):
+            add("RAW_SOURCE_BINDING_MALFORMED")
+            continue
+        game_id = raw.get("game_id")
+        if not isinstance(game_id, str) or not game_id.strip() or len(game_id) > 128:
+            add("RAW_SOURCE_BINDING_MALFORMED")
+            continue
+        binding_groups.setdefault(game_id, []).append(dict(raw))
+
+    binding_by_game: dict[str, dict[str, Any]] = {}
+    invalid_binding_games: dict[str, str] = {}
+    for game_id, rows in binding_groups.items():
+        if len(rows) != 1:
+            invalid_binding_games[game_id] = "RAW_SOURCE_BINDINGS_DUPLICATE"
+            add("RAW_SOURCE_BINDINGS_DUPLICATE")
+            continue
+        binding = rows[0]
+        valid = bool(
+            isinstance(binding.get("snapshot_id"), str)
+            and binding.get("snapshot_id").strip()
+            and _is_strict_lower_sha256(binding.get("source_payload_sha256"))
+            and isinstance(binding.get("extractor_version"), str)
+            and binding.get("extractor_version").strip()
+            and _is_strict_lower_sha256(binding.get("extractor_code_sha256"))
+            and binding.get("can_execute") is False
+        )
+        if not valid:
+            invalid_binding_games[game_id] = "RAW_SOURCE_BINDING_MALFORMED"
+            add("RAW_SOURCE_BINDING_MALFORMED")
+            continue
+        binding_by_game[game_id] = binding
+
+    game_rows = list(games or [])
+    evaluated = len(game_rows)
+    raw_verified = 0
+    hash_verified = 0
+    blocked_rows = 0
+    if not game_rows:
+        add("RAW_SOURCE_EVIDENCE_EMPTY")
+    game_ids = [
+        str(game.get("game_id") or "").strip() if isinstance(game, Mapping) else ""
+        for game in game_rows
+    ]
+    if (
+        not game_rows
+        or any(not game_id for game_id in game_ids)
+        or len(set(game_ids)) != len(game_ids)
+    ):
+        add("RAW_SOURCE_EVIDENCE_INVALID")
+
+    snapshot_cache: dict[str, dict[str, Any]] = {}
+    for game in game_rows:
+        row_blockers: list[str] = []
+        game_id = ""
+        if not isinstance(game, Mapping):
+            row_blockers.append("RAW_SOURCE_ROW_MISMATCH")
+        else:
+            game_id = str(game.get("game_id") or "").strip()
+            if not game_id:
+                row_blockers.append("RAW_SOURCE_ROW_MISMATCH")
+            elif game_id in invalid_binding_games:
+                row_blockers.append(invalid_binding_games[game_id])
+            else:
+                binding = binding_by_game.get(game_id)
+                if binding is None:
+                    row_blockers.append("RAW_SOURCE_BINDING_MISSING")
+                else:
+                    snapshot_id = str(binding["snapshot_id"])
+                    if snapshot_id in invalid_snapshot_reasons:
+                        row_blockers.append(invalid_snapshot_reasons[snapshot_id])
+                        snapshot = None
+                    else:
+                        snapshot = snapshot_by_id.get(snapshot_id)
+                        if snapshot is None:
+                            row_blockers.append("RAW_SOURCE_SNAPSHOT_MISSING")
+                    if snapshot is not None:
+                        if (
+                            game.get("source_provider") != snapshot["provider"]
+                            or type(game.get("season")) is not int
+                            or game.get("season") != snapshot["season"]
+                            or game.get("source_endpoint") != snapshot["source_url"]
+                        ):
+                            row_blockers.append("RAW_SOURCE_ROW_IDENTITY_MISMATCH")
+                        if not _is_strict_lower_sha256(game.get("source_payload_sha256")):
+                            row_blockers.append("RAW_SOURCE_DIGEST_MISMATCH")
+                        try:
+                            local_code_sha = resolve_allowlisted_extractor(
+                                binding["extractor_version"]
+                            )
+                        except NbaRawSourceStorageError as exc:
+                            if exc.code == "NBA_RAW_SOURCE_EXTRACTOR_NOT_ALLOWED":
+                                row_blockers.append("RAW_SOURCE_EXTRACTOR_NOT_ALLOWLISTED")
+                            else:
+                                row_blockers.append("RAW_SOURCE_EXTRACTOR_CODE_HASH_MISMATCH")
+                        else:
+                            if binding["extractor_code_sha256"] != local_code_sha:
+                                row_blockers.append("RAW_SOURCE_EXTRACTOR_CODE_HASH_MISMATCH")
+                        if not row_blockers:
+                            if snapshot_id not in snapshot_cache:
+                                snapshot_cache[snapshot_id] = _verify_raw_source_snapshot_object(
+                                    db, snapshot
+                                )
+                            object_result = snapshot_cache[snapshot_id]
+                            if object_result["blockers"]:
+                                row_blockers.extend(object_result["blockers"])
+                            else:
+                                raw_verified += 1
+                                # Admission needs an observation instant. Use
+                                # the row's acquisition claim only as the
+                                # extractor clock input; never compare it with
+                                # raw fields. This is not a timing proof.
+                                observed_text = str(game.get("source_retrieved_at") or "").strip()
+                                if _aware_timestamp(observed_text) is None:
+                                    row_blockers.append("RAW_SOURCE_ROW_MISMATCH")
+                                else:
+                                    try:
+                                        admitted = _admit_raw_schedule_rows(
+                                            object_result["row_index"].get(game_id, []),
+                                            sport=SPORT,
+                                            season=snapshot["season"],
+                                            observed_at=observed_text,
+                                        )
+                                    except NbaRawSourceExtractorError:
+                                        row_blockers.append("RAW_SOURCE_EXTRACTOR_FAILED")
+                                    else:
+                                        if not admitted:
+                                            row_blockers.append("RAW_SOURCE_ROW_MISMATCH")
+                                        elif len(admitted) != 1:
+                                            row_blockers.append("RAW_SOURCE_ROW_NOT_UNIQUE")
+                                        else:
+                                            raw_row, extracted = admitted[0]
+                                            recomputed = _raw_source_payload_sha256(raw_row)
+                                            if (
+                                                recomputed != binding["source_payload_sha256"]
+                                                or recomputed != game.get("source_payload_sha256")
+                                                or extracted.get("source_payload_sha256") != recomputed
+                                            ):
+                                                row_blockers.append("RAW_SOURCE_DIGEST_MISMATCH")
+                                            else:
+                                                hash_verified += 1
+                                            if not _raw_source_row_matches(extracted, game, snapshot):
+                                                row_blockers.append("RAW_SOURCE_ROW_MISMATCH")
+        if row_blockers:
+            blocked_rows += 1
+            for code in sorted(set(row_blockers)):
+                add(code)
+
+    evidence_ready = bool(
+        game_rows
+        and len(set(game_ids)) == len(game_ids)
+        and all(game_ids)
+        and raw_verified == evaluated
+        and hash_verified == evaluated
+        and not blocker_counts
+    )
+    return {
+        "source_payload_raw_bytes_persisted": evidence_ready,
+        "source_payload_hash_independently_recomputable": evidence_ready,
+        "raw_source_snapshot_inventory_status": snapshot_status,
+        "raw_source_binding_inventory_status": binding_status,
+        "raw_source_evaluated_game_rows": evaluated,
+        "raw_source_raw_object_verified_rows": raw_verified,
+        "raw_source_digest_recomputed_rows": hash_verified,
+        "raw_source_blocked_game_rows": blocked_rows,
+        "raw_source_blockers": sorted(blocker_counts),
+        "raw_source_blocker_counts": {
+            code: blocker_counts[code] for code in sorted(blocker_counts)
+        },
+    }
 
 
 def _read_attestation_inventory(
@@ -910,6 +1366,7 @@ def _corpus_replay(
     attestation_inventory: Mapping[str, str] | None = None,
     source_payload_archives: list[Mapping[str, Any]] | None = None,
     source_payload_archive_inventory_status: str | None = None,
+    raw_source_evidence: Mapping[str, Any] | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
     blockers: list[str] = []
     games_by_id: dict[str, dict[str, Any]] = {}
@@ -1123,11 +1580,25 @@ def _corpus_replay(
         and feature_hashes_valid
     )
     # Flags stay False unless every training row has authentic archive bytes
-    # whose SHA-256 independently recomputes source_payload_sha256.
+    # or verified raw source bytes whose SHA-256 recomputes source_payload_sha256.
     source_payload_provenance = evaluate_corpus_source_payload_provenance(
         list(games_by_id.values()),
         source_payload_archives,
     )
+    raw_evidence = dict(raw_source_evidence or {})
+    raw_source_flags_ready = bool(
+        raw_evidence.get("source_payload_raw_bytes_persisted") is True
+        and raw_evidence.get(
+            "source_payload_hash_independently_recomputable"
+        ) is True
+    )
+    archive_flags_ready = bool(
+        source_payload_provenance.get("source_payload_raw_bytes_persisted") is True
+        and source_payload_provenance.get(
+            "source_payload_hash_independently_recomputable"
+        ) is True
+    )
+    source_payload_flags_ready = raw_source_flags_ready or archive_flags_ready
     summary = {
         "settled_game_rows": len(games_raw),
         "distinct_settled_game_ids": len(games_by_id),
@@ -1139,14 +1610,30 @@ def _corpus_replay(
         "source_providers": sorted(providers),
         "source_endpoints": sorted(endpoints),
         "source_provenance_fields_valid": source_provenance_fields_valid,
-        "source_payload_raw_bytes_persisted": bool(
-            source_payload_provenance.get("source_payload_raw_bytes_persisted")
+        "raw_source_snapshot_inventory_status": raw_evidence.get(
+            "raw_source_snapshot_inventory_status", RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY
         ),
-        "source_payload_hash_independently_recomputable": bool(
-            source_payload_provenance.get(
-                "source_payload_hash_independently_recomputable"
-            )
+        "raw_source_binding_inventory_status": raw_evidence.get(
+            "raw_source_binding_inventory_status", RAW_SOURCE_BINDING_INVENTORY_EMPTY
         ),
+        "raw_source_evaluated_game_rows": int(
+            raw_evidence.get("raw_source_evaluated_game_rows", 0) or 0
+        ),
+        "raw_source_raw_object_verified_rows": int(
+            raw_evidence.get("raw_source_raw_object_verified_rows", 0) or 0
+        ),
+        "raw_source_digest_recomputed_rows": int(
+            raw_evidence.get("raw_source_digest_recomputed_rows", 0) or 0
+        ),
+        "raw_source_blocked_game_rows": int(
+            raw_evidence.get("raw_source_blocked_game_rows", 0) or 0
+        ),
+        "raw_source_blockers": list(raw_evidence.get("raw_source_blockers") or []),
+        "raw_source_blocker_counts": dict(
+            raw_evidence.get("raw_source_blocker_counts") or {}
+        ),
+        "source_payload_raw_bytes_persisted": source_payload_flags_ready,
+        "source_payload_hash_independently_recomputable": source_payload_flags_ready,
         "source_payload_archive_inventory_status": (
             source_payload_archive_inventory_status
             or "SOURCE_PAYLOAD_ARCHIVE_INVENTORY_UNSET"
@@ -1712,6 +2199,14 @@ def run_nba_team_event_certification_replay(
     source_payload_archives, source_payload_archive_status = (
         _read_source_payload_archive_inventory(db)
     )
+    raw_source_snapshots, raw_source_bindings, raw_source_inventory = _read_raw_source_inventory(db)
+    raw_source_evidence = _verify_raw_source_evidence(
+        db,
+        games,
+        raw_source_snapshots,
+        raw_source_bindings,
+        raw_source_inventory,
+    )
 
     persisted_manifest_sha256, persisted_manifest_matches, persisted_manifest_blockers = (
         _persisted_corpus_manifest_binding(artifact_row, games, features)
@@ -1727,6 +2222,7 @@ def run_nba_team_event_certification_replay(
             attestation_inventory=attestation_inventory,
             source_payload_archives=source_payload_archives,
             source_payload_archive_inventory_status=source_payload_archive_status,
+            raw_source_evidence=raw_source_evidence,
         )
     except Exception as exc:  # noqa: BLE001 - isolate NBA replay failure from the D1 replay route
         return {
@@ -1748,6 +2244,9 @@ def run_nba_team_event_certification_replay(
             "can_execute": False,
         }
     blockers = list(artifact_blockers)
+    for code in corpus_summary.get("raw_source_blockers") or []:
+        if code not in blockers:
+            blockers.append(code)
     if candidate_scoped and not candidate_evidence_bound:
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
@@ -1943,6 +2442,7 @@ def run_nba_team_event_certification_replay(
     pregame_corpus_ready = bool(
         corpus_integrity_valid
         and corpus_summary.get("artifact_corpus_hash_bound")
+        and corpus_summary.get("source_payload_raw_bytes_persisted")
         and corpus_summary.get("source_payload_hash_independently_recomputable")
         and corpus_summary.get("event_start_timestamp_persisted")
         and corpus_summary.get("event_start_independently_attested")
@@ -2067,6 +2567,18 @@ def run_nba_team_event_certification_replay(
 
 __all__ = [
     "ATTESTATION_INVENTORY_ABSENT",
+    "RAW_SOURCE_BINDING_INVENTORY_ABSENT",
+    "RAW_SOURCE_BINDING_INVENTORY_EMPTY",
+    "RAW_SOURCE_BINDING_INVENTORY_READY",
+    "RAW_SOURCE_BINDING_INVENTORY_READ_ERROR",
+    "RAW_SOURCE_BINDING_TABLE",
+    "RAW_SOURCE_SNAPSHOT_INVENTORY_ABSENT",
+    "RAW_SOURCE_SNAPSHOT_INVENTORY_EMPTY",
+    "RAW_SOURCE_SNAPSHOT_INVENTORY_READY",
+    "RAW_SOURCE_SNAPSHOT_INVENTORY_READ_ERROR",
+    "RAW_SOURCE_SNAPSHOT_TABLE",
+    "_read_raw_source_inventory",
+    "_verify_raw_source_evidence",
     "ATTESTATION_INVENTORY_EMPTY",
     "ATTESTATION_INVENTORY_READ_ERROR",
     "ATTESTATION_INVENTORY_READY",

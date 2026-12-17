@@ -24,6 +24,19 @@ from typing import Any, Callable, Iterable
 import requests
 
 from v17.model_source_entitlements import source_readiness
+from v17.nba_raw_source_extractor import (
+    MAX_RAW_SOURCE_BYTES,
+    NbaRawSourceExtractorError,
+    SPORTSDATAVERSE_RELEASE_URLS,
+    SPORTSDATAVERSE_REQUIRED_COLUMNS,
+    normalize_sportsdataverse_row,
+    parse_schedule_rows,
+)
+from v17.nba_raw_source_storage import (
+    NbaRawSourceStorageError,
+    preserve_new_nba_source_rows,
+)
+from v17.nba_raw_source_storage_gate import raw_source_storage_enabled
 
 can_execute: bool = False
 
@@ -35,23 +48,9 @@ ESPN_BASE_URLS = {
     "NBA": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
     "WNBA": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard",
 }
-SPORTSDATAVERSE_RELEASE_URLS = {
-    "NBA": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_{year}.csv",
-    "WNBA": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_wnba_schedules/wnba_schedule_{year}.csv",
-}
 TABLES = {
     "NBA": "wow_nba_training_games",
     "WNBA": "wow_wnba_training_games",
-}
-SPORTSDATAVERSE_REQUIRED_COLUMNS = {
-    "game_id",
-    "game_date",
-    "game_date_time",
-    "home_id",
-    "away_id",
-    "home_score",
-    "away_score",
-    "status_type_completed",
 }
 
 
@@ -113,19 +112,13 @@ def fetch_games(sport: str, season: int, *, max_pages: int = 100) -> list[dict[s
     return [dict(row, _wow_source_observed_at=observed_at) for row in rows]
 
 
-def fetch_sportsdataverse_games(
+def _fetch_sportsdataverse_csv_response(
     sport: str,
     season: int,
     *,
-    session: Any = requests,
-    timeout: int = 60,
-) -> list[dict[str, Any]]:
-    """Open-licensed Sportsdataverse schedule/result fallback.
-
-    The source registry remains the authority on whether this dataset is valid
-    for fitted-model development. Availability of the GitHub asset alone is not
-    enough to authorize training use.
-    """
+    session: Any,
+    timeout: int,
+) -> tuple[str, int, str, Any]:
     normalized = sport.upper().strip()
     if normalized not in SPORTSDATAVERSE_RELEASE_URLS:
         raise BasketballHydrationError(f"unsupported sport {normalized}")
@@ -147,6 +140,25 @@ def fetch_sportsdataverse_games(
         raise BasketballHydrationError("SPORTSDATAVERSE_ESPN_RATE_LIMITED")
     if response.status_code != 200:
         raise BasketballHydrationError(f"SPORTSDATAVERSE_ESPN_HTTP_{response.status_code}")
+    return normalized, year, url, response
+
+
+def fetch_sportsdataverse_games(
+    sport: str,
+    season: int,
+    *,
+    session: Any = requests,
+    timeout: int = 60,
+) -> list[dict[str, Any]]:
+    """Open-licensed Sportsdataverse schedule/result fallback.
+
+    The source registry remains the authority on whether this dataset is valid
+    for fitted-model development. Availability of the GitHub asset alone is not
+    enough to authorize training use.
+    """
+    _, _, _, response = _fetch_sportsdataverse_csv_response(
+        sport, season, session=session, timeout=timeout
+    )
     text = str(response.text or "").lstrip("\ufeff")
     reader = csv.DictReader(io.StringIO(text))
     fieldnames = {str(value or "").strip() for value in (reader.fieldnames or [])}
@@ -161,6 +173,50 @@ def fetch_sportsdataverse_games(
     rows = [dict(row) for row in reader]
     observed_at = datetime.now(timezone.utc).isoformat()
     return [dict(row, _wow_source_observed_at=observed_at) for row in rows]
+
+
+def fetch_sportsdataverse_source_capture(
+    sport: str,
+    season: int,
+    *,
+    session: Any = requests,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Fetch exact response bytes for opt-in raw NBA source storage.
+
+    Decode, schema and admission checks use the pinned extractor on the exact
+    byte buffer that must be stored. This function never parses response.text
+    separately when the flag is on.
+    """
+    normalized, year, url, response = _fetch_sportsdataverse_csv_response(
+        sport, season, session=session, timeout=timeout
+    )
+    if normalized != "NBA":
+        raise BasketballHydrationError("NBA_RAW_SOURCE_SPORT_UNSUPPORTED")
+    body = getattr(response, "content", None)
+    if not isinstance(body, (bytes, bytearray, memoryview)):
+        raise BasketballHydrationError("SPORTSDATAVERSE_ESPN_RAW_BYTES_INVALID")
+    payload = bytes(body)
+    if not payload:
+        raise BasketballHydrationError("SPORTSDATAVERSE_ESPN_RAW_EMPTY")
+    if len(payload) > MAX_RAW_SOURCE_BYTES:
+        raise BasketballHydrationError("SPORTSDATAVERSE_ESPN_RAW_TOO_LARGE")
+    try:
+        parsed = parse_schedule_rows(payload)
+    except NbaRawSourceExtractorError as exc:
+        raise BasketballHydrationError(str(exc)) from exc
+    observed_at = datetime.now(timezone.utc).isoformat()
+    rows = [dict(row, _wow_source_observed_at=observed_at) for row in parsed]
+    return {
+        "sport": normalized,
+        "season": year,
+        "source_url": url,
+        "body": payload,
+        "source_raw_sha256": hashlib.sha256(payload).hexdigest(),
+        "raw_byte_count": len(payload),
+        "observed_at": observed_at,
+        "rows": rows,
+    }
 
 
 def fetch_espn_games(sport: str, season: int) -> list[dict[str, Any]]:
@@ -333,143 +389,19 @@ def normalize_sportsdataverse_game(
     retrieved_at: str,
     *, source_release_year: int | None = None,
 ) -> dict[str, Any] | None:
-    """Admit observed settled outcomes only when source identity is consistent."""
-    completed = str(raw.get("status_type_completed") or "").strip().lower() in {"1", "true", "yes"}
-    # A completed flag can contradict an explicit postponed/cancelled status.
-    # Never turn a non-settlement into an official training outcome.
-    status_text = " ".join(
-        str(raw.get(field) or "").strip().lower()
-        for field in ("status_type_description", "status_type_name")
-    ).replace("_", " ").replace("-", " ")
-    if not completed or any(token in status_text for token in ("postpon", "cancel", "no contest")):
-        return None
-    # Optional status fields on older snapshots may be absent, but explicit
-    # active/scheduled evidence must never be overridden by a completed flag.
-    state = str(raw.get("status_type_state") or "").strip().lower()
-    name = str(raw.get("status_type_name") or "").strip().upper()
-    description = str(raw.get("status_type_description") or "").strip().lower()
-    if (
-        (state and state != "post")
-        or (name and name != "STATUS_FINAL" and not name.startswith("STATUS_FINAL_"))
-        or (description and description.split("/", 1)[0] != "final")
-    ):
-        return None
-    # SportsDataverse includes preseason and postseason schedules in the same
-    # source family. A completed game is not automatically a regular-season
-    # training observation. Preserve older snapshots without this field.
-    if "season_type" in raw:
-        season_type = raw["season_type"]
-        if isinstance(season_type, bool) or str(season_type).strip() not in {"2", "2.0"}:
-            return None
-    # ESPN also tags All-Star games and in-season cup championships (NBA Cup,
-    # WNBA Commissioner's Cup) season_type=2. Only event type STD is a
-    # regular-season standings game. Preserve older snapshots without it.
-    if "type_abbreviation" in raw and str(raw["type_abbreviation"] or "").strip().upper() != "STD":
-        return None
-    event_id = str(raw.get("game_id") or raw.get("id") or "").strip()
-    date_text = str(raw.get("game_date") or raw.get("date") or "")[:10]
-    home_id = str(raw.get("home_id") or "").strip()
-    away_id = str(raw.get("away_id") or "").strip()
-    try:
-        home_decimal = Decimal(str(raw.get("home_score")).strip())
-        away_decimal = Decimal(str(raw.get("away_score")).strip())
-        if any(
-            not score.is_finite() or score < 0 or score != score.to_integral_value()
-            for score in (home_decimal, away_decimal)
-        ):
-            return None
-        home_score = int(home_decimal)
-        away_score = int(away_decimal)
-    except (TypeError, ValueError, OverflowError, InvalidOperation):
-        return None
-    if not event_id or not date_text or not home_id or not away_id or home_score == away_score:
-        return None
-    # A final flag proves completion only at the acquisition of that exact
-    # snapshot. Neither a calendar rollover nor elapsed time proves a final.
-    # Missing acquisition evidence must be reacquired, never backdated.
-    try:
-        game_day = date.fromisoformat(date_text)
-        captured = datetime.fromisoformat(str(retrieved_at).replace("Z", "+00:00"))
-        observed_text = str(raw.get("_wow_source_observed_at") or "")
-        observed = datetime.fromisoformat(observed_text.replace("Z", "+00:00"))
-        if captured.utcoffset() is None or observed.utcoffset() is None:
-            return None
-        tipoff_text = str(raw.get("game_date_time") or "").strip()
-        tipoff = datetime.fromisoformat(tipoff_text.replace("Z", "+00:00"))
-        # Admission keeps its existing ET assumption for a naive source timestamp, but an
-        # assumed-zone instant is not recorded as scheduled-start evidence.
-        tipoff_explicit_offset = tipoff.utcoffset() is not None
-        if tipoff.utcoffset() is None:
-            tipoff = tipoff.replace(tzinfo=ZoneInfo("America/New_York"))
-        if (
-            tipoff.astimezone(ZoneInfo("America/New_York")).date() != game_day
-            or not tipoff.astimezone(timezone.utc) < observed.astimezone(timezone.utc)
-            <= captured.astimezone(timezone.utc)
-        ):
-            return None
-    except (TypeError, ValueError, OverflowError):
-        return None
-    normalized = sport.upper().strip()
-    try:
-        year = int(date_text[:4])
-    except ValueError:
-        return None
-    # Missing season is different from the game's calendar year: October 2026
-    # belongs to the NBA schedule release ending in 2027. The immutable source
-    # release parameter must be the default whenever the CSV omits a season.
-    try:
-        season_text = str(raw.get("season") or "").strip()
-        season_decimal = Decimal(season_text) if season_text else None
-        if season_decimal is not None and (
-            not season_decimal.is_finite()
-            or season_decimal != season_decimal.to_integral_value()
-        ):
-            return None
-        season = (
-            int(season_decimal) if season_decimal is not None
-            else int(source_release_year) if source_release_year is not None
-            else year
-        )
-        release_year = int(source_release_year) if source_release_year is not None else season
-        if season != release_year:
-            return None
-    except (ValueError, TypeError, OverflowError, InvalidOperation):
-        return None
-    # Local helpers only: the persisted training-row dict below uses the
-    # archive contract keys (source_provider / source_endpoint /
-    # source_retrieved_at / source_payload_sha256), not these local names.
-    source_url = SPORTSDATAVERSE_RELEASE_URLS[normalized].format(year=release_year)
-    # Exact preimage bytes for prospective immutable archive capture (#1950).
-    # Transient; stripped before training-table upsert. Never invents history.
-    preimage = json.dumps(
-        {k: v for k, v in raw.items() if k != "_wow_source_observed_at"},
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
+    """Delegate to the pinned extractor so ingestion and replay cannot drift."""
+    row = normalize_sportsdataverse_row(
+        raw, sport, retrieved_at, source_release_year=source_release_year
     )
-    payload_sha = hashlib.sha256(preimage.encode("utf-8")).hexdigest()
-    row = {
-        "game_id": f"espn-{event_id}",
-        "season": season,
-        "game_date": date_text,
-        "status": str(raw.get("status_type_description") or raw.get("status_type_name") or "Final"),
-        "home_team_id": f"espn-{home_id}",
-        "away_team_id": f"espn-{away_id}",
-        "home_score": home_score,
-        "away_score": away_score,
-        "home_win": home_score > away_score,
-        "scheduled_start_utc": (
-            tipoff.astimezone(timezone.utc).isoformat() if tipoff_explicit_offset else None
-        ),
-        "source_provider": "SPORTSDATAVERSE_ESPN",
-        "source_endpoint": source_url,
-        "source_retrieved_at": observed_text,
-        "source_payload_sha256": payload_sha,
-        "settled": True,
-        "updated_at": observed_text,
-    }
-    if normalized == "NBA":
-        row["_wow_source_payload_preimage"] = preimage
+    if row is not None and sport.upper().strip() == "NBA":
+        # Exact preimage bytes for prospective immutable archive capture (#1950).
+        # Transient; stripped before training-table upsert. Never invents history.
+        row["_wow_source_payload_preimage"] = json.dumps(
+            {k: v for k, v in raw.items() if k != "_wow_source_observed_at"},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
     return row
 
 
@@ -856,6 +788,7 @@ def hydrate(
             provider: str
             primary_error: BasketballHydrationError | None = None
             sportsdataverse_error: BasketballHydrationError | None = None
+            source_capture = None
             try:
                 if sport == "NBA":
                     # The persisted fitted NBA corpus and canonical game
@@ -863,7 +796,11 @@ def hydrate(
                     # BallDontLie's bare numeric IDs are NOT the same teams.
                     # Pin NBA training to this already-authorized namespace
                     # until an independently verified crosswalk exists.
-                    raw = fetch_sportsdataverse_games(sport, year)
+                    if raw_source_storage_enabled():
+                        source_capture = fetch_sportsdataverse_source_capture(sport, year)
+                        raw = source_capture["rows"]
+                    else:
+                        raw = fetch_sportsdataverse_games(sport, year)
                     normalizer = (
                         lambda row, league, at, release_year=year:
                         normalize_sportsdataverse_game(
@@ -1036,6 +973,19 @@ def hydrate(
                 raise BasketballHydrationError(
                     "NBA_TEAM_PROVIDER_CROSSWALK_UNVERIFIED"
                 )
+            if source_capture is not None and provider == "SPORTSDATAVERSE_ESPN":
+                # Opt-in raw evidence must pass before any training row write.
+                try:
+                    preserve_new_nba_source_rows(
+                        client,
+                        season=year,
+                        source_url=source_capture["source_url"],
+                        raw_bytes=source_capture["body"],
+                        observed_at=source_capture["observed_at"],
+                        candidates=normalized_rows,
+                    )
+                except NbaRawSourceStorageError as exc:
+                    raise BasketballHydrationError(str(exc)) from exc
             per_season[year] = len(normalized_rows)
             source_by_season[year] = provider
             total_settled += len(normalized_rows)
