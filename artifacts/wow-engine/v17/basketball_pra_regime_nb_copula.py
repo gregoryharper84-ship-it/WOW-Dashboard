@@ -65,6 +65,29 @@ def _is_sha256(value: Any) -> bool:
     )
 
 
+def _verify_bound_evidence_digest(
+    expected_sha256: Any,
+    *,
+    evidence_bytes: Any = None,
+    evidence_payload: Any = None,
+) -> bool:
+    """Cryptographically bind expected SHA-256 to actual immutable evidence bytes or payload."""
+    if not _is_sha256(expected_sha256):
+        return False
+    if evidence_bytes is not None:
+        if not isinstance(evidence_bytes, (bytes, bytearray)) or len(evidence_bytes) == 0:
+            return False
+        return sha256(bytes(evidence_bytes)).hexdigest() == expected_sha256
+    if evidence_payload is not None:
+        if not isinstance(evidence_payload, Mapping) or len(evidence_payload) == 0:
+            return False
+        encoded = json.dumps(
+            dict(evidence_payload), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        return sha256(encoded).hexdigest() == expected_sha256
+    return False
+
+
 def artifact_digest(artifact: Mapping[str, Any]) -> str:
     payload = dict(artifact)
     payload.pop("artifact_sha256", None)
@@ -72,7 +95,7 @@ def artifact_digest(artifact: Mapping[str, Any]) -> str:
     return sha256(encoded).hexdigest()
 
 
-def _validate_regime(regime: Mapping[str, Any], *, role: str):
+def _validate_regime(regime: Mapping[str, Any], *, role: str, decision_as_of: datetime | None = None):
     name = str(regime.get("name") or "").strip()
     if not name or str(regime.get("role") or "").upper() != role:
         raise ValueError("REGIME_ROLE_OR_NAME_INVALID")
@@ -98,6 +121,15 @@ def _validate_regime(regime: Mapping[str, Any], *, role: str):
                 or not _is_sha256(regime.get("rate_artifact_sha256"))
                 or regime.get("rate_verification_status") != "PASS"):
             raise ValueError("REGIME_RATE_PROVENANCE_MISSING")
+        if not _verify_bound_evidence_digest(
+            regime.get("rate_artifact_sha256"),
+            evidence_bytes=regime.get("rate_evidence_bytes"),
+            evidence_payload=regime.get("rate_evidence_payload"),
+        ):
+            raise ValueError("REGIME_RATE_DIGEST_MISMATCH")
+        rate_cutoff = _utc(regime.get("rate_fit_cutoff_utc"))
+        if decision_as_of is not None and rate_cutoff > decision_as_of:
+            raise ValueError("REGIME_RATE_FUTURE_CUTOFF")
         rates = np.asarray([_number(rates_raw.get(key), minimum=0.0) for key in COMPONENTS], dtype=float)
     corr = np.asarray(regime.get("copula_correlation"), dtype=float)
     if corr.shape != (3, 3) or not np.isfinite(corr).all():
@@ -201,7 +233,7 @@ def score_regime_nb_copula_candidate(
         regimes_raw = artifact.get("regimes")
         if not isinstance(regimes_raw, Sequence) or isinstance(regimes_raw, (str, bytes)) or len(regimes_raw) < 2:
             raise ValueError("ROLE_REGIME_MIXTURE_INCOMPLETE")
-        regimes = [_validate_regime(row, role=role) for row in regimes_raw if isinstance(row, Mapping)]
+        regimes = [_validate_regime(row, role=role, decision_as_of=as_of) for row in regimes_raw if isinstance(row, Mapping)]
         if len(regimes) != len(regimes_raw):
             raise ValueError("REGIME_ROW_INVALID")
         normalized_names = [row[0].upper() for row in regimes]
@@ -233,6 +265,34 @@ def score_regime_nb_copula_candidate(
                     sport=sport, event_id=event_id, player_id=player_id, role=role,
                     stat=stat, line=line, direction=direction, expected_digest=expected_digest,
                     blocker="OPPORTUNITY_ADJUSTMENT_PROVENANCE_UNVERIFIED",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if not _verify_bound_evidence_digest(
+                opp_adj.get("evidence_sha256"),
+                evidence_bytes=opp_adj.get("evidence_bytes"),
+                evidence_payload=opp_adj.get("evidence_payload"),
+            ):
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            try:
+                obs_at = _utc(opp_adj.get("observed_at_utc"))
+                avail_at = _utc(opp_adj.get("available_at_utc"))
+            except ValueError:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_FUTURE_OR_INVALID_CHRONOLOGY",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if not (obs_at <= avail_at <= as_of):
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_FUTURE_OR_INVALID_CHRONOLOGY",
                     simulation_count=simulation_count, seed=seed,
                 )
             if opp_adj.get("regime_weights_override") is not None:
