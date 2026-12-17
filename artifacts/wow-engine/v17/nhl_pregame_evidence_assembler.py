@@ -256,8 +256,13 @@ def assemble_nhl_pregame_action_evidence(
     }
 
 
-# Server-owned Action seams. Production never invents trusted providers, HMAC
-# keys, injury reports, or starter receipts. Tests may install fixtures.
+# Server-owned Action seams. Defaults remain None so the Action/bridge path is
+# fail-closed plumbing only until rights/ops install seams out-of-band.
+# This module intentionally ships no production installer: missing seams HOLD
+# with typed MODEL_INPUTS_INSUFFICIENT codes and never invent OFFICIAL
+# providers, HMAC keys, injury reports, or starter receipts. Tests/ops may
+# call install_nhl_pregame_action_seams; reset_nhl_pregame_action_seams clears
+# process-global state so concurrent events cannot inherit prior fixtures.
 _ACTION_SEAMS: dict[str, Any] = {
     "trusted_providers": None,
     "attestation_key": None,
@@ -312,16 +317,93 @@ def _identity_receipt_complete(identity: Mapping[str, Any]) -> bool:
     )
 
 
+def _request_matchup(req: Any, evidence_map: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract the scored request's event/team/start for receipt binding."""
+    event_id = str(
+        getattr(req, "official_event_id", "")
+        or evidence_map.get("official_event_id")
+        or evidence_map.get("event_id")
+        or evidence_map.get("canonical_event_id")
+        or ""
+    ).strip()
+    home = str(
+        getattr(req, "home_team", "") or evidence_map.get("home_team") or ""
+    ).strip().upper()
+    away = str(
+        getattr(req, "away_team", "") or evidence_map.get("away_team") or ""
+    ).strip().upper()
+    start = (
+        getattr(req, "event_start_time_utc", None)
+        or evidence_map.get("event_start_time_utc")
+        or evidence_map.get("event_start_time")
+        or evidence_map.get("canonical_identity_event_start_utc")
+    )
+    return {
+        "event_id": event_id,
+        "home_team": home,
+        "away_team": away,
+        "event_start_time": start,
+    }
+
+
+def _identity_binds_to_request(
+    identity: Mapping[str, Any],
+    matchup: Mapping[str, Any],
+) -> bool:
+    """Require a complete caller/discovery receipt to equal the request matchup.
+
+    URL syntax and a 64-hex digest alone must never authorize a different
+    event/team/start than the scored request. Fail closed on any mismatch.
+    """
+    req_event = str(matchup.get("event_id") or "").strip()
+    req_home = str(matchup.get("home_team") or "").strip().upper()
+    req_away = str(matchup.get("away_team") or "").strip().upper()
+    if not req_event or not req_home or not req_away:
+        return False
+    if str(identity.get("event_id") or "").strip() != req_event:
+        return False
+    if str(identity.get("home_team") or "").strip().upper() != req_home:
+        return False
+    if str(identity.get("away_team") or "").strip().upper() != req_away:
+        return False
+    try:
+        identity_start = datetime.fromisoformat(
+            str(identity.get("event_start_time") or "").replace("Z", "+00:00")
+        )
+        request_start = datetime.fromisoformat(
+            str(matchup.get("event_start_time") or "").replace("Z", "+00:00")
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if identity_start.tzinfo is None or request_start.tzinfo is None:
+        return False
+    return abs(
+        (identity_start.astimezone(timezone.utc) - request_start.astimezone(timezone.utc)).total_seconds()
+    ) <= 30 * 60
+
+
+def _reject_unbound_identity(*, reason: str) -> None:
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+
+    raise NHLFittedSpecialistError(
+        "MODEL_INPUTS_INSUFFICIENT",
+        ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
+        {"reason": reason},
+    )
+
+
 def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
     """Build assembler identity from request + server-owned NHL resolution.
 
     Discovery evidence often carries ``canonical_identity_*`` fields without the
     schedule URL GameCenter capture requires. Prefer an explicit receipt when
-    complete; otherwise resolve through ``resolve_nhl_current_event_identity``
-    rather than trusting incomplete caller/discovery keys.
+    complete *and bound to the request matchup*; otherwise resolve through
+    ``resolve_nhl_current_event_identity`` rather than trusting incomplete or
+    cross-event caller/discovery keys.
     """
     evidence = getattr(req, "sport_specific_evidence", None)
     evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
+    matchup = _request_matchup(req, evidence_map)
     receipt = evidence_map.get("canonical_identity_receipt")
     if isinstance(receipt, Mapping):
         # Nested Multiscout/discovery receipt already in assembler shape.
@@ -336,21 +418,14 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
         if evidence_map.get("season") is not None and "season" not in nested:
             nested["season"] = evidence_map.get("season")
         if _identity_receipt_complete(nested):
-            return nested
+            if _identity_binds_to_request(nested, matchup):
+                return nested
+            # Complete-looking forged/cross-event receipt must not fall through
+            # to a silent re-resolve that could still score the wrong slate.
+            _reject_unbound_identity(reason="NHL_NESTED_IDENTITY_NOT_BOUND_TO_REQUEST")
 
-    event_id = str(
-        evidence_map.get("event_id")
-        or evidence_map.get("official_event_id")
-        or evidence_map.get("canonical_event_id")
-        or getattr(req, "official_event_id", "")
-        or ""
-    ).strip()
-    start = (
-        getattr(req, "event_start_time_utc", None)
-        or evidence_map.get("event_start_time_utc")
-        or evidence_map.get("event_start_time")
-        or evidence_map.get("canonical_identity_event_start_utc")
-    )
+    event_id = matchup["event_id"]
+    start = matchup["event_start_time"]
     verified_at = (
         evidence_map.get("identity_verified_at")
         or evidence_map.get("canonical_identity_verified_at")
@@ -358,12 +433,8 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
     )
     identity = {
         "event_id": event_id,
-        "home_team": str(
-            getattr(req, "home_team", "") or evidence_map.get("home_team") or ""
-        ).strip().upper(),
-        "away_team": str(
-            getattr(req, "away_team", "") or evidence_map.get("away_team") or ""
-        ).strip().upper(),
+        "home_team": matchup["home_team"],
+        "away_team": matchup["away_team"],
         "event_start_time": start,
         "identity_verified_at": verified_at,
         "neutral_site": evidence_map.get("neutral_site"),
@@ -386,7 +457,9 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
         identity["identity_match_sha256"] = evidence_map["canonical_identity_match_sha256"]
 
     if _identity_receipt_complete(identity):
-        return identity
+        if _identity_binds_to_request(identity, matchup):
+            return identity
+        _reject_unbound_identity(reason="NHL_FLAT_IDENTITY_NOT_BOUND_TO_REQUEST")
 
     # Server-owned resolve: discovery often drops the schedule URL, so refresh.
     from v17.nhl_event_identity import (
@@ -449,6 +522,8 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
             ["NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH"],
             {"reason": "NHL_SERVER_IDENTITY_RECEIPT_INCOMPLETE"},
         )
+    if not _identity_binds_to_request(resolved, matchup):
+        _reject_unbound_identity(reason="NHL_SERVER_IDENTITY_NOT_BOUND_TO_REQUEST")
     return resolved
 
 
