@@ -1984,10 +1984,18 @@ def run_nba_team_event_certification_replay(
             for code in persisted_manifest_blockers:
                 if code not in blockers:
                     blockers.append(code)
+    # Both raw-byte persistence and independent hash recomputability are required.
+    # Never treat recomputability alone as provenance; never invent True for either
+    # flag without an authorized immutable archive reader (see #1950 / #3200).
+    source_raw_persisted = bool(corpus_summary.get("source_payload_raw_bytes_persisted"))
+    source_hash_recomputable = bool(
+        corpus_summary.get("source_payload_hash_independently_recomputable")
+    )
     pregame_corpus_ready = bool(
         corpus_integrity_valid
         and corpus_summary.get("artifact_corpus_hash_bound")
-        and corpus_summary.get("source_payload_hash_independently_recomputable")
+        and source_raw_persisted
+        and source_hash_recomputable
         and corpus_summary.get("event_start_timestamp_persisted")
         and corpus_summary.get("event_start_independently_attested")
         and corpus_summary.get("official_settlement_attestation_persisted")
@@ -2002,6 +2010,8 @@ def run_nba_team_event_certification_replay(
         not corpus_summary["event_start_timestamp_persisted"]
         or not corpus_summary.get("event_start_independently_attested")
         or not corpus_summary["official_settlement_attestation_persisted"]
+        or not source_raw_persisted
+        or not source_hash_recomputable
     ):
         if "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
             blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
