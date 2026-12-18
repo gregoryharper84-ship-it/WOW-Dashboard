@@ -163,6 +163,18 @@ def test_production_route_installer_wires_producer_only_with_grant(monkeypatch, 
 def test_health_clears_nba_hydration_blocker_only_while_producer_is_authorized(monkeypatch):
     import v17.team_event_bridge_runtime as bridges
 
+    # Other test modules import api_ncaaf_acceptance, which installs the
+    # all-sport readiness overlay at import time. This contract covers the
+    # bridge-native health function, so unwrap any process-global overlay.
+    monkeypatch.setattr(
+        bridges,
+        "team_event_bridge_health",
+        getattr(
+            bridges,
+            "_v17_all_sport_capability_readiness_original_health",
+            bridges.team_event_bridge_health,
+        ),
+    )
     monkeypatch.setattr(bridges, "TEAM_EVENT_BRIDGES", dict(bridges.TEAM_EVENT_BRIDGES))
     monkeypatch.setenv("WOW_V17_NBA_TEAM_EVENT_BRIDGE", "1")
     monkeypatch.delenv(install_mod.AUTHORIZATION_ENV, raising=False)
