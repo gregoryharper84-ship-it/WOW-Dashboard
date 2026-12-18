@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from math import isfinite
 from typing import Any
 
 CAN_EXECUTE = False
@@ -55,9 +56,26 @@ def _norm(value: Any) -> str:
     return str(value or "").strip().upper()
 
 
+def _is_sha256_hex(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    token = value.strip().lower()
+    return len(token) == 64 and all(ch in "0123456789abcdef" for ch in token)
+
+
+def _finite_line_str(line_val: Any) -> str:
+    if line_val is None:
+        return ""
+    if isinstance(line_val, bool):
+        raise ValueError("LINE_BOOL_INVALID")
+    val = float(line_val)
+    if not isfinite(val):
+        raise ValueError("LINE_NON_FINITE")
+    return f"{val:.4f}"
+
+
 def _thesis_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str]:
-    line_val = row.get("line")
-    line_str = "" if line_val is None else f"{float(line_val):.4f}"
+    line_str = _finite_line_str(row.get("line"))
     return (
         _norm(row.get("event_id")),
         _norm(row.get("participant_id") or row.get("player_id") or row.get("team_id")),
@@ -74,17 +92,30 @@ def reconcile_nfl_operational_outcomes(
     *,
     trusted_settlement_sources: Sequence[str] = ("NFLVERSE_OFFICIAL", "ESPN_OFFICIAL_BOXSCORE", "SPORTRADAR_OFFICIAL"),
 ) -> dict[str, Any]:
-    """Deterministically reconcile NFL same-snapshot exact-thesis candidates with official settlements."""
+    """Deterministically reconcile NFL same-snapshot exact-thesis candidates with official settlements.
+
+    Fail-closed invariants:
+    - Settlements are indexed WITH mandatory valid 64-hex ``snapshot_sha256`` so cross-snapshot
+      matches can never pass.
+    - Candidates MUST carry valid 64-hex ``snapshot_sha256`` AND matching ``expected_snapshot_sha256``.
+    - Lines must be finite non-boolean numeric values (or None for moneyline/winner markets).
+    - Chronology is mandatory: ``event_start_time_utc`` must be valid UTC, ``settled_at_utc > event_start_time_utc``,
+      and any ``captured_at_utc`` / ``predicted_at_utc`` must be strictly before ``event_start_time_utc``.
+    - Conflicting settlement reference metadata (outcome, settlement_id, settlement_source,
+      settlement_sha256, settled_at_utc, snapshot_sha256) is rejected fail-closed.
+    """
     trusted_sources = {_norm(s) for s in trusted_settlement_sources if str(s or "").strip()}
 
-    # Index settlements by (event_id, participant_id, market_family, direction, line)
-    settlement_index: dict[tuple[str, str, str, str, str], list[Mapping[str, Any]]] = {}
+    # Index settlements by (event_id, participant_id, market_family, direction, line, snapshot_sha256)
+    settlement_index: dict[tuple[str, str, str, str, str, str], list[Mapping[str, Any]]] = {}
     for stl in official_settlements:
         if not isinstance(stl, Mapping):
             continue
-        line_val = stl.get("line")
+        stl_snap = str(stl.get("snapshot_sha256") or "").strip().lower()
+        if not _is_sha256_hex(stl_snap):
+            continue
         try:
-            line_str = "" if line_val is None else f"{float(line_val):.4f}"
+            line_str = _finite_line_str(stl.get("line"))
         except (TypeError, ValueError):
             continue
         skey = (
@@ -93,6 +124,7 @@ def reconcile_nfl_operational_outcomes(
             _norm(stl.get("market_family")),
             _norm(stl.get("direction")),
             line_str,
+            stl_snap,
         )
         settlement_index.setdefault(skey, []).append(stl)
 
@@ -117,10 +149,33 @@ def reconcile_nfl_operational_outcomes(
 
         pred_id = str(pred.get("prediction_id") or "").strip()
         snap_sha = str(pred.get("snapshot_sha256") or "").strip().lower()
-        if not pred_id or len(snap_sha) != 64:
+        if not pred_id or not _is_sha256_hex(snap_sha):
             ambiguous_provenance += 1
             rejected.append({"index": idx, "prediction_id": pred_id or None, "reason": "NFL_AMBIGUOUS_PROVENANCE_SNAPSHOT_MISSING"})
             continue
+
+        expected_snap = str(pred.get("expected_snapshot_sha256") or "").strip().lower()
+        if not _is_sha256_hex(expected_snap):
+            ambiguous_provenance += 1
+            rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_AMBIGUOUS_PROVENANCE_EXPECTED_SNAPSHOT_MISSING"})
+            continue
+        if expected_snap != snap_sha:
+            identity_conflicts += 1
+            rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_IDENTITY_CONFLICT_SNAPSHOT_MISMATCH"})
+            continue
+
+        ev_start = _parse_utc(pred.get("event_start_time_utc"))
+        if ev_start is None:
+            ambiguous_provenance += 1
+            rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_CHRONOLOGY_EVENT_START_MISSING"})
+            continue
+        cap_raw = pred.get("captured_at_utc") or pred.get("predicted_at_utc")
+        if cap_raw is not None:
+            cap_dt = _parse_utc(cap_raw)
+            if cap_dt is None or not (cap_dt < ev_start):
+                ambiguous_provenance += 1
+                rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_CHRONOLOGY_PREDICTION_NOT_PREGAME"})
+                continue
 
         try:
             tkey = _thesis_key(pred)
@@ -135,41 +190,32 @@ def reconcile_nfl_operational_outcomes(
             rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_IDENTITY_CONFLICT_INCOMPLETE_KEY"})
             continue
 
-        # Enforce same-snapshot exact-thesis binding if candidate carries expected_snapshot_sha256
-        expected_snap = str(pred.get("expected_snapshot_sha256") or "").strip().lower()
-        if expected_snap and expected_snap != snap_sha:
-            identity_conflicts += 1
-            rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_IDENTITY_CONFLICT_SNAPSHOT_MISMATCH"})
-            continue
-
-        skey = (ev_id, part_id, mkt, direction, line_str)
+        skey = (ev_id, part_id, mkt, direction, line_str, snap_sha)
         matches = settlement_index.get(skey, [])
         if not matches:
             unmatched += 1
             rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_SETTLEMENT_UNMATCHED"})
             continue
 
-        # Validate provenance and check for conflicting settlements
+        # Validate provenance, chronology, and full settlement reference metadata agreement
         valid_matches: list[Mapping[str, Any]] = []
         provenance_bad = False
         for m in matches:
             src = _norm(m.get("settlement_source"))
             stl_id = str(m.get("settlement_id") or "").strip()
             stl_sha = str(m.get("settlement_sha256") or "").strip().lower()
+            stl_snap = str(m.get("snapshot_sha256") or "").strip().lower()
             outcome = _norm(m.get("outcome"))
             settled_dt = _parse_utc(m.get("settled_at_utc"))
             if (
                 src not in trusted_sources
                 or not stl_id
-                or len(stl_sha) != 64
+                or not _is_sha256_hex(stl_sha)
+                or stl_snap != snap_sha
                 or outcome not in VALID_OUTCOMES
                 or settled_dt is None
+                or settled_dt <= ev_start
             ):
-                provenance_bad = True
-                continue
-            # Check optional settlement snapshot/event-start chronology
-            ev_start = _parse_utc(pred.get("event_start_time_utc"))
-            if ev_start is not None and settled_dt <= ev_start:
                 provenance_bad = True
                 continue
             valid_matches.append(m)
@@ -179,8 +225,18 @@ def reconcile_nfl_operational_outcomes(
             rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_AMBIGUOUS_PROVENANCE"})
             continue
 
-        distinct_outcomes = {(_norm(m.get("outcome")), str(m.get("settlement_id") or "").strip()) for m in valid_matches}
-        if len(distinct_outcomes) > 1 or provenance_bad:
+        distinct_metadata = {
+            (
+                _norm(m.get("outcome")),
+                str(m.get("settlement_id") or "").strip(),
+                _norm(m.get("settlement_source")),
+                str(m.get("settlement_sha256") or "").strip().lower(),
+                _parse_utc(m.get("settled_at_utc")),
+                str(m.get("snapshot_sha256") or "").strip().lower(),
+            )
+            for m in valid_matches
+        }
+        if len(distinct_metadata) > 1 or provenance_bad:
             ambiguous_provenance += 1
             rejected.append({"index": idx, "prediction_id": pred_id, "reason": "NFL_AMBIGUOUS_CONFLICTING_SETTLEMENTS"})
             continue

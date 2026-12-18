@@ -15,11 +15,15 @@ terminal_authority=V17_TERMINAL_REDUCER.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import hmac
 import json
 from math import isfinite, log
+import secrets
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -32,17 +36,49 @@ AUTOMATIC_PROMOTION = False
 PROMOTION_AUTHORIZED = False
 DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS = True
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
-SCHEMA_VERSION = "WOW17_PACKAGE_C_PROSPECTIVE_VALIDATION_V2"
+SCHEMA_VERSION = "WOW17_PACKAGE_C_PROSPECTIVE_VALIDATION_V3"
 
 TRUSTED_CAPTURE_PATHWAY = "public.wow_v17_forward_evidence_captures"
 TRUSTED_SETTLEMENT_PATHWAY = "public.wow_v17_forward_evidence_settlements"
 
-NCAAF_FROZEN_CHALLENGER_SPEC: dict[str, Any] = {
+# Process-local HMAC key preventing callers from forging binding receipts or
+# authenticated ledger bundles by recomputing unkeyed SHA-256 digests on raw dicts.
+_ATTESTATION_HMAC_KEY = secrets.token_bytes(32)
+
+
+def _freeze_mapping(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        return MappingProxyType({k: _freeze_mapping(v) for k, v in obj.items()})
+    if isinstance(obj, list):
+        return tuple(_freeze_mapping(v) for v in obj)
+    return obj
+
+
+def _hmac_sig(domain: str, payload: Any) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hmac.new(_ATTESTATION_HMAC_KEY, domain.encode("utf-8") + b":" + canonical, sha256).hexdigest()
+
+
+@dataclass(frozen=True)
+class TrustedLedgerReader:
+    """Authenticated read-only boundary over immutable forward-evidence tables."""
+
+    capture_pathway: str
+    settlement_pathway: str
+    read_incumbent_captures: Callable[[], Sequence[Mapping[str, Any]]]
+    read_challenger_captures: Callable[[], Sequence[Mapping[str, Any]]]
+    read_official_settlements: Callable[[], Sequence[Mapping[str, Any]]]
+    reader_authority: str = "SUPABASE_READ_ONLY_LEDGER"
+
+
+NCAAF_FROZEN_CHALLENGER_SPEC: Mapping[str, Any] = _freeze_mapping({
     "sport": "NCAAF",
     "market_family": "OUTRIGHT_WINNER",
     "model_family": "NCAAF_RESULT_FORM_LOGIT_V1_OPP_CHALLENGER",
     "challenger_artifact_id": "NCAAF_CHA_fd6d1c07ff3e2eb2",
+    "challenger_artifact_sha256": "41fb97771809a90d03dac44792bddae503c82c71940c502ea5cc94c85f1a7d5f",
     "calibrator_id": "NCAAF_CAL_a2cdbc92395c5e01",
+    "calibrator_sha256": "a2cdbc92395c5e01a5740a5af937a1e36453125e56f3a49c697c1894f6356631",
     "calibrator_method": "IDENTITY_RAW_PROBABILITY_V1",
     "deployed_incumbent_version": "NCAAF_RESULT_FORM_LOGIT_V1_60df3006e7113030_95b9969e143c",
     "deployed_incumbent_checksum": "2f8fa088e4840904c37f3b2efae7a322df7605ce812aa06ea569246a2e8fec1b",
@@ -77,7 +113,19 @@ NCAAF_FROZEN_CHALLENGER_SPEC: dict[str, Any] = {
     "promotion_authorized": False,
     "can_execute": False,
     "probability_publishable": False,
-}
+})
+
+
+def _to_plain(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        return {k: _to_plain(v) for k, v in obj.items()}
+    if isinstance(obj, tuple):
+        return [_to_plain(v) for v in obj]
+    return obj
+
+
+def _spec_digest(spec: Mapping[str, Any]) -> str:
+    return _digest(_to_plain(spec))
 
 
 def _digest(payload: Any) -> str:
@@ -119,10 +167,11 @@ def verify_frozen_artifact_binding(
     """Verify immutable artifact bytes, calibrator bytes, and corpus bytes against frozen spec.
 
     Fail-closed invariants:
+    - Frozen ``spec`` MUST declare valid 64-hex ``challenger_artifact_sha256``,
+      ``calibrator_sha256``, and ``historical_corpus_sha256`` (mandatory digests).
     - Recomputes SHA-256 over actual artifact_bytes, calibrator_bytes, and corpus_bytes.
-    - Never accepts caller-supplied corpus_sha256 string equality without actual corpus_bytes.
-    - Binds expected corpus digest (and any frozen artifact/calibrator digests present in spec)
-      against ``spec`` so callers cannot substitute arbitrary expected hashes.
+    - Signs the binding receipt with a keyed attestation MAC bound to the frozen spec digest
+      so callers cannot forge or override receipts by recomputing unkeyed SHA-256.
     """
     blockers: list[str] = []
 
@@ -132,11 +181,15 @@ def verify_frozen_artifact_binding(
         blockers.append("EXPECTED_CALIBRATOR_SHA256_INVALID")
 
     spec_art_sha = spec.get("challenger_artifact_sha256")
-    if spec_art_sha is not None and str(expected_artifact_sha256).strip().lower() != str(spec_art_sha).strip().lower():
+    if not _is_sha256_hex(spec_art_sha):
+        blockers.append("SPEC_CHALLENGER_DIGEST_MISSING")
+    elif str(expected_artifact_sha256).strip().lower() != str(spec_art_sha).strip().lower():
         blockers.append("ARTIFACT_SPEC_SHA256_MISMATCH")
 
     spec_cal_sha = spec.get("calibrator_sha256")
-    if spec_cal_sha is not None and str(expected_calibrator_sha256).strip().lower() != str(spec_cal_sha).strip().lower():
+    if not _is_sha256_hex(spec_cal_sha):
+        blockers.append("SPEC_CALIBRATOR_DIGEST_MISSING")
+    elif str(expected_calibrator_sha256).strip().lower() != str(spec_cal_sha).strip().lower():
         blockers.append("CALIBRATOR_SPEC_SHA256_MISMATCH")
 
     if not isinstance(artifact_bytes, (bytes, bytearray)) or len(artifact_bytes) == 0:
@@ -146,6 +199,8 @@ def verify_frozen_artifact_binding(
         actual_art_sha = sha256(bytes(artifact_bytes)).hexdigest()
         if actual_art_sha != str(expected_artifact_sha256 or "").strip().lower():
             blockers.append("ARTIFACT_SHA256_MISMATCH")
+        if _is_sha256_hex(spec_art_sha) and actual_art_sha != str(spec_art_sha).strip().lower():
+            blockers.append("ARTIFACT_SPEC_SHA256_MISMATCH")
 
     if not isinstance(calibrator_bytes, (bytes, bytearray)) or len(calibrator_bytes) == 0:
         blockers.append("CALIBRATOR_BYTES_MISSING")
@@ -154,8 +209,12 @@ def verify_frozen_artifact_binding(
         actual_cal_sha = sha256(bytes(calibrator_bytes)).hexdigest()
         if actual_cal_sha != str(expected_calibrator_sha256 or "").strip().lower():
             blockers.append("CALIBRATOR_SHA256_MISMATCH")
+        if _is_sha256_hex(spec_cal_sha) and actual_cal_sha != str(spec_cal_sha).strip().lower():
+            blockers.append("CALIBRATOR_SPEC_SHA256_MISMATCH")
 
     spec_corpus_sha = str(spec.get("historical_corpus_sha256") or "").strip().lower()
+    if not _is_sha256_hex(spec_corpus_sha):
+        blockers.append("SPEC_CORPUS_DIGEST_MISSING")
     target_corpus_sha = str(expected_corpus_sha256 or spec_corpus_sha).strip().lower()
     if not _is_sha256_hex(target_corpus_sha):
         blockers.append("EXPECTED_CORPUS_SHA256_INVALID")
@@ -172,9 +231,10 @@ def verify_frozen_artifact_binding(
         if corpus_sha256 is not None and actual_corpus_sha != str(corpus_sha256).strip().lower():
             blockers.append("CORPUS_BINDING_MISMATCH")
 
-    out = {
+    out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "binding_verified": not blockers,
+        "spec_sha256": _spec_digest(spec),
         "challenger_artifact_id": spec.get("challenger_artifact_id"),
         "calibrator_id": spec.get("calibrator_id"),
         "deployed_incumbent_version": spec.get("deployed_incumbent_version"),
@@ -192,6 +252,7 @@ def verify_frozen_artifact_binding(
         "terminal_authority": TERMINAL_AUTHORITY,
     }
     out["binding_receipt_sha256"] = _digest(out)
+    out["binding_attestation_hmac"] = _hmac_sig("BINDING_RECEIPT", out)
     return out
 
 
@@ -204,20 +265,90 @@ def _verify_binding_receipt(
     blockers: list[str] = []
     if binding_receipt.get("binding_verified") is not True:
         blockers.append("VERIFIED_ARTIFACT_BINDING_REQUIRED")
-    claimed_sig = binding_receipt.get("binding_receipt_sha256")
-    unsigned = {k: v for k, v in binding_receipt.items() if k != "binding_receipt_sha256"}
+    claimed_mac = binding_receipt.get("binding_attestation_hmac")
+    without_mac = {k: v for k, v in binding_receipt.items() if k != "binding_attestation_hmac"}
+    if not _is_sha256_hex(claimed_mac) or not hmac.compare_digest(
+        _hmac_sig("BINDING_RECEIPT", without_mac), str(claimed_mac).strip().lower()
+    ):
+        blockers.append("BINDING_RECEIPT_ATTESTATION_INVALID")
+    claimed_sig = without_mac.get("binding_receipt_sha256")
+    unsigned = {k: v for k, v in without_mac.items() if k != "binding_receipt_sha256"}
     if not _is_sha256_hex(claimed_sig) or _digest(unsigned) != str(claimed_sig).strip().lower():
         blockers.append("BINDING_RECEIPT_TAMPERED")
+    if binding_receipt.get("spec_sha256") != _spec_digest(spec):
+        blockers.append("BINDING_RECEIPT_SPEC_MISMATCH")
     if binding_receipt.get("challenger_artifact_id") != spec.get("challenger_artifact_id"):
         blockers.append("BINDING_RECEIPT_SPEC_MISMATCH")
     if binding_receipt.get("calibrator_id") != spec.get("calibrator_id"):
         blockers.append("BINDING_RECEIPT_SPEC_MISMATCH")
     if binding_receipt.get("deployed_incumbent_version") != spec.get("deployed_incumbent_version"):
         blockers.append("BINDING_RECEIPT_SPEC_MISMATCH")
+    spec_art = str(spec.get("challenger_artifact_sha256") or "").strip().lower()
+    spec_cal = str(spec.get("calibrator_sha256") or "").strip().lower()
+    if not _is_sha256_hex(spec_art) or str(binding_receipt.get("artifact_sha256") or "").strip().lower() != spec_art:
+        blockers.append("BINDING_RECEIPT_CHALLENGER_DIGEST_MISMATCH")
+    if not _is_sha256_hex(spec_cal) or str(binding_receipt.get("calibrator_sha256") or "").strip().lower() != spec_cal:
+        blockers.append("BINDING_RECEIPT_CALIBRATOR_DIGEST_MISMATCH")
     spec_corpus = str(spec.get("historical_corpus_sha256") or "").strip().lower()
-    if spec_corpus and str(binding_receipt.get("corpus_sha256") or "").strip().lower() != spec_corpus:
+    if not _is_sha256_hex(spec_corpus) or str(binding_receipt.get("corpus_sha256") or "").strip().lower() != spec_corpus:
         blockers.append("BINDING_RECEIPT_CORPUS_MISMATCH")
     return sorted(set(blockers))
+
+
+def read_prospective_paired_records_from_trusted_ledger(
+    reader: TrustedLedgerReader,
+    *,
+    binding_receipt: Mapping[str, Any],
+    spec: Mapping[str, Any] = NCAAF_FROZEN_CHALLENGER_SPEC,
+) -> dict[str, Any]:
+    """Authenticate and read prospective captures/settlements from a TrustedLedgerReader boundary."""
+    if not isinstance(reader, TrustedLedgerReader):
+        out = {
+            "schema_version": SCHEMA_VERSION,
+            "adapter_status": "ADAPTER_HOLD",
+            "paired_count": 0,
+            "paired_records": [],
+            "blockers": ["TRUSTED_LEDGER_READER_REQUIRED"],
+            "can_execute": False,
+            "probability_publishable": False,
+            "automatic_promotion": False,
+            "promotion_authorized": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+        out["adapter_receipt_sha256"] = _digest({k: v for k, v in out.items() if k != "paired_records"})
+        return out
+
+    expected_capture_pathway = str(spec.get("prospective_capture_pathway") or TRUSTED_CAPTURE_PATHWAY)
+    expected_settlement_pathway = str(spec.get("prospective_settlement_pathway") or TRUSTED_SETTLEMENT_PATHWAY)
+    pathway_blockers: list[str] = []
+    if reader.capture_pathway != expected_capture_pathway:
+        pathway_blockers.append("UNTRUSTED_LEDGER_READER_CAPTURE_PATHWAY")
+    if reader.settlement_pathway != expected_settlement_pathway:
+        pathway_blockers.append("UNTRUSTED_LEDGER_READER_SETTLEMENT_PATHWAY")
+    if pathway_blockers:
+        out = {
+            "schema_version": SCHEMA_VERSION,
+            "adapter_status": "ADAPTER_HOLD",
+            "paired_count": 0,
+            "paired_records": [],
+            "blockers": sorted(set(pathway_blockers)),
+            "can_execute": False,
+            "probability_publishable": False,
+            "automatic_promotion": False,
+            "promotion_authorized": False,
+            "terminal_authority": TERMINAL_AUTHORITY,
+        }
+        out["adapter_receipt_sha256"] = _digest({k: v for k, v in out.items() if k != "paired_records"})
+        return out
+
+    return _build_authenticated_paired_records(
+        incumbent_captures=reader.read_incumbent_captures(),
+        challenger_captures=reader.read_challenger_captures(),
+        official_settlements=reader.read_official_settlements(),
+        binding_receipt=binding_receipt,
+        spec=spec,
+        reader_authority=reader.reader_authority,
+    )
 
 
 def build_prospective_paired_records_from_ledger(
@@ -228,12 +359,32 @@ def build_prospective_paired_records_from_ledger(
     binding_receipt: Mapping[str, Any],
     spec: Mapping[str, Any] = NCAAF_FROZEN_CHALLENGER_SPEC,
 ) -> dict[str, Any]:
-    """Trusted ledger adapter pairing immutable forward captures with official settlements.
+    """Fail-closed compatibility entry point: raw caller-asserted mappings cannot mint ledger attestation."""
+    out = {
+        "schema_version": SCHEMA_VERSION,
+        "adapter_status": "ADAPTER_HOLD",
+        "paired_count": 0,
+        "paired_records": [],
+        "blockers": ["TRUSTED_LEDGER_READER_REQUIRED"],
+        "can_execute": False,
+        "probability_publishable": False,
+        "automatic_promotion": False,
+        "promotion_authorized": False,
+        "terminal_authority": TERMINAL_AUTHORITY,
+    }
+    out["adapter_receipt_sha256"] = _digest({k: v for k, v in out.items() if k != "paired_records"})
+    return out
 
-    Derives ``evidence_origin`` and ``ledger_source_attested`` from verified pathway
-    metadata rather than trusting caller-asserted flags on raw dicts. Rejects
-    duplicate/conflicting captures or settlements per event_id.
-    """
+
+def _build_authenticated_paired_records(
+    *,
+    incumbent_captures: Sequence[Mapping[str, Any]],
+    challenger_captures: Sequence[Mapping[str, Any]],
+    official_settlements: Sequence[Mapping[str, Any]],
+    binding_receipt: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    reader_authority: str,
+) -> dict[str, Any]:
     blockers = _verify_binding_receipt(binding_receipt, spec)
     expected_capture_pathway = str(spec.get("prospective_capture_pathway") or TRUSTED_CAPTURE_PATHWAY)
     expected_settlement_pathway = str(spec.get("prospective_settlement_pathway") or TRUSTED_SETTLEMENT_PATHWAY)
@@ -292,7 +443,7 @@ def build_prospective_paired_records_from_ledger(
         inc = inc_by_event[eid]
         cha = cha_by_event[eid]
         stl = set_by_event[eid]
-        paired_records.append({
+        rec = {
             "event_id": eid,
             "incumbent_event_id": str(inc.get("event_id") or "").strip(),
             "challenger_event_id": str(cha.get("event_id") or "").strip(),
@@ -307,6 +458,7 @@ def build_prospective_paired_records_from_ledger(
             "official_settled_at_utc": stl.get("settled_at_utc"),
             "evidence_origin": "AUTHENTIC_PROSPECTIVE_CAPTURE",
             "ledger_source_attested": True,
+            "reader_authority": reader_authority,
             "captured_at_utc": inc.get("captured_at_utc") if inc.get("captured_at_utc") == cha.get("captured_at_utc") else cha.get("captured_at_utc"),
             "incumbent_captured_at_utc": inc.get("captured_at_utc"),
             "challenger_captured_at_utc": cha.get("captured_at_utc"),
@@ -317,11 +469,14 @@ def build_prospective_paired_records_from_ledger(
             "challenger_probability": cha.get("probability"),
             "target": stl.get("target"),
             "features_complete": cha.get("features_complete"),
-        })
+        }
+        rec["ledger_record_attestation_hmac"] = _hmac_sig("LEDGER_PAIRED_RECORD", rec)
+        paired_records.append(rec)
 
     out = {
         "schema_version": SCHEMA_VERSION,
         "adapter_status": "PAIRED_READY" if not blockers else "ADAPTER_HOLD",
+        "reader_authority": reader_authority,
         "paired_count": len(paired_records),
         "paired_records": paired_records,
         "blockers": sorted(set(blockers)),
@@ -340,23 +495,17 @@ def evaluate_prospective_paired_shadow(
     *,
     binding_receipt: Mapping[str, Any] | None = None,
     spec: Mapping[str, Any] = NCAAF_FROZEN_CHALLENGER_SPEC,
-    freeze_timestamp_utc: str | None = None,
     seed: int = 17,
 ) -> dict[str, Any]:
     """Evaluate authentic prospective paired incumbent/challenger shadow records.
 
     Fail-closed invariants:
-    - Requires a verified, untampered ``binding_receipt`` bound to ``spec``.
-    - Requires ``ledger_source_attested is True`` and ``evidence_origin == 'AUTHENTIC_PROSPECTIVE_CAPTURE'``.
-    - Requires distinct non-empty ``incumbent_capture_id`` and ``challenger_capture_id``,
-      matching ``incumbent_event_id == challenger_event_id == settlement_event_id == event_id``,
-      matching artifact digests against ``binding_receipt`` / ``spec``, and official settlement
-      identity + timestamp strictly after ``event_start_time_utc``.
-    - Enforces post-freeze capture (``captured_at_utc >= freeze_timestamp_utc``) and the
-      predeclared ``evaluation_window_days`` (45-day) window.
-    - Enforces ``captured_at_utc < information_cutoff_utc <= event_start_time_utc``.
-    - Enforces strict boolean ``features_complete`` (rejects missing, None, string ``"false"``, ints).
-    - Deduplicates identical duplicate event rows and rejects conflicting duplicate event rows.
+    - Uses immutable frozen ``spec`` protocol without acceptance-time protocol/freeze overrides.
+    - Requires a keyed, untampered ``binding_receipt`` bound to ``spec`` (including mandatory
+      challenger_artifact_sha256, calibrator_sha256, and historical_corpus_sha256).
+    - Requires every paired record to carry a valid keyed ``ledger_record_attestation_hmac``
+      minted by ``read_prospective_paired_records_from_trusted_ledger`` (caller-asserted
+      ``ledger_source_attested=True`` on raw mappings is rejected).
     """
     protocol = dict(spec.get("predeclared_protocol") or {})
     min_events = int(protocol.get("min_prospective_events", 50))
@@ -367,7 +516,7 @@ def evaluate_prospective_paired_shadow(
     resamples = int(protocol.get("bootstrap_resamples", 500))
 
     blockers: list[str] = _verify_binding_receipt(binding_receipt, spec)
-    freeze_dt = _parse_utc(freeze_timestamp_utc or spec.get("freeze_timestamp_utc"))
+    freeze_dt = _parse_utc(spec.get("freeze_timestamp_utc"))
     if freeze_dt is None:
         blockers.append("FREEZE_TIMESTAMP_INVALID_OR_MISSING")
     window_end_dt = (freeze_dt + timedelta(days=eval_window_days)) if freeze_dt is not None else None
@@ -394,7 +543,16 @@ def evaluate_prospective_paired_shadow(
         if origin != "AUTHENTIC_PROSPECTIVE_CAPTURE":
             rejected_historical += 1
             continue
-        if rec.get("ledger_source_attested") is not True:
+        claimed_rec_mac = rec.get("ledger_record_attestation_hmac")
+        rec_without_mac = {k: v for k, v in rec.items() if k != "ledger_record_attestation_hmac"}
+        if (
+            rec.get("ledger_source_attested") is not True
+            or not _is_sha256_hex(claimed_rec_mac)
+            or not hmac.compare_digest(
+                _hmac_sig("LEDGER_PAIRED_RECORD", rec_without_mac),
+                str(claimed_rec_mac).strip().lower(),
+            )
+        ):
             blockers.append("UNATTESTED_PROSPECTIVE_SOURCE")
             continue
 
@@ -639,7 +797,9 @@ __all__ = [
     "TERMINAL_AUTHORITY",
     "TRUSTED_CAPTURE_PATHWAY",
     "TRUSTED_SETTLEMENT_PATHWAY",
+    "TrustedLedgerReader",
     "build_prospective_paired_records_from_ledger",
     "evaluate_prospective_paired_shadow",
+    "read_prospective_paired_records_from_trusted_ledger",
     "verify_frozen_artifact_binding",
 ]

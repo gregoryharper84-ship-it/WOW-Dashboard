@@ -18,13 +18,17 @@ from research.wow_rvi_001.rvi_package_c_prospective_validation import (
     NCAAF_FROZEN_CHALLENGER_SPEC,
     TRUSTED_CAPTURE_PATHWAY,
     TRUSTED_SETTLEMENT_PATHWAY,
+    TrustedLedgerReader,
     build_prospective_paired_records_from_ledger,
     evaluate_prospective_paired_shadow,
+    read_prospective_paired_records_from_trusted_ledger,
     verify_frozen_artifact_binding,
 )
 from research.wow_rvi_001.rvi_package_d_fitting_runner import (
     FittingBudgetSpec,
     LaneFitRequest,
+    _reservation_path,
+    _run_lock_path,
     execute_idempotent_fitting_run,
     load_lane_receipt,
 )
@@ -54,72 +58,77 @@ def _frozen_fixture():
     return spec, receipt, art, cal, corpus
 
 
-def _make_paired_record(i: int, *, spec: dict, receipt: dict, base: datetime) -> dict:
-    y = 1 if i % 2 == 0 else 0
-    ev_start = base + timedelta(hours=i * 12)
-    return {
-        "event_id": f"NCAAF_E_{i}",
-        "incumbent_event_id": f"NCAAF_E_{i}",
-        "challenger_event_id": f"NCAAF_E_{i}",
-        "settlement_event_id": f"NCAAF_E_{i}",
-        "incumbent_capture_id": f"INC_CAP_{i}",
-        "challenger_capture_id": f"CHA_CAP_{i}",
-        "incumbent_artifact_version": spec["deployed_incumbent_version"],
-        "incumbent_artifact_digest": spec["deployed_incumbent_checksum"],
-        "challenger_artifact_id": spec["challenger_artifact_id"],
-        "challenger_artifact_digest": receipt["artifact_sha256"],
-        "official_settlement_id": f"STL_{i}",
-        "official_settled_at_utc": (ev_start + timedelta(hours=4)).isoformat(),
-        "evidence_origin": "AUTHENTIC_PROSPECTIVE_CAPTURE",
-        "ledger_source_attested": True,
-        "captured_at_utc": (ev_start - timedelta(hours=3)).isoformat(),
-        "incumbent_captured_at_utc": (ev_start - timedelta(hours=3)).isoformat(),
-        "challenger_captured_at_utc": (ev_start - timedelta(hours=3)).isoformat(),
-        "incumbent_cutoff_utc": (ev_start - timedelta(hours=1)).isoformat(),
-        "challenger_cutoff_utc": (ev_start - timedelta(hours=1)).isoformat(),
-        "event_start_time_utc": ev_start.isoformat(),
-        "incumbent_probability": 0.55 if y == 1 else 0.45,
-        "challenger_probability": 0.82 if y == 1 else 0.18,
-        "target": y,
-        "features_complete": True,
-    }
-
-
-def test_prospective_binding_rejects_missing_corpus_bytes_and_spec_hash_substitution():
-    spec, _receipt, art, cal, corpus = _frozen_fixture()
-    # String equality alone without corpus_bytes MUST fail closed
-    no_bytes = verify_frozen_artifact_binding(
-        artifact_bytes=art,
-        expected_artifact_sha256=sha256(art).hexdigest(),
-        calibrator_bytes=cal,
-        expected_calibrator_sha256=sha256(cal).hexdigest(),
-        corpus_bytes=None,
-        corpus_sha256=spec["historical_corpus_sha256"],
-        expected_corpus_sha256=spec["historical_corpus_sha256"],
-        spec=spec,
+def _make_attested_records(
+    count: int,
+    *,
+    spec: dict,
+    receipt: dict,
+    base: datetime,
+    id_prefix: str = "NCAAF_E",
+    mutate_cha=None,
+    mutate_stl=None,
+) -> list[dict]:
+    inc_caps, cha_caps, settlements = [], [], []
+    for i in range(count):
+        y = 1 if i % 2 == 0 else 0
+        ev_start = base + timedelta(hours=i * 12)
+        cap_t = (ev_start - timedelta(hours=3)).isoformat()
+        cut_t = (ev_start - timedelta(hours=1)).isoformat()
+        stl_t = (ev_start + timedelta(hours=4)).isoformat()
+        eid = f"{id_prefix}_{i}"
+        inc_caps.append({
+            "source_pathway": TRUSTED_CAPTURE_PATHWAY,
+            "event_id": eid,
+            "capture_id": f"INC_CAP_{id_prefix}_{i}",
+            "artifact_version": spec["deployed_incumbent_version"],
+            "artifact_digest": spec["deployed_incumbent_checksum"],
+            "captured_at_utc": cap_t,
+            "information_cutoff_utc": cut_t,
+            "event_start_time_utc": ev_start.isoformat(),
+            "probability": 0.55 if y == 1 else 0.45,
+        })
+        cha_row = {
+            "source_pathway": TRUSTED_CAPTURE_PATHWAY,
+            "event_id": eid,
+            "capture_id": f"CHA_CAP_{id_prefix}_{i}",
+            "artifact_id": spec["challenger_artifact_id"],
+            "artifact_digest": receipt["artifact_sha256"],
+            "captured_at_utc": cap_t,
+            "information_cutoff_utc": cut_t,
+            "event_start_time_utc": ev_start.isoformat(),
+            "probability": 0.82 if y == 1 else 0.18,
+            "features_complete": True,
+        }
+        stl_row = {
+            "source_pathway": TRUSTED_SETTLEMENT_PATHWAY,
+            "event_id": eid,
+            "settlement_id": f"STL_{id_prefix}_{i}",
+            "settled_at_utc": stl_t,
+            "event_start_time_utc": ev_start.isoformat(),
+            "target": y,
+        }
+        if mutate_cha:
+            mutate_cha(i, cha_row, inc_caps[-1])
+        if mutate_stl:
+            mutate_stl(i, stl_row)
+        cha_caps.append(cha_row)
+        settlements.append(stl_row)
+    reader = TrustedLedgerReader(
+        capture_pathway=TRUSTED_CAPTURE_PATHWAY,
+        settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
+        read_incumbent_captures=lambda: inc_caps,
+        read_challenger_captures=lambda: cha_caps,
+        read_official_settlements=lambda: settlements,
     )
-    assert no_bytes["binding_verified"] is False
-    assert "CORPUS_BYTES_MISSING" in no_bytes["blockers"]
-
-    # Caller substituting their own expected artifact hash against frozen spec MUST fail closed
-    alt_art = b"caller_substituted_artifact"
-    sub = verify_frozen_artifact_binding(
-        artifact_bytes=alt_art,
-        expected_artifact_sha256=sha256(alt_art).hexdigest(),
-        calibrator_bytes=cal,
-        expected_calibrator_sha256=sha256(cal).hexdigest(),
-        corpus_bytes=corpus,
-        expected_corpus_sha256=sha256(corpus).hexdigest(),
-        spec=spec,
-    )
-    assert sub["binding_verified"] is False
-    assert "ARTIFACT_SPEC_SHA256_MISMATCH" in sub["blockers"]
+    adapted = read_prospective_paired_records_from_trusted_ledger(reader, binding_receipt=receipt, spec=spec)
+    assert adapted["adapter_status"] == "PAIRED_READY"
+    return adapted["paired_records"]
 
 
 def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_settlement():
     spec, receipt, *_ = _frozen_fixture()
     base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
-    records = [_make_paired_record(i, spec=spec, receipt=receipt, base=base) for i in range(55)]
+    records = _make_attested_records(55, spec=spec, receipt=receipt, base=base)
 
     # Missing binding receipt -> HOLD
     res_no_bind = evaluate_prospective_paired_shadow(records, binding_receipt=None, spec=spec)
@@ -130,17 +139,29 @@ def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_set
     res_tamp = evaluate_prospective_paired_shadow(records, binding_receipt=tampered, spec=spec)
     assert "BINDING_RECEIPT_TAMPERED" in res_tamp["blockers"]
 
-    # Missing/non-strict-bool features_complete (e.g. string "false" or None) -> HOLD
-    bad_fc = [dict(r) for r in records]
-    bad_fc[0]["features_complete"] = "false"
-    bad_fc[1].pop("features_complete")
+    # Missing/non-strict-bool features_complete -> HOLD
+    def _bad_fc_mut(i, cha, _inc):
+        if i == 0:
+            cha["features_complete"] = "false"
+        elif i == 1:
+            cha.pop("features_complete")
+
+    bad_fc = _make_attested_records(55, spec=spec, receipt=receipt, base=base, mutate_cha=_bad_fc_mut)
     res_fc = evaluate_prospective_paired_shadow(bad_fc, binding_receipt=receipt, spec=spec)
     assert "PROSPECTIVE_FEATURES_COMPLETE_NOT_STRICT_BOOL" in res_fc["blockers"]
 
     # Identical incumbent/challenger capture_id or missing settlement -> HOLD
-    bad_cap = [dict(r) for r in records]
-    bad_cap[0]["challenger_capture_id"] = bad_cap[0]["incumbent_capture_id"]
-    bad_cap[1]["official_settlement_id"] = ""
+    def _bad_cap_mut(i, cha, inc):
+        if i == 0:
+            cha["capture_id"] = inc["capture_id"]
+
+    def _bad_stl_mut(i, stl):
+        if i == 1:
+            stl["settlement_id"] = ""
+
+    bad_cap = _make_attested_records(
+        55, spec=spec, receipt=receipt, base=base, mutate_cha=_bad_cap_mut, mutate_stl=_bad_stl_mut
+    )
     res_cap = evaluate_prospective_paired_shadow(bad_cap, binding_receipt=receipt, spec=spec)
     assert "PROSPECTIVE_CAPTURE_ID_BINDING_INVALID" in res_cap["blockers"]
     assert "PROSPECTIVE_OFFICIAL_SETTLEMENT_UNBOUND" in res_cap["blockers"]
@@ -149,19 +170,21 @@ def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_set
 def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejection():
     spec, receipt, *_ = _frozen_fixture()
     base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
-    records = [_make_paired_record(i, spec=spec, receipt=receipt, base=base) for i in range(52)]
+    records = _make_attested_records(52, spec=spec, receipt=receipt, base=base)
 
     # Pre-freeze record rejected
-    pre = _make_paired_record(0, spec=spec, receipt=receipt, base=datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc))
-    pre["event_id"] = pre["incumbent_event_id"] = pre["challenger_event_id"] = pre["settlement_event_id"] = "NCAAF_PRE_0"
-    res_pre = evaluate_prospective_paired_shadow(records + [pre], binding_receipt=receipt, spec=spec)
+    pre = _make_attested_records(
+        1, spec=spec, receipt=receipt, base=datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc), id_prefix="NCAAF_PRE"
+    )
+    res_pre = evaluate_prospective_paired_shadow(records + pre, binding_receipt=receipt, spec=spec)
     assert "PRE_FREEZE_RECORD_REJECTED" in res_pre["blockers"]
     assert res_pre["pre_freeze_rejected"] == 1
 
     # Post-45-day window record rejected
-    late = _make_paired_record(0, spec=spec, receipt=receipt, base=datetime(2027, 2, 15, 12, 0, tzinfo=timezone.utc))
-    late["event_id"] = late["incumbent_event_id"] = late["challenger_event_id"] = late["settlement_event_id"] = "NCAAF_LATE_0"
-    res_late = evaluate_prospective_paired_shadow(records + [late], binding_receipt=receipt, spec=spec)
+    late = _make_attested_records(
+        1, spec=spec, receipt=receipt, base=datetime(2027, 2, 15, 12, 0, tzinfo=timezone.utc), id_prefix="NCAAF_LATE"
+    )
+    res_late = evaluate_prospective_paired_shadow(records + late, binding_receipt=receipt, spec=spec)
     assert "EVALUATION_WINDOW_EXCEEDED" in res_late["blockers"]
     assert res_late["window_exceeded"] == 1
 
@@ -172,35 +195,50 @@ def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejecti
     assert res_dup["disposition"] == "PROSPECTIVE_ACCEPTED_FOR_OWNER_REVIEW"
 
     # Conflicting duplicate row for same event_id MUST reject with PROSPECTIVE_DUPLICATE_EVENT_CONFLICT
-    conflict = dict(records[0])
-    conflict["target"] = 1 - conflict["target"]
-    res_conf = evaluate_prospective_paired_shadow(records + [conflict], binding_receipt=receipt, spec=spec)
+    conflict = _make_attested_records(
+        1, spec=spec, receipt=receipt, base=base, id_prefix="NCAAF_E",
+        mutate_stl=lambda _i, stl: stl.__setitem__("target", 1 - stl["target"]),
+    )
+    res_conf = evaluate_prospective_paired_shadow(records + conflict, binding_receipt=receipt, spec=spec)
     assert "PROSPECTIVE_DUPLICATE_EVENT_CONFLICT" in res_conf["blockers"]
     assert res_conf["conflicting_event_rows"] == 1
 
 
 def test_ledger_adapter_rejects_untrusted_pathway_and_historical_rows():
     spec, receipt, *_ = _frozen_fixture()
-    adapted = build_prospective_paired_records_from_ledger(
-        incumbent_captures=[{
+    reader = TrustedLedgerReader(
+        capture_pathway=TRUSTED_CAPTURE_PATHWAY,
+        settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
+        read_incumbent_captures=lambda: [{
             "source_pathway": "public.untrusted_table",
             "event_id": "E1",
         }],
-        challenger_captures=[{
+        read_challenger_captures=lambda: [{
             "source_pathway": TRUSTED_CAPTURE_PATHWAY,
             "historical_reconstruction": True,
             "event_id": "E1",
         }],
-        official_settlements=[{
+        read_official_settlements=lambda: [{
             "source_pathway": TRUSTED_SETTLEMENT_PATHWAY,
             "event_id": "E1",
         }],
+    )
+    adapted = read_prospective_paired_records_from_trusted_ledger(
+        reader,
         binding_receipt=receipt,
         spec=spec,
     )
     assert adapted["adapter_status"] == "ADAPTER_HOLD"
     assert "UNTRUSTED_INCUMBENT_CAPTURE_PATHWAY" in adapted["blockers"]
     assert "HISTORICAL_REPLAY_REJECTED_AS_PROSPECTIVE" in adapted["blockers"]
+
+    # Raw dict compatibility entry point MUST fail closed (cannot mint ledger attestation)
+    raw_attempt = build_prospective_paired_records_from_ledger(
+        incumbent_captures=[], challenger_captures=[], official_settlements=[],
+        binding_receipt=receipt, spec=spec,
+    )
+    assert raw_attempt["adapter_status"] == "ADAPTER_HOLD"
+    assert "TRUSTED_LEDGER_READER_REQUIRED" in raw_attempt["blockers"]
 
 
 def test_chunk4_fitting_runner_idempotent_resume_and_no_silent_retry(tmp_path):
@@ -346,6 +384,7 @@ def test_chunk3_nfl_operational_outcome_reconciliation_preserves_refs_and_blocks
             "direction": "MORE",
             "line": 84.5,
             "snapshot_sha256": snap,
+            "expected_snapshot_sha256": snap,
             "event_start_time_utc": "2026-11-22T18:00:00+00:00",
         },
     ]
@@ -356,6 +395,7 @@ def test_chunk3_nfl_operational_outcome_reconciliation_preserves_refs_and_blocks
             "market_family": "PASSING_YARDS",
             "direction": "MORE",
             "line": 275.5,
+            "snapshot_sha256": snap,
             "outcome": "WIN",
             "settlement_id": "STL_NFL_9001",
             "settlement_source": "NFLVERSE_OFFICIAL",
@@ -368,6 +408,7 @@ def test_chunk3_nfl_operational_outcome_reconciliation_preserves_refs_and_blocks
             "market_family": "RECEIVING_YARDS",
             "direction": "MORE",
             "line": 84.5,
+            "snapshot_sha256": snap,
             "outcome": "WIN",
             "settlement_id": "STL_NFL_9002",
             "settlement_source": "UNVERIFIED_SCRAPER",
@@ -388,4 +429,267 @@ def test_chunk3_nfl_operational_outcome_reconciliation_preserves_refs_and_blocks
     assert rec["original_settlement_reference"]["settlement_id"] == "STL_NFL_9001"
     assert rec["original_settlement_reference"]["settlement_sha256"] == stl_sha
     assert rec["admitted_to_calibration"] is False
+
+
+# ── Review 7824766275 Adversarial Regressions ──────────────────────────────
+
+
+def test_review_7824766275_pre_invocation_reservation_crash_recovery_and_concurrency(tmp_path):
+    calls = {"n": 0}
+    res_path = _reservation_path(tmp_path, "CRASH_RUN_001", "NBA", 1)
+
+    def _crashing_runner():
+        calls["n"] += 1
+        # Reservation MUST already exist on disk BEFORE trainer body executes!
+        assert res_path.exists()
+        # Simulate abrupt process crash (BaseException bypasses receipt write)
+        raise SystemExit("simulated SIGKILL mid-fit")
+
+    req = LaneFitRequest(
+        lane="NBA",
+        corpus_sha256="b" * 64,
+        spec_sha256="c" * 64,
+        trainer_owner="v17.binary_candidate_lifecycle.train_binary_candidate",
+        runner=_crashing_runner,
+    )
+    budget = FittingBudgetSpec(
+        run_id="CRASH_RUN_001",
+        authorized_lanes=("NBA",),
+        max_total_invocations=1,
+        max_invocations_per_lane=1,
+        owner_authorization_receipt="OWNER_AUTH_CRASH_TEST",
+        fitting_authorized=True,
+    )
+    with pytest.raises(SystemExit):
+        execute_idempotent_fitting_run([req], budget=budget, receipt_dir=tmp_path)
+    assert calls["n"] == 1
+    assert res_path.exists()
+
+    # Subsequent invocation after crash MUST see consumed budget from reservation and NOT re-invoke!
+    res_after = execute_idempotent_fitting_run([req], budget=budget, receipt_dir=tmp_path)
+    assert calls["n"] == 1
+    assert res_after["invocations_this_call"] == 0
+    assert res_after["total_invocations_consumed"] == 1
+    assert res_after["lane_results"]["NBA"]["status"] == "BLOCKED_LANE_BUDGET_EXHAUSTED"
+
+    # Concurrent invocation while run lock is held MUST be rejected with zero invocations!
+    lock_path = _run_lock_path(tmp_path, "CONC_RUN_002")
+    lock_path.write_text('{"pid":99999}', encoding="utf-8")
+    conc_calls = {"n": 0}
+    conc_req = LaneFitRequest(
+        lane="NBA",
+        corpus_sha256="b" * 64,
+        spec_sha256="c" * 64,
+        trainer_owner="v17.binary_candidate_lifecycle.train_binary_candidate",
+        runner=lambda: (conc_calls.__setitem__("n", conc_calls["n"] + 1) or {}),
+    )
+    conc_budget = FittingBudgetSpec(
+        run_id="CONC_RUN_002",
+        authorized_lanes=("NBA",),
+        max_total_invocations=1,
+        max_invocations_per_lane=1,
+        owner_authorization_receipt="OWNER_AUTH_CONC_TEST",
+        fitting_authorized=True,
+    )
+    res_conc = execute_idempotent_fitting_run([conc_req], budget=conc_budget, receipt_dir=tmp_path)
+    assert res_conc["status"] == "BLOCKED_CONCURRENT_INVOCATION"
+    assert "CONCURRENT_RUN_LOCK_ACTIVE" in res_conc["blockers"]
+    assert res_conc["invocations_this_call"] == 0
+    assert conc_calls["n"] == 0
+
+
+def test_review_7824766275_prospective_mandatory_digests_keyed_receipt_and_no_override():
+    # 1. Default frozen spec MUST have mandatory challenger & calibrator digests and be immutable
+    assert len(NCAAF_FROZEN_CHALLENGER_SPEC["challenger_artifact_sha256"]) == 64
+    assert len(NCAAF_FROZEN_CHALLENGER_SPEC["calibrator_sha256"]) == 64
+    with pytest.raises(TypeError):
+        NCAAF_FROZEN_CHALLENGER_SPEC["freeze_timestamp_utc"] = "2020-01-01T00:00:00+00:00"  # type: ignore[index]
+
+    # 2. Spec missing challenger/calibrator digests MUST fail closed
+    spec_missing = {
+        k: v for k, v in NCAAF_FROZEN_CHALLENGER_SPEC.items()
+        if k not in ("challenger_artifact_sha256", "calibrator_sha256")
+    }
+    bad_spec = verify_frozen_artifact_binding(
+        artifact_bytes=b"a",
+        expected_artifact_sha256=sha256(b"a").hexdigest(),
+        calibrator_bytes=b"c",
+        expected_calibrator_sha256=sha256(b"c").hexdigest(),
+        corpus_bytes=b"x",
+        expected_corpus_sha256=NCAAF_FROZEN_CHALLENGER_SPEC["historical_corpus_sha256"],
+        spec=spec_missing,
+    )
+    assert bad_spec["binding_verified"] is False
+    assert "SPEC_CHALLENGER_DIGEST_MISSING" in bad_spec["blockers"]
+    assert "SPEC_CALIBRATOR_DIGEST_MISSING" in bad_spec["blockers"]
+
+    # 3. Caller-forged unkeyed binding receipt and caller-asserted ledger_source_attested MUST fail
+    spec, receipt, *_ = _frozen_fixture()
+    forged_receipt = {k: v for k, v in receipt.items() if k != "binding_attestation_hmac"}
+    forged_receipt["binding_attestation_hmac"] = "a" * 64
+    base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
+    raw_caller_record = {
+        "event_id": "E1",
+        "incumbent_event_id": "E1",
+        "challenger_event_id": "E1",
+        "settlement_event_id": "E1",
+        "incumbent_capture_id": "C1",
+        "challenger_capture_id": "C2",
+        "incumbent_artifact_digest": spec["deployed_incumbent_checksum"],
+        "challenger_artifact_digest": receipt["artifact_sha256"],
+        "official_settlement_id": "S1",
+        "official_settled_at_utc": (base + timedelta(hours=4)).isoformat(),
+        "evidence_origin": "AUTHENTIC_PROSPECTIVE_CAPTURE",
+        "ledger_source_attested": True,
+        "captured_at_utc": (base - timedelta(hours=3)).isoformat(),
+        "incumbent_captured_at_utc": (base - timedelta(hours=3)).isoformat(),
+        "challenger_captured_at_utc": (base - timedelta(hours=3)).isoformat(),
+        "incumbent_cutoff_utc": (base - timedelta(hours=1)).isoformat(),
+        "challenger_cutoff_utc": (base - timedelta(hours=1)).isoformat(),
+        "event_start_time_utc": base.isoformat(),
+        "incumbent_probability": 0.55,
+        "challenger_probability": 0.80,
+        "target": 1,
+        "features_complete": True,
+    }
+    res_forged = evaluate_prospective_paired_shadow([raw_caller_record], binding_receipt=forged_receipt, spec=spec)
+    assert "BINDING_RECEIPT_ATTESTATION_INVALID" in res_forged["blockers"]
+    assert "UNATTESTED_PROSPECTIVE_SOURCE" in res_forged["blockers"]
+
+    # 4. Acceptance-time freeze_timestamp_utc override is removed
+    with pytest.raises(TypeError):
+        evaluate_prospective_paired_shadow([], binding_receipt=receipt, spec=spec, freeze_timestamp_utc="2020-01-01T00:00:00Z")  # type: ignore[call-arg]
+
+
+def test_review_7824766275_nfl_resolver_same_snapshot_hex_finite_chronology_and_metadata():
+    from research.wow_rvi_001.rvi_package_d_nfl_outcome_reconciliation import (
+        reconcile_nfl_operational_outcomes,
+    )
+
+    snap_a = "a" * 64
+    snap_b = "b" * 64
+    stl_sha = "c" * 64
+    base_pred = {
+        "prediction_id": "P1",
+        "sport": "NFL",
+        "event_id": "EVT_1",
+        "participant_id": "PLAYER_1",
+        "market_family": "PASSING_YARDS",
+        "direction": "MORE",
+        "line": 250.5,
+        "snapshot_sha256": snap_a,
+        "expected_snapshot_sha256": snap_a,
+        "event_start_time_utc": "2026-11-22T18:00:00+00:00",
+    }
+    base_stl = {
+        "event_id": "EVT_1",
+        "participant_id": "PLAYER_1",
+        "market_family": "PASSING_YARDS",
+        "direction": "MORE",
+        "line": 250.5,
+        "snapshot_sha256": snap_a,
+        "outcome": "WIN",
+        "settlement_id": "STL_1",
+        "settlement_source": "NFLVERSE_OFFICIAL",
+        "settlement_sha256": stl_sha,
+        "settled_at_utc": "2026-11-22T22:00:00+00:00",
+    }
+
+    # 1. Cross-snapshot settlement MUST NOT match
+    cross = reconcile_nfl_operational_outcomes([base_pred], [{**base_stl, "snapshot_sha256": snap_b}])
+    assert cross["reconciled_count"] == 0
+    assert cross["unmatched_count"] == 1
+
+    # 2. Missing expected_snapshot_sha256 MUST reject
+    no_exp = {k: v for k, v in base_pred.items() if k != "expected_snapshot_sha256"}
+    res_no_exp = reconcile_nfl_operational_outcomes([no_exp], [base_stl])
+    assert res_no_exp["reconciled_count"] == 0
+    assert res_no_exp["rejected_records"][0]["reason"] == "NFL_AMBIGUOUS_PROVENANCE_EXPECTED_SNAPSHOT_MISSING"
+
+    # 3. Non-hex 64-char digest, non-finite line, bool line, missing event_start_time_utc MUST reject
+    bad_preds = [
+        {**base_pred, "prediction_id": "P_HEX", "snapshot_sha256": "z" * 64, "expected_snapshot_sha256": "z" * 64},
+        {**base_pred, "prediction_id": "P_NAN", "line": float("nan")},
+        {**base_pred, "prediction_id": "P_BOOL", "line": True},
+        {k: v for k, v in base_pred.items() if k != "event_start_time_utc"},
+    ]
+    res_bad = reconcile_nfl_operational_outcomes(bad_preds, [base_stl])
+    assert res_bad["reconciled_count"] == 0
+    assert res_bad["rejected_count"] == 4
+
+    # 4. Conflicting settlement reference metadata (same outcome & id, different settlement_sha256) MUST reject
+    conf_stl = {**base_stl, "settlement_sha256": "f" * 64}
+    res_meta = reconcile_nfl_operational_outcomes([base_pred], [base_stl, conf_stl])
+    assert res_meta["reconciled_count"] == 0
+    assert res_meta["rejected_records"][0]["reason"] == "NFL_AMBIGUOUS_CONFLICTING_SETTLEMENTS"
+
+
+def test_package_f_soccer_expected_classes_default_ordering_and_mlb_refit_cohort_adapter():
+    from v17.multiclass_candidate_lifecycle import MulticlassTrainingRow, train_multiclass_candidate
+    from v17.refit_scheduler import RefitEvidenceError, build_recalibration_candidate
+    from research.wow_rvi_001.rvi_package_d_fitting_runner import build_mlb_pitcher_strikeouts_refit_rows
+
+    # 1. Soccer train_multiclass_candidate works with default expected_classes and preserves HOME/DRAW/AWAY ordering
+    base = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
+    outcomes = ("HOME", "DRAW", "AWAY")
+    s_rows = []
+    for i in range(540):
+        ev_t = base + timedelta(hours=i * 6)
+        y = outcomes[i % 3]
+        f0 = 1.5 if y == "HOME" else (0.0 if y == "DRAW" else -1.5)
+        f1 = 0.5 if y == "DRAW" else -0.5
+        s_rows.append(
+            MulticlassTrainingRow(
+                event_id=f"SOC_{i:04d}",
+                event_start_time=ev_t.isoformat(),
+                feature_as_of=(ev_t - timedelta(hours=2)).isoformat(),
+                outcome=y,
+                features={"rating_diff": f0 + (i % 5) * 0.05, "draw_propensity": f1},
+                source_manifest_sha256="a" * 64,
+            )
+        )
+    cand = train_multiclass_candidate(
+        s_rows,
+        model_family="SOCCER_1X2_UNIT_TEST",
+        feature_names=("rating_diff", "draw_propensity"),
+    )
+    assert cand.classes == ("HOME", "DRAW", "AWAY")
+    assert cand.artifact_payload["classes"] == ["HOME", "DRAW", "AWAY"]
+    assert set(cand.calibrator_payload["test_reliability"].keys()) == {"HOME", "DRAW", "AWAY"}
+    assert cand.calibrator_payload["temperature"] > 0.0
+
+    # 2. MLB pitcher strikeouts refit adapter resolves REFIT_COHORT_MISMATCH and still rejects mismatched cohorts
+    tkey = "PROP|MLB|MLB|PLAYER_PROP|PITCHER_STRIKEOUTS|MLB_PITCHER_SO_V1|V1|CAL_V1"
+    raw_mlb = []
+    for i in range(90):
+        ev_t = base + timedelta(days=i)
+        raw_mlb.append({
+            "prediction_id": f"MLB_K_{i:03d}",
+            "event_id": f"MLB_EVT_{i:03d}",
+            "direction": "MORE",
+            "mts": (ev_t - timedelta(hours=3)).isoformat(),
+            "ets": ev_t.isoformat(),
+            "sts": (ev_t + timedelta(hours=5)).isoformat(),
+            "cp": 0.62 if i % 2 == 0 else 0.41,
+            "hit": bool(i % 2 == 0),
+        })
+    adapted = build_mlb_pitcher_strikeouts_refit_rows(raw_mlb, direction="MORE", target_key=tkey)
+    assert len(adapted) == 90
+    proposal = {
+        "proposal_id": "UNIT_MLB_K_MORE",
+        "proposal_type": "RECALIBRATION_CHALLENGER",
+        "target_key": tkey,
+        "automatic_promotion": False,
+        "can_execute": False,
+    }
+    res = build_recalibration_candidate(proposal, adapted)
+    assert res["fit_event_n"] >= 50
+    assert res["diagnostic_event_n"] >= 20
+    assert res["can_execute"] is False
+
+    # Mismatched cohort_key MUST still fail closed with REFIT_COHORT_MISMATCH
+    bad_adapted = [dict(r) for r in adapted]
+    bad_adapted[0]["cohort_key"] = "WRONG_COHORT"
+    with pytest.raises(RefitEvidenceError, match="REFIT_COHORT_MISMATCH"):
+        build_recalibration_candidate(proposal, bad_adapted)
 

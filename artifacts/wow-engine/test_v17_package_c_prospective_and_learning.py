@@ -24,8 +24,9 @@ from research.wow_rvi_001.rvi_package_c_prospective_validation import (
     NCAAF_FROZEN_CHALLENGER_SPEC,
     TRUSTED_CAPTURE_PATHWAY,
     TRUSTED_SETTLEMENT_PATHWAY,
-    build_prospective_paired_records_from_ledger,
+    TrustedLedgerReader,
     evaluate_prospective_paired_shadow,
+    read_prospective_paired_records_from_trusted_ledger,
     verify_frozen_artifact_binding,
 )
 from research.wow_rvi_001.rvi_package_c_scorecard import (
@@ -142,10 +143,15 @@ def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay
             "event_start_time_utc": ev_start.isoformat(),
             "target": y,
         })
-    adapted = build_prospective_paired_records_from_ledger(
-        incumbent_captures=inc_caps,
-        challenger_captures=cha_caps,
-        official_settlements=settlements,
+    reader = TrustedLedgerReader(
+        capture_pathway=TRUSTED_CAPTURE_PATHWAY,
+        settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
+        read_incumbent_captures=lambda: inc_caps,
+        read_challenger_captures=lambda: cha_caps,
+        read_official_settlements=lambda: settlements,
+    )
+    adapted = read_prospective_paired_records_from_trusted_ledger(
+        reader,
         binding_receipt=ok,
         spec=spec,
     )

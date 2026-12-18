@@ -130,11 +130,19 @@ def _temperature_scale(probs: np.ndarray, temperature: float) -> np.ndarray:
     return exps / exps.sum(axis=1, keepdims=True)
 
 
+def _multiclass_log_loss(y: np.ndarray, probs: np.ndarray, classes: np.ndarray) -> float:
+    class_to_idx = {str(label): idx for idx, label in enumerate(classes)}
+    indices = np.asarray([class_to_idx[str(label)] for label in y], dtype=int)
+    clipped = np.clip(probs, 1e-15, 1.0)
+    row_probs = clipped[np.arange(len(y)), indices]
+    return float(-np.mean(np.log(row_probs)))
+
+
 def _fit_temperature(probs: np.ndarray, y: np.ndarray, classes: np.ndarray) -> tuple[float, float]:
-    best_t, best_loss = 1.0, float(log_loss(y, probs, labels=list(classes)))
+    best_t, best_loss = 1.0, _multiclass_log_loss(y, probs, classes)
     for t in np.linspace(0.50, 2.50, 161):
         calibrated = _temperature_scale(probs, float(t))
-        loss = float(log_loss(y, calibrated, labels=list(classes)))
+        loss = _multiclass_log_loss(y, calibrated, classes)
         if loss < best_loss - 1e-12:
             best_t, best_loss = float(t), loss
     return best_t, best_loss
@@ -181,9 +189,14 @@ def _dataset_hash(rows: Sequence[MulticlassTrainingRow], names: tuple[str, ...],
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+DEFAULT_SOCCER_1X2_CLASSES: tuple[str, ...] = ("HOME", "DRAW", "AWAY")
+
+
 def train_multiclass_candidate(
     rows: Sequence[MulticlassTrainingRow], *, model_family: str,
-    feature_names: Sequence[str], expected_classes: Sequence[str], min_rows: int = 500,
+    feature_names: Sequence[str],
+    expected_classes: Sequence[str] = DEFAULT_SOCCER_1X2_CLASSES,
+    min_rows: int = 500,
 ) -> MulticlassCandidate:
     names = tuple(str(name).strip() for name in feature_names)
     classes_expected = tuple(str(label).strip().upper() for label in expected_classes)
@@ -213,18 +226,22 @@ def train_multiclass_candidate(
     scaler = StandardScaler().fit(X_train)
     model = LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000, random_state=0)
     model.fit(scaler.transform(X_train), y_train)
-    classes = np.asarray(model.classes_, dtype=object)
-    p_cal_raw = model.predict_proba(scaler.transform(X_cal))
-    p_test_raw = model.predict_proba(scaler.transform(X_test))
+    raw_classes = [str(v) for v in model.classes_]
+    class_perm = [raw_classes.index(label) for label in classes_expected]
+    classes = np.asarray(classes_expected, dtype=object)
+    intercepts_ordered = model.intercept_[class_perm]
+    coefs_ordered = model.coef_[class_perm]
+    p_cal_raw = model.predict_proba(scaler.transform(X_cal))[:, class_perm]
+    p_test_raw = model.predict_proba(scaler.transform(X_test))[:, class_perm]
     temperature, _ = _fit_temperature(p_cal_raw, y_cal, classes)
     p_test_cal = _temperature_scale(p_test_raw, temperature)
 
     train_counts = {str(label): int(np.sum(y_train == label)) for label in classes}
     prior = np.asarray([train_counts[str(label)] / len(y_train) for label in classes], dtype=float)
     baseline = np.tile(prior, (len(y_test), 1))
-    raw_ll = float(log_loss(y_test, p_test_raw, labels=list(classes)))
-    cal_ll = float(log_loss(y_test, p_test_cal, labels=list(classes)))
-    base_ll = float(log_loss(y_test, baseline, labels=list(classes)))
+    raw_ll = _multiclass_log_loss(y_test, p_test_raw, classes)
+    cal_ll = _multiclass_log_loss(y_test, p_test_cal, classes)
+    base_ll = _multiclass_log_loss(y_test, baseline, classes)
     raw_brier = _multiclass_brier(y_test, p_test_raw, classes)
     cal_brier = _multiclass_brier(y_test, p_test_cal, classes)
     base_brier = _multiclass_brier(y_test, baseline, classes)
@@ -243,7 +260,7 @@ def train_multiclass_candidate(
         "model_family": str(model_family), "artifact_format": "STANDARDIZED_MULTINOMIAL_LOGISTIC_JSON_V1",
         "feature_names": list(names), "classes": [str(v) for v in classes],
         "scaler_mean": scaler.mean_.tolist(), "scaler_scale": scaler.scale_.tolist(),
-        "intercepts": model.intercept_.tolist(), "coefficients": model.coef_.tolist(),
+        "intercepts": intercepts_ordered.tolist(), "coefficients": coefs_ordered.tolist(),
         "split_policy": "CHRONOLOGICAL_60_20_20",
     }
     calibrator = {
