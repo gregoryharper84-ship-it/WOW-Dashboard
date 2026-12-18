@@ -825,7 +825,8 @@ def test_cursor_reservation_verifies_abandoned_local_writer():
 
     api = CursorApi()
     comment_id, result = remote.reserve_cursor(
-        api, [heartbeat(700)], incident="1988", main_sha=MAIN_SHA,
+        api, [heartbeat(700, expiry=datetime.now(timezone.utc) + timedelta(hours=1))],
+        incident="1988", main_sha=MAIN_SHA,
         pr_number=4001, pr_sha=HEAD_A, cursor_agent_id="agent-1",
         worker_id="github-actions:1:1", branch="cursor/fix-1988",
     )
@@ -1068,7 +1069,7 @@ def test_route_script_propagates_selected_target_and_lease_to_dispatch(tmp_path)
     gh.write_text(textwrap.dedent("""\
         #!/usr/bin/env bash
         if [ "$1" = "run" ] && [ "$2" = "list" ]; then
-          printf '[{"databaseId":77,"conclusion":"success","updatedAt":"2026-12-18T11:00:00Z"}]\\n'
+          printf '[{"databaseId":77,"conclusion":"success","updatedAt":"%s"}]\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           exit 0
         fi
         echo UNEXPECTED_GH_CALL >&2
@@ -1307,6 +1308,193 @@ def test_selection_step_fails_closed_on_bounded_worker_run_truncation(
     assert "WORKER_RUN_INVENTORY_TRUNCATED" in result.stderr
     assert label in result.stderr
     assert not (tmp_path / "wow-autonomous-selection.json").exists()
+
+
+def _run_selection_with_fake_api(tmp_path, pages_by_key: dict[str, dict[int, dict]]):
+    script = _selection_step_run()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fixture = tmp_path / "fixture"
+    fixture.mkdir(exist_ok=True)
+    (fixture / "issues.json").write_text(json.dumps([issue(1988)]))
+    (fixture / "pages.json").write_text(json.dumps(pages_by_key))
+    calls = tmp_path / "gh.calls"
+    gh = bin_dir / "gh"
+    gh.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import json, re, sys
+        args = sys.argv[1:]
+        with open({str(calls)!r}, "a", encoding="utf-8") as fh:
+            fh.write(" ".join(args) + "\\n")
+        if args[:2] == ["issue", "list"]:
+            print(open({str(fixture / 'issues.json')!r}, encoding="utf-8").read())
+            raise SystemExit(0)
+        if args[:2] == ["pr", "list"]:
+            print("[]"); raise SystemExit(0)
+        if args[:1] == ["api"]:
+            url = args[1]
+            pages = json.loads(open({str(fixture / 'pages.json')!r}, encoding="utf-8").read())
+            m = re.search(r"[?&]page=(\\d+)", url)
+            page = m.group(1) if m else "1"
+            for key, by_page in pages.items():
+                if all(part in url for part in key.split("|")):
+                    if page in by_page:
+                        print(json.dumps(by_page[page]))
+                        raise SystemExit(0)
+            print(json.dumps({{"total_count": 0, "workflow_runs": []}}))
+            raise SystemExit(0)
+        raise SystemExit(9)
+    """))
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    python = bin_dir / "python"
+    python.write_text(f"#!/usr/bin/env bash\nexec '{sys.executable}' \"$@\"\n")
+    python.chmod(python.stat().st_mode | stat.S_IEXEC)
+    output = tmp_path / "github-output"
+    output.write_text("")
+    env = dict(
+        os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+        RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output),
+        GITHUB_REPOSITORY="test/repo", GH_TOKEN="test-token",
+    )
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    return result, calls
+
+
+def _api_run_row(run_id: int, *, status: str = "completed", conclusion: str | None = "success",
+                 title: str = "wow-v17-chatgpt-engineering-worker lease=GLOBAL incident=999") -> dict:
+    return {
+        "id": run_id,
+        "display_title": title,
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": iso(NOW - timedelta(minutes=10)),
+        "updated_at": iso(NOW - timedelta(minutes=5)),
+    }
+
+
+def test_selection_step_fails_closed_when_duplicate_id_masks_missing_row(tmp_path):
+    """Review 7838524390: duplicate ID on page 2 must not satisfy exhaustion count."""
+    page1 = [_api_run_row(1000 + i) for i in range(100)]
+    # Shifting page 2 repeats ID 1099 and drops one row (only 104 unique IDs for total_count=105).
+    page2 = [_api_run_row(1099)] + [_api_run_row(1100 + i) for i in range(4)]
+    result, _ = _run_selection_with_fake_api(
+        tmp_path,
+        {
+            "wow-v17-chatgpt-engineering-worker.yml/runs?per_page=100&page=": {
+                "1": {"total_count": 105, "workflow_runs": page1},
+                "2": {"total_count": 105, "workflow_runs": page2},
+                "3": {"total_count": 105, "workflow_runs": []},
+            },
+        },
+    )
+    assert result.returncode != 0
+    assert "WORKER_RUN_INVENTORY_INCOMPLETE" in result.stderr
+    assert not (tmp_path / "wow-autonomous-selection.json").exists()
+
+
+def test_selection_step_recovers_shifted_row_after_duplicate_id_page(tmp_path):
+    """When page 2 repeats an ID from page 1, loop continues to page 3 and collects missing run."""
+    page1 = [_api_run_row(2000 + i) for i in range(100)]
+    page2 = [_api_run_row(2099)] + [_api_run_row(2100 + i) for i in range(4)]
+    # Shifted-out active run for incident #1988 lands on page 3.
+    shifted_active = _api_run_row(
+        2104, status="in_progress", conclusion=None,
+        title="wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+    )
+    result, calls = _run_selection_with_fake_api(
+        tmp_path,
+        {
+            "wow-v17-chatgpt-engineering-worker.yml|&created=": {
+                "1": {"total_count": 105, "workflow_runs": page1},
+                "2": {"total_count": 105, "workflow_runs": page2},
+                "3": {"total_count": 105, "workflow_runs": [shifted_active]},
+            },
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    selection = json.loads((tmp_path / "wow-autonomous-selection.json").read_text())
+    assert selection["state"] == "BLOCKED_QUEUE"
+    assert 2104 in selection["queue"]["active_run_ids"]
+    assert any("page=3" in line for line in calls.read_text().splitlines())
+
+
+def test_selection_step_fails_closed_on_duplicate_only_page_and_exhaustion(tmp_path):
+    """Duplicate-only page fails WORKER_RUN_INVENTORY_INCOMPLETE; page-cap exhaustion fails TRUNCATED."""
+    # Case A: page 2 contains only duplicate IDs (no unique progress).
+    dup_dir = tmp_path / "dup_only"
+    dup_dir.mkdir()
+    page1 = [_api_run_row(3000 + i) for i in range(100)]
+    res_dup, calls_dup = _run_selection_with_fake_api(
+        dup_dir,
+        {
+            "wow-v17-chatgpt-engineering-worker.yml/runs?per_page=100&page=": {
+                "1": {"total_count": 105, "workflow_runs": page1},
+                "2": {"total_count": 105, "workflow_runs": page1[:5]},
+            },
+        },
+    )
+    assert res_dup.returncode != 0
+    assert "WORKER_RUN_INVENTORY_INCOMPLETE" in res_dup.stderr
+    assert not any("page=3" in line for line in calls_dup.read_text().splitlines())
+
+    # Case B: active status hits max_pages=2 with 198 unique IDs for total_count=199.
+    exh_dir = tmp_path / "exhausted"
+    exh_dir.mkdir()
+    active_p1 = [_api_run_row(4000 + i, status="in_progress", conclusion=None) for i in range(100)]
+    active_p2 = (
+        [_api_run_row(4099, status="in_progress", conclusion=None)]
+        + [_api_run_row(4100 + i, status="in_progress", conclusion=None) for i in range(98)]
+    )
+    res_exh, _ = _run_selection_with_fake_api(
+        exh_dir,
+        {
+            "status=in_progress": {
+                "1": {"total_count": 199, "workflow_runs": active_p1},
+                "2": {"total_count": 199, "workflow_runs": active_p2},
+            },
+        },
+    )
+    assert res_exh.returncode != 0
+    assert "WORKER_RUN_INVENTORY_TRUNCATED" in res_exh.stderr
+    assert not (exh_dir / "wow-autonomous-selection.json").exists()
+
+
+def test_selection_step_fails_closed_on_growing_total_count_and_invalid_run_id(tmp_path):
+    """Growing total_count across pages and non-positive/invalid run IDs both fail closed."""
+    grow_dir = tmp_path / "grow"
+    grow_dir.mkdir()
+    p1 = [_api_run_row(5000 + i) for i in range(100)]
+    p2 = [_api_run_row(5099)] + [_api_run_row(5100 + i) for i in range(5)]
+    res_grow, _ = _run_selection_with_fake_api(
+        grow_dir,
+        {
+            "wow-v17-chatgpt-engineering-worker.yml/runs?per_page=100&page=": {
+                "1": {"total_count": 105, "workflow_runs": p1},
+                "2": {"total_count": 106, "workflow_runs": p2},
+                "3": {"total_count": 106, "workflow_runs": []},
+            },
+        },
+    )
+    assert res_grow.returncode != 0
+    assert "WORKER_RUN_INVENTORY_INCOMPLETE" in res_grow.stderr
+
+    bad_dir = tmp_path / "bad_id"
+    bad_dir.mkdir()
+    bad_row = _api_run_row(1)
+    bad_row["id"] = 0
+    res_bad, _ = _run_selection_with_fake_api(
+        bad_dir,
+        {
+            "wow-v17-chatgpt-engineering-worker.yml/runs?per_page=100&page=": {
+                "1": {"total_count": 1, "workflow_runs": [bad_row]},
+            },
+        },
+    )
+    assert res_bad.returncode != 0
+    assert "WORKER_RUN_INVENTORY_INVALID" in res_bad.stderr
 
 
 def test_worker_failure_route_rejects_source_target_not_selected_by_queue(tmp_path):

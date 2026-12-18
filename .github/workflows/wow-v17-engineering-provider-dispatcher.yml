@@ -184,37 +184,55 @@ jobs:
           # --limit 1000 list, so total history cannot hard-stop dispatch.
           # Each request is bounded: a 30-day window accepts at most 999 runs
           # (10 pages of 100) and each active status at most 199 (2 pages);
-          # exceeding either or a short page fails closed with a typed error.
+          # exhaustion counts unique run IDs against the highest observed
+          # total_count, and exceeding the bound or failing to cover all unique
+          # IDs fails closed with a typed error.
+          format_utc_epoch() {
+            date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ
+          }
           fetch_worker_runs() {
             local worker="$1" query="$2" max_pages="$3" label="$4" tmp_file="$5"
-            local page=1 count=0 total=0 collected=0 payload
+            local page=1 count=0 total=0 max_total=0 unique_collected=0 prev_unique=0 payload
             local max_results=$((max_pages * 100))
+            local call_tmp="${tmp_file}.call"
+            : > "$call_tmp"
             while [ "$page" -le "$max_pages" ]; do
               if ! payload=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${worker}/runs?per_page=100&page=${page}${query}"); then
+                rm -f "$call_tmp"
                 echo "::error::WORKER_RUN_INVENTORY_UNREADABLE:${label}" >&2
                 exit 1
               fi
-              if ! jq -e '(.workflow_runs | type == "array") and (.total_count | type == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor))' <<<"$payload" >/dev/null; then
+              if ! jq -e '(.workflow_runs | type == "array") and (.total_count | type == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor)) and (.workflow_runs | all(type == "object" and (.id | type == "number") and (.id > 0) and (.id == (.id | floor))))' <<<"$payload" >/dev/null; then
+                rm -f "$call_tmp"
                 echo "::error::WORKER_RUN_INVENTORY_INVALID:${label}" >&2
                 exit 1
               fi
               total=$(jq -r '.total_count' <<<"$payload")
               count=$(jq -r '.workflow_runs | length' <<<"$payload")
-              if [ "$total" -ge "$max_results" ]; then
+              if [ "$total" -gt "$max_total" ]; then
+                max_total="$total"
+              fi
+              if [ "$max_total" -ge "$max_results" ]; then
+                rm -f "$call_tmp"
                 echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${label}" >&2
                 exit 1
               fi
-              jq -c '.workflow_runs[] | {databaseId: .id, displayTitle: .display_title, status: .status, conclusion: .conclusion, createdAt: .created_at, updatedAt: .updated_at}' <<<"$payload" >> "$tmp_file"
-              collected=$((collected + count))
-              if [ "$collected" -ge "$total" ]; then
+              jq -c '.workflow_runs[] | {databaseId: .id, displayTitle: .display_title, status: .status, conclusion: .conclusion, createdAt: .created_at, updatedAt: .updated_at}' <<<"$payload" >> "$call_tmp"
+              unique_collected=$(jq -s 'map(.databaseId) | unique | length' "$call_tmp")
+              if [ "$unique_collected" -ge "$max_total" ]; then
+                cat "$call_tmp" >> "$tmp_file"
+                rm -f "$call_tmp"
                 return 0
               fi
-              if [ "$count" -eq 0 ]; then
+              if [ "$count" -eq 0 ] || [ "$unique_collected" -le "$prev_unique" ]; then
+                rm -f "$call_tmp"
                 echo "::error::WORKER_RUN_INVENTORY_INCOMPLETE:${label}" >&2
                 exit 1
               fi
+              prev_unique="$unique_collected"
               page=$((page + 1))
             done
+            rm -f "$call_tmp"
             echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${label}" >&2
             exit 1
           }
@@ -235,7 +253,7 @@ jobs:
               if [ "$window_start" -lt "$horizon_epoch" ]; then
                 window_start=$horizon_epoch
               fi
-              created="$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)..$(date -u -d "@${window_end}" +%Y-%m-%dT%H:%M:%SZ)"
+              created="$(format_utc_epoch "${window_start}")..$(format_utc_epoch "${window_end}")"
               fetch_worker_runs "$worker" "&created=${created}" "$RUN_WINDOW_MAX_PAGES" "${worker}:window:${created}" "$run_tmp"
               window_end=$window_start
             done
