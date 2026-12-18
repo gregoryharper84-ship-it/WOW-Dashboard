@@ -9,6 +9,7 @@ They never alter probabilities, calibration, terminal reduction, or execution.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import pick_request_runtime_core as pick_runtime
@@ -19,6 +20,9 @@ from v17.pick_request_state_runtime import (
 )
 
 _INSTALLED = False
+# Parallel COMPACT row tasks share one outer durable RunContext. Serialize only
+# the persistence calls so worker threads never race on the same run ledger.
+_PERSIST_LOCK = threading.RLock()
 
 
 def install_pick_request_state_hooks() -> None:
@@ -32,17 +36,20 @@ def install_pick_request_state_hooks() -> None:
 
     def validate_with_state(row: Any, canonical_stat: str) -> dict[str, Any]:
         normalized = original_validate(row, canonical_stat)
-        record_inputs_ready(row, normalized)
+        with _PERSIST_LOCK:
+            record_inputs_ready(row, normalized)
         return normalized
 
     def terminal_with_state(*args: Any, **kwargs: Any) -> dict[str, Any]:
         outcome = original_terminal(*args, **kwargs)
-        record_terminal_outcome(outcome)
+        with _PERSIST_LOCK:
+            record_terminal_outcome(outcome)
         return outcome
 
     def completed_with_state(*args: Any, **kwargs: Any) -> dict[str, Any]:
         outcome = original_completed(*args, **kwargs)
-        record_model_outcome(outcome)
+        with _PERSIST_LOCK:
+            record_model_outcome(outcome)
         return outcome
 
     validate_with_state._v17_pick_state_hook = True  # type: ignore[attr-defined]
