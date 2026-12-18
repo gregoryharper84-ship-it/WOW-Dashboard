@@ -12,6 +12,7 @@ from v17.basketball_pra_context_research import (
     build_role_regime_layer, build_symmetric_team_availability_layer, implied_team_points,
 )
 from v17.basketball_pra_regime_nb_copula import (
+    TrustedEvidenceStore,
     artifact_digest, discrete_distribution_metrics, grade_discrete_outcome,
     score_regime_nb_copula_candidate,
 )
@@ -402,16 +403,32 @@ def test_m1_defect6_regime_nb_copula_rejects_duplicate_regime_names_preserving_d
 # ── Milestone 2: Opportunity intelligence sensitivity tests ──────────────────
 
 
-def make_rate_parameterized_artifact(role: str = "STARTER"):
+TEST_VERIFIER_KEY = b"wow-v17-test-trusted-evidence-store-key-32b"
+
+
+def _make_store() -> TrustedEvidenceStore:
+    return TrustedEvidenceStore(
+        hmac_key=TEST_VERIFIER_KEY,
+        store_authority="WOW_V17_TEST_EVIDENCE_STORE",
+    )
+
+
+def make_rate_parameterized_artifact(role: str = "STARTER", *, store: TrustedEvidenceStore | None = None, sport: str = "NBA"):
     import json
     artifact = make_artifact()
     artifact["role"] = role
+    artifact["sport"] = sport
     for regime in artifact["regimes"]:
         regime["role"] = role
         minutes = regime["minutes_mean"]
         rates = {k: regime["component_means"][k] / minutes for k in ("PTS", "REB", "AST")}
         cutoff = "2026-12-01T00:00:00Z"
+        rate_src = f"empirical-rates-{regime['name']}"
         rate_payload = {
+            "sport": sport,
+            "source_id": rate_src,
+            "verification_status": "PASS",
+            "source_use_authorized": True,
             "player_id": artifact["player_id"],
             "role": role,
             "regime": regime["name"],
@@ -421,8 +438,17 @@ def make_rate_parameterized_artifact(role: str = "STARTER"):
         rate_sha = sha256(
             json.dumps(rate_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         ).hexdigest()
+        if store is not None:
+            registered_sha = store.register_verified_evidence(
+                "REGIME_RATE",
+                rate_payload,
+                source_id=rate_src,
+                verification_status="PASS",
+                source_use_authorized=True,
+            )
+            assert registered_sha == rate_sha
         regime["component_rates_per_minute"] = dict(rates)
-        regime["rate_source_id"] = f"empirical-rates-{regime['name']}"
+        regime["rate_source_id"] = rate_src
         regime["rate_evidence_payload"] = rate_payload
         regime["rate_artifact_sha256"] = rate_sha
         regime["rate_fit_cutoff_utc"] = cutoff
@@ -430,12 +456,16 @@ def make_rate_parameterized_artifact(role: str = "STARTER"):
     return artifact
 
 
-def _verified_opp_adj(**kwargs):
+def _verified_opp_adj(*, store: TrustedEvidenceStore | None = None, register: bool = True, **kwargs):
     import json
     obs_at = kwargs.get("observed_at_utc", "2026-12-11T19:00:00Z")
     avail_at = kwargs.get("available_at_utc", "2026-12-11T19:30:00Z")
+    source_id = kwargs.get("source_id", "verified-opp-source")
     ev_payload = {
         "sport": kwargs.get("sport", "NBA"),
+        "source_id": source_id,
+        "verification_status": "PASS",
+        "source_use_authorized": True,
         "event_id": kwargs.get("event_id", "evt-1"),
         "player_id": kwargs.get("player_id", "p1"),
         "role": kwargs.get("role", "STARTER"),
@@ -456,7 +486,17 @@ def _verified_opp_adj(**kwargs):
     ev_sha = sha256(
         json.dumps(ev_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
+    if store is not None and register:
+        registered_sha = store.register_verified_evidence(
+            "OPPORTUNITY_ADJUSTMENT",
+            ev_payload,
+            source_id=source_id,
+            verification_status="PASS",
+            source_use_authorized=True,
+        )
+        assert registered_sha == ev_sha
     base = {
+        "source_id": source_id,
         "verification_status": "PASS",
         "source_use_authorized": True,
         "evidence_payload": ev_payload,
@@ -469,15 +509,16 @@ def _verified_opp_adj(**kwargs):
 
 
 def test_m2_minutes_halving_unsupported_without_empirical_rates_fails_closed():
+    store = _make_store()
     artifact = make_artifact()
     candidate = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
-        "opportunity_adjustment": _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_scale=0.5),
+        "opportunity_adjustment": _verified_opp_adj(store=store, kind="MINUTES_SHIFT", expected_minutes_scale=0.5),
     }
-    res = score_regime_nb_copula_candidate(candidate, simulation_count=10_000, seed=17)
+    res = score_regime_nb_copula_candidate(candidate, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert res["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert res["blocker"] == "OPPORTUNITY_ADJUSTMENT_UNSUPPORTED_WITHOUT_EMPIRICAL_RATES"
     assert res["raw_candidate_probability"] is None
@@ -486,24 +527,25 @@ def test_m2_minutes_halving_unsupported_without_empirical_rates_fails_closed():
 
 
 def test_m2_minutes_increase_and_decrease_propagate_through_empirical_rates():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base_cand = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
     }
-    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17)
+    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
 
     # Halve minutes from 29.9 -> 14.95
     half_cand = copy.deepcopy(base_cand)
-    half_cand["opportunity_adjustment"] = _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_scale=0.5)
-    halved = score_regime_nb_copula_candidate(half_cand, simulation_count=10_000, seed=17)
+    half_cand["opportunity_adjustment"] = _verified_opp_adj(store=store, kind="MINUTES_SHIFT", expected_minutes_scale=0.5)
+    halved = score_regime_nb_copula_candidate(half_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
 
     # Increase minutes by +6
     inc_cand = copy.deepcopy(base_cand)
-    inc_cand["opportunity_adjustment"] = _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_delta=6.0)
-    increased = score_regime_nb_copula_candidate(inc_cand, simulation_count=10_000, seed=17)
+    inc_cand["opportunity_adjustment"] = _verified_opp_adj(store=store, kind="MINUTES_SHIFT", expected_minutes_delta=6.0)
+    increased = score_regime_nb_copula_candidate(inc_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
 
     assert base["opportunity_parameterization_mode"] == "EMPIRICAL_PER_MINUTE_RATES"
     assert halved["weighted_minutes_mean"] == pytest.approx(base["weighted_minutes_mean"] * 0.5)
@@ -515,73 +557,80 @@ def test_m2_minutes_increase_and_decrease_propagate_through_empirical_rates():
 
 
 def test_m2_teammate_absence_usage_redistribution_and_injury_return():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base_cand = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
     }
-    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17)
+    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
 
     # Teammate absence: verified usage redistribution (+18% PTS, +12% AST, 0% REB) + 3 min
     abs_cand = copy.deepcopy(base_cand)
     abs_cand["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
         kind="TEAMMATE_ABSENCE",
         expected_minutes_delta=3.0,
         usage_multipliers={"PTS": 1.18, "REB": 1.0, "AST": 1.12},
     )
-    teammate_out = score_regime_nb_copula_candidate(abs_cand, simulation_count=10_000, seed=17)
+    teammate_out = score_regime_nb_copula_candidate(abs_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert teammate_out["P(MORE)"] > base["P(MORE)"]
     assert teammate_out["independent_component_marginals"]["PTS"]["expected_mean"] > base["independent_component_marginals"]["PTS"]["expected_mean"]
 
     # Injury return minutes restriction (-8 min)
     inj_cand = copy.deepcopy(base_cand)
     inj_cand["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
         kind="INJURY_RETURN",
         expected_minutes_delta=-8.0,
     )
-    inj_ret = score_regime_nb_copula_candidate(inj_cand, simulation_count=10_000, seed=17)
+    inj_ret = score_regime_nb_copula_candidate(inj_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert inj_ret["P(MORE)"] < base["P(MORE)"]
 
 
 def test_m2_trade_debut_holds_without_verified_transition_and_blowout_plus_rotation_uncertainty():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base_cand = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
     }
-    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17)
+    base = score_regime_nb_copula_candidate(base_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
 
     # Trade/team debut without verified transition cohort must HOLD
     trade_hold = copy.deepcopy(base_cand)
     trade_hold["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
         kind="TRADE_TEAM_DEBUT",
         expected_minutes_delta=-4.0,
         team_transition_cohort_verified=False,
     )
-    res_hold = score_regime_nb_copula_candidate(trade_hold, simulation_count=10_000, seed=17)
+    res_hold = score_regime_nb_copula_candidate(trade_hold, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert res_hold["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert res_hold["blocker"] == "TRADE_DEBUT_TRANSITION_UNSUPPORTED"
 
     # Rotation uncertainty widens simulated std
     rot_cand = copy.deepcopy(base_cand)
     rot_cand["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
         kind="ROTATION_UNCERTAINTY",
         rotation_uncertainty_std=6.0,
     )
-    rot_res = score_regime_nb_copula_candidate(rot_cand, simulation_count=10_000, seed=17)
+    rot_res = score_regime_nb_copula_candidate(rot_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert rot_res["simulated_std"] > base["simulated_std"]
 
     # Blowout-related opportunity shift (COMPETITIVE 0.7->0.2, BLOWOUT 0.3->0.8) lowers mean & P(MORE)
     blow_cand = copy.deepcopy(base_cand)
     blow_cand["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
         kind="BLOWOUT_SHIFT",
         regime_weights_override={"COMPETITIVE": 0.2, "BLOWOUT": 0.8},
     )
-    blow_res = score_regime_nb_copula_candidate(blow_cand, simulation_count=10_000, seed=17)
+    blow_res = score_regime_nb_copula_candidate(blow_cand, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert blow_res["weighted_minutes_mean"] < base["weighted_minutes_mean"]
     assert blow_res["P(MORE)"] < base["P(MORE)"]
     assert blow_res["probability_publishable"] is False
@@ -589,8 +638,9 @@ def test_m2_trade_debut_holds_without_verified_transition_and_blowout_plus_rotat
 
 
 def test_m2_starter_bench_transition_uses_role_conditioned_artifact():
-    starter_art = make_rate_parameterized_artifact("STARTER")
-    bench_art = make_rate_parameterized_artifact("BENCH")
+    store = _make_store()
+    starter_art = make_rate_parameterized_artifact("STARTER", store=store)
+    bench_art = make_rate_parameterized_artifact("BENCH", store=store)
     for r in bench_art["regimes"]:
         r["minutes_mean"] = 18.0
         r["component_means"] = {k: r["component_rates_per_minute"][k] * 18.0 for k in ("PTS", "REB", "AST")}
@@ -599,13 +649,13 @@ def test_m2_starter_bench_transition_uses_role_conditioned_artifact():
         "stat_type": "PRA", "exact_line": 24.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": starter_art, "artifact_sha256": artifact_digest(starter_art),
-    }, simulation_count=10_000, seed=17)
+    }, simulation_count=10_000, seed=17, evidence_verifier=store)
     b_res = score_regime_nb_copula_candidate({
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "BENCH",
         "stat_type": "PRA", "exact_line": 24.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": bench_art, "artifact_sha256": artifact_digest(bench_art),
-    }, simulation_count=10_000, seed=17)
+    }, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert s_res["P(MORE)"] > b_res["P(MORE)"]
 
 
@@ -613,7 +663,8 @@ def test_m2_starter_bench_transition_uses_role_conditioned_artifact():
 
 
 def test_qa_7818841948_opportunity_adjustment_rejects_missing_or_tampered_evidence_bytes():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
@@ -621,10 +672,11 @@ def test_qa_7818841948_opportunity_adjustment_rejects_missing_or_tampered_eviden
         "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
     }
 
-    # 1. Syntactically valid sha256 without actual evidence bytes/payload must HOLD
+    # 1. Syntactically valid sha256 not registered in trusted store must HOLD
     no_bytes = copy.deepcopy(base)
     no_bytes["opportunity_adjustment"] = {
         "kind": "MINUTES_SHIFT",
+        "source_id": "verified-opp-source",
         "expected_minutes_delta": 3.0,
         "verification_status": "PASS",
         "source_use_authorized": True,
@@ -632,69 +684,57 @@ def test_qa_7818841948_opportunity_adjustment_rejects_missing_or_tampered_eviden
         "observed_at_utc": "2026-12-11T19:00:00Z",
         "available_at_utc": "2026-12-11T19:30:00Z",
     }
-    res_nb = score_regime_nb_copula_candidate(no_bytes, simulation_count=10_000, seed=17)
+    res_nb = score_regime_nb_copula_candidate(no_bytes, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert res_nb["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
-    assert res_nb["blocker"] == "OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH"
+    assert res_nb["blocker"] == "OPPORTUNITY_EVIDENCE_UNAUTHENTICATED"
 
-    # 2. Tampered evidence bytes mismatching evidence_sha256 must HOLD
+    # 2. Tampered inline evidence bytes mismatching registered digest must HOLD
+    valid_opp = _verified_opp_adj(store=store, kind="MINUTES_SHIFT", expected_minutes_delta=3.0)
     tampered = copy.deepcopy(base)
     tampered["opportunity_adjustment"] = {
         "kind": "MINUTES_SHIFT",
+        "source_id": "verified-opp-source",
         "expected_minutes_delta": 3.0,
         "verification_status": "PASS",
         "source_use_authorized": True,
-        "evidence_sha256": sha256(b"authentic-pregame-evidence").hexdigest(),
+        "evidence_sha256": valid_opp["evidence_sha256"],
         "evidence_bytes": b"tampered-bytes",
         "observed_at_utc": "2026-12-11T19:00:00Z",
         "available_at_utc": "2026-12-11T19:30:00Z",
     }
-    res_tam = score_regime_nb_copula_candidate(tampered, simulation_count=10_000, seed=17)
+    res_tam = score_regime_nb_copula_candidate(tampered, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert res_tam["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert res_tam["blocker"] == "OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH"
 
     # 3. Future available_at_utc after decision_as_of_utc must HOLD
-    import json
     future = copy.deepcopy(base)
-    ev_bytes = json.dumps({
-        "sport": "NBA",
-        "event_id": "evt-1",
-        "player_id": "p1",
-        "role": "STARTER",
-        "kind": "MINUTES_SHIFT",
-        "expected_minutes_delta": 3.0,
-        "observed_at_utc": "2026-12-11T19:00:00Z",
-        "available_at_utc": "2026-12-11T21:00:00Z",
-    }, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    future["opportunity_adjustment"] = {
-        "kind": "MINUTES_SHIFT",
-        "expected_minutes_delta": 3.0,
-        "verification_status": "PASS",
-        "source_use_authorized": True,
-        "evidence_sha256": sha256(ev_bytes).hexdigest(),
-        "evidence_bytes": ev_bytes,
-        "observed_at_utc": "2026-12-11T19:00:00Z",
-        "available_at_utc": "2026-12-11T21:00:00Z",  # > ASOF (20:00Z)
-    }
-    res_fut = score_regime_nb_copula_candidate(future, simulation_count=10_000, seed=17)
+    future["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
+        kind="MINUTES_SHIFT",
+        expected_minutes_delta=3.0,
+        observed_at_utc="2026-12-11T19:00:00Z",
+        available_at_utc="2026-12-11T21:00:00Z",  # > ASOF (20:00Z)
+    )
+    res_fut = score_regime_nb_copula_candidate(future, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert res_fut["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert res_fut["blocker"] == "OPPORTUNITY_EVIDENCE_FUTURE_OR_INVALID_CHRONOLOGY"
 
 
 def test_qa_7818841948_rate_provenance_rejects_unbound_or_future_rates():
-    # Missing rate_evidence_bytes/payload must raise ValueError
-    art_missing = make_rate_parameterized_artifact()
-    art_missing["regimes"][0].pop("rate_evidence_bytes", None)
-    art_missing["regimes"][0].pop("rate_evidence_payload", None)
-    with pytest.raises(ValueError, match="REGIME_RATE_PROVENANCE_UNVERIFIED|REGIME_RATE_DIGEST_MISMATCH"):
+    # Missing trusted store / unregistered rate artifact must raise ValueError
+    store = _make_store()
+    art_missing = make_rate_parameterized_artifact(store=None)
+    with pytest.raises(ValueError, match="REGIME_RATE_EVIDENCE_UNAUTHENTICATED|REGIME_RATE_VERIFIER_UNAVAILABLE"):
         score_regime_nb_copula_candidate({
             "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
             "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
             "decision_as_of_utc": ASOF, "event_start_utc": START,
             "artifact": art_missing, "artifact_sha256": artifact_digest(art_missing),
-        }, simulation_count=10_000, seed=17)
+        }, simulation_count=10_000, seed=17, evidence_verifier=store)
 
     # Future rate_fit_cutoff_utc after decision_as_of_utc must raise ValueError
-    art_future = make_rate_parameterized_artifact()
+    store_fut = _make_store()
+    art_future = make_rate_parameterized_artifact(store=store_fut)
     art_future["regimes"][0]["rate_fit_cutoff_utc"] = "2026-12-11T22:00:00Z"
     with pytest.raises(ValueError, match="REGIME_RATE_FUTURE_CUTOFF"):
         score_regime_nb_copula_candidate({
@@ -702,14 +742,15 @@ def test_qa_7818841948_rate_provenance_rejects_unbound_or_future_rates():
             "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
             "decision_as_of_utc": ASOF, "event_start_utc": START,
             "artifact": art_future, "artifact_sha256": artifact_digest(art_future),
-        }, simulation_count=10_000, seed=17)
+        }, simulation_count=10_000, seed=17, evidence_verifier=store_fut)
 
 
 # ── Semantic Review 7824940591 Adversarial Binding & Overflow Regressions ──
 
 
 def test_review_7824940591_mutate_minutes_or_usage_with_unchanged_digest_holds():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
@@ -719,9 +760,9 @@ def test_review_7824940591_mutate_minutes_or_usage_with_unchanged_digest_holds()
 
     # Mutate expected_minutes_scale while retaining original evidence digest
     c_min = copy.deepcopy(base)
-    c_min["opportunity_adjustment"] = _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_scale=0.8)
+    c_min["opportunity_adjustment"] = _verified_opp_adj(store=store, kind="MINUTES_SHIFT", expected_minutes_scale=0.8)
     c_min["opportunity_adjustment"]["expected_minutes_scale"] = 1.4
-    r_min = score_regime_nb_copula_candidate(c_min, simulation_count=10_000, seed=17)
+    r_min = score_regime_nb_copula_candidate(c_min, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert r_min["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert r_min["blocker"] == "OPPORTUNITY_EVIDENCE_VALUE_MISMATCH"
     assert r_min["can_execute"] is False
@@ -729,17 +770,19 @@ def test_review_7824940591_mutate_minutes_or_usage_with_unchanged_digest_holds()
     # Mutate usage_multipliers while retaining original evidence digest
     c_use = copy.deepcopy(base)
     c_use["opportunity_adjustment"] = _verified_opp_adj(
+        store=store,
         kind="USAGE_REDISTRIBUTION",
         usage_multipliers={"PTS": 1.1, "REB": 1.0, "AST": 1.05},
     )
     c_use["opportunity_adjustment"]["usage_multipliers"] = {"PTS": 1.5, "REB": 1.0, "AST": 1.05}
-    r_use = score_regime_nb_copula_candidate(c_use, simulation_count=10_000, seed=17)
+    r_use = score_regime_nb_copula_candidate(c_use, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert r_use["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert r_use["blocker"] == "OPPORTUNITY_EVIDENCE_VALUE_MISMATCH"
 
 
 def test_review_7824940591_substitute_player_or_event_or_unknown_kind_holds():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
@@ -750,33 +793,34 @@ def test_review_7824940591_substitute_player_or_event_or_unknown_kind_holds():
     # Substitute another player in authenticated evidence
     c_player = copy.deepcopy(base)
     c_player["opportunity_adjustment"] = _verified_opp_adj(
-        kind="MINUTES_SHIFT", expected_minutes_delta=2.0, player_id="p-other"
+        store=store, kind="MINUTES_SHIFT", expected_minutes_delta=2.0, player_id="p-other"
     )
-    r_player = score_regime_nb_copula_candidate(c_player, simulation_count=10_000, seed=17)
+    r_player = score_regime_nb_copula_candidate(c_player, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert r_player["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert r_player["blocker"] == "OPPORTUNITY_EVIDENCE_IDENTITY_MISMATCH"
 
     # Substitute another event in authenticated evidence
     c_evt = copy.deepcopy(base)
     c_evt["opportunity_adjustment"] = _verified_opp_adj(
-        kind="MINUTES_SHIFT", expected_minutes_delta=2.0, event_id="evt-other"
+        store=store, kind="MINUTES_SHIFT", expected_minutes_delta=2.0, event_id="evt-other"
     )
-    r_evt = score_regime_nb_copula_candidate(c_evt, simulation_count=10_000, seed=17)
+    r_evt = score_regime_nb_copula_candidate(c_evt, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert r_evt["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert r_evt["blocker"] == "OPPORTUNITY_EVIDENCE_IDENTITY_MISMATCH"
 
     # Unknown adjustment kind must HOLD
     c_kind = copy.deepcopy(base)
     c_kind["opportunity_adjustment"] = _verified_opp_adj(
-        kind="UNSUPPORTED_CUSTOM_BOOST", expected_minutes_delta=2.0
+        store=store, kind="UNSUPPORTED_CUSTOM_BOOST", expected_minutes_delta=2.0
     )
-    r_kind = score_regime_nb_copula_candidate(c_kind, simulation_count=10_000, seed=17)
+    r_kind = score_regime_nb_copula_candidate(c_kind, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert r_kind["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
     assert r_kind["blocker"] == "OPPORTUNITY_ADJUSTMENT_KIND_UNSUPPORTED"
 
 
 def test_review_7824940591_mutate_empirical_rates_without_changing_evidence_rejects():
-    art = make_rate_parameterized_artifact()
+    store = _make_store()
+    art = make_rate_parameterized_artifact(store=store)
     art["regimes"][0]["component_rates_per_minute"]["PTS"] += 0.25
     with pytest.raises(ValueError, match="REGIME_RATE_EVIDENCE_MISMATCH"):
         score_regime_nb_copula_candidate({
@@ -784,37 +828,189 @@ def test_review_7824940591_mutate_empirical_rates_without_changing_evidence_reje
             "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
             "decision_as_of_utc": ASOF, "event_start_utc": START,
             "artifact": art, "artifact_sha256": artifact_digest(art),
-        }, simulation_count=10_000, seed=17)
+        }, simulation_count=10_000, seed=17, evidence_verifier=store)
 
 
 def test_review_7824940591_conflicting_evidence_bytes_and_payload_holds():
     import json
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     base = {
         "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
         "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
         "decision_as_of_utc": ASOF, "event_start_utc": START,
         "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
     }
-    opp = _verified_opp_adj(kind="MINUTES_SHIFT", expected_minutes_delta=2.0)
+    opp = _verified_opp_adj(store=store, kind="MINUTES_SHIFT", expected_minutes_delta=2.0)
     opp["evidence_bytes"] = json.dumps(
         opp["evidence_payload"], sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     opp["evidence_sha256"] = sha256(opp["evidence_bytes"]).hexdigest()
-    # Mutate payload so bytes and payload contradict each other
+    # Dual representation (both evidence_bytes and evidence_payload) must HOLD
     opp["evidence_payload"] = dict(opp["evidence_payload"], expected_minutes_delta=9.0)
     base["opportunity_adjustment"] = opp
-    res = score_regime_nb_copula_candidate(base, simulation_count=10_000, seed=17)
+    res = score_regime_nb_copula_candidate(base, simulation_count=10_000, seed=17, evidence_verifier=store)
     assert res["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
-    assert res["blocker"] == "OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH"
+    assert res["blocker"] == "OPPORTUNITY_EVIDENCE_AMBIGUOUS_REPRESENTATION"
 
 
 def test_review_7824940591_simulation_count_upper_bound_enforced():
-    artifact = make_rate_parameterized_artifact()
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
     with pytest.raises(ValueError, match="SIMULATION_COUNT_ABOVE_RESEARCH_MAXIMUM"):
         score_regime_nb_copula_candidate({
             "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
             "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
             "decision_as_of_utc": ASOF, "event_start_utc": START,
             "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
-        }, simulation_count=500_000, seed=17)
+        }, simulation_count=500_000, seed=17, evidence_verifier=store)
+
+
+# ── Package G Adversarial Provenance & Sport-Binding Regressions ───────────
+
+
+def test_pkg_g_forged_caller_evidence_with_recomputed_hash_and_pass_rejected():
+    """Caller-generated evidence with internally consistent SHA-256 and PASS must fail closed."""
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store)
+    base = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+    }
+
+    # Case 1: Caller recomputes SHA-256 and sets PASS/authorized=True, not registered in trusted store
+    forged = copy.deepcopy(base)
+    forged["opportunity_adjustment"] = _verified_opp_adj(
+        store=store, register=False, kind="MINUTES_SHIFT", expected_minutes_delta=8.0
+    )
+    res_forged = score_regime_nb_copula_candidate(forged, simulation_count=10_000, seed=17, evidence_verifier=store)
+    assert res_forged["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res_forged["blocker"] == "OPPORTUNITY_EVIDENCE_UNAUTHENTICATED"
+    assert res_forged["probability_publishable"] is False
+    assert res_forged["can_execute"] is False
+
+    # Case 2: No trusted verifier provided at all -> preserves fail-closed research-only HOLD
+    art_plain = make_artifact()
+    no_verifier = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": art_plain, "artifact_sha256": artifact_digest(art_plain),
+        "opportunity_adjustment": _verified_opp_adj(register=False, kind="MINUTES_SHIFT", expected_minutes_delta=3.0),
+    }
+    res_nv = score_regime_nb_copula_candidate(no_verifier, simulation_count=10_000, seed=17)
+    assert res_nv["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res_nv["blocker"] == "OPPORTUNITY_EVIDENCE_VERIFIER_UNAVAILABLE"
+    assert res_nv["probability_publishable"] is False
+    assert res_nv["can_execute"] is False
+
+    # Case 3: Duck-typed fake verifier object without module seal is rejected
+    class FakeVerifier:
+        def retrieve_verified_evidence(self, sha, *, expected_kind):
+            return no_verifier["opportunity_adjustment"]["evidence_payload"]
+
+    res_fake = score_regime_nb_copula_candidate(
+        no_verifier, simulation_count=10_000, seed=17, evidence_verifier=FakeVerifier()  # type: ignore[arg-type]
+    )
+    assert res_fake["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res_fake["blocker"] == "OPPORTUNITY_EVIDENCE_VERIFIER_UNAVAILABLE"
+
+
+def test_pkg_g_missing_sport_and_cross_sport_substitution_rejected():
+    store = _make_store()
+    artifact = make_rate_parameterized_artifact(store=store, sport="NBA")
+    base = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": artifact, "artifact_sha256": artifact_digest(artifact),
+    }
+
+    # 1. Missing sport in verified opportunity evidence must HOLD
+    ev_no_sport = {
+        "source_id": "verified-opp-source",
+        "verification_status": "PASS",
+        "source_use_authorized": True,
+        "event_id": "evt-1",
+        "player_id": "p1",
+        "role": "STARTER",
+        "kind": "MINUTES_SHIFT",
+        "expected_minutes_delta": 2.0,
+        "observed_at_utc": "2026-12-11T19:00:00Z",
+        "available_at_utc": "2026-12-11T19:30:00Z",
+    }
+    sha_ns = store.register_verified_evidence("OPPORTUNITY_ADJUSTMENT", ev_no_sport, source_id="verified-opp-source")
+    c_ns = copy.deepcopy(base)
+    c_ns["opportunity_adjustment"] = {
+        "kind": "MINUTES_SHIFT",
+        "source_id": "verified-opp-source",
+        "verification_status": "PASS",
+        "source_use_authorized": True,
+        "evidence_sha256": sha_ns,
+        "expected_minutes_delta": 2.0,
+        "observed_at_utc": "2026-12-11T19:00:00Z",
+        "available_at_utc": "2026-12-11T19:30:00Z",
+    }
+    r_ns = score_regime_nb_copula_candidate(c_ns, simulation_count=10_000, seed=17, evidence_verifier=store)
+    assert r_ns["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert r_ns["blocker"] == "OPPORTUNITY_EVIDENCE_SPORT_MISMATCH"
+
+    # 2. Cross-sport substitution (NCAAB evidence on NBA candidate) must HOLD
+    c_cross = copy.deepcopy(base)
+    c_cross["opportunity_adjustment"] = _verified_opp_adj(
+        store=store, sport="NCAAB", kind="MINUTES_SHIFT", expected_minutes_delta=2.0
+    )
+    r_cross = score_regime_nb_copula_candidate(c_cross, simulation_count=10_000, seed=17, evidence_verifier=store)
+    assert r_cross["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert r_cross["blocker"] == "OPPORTUNITY_EVIDENCE_SPORT_MISMATCH"
+
+    # 3. Cross-sport rate evidence (NCAAB rates attached to NBA candidate) must raise ValueError
+    store_x = _make_store()
+    art_ncaab_rates = make_rate_parameterized_artifact(store=store_x, sport="NCAAB")
+    art_ncaab_rates["sport"] = "NBA"  # mismatch against registered NCAAB rate evidence
+    with pytest.raises(ValueError, match="REGIME_RATE_EVIDENCE_SPORT_MISMATCH"):
+        score_regime_nb_copula_candidate({
+            "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+            "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+            "decision_as_of_utc": ASOF, "event_start_utc": START,
+            "artifact": art_ncaab_rates, "artifact_sha256": artifact_digest(art_ncaab_rates),
+        }, simulation_count=10_000, seed=17, evidence_verifier=store_x)
+
+
+def test_pkg_g_duplicate_json_keys_and_role_history_missing_sport_rejected():
+    store = _make_store()
+    dup_raw = (
+        b'{"sport":"NBA","source_id":"s1","verification_status":"PASS",'
+        b'"source_use_authorized":true,"expected_minutes_delta":1.0,"expected_minutes_delta":9.0}'
+    )
+    with pytest.raises(ValueError, match="DUPLICATE_JSON_KEY"):
+        store.register_verified_evidence("OPPORTUNITY_ADJUSTMENT", dup_raw, source_id="s1")
+
+    # Role history omitting sport when expected_sport is set must fail closed
+    payload = role_history()
+    payload["sport"] = "NBA"
+    payload["history"][0].pop("sport", None)
+    res = build_role_regime_layer(payload)
+    assert res["status"] == "NOT_VERIFIED"
+    assert res["blocker"] == "ROLE_HISTORY_SPORT_MISMATCH"
+
+    # Prior supplying both bytes and payload simultaneously must fail closed
+    payload_dual = role_history()
+    prior_obj = {"prior": 22.0}
+    import json
+    prior_bytes = json.dumps(prior_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    payload_dual["empirical_bayes_prior"] = {
+        "fit_cutoff_utc": "2026-12-01T00:00:00Z",
+        "prior_strength_games": 5.0,
+        "prior_mean_pra": 22.0,
+        "verification_status": "PASS",
+        "source_use_authorized": True,
+        "source_artifact_sha256": sha256(prior_bytes).hexdigest(),
+        "source_artifact_bytes": prior_bytes,
+        "source_artifact_payload": prior_obj,
+    }
+    res_dual = build_role_regime_layer(payload_dual)
+    assert res_dual["status"] == "NOT_VERIFIED"
+    assert res_dual["blocker"] == "ROLE_PRIOR_AMBIGUOUS_REPRESENTATION"

@@ -7,8 +7,10 @@ specialist. Integer-line push mass is explicit.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+import hmac
 import json
 from math import isfinite
 from typing import Any
@@ -79,10 +81,182 @@ def _is_sha256(value: Any) -> bool:
     )
 
 
+_VERIFIER_SEAL = object()
+
+
+def _strict_no_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("DUPLICATE_JSON_KEY")
+        out[k] = v
+    return out
+
+
+def _strict_json_loads(raw_text: str) -> Any:
+    return json.loads(raw_text, object_pairs_hook=_strict_no_duplicate_pairs)
+
+
 def _canonical_json_bytes(payload: Mapping[str, Any]) -> bytes:
     return json.dumps(
         dict(payload), sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class TrustedEvidenceRecord:
+    evidence_kind: str
+    evidence_sha256: str
+    source_id: str
+    verification_status: str
+    source_use_authorized: bool
+    raw_bytes: bytes
+    attestation_mac: str
+
+
+class TrustedEvidenceStore:
+    """Server-owned authenticated read-only evidence verification boundary.
+
+    Caller-supplied raw bytes or dicts with self-consistent SHA-256 digests and
+    PASS assertions are never trusted on their own; evidence must be independently
+    retrieved and HMAC-verified against this sealed store.
+    """
+
+    def __init__(self, *, hmac_key: bytes, store_authority: str) -> None:
+        if not isinstance(hmac_key, (bytes, bytearray)) or len(hmac_key) < 16:
+            raise ValueError("TRUSTED_STORE_HMAC_KEY_INVALID")
+        authority = str(store_authority or "").strip()
+        if not authority:
+            raise ValueError("TRUSTED_STORE_AUTHORITY_INVALID")
+        self._seal = _VERIFIER_SEAL
+        self._hmac_key = bytes(hmac_key)
+        self._store_authority = authority
+        self._records: dict[tuple[str, str], TrustedEvidenceRecord] = {}
+
+    @property
+    def store_authority(self) -> str:
+        return self._store_authority
+
+    def _compute_mac(
+        self,
+        *,
+        evidence_kind: str,
+        evidence_sha256: str,
+        source_id: str,
+        verification_status: str,
+        source_use_authorized: bool,
+        raw_bytes: bytes,
+    ) -> str:
+        msg = b"|".join([
+            self._store_authority.encode("utf-8"),
+            evidence_kind.encode("utf-8"),
+            evidence_sha256.encode("utf-8"),
+            source_id.encode("utf-8"),
+            verification_status.encode("utf-8"),
+            b"1" if source_use_authorized else b"0",
+            raw_bytes,
+        ])
+        return hmac.new(self._hmac_key, msg, sha256).hexdigest()
+
+    def register_verified_evidence(
+        self,
+        evidence_kind: str,
+        evidence: Mapping[str, Any] | bytes | bytearray,
+        *,
+        source_id: str,
+        verification_status: str = "PASS",
+        source_use_authorized: bool = True,
+    ) -> str:
+        kind = str(evidence_kind or "").strip().upper()
+        if kind not in {"OPPORTUNITY_ADJUSTMENT", "REGIME_RATE"}:
+            raise ValueError("TRUSTED_EVIDENCE_KIND_INVALID")
+        src = str(source_id or "").strip()
+        if not src:
+            raise ValueError("TRUSTED_EVIDENCE_SOURCE_ID_MISSING")
+        if isinstance(evidence, (bytes, bytearray)):
+            raw_bytes = bytes(evidence)
+            decoded = _strict_json_loads(raw_bytes.decode("utf-8"))
+        elif isinstance(evidence, Mapping):
+            raw_bytes = _canonical_json_bytes(evidence)
+            decoded = _strict_json_loads(raw_bytes.decode("utf-8"))
+        else:
+            raise ValueError("TRUSTED_EVIDENCE_INVALID")
+        if not isinstance(decoded, dict) or len(decoded) == 0:
+            raise ValueError("TRUSTED_EVIDENCE_EMPTY")
+        if str(decoded.get("source_id") or "").strip() != src:
+            raise ValueError("TRUSTED_EVIDENCE_SOURCE_ID_MISMATCH")
+        if decoded.get("verification_status") != verification_status:
+            raise ValueError("TRUSTED_EVIDENCE_STATUS_MISMATCH")
+        if decoded.get("source_use_authorized") is not source_use_authorized:
+            raise ValueError("TRUSTED_EVIDENCE_AUTHORIZATION_MISMATCH")
+        digest = sha256(raw_bytes).hexdigest()
+        mac = self._compute_mac(
+            evidence_kind=kind,
+            evidence_sha256=digest,
+            source_id=src,
+            verification_status=verification_status,
+            source_use_authorized=source_use_authorized,
+            raw_bytes=raw_bytes,
+        )
+        record = TrustedEvidenceRecord(
+            evidence_kind=kind,
+            evidence_sha256=digest,
+            source_id=src,
+            verification_status=verification_status,
+            source_use_authorized=source_use_authorized,
+            raw_bytes=raw_bytes,
+            attestation_mac=mac,
+        )
+        key = (kind, digest)
+        if key in self._records:
+            existing = self._records[key]
+            if existing.raw_bytes != raw_bytes or existing.attestation_mac != mac:
+                raise ValueError("TRUSTED_EVIDENCE_CONFLICT")
+            return digest
+        self._records[key] = record
+        return digest
+
+    def retrieve_verified_evidence(
+        self,
+        evidence_sha256: Any,
+        *,
+        expected_kind: str,
+    ) -> dict[str, Any] | None:
+        if not _is_sha256(evidence_sha256):
+            return None
+        kind = str(expected_kind or "").strip().upper()
+        record = self._records.get((kind, str(evidence_sha256)))
+        if record is None:
+            return None
+        if sha256(record.raw_bytes).hexdigest() != record.evidence_sha256:
+            return None
+        expected_mac = self._compute_mac(
+            evidence_kind=record.evidence_kind,
+            evidence_sha256=record.evidence_sha256,
+            source_id=record.source_id,
+            verification_status=record.verification_status,
+            source_use_authorized=record.source_use_authorized,
+            raw_bytes=record.raw_bytes,
+        )
+        if not hmac.compare_digest(expected_mac, record.attestation_mac):
+            return None
+        if record.verification_status != "PASS" or record.source_use_authorized is not True:
+            return None
+        try:
+            decoded = _strict_json_loads(record.raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return None
+        if not isinstance(decoded, dict) or len(decoded) == 0:
+            return None
+        if (str(decoded.get("source_id") or "").strip() != record.source_id
+                or decoded.get("verification_status") != "PASS"
+                or decoded.get("source_use_authorized") is not True):
+            return None
+        return decoded
+
+
+def _is_sealed_verifier(verifier: Any) -> bool:
+    return isinstance(verifier, TrustedEvidenceStore) and getattr(verifier, "_seal", None) is _VERIFIER_SEAL
 
 
 def _parse_and_verify_bound_evidence(
@@ -91,10 +265,11 @@ def _parse_and_verify_bound_evidence(
     evidence_bytes: Any = None,
     evidence_payload: Any = None,
 ) -> dict[str, Any] | None:
-    """Cryptographically bind expected SHA-256 and return canonical immutable evidence."""
+    """Cryptographically bind expected SHA-256 and reject ambiguous dual representations."""
     if not _is_sha256(expected_sha256):
         return None
-    parsed_from_bytes: dict[str, Any] | None = None
+    if evidence_bytes is not None and evidence_payload is not None:
+        raise ValueError("AMBIGUOUS_EVIDENCE_REPRESENTATION")
     if evidence_bytes is not None:
         if not isinstance(evidence_bytes, (bytes, bytearray)) or len(evidence_bytes) == 0:
             return None
@@ -102,13 +277,14 @@ def _parse_and_verify_bound_evidence(
         if sha256(raw_bytes).hexdigest() != expected_sha256:
             return None
         try:
-            decoded = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            decoded = _strict_json_loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            if str(exc) == "DUPLICATE_JSON_KEY":
+                raise
             return None
         if not isinstance(decoded, dict) or len(decoded) == 0:
             return None
-        parsed_from_bytes = decoded
-    parsed_from_payload: dict[str, Any] | None = None
+        return decoded
     if evidence_payload is not None:
         if not isinstance(evidence_payload, Mapping) or len(evidence_payload) == 0:
             return None
@@ -116,17 +292,10 @@ def _parse_and_verify_bound_evidence(
             encoded = _canonical_json_bytes(evidence_payload)
         except (TypeError, ValueError):
             return None
-        if parsed_from_bytes is None and sha256(encoded).hexdigest() != expected_sha256:
+        if sha256(encoded).hexdigest() != expected_sha256:
             return None
-        parsed_from_payload = json.loads(encoded.decode("utf-8"))
-    if parsed_from_bytes is not None and parsed_from_payload is not None:
-        try:
-            if _canonical_json_bytes(parsed_from_bytes) != _canonical_json_bytes(parsed_from_payload):
-                return None
-        except (TypeError, ValueError):
-            return None
-        return parsed_from_bytes
-    return parsed_from_bytes if parsed_from_bytes is not None else parsed_from_payload
+        return _strict_json_loads(encoded.decode("utf-8"))
+    return None
 
 
 def _verify_bound_evidence_digest(
@@ -187,6 +356,9 @@ def _validate_bound_opp_mapping(
         return None
     if not isinstance(raw, Mapping) or not isinstance(ev_raw, Mapping):
         raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
+    allowed_keys = set(keys)
+    if not set(raw.keys()).issubset(allowed_keys) or not set(ev_raw.keys()).issubset(allowed_keys):
+        raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
     result: dict[str, float] = {}
     for k in keys:
         rv = raw.get(k, default) if default is not None else raw.get(k)
@@ -211,9 +383,11 @@ def artifact_digest(artifact: Mapping[str, Any]) -> str:
 def _validate_regime(
     regime: Mapping[str, Any],
     *,
+    sport: str,
     player_id: str,
     role: str,
     decision_as_of: datetime | None = None,
+    evidence_verifier: TrustedEvidenceStore | None = None,
 ):
     name = str(regime.get("name") or "").strip()
     if not name or str(regime.get("role") or "").upper() != role:
@@ -236,20 +410,46 @@ def _validate_regime(
     if rates_raw is not None:
         if not isinstance(rates_raw, Mapping):
             raise ValueError("REGIME_RATES_INVALID")
-        if (not str(regime.get("rate_source_id") or "").strip()
-                or not _is_sha256(regime.get("rate_artifact_sha256"))
+        rate_source_id = str(regime.get("rate_source_id") or "").strip()
+        rate_sha = regime.get("rate_artifact_sha256")
+        if (not rate_source_id
+                or not _is_sha256(rate_sha)
                 or regime.get("rate_verification_status") != "PASS"):
             raise ValueError("REGIME_RATE_PROVENANCE_MISSING")
-        rate_evidence = _parse_and_verify_bound_evidence(
-            regime.get("rate_artifact_sha256"),
-            evidence_bytes=regime.get("rate_evidence_bytes"),
-            evidence_payload=regime.get("rate_evidence_payload"),
+        inline_bytes = regime.get("rate_evidence_bytes")
+        inline_payload = regime.get("rate_evidence_payload")
+        if inline_bytes is not None and inline_payload is not None:
+            raise ValueError("REGIME_RATE_EVIDENCE_AMBIGUOUS_REPRESENTATION")
+        if not _is_sealed_verifier(evidence_verifier):
+            raise ValueError("REGIME_RATE_VERIFIER_UNAVAILABLE")
+        rate_evidence = evidence_verifier.retrieve_verified_evidence(
+            rate_sha, expected_kind="REGIME_RATE"
         )
         if rate_evidence is None:
-            raise ValueError("REGIME_RATE_DIGEST_MISMATCH")
+            raise ValueError("REGIME_RATE_EVIDENCE_UNAUTHENTICATED")
+        if inline_bytes is not None or inline_payload is not None:
+            try:
+                inline_parsed = _parse_and_verify_bound_evidence(
+                    rate_sha,
+                    evidence_bytes=inline_bytes,
+                    evidence_payload=inline_payload,
+                )
+            except ValueError as exc:
+                if str(exc) == "DUPLICATE_JSON_KEY":
+                    raise ValueError("REGIME_RATE_EVIDENCE_DUPLICATE_KEYS") from exc
+                raise ValueError("REGIME_RATE_EVIDENCE_AMBIGUOUS_REPRESENTATION") from exc
+            if inline_parsed is None or _canonical_json_bytes(inline_parsed) != _canonical_json_bytes(rate_evidence):
+                raise ValueError("REGIME_RATE_DIGEST_MISMATCH")
         rate_cutoff = _utc(regime.get("rate_fit_cutoff_utc"))
         if decision_as_of is not None and rate_cutoff > decision_as_of:
             raise ValueError("REGIME_RATE_FUTURE_CUTOFF")
+        ev_sport = str(rate_evidence.get("sport") or "").strip().upper()
+        if not ev_sport or ev_sport != sport:
+            raise ValueError("REGIME_RATE_EVIDENCE_SPORT_MISMATCH")
+        if (str(rate_evidence.get("source_id") or "").strip() != rate_source_id
+                or rate_evidence.get("verification_status") != "PASS"
+                or rate_evidence.get("source_use_authorized") is not True):
+            raise ValueError("REGIME_RATE_PROVENANCE_MISMATCH")
         if (str(rate_evidence.get("player_id") or "").strip() != player_id
                 or str(rate_evidence.get("role") or "").strip().upper() != role
                 or str(rate_evidence.get("regime") or "").strip() != name):
@@ -258,7 +458,9 @@ def _validate_regime(
         if ev_cutoff != rate_cutoff:
             raise ValueError("REGIME_RATE_EVIDENCE_CHRONOLOGY_MISMATCH")
         ev_rates = rate_evidence.get("component_rates_per_minute")
-        if not isinstance(ev_rates, Mapping):
+        if (not isinstance(ev_rates, Mapping)
+                or set(rates_raw.keys()) != set(COMPONENTS)
+                or set(ev_rates.keys()) != set(COMPONENTS)):
             raise ValueError("REGIME_RATE_EVIDENCE_MISMATCH")
         rates_list: list[float] = []
         for key in COMPONENTS:
@@ -321,7 +523,11 @@ def _opportunity_hold_receipt(
 
 
 def score_regime_nb_copula_candidate(
-    candidate: Mapping[str, Any], *, simulation_count: int = 50_000, seed: int = 17
+    candidate: Mapping[str, Any],
+    *,
+    simulation_count: int = 50_000,
+    seed: int = 17,
+    evidence_verifier: TrustedEvidenceStore | None = None,
 ) -> dict[str, Any]:
     """Sample role-conditioned game regimes, then correlated NB P/R/A outcomes."""
     try:
@@ -373,7 +579,14 @@ def score_regime_nb_copula_candidate(
         if not isinstance(regimes_raw, Sequence) or isinstance(regimes_raw, (str, bytes)) or len(regimes_raw) < 2:
             raise ValueError("ROLE_REGIME_MIXTURE_INCOMPLETE")
         regimes = [
-            _validate_regime(row, player_id=player_id, role=role, decision_as_of=as_of)
+            _validate_regime(
+                row,
+                sport=sport,
+                player_id=player_id,
+                role=role,
+                decision_as_of=as_of,
+                evidence_verifier=evidence_verifier,
+            )
             for row in regimes_raw if isinstance(row, Mapping)
         ]
         if len(regimes) != len(regimes_raw):
@@ -404,8 +617,17 @@ def score_regime_nb_copula_candidate(
                     blocker="OPPORTUNITY_ADJUSTMENT_KIND_UNSUPPORTED",
                     simulation_count=simulation_count, seed=seed,
                 )
+            if opp_adj.get("evidence_bytes") is not None and opp_adj.get("evidence_payload") is not None:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_AMBIGUOUS_REPRESENTATION",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            opp_source_id = str(opp_adj.get("source_id") or "").strip()
             provenance_ok = (
-                opp_adj.get("verification_status") == "PASS"
+                bool(opp_source_id)
+                and opp_adj.get("verification_status") == "PASS"
                 and opp_adj.get("source_use_authorized") is True
                 and _is_sha256(opp_adj.get("evidence_sha256"))
             )
@@ -416,23 +638,72 @@ def score_regime_nb_copula_candidate(
                     blocker="OPPORTUNITY_ADJUSTMENT_PROVENANCE_UNVERIFIED",
                     simulation_count=simulation_count, seed=seed,
                 )
-            opp_evidence = _parse_and_verify_bound_evidence(
+            if not _is_sealed_verifier(evidence_verifier):
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_VERIFIER_UNAVAILABLE",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            opp_evidence = evidence_verifier.retrieve_verified_evidence(
                 opp_adj.get("evidence_sha256"),
-                evidence_bytes=opp_adj.get("evidence_bytes"),
-                evidence_payload=opp_adj.get("evidence_payload"),
+                expected_kind="OPPORTUNITY_ADJUSTMENT",
             )
             if opp_evidence is None:
                 return _opportunity_hold_receipt(
                     sport=sport, event_id=event_id, player_id=player_id, role=role,
                     stat=stat, line=line, direction=direction, expected_digest=expected_digest,
-                    blocker="OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH",
+                    blocker="OPPORTUNITY_EVIDENCE_UNAUTHENTICATED",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if opp_adj.get("evidence_bytes") is not None or opp_adj.get("evidence_payload") is not None:
+                try:
+                    inline_opp = _parse_and_verify_bound_evidence(
+                        opp_adj.get("evidence_sha256"),
+                        evidence_bytes=opp_adj.get("evidence_bytes"),
+                        evidence_payload=opp_adj.get("evidence_payload"),
+                    )
+                except ValueError as exc:
+                    blocker = (
+                        "OPPORTUNITY_EVIDENCE_DUPLICATE_KEYS"
+                        if str(exc) == "DUPLICATE_JSON_KEY"
+                        else "OPPORTUNITY_EVIDENCE_AMBIGUOUS_REPRESENTATION"
+                    )
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker=blocker,
+                        simulation_count=simulation_count, seed=seed,
+                    )
+                if inline_opp is None or _canonical_json_bytes(inline_opp) != _canonical_json_bytes(opp_evidence):
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker="OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH",
+                        simulation_count=simulation_count, seed=seed,
+                    )
+            ev_sport = str(opp_evidence.get("sport") or "").strip().upper()
+            adj_sport = str(opp_adj.get("sport") or "").strip().upper() if "sport" in opp_adj else sport
+            if not ev_sport or ev_sport != sport or adj_sport != sport:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_SPORT_MISMATCH",
+                    simulation_count=simulation_count, seed=seed,
+                )
+            if (str(opp_evidence.get("source_id") or "").strip() != opp_source_id
+                    or opp_evidence.get("verification_status") != "PASS"
+                    or opp_evidence.get("source_use_authorized") is not True):
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_PROVENANCE_MISMATCH",
                     simulation_count=simulation_count, seed=seed,
                 )
             if (str(opp_evidence.get("event_id") or "").strip() != event_id
                     or str(opp_evidence.get("player_id") or "").strip() != player_id
                     or str(opp_evidence.get("role") or "").strip().upper() != role
-                    or str(opp_evidence.get("kind") or "").strip().upper() != adj_kind
-                    or ("sport" in opp_evidence and str(opp_evidence.get("sport") or "").strip().upper() != sport)):
+                    or str(opp_evidence.get("kind") or "").strip().upper() != adj_kind):
                 return _opportunity_hold_receipt(
                     sport=sport, event_id=event_id, player_id=player_id, role=role,
                     stat=stat, line=line, direction=direction, expected_digest=expected_digest,

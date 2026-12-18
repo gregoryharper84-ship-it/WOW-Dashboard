@@ -350,7 +350,7 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
                     raise ValueError("ROLE_HISTORY_PLAYER_IDENTITY_MISMATCH")
             row_sport = str(row.get("sport") or "").strip().upper()
             if expected_sport:
-                if row_sport and row_sport != expected_sport:
+                if not row_sport or row_sport != expected_sport:
                     raise ValueError("ROLE_HISTORY_SPORT_MISMATCH")
             elif row_sport:
                 seen_sports.add(row_sport)
@@ -451,10 +451,25 @@ def build_role_regime_layer(payload: Mapping[str, Any] | None) -> dict[str, Any]
                     or not _is_sha256(digest) or fit_cutoff > as_of or strength <= 0):
                 raise ValueError("ROLE_PRIOR_NOT_VERIFIED")
             raw_bytes = prior.get("source_artifact_bytes")
+            raw_payload = prior.get("source_artifact_payload")
+            if raw_bytes is not None and raw_payload is not None:
+                raise ValueError("ROLE_PRIOR_AMBIGUOUS_REPRESENTATION")
             if raw_bytes is not None:
                 if not isinstance(raw_bytes, (bytes, bytearray)) or sha256(bytes(raw_bytes)).hexdigest() != digest:
                     raise ValueError("ROLE_PRIOR_DIGEST_MISMATCH")
-            raw_payload = prior.get("source_artifact_payload")
+                def _no_dup(pairs):
+                    d = {}
+                    for k, v in pairs:
+                        if k in d:
+                            raise ValueError("ROLE_PRIOR_DUPLICATE_KEYS")
+                        d[k] = v
+                    return d
+                try:
+                    json.loads(bytes(raw_bytes).decode("utf-8"), object_pairs_hook=_no_dup)
+                except ValueError as exc:
+                    if str(exc) == "ROLE_PRIOR_DUPLICATE_KEYS":
+                        raise
+                    raise ValueError("ROLE_PRIOR_DIGEST_MISMATCH") from exc
             if raw_payload is not None:
                 if not isinstance(raw_payload, Mapping):
                     raise ValueError("ROLE_PRIOR_DIGEST_MISMATCH")
