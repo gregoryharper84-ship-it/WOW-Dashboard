@@ -150,6 +150,17 @@ def _away_name(row: Mapping[str, Any]) -> Any:
     return row.get("awayTeam") or row.get("away_team")
 
 
+def schedule_season_year(event_time: datetime) -> int:
+    """CFBD seasons are named for their autumn; January bowls use the prior year.
+
+    Matches ``NCAAFResultFormAdapter.season_for`` so current-event identity and
+    forward-capture discovery query the same CFBD season asset. A July-or-later
+    tip belongs to the calendar year that names the autumn; spring/bowl tips
+    before July stay on the prior autumn's season.
+    """
+    return event_time.year if event_time.month >= 7 else event_time.year - 1
+
+
 def _season_rows(
     year: int,
     *,
@@ -187,7 +198,7 @@ def resolve_ncaaf_current_event_identity(
     client: CFBDClient | None = None,
 ) -> dict[str, Any]:
     event_time = _aware(event_start_time)
-    rows = _season_rows(event_time.year, client=client)
+    rows = _season_rows(schedule_season_year(event_time), client=client)
 
     matches: list[Mapping[str, Any]] = []
     for row in rows:
@@ -251,6 +262,7 @@ __all__ = [
     "CAN_EXECUTE",
     "NCAAFEventIdentityError",
     "SOURCE_PROVIDER",
+    "schedule_season_year",
     "resolve_ncaaf_current_event_identity",
     "reset_cache",
 ]
