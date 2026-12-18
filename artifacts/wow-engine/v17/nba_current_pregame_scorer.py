@@ -945,6 +945,8 @@ def score_nba_team_event_request(
     lineup_evidence = None
     server_snapshot_id = None
     server_hydrated = False
+    hydration_failure_code = None
+    hydration_error_type = None
     hydrate = getattr(event_api, "hydrate_nba_features", None)
     if callable(hydrate):
         try:
@@ -958,19 +960,35 @@ def score_nba_team_event_request(
             if verified is not None:
                 feature_package, lineup_evidence, server_snapshot_id = verified
                 server_hydrated = True
-        except Exception:
+        except Exception as exc:
             # A producer fault never authorizes fallback to caller-supplied
-            # features; preserve a typed canonical-hydration HOLD.
+            # features. Preserve the producer's native typed code when it has
+            # one; otherwise keep the canonical-hydration HOLD.
             server_hydrated = False
+            hydration_error_type = type(exc).__name__
+            raw_code = getattr(exc, "code", None)
+            if isinstance(raw_code, str) and raw_code.strip():
+                hydration_failure_code = raw_code.strip()
 
     if canonical_hydration_required:
         if not server_hydrated:
+            extra: dict[str, Any] = {
+                "model_invoked": False,
+                "canonical_hydration_required": True,
+            }
+            if hydration_error_type:
+                extra["hydration_error_type"] = hydration_error_type
+            if hydration_failure_code:
+                extra["hydration_failure_code"] = hydration_failure_code
             raise bridges._model_failure_detail(
                 req,
                 code="MODEL_INPUTS_INSUFFICIENT",
-                blocker="NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+                blocker=(
+                    hydration_failure_code
+                    or "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"
+                ),
                 status_code=422,
-                extra={"model_invoked": False, "canonical_hydration_required": True},
+                extra=extra,
             )
     else:
         if not server_hydrated:
