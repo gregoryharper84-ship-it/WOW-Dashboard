@@ -357,3 +357,50 @@ def test_worker_memory_pressure_defers_before_durable_claim(monkeypatch):
     ))
 
     assert stop.is_set()
+
+
+def test_idle_claim_backoff_is_bounded():
+    assert [queue._idle_wait_seconds(n) for n in range(1, 8)] == [
+        2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0,
+    ]
+
+
+def test_idle_claim_backoff_resets_after_claimed_job(monkeypatch):
+    stop = asyncio.Event()
+    waits = []
+    claims = iter([
+        None,
+        None,
+        {"job_id": "job-1"},
+        None,
+        {"job_id": "job-2"},
+    ])
+    processed = []
+
+    async def fake_wait(stop_event, timeout):
+        waits.append(timeout)
+
+    def fake_claim(db, worker_id):
+        return next(claims)
+
+    def fake_process(db, job, **kwargs):
+        processed.append(job["job_id"])
+        if job["job_id"] == "job-2":
+            stop.set()
+        return {"current_state": "MODEL_EVALUATED", "can_execute": False}
+
+    monkeypatch.setattr(queue, "_wait_for_next_claim", fake_wait)
+    monkeypatch.setattr(queue, "_claim", fake_claim)
+    monkeypatch.setattr(queue, "process_claimed_job", fake_process)
+    monkeypatch.setattr(queue, "_release_process_memory", lambda: None)
+
+    asyncio.run(queue.worker_loop(
+        db_client_fn=lambda: object(),
+        prop_score_fn=lambda *args, **kwargs: {},
+        team_score_fn=lambda *args, **kwargs: {},
+        worker_id="worker-backoff-test",
+        stop_event=stop,
+    ))
+
+    assert waits == [2.0, 4.0, 2.0]
+    assert processed == ["job-1", "job-2"]
