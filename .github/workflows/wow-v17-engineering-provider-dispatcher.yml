@@ -142,6 +142,11 @@ jobs:
           github.event_name == 'schedule' ||
           (github.event_name == 'workflow_run' &&
            github.event.workflow_run.name == 'wow-v17-nightly-engineering-scan') ||
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.conclusion != 'success' &&
+           (github.event.workflow_run.name == 'wow-v17-chatgpt-engineering-worker' ||
+            github.event.workflow_run.name == 'wow-v17-claude-engineering-worker' ||
+            github.event.workflow_run.name == 'wow-v17-gemini-engineering-worker')) ||
           (github.event_name == 'workflow_dispatch' &&
            inputs.force_provider == 'auto' &&
            inputs.target_incident == '' &&
@@ -221,6 +226,7 @@ jobs:
           SOURCE_DISPLAY_TITLE: ${{ github.event.workflow_run.display_title }}
           AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}
           AUTO_SELECTION_REASON: ${{ steps.queue.outputs.selection_reason }}
+          AUTO_SELECTED_REASON: ${{ steps.queue.outputs.selected_reason }}
           AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}
           AUTO_SELECTION_LEASE_GROUP: ${{ steps.queue.outputs.selected_lease_group }}
         run: |
@@ -242,6 +248,7 @@ jobs:
               lease_group="${BASH_REMATCH[1]}"
             fi
           fi
+          source_incident="$target_incident"
           # P0 targets require a manifest domain lease; standard P1 targets
           # carry the exact incident under GLOBAL, validated by the worker.
           if [ -n "$target_incident" ] && ! [[ "$target_incident" =~ ^[0-9]+$ ]]; then
@@ -290,6 +297,36 @@ jobs:
                 exit 1
                 ;;
             esac
+          fi
+          # Worker-failure failover must target the incident selected by the
+          # controller. A different selected incident means the failed source
+          # incident was blocked by receipt reuse, attempt cap, backoff, PR
+          # ownership or a hold, so this handoff stays NO_ACTION.
+          if [ "$selection_blocked" != "true" ] \
+              && [ "$EVENT_NAME" = "workflow_run" ] \
+              && [ "$source_workflow_id" != "wow-v17-nightly-engineering-scan" ] \
+              && [ "$source_workflow_id" != "wow-v17-gemini-engineering-worker" ] \
+              && [ "$queue_state" = "TARGET_SELECTED" ] \
+              && [ -n "${source_incident:-}" ]; then
+            if [ "$source_incident" != "$target_incident" ]; then
+              action=NO_ACTION
+              provider=none
+              reason="FAILOVER_SOURCE_TARGET_NOT_SELECTED:${source_incident}:${target_incident}"
+              target_incident=""
+              lease_group="GLOBAL"
+              independent_fallback_allowed=false
+              selection_blocked=true
+            elif [ -n "${AUTO_SELECTED_REASON:-}" ] \
+                && [ "$AUTO_SELECTED_REASON" != "RECOVERY_AFTER_INTERRUPTED_EXECUTION" ] \
+                && [ "$AUTO_SELECTED_REASON" != "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT" ]; then
+              action=NO_ACTION
+              provider=none
+              reason="FAILOVER_TARGET_NOT_VERIFIED"
+              target_incident=""
+              lease_group="GLOBAL"
+              independent_fallback_allowed=false
+              selection_blocked=true
+            fi
           fi
 
           classify_run() {
@@ -809,7 +846,32 @@ jobs:
                   && [ "$(jq -r '.fallback_eligible // false' <<<"$gemini_result")" = "true" ]; then
                 target_incident=$(jq -r '.target_incident' <<<"$gemini_result")
                 lease_group=$(jq -r '.lease_group' <<<"$gemini_result")
-                route_existing_provider "$gemini_code"
+                gemini_target_ok=true
+                if [ "$queue_state" = "TARGET_SELECTED" ] \
+                    && [ -n "${AUTO_TARGET_INCIDENT:-}" ]; then
+                  if [ "$target_incident" != "$AUTO_TARGET_INCIDENT" ]; then
+                    gemini_target_ok=false
+                  fi
+                  if [ -n "${AUTO_SELECTED_REASON:-}" ] \
+                      && [ "$AUTO_SELECTED_REASON" != "RECOVERY_AFTER_INTERRUPTED_EXECUTION" ] \
+                      && [ "$AUTO_SELECTED_REASON" != "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT" ]; then
+                    gemini_target_ok=false
+                  fi
+                fi
+                if [ "$gemini_target_ok" != "true" ]; then
+                  action=NO_ACTION
+                  provider=none
+                  if [ "$target_incident" != "${AUTO_TARGET_INCIDENT:-}" ]; then
+                    reason="FAILOVER_SOURCE_TARGET_NOT_SELECTED:${target_incident}:${AUTO_TARGET_INCIDENT}"
+                  else
+                    reason="FAILOVER_TARGET_NOT_VERIFIED"
+                  fi
+                  target_incident=""
+                  lease_group="GLOBAL"
+                  independent_fallback_allowed=false
+                else
+                  route_existing_provider "$gemini_code"
+                fi
               elif [ "$gemini_status" = "VERIFIED_TESTED_CANDIDATE" ]; then
                 # #2136 provider-advisory: a tested engineering candidate still needs
                 # protected exact-head acceptance, but external Gemini QA reviewer

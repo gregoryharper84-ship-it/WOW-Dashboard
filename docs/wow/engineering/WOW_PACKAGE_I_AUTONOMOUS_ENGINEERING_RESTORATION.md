@@ -108,8 +108,9 @@ writer.
 
 `.github/workflows/wow-v17-engineering-provider-dispatcher.yml` now runs
 `Diagnose autonomous engineering queue and select single target` before
-`Resolve provider action` on schedule, nightly-scan handoff, and manual
-`force_provider=auto` without an explicit target:
+`Resolve provider action` on schedule, nightly-scan handoff, direct
+worker-failure `workflow_run` handoffs, and manual `force_provider=auto`
+without an explicit target:
 
 - Bounded, fail-closed inventory: open issues (`limit 1000`), open PRs
   (`limit 1000`), and worker runs across ChatGPT/Claude/Gemini workers
@@ -126,6 +127,18 @@ writer.
 - Existing provider identity, failover, Gemini provenance, survival, receipt
   validation and concurrency controls are unchanged; `queue_state` is added to
   the route receipt and step summary.
+- **Direct worker-failure failover gate:** non-success completions of the
+  ChatGPT, Claude and Gemini engineering workers now run the same queue
+  diagnosis before failover. The route step requires the controller to select
+  the same incident as the failed source worker, and (when a selected reason is
+  present) requires `RECOVERY_AFTER_INTERRUPTED_EXECUTION` or
+  `NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT`. Receipt reuse, attempt cap, hold labels,
+  PR ownership, conflict keys and 15-minute interrupted backoff therefore block
+  failover with typed `NO_ACTION` (`BLOCKED_QUEUE:...`). Different or unverified
+  targets become `NO_ACTION` with `FAILOVER_SOURCE_TARGET_NOT_SELECTED` or
+  `FAILOVER_TARGET_NOT_VERIFIED`. Verified interrupted recovery and new issue
+  evidence still pass through the unchanged provider identity and single-writer
+  routing. Gemini verified child targets must match the controller selection.
 
 ### Manifest admission
 
@@ -230,7 +243,7 @@ worker runs):
 
 Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
 
-- New: `test_v17_engineering_autonomous_restoration.py` (37 tests) — eligible
+- New: `test_v17_engineering_autonomous_restoration.py` (39 tests) — eligible
   P0 selection, empty vs blocked, STANDARD/RAPID conflict filtering, existing PR
   ownership, active writer/duplicate writer rejection, receipt reuse, bounded
   retries/attempt cap, interrupted recovery/backoff, unverifiable timestamps on
@@ -240,7 +253,10 @@ Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
   expired/abandoned/unverified local heartbeat, Cursor reservation abandoned
   recovery, full lifecycle, tamper/incomplete rejection, completed checkpoint
   final-evidence validation, durable checkpoint resume, two-cycle acceptance,
-  CLI, dispatcher/worker workflow wiring and executed shell route/selection steps.
+  CLI, dispatcher/worker workflow wiring, executed shell route/selection steps,
+  and the direct worker-failure failover gate (receipt reuse, interrupted
+  backoff, attempt cap, verified interrupted recovery, new evidence, and source
+  target mismatch).
 - Existing adjacent suites: `test_v17_provider_workflow_identity.py`,
   `test_v17_engineering_ai_resource_resilience.py`,
   `test_v17_dispatcher_provider_evidence_run.py`,
@@ -305,13 +321,6 @@ Assumptions grounded in the observed live queue and hourly schedule:
 
 ## 8. Remaining blockers
 
-- **Direct worker-failure `workflow_run` handoffs keep the existing shell
-  failover policy.** The new queue diagnosis, receipt reuse, attempt cap and
-  backoff gate applies to scheduled cycles, nightly-scan handoffs and manual
-  `force_provider=auto` selection. Existing provider identity/fallback tests
-  for direct worker-failure handoffs remain unchanged; wiring those triggers
-  through the controller is a follow-up because immediate failed-run handoff
-  has different recovery semantics from the scheduled selection path.
 - **Live demonstration of two productive cycles is blocked in this environment:**
   it requires real GitHub Actions dispatch, provider credentials, and paid
   model inference (plus production changes for the full merge/deploy path),

@@ -950,6 +950,13 @@ def test_provider_dispatcher_runs_queue_diagnosis_before_provider_routing():
     conditions = queue_step["if"]
     assert "github.event_name == 'schedule'" in conditions
     assert "wow-v17-nightly-engineering-scan" in conditions
+    assert "github.event.workflow_run.conclusion != 'success'" in conditions
+    for worker in (
+        "wow-v17-chatgpt-engineering-worker",
+        "wow-v17-claude-engineering-worker",
+        "wow-v17-gemini-engineering-worker",
+    ):
+        assert worker in conditions
     assert "inputs.force_provider == 'auto'" in conditions
     run = queue_step["run"]
     assert "--json number,title,body,state,updatedAt,labels" in run
@@ -960,11 +967,13 @@ def test_provider_dispatcher_runs_queue_diagnosis_before_provider_routing():
     assert "engineering_autonomous_dispatch.py select" in run
     assert "AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}" in text
     assert "AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}" in text
+    assert "AUTO_SELECTED_REASON: ${{ steps.queue.outputs.selected_reason }}" in text
     assert "AUTO_SELECTION_LEASE_GROUP: ${{ steps.queue.outputs.selected_lease_group }}" in text
     route = _route_script()
     assert "selection_blocked" in route
     assert "AUTO_SELECTION_STATE" in route
     assert "queue_state" in route
+    assert "FAILOVER_SOURCE_TARGET_NOT_SELECTED" in route
     assert text.index("Diagnose autonomous engineering queue") < text.index("Fence unresolved remote writers") < text.index("Dispatch OpenAI primary worker")
     # Existing protected release controls remain intact.
     assert "Fence unresolved remote writers" in text
@@ -1119,8 +1128,255 @@ def test_selection_step_executes_with_fake_gh_and_writes_outputs(tmp_path):
     lines = output.read_text()
     assert "selection_state=TARGET_SELECTED" in lines
     assert f"selection_reason={selection['reason']}" in lines
+    assert f"selected_reason={selection['selected']['reason']}" in lines
     assert "selected_incident=1988" in lines
     assert "selected_lease_group=P0_NBA_RESTORE" in lines
+
+
+def test_worker_failure_route_rejects_source_target_not_selected_by_queue(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text("#!/usr/bin/env bash\necho UNEXPECTED_GH_CALL >&2\nexit 99\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    env = _route_env(
+        tmp_path, EVENT_NAME="workflow_run",
+        SOURCE_WORKFLOW="wow-v17-chatgpt-engineering-worker",
+        SOURCE_RUN_ID="123", SOURCE_CONCLUSION="failure",
+        SOURCE_DISPLAY_TITLE="wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+        AUTO_SELECTION_STATE="TARGET_SELECTED",
+        AUTO_SELECTION_REASON="TARGET_SELECTED:RAPID_P0",
+        AUTO_SELECTED_REASON="RECOVERY_AFTER_INTERRUPTED_EXECUTION",
+        AUTO_TARGET_INCIDENT="1021", AUTO_SELECTION_LEASE_GROUP="P0_ENGINEERING_AUTONOMY",
+        OPENAI_API_KEY="", ANTHROPIC_API_KEY="fixture",
+    )
+    result = subprocess.run(["bash", "-c", _route_script()], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads((tmp_path / "provider-route.json").read_text())
+    assert receipt["action"] == "NO_ACTION"
+    assert receipt["provider"] == "none"
+    assert receipt["reason"] == "FAILOVER_SOURCE_TARGET_NOT_SELECTED:1988:1021"
+    assert receipt["target_incident"] == ""
+    assert receipt["lease_group"] == "GLOBAL"
+    assert receipt["queue_state"] == "TARGET_SELECTED"
+    assert receipt["independent_fallback_allowed"] is False
+    assert receipt["can_execute"] is False
+    assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
+    unverified_dir = tmp_path / "unverified"
+    unverified_dir.mkdir()
+    unverified_bin = unverified_dir / "bin"
+    unverified_bin.mkdir()
+    unverified_gh = unverified_bin / "gh"
+    unverified_gh.write_text("#!/usr/bin/env bash\necho UNEXPECTED_GH_CALL >&2\nexit 99\n")
+    unverified_gh.chmod(unverified_gh.stat().st_mode | stat.S_IEXEC)
+    unverified_env = _route_env(
+        unverified_dir, EVENT_NAME="workflow_run",
+        SOURCE_WORKFLOW="wow-v17-chatgpt-engineering-worker",
+        SOURCE_RUN_ID="123", SOURCE_CONCLUSION="failure",
+        SOURCE_DISPLAY_TITLE="wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+        AUTO_SELECTION_STATE="TARGET_SELECTED",
+        AUTO_SELECTION_REASON="TARGET_SELECTED:RAPID_P0",
+        AUTO_SELECTED_REASON="ELIGIBLE_RAPID_P0",
+        AUTO_TARGET_INCIDENT="1988", AUTO_SELECTION_LEASE_GROUP="P0_NBA_RESTORE",
+        OPENAI_API_KEY="", ANTHROPIC_API_KEY="fixture",
+    )
+    unverified = subprocess.run(["bash", "-c", _route_script()], env=unverified_env,
+                                capture_output=True, text=True, timeout=30)
+    assert unverified.returncode == 0, unverified.stderr
+    unverified_receipt = json.loads((unverified_dir / "provider-route.json").read_text())
+    assert unverified_receipt["action"] == "NO_ACTION"
+    assert unverified_receipt["reason"] == "FAILOVER_TARGET_NOT_VERIFIED"
+    assert unverified_receipt["target_incident"] == ""
+    assert unverified_receipt["queue_state"] == "TARGET_SELECTED"
+    assert unverified_receipt["can_execute"] is False
+    assert unverified_receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
+
+def test_worker_failure_failover_gate_applies_queue_rules_but_allows_recovery(tmp_path):
+    real_now = datetime.now(timezone.utc)
+
+    def make_run(run_id, *, minutes_old, conclusion="timed_out", duration=10):
+        updated = real_now - timedelta(minutes=minutes_old)
+        created = updated - timedelta(minutes=duration)
+        return {
+            "databaseId": run_id,
+            "displayTitle": "wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+            "status": "completed", "conclusion": conclusion,
+            "createdAt": iso(created), "updatedAt": iso(updated),
+        }
+
+    scenarios = [
+        (
+            "unchanged_failure",
+            [make_run(9001, minutes_old=10, conclusion="failure", duration=10)],
+            real_now - timedelta(minutes=30),
+            "BLOCKED_QUEUE", "PRIOR_ATTEMPT_NO_NEW_EVIDENCE", None,
+        ),
+        (
+            "interrupted_backoff",
+            [make_run(9002, minutes_old=5)],
+            real_now - timedelta(minutes=30),
+            "BLOCKED_QUEUE", "RETRY_BACKOFF_ACTIVE", None,
+        ),
+        (
+            "attempt_cap",
+            [
+                make_run(9003, minutes_old=80, duration=10),
+                make_run(9004, minutes_old=70, duration=10),
+                make_run(9005, minutes_old=20, duration=10),
+            ],
+            real_now - timedelta(minutes=30),
+            "BLOCKED_QUEUE", "ATTEMPT_CAP_REACHED", None,
+        ),
+        (
+            "verified_interrupted_recovery",
+            [make_run(9006, minutes_old=20)],
+            real_now - timedelta(minutes=30),
+            "TARGET_SELECTED", "RECOVERY_AFTER_INTERRUPTED_EXECUTION", "anthropic",
+        ),
+        (
+            "new_evidence_after_failure",
+            [make_run(9007, minutes_old=20, conclusion="failure", duration=10)],
+            real_now - timedelta(minutes=5),
+            "TARGET_SELECTED", "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT", "anthropic",
+        ),
+    ]
+    import sys as _sys
+
+    selection_script = _selection_step_run()
+    route_script = _route_script()
+    for name, runs, issue_updated, want_state, want_reason, want_provider in scenarios:
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        fixture = case_dir / "fixture"
+        fixture.mkdir()
+        bin_dir = case_dir / "bin"
+        bin_dir.mkdir()
+        (fixture / "issues.json").write_text(json.dumps([issue(1988, updated=issue_updated)]))
+        (fixture / "prs.json").write_text("[]")
+        (fixture / "runs.json").write_text(json.dumps(runs))
+        calls = case_dir / "gh-calls"
+        calls.write_text("")
+        gh = bin_dir / "gh"
+        gh.write_text(textwrap.dedent("""\
+            #!/usr/bin/env bash
+            printf '%s\\n' "$*" >> "$GH_CALLS"
+            case "$1 $2" in
+              "issue list") cat "$FIXTURE_DIR/issues.json" ;;
+              "pr list") cat "$FIXTURE_DIR/prs.json" ;;
+              "run view") printf 'fixture failed worker log\\n' ;;
+              "run list")
+                workflow=""; limit=""; prev=""
+                for arg in "$@"; do
+                  if [ "$prev" = "--workflow" ]; then workflow="$arg"; fi
+                  if [ "$prev" = "--limit" ]; then limit="$arg"; fi
+                  prev="$arg"
+                done
+                if [ "$limit" = "1" ] \
+                    && [ "$workflow" = "wow-v17-claude-engineering-worker.yml" ]; then
+                  printf '[{"databaseId":77,"conclusion":"success","updatedAt":"%s"}]\\n' \
+                    "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                elif [ "$limit" = "1000" ] \
+                    && [ "$workflow" = "wow-v17-chatgpt-engineering-worker.yml" ]; then
+                  cat "$FIXTURE_DIR/runs.json"
+                else
+                  printf '[]\\n'
+                fi ;;
+              "api "*) printf '{"total_count":0,"workflow_runs":[]}\\n' ;;
+              *) echo "unexpected gh $*" >&2; exit 9 ;;
+            esac
+        """))
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        py = bin_dir / "python"
+        py.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            case "$*" in
+              *"engineering_provider_failover.py classify"*)
+                printf '{{"code":"OPENAI_API_QUOTA_EXCEEDED","failover_eligible":true}}\\n' ;;
+              *) exec "{_sys.executable}" "$@" ;;
+            esac
+        """))
+        py.chmod(py.stat().st_mode | stat.S_IEXEC)
+
+        selection_output = case_dir / "selection-output"
+        selection_output.write_text("")
+        selection_env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "RUNNER_TEMP": str(case_dir),
+            "GITHUB_OUTPUT": str(selection_output),
+            "GITHUB_REPOSITORY": "test/repo",
+            "GH_TOKEN": "test-token",
+            "FIXTURE_DIR": str(fixture),
+            "GH_CALLS": str(calls),
+        }
+        selected = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", selection_script],
+            cwd=ROOT, env=selection_env, capture_output=True, text=True, timeout=60,
+        )
+        assert selected.returncode == 0, (name, selected.stderr)
+        outputs = dict(
+            line.split("=", 1) for line in selection_output.read_text().splitlines()
+            if "=" in line
+        )
+        assert outputs["selection_state"] == want_state, (name, outputs)
+        if want_state == "TARGET_SELECTED":
+            assert outputs["selected_reason"] == want_reason, (name, outputs)
+        else:
+            assert want_reason in outputs["selection_reason"], (name, outputs)
+            assert outputs["selected_reason"] == "", (name, outputs)
+        assert json.loads((case_dir / "wow-autonomous-selection.json").read_text())["state"] == want_state
+
+        calls.write_text("")
+        route_env = _route_env(
+            case_dir,
+            EVENT_NAME="workflow_run",
+            SOURCE_WORKFLOW="wow-v17-chatgpt-engineering-worker",
+            SOURCE_RUN_ID="123",
+            SOURCE_CONCLUSION=("timed_out" if name.startswith("verified_interrupted") else "failure"),
+            SOURCE_DISPLAY_TITLE="wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+            AUTO_SELECTION_STATE=outputs["selection_state"],
+            AUTO_SELECTION_REASON=outputs["selection_reason"],
+            AUTO_SELECTED_REASON=outputs.get("selected_reason", ""),
+            AUTO_TARGET_INCIDENT=outputs.get("selected_incident", ""),
+            AUTO_SELECTION_LEASE_GROUP=outputs.get("selected_lease_group", "GLOBAL"),
+            OPENAI_API_KEY="",
+            ANTHROPIC_API_KEY="fixture",
+            FIXTURE_DIR=str(fixture),
+            GH_CALLS=str(calls),
+        )
+        routed = subprocess.run(
+            ["bash", "-c", route_script], env=route_env,
+            capture_output=True, text=True, timeout=30,
+        )
+        assert routed.returncode == 0, (name, routed.stderr)
+        receipt = json.loads((case_dir / "provider-route.json").read_text())
+        assert receipt["can_execute"] is False
+        assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+        if want_provider is None:
+            assert receipt["action"] == "NO_ACTION", (name, receipt)
+            assert receipt["provider"] == "none"
+            assert receipt["reason"] == outputs["selection_reason"]
+            assert receipt["target_incident"] == ""
+            assert receipt["lease_group"] == "GLOBAL"
+            assert receipt["queue_state"] == "BLOCKED_QUEUE"
+            assert receipt["independent_fallback_allowed"] is False
+            assert calls.read_text() == "", (name, calls.read_text())
+        else:
+            assert receipt["action"] == "DISPATCH", (name, receipt)
+            assert receipt["provider"] == want_provider
+            assert receipt["reason"] == "OPENAI_API_QUOTA_EXCEEDED"
+            assert receipt["target_incident"] == "1988"
+            assert receipt["lease_group"] == "P0_NBA_RESTORE"
+            assert receipt["queue_state"] == "TARGET_SELECTED"
+            assert receipt["parent_run_id"] == "123"
+            assert "FAILOVER_SOURCE_TARGET_NOT_SELECTED" not in receipt["reason"]
+            output = (case_dir / "github-output").read_text()
+            assert "target_incident=1988" in output
+            assert "lease_group=P0_NBA_RESTORE" in output
+
 
 
 def test_delivered_pr_heartbeat_releases_writer_in_both_workers(tmp_path):

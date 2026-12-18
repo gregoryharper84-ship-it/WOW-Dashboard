@@ -1792,6 +1792,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_github_output(args.github_output, {
             "selection_state": result["state"],
             "selection_reason": result["reason"],
+            "selected_reason": selected.get("reason", ""),
             "selected_incident": selected.get("incident_id", ""),
             "selected_lease_group": selected.get("lease_group", "GLOBAL"),
             "selected_severity": selected.get("severity", ""),
