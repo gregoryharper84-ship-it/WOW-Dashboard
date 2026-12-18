@@ -57,3 +57,57 @@ test('consent rejects missing, duplicate, short, injected and non-GET requests',
     '?authorization_id='+encodeURIComponent(ok+'")</script>'),'?authorization_id='+encodeURIComponent('../'+ok)]) assert.equal(page(q).status,400,q);
   assert.equal(page('?authorization_id='+ok,'POST').status,400);
 });
+
+const scoringEnv={...env,WOW_MCP_OAUTH_OWNER_SCORING:'1'};
+const scoringConfig={...oauthConfig(scoringEnv),jwks:config.jwks};
+const scoringOwner=ownerConfig(scoringConfig,scoringEnv);
+const scoringGrants=['wow.runtime.read','wow.predictions.score','wow.predictions.read'];
+const scoringCheck=async t=>assertVerifiedOwner(
+  await verifyOAuthAccessToken(t,{...scoringConfig,clockSkewSeconds:0}),scoringConfig,scoringOwner
+);
+test('stage 3 accepts the exact owner scoring grant and exact restricted health grant',async()=>{
+  const ownerCtx=await scoringCheck(jwt({app_metadata:{wow_permissions:scoringGrants}}));
+  assert.deepEqual([...ownerCtx.permissions].sort(),[...scoringGrants].sort());
+  assert.equal(ownerCtx.toolSurface,'owner_scoring');
+  assert.deepEqual([...ownerCtx.allowedTools].sort(),['getWowV17BackendHealth','lookupWowV17PredictionReceipts','scoreWowPickRequest'].sort());
+  const healthCtx=await scoringCheck(jwt());
+  assert.deepEqual([...healthCtx.permissions],['wow.runtime.read']);
+  assert.equal(healthCtx.toolSurface,'health_only');
+  assert.deepEqual([...healthCtx.allowedTools],['getWowV17BackendHealth']);
+});
+for(const [name,change] of Object.entries({
+  missingReceipt:{app_metadata:{wow_permissions:['wow.runtime.read','wow.predictions.score']}},
+  missingScore:{app_metadata:{wow_permissions:['wow.runtime.read','wow.predictions.read']}},
+  missingRuntime:{app_metadata:{wow_permissions:['wow.predictions.score','wow.predictions.read']}},
+  scoringPlusDaily:{app_metadata:{wow_permissions:[...scoringGrants,'wow.daily.run']}},
+  scoringDuplicate:{app_metadata:{wow_permissions:[...scoringGrants,'wow.runtime.read']}},
+  scoringForeignSubject:{sub:randomUUID(),app_metadata:{wow_permissions:scoringGrants}},
+  restrictedForeignSubject:{sub:randomUUID()},
+  restrictedElevatedScope:{scope:'openid wow.predictions.score'}
+})) test('stage 3 rejects '+name,async()=>assert.rejects(scoringCheck(jwt(change))));
+test('scoring grant is rejected while owner scoring is not enabled',async()=>{
+  await assert.rejects(check(jwt({app_metadata:{wow_permissions:scoringGrants}})));
+});
+test('owner scoring requires explicit flag, health-only mode and exact grant config',()=>{
+  assert.equal(ownerConfig(oauthConfig(env),env).scoring,false);
+  assert.equal(scoringOwner.scoring,true);
+  for(const e of [
+    {WOW_MCP_OAUTH_OWNER_SCORING:'yes'},
+    {WOW_MCP_OAUTH_OWNER_SCORING:'1',WOW_MCP_HEALTH_ONLY:'0'}
+  ]){
+    const x={...env,...e};assert.throws(()=>ownerConfig(oauthConfig(x),x));
+  }
+});
+test('consent configuration reflects owner scoring only when scoring is enabled',()=>{
+  const ok='Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z';
+  const restrictedBody=page('?authorization_id='+ok).body;
+  assert.ok(restrictedBody.includes('read backend health only'));
+  assert.ok(restrictedBody.includes('"scoring":false'));
+  const scoringPage={};
+  consent({method:'GET'},{setHeader(){},writeHead(s,h={}){scoringPage.status=s;Object.assign(scoringPage,h);},end(b){scoringPage.body=b;}},
+    new URL('https://gateway.invalid/oauth/consent?authorization_id='+ok),scoringOwner);
+  assert.equal(scoringPage.status,200);
+  assert.ok(scoringPage.body.includes('"scoring":true'));
+  assert.ok(scoringPage.body.includes('score governed pick requests'));
+  assert.ok(scoringPage.body.includes('immutable receipts'));
+});
