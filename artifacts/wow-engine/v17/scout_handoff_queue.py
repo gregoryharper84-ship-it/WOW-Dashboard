@@ -35,7 +35,7 @@ MAX_IDLE_POLL_SECONDS = 30.0
 
 def _idle_wait_seconds(empty_claims: int) -> float:
     """Bounded exponential backoff after consecutive empty handoff claims."""
-    exponent = min(max(int(empty_claims) - 1, 0), 8)
+    exponent = min(max(int(empty_claims) - 1, 0), 4)
     return float(min(MAX_IDLE_POLL_SECONDS, POLL_SECONDS * (2 ** exponent)))
 
 
