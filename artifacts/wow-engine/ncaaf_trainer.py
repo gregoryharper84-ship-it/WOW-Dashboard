@@ -8,6 +8,7 @@ against a train-prevalence baseline on a held-out future block.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from typing import Mapping, Sequence
@@ -55,6 +56,13 @@ class TrainingRow:
     home_won: bool
     features: Mapping[str, float]
     official_event_id: str | None = None
+    # Result settlement/retrieval timestamp from the governed source row.
+    # Chronological ordering alone cannot prove the label existed at a split
+    # cutoff; the three-way trainer requires this as-of evidence.
+    label_settled_at: str | None = None
+    # Immutable feature-snapshot identity bound into the dataset hash.
+    feature_row_id: str | None = None
+    feature_source_manifest_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,12 +124,23 @@ def _as_matrix(rows: Sequence[TrainingRow]) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(matrix, dtype=float), np.asarray(labels, dtype=int)
 
 
-def _assert_no_event_overlap(rows: Sequence[TrainingRow]) -> None:
-    """Reject the same official event appearing more than once in a corpus."""
+def _assert_no_event_overlap(
+    rows: Sequence[TrainingRow], *, require_event_id: bool = False
+) -> None:
+    """Reject duplicate or (when required) missing official event identity.
+
+    One governed event owns one row; home and away directions are derived from
+    that single label, so they cannot be split across partitions.
+    """
     seen: set[str] = set()
     for row in rows:
         event_id = str(row.official_event_id or "").strip()
         if not event_id:
+            if require_event_id:
+                raise NCAAFTrainingError(
+                    "NCAAF_TRAINING_EVENT_IDENTITY_MISSING",
+                    "Every training row must bind an official event identity.",
+                )
             continue
         if event_id in seen:
             raise NCAAFTrainingError(
@@ -131,10 +150,97 @@ def _assert_no_event_overlap(rows: Sequence[TrainingRow]) -> None:
         seen.add(event_id)
 
 
+def _parse_timestamp(value: str | None, code: str) -> datetime:
+    text = str(value or "").strip()
+    if not text:
+        raise NCAAFTrainingError(code, "timestamp is required")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NCAAFTrainingError(code, f"invalid timestamp: {text!r}") from exc
+    if parsed.tzinfo is None:
+        raise NCAAFTrainingError(code, f"timezone is required: {text!r}")
+    return parsed.astimezone(timezone.utc)
+
+
+def _label_as_of(row: TrainingRow) -> datetime:
+    raw = str(row.label_settled_at or "").strip()
+    if not raw:
+        raise NCAAFTrainingError(
+            "NCAAF_TRAINING_LABEL_AS_OF_MISSING",
+            "Every training row requires a label settlement timestamp.",
+        )
+    return _parse_timestamp(raw, "NCAAF_TRAINING_LABEL_AS_OF_INVALID")
+
+
+def _assert_label_settlement(rows: Sequence[TrainingRow]) -> None:
+    """Require each settled label to be timestamped strictly after its kickoff."""
+    for row in rows:
+        started = _parse_timestamp(row.event_start_time, "NCAAF_TRAINING_EVENT_TIME_INVALID")
+        settled = _label_as_of(row)
+        if settled <= started:
+            raise NCAAFTrainingError(
+                "NCAAF_TRAINING_LABEL_BEFORE_EVENT",
+                f"Label settlement {row.label_settled_at!r} is not after event start {row.event_start_time!r}.",
+            )
+
+
+def _assert_feature_snapshot_identity(rows: Sequence[TrainingRow]) -> None:
+    """Require the immutable feature-snapshot identity bound into the hash."""
+    for row in rows:
+        feature_row_id = str(row.feature_row_id or "").strip()
+        if not feature_row_id:
+            raise NCAAFTrainingError(
+                "NCAAF_TRAINING_FEATURE_SNAPSHOT_ID_MISSING",
+                "Every training row requires its immutable feature snapshot identity.",
+            )
+        manifest = str(row.feature_source_manifest_sha256 or "").strip().lower()
+        if len(manifest) != 64 or any(ch not in "0123456789abcdef" for ch in manifest):
+            raise NCAAFTrainingError(
+                "NCAAF_TRAINING_SOURCE_MANIFEST_HASH_INVALID",
+                "Every training row requires a SHA-256 source manifest digest.",
+            )
+
+
+def _assert_partition_label_cutoffs(
+    rows: Sequence[TrainingRow], train_end: int, cal_end: int
+) -> None:
+    """Prove earlier-block labels were available before the next block begins.
+
+    The training cutoff is the first calibration event start; the calibration
+    cutoff is the first untouched-test event start. A late final or corrected
+    label timestamped at/after its cutoff fails closed instead of leaking into
+    an earlier fit.
+    """
+    calibration_cutoff = _parse_timestamp(
+        rows[train_end].event_start_time, "NCAAF_TRAINING_EVENT_TIME_INVALID"
+    )
+    test_cutoff = _parse_timestamp(
+        rows[cal_end].event_start_time, "NCAAF_TRAINING_EVENT_TIME_INVALID"
+    )
+    for row in rows[:train_end]:
+        if _label_as_of(row) >= calibration_cutoff:
+            raise NCAAFTrainingError(
+                "NCAAF_TRAINING_LABEL_NOT_AVAILABLE_BEFORE_CALIBRATION_CUTOFF",
+                f"Official event {row.official_event_id!r} label settled at {row.label_settled_at!r}, "
+                f"not before the calibration cutoff {calibration_cutoff.isoformat()!r}.",
+            )
+    for row in rows[train_end:cal_end]:
+        if _label_as_of(row) >= test_cutoff:
+            raise NCAAFTrainingError(
+                "NCAAF_TRAINING_LABEL_NOT_AVAILABLE_BEFORE_TEST_CUTOFF",
+                f"Official event {row.official_event_id!r} label settled at {row.label_settled_at!r}, "
+                f"not before the untouched-test cutoff {test_cutoff.isoformat()!r}.",
+            )
+
+
 def _dataset_hash(rows: Sequence[TrainingRow]) -> str:
     serializable = [
         {
             "official_event_id": str(row.official_event_id or ""),
+            "feature_row_id": str(row.feature_row_id or ""),
+            "feature_source_manifest_sha256": str(row.feature_source_manifest_sha256 or ""),
+            "label_settled_at": str(row.label_settled_at or ""),
             "event_start_time": row.event_start_time,
             "feature_as_of": row.feature_as_of,
             "home_won": row.home_won,

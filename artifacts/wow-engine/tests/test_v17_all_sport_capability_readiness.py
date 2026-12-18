@@ -186,6 +186,32 @@ def test_readiness_overlay_preserves_nba_hydration_blocker(monkeypatch):
     assert nba["can_execute"] is False
 
 
+def test_readiness_overlay_never_marks_unauthorized_nba_producer_ready(monkeypatch):
+    """An authorized producer alone never clears the certification gate."""
+    from types import SimpleNamespace
+    import v17.nba_server_hydration_install as install_mod
+
+    install_mod.reset_nba_hydration_install_state()
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.delenv("WOW_NBA_PERSONNEL_CAPTURE_AUTHORIZED", raising=False)
+    monkeypatch.setattr(install_mod, "hydrate_nba_features", lambda *a, **k: "hydrated")
+    monkeypatch.setattr(
+        bridge_runtime, "TEAM_EVENT_BRIDGES", dict(bridge_runtime.TEAM_EVENT_BRIDGES)
+    )
+    _install_isolated_overlay(monkeypatch)
+    assert bridge_runtime._register_nba_bridge_if_available() is True
+    install_mod.install_nba_server_hydration(SimpleNamespace(), db_client_fn=lambda: object())
+    try:
+        nba = bridge_runtime.team_event_bridge_health()["NBA"]
+        assert nba["nba_hydration_producer"]["available"] is True
+        assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" not in nba["readiness_blockers"]
+        assert nba["request_scoring_path_ready"] is False
+        assert "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE" in nba["readiness_blockers"]
+        assert nba["can_execute"] is False
+    finally:
+        install_mod.reset_nba_hydration_install_state()
+
+
 def test_installed_health_to_parity_keeps_request_dependent_certification(monkeypatch):
     """Parity must not re-merge overlay blockers into a false REGISTERED_NOT_READY."""
     import v17.team_event_sport_parity as parity

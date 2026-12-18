@@ -16,7 +16,15 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss
 from sklearn.preprocessing import StandardScaler
 
-from ncaaf_trainer import FEATURES, TrainingRow, NCAAFTrainingError, _assert_no_event_overlap
+from ncaaf_trainer import (
+    FEATURES,
+    NCAAFTrainingError,
+    TrainingRow,
+    _assert_feature_snapshot_identity,
+    _assert_label_settlement,
+    _assert_no_event_overlap,
+    _assert_partition_label_cutoffs,
+)
 
 CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
@@ -146,6 +154,9 @@ def _apply_bins(probabilities: np.ndarray, payload: Mapping[str, object]) -> np.
 def _hash_rows(rows: Sequence[TrainingRow]) -> str:
     payload = [{
         "official_event_id": str(r.official_event_id or ""),
+        "feature_row_id": str(r.feature_row_id or ""),
+        "feature_source_manifest_sha256": str(r.feature_source_manifest_sha256 or ""),
+        "label_settled_at": str(r.label_settled_at or ""),
         "event_start_time": r.event_start_time,
         "feature_as_of": r.feature_as_of,
         "home_won": r.home_won,
@@ -165,11 +176,19 @@ def train_calibrate_test(rows: Sequence[TrainingRow], *, min_rows: int = 300,
     ordered = sorted(rows, key=lambda r: r.event_start_time)
     if list(rows) != ordered:
         raise NCAAFTrainingError("NCAAF_TRAINING_ROWS_NOT_CHRONOLOGICAL", "Rows must be ascending by event_start_time")
-    _assert_no_event_overlap(ordered)
+    # One event owns both directions from its single label row; duplicates are
+    # rejected before any partition can separate them.
+    _assert_no_event_overlap(ordered, require_event_id=True)
+    _assert_feature_snapshot_identity(ordered)
+    _assert_label_settlement(ordered)
 
-    X, y = _matrix(rows)
     train_end = int(len(rows) * train_fraction)
     cal_end = int(len(rows) * (train_fraction + calibration_fraction))
+    if train_end <= 0 or cal_end <= train_end or cal_end >= len(rows):
+        raise NCAAFTrainingError("NCAAF_THREE_WAY_PARTITION_INSUFFICIENT", "Empty chronological partition")
+    _assert_partition_label_cutoffs(ordered, train_end, cal_end)
+
+    X, y = _matrix(rows)
     X_train, y_train = X[:train_end], y[:train_end]
     X_cal, y_cal = X[train_end:cal_end], y[train_end:cal_end]
     X_test, y_test = X[cal_end:], y[cal_end:]

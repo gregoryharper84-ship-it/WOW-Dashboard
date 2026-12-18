@@ -56,7 +56,7 @@ def load_training_rows(client: Any) -> tuple[list[TrainingRow], list[dict[str, A
     games = _paged(
         client,
         "wow_ncaaf_training_games",
-        "training_game_id,official_event_id,season,event_start_time,neutral_site,home_team,away_team,home_won",
+        "training_game_id,official_event_id,season,event_start_time,neutral_site,home_team,away_team,home_won,result_source_timestamp",
     )
     features = _paged(client, "wow_ncaaf_training_features", "*")
     games_by_id = {str(g.get("training_game_id")): g for g in games if g.get("training_game_id")}
@@ -84,6 +84,7 @@ def load_training_rows(client: Any) -> tuple[list[TrainingRow], list[dict[str, A
             continue
         event_start = str(game.get("event_start_time") or "")
         feature_as_of = str(feature.get("feature_as_of") or "")
+        label_settled_at = str(game.get("result_source_timestamp") or "")
         if not event_start or not feature_as_of:
             continue
         rows.append(TrainingRow(
@@ -92,6 +93,9 @@ def load_training_rows(client: Any) -> tuple[list[TrainingRow], list[dict[str, A
             home_won=bool(game.get("home_won")),
             features=transformed,
             official_event_id=str(game.get("official_event_id") or "") or None,
+            label_settled_at=label_settled_at or None,
+            feature_row_id=str(feature.get("feature_row_id") or "") or None,
+            feature_source_manifest_sha256=_manifest_sha256(feature.get("feature_source_manifest")),
         ))
         metadata.append({
             "official_event_id": str(game.get("official_event_id")),
@@ -108,6 +112,23 @@ def load_training_rows(client: Any) -> tuple[list[TrainingRow], list[dict[str, A
 
 def _canonical_hash(payload: Mapping[str, Any]) -> str:
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _manifest_sha256(value: Any) -> str | None:
+    """Canonical digest of the immutable feature source manifest, when present."""
+    if isinstance(value, str) and value.strip():
+        try:
+            value = json.loads(value)
+        except Exception:
+            return None
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        return sha256(
+            json.dumps(dict(value), sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def train_and_persist_candidate(client: Any, *, training_code_sha: str) -> dict[str, Any]:
@@ -150,6 +171,8 @@ def train_and_persist_candidate(client: Any, *, training_code_sha: str) -> dict[
         "research_screen_pass": candidate_clears_research_screen(candidate),
         "split_policy": "CHRONOLOGICAL_60_20_20",
         "untouched_test": True,
+        "label_as_of_policy": "LABEL_SETTLED_BEFORE_NEXT_PARTITION_CUTOFF",
+        "snapshot_binding": "FEATURE_ROW_ID_AND_SOURCE_MANIFEST_SHA256",
     }
     model_row = {
         "provider_identity": PROVIDER_IDENTITY,
