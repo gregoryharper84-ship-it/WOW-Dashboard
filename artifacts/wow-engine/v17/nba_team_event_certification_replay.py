@@ -1796,8 +1796,6 @@ def run_nba_team_event_certification_replay(
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
-    if not corpus_integrity_valid or not corpus_summary.get("pregame_corpus_ready"):
-        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     split_valid = False
     raw_metrics: dict[str, float] | None = None
@@ -2006,15 +2004,8 @@ def run_nba_team_event_certification_replay(
     if not corpus_summary["artifact_corpus_hash_bound"] or not corpus_summary["artifact_training_code_sha_present"]:
         if "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" not in blockers:
             blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
-    if (
-        not corpus_summary["event_start_timestamp_persisted"]
-        or not corpus_summary.get("event_start_independently_attested")
-        or not corpus_summary["official_settlement_attestation_persisted"]
-        or not source_raw_persisted
-        or not source_hash_recomputable
-    ):
-        if "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
+    if not pregame_corpus_ready and "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
+        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     status = (
         "REPLAY_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW"

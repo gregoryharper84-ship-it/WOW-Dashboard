@@ -922,6 +922,55 @@ def test_corpus_attestation_passes_only_with_independent_verified_receipts():
     assert report["can_execute"] is False
 
 
+def test_nba_replay_clears_source_provenance_hold_when_all_checks_pass(monkeypatch):
+    """Complete source, corpus and attestation evidence clears the hold."""
+    original = nba_replay_module._corpus_replay
+
+    def complete_source_flags(*args, **kwargs):
+        rows, summary, valid = original(*args, **kwargs)
+        summary.update({
+            "source_payload_raw_bytes_persisted": True,
+            "source_payload_hash_independently_recomputable": True,
+        })
+        return rows, summary, valid
+
+    monkeypatch.setattr(nba_replay_module, "_corpus_replay", complete_source_flags)
+    tables = _fixture()
+    training = tables["wow_nba_training_games"]
+    receipts = []
+    for row in training:
+        day = str(row["game_date"])[:10]
+        tip = f"{day}T20:00:00+00:00"
+        row.update({"scheduled_start_utc": tip, "settled": True})
+        receipts.append(_make_tipoff_receipt(row))
+        receipts.append(_make_settlement_receipt(row))
+    tables["wow_nba_training_attestation_receipts"] = receipts
+    artifact = tables["wow_basketball_team_event_model_artifacts"][0]
+    manifest = nba_replay_module.ordered_corpus_manifest_sha256(
+        tables["wow_nba_training_games"],
+        tables["wow_nba_pregame_feature_rows"],
+    )
+    artifact["training_dataset_hash"] = "a" * 64
+    artifact["training_code_sha"] = "b" * 64
+    artifact["ordered_corpus_manifest_sha256"] = manifest
+    artifact["artifact_payload"].update({
+        "training_dataset_hash": "a" * 64,
+        "training_code_sha": "b" * 64,
+    })
+
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    corpus = report["pregame_corpus"]
+    assert corpus["source_payload_raw_bytes_persisted"] is True
+    assert corpus["source_payload_hash_independently_recomputable"] is True
+    assert corpus["artifact_corpus_hash_bound"] is True
+    assert corpus["event_start_independently_attested"] is True
+    assert corpus["official_settlement_attestation_persisted"] is True
+    assert report["pregame_corpus_ready"] is True
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" not in report["blockers"]
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
 def test_corpus_attestation_holds_on_duplicate_or_mismatched_receipts():
     tables = _fixture()
     training = tables["wow_nba_training_games"]
