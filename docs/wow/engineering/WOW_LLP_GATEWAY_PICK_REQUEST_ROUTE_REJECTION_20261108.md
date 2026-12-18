@@ -105,7 +105,7 @@ The Supabase gateway's upstream target and the Render service origin therefore a
 
 ## Correct remediation boundary
 
-1. Inspect the **WOW Betting Engine** GPT in GPT Builder. Its single Action group must use the Render server `https://wow-governed-probability-engine.onrender.com` and the current 29-operation `openapi.wow-betting-engine.v17.yaml`.
+1. Inspect the **WOW Betting Engine** GPT in GPT Builder. Its single Action group must use the Render server `https://wow-governed-probability-engine.onrender.com` and the current 31-operation `openapi.wow-betting-engine.v17.yaml`.
 2. If the WOW GPT Action group currently points to the Supabase LLP gateway, replace that group's schema/server with the canonical WOW Render schema. If it already points to Render, do not change it.
 3. Preserve the existing API Key → Bearer authentication using the already-configured `WOW_ACTION_API_KEY`. Do not paste, export, rotate, or expose the secret in chat, repository files, or logs.
 4. Keep the **LLP Team Betting Engine** on its separate 17-operation `openapi.llp-team-engine.v17.yaml` contract and Supabase gateway origin.
