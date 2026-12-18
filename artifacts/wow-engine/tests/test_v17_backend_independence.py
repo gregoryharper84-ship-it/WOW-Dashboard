@@ -40,7 +40,6 @@ class _Query:
         self.mode = "select"
         self.payload = None
         self.filters = {}
-        self.limit_n = None
 
     def select(self, *_args, **_kwargs):
         self.mode = "select"
@@ -48,13 +47,6 @@ class _Query:
 
     def eq(self, key, value):
         self.filters[key] = value
-        return self
-
-    def order(self, *_args, **_kwargs):
-        return self
-
-    def limit(self, value):
-        self.limit_n = int(value)
         return self
 
     def upsert(self, payload, **_kwargs):
@@ -72,14 +64,13 @@ class _Query:
             raise TimeoutError("forced persistence outage")
         rows = self.db.tables.setdefault(self.table, [])
         if self.mode == "select":
-            data = [
-                dict(row)
-                for row in rows
-                if all(row.get(key) == value for key, value in self.filters.items())
-            ]
-            if self.limit_n is not None:
-                data = data[: self.limit_n]
-            return SimpleNamespace(data=data)
+            return SimpleNamespace(
+                data=[
+                    dict(row)
+                    for row in rows
+                    if all(row.get(key) == value for key, value in self.filters.items())
+                ]
+            )
         if self.mode == "update":
             matched = [
                 row
@@ -246,9 +237,16 @@ def test_parallel_compact_scoring_preserves_typed_persistence_failure(monkeypatc
 
     def base_handler(batch):
         row = batch.rows[0]
-        raise state.PickRequestStatePersistenceError(
-            operation="WORKER_STATE_PERSIST",
-            row_key=str(row.row_key),
+        db.fail_table = state.ROW_TABLE
+        state.record_inputs_ready(
+            row,
+            {
+                "event_id": row.event_id,
+                "sport": row.sport,
+                "player": row.player,
+                "captured_at": _future_iso(),
+                "source_timestamps": {},
+            },
         )
 
     app = _parallel_state_app(db=db, base_handler=base_handler, monkeypatch=monkeypatch)
@@ -265,7 +263,8 @@ def test_parallel_compact_scoring_preserves_typed_persistence_failure(monkeypatc
     detail = response.json()["detail"]
     assert detail["code"] == "RECEIPT_SERVICE_UNREACHABLE"
     assert detail["failure_domain"] == "RECEIPT_SERVICE_UNREACHABLE"
-    assert detail["operation"] == "WORKER_STATE_PERSIST"
+    assert detail["operation"] == "ADVANCE_IDENTITY_VERIFIED"
+    assert detail["row_key"] in {"board-row-1", "board-row-2"}
     assert detail["probability_publishable"] is False
     assert detail["rank_eligible"] is False
     assert detail["can_execute"] is False
@@ -690,6 +689,47 @@ def test_durable_queue_retry_budget_is_bounded_and_leases_are_reclaimable(monkey
     assert "j.status in ('queued','retry_wait','running')" in sql
     assert "j.lease_expires_at <= now()" in sql
     assert "j.next_attempt_at <= now()" in sql
+
+
+def test_observability_logs_hook_install_failure_and_keeps_fail_open_contract(
+    monkeypatch, caplog
+):
+    import logging
+
+    import v17_observability as observability
+
+    monkeypatch.delenv("SENTRY_DSN", raising=False)
+
+    real_install = observability.install_pick_request_state_hooks
+
+    def fail_hook_install():
+        raise RuntimeError("forced hook install failure")
+
+    monkeypatch.setattr(
+        observability, "install_pick_request_state_hooks", fail_hook_install
+    )
+    try:
+        with caplog.at_level(logging.ERROR, logger="wow.v17.observability"):
+            result = observability.initialize_observability()
+    finally:
+        real_install()
+
+    assert result == {
+        "status": "DISABLED_NOT_CONFIGURED",
+        "provider": "SENTRY",
+        "can_execute": False,
+    }
+    records = [
+        record for record in caplog.records if record.name == "wow.v17.observability"
+    ]
+    assert any(
+        "WOW_V17_OBSERVABILITY_HOOK_INSTALL_FAILED can_execute=false" in record.getMessage()
+        for record in records
+    )
+    assert any(
+        record.exc_info and "forced hook install failure" in str(record.exc_info[1])
+        for record in records
+    )
 
 
 # ---------------------------------------------------------------------------
