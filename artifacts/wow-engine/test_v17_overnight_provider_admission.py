@@ -39,6 +39,7 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
         python = bin_dir / "python"
         python.write_text(
             "#!/bin/sh\n"
+            "case \"$*\" in *engineering_provider_routing.py*) exec /usr/bin/python3 \"$@\" ;; esac\n"
             "if [ \"$1\" = -c ]; then printf '%s\\n' \"${TEST_AGE_MINUTES:-5}\"; exit 0; fi\n"
             "if [ \"$1\" = - ]; then printf '%s\\n' \"${TEST_GEMINI_AGE:-2000}\"; exit 0; fi\n"
             "case \"$*\" in\n"
