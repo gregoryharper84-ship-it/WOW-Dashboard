@@ -404,3 +404,20 @@ def test_idle_claim_backoff_resets_after_claimed_job(monkeypatch):
 
     assert waits == [2.0, 4.0, 2.0]
     assert processed == ["job-1", "job-2"]
+
+
+def test_idle_claim_latency_cap_and_hourly_rpc_reduction():
+    """Worst-case idle claim latency is capped at 30s and cuts idle RPCs by >93%."""
+    waits_100 = [queue._idle_wait_seconds(n) for n in range(1, 101)]
+    assert max(waits_100) == 30.0
+    assert all(w <= queue.MAX_IDLE_POLL_SECONDS for w in waits_100)
+
+    elapsed = 0.0
+    claims_in_hour = 0
+    while elapsed < 3600.0:
+        claims_in_hour += 1
+        elapsed += queue._idle_wait_seconds(claims_in_hour)
+    baseline_claims_in_hour = int(3600.0 / queue.POLL_SECONDS)  # 1800 at 2.0s
+    reduction_pct = (1.0 - claims_in_hour / baseline_claims_in_hour) * 100.0
+    assert claims_in_hour == 123
+    assert reduction_pct > 93.0

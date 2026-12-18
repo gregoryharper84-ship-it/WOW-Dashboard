@@ -106,7 +106,7 @@ def test_source_snapshot_replay_sql_omits_observed_at_and_guards_unchanged_updat
     assert "insert into wow_scout.source_snapshots" in lowered
     assert "on conflict (snapshot_id) do update set" in lowered
     update_clause = lowered.split("on conflict (snapshot_id) do update set", 1)[1].split(" where ", 1)[0]
-    assert "observed_at" not in update_clause
+    assert "observed_at=greatest(wow_scout.source_snapshots.observed_at, excluded.observed_at)" in update_clause
     where_clause = lowered.split(" where ", 1)[1]
     assert "observed_at" not in where_clause
     for condition in (
@@ -245,7 +245,7 @@ def test_source_snapshot_upsert_postgres_handles_null_fields_and_changed_updates
         assert code_row["source_status"] == "BLOCKED"
         assert code_row["source_code"] == "SOURCE_FETCH_OK"
         assert code_row["source_http_status"] is None
-        _assert_observed_at(code_row, 6)
+        _assert_observed_at(code_row, 8)
         assert code_row["xmin"] != before["xmin"]
 
         changed = _result(provider, "2026-09-12T09:00:00Z", status=200, code="SOURCE_FETCH_OK")
@@ -254,7 +254,7 @@ def test_source_snapshot_upsert_postgres_handles_null_fields_and_changed_updates
         assert changed_row["source_status"] == "OK"
         assert changed_row["source_code"] == "SOURCE_FETCH_OK"
         assert changed_row["source_http_status"] == 200
-        _assert_observed_at(changed_row, 6)
+        _assert_observed_at(changed_row, 9)
         assert changed_row["xmin"] != code_row["xmin"]
 
         back_to_null = _result(provider, "2026-09-12T10:00:00Z", ok=False)
@@ -263,5 +263,89 @@ def test_source_snapshot_upsert_postgres_handles_null_fields_and_changed_updates
         assert final_row["source_status"] == "BLOCKED"
         assert final_row["source_code"] is None
         assert final_row["source_http_status"] is None
-        _assert_observed_at(final_row, 6)
+        _assert_observed_at(final_row, 10)
         assert final_row["xmin"] != changed_row["xmin"]
+
+
+@requires_postgres
+def test_source_snapshot_blocked_to_ok_transition_read_path_chronology_and_freshness(snapshot_pg):
+    """Review 7832519107: BLOCKED->OK (and reverse) advances observed_at monotonically.
+
+    A post-cutoff BLOCKED->OK transition must not retroactively look pre-cutoff,
+    must satisfy post-transition freshness reads, and an out-of-order replay
+    must never move observed_at backwards.
+    """
+    dsn, provider = snapshot_pg
+    cutoff = "2026-09-12T08:30:00Z"
+    pre_cutoff_blocked = _result(
+        provider, "2026-09-12T06:00:00Z", ok=False, data=[], status=504, code="UPSTREAM_TIMEOUT"
+    )
+    snapshot_id = snapshot_store.persist_source_result(pre_cutoff_blocked)["snapshot_id"]
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        # Post-cutoff BLOCKED -> OK recovery with identical empty payload hash.
+        post_cutoff_ok = _result(
+            provider, "2026-09-12T09:00:00Z", ok=True, data=[], status=200, code="SOURCE_FETCH_OK"
+        )
+        assert snapshot_store.persist_source_result(post_cutoff_ok)["snapshot_id"] == snapshot_id
+
+        with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+            # Read-path cutoff query: post-cutoff OK must NOT appear as <= cutoff.
+            cur.execute(
+                """
+                select snapshot_id, observed_at, source_status
+                  from wow_scout.source_snapshots
+                 where provider = %s
+                   and sport_key = 'americanfootball_nfl'
+                   and source_status = 'OK'
+                   and observed_at <= %s::timestamptz
+                """,
+                (provider, cutoff),
+            )
+            assert cur.fetchall() == []
+
+            # Read-path freshness query: post-cutoff OK IS fresh (>= cutoff).
+            cur.execute(
+                """
+                select snapshot_id, observed_at, source_status
+                  from wow_scout.source_snapshots
+                 where provider = %s
+                   and sport_key = 'americanfootball_nfl'
+                   and source_status = 'OK'
+                   and observed_at >= %s::timestamptz
+                 order by observed_at desc
+                """,
+                (provider, cutoff),
+            )
+            fresh_rows = cur.fetchall()
+            assert len(fresh_rows) == 1
+            assert fresh_rows[0]["snapshot_id"] == snapshot_id
+            _assert_observed_at(fresh_rows[0], 9)
+
+        # Identical OK replay at 10:00Z remains a zero-write no-op (xmin unchanged, observed_at=09:00Z).
+        ok_before = _snapshot_row(conn, snapshot_id)
+        identical_ok_replay = _result(
+            provider, "2026-09-12T10:00:00Z", ok=True, data=[], status=200, code="SOURCE_FETCH_OK"
+        )
+        snapshot_store.persist_source_result(identical_ok_replay)
+        ok_after = _snapshot_row(conn, snapshot_id)
+        assert ok_after["xmin"] == ok_before["xmin"]
+        _assert_observed_at(ok_after, 9)
+
+        # Reverse transition OK -> BLOCKED at 11:00Z advances observed_at to 11:00Z.
+        later_blocked = _result(
+            provider, "2026-09-12T11:00:00Z", ok=False, data=[], status=503, code="UPSTREAM_UNAVAILABLE"
+        )
+        snapshot_store.persist_source_result(later_blocked)
+        blocked_row = _snapshot_row(conn, snapshot_id)
+        assert blocked_row["source_status"] == "BLOCKED"
+        _assert_observed_at(blocked_row, 11)
+
+        # Out-of-order transition with an older timestamp (07:00Z) never moves observed_at backwards.
+        out_of_order_ok = _result(
+            provider, "2026-09-12T07:00:00Z", ok=True, data=[], status=200, code="SOURCE_FETCH_OK"
+        )
+        snapshot_store.persist_source_result(out_of_order_ok)
+        mono_row = _snapshot_row(conn, snapshot_id)
+        assert mono_row["source_status"] == "OK"
+        _assert_observed_at(mono_row, 11)
