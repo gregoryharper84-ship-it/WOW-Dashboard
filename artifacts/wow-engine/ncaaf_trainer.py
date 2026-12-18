@@ -54,6 +54,7 @@ class TrainingRow:
     feature_as_of: str
     home_won: bool
     features: Mapping[str, float]
+    official_event_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -115,9 +116,25 @@ def _as_matrix(rows: Sequence[TrainingRow]) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(matrix, dtype=float), np.asarray(labels, dtype=int)
 
 
+def _assert_no_event_overlap(rows: Sequence[TrainingRow]) -> None:
+    """Reject the same official event appearing more than once in a corpus."""
+    seen: set[str] = set()
+    for row in rows:
+        event_id = str(row.official_event_id or "").strip()
+        if not event_id:
+            continue
+        if event_id in seen:
+            raise NCAAFTrainingError(
+                "NCAAF_TRAINING_EVENT_OVERLAP_DETECTED",
+                f"Official event {event_id!r} appears more than once in the training corpus.",
+            )
+        seen.add(event_id)
+
+
 def _dataset_hash(rows: Sequence[TrainingRow]) -> str:
     serializable = [
         {
+            "official_event_id": str(row.official_event_id or ""),
             "event_start_time": row.event_start_time,
             "feature_as_of": row.feature_as_of,
             "home_won": row.home_won,
@@ -150,6 +167,7 @@ def train_candidate(
             "NCAAF_TRAINING_ROWS_NOT_CHRONOLOGICAL",
             "Training rows must be provided in ascending event_start_time order.",
         )
+    _assert_no_event_overlap(ordered)
     X, y = _as_matrix(ordered)
 
     split = int(round(len(rows) * (1.0 - validation_fraction)))

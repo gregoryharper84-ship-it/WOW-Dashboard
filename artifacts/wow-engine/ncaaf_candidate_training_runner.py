@@ -88,6 +88,7 @@ def load_training_rows(client: Any) -> tuple[list[TrainingRow], list[dict[str, A
             feature_as_of=feature_as_of,
             home_won=bool(game.get("home_won")),
             features=transformed,
+            official_event_id=str(game.get("official_event_id") or "") or None,
         ))
         metadata.append({
             "official_event_id": str(game.get("official_event_id")),
@@ -137,6 +138,12 @@ def train_and_persist_candidate(client: Any, *, training_code_sha: str) -> dict[
         "raw_test_log_loss": candidate.metrics.raw_test_log_loss,
         "calibrated_test_log_loss": candidate.metrics.calibrated_test_log_loss,
         "baseline_test_log_loss": candidate.metrics.baseline_test_log_loss,
+        "raw_test_calibration_bias": candidate.metrics.raw_test_calibration_bias,
+        "calibrated_test_calibration_bias": candidate.metrics.calibrated_test_calibration_bias,
+        "calibration_bias": candidate.metrics.calibration_bias,
+        "calibrated_test_lower_bound_mean": candidate.metrics.calibrated_test_lower_bound_mean,
+        "calibrated_test_lower_bound_reliability_gap": candidate.metrics.calibrated_test_lower_bound_reliability_gap,
+        "calibrated_test_lower_bound_ordering_violations": candidate.metrics.calibrated_test_lower_bound_ordering_violations,
         "research_screen_pass": candidate_clears_research_screen(candidate),
         "split_policy": "CHRONOLOGICAL_60_20_20",
         "untouched_test": True,
