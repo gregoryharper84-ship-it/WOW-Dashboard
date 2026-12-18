@@ -1,7 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
-import { V17_OPERATIONS, V17_TOOLS } from "./v17_contract.js";
+import { V17_HEALTH_TOOL_NAME, V17_OPERATIONS, V17_TOOLS } from "./v17_contract.js";
 import { errorPayload, invokeV17Operation } from "./v17_backend.js";
 
 function resultEnvelope(payload, isError = false) {
@@ -12,8 +12,14 @@ function resultEnvelope(payload, isError = false) {
   };
 }
 
-export function getV17VisibleTools({ healthOnly = false } = {}) {
-  return healthOnly ? V17_TOOLS.filter((entry) => entry.name === "getWowV17BackendHealth") : V17_TOOLS;
+export function getV17VisibleTools({ healthOnly = false, allowedTools = null } = {}) {
+  if (allowedTools) {
+    const allowed = new Set(allowedTools);
+    const visible = V17_TOOLS.filter((entry) => allowed.has(entry.name));
+    if (visible.length !== allowed.size) throw new Error("MCP_VISIBLE_TOOL_UNKNOWN");
+    return visible;
+  }
+  return healthOnly ? V17_TOOLS.filter((entry) => entry.name === V17_HEALTH_TOOL_NAME) : V17_TOOLS;
 }
 
 export function createV17McpServer(options = {}) {

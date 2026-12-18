@@ -110,6 +110,19 @@ WOW_MCP_SHARED_TOKEN='acceptance-token' \
 pnpm --filter @workspace/mcp-server v17:http
 ```
 
+### Stage 3 owner-scoped scoring (source proposal)
+
+Stage 3 adds an explicit owner-only scoring surface without disabling the
+global health-only restriction: `WOW_MCP_HEALTH_ONLY=1` remains required and
+`WOW_MCP_OAUTH_OWNER_SCORING=1` opts the owner into exactly
+`getWowV17BackendHealth`, `scoreWowPickRequest`, and
+`lookupWowV17PredictionReceipts`. It reuses the existing 16-tool MCP operation
+map (mapped to the 31-operation WOW contract) and scopes
+`wow.predictions.score` / `wow.predictions.read`. A restricted
+`wow.runtime.read` grant still sees only `getWowV17BackendHealth`. The actual
+plugin registration, authorization boundary, and review-only SQL hook are
+documented in `V17_STAGE3_SCORING_CONNECTIVITY.md`.
+
 Endpoints:
 
 - `GET /healthz` - gateway health only; never exposes secret values
