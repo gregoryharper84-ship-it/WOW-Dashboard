@@ -1571,6 +1571,54 @@ def test_nba_replay_end_to_end_raw_store_sets_flags_and_archives_alone_do_not(mo
     assert raw_only["can_execute"] is False
 
 
+def test_nba_replay_clears_source_provenance_hold_when_all_checks_pass(monkeypatch):
+    """All raw, scope, corpus and attestation checks pass -> blocker clears."""
+    monkeypatch.delenv("WOW_NBA_RAW_SOURCE_STORAGE_ENABLED", raising=False)
+    ctx = _raw_replay_context()
+    tables = ctx.tables
+    tables["wow_nba_team_event_source_payload_archives"] = []
+    tables[RAW_SNAPSHOT_TABLE] = ctx.snapshots
+    tables[RAW_BINDING_TABLE] = ctx.bindings
+    receipts = []
+    for row in ctx.normalized:
+        tipoff = nba_replay_module._aware_timestamp(row["scheduled_start_utc"])
+        receipts.append(
+            _make_tipoff_receipt(
+                row, retrieved_at=(tipoff - timedelta(hours=1)).isoformat()
+            )
+        )
+        receipts.append(
+            _make_settlement_receipt(
+                row, attested_at=(tipoff + timedelta(hours=3)).isoformat()
+            )
+        )
+    tables["wow_nba_training_attestation_receipts"] = receipts
+    artifact = tables["wow_basketball_team_event_model_artifacts"][0]
+    manifest = nba_replay_module.ordered_corpus_manifest_sha256(
+        tables["wow_nba_training_games"],
+        tables["wow_nba_pregame_feature_rows"],
+    )
+    artifact["training_dataset_hash"] = "a" * 64
+    artifact["training_code_sha"] = "b" * 64
+    artifact["ordered_corpus_manifest_sha256"] = manifest
+    artifact["artifact_payload"].update({
+        "training_dataset_hash": "a" * 64,
+        "training_code_sha": "b" * 64,
+    })
+
+    report = run_nba_team_event_certification_replay(ctx.db)
+    corpus = report["pregame_corpus"]
+    assert corpus["source_payload_raw_bytes_persisted"] is True
+    assert corpus["source_payload_hash_independently_recomputable"] is True
+    assert corpus["artifact_corpus_hash_bound"] is True
+    assert corpus["event_start_independently_attested"] is True
+    assert corpus["official_settlement_attestation_persisted"] is True
+    assert report["pregame_corpus_ready"] is True
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" not in report["blockers"]
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
 def test_nba_replay_raw_scope_ignores_older_unbound_history_but_blocks_scoped_gaps(monkeypatch):
     """Older unbound seasons do not block; unbound rows inside scope still fail."""
     monkeypatch.delenv("WOW_NBA_RAW_SOURCE_STORAGE_ENABLED", raising=False)

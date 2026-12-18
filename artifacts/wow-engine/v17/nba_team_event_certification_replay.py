@@ -1460,7 +1460,6 @@ def _corpus_replay(
     source_payload_archive_inventory_status: str | None = None,
     raw_source_evidence: Mapping[str, Any] | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
-    blockers: list[str] = []
     games_by_id: dict[str, dict[str, Any]] = {}
     training_games: list[TrainingGame] = []
     providers: set[str] = set()
@@ -1488,7 +1487,6 @@ def _corpus_replay(
     for raw in games_raw:
         game_id = str(raw.get("game_id") or "").strip()
         if not game_id or game_id in games_by_id:
-            blockers.append("CANDIDATE_PARTITIONS_INVALID")
             continue
         games_by_id[game_id] = raw
         if _aware_timestamp(raw.get("scheduled_start_utc")) is not None:
@@ -1497,7 +1495,6 @@ def _corpus_replay(
             training_games.append(_training_game(raw))
         except (TypeError, ValueError, OverflowError):
             source_provenance_fields_valid = False
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
             continue
 
         provider = _manifest_token(raw, "source_provider").strip()
@@ -1509,7 +1506,6 @@ def _corpus_replay(
             endpoints.add(endpoint)
         if not provider or not endpoint or retrieved_at is None or not _is_sha256(raw.get("source_payload_sha256")):
             source_provenance_fields_valid = False
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     generated = build_pregame_features(training_games, SPORT)
     generated_by_id = {row.game_id: row for row in generated}
@@ -1520,14 +1516,12 @@ def _corpus_replay(
     for raw in features_raw:
         game_id = str(raw.get("game_id") or "").strip()
         if not game_id or game_id in persisted_by_id:
-            blockers.append("CANDIDATE_PARTITIONS_INVALID")
             feature_hashes_valid = False
             continue
         persisted_by_id[game_id] = raw
         game = games_by_id.get(game_id)
         payload = raw.get("feature_payload")
         if game is None or not isinstance(payload, Mapping):
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
             feature_hashes_valid = False
             continue
 
@@ -1560,7 +1554,6 @@ def _corpus_replay(
             and as_of.date() == game_date
         )
         if not valid_payload:
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
             feature_hashes_valid = False
             continue
 
@@ -1580,7 +1573,6 @@ def _corpus_replay(
                 break
             numeric_values.append(number)
         if len(numeric_values) != len(FEATURE_NAMES):
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
             feature_hashes_valid = False
             continue
 
@@ -1589,7 +1581,6 @@ def _corpus_replay(
         except (TypeError, ValueError):
             computed_feature_hash = ""
         if not _is_sha256(raw.get("feature_payload_sha256")) or computed_feature_hash != _manifest_token(raw, "feature_payload_sha256").lower():
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
             feature_hashes_valid = False
 
         date_bound_rows += 1
@@ -1597,7 +1588,6 @@ def _corpus_replay(
     generated_ids = set(generated_by_id)
     persisted_ids = set(persisted_by_id)
     if generated_ids != persisted_ids:
-        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
         feature_hashes_valid = False
 
     replay_rows: list[FeatureRow] = []
@@ -1625,7 +1615,6 @@ def _corpus_replay(
             matches = False
             actual_values = ()
         if not matches:
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
             feature_hashes_valid = False
             continue
         replay_rows.append(expected)
@@ -1781,8 +1770,6 @@ def _corpus_replay(
         "pregame_corpus_ready": False,
         "can_execute": False,
     }
-    if not event_start_present or not event_start_independently_attested or not official_settlement_attested:
-        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
     return replay_rows, summary, corpus_integrity_valid
 
 
@@ -2370,8 +2357,6 @@ def run_nba_team_event_certification_replay(
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
-    if not corpus_integrity_valid or not corpus_summary.get("pregame_corpus_ready"):
-        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     split_valid = False
     raw_metrics: dict[str, float] | None = None
@@ -2578,9 +2563,8 @@ def run_nba_team_event_certification_replay(
             for code in persisted_manifest_blockers:
                 if code not in blockers:
                     blockers.append(code)
-    # Both raw-byte persistence and independent hash recomputability are required.
-    # Match #3200's fail-closed guard: never treat one flag without the other as
-    # provenance, and never invent True for either without raw-byte evidence.
+    # Both raw-byte persistence and independent hash recomputability are
+    # required, matching #3200's fail-closed guard.
     source_raw_persisted = bool(
         corpus_summary.get("source_payload_raw_bytes_persisted")
     )
@@ -2608,15 +2592,8 @@ def run_nba_team_event_certification_replay(
     if not corpus_summary["artifact_corpus_hash_bound"] or not corpus_summary["artifact_training_code_sha_present"]:
         if "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" not in blockers:
             blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
-    if (
-        not corpus_summary["event_start_timestamp_persisted"]
-        or not corpus_summary.get("event_start_independently_attested")
-        or not corpus_summary["official_settlement_attestation_persisted"]
-        or not source_raw_persisted
-        or not source_hash_recomputable
-    ):
-        if "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
+    if not pregame_corpus_ready and "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
+        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     status = (
         "REPLAY_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW"
