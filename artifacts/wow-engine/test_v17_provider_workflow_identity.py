@@ -40,7 +40,11 @@ class ProviderWorkflowIdentityTests(unittest.TestCase):
             gh.chmod(0o755)
             python = bin_dir / "python"
             classification = json.dumps({"code":code, "failover_eligible":eligible})
-            python.write_text("#!/bin/sh\nprintf '%s\\n' '" + classification + "'\n")
+            python.write_text(
+                "#!/bin/sh\n"
+                "case \"$*\" in *engineering_provider_routing.py*) exec /usr/bin/python3 \"$@\" ;; esac\n"
+                "printf '%s\\n' '" + classification + "'\n"
+            )
             python.chmod(0o755)
             output = root / "outputs"
             output.touch()
