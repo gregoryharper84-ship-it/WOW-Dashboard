@@ -96,8 +96,13 @@ Local commands from `artifacts/wow-engine`:
   test_ncaaf_static_calibrator.py tests/test_v17_forward_capture_serving.py \
   tests/test_v17_ncaab_certificate_reader.py tests/test_v17_cross_lane_sirt_acceptance.py \
   tests/test_v17_scoring_stage_authority_regressions.py tests/test_v17_nba_current_pregame_scorer.py
-# Result: 318 passed
+# Result: 413 passed (includes the 396-test focused suite plus new regressions)
 ```
+
+Exact hosted Ruff selectors passed on all changed Python files:
+`ruff check --select E9,F63,F7,F82` → `All checks passed!`.
+`python -m compileall` passed on all changed Python files.
+The branch also includes merged `main` `58bae1abe971cccd80e24ed9a881e473bfff3afc` (PR #3246).
 
 Additional focused suites also passed: `tests/test_nba_personnel_hydration.py`,
 `tests/test_v17_multisport_team_event_bridges.py`, `tests/test_v17_all_sport_ml_discovery_parity.py`,
@@ -106,7 +111,7 @@ Additional focused suites also passed: `tests/test_nba_personnel_hydration.py`,
 
 `py_compile` passed for every modified Python module.
 
-## 6. Exact remaining blockers
+## 7. Exact remaining blockers
 
 - `WRITER_ADMISSION_NOT_OBTAINED_FREEBUFF_READ_ONLY_PROPOSAL_ONLY`
 - `PROTECTED_RELEASE_NOT_AUTHORIZED`
