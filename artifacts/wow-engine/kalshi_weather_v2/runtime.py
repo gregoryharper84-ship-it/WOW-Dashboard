@@ -7,6 +7,12 @@ from typing import Any, Mapping, Sequence
 from .contract_rule_acquisition import FrozenContractRulePackage, KalshiContractRuleAcquirer
 from .hourly_forecast_fusion import build_hourly_weather_evidence, source_snapshot_id
 from .hourly_index import KalshiWeatherIndexAdapter, WeatherIndexError
+from .station_registry import (
+    MIAMI_INDEX_MEMBER_IDS,
+    MiamiIndexIdentityError,
+    load_miami_station_registry,
+    validate_miami_index_point,
+)
 from .hourly_rule_semantics import ParsedHourlyTemperatureRule, parse_hourly_temperature_rule
 from .http_client import ReadOnlyJsonClient
 from .kalshi_market_data import KalshiPublicMarketAdapter
@@ -352,6 +358,41 @@ def settle_hourly_prediction(
     contract = model_payload.get("contract") if isinstance(model_payload, Mapping) else None
     if not isinstance(contract, Mapping):
         raise KalshiWeatherRuntimeError("PREDICTION_CONTRACT_PAYLOAD_INVALID", ("CONTRACT_MISSING",), status_code=409)
+    contract_location_code = str(contract.get("settlement_location_code") or "").strip().upper()
+    if contract_location_code == "KALSHI_WEATHER_INDEX:MIAMI":
+        if str(index_city or "").strip().lower() != "miami":
+            raise KalshiWeatherRuntimeError(
+                "KALSHI_WEATHER_SETTLEMENT_CITY_MISMATCH",
+                ("MIAMI_CONTRACT_REQUIRES_MIAMI_INDEX",),
+                status_code=409,
+            )
+        expected_members = MIAMI_INDEX_MEMBER_IDS
+        if (
+            contract.get("settlement_authority") != "KALSHI"
+            or contract.get("settlement_source_family") != "KALSHI_WEATHER_INDEX"
+            or contract.get("settlement_product_id") != "MIAWINDEX"
+            or "MIAWINDEX.PDF" not in str(contract.get("contract_terms_url") or "").upper()
+            or "SYNOPTICDATA.COM" not in str(contract.get("settlement_source_url") or "").upper()
+            or contract.get("upstream_data_provider") != "SYNOPTIC_DATA"
+            or contract.get("settlement_source") != "Synoptic Data"
+            or contract.get("settlement_location_code") != "KALSHI_WEATHER_INDEX:MIAMI"
+            or tuple(contract.get("settlement_member_station_ids") or ()) != expected_members
+            or contract.get("settlement_observation_timestamp_convention")
+                != "LAST_OFFICIAL_MINUTE_END_AT_OR_BEFORE_HOUR"
+            or int(contract.get("settlement_publication_delay_minutes") or 0) != 5
+        ):
+            raise KalshiWeatherRuntimeError(
+                "KALSHI_WEATHER_SETTLEMENT_IDENTITY_UNVERIFIED",
+                ("MIAMI_CONTRACT_AUTHORITY_SOURCE_OR_MEMBER_SET_MISMATCH",),
+                status_code=409,
+            )
+    elif str(index_city or "").strip().lower() == "miami":
+        raise KalshiWeatherRuntimeError(
+            "KALSHI_WEATHER_SETTLEMENT_IDENTITY_UNVERIFIED",
+            ("MIAMI_INDEX_CONTRACT_IDENTITY_MISSING",),
+            status_code=409,
+        )
+
     observation_window = str(contract.get("observation_window") or "")
     prefix = "POINT_IN_TIME:"
     if not observation_window.startswith(prefix):
@@ -373,11 +414,37 @@ def settle_hourly_prediction(
         if owned_http:
             http_client.close()
 
+    if str(snapshot.city or "").strip().lower() != str(index_city or "").strip().lower():
+        raise KalshiWeatherRuntimeError(
+            "KALSHI_WEATHER_SETTLEMENT_CITY_MISMATCH",
+            ("INDEX_SNAPSHOT_CITY_DOES_NOT_MATCH_CONTRACT",),
+            status_code=409,
+        )
+
     points = [point for point in snapshot.points if point.timestamp_ms == target_ms]
     if len(points) != 1:
         raise KalshiWeatherRuntimeError("SETTLEMENT_POINT_UNAVAILABLE", (f"TARGET_MS:{target_ms}",), status_code=409)
     point = points[0]
-    if point.status != "normal" or point.value_f is None:
+    miami_identity = None
+    if str(snapshot.city or "").strip().lower() == "miami":
+        try:
+            station_registry = load_miami_station_registry(
+                client,
+                as_of=target,
+            )
+            miami_identity = validate_miami_index_point(
+                point,
+                station_registry=station_registry,
+            )
+        except MiamiIndexIdentityError as exc:
+            raise KalshiWeatherRuntimeError(
+                exc.code,
+                tuple(exc.blockers),
+                status_code=409,
+            ) from exc
+
+    allowed_statuses = {"normal", "degraded"} if miami_identity else {"normal"}
+    if point.status not in allowed_statuses or point.value_f is None:
         raise KalshiWeatherRuntimeError(
             "SETTLEMENT_POINT_NOT_FINAL_QUALITY",
             (f"STATUS:{point.status}",),
@@ -415,6 +482,30 @@ def settle_hourly_prediction(
                 "receipt_basis": point.receipt_basis,
             },
             "raw_index_snapshot": dict(snapshot.raw),
+            "settlement_identity": (
+                {
+                    "authority": miami_identity.settlement_authority,
+                    "source_family": miami_identity.settlement_source_family,
+                    "product_id": miami_identity.product_id,
+                    "city": miami_identity.city,
+                    "member_station_ids": list(miami_identity.member_station_ids),
+                    "member_count": miami_identity.member_count,
+                    "weight_coverage": miami_identity.weight_coverage,
+                    "index_status": miami_identity.status,
+                    "index_configuration_version": snapshot.config_version,
+                    "observation_timestamp_convention": contract.get(
+                        "settlement_observation_timestamp_convention"
+                    ),
+                    "publication_delay_minutes": contract.get(
+                        "settlement_publication_delay_minutes"
+                    ),
+                }
+                if miami_identity
+                else None
+            ),
+            "contract_named_upstream_provider": contract.get("upstream_data_provider"),
+            "contract_terms_url": contract.get("contract_terms_url"),
+            "settlement_source_url": contract.get("settlement_source_url"),
             "can_execute": False,
         },
         p_yes=prediction.get("p_yes"),
