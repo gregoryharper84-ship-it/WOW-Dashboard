@@ -106,9 +106,10 @@ def test_source_snapshot_replay_sql_omits_observed_at_and_guards_unchanged_updat
     assert "insert into wow_scout.source_snapshots" in lowered
     assert "on conflict (snapshot_id) do update set" in lowered
     update_clause = lowered.split("on conflict (snapshot_id) do update set", 1)[1].split(" where ", 1)[0]
-    assert "observed_at=greatest(wow_scout.source_snapshots.observed_at, excluded.observed_at)" in update_clause
+    assert "observed_at=excluded.observed_at" in update_clause
     where_clause = lowered.split(" where ", 1)[1]
-    assert "observed_at" not in where_clause
+    assert "excluded.observed_at >= wow_scout.source_snapshots.observed_at and (" in where_clause
+    assert "observed_at is distinct from" not in where_clause
     for condition in (
         "source_status is distinct from excluded.source_status",
         "source_code is distinct from excluded.source_code",
@@ -341,11 +342,47 @@ def test_source_snapshot_blocked_to_ok_transition_read_path_chronology_and_fresh
         assert blocked_row["source_status"] == "BLOCKED"
         _assert_observed_at(blocked_row, 11)
 
-        # Out-of-order transition with an older timestamp (07:00Z) never moves observed_at backwards.
+        # Out-of-order late-arriving older OK (07:00Z) must NOT overwrite newer BLOCKED (11:00Z):
+        # preserves newer state+time together as a zero-write no-op (review 7849810535).
         out_of_order_ok = _result(
             provider, "2026-09-12T07:00:00Z", ok=True, data=[], status=200, code="SOURCE_FETCH_OK"
         )
         snapshot_store.persist_source_result(out_of_order_ok)
         mono_row = _snapshot_row(conn, snapshot_id)
-        assert mono_row["source_status"] == "OK"
+        assert mono_row["source_status"] == "BLOCKED"
+        assert mono_row["source_code"] == "UPSTREAM_UNAVAILABLE"
+        assert mono_row["source_http_status"] == 503
+        assert mono_row["xmin"] == blocked_row["xmin"]
         _assert_observed_at(mono_row, 11)
+
+        # Equal-timestamp conflict (11:00Z BLOCKED -> 11:00Z OK) explicitly supersedes
+        # (last-writer-wins at equal observed_at), while identical replay stays zero-write.
+        same_ts_ok = _result(
+            provider, "2026-09-12T11:00:00Z", ok=True, data=[], status=200, code="SOURCE_FETCH_OK"
+        )
+        snapshot_store.persist_source_result(same_ts_ok)
+        eq_row = _snapshot_row(conn, snapshot_id)
+        assert eq_row["source_status"] == "OK"
+        assert eq_row["source_code"] == "SOURCE_FETCH_OK"
+        assert eq_row["source_http_status"] == 200
+        assert eq_row["xmin"] != blocked_row["xmin"]
+        _assert_observed_at(eq_row, 11)
+
+        # Identical replay at equal timestamp remains a zero-write no-op.
+        snapshot_store.persist_source_result(same_ts_ok)
+        eq_replay = _snapshot_row(conn, snapshot_id)
+        assert eq_replay["xmin"] == eq_row["xmin"]
+        _assert_observed_at(eq_replay, 11)
+
+        # Reverse out-of-order direction: late-arriving older BLOCKED (08:00Z) must NOT
+        # overwrite newer OK (11:00Z) — preserves newer state+time with zero write.
+        out_of_order_blocked = _result(
+            provider, "2026-09-12T08:00:00Z", ok=False, data=[], status=503, code="UPSTREAM_UNAVAILABLE"
+        )
+        snapshot_store.persist_source_result(out_of_order_blocked)
+        rev_row = _snapshot_row(conn, snapshot_id)
+        assert rev_row["source_status"] == "OK"
+        assert rev_row["source_code"] == "SOURCE_FETCH_OK"
+        assert rev_row["source_http_status"] == 200
+        assert rev_row["xmin"] == eq_row["xmin"]
+        _assert_observed_at(rev_row, 11)

@@ -421,3 +421,42 @@ def test_idle_claim_latency_cap_and_hourly_rpc_reduction():
     reduction_pct = (1.0 - claims_in_hour / baseline_claims_in_hour) * 100.0
     assert claims_in_hour == 123
     assert reduction_pct > 93.0
+
+
+def test_backlog_drains_without_idle_delay_after_wakeup(monkeypatch):
+    """Under a queued backlog, backoff resets immediately and adds zero wait between jobs."""
+    stop = asyncio.Event()
+    waits = []
+    backlog = [{"job_id": f"backlog-{i}"} for i in range(1, 6)]
+    claims = iter([None, None, None, None, None, *backlog])
+    processed = []
+
+    async def fake_wait(stop_event, timeout):
+        waits.append(timeout)
+
+    def fake_claim(db, worker_id):
+        return next(claims)
+
+    def fake_process(db, job, **kwargs):
+        processed.append(job["job_id"])
+        if job["job_id"] == "backlog-5":
+            stop.set()
+        return {"current_state": "MODEL_EVALUATED", "can_execute": False}
+
+    monkeypatch.setattr(queue, "_wait_for_next_claim", fake_wait)
+    monkeypatch.setattr(queue, "_claim", fake_claim)
+    monkeypatch.setattr(queue, "process_claimed_job", fake_process)
+    monkeypatch.setattr(queue, "_release_process_memory", lambda: None)
+
+    asyncio.run(queue.worker_loop(
+        db_client_fn=lambda: object(),
+        prop_score_fn=lambda *args, **kwargs: {},
+        team_score_fn=lambda *args, **kwargs: {},
+        worker_id="worker-backlog-test",
+        stop_event=stop,
+    ))
+
+    # 5 empty claims ramp to the 30s cap; once the backlog arrives, all 5 jobs
+    # drain back-to-back with zero idle waits between them.
+    assert waits == [2.0, 4.0, 8.0, 16.0, 30.0]
+    assert processed == [f"backlog-{i}" for i in range(1, 6)]
