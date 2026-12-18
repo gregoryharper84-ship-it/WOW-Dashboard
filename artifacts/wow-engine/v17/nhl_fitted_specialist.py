@@ -479,7 +479,7 @@ def load_nhl_fitted_candidate(
     verified: list[NHLFittedCandidate] = []
     for row in rows:
         created_at = _aware(row.get("created_at"))
-        if created_at is None or created_at > as_of + timedelta(minutes=5):
+        if created_at is None or created_at > as_of:
             rejected.append("NHL_FITTED_ARTIFACT_NOT_AVAILABLE_AS_OF")
             continue
         try:
@@ -492,7 +492,8 @@ def load_nhl_fitted_candidate(
             rejected or ["NHL_FITTED_ARTIFACT_UNAVAILABLE"],
             {"rows_examined": len(rows)},
         )
-    # Rows arrive newest-first; first Wilson match is the newest Wilson candidate.
+    # Sort newest-first in Python so empirical vs identity selection does not depend on DB ordering.
+    verified.sort(key=lambda cand: _aware(cand.created_at) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     for candidate in verified:
         if str(candidate.calibrator.get("method") or "") == EMPIRICAL_CALIBRATION_METHOD:
             return candidate

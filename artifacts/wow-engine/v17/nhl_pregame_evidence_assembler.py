@@ -16,10 +16,11 @@ independent source review and certification register the fitted candidate.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import contextvars
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import requests
 
@@ -290,12 +291,12 @@ def install_nhl_pregame_action_seams(
     starter_provider_receipts: Sequence[Any] | None = None,
     get: Callable[..., Any] | None = None,
     capture: Callable[..., Mapping[str, Any]] | None = None,
-) -> None:
+) -> contextvars.Token[dict[str, Any] | None]:
     """Install server-owned pregame Action seams for this context (tests/ops).
 
-    Production bootstrap does not call this helper. Uninstalled seams remain
-    None and the assembler HOLDs typed injury/starter blockers — fail-closed
-    plumbing, not an invented rights registry.
+    Returns a ContextVar Token so callers can deterministically restore prior
+    context state. Production bootstrap does not call this helper; uninstalled
+    seams remain None and fail closed.
     """
     seams = _empty_action_seams()
     seams["trusted_providers"] = trusted_providers
@@ -304,12 +305,42 @@ def install_nhl_pregame_action_seams(
     seams["starter_provider_receipts"] = starter_provider_receipts
     seams["get"] = get
     seams["capture"] = capture
-    _ACTION_SEAMS.set(seams)
+    return _ACTION_SEAMS.set(seams)
 
 
-def reset_nhl_pregame_action_seams() -> None:
-    """Clear Action seams so production fail-closed defaults apply."""
-    _ACTION_SEAMS.set(None)
+def reset_nhl_pregame_action_seams(
+    token: contextvars.Token[dict[str, Any] | None] | None = None,
+) -> None:
+    """Restore previous Action seams (via token) or clear to fail-closed defaults."""
+    if token is not None:
+        _ACTION_SEAMS.reset(token)
+    else:
+        _ACTION_SEAMS.set(None)
+
+
+@contextmanager
+def nhl_pregame_action_seams_scope(
+    *,
+    trusted_providers: Mapping[str, TrustedProvider] | None = None,
+    attestation_key: bytes | None = None,
+    injury_report: Mapping[str, Any] | None = None,
+    starter_provider_receipts: Sequence[Any] | None = None,
+    get: Callable[..., Any] | None = None,
+    capture: Callable[..., Mapping[str, Any]] | None = None,
+) -> Iterator[None]:
+    """Request-scoped ContextVar manager guaranteeing seam reset on exit."""
+    token = install_nhl_pregame_action_seams(
+        trusted_providers=trusted_providers,
+        attestation_key=attestation_key,
+        injury_report=injury_report,
+        starter_provider_receipts=starter_provider_receipts,
+        get=get,
+        capture=capture,
+    )
+    try:
+        yield
+    finally:
+        reset_nhl_pregame_action_seams(token)
 
 
 def _schedule_url_ok(value: Any) -> bool:
@@ -407,12 +438,17 @@ def _resolved_identity_from_request(req: Any) -> dict[str, Any]:
     evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
     receipt = evidence_map.get("canonical_identity_receipt")
     if isinstance(receipt, Mapping):
+        # Reject forbidden governance flags rather than silently sanitizing caller receipts.
+        if (receipt.get("market_features_used") is True
+                or receipt.get("prediction_authority") is True
+                or receipt.get("can_execute") is True):
+            _reject_unbound_identity(reason="NHL_NESTED_IDENTITY_FORBIDDEN_GOVERNANCE_FLAG")
         # Nested Multiscout/discovery receipt already in assembler shape.
         nested = {
             **dict(receipt),
-            "market_features_used": False,
-            "prediction_authority": False,
-            "can_execute": CAN_EXECUTE,
+            "market_features_used": receipt.get("market_features_used", False),
+            "prediction_authority": receipt.get("prediction_authority", False),
+            "can_execute": receipt.get("can_execute", CAN_EXECUTE),
         }
         if evidence_map.get("neutral_site") is not None and "neutral_site" not in nested:
             nested["neutral_site"] = evidence_map.get("neutral_site")

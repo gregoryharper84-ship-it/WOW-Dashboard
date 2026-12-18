@@ -869,3 +869,81 @@ def test_default_action_seams_are_fail_closed_plumbing_only():
     assert caught.value.code == "MODEL_INPUTS_INSUFFICIENT"
     assert "NHL_INJURY_REPORT_UNAVAILABLE" in caught.value.blockers
     assert "NHL_STARTER_SOURCE_NOT_TRUSTED" in caught.value.blockers
+
+
+def test_package_g_action_seams_scope_resets_contextvar_on_exception():
+    from v17.nhl_pregame_evidence_assembler import (
+        _current_action_seams,
+        nhl_pregame_action_seams_scope,
+        reset_nhl_pregame_action_seams,
+    )
+
+    reset_nhl_pregame_action_seams()
+    assert _current_action_seams()["injury_report"] is None
+    with pytest.raises(RuntimeError, match="boom"):
+        with nhl_pregame_action_seams_scope(injury_report={"source": "SCOPED"}):
+            assert _current_action_seams()["injury_report"] == {"source": "SCOPED"}
+            raise RuntimeError("boom")
+    assert _current_action_seams()["injury_report"] is None
+
+
+def test_package_g_nested_identity_rejects_forbidden_governance_flags():
+    from types import SimpleNamespace
+
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError
+    from v17.nhl_pregame_evidence_assembler import (
+        hydrate_nhl_team_event_request_evidence,
+        nhl_pregame_action_seams_scope,
+    )
+
+    bad_receipt = _identity(can_execute=True)
+    req = SimpleNamespace(
+        official_event_id=EVENT_ID,
+        home_team="BOS",
+        away_team="NYR",
+        event_start_time_utc=EVENT_START,
+        sport_specific_evidence={
+            "neutral_site": False,
+            "season": "20262027",
+            "canonical_identity_receipt": bad_receipt,
+        },
+    )
+    with nhl_pregame_action_seams_scope(
+        trusted_providers=TRUSTED,
+        attestation_key=ATTESTATION_KEY,
+        injury_report={"source": "TEST_FIXTURE", "home": [], "away": []},
+        starter_provider_receipts=_attested_receipts(),
+    ):
+        with pytest.raises(NHLFittedSpecialistError) as caught:
+            hydrate_nhl_team_event_request_evidence(req, as_of_utc=NOW)
+        assert "NHL_CANONICAL_IDENTITY_RECEIPT_MISMATCH" in caught.value.blockers
+        assert caught.value.detail.get("reason") == "NHL_NESTED_IDENTITY_FORBIDDEN_GOVERNANCE_FLAG"
+
+
+def test_package_g_strict_decision_time_artifact_availability_no_5min_skew():
+    from v17.nhl_fitted_specialist import NHLFittedSpecialistError, load_nhl_fitted_candidate
+
+    class _FakeExec:
+        def __init__(self, data):
+            self.data = data
+
+    class _FakeTable:
+        def __init__(self, rows):
+            self._rows = rows
+        def select(self, *_a, **_k): return self
+        def eq(self, *_a, **_k): return self
+        def order(self, *_a, **_k): return self
+        def limit(self, *_a, **_k): return self
+        def execute(self): return _FakeExec(self._rows)
+
+    class _FakeClient:
+        def __init__(self, rows):
+            self._rows = rows
+        def table(self, _name):
+            return _FakeTable(self._rows)
+
+    # Candidate created 1 second AFTER decision_as_of MUST be rejected (strict created_at <= as_of)
+    future_row = {"created_at": (NOW + timedelta(seconds=1)).isoformat()}
+    with pytest.raises(NHLFittedSpecialistError) as caught:
+        load_nhl_fitted_candidate(_FakeClient([future_row]), as_of_utc=NOW)
+    assert "NHL_FITTED_ARTIFACT_NOT_AVAILABLE_AS_OF" in caught.value.blockers
