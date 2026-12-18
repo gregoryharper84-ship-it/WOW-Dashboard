@@ -36,7 +36,7 @@ _HYDRATION_MODE = {
     "TENNIS": "REQUEST_OR_DISCOVERY_EVIDENCE",
     "MMA": "REQUEST_OR_DISCOVERY_EVIDENCE",
     "NBA": "MODEL_DEVELOPMENT_LANE",
-    "NCAAF": "MODEL_DEVELOPMENT_LANE",
+    "NCAAF": "SERVER_CANONICAL_NCAAF_SNAPSHOT_HANDOFF",
     "NCAAB": "MODEL_DEVELOPMENT_LANE",
     "PGA": "MODEL_DEVELOPMENT_LANE",
     "BOXING": "MODEL_DEVELOPMENT_LANE",
@@ -52,12 +52,23 @@ _CALIBRATION_MODE = {
     "TENNIS": "REQUEST_SUPPLIED_CERTIFIED_ARTIFACT",
     "MMA": "REQUEST_SUPPLIED_CERTIFIED_ARTIFACT",
     "NBA": "UNAVAILABLE",
-    "NCAAF": "UNAVAILABLE",
+    "NCAAF": "SERVER_STATIC_CALIBRATOR_DYNAMIC_BOUND_PENDING",
     "NCAAB": "UNAVAILABLE",
     "PGA": "UNAVAILABLE",
     "BOXING": "UNAVAILABLE",
     "CRICKET": "UNAVAILABLE",
 }
+
+
+def _runtime_db_client() -> Any:
+    """Return the production DB client used by runtime artifact probes."""
+    import api_prod_market_acceptance as production_base
+
+    get_client = getattr(getattr(production_base, "market_api", None), "prod", None)
+    get_client = getattr(get_client, "get_client", None)
+    if not callable(get_client):
+        raise RuntimeError("TEAM_EVENT_READINESS_DB_CLIENT_UNAVAILABLE")
+    return get_client()
 
 
 def _nfl_runtime_champion_probe() -> dict[str, Any]:
@@ -69,14 +80,9 @@ def _nfl_runtime_champion_probe() -> dict[str, Any]:
     contract. Any unavailable DB/runtime condition fails closed.
     """
     try:
-        import api_prod_market_acceptance as production_base
         from nfl_event_model_v17 import load_champion_model
 
-        get_client = getattr(getattr(production_base, "market_api", None), "prod", None)
-        get_client = getattr(get_client, "get_client", None)
-        if not callable(get_client):
-            raise RuntimeError("NFL_READINESS_DB_CLIENT_UNAVAILABLE")
-        champion = load_champion_model(get_client())
+        champion = load_champion_model(_runtime_db_client())
         return {
             "runtime_artifact_certification_status": "PASS",
             "runtime_artifact_certification_code": "NFL_ACTIVE_PROMOTED_CHAMPION_PROVEN",
@@ -93,6 +99,109 @@ def _nfl_runtime_champion_probe() -> dict[str, Any]:
             "runtime_model_artifact_version": None,
             "runtime_calibration_version": None,
             "runtime_calibration_training_n": None,
+            "runtime_dependency_probe_error": type(exc).__name__,
+            "can_execute": False,
+        }
+
+
+def _ncaaf_runtime_artifact_probe() -> dict[str, Any]:
+    """Prove a certified NCAAF artifact and its active static calibrator."""
+    try:
+        from ncaaf_fitted_provider import resolve_certified_artifact
+        from ncaaf_static_calibrator import resolve_active_calibrator
+
+        client = _runtime_db_client()
+        artifact = resolve_certified_artifact(
+            client, feature_schema_version="NCAAF_FEATURES_V1"
+        )
+        if artifact is None:
+            raise RuntimeError("NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND")
+        calibrator = resolve_active_calibrator(
+            client, model_artifact_version=artifact.model_artifact_version
+        )
+        return {
+            "runtime_artifact_certification_status": "PASS",
+            "runtime_artifact_certification_code": "NCAAF_CERTIFIED_ARTIFACT_AND_CALIBRATOR_PROVEN",
+            "runtime_model_artifact_version": artifact.model_artifact_version,
+            "runtime_calibration_version": str(
+                calibrator.get("calibrator_version") or artifact.calibrator_version
+            ),
+            "runtime_calibration_training_n": int(
+                calibrator.get("training_n") or artifact.calibration_training_n
+            ),
+            "runtime_dependency_probe_error": None,
+            "can_execute": False,
+        }
+    except Exception as exc:  # noqa: BLE001 - health must fail closed
+        code = str(getattr(exc, "code", "") or "NCAAF_CERTIFIED_ARTIFACT_AND_CALIBRATOR_NOT_PROVEN")
+        return {
+            "runtime_artifact_certification_status": "UNPROVEN",
+            "runtime_artifact_certification_code": code,
+            "runtime_model_artifact_version": None,
+            "runtime_calibration_version": None,
+            "runtime_calibration_training_n": None,
+            "runtime_dependency_probe_error": type(exc).__name__,
+            "can_execute": False,
+        }
+
+
+def _nhl_runtime_artifact_probe() -> dict[str, Any]:
+    """Separate NHL research-candidate availability from certified serving."""
+    research_available = False
+    research_model_version = None
+    research_calibration_version = None
+    research_error = None
+    try:
+        from v17.nhl_fitted_specialist import load_nhl_fitted_candidate
+
+        client = _runtime_db_client()
+        candidate = load_nhl_fitted_candidate(client)
+        research_available = True
+        research_model_version = candidate.model_version
+        research_calibration_version = str(
+            candidate.calibrator.get("selection_version") or ""
+        )
+    except Exception as exc:  # noqa: BLE001 - research availability is optional
+        research_error = type(exc).__name__
+        client = None
+    try:
+        if client is None:
+            client = _runtime_db_client()
+        from v17.fitted_team_event_certification import resolve_certification
+        from v17.nhl_certified_scoring_adapter import load_candidate_matching_receipt
+
+        receipt = resolve_certification(client, sport="NHL")
+        row = load_candidate_matching_receipt(client, receipt)
+        calibrator = row.get("calibrator_payload") if isinstance(row, Mapping) else {}
+        training_n = int(calibrator.get("training_n") or 0) if isinstance(calibrator, Mapping) else 0
+        return {
+            "runtime_artifact_certification_status": "PASS",
+            "runtime_artifact_certification_code": "NHL_CERTIFIED_ARTIFACT_AND_CALIBRATOR_PROVEN",
+            "runtime_model_artifact_version": receipt.model_version,
+            "runtime_calibration_version": receipt.calibration_artifact_id,
+            "runtime_calibration_training_n": training_n,
+            "runtime_research_candidate_available": research_available,
+            "runtime_research_model_version": research_model_version,
+            "runtime_research_calibration_version": research_calibration_version,
+            "runtime_research_probe_error": research_error,
+            "runtime_dependency_probe_error": None,
+            "can_execute": False,
+        }
+    except Exception as exc:  # noqa: BLE001 - health must fail closed
+        code = str(getattr(exc, "code", "") or "NHL_CERTIFIED_ARTIFACT_NOT_PROVEN")
+        blockers = getattr(exc, "blockers", ())
+        if code == "MODEL_UNAVAILABLE" and blockers:
+            code = str(blockers[0])
+        return {
+            "runtime_artifact_certification_status": "UNPROVEN",
+            "runtime_artifact_certification_code": code,
+            "runtime_model_artifact_version": None,
+            "runtime_calibration_version": None,
+            "runtime_calibration_training_n": None,
+            "runtime_research_candidate_available": research_available,
+            "runtime_research_model_version": research_model_version,
+            "runtime_research_calibration_version": research_calibration_version,
+            "runtime_research_probe_error": research_error,
             "runtime_dependency_probe_error": type(exc).__name__,
             "can_execute": False,
         }
@@ -115,8 +224,9 @@ def _readiness(
         str(health.get("runtime_artifact_certification_status") or "") == "PASS"
     )
 
+    runtime_probe_sports = {"NFL", "NCAAF", "NHL"}
     effective_certified = certification == "CERTIFIED" or (
-        normalized == "NFL" and runtime_artifact_certified
+        normalized in runtime_probe_sports and runtime_artifact_certified
     )
 
     blockers: list[str] = []
@@ -130,6 +240,10 @@ def _readiness(
         blockers.append("NFL_ACTIVE_PROMOTED_CHAMPION_NOT_PROVEN")
     elif not effective_certified:
         blockers.append("TEAM_EVENT_CERTIFICATION_NOT_ACTIVE")
+    if normalized == "NCAAF" and registered and not runtime_artifact_certified:
+        blockers.append("NCAAF_CERTIFIED_ARTIFACT_AND_CALIBRATOR_NOT_PROVEN")
+    if normalized == "NHL" and registered and not runtime_artifact_certified:
+        blockers.append("NHL_CERTIFIED_ARTIFACT_NOT_PROVEN")
 
     request_scoring_path_ready = bool(
         registered and scorer and model_artifact and effective_certified
@@ -138,10 +252,12 @@ def _readiness(
     calibration_mode = _CALIBRATION_MODE.get(normalized, "UNAVAILABLE")
     hydration_mode = _HYDRATION_MODE.get(normalized, "UNASSIGNED")
     calibration_dependency_satisfied = normalized == "MLB" or (
-        normalized == "NFL" and runtime_artifact_certified
+        normalized in {"NFL", "NCAAF", "NHL"}
+        and runtime_artifact_certified
+        and bool(health.get("runtime_calibration_version"))
     )
-    hydration_dependency_satisfied = normalized in {"MLB", "NFL"} and (
-        normalized != "NFL" or runtime_artifact_certified
+    hydration_dependency_satisfied = normalized == "MLB" or (
+        normalized in {"NFL", "NCAAF", "NHL"} and runtime_artifact_certified
     )
 
     if normalized in _REQUEST_DEPENDENT_MULTISPORT and request_scoring_path_ready:
@@ -190,6 +306,21 @@ def _readiness(
         "hydration_mode": hydration_mode,
         "request_evidence_injection_supported": bool(
             TEAM_EVENT_INPUT_CONTRACTS.get(normalized)
+        ),
+        "fitted_implementation_present": bool(
+            health.get("fitted_implementation_present")
+        ),
+        "artifact_presence_policy": str(
+            health.get("artifact_presence_policy") or "STATIC_MODULE"
+        ),
+        "runtime_research_candidate_available": health.get(
+            "runtime_research_candidate_available"
+        ),
+        "runtime_research_model_version": health.get(
+            "runtime_research_model_version"
+        ),
+        "runtime_research_calibration_version": health.get(
+            "runtime_research_calibration_version"
         ),
         "probability_publishable_scope": "ROW_NOT_GLOBAL_CAPABILITY",
         "market_probability_substitution_allowed": False,
@@ -240,6 +371,18 @@ def install_all_sport_capability_readiness() -> dict[str, Any]:
             row = dict(base.get(sport) or {})
             if sport == "NFL" and row.get("registered"):
                 row.update(_nfl_runtime_champion_probe())
+            elif sport == "NCAAF" and row.get("registered"):
+                probe = _ncaaf_runtime_artifact_probe()
+                row.update(probe)
+                row["model_artifact_present"] = (
+                    probe["runtime_artifact_certification_status"] == "PASS"
+                )
+            elif sport == "NHL" and row.get("registered"):
+                probe = _nhl_runtime_artifact_probe()
+                row.update(probe)
+                row["model_artifact_present"] = (
+                    probe["runtime_artifact_certification_status"] == "PASS"
+                )
             readiness = _merge_bridge_blockers(row, _readiness(sport, row))
             row.update(readiness)
             out[sport] = row
@@ -289,6 +432,19 @@ def install_all_sport_capability_readiness() -> dict[str, Any]:
                     "hydration_dependency_satisfied"
                 ],
                 "calibration_mode": readiness["calibration_mode"],
+                "hydration_mode": readiness.get("hydration_mode"),
+                "runtime_research_candidate_available": readiness.get(
+                    "runtime_research_candidate_available"
+                ),
+                "runtime_research_model_version": readiness.get(
+                    "runtime_research_model_version"
+                ),
+                "runtime_research_calibration_version": readiness.get(
+                    "runtime_research_calibration_version"
+                ),
+                "fitted_implementation_present": readiness.get(
+                    "fitted_implementation_present"
+                ),
                 "request_evidence_injection_supported": readiness[
                     "request_evidence_injection_supported"
                 ],
