@@ -16,7 +16,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss
 from sklearn.preprocessing import StandardScaler
 
-from ncaaf_trainer import FEATURES, TrainingRow, NCAAFTrainingError
+from ncaaf_trainer import FEATURES, TrainingRow, NCAAFTrainingError, _assert_no_event_overlap
 
 CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
@@ -35,6 +35,12 @@ class ThreeWayMetrics:
     raw_test_log_loss: float
     calibrated_test_log_loss: float
     baseline_test_log_loss: float
+    raw_test_calibration_bias: float
+    calibrated_test_calibration_bias: float
+    calibration_bias: float
+    calibrated_test_lower_bound_mean: float
+    calibrated_test_lower_bound_reliability_gap: float
+    calibrated_test_lower_bound_ordering_violations: int
 
 
 @dataclass(frozen=True)
@@ -110,20 +116,36 @@ def _fit_bins(probabilities: np.ndarray, outcomes: np.ndarray, *, bin_n: int = 1
     return {"method": CALIBRATION_METHOD, "bins": bins, "training_n": int(len(probabilities)), "binning": "CHRONOLOGICAL_CALIBRATION_BLOCK_EQUAL_COUNT"}
 
 
-def _apply_bins(probabilities: np.ndarray, payload: Mapping[str, object]) -> np.ndarray:
+def _apply_bins_with_bounds(
+    probabilities: np.ndarray, payload: Mapping[str, object]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     bins = list(payload["bins"])
     if not bins:
         raise NCAAFTrainingError("NCAAF_CALIBRATOR_EMPTY", "calibrator contains no bins")
     centers = np.asarray([float(b["raw_mean"]) for b in bins])
-    mapped = []
+    mapped: list[float] = []
+    lowers: list[float] = []
+    uppers: list[float] = []
     for p in probabilities:
         idx = int(np.argmin(np.abs(centers - float(p))))
-        mapped.append(float(bins[idx]["calibrated_probability"]))
-    return np.clip(np.asarray(mapped, dtype=float), 1e-6, 1.0 - 1e-6)
+        row = bins[idx]
+        mapped.append(float(row["calibrated_probability"]))
+        lowers.append(float(row["wilson_lower"]))
+        uppers.append(float(row["wilson_upper"]))
+    return (
+        np.clip(np.asarray(mapped, dtype=float), 1e-6, 1.0 - 1e-6),
+        np.clip(np.asarray(lowers, dtype=float), 1e-6, 1.0 - 1e-6),
+        np.clip(np.asarray(uppers, dtype=float), 1e-6, 1.0 - 1e-6),
+    )
+
+
+def _apply_bins(probabilities: np.ndarray, payload: Mapping[str, object]) -> np.ndarray:
+    return _apply_bins_with_bounds(probabilities, payload)[0]
 
 
 def _hash_rows(rows: Sequence[TrainingRow]) -> str:
     payload = [{
+        "official_event_id": str(r.official_event_id or ""),
         "event_start_time": r.event_start_time,
         "feature_as_of": r.feature_as_of,
         "home_won": r.home_won,
@@ -143,6 +165,7 @@ def train_calibrate_test(rows: Sequence[TrainingRow], *, min_rows: int = 300,
     ordered = sorted(rows, key=lambda r: r.event_start_time)
     if list(rows) != ordered:
         raise NCAAFTrainingError("NCAAF_TRAINING_ROWS_NOT_CHRONOLOGICAL", "Rows must be ascending by event_start_time")
+    _assert_no_event_overlap(ordered)
 
     X, y = _matrix(rows)
     train_end = int(len(rows) * train_fraction)
@@ -162,9 +185,16 @@ def train_calibrate_test(rows: Sequence[TrainingRow], *, min_rows: int = 300,
     p_cal_raw = model.predict_proba(scaler.transform(X_cal))[:, 1]
     p_test_raw = model.predict_proba(scaler.transform(X_test))[:, 1]
     calibrator = _fit_bins(p_cal_raw, y_cal)
-    p_test_cal = _apply_bins(p_test_raw, calibrator)
+    p_test_cal, p_test_lower, _p_test_upper = _apply_bins_with_bounds(p_test_raw, calibrator)
     prevalence = float(np.mean(y_train))
     baseline = np.full(len(y_test), prevalence, dtype=float)
+    raw_calibration_bias = float(np.mean(p_test_raw - y_test))
+    calibrated_calibration_bias = float(np.mean(p_test_cal - y_test))
+    # Positive gap => outcomes exceed lower bounds on average (conservative).
+    lower_bound_gap = float(np.mean(y_test - p_test_lower))
+    lower_bound_ordering_violations = int(
+        np.sum(p_test_lower > (p_test_cal + 1e-12))
+    )
 
     metrics = ThreeWayMetrics(
         train_n=len(y_train), calibration_n=len(y_cal), test_n=len(y_test),
@@ -174,6 +204,12 @@ def train_calibrate_test(rows: Sequence[TrainingRow], *, min_rows: int = 300,
         raw_test_log_loss=float(log_loss(y_test, p_test_raw, labels=[0, 1])),
         calibrated_test_log_loss=float(log_loss(y_test, p_test_cal, labels=[0, 1])),
         baseline_test_log_loss=float(log_loss(y_test, baseline, labels=[0, 1])),
+        raw_test_calibration_bias=raw_calibration_bias,
+        calibrated_test_calibration_bias=calibrated_calibration_bias,
+        calibration_bias=calibrated_calibration_bias,
+        calibrated_test_lower_bound_mean=float(np.mean(p_test_lower)),
+        calibrated_test_lower_bound_reliability_gap=lower_bound_gap,
+        calibrated_test_lower_bound_ordering_violations=lower_bound_ordering_violations,
     )
     artifact = {
         "feature_names": list(FEATURES),
