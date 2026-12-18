@@ -80,13 +80,23 @@ Pure, deterministic module and CLI (`select`, `route`, `writer-state`,
 
 **Credit-aware provider routing (`route_provider`):**
 
-- OpenAI: reuses `engineering_provider_failover.circuit_breaker_active` and
-  `credential_restored_primary_probe`. Billing/quota/auth failures are
-  persistent breakers; only the existing bounded `OPENAI_API_KEY_MISSING`
-  re-probe can retry primary. Transient rate-limit/upstream failures use the
-  120-minute cooldown.
-- Anthropic: enforces the 2-run daily cap and a 1,440-minute bounded re-probe
-  backoff for credit/billing/auth/rate-limit failures. Exhausted credits never
+One shared policy module, `artifacts/wow-engine/v17/engineering_provider_routing.py`,
+now owns the provider admission rules for both live routing and tests. It is a
+pure module with a CLI (`openai`, `anthropic`, `gemini`) and never dispatches or
+spends (`can_execute=false`, `V17_TERMINAL_REDUCER`). The live dispatcher shell
+calls its CLI for OpenAI breaker/probe and Anthropic daily-cap/credit/re-probe
+decisions; `route_provider` imports the same functions and `select_provider`.
+The old duplicate shell `circuit-breaker` and `credential-restored-primary-probe`
+calls and duplicated Python policy code were removed.
+
+- OpenAI: billing/quota/auth failures are persistent breakers; only the bounded
+  `OPENAI_API_KEY_MISSING` re-probe can retry primary after the 60-minute
+  recheck interval with a present key. Transient rate-limit/upstream failures
+  use the 120-minute cooldown. Non-provider failures do not switch providers.
+- Anthropic: the shared policy applies the 2-run UTC daily cap first, then
+  credit/billing/auth/rate-limit holds and the 1,440-minute bounded re-probe.
+  A verified delivery refusal for a different exact incident allows one retry;
+  same/missing target and unverified failures stay held. Exhausted credits never
   trigger a tight retry loop.
 - Gemini: only if explicitly authorized by caller-verified enablement, spend cap
   and healthy canary/recovery evidence. Gemini routes finalize through the same
@@ -124,6 +134,10 @@ without an explicit target:
   provider-aware single-worker path (which already enforces the shared
   `wow-v17-engineering-implementation-single-writer` concurrency group, remote
   writer fence and receipt validation).
+- OpenAI breaker/probe and Anthropic daily-cap/credit/re-probe decisions in the
+  shell now call `engineering_provider_routing.py` (`openai` / `anthropic`)
+  instead of re-implementing those rules inline. Existing route reasons,
+  notices, fail-closed checks and provider identity are preserved.
 - Existing provider identity, failover, Gemini provenance, survival, receipt
   validation and concurrency controls are unchanged; `queue_state` is added to
   the route receipt and step summary.
@@ -257,7 +271,14 @@ Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
   and the direct worker-failure failover gate (receipt reuse, interrupted
   backoff, attempt cap, verified interrupted recovery, new evidence, and source
   target mismatch).
+- New: `test_v17_engineering_provider_routing.py` (10 tests) — shared policy
+  is the only live rule set; OpenAI persistent quota, 60-minute key-missing
+  probe, 120-minute transient cooldown; Anthropic cap precedence, credit block,
+  1,440-minute bounded re-probe, refusal-other-target; malformed state fails
+  closed; authorized Gemini fallback; CLI/Python and `route_provider`/selector
+  parity.
 - Existing adjacent suites: `test_v17_provider_workflow_identity.py`,
+  `test_v17_overnight_provider_admission.py`,
   `test_v17_engineering_ai_resource_resilience.py`,
   `test_v17_dispatcher_provider_evidence_run.py`,
   `test_v17_worker_heartbeat_failed_run.py`,
@@ -338,6 +359,7 @@ Assumptions grounded in the observed live queue and hourly schedule:
 ## 9. Changed files
 
 - `artifacts/wow-engine/v17/engineering_autonomous_dispatch.py` (new)
+- `artifacts/wow-engine/v17/engineering_provider_routing.py` (new)
 - `artifacts/wow-engine/v17/engineering_dispatch_manifest.json`
 - `artifacts/wow-engine/v17/engineering_remote_fallback.py`
 - `artifacts/wow-engine/v17/engineering_remote_writer_release.py`
@@ -346,4 +368,8 @@ Assumptions grounded in the observed live queue and hourly schedule:
 - `.github/workflows/wow-v17-claude-engineering-worker.yml`
 - `.github/workflows/wow-v17-chatgpt-engineering-worker.yml`
 - `artifacts/wow-engine/test_v17_engineering_autonomous_restoration.py` (new)
+- `artifacts/wow-engine/test_v17_engineering_provider_routing.py` (new)
+- `artifacts/wow-engine/test_v17_overnight_provider_admission.py`
+- `artifacts/wow-engine/test_v17_provider_workflow_identity.py`
+- `artifacts/wow-engine/test_v17_multi_agent_engineering_workflows.py`
 - `docs/wow/engineering/WOW_PACKAGE_I_AUTONOMOUS_ENGINEERING_RESTORATION.md` (new)

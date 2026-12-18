@@ -36,10 +36,15 @@ try:  # pragma: no cover - exercised by package and direct-script callers
         standard_conflicts_with_rapid,
     )
     from .engineering_24x7_selector import ATTEMPT_INCIDENT, related_incidents
-    from .engineering_provider_failover import (
-        OPENAI_FAILOVER_ELIGIBLE,
-        circuit_breaker_active,
-        credential_restored_primary_probe,
+    from .engineering_provider_routing import (
+        ANTHROPIC_DAILY_CAP,
+        ANTHROPIC_REPROBE_MINUTES,
+        OPENAI_CIRCUIT_BREAKER_MINUTES,
+        OPENAI_CREDIT_RECHECK_MINUTES,
+        evaluate_anthropic,
+        evaluate_gemini,
+        evaluate_openai,
+        select_provider,
     )
     from .engineering_receipts import FIELDS as RECEIPT_FIELDS
     from .engineering_receipts import ReceiptError, build_receipt
@@ -51,10 +56,15 @@ except ImportError:  # direct script execution from artifacts/wow-engine/v17
         standard_conflicts_with_rapid,
     )
     from engineering_24x7_selector import ATTEMPT_INCIDENT, related_incidents  # type: ignore
-    from engineering_provider_failover import (  # type: ignore
-        OPENAI_FAILOVER_ELIGIBLE,
-        circuit_breaker_active,
-        credential_restored_primary_probe,
+    from engineering_provider_routing import (  # type: ignore
+        ANTHROPIC_DAILY_CAP,
+        ANTHROPIC_REPROBE_MINUTES,
+        OPENAI_CIRCUIT_BREAKER_MINUTES,
+        OPENAI_CREDIT_RECHECK_MINUTES,
+        evaluate_anthropic,
+        evaluate_gemini,
+        evaluate_openai,
+        select_provider,
     )
     from engineering_receipts import FIELDS as RECEIPT_FIELDS  # type: ignore
     from engineering_receipts import ReceiptError, build_receipt  # type: ignore
@@ -73,10 +83,6 @@ PR_URL_PREFIX = f"https://github.com/{REPOSITORY}/pull/"
 MAX_INCIDENT_ATTEMPTS = 3
 ATTEMPT_WINDOW_MINUTES = 1440
 RECOVERY_BACKOFF_MINUTES = 15
-OPENAI_CIRCUIT_BREAKER_MINUTES = 120
-OPENAI_CREDIT_RECHECK_MINUTES = 60
-ANTHROPIC_REPROBE_MINUTES = 1440
-ANTHROPIC_DAILY_CAP = 2
 
 INTERRUPTED_CONCLUSIONS = frozenset({
     "cancelled", "timed_out", "startup_failure", "action_required", "stale",
@@ -620,7 +626,7 @@ def select_target(
 # ---------------------------------------------------------------------------
 
 def _provider_failure(value: Any) -> tuple[str, float] | None | bool:
-    """Return (code, age_minutes), None when healthy, False when malformed."""
+    """Compatibility helper; shared policy owns all failure normalization."""
     if value is None:
         return None
     if not isinstance(value, Mapping):
@@ -635,58 +641,17 @@ def _provider_failure(value: Any) -> tuple[str, float] | None | bool:
 
 
 def _openai_provider_state(status: Any, *, cooldown_minutes: int, recheck_minutes: int) -> tuple[bool, str]:
-    if not isinstance(status, Mapping):
-        return False, "OPENAI_STATE_UNVERIFIED"
-    configured = status.get("configured")
-    if type(configured) is not bool:
-        return False, "OPENAI_STATE_UNVERIFIED"
-    failure = _provider_failure(status.get("last_failure"))
-    if failure is False:
-        return False, "OPENAI_STATE_UNVERIFIED"
-    if failure is not None:
-        code, age = failure
-        if code not in OPENAI_FAILOVER_ELIGIBLE:
-            return False, f"OPENAI_NON_PROVIDER_FAILURE:{code}"
-        if circuit_breaker_active(code, age_minutes=age, cooldown_minutes=cooldown_minutes):
-            if credential_restored_primary_probe(
-                code, openai_key_present=configured, age_minutes=age,
-                credential_recheck_interval_minutes=recheck_minutes,
-            ):
-                return True, f"CREDENTIAL_RESTORED_PRIMARY_PROBE:{code}"
-            return False, f"CIRCUIT_BREAKER:{code}"
-    if not configured:
-        return False, "OPENAI_API_KEY_MISSING"
-    return True, "OPENAI_PRIMARY_AVAILABLE"
+    result = evaluate_openai(
+        status, cooldown_minutes=cooldown_minutes, recheck_minutes=recheck_minutes,
+    )
+    return result["available"], result["reason"]
 
 
 def _anthropic_provider_state(status: Any, *, daily_cap: int, reprobe_minutes: int) -> tuple[bool, str]:
-    if not isinstance(status, Mapping):
-        return False, "ANTHROPIC_STATE_UNVERIFIED"
-    configured = status.get("configured")
-    if type(configured) is not bool:
-        return False, "ANTHROPIC_STATE_UNVERIFIED"
-    if not configured:
-        return False, "ANTHROPIC_AUTH_MISSING"
-    cap = status.get("daily_cap", daily_cap)
-    runs_today = status.get("runs_today")
-    if (isinstance(cap, bool) or not isinstance(cap, int) or cap < 1
-            or isinstance(runs_today, bool) or not isinstance(runs_today, int)
-            or runs_today < 0):
-        return False, "ANTHROPIC_USAGE_UNVERIFIED"
-    if runs_today >= cap:
-        return False, "ANTHROPIC_DAILY_CAP_REACHED"
-    failure = _provider_failure(status.get("last_failure"))
-    if failure is False:
-        return False, "ANTHROPIC_STATE_UNVERIFIED"
-    if failure is not None:
-        code, age = failure
-        if age < reprobe_minutes:
-            if code in {"ANTHROPIC_API_CREDIT_EXHAUSTED", "ANTHROPIC_API_BILLING_REQUIRED",
-                        "ANTHROPIC_API_AUTH_FAILED", "ANTHROPIC_API_RATE_LIMITED"}:
-                return False, f"ANTHROPIC_CREDIT_BLOCKED:{code}"
-            return False, f"ANTHROPIC_COOLDOWN_ACTIVE:{code}"
-        return True, f"ANTHROPIC_BOUNDED_REPROBE:{code}"
-    return True, "ANTHROPIC_SECONDARY_AVAILABLE"
+    result = evaluate_anthropic(
+        status, daily_cap=daily_cap, reprobe_minutes=reprobe_minutes,
+    )
+    return result["available"], result["reason"]
 
 
 def route_provider(
@@ -737,75 +702,40 @@ def route_provider(
     if not isinstance(providers, Mapping):
         providers = {}
 
-    openai_ok, openai_reason = _openai_provider_state(
+    openai_state = evaluate_openai(
         providers.get("openai"),
         cooldown_minutes=openai_cooldown_minutes,
         recheck_minutes=openai_recheck_minutes,
     )
-    anthropic_ok, anthropic_reason = _anthropic_provider_state(
+    anthropic_state = evaluate_anthropic(
         providers.get("anthropic"),
         daily_cap=anthropic_daily_cap,
         reprobe_minutes=anthropic_reprobe_minutes,
     )
-    gemini_status = providers.get("gemini")
-    if isinstance(gemini_status, Mapping) and gemini_status.get("authorized") is True:
-        gemini_allowed = True
-        gemini_reason = _safe_code(gemini_status.get("reason"), max_length=80)
-        if gemini_reason == "UNVERIFIED":
-            gemini_reason = "GEMINI_AUTHORIZED_BACKUP"
-    else:
-        gemini_allowed = False
-        gemini_reason = "GEMINI_DISABLED_OR_UNAUTHORIZED"
+    gemini_state = evaluate_gemini(providers.get("gemini"))
     independent = providers.get("independent")
     independent_allowed = isinstance(independent, Mapping) and independent.get("authorized") is True
-
-    provider_states = {
-        "openai": {"available": openai_ok, "reason": openai_reason},
-        "anthropic": {"available": anthropic_ok, "reason": anthropic_reason},
-        "gemini": {"available": gemini_allowed, "reason": gemini_reason},
-        "independent": {"available": independent_allowed},
-    }
-    queue_state = "TARGET_SELECTED"
+    decision = select_provider(
+        openai_state, anthropic_state, gemini_state,
+        independent_authorized=independent_allowed,
+    )
     base = {
         "target_incident": incident,
         "lease_group": lease,
-        "queue_state": queue_state,
+        "queue_state": "TARGET_SELECTED",
         "selection_reason": chosen.get("reason"),
         "retry_count": chosen.get("retry_count", 0),
-        "provider_states": provider_states,
+        "provider_states": decision["provider_states"],
         "can_execute": CAN_EXECUTE,
         "terminal_authority": TERMINAL_AUTHORITY,
     }
-    if openai_ok:
-        reason = openai_reason if openai_reason.startswith("CREDENTIAL_RESTORED") else "OPENAI_PRIMARY_AVAILABLE"
-        return _receipt(
-            action="DISPATCH", provider="openai", reason=reason,
-            independent_fallback_allowed=False, **base,
-        )
-    if anthropic_ok:
-        suffix = ""
-        if anthropic_reason.startswith("ANTHROPIC_BOUNDED_REPROBE:"):
-            suffix = ":" + anthropic_reason
-        return _receipt(
-            action="DISPATCH", provider="anthropic",
-            reason=f"FALLBACK_ANTHROPIC:{openai_reason}{suffix}",
-            independent_fallback_allowed=False, **base,
-        )
-    if gemini_allowed:
-        return _receipt(
-            action="DISPATCH", provider="gemini",
-            reason=f"FALLBACK_GEMINI:{openai_reason}:{gemini_reason}",
-            independent_fallback_allowed=False, **base,
-        )
-    reason = (
-        "NO_HEALTHY_ENGINEERING_PROVIDER_AVAILABLE:"
-        f"OPENAI={openai_reason};ANTHROPIC={anthropic_reason};GEMINI={gemini_reason}"
-    )
     return _receipt(
-        action="SURVIVAL", provider="deterministic", reason=reason,
-        independent_fallback_allowed=independent_allowed,
-        provider_generation_allowed=False,
-        deterministic_checks_allowed=True,
+        action=decision["action"], provider=decision["provider"], reason=decision["reason"],
+        independent_fallback_allowed=decision["independent_fallback_allowed"],
+        **{k: v for k, v in decision.items() if k not in {
+            "action", "provider", "reason", "independent_fallback_allowed",
+            "provider_states",
+        }},
         **base,
     )
 

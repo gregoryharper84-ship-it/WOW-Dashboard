@@ -447,22 +447,43 @@ jobs:
 
           # Nightly scan completions are new engineering intake, not worker
           # failures. They follow the same credit-aware admission as cron.
+          provider_routing_script() {
+            local candidate="artifacts/wow-engine/v17/engineering_provider_routing.py"
+            if [ -n "${GITHUB_WORKSPACE:-}" ] \
+                && [ -f "$GITHUB_WORKSPACE/$candidate" ]; then
+              printf '%s\n' "$GITHUB_WORKSPACE/$candidate"
+            elif [ -f "$candidate" ]; then
+              printf '%s\n' "$candidate"
+            elif [ -f "../../$candidate" ]; then
+              printf '%s\n' "../../$candidate"
+            else
+              printf '%s\n' "$candidate"
+            fi
+          }
+
           secondary_usable() {
             { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || return 1
             local recent conclusion run_id run_meta jobs attempt previous_log previous_incident classification
             local previous_refusal previous_code
-            local runs_today failure_age_minutes
-            # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
-            # owner's Claude subscription, so automatic dispatch is capped at 2
-            # runs per UTC day that invoked Claude. An unreadable count fails closed.
-            local claude_daily_cap=2 claude_runs_counted claude_runs_excluded
+            local runs_today failure_age_minutes claude_runs_counted claude_runs_excluded
+            local routing_script state_json policy_json
+            routing_script=$(provider_routing_script)
             claude_runs_today || return 1
             runs_today=$claude_runs_counted
             if [ -n "$claude_runs_excluded" ]; then
               echo "::notice::CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:${claude_runs_excluded}"
             fi
-            if [ "$runs_today" -ge "$claude_daily_cap" ]; then
-              echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=${runs_today}:cap=${claude_daily_cap}"
+            # Shared policy owns daily-cap, credit and bounded re-probe rules.
+            state_json=$(jq -cn --argjson runs_today "$runs_today" \
+              '{configured:true, runs_today:$runs_today, last_failure:null}')
+            if ! policy_json=$(python "$routing_script" anthropic \
+                --state-json "$state_json" 2>/dev/null); then
+              return 1
+            fi
+            if [ "$(jq -r '.available // false' <<<"$policy_json")" != "true" ]; then
+              if [ "$(jq -r '.reason // empty' <<<"$policy_json")" = "ANTHROPIC_DAILY_CAP_REACHED" ]; then
+                echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=$(jq -r '.runs_today' <<<"$policy_json"):cap=$(jq -r '.daily_cap' <<<"$policy_json")"
+              fi
               return 1
             fi
             if ! recent=$(gh run list --repo "$GITHUB_REPOSITORY" \
@@ -492,11 +513,23 @@ jobs:
                 # A failure at least 24 hours old allows one re-probe under the
                 # daily cap; otherwise any one failed run (a valid NOT_REPAIRABLE
                 # terminal or a reset plan limit) would hold Claude forever (#1021).
-                if failure_age_minutes=$(jq -er '.[0].updatedAt | fromdateiso8601
-                    | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$recent" 2>/dev/null) \
-                    && [ "$failure_age_minutes" -ge 1440 ]; then
-                  echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
-                  return 0
+                failure_age_minutes=$(jq -er '.[0].updatedAt | fromdateiso8601
+                    | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$recent" 2>/dev/null) || return 1
+                if [ "$failure_age_minutes" -ge 1440 ]; then
+                  state_json=$(jq -cn --argjson runs_today "$runs_today" \
+                    --argjson age "$failure_age_minutes" \
+                    '{configured:true, runs_today:$runs_today,
+                      last_failure:{code:"ANTHROPIC_PRIOR_FAILURE", age_minutes:$age}}')
+                  if ! policy_json=$(python "$routing_script" anthropic \
+                      --state-json "$state_json" 2>/dev/null); then
+                    return 1
+                  fi
+                  if [ "$(jq -r '.available // false' <<<"$policy_json")" = "true" ] \
+                      && [ "$(jq -r '.reprobe // false' <<<"$policy_json")" = "true" ]; then
+                    echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                    return 0
+                  fi
+                  return 1
                 fi
                 [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]] || return 1
                 run_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
@@ -544,7 +577,6 @@ jobs:
                 [[ "$previous_refusal" =~ ^ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)\ [1-9][0-9]*$ ]] || return 1
                 previous_code=${previous_refusal%% *}
                 previous_incident=${previous_refusal##* }
-                [[ "$previous_incident" != "$target_incident" ]] || return 1
                 printf '%s\n' "$previous_log" > "$RUNNER_TEMP/claude-prior-failure-$run_id.log"
                 classification=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
                   classify --provider anthropic \
@@ -556,6 +588,19 @@ jobs:
                     "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON"
                   }[$code])' \
                   <<<"$classification" >/dev/null 2>&1 || return 1
+                if [ "$previous_incident" = "$target_incident" ]; then
+                  return 1
+                fi
+                state_json=$(jq -cn --argjson runs_today "$runs_today" \
+                  --arg code "$previous_code" --argjson age "$failure_age_minutes" \
+                  '{configured:true, runs_today:$runs_today,
+                    last_failure:{code:$code, age_minutes:$age,
+                                  delivery_refusal_other_target:true}}')
+                if ! policy_json=$(python "$routing_script" anthropic \
+                    --state-json "$state_json" 2>/dev/null); then
+                  return 1
+                fi
+                [ "$(jq -r '.available // false' <<<"$policy_json")" = "true" ] || return 1
                 ;;
               *) return 1 ;;
             esac
@@ -667,8 +712,10 @@ jobs:
           route_existing_provider() {
             local origin="$1"
             local latest latest_id latest_conclusion classification code eligible
-            local age_minutes breaker=false breaker_code=""
+            local age_minutes failure_code="" openai_key_flag openai_state openai_policy
+            local openai_available openai_reason openai_breaker routing_script
             local prefix=""
+            routing_script=$(provider_routing_script)
             if [ -n "$origin" ]; then
               prefix="${origin}:"
             fi
@@ -707,55 +754,72 @@ jobs:
                 reason="${prefix}OPENAI_FAILURE_NOT_FALLBACK_ELIGIBLE:$code"
                 return
               fi
-              breaker_code="$code"
+              failure_code="$code"
               age_minutes=$(python -c 'import datetime as dt,json,sys; rows=json.loads(sys.argv[1]); stamp=(rows[0].get("updatedAt") if rows else None); print("999999" if not stamp else max(0.0,(dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(stamp.replace("Z","+00:00"))).total_seconds()/60.0))' "$latest")
-              breaker=$(python artifacts/wow-engine/v17/engineering_provider_failover.py circuit-breaker \
-                --failure-code "$breaker_code" \
-                --age-minutes "$age_minutes" \
-                --cooldown-minutes 120 | jq -r '.active')
             fi
-
-            if [ "$breaker" = "true" ]; then
-              # Stale KEY_MISSING breakers must not deadlock B02 after the OpenAI
-              # secret is restored when Anthropic secondary is also unavailable.
-              # AUTH_FAILED is excluded: a present key is not rotation evidence.
-              openai_key_flag=false
-              [ -n "${OPENAI_API_KEY:-}" ] && openai_key_flag=true
-              credential_probe=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
-                credential-restored-primary-probe \
-                --failure-code "$breaker_code" \
-                --openai-key-present "$openai_key_flag" \
-                --age-minutes "$age_minutes" | jq -r '.allowed')
-              if [ "$credential_probe" = "true" ]; then
-                action=DISPATCH
-                provider=openai
-                reason="${prefix}CREDENTIAL_RESTORED_PRIMARY_PROBE:${breaker_code}"
-              elif secondary_usable; then
+            openai_key_flag=false
+            [ -n "${OPENAI_API_KEY:-}" ] && openai_key_flag=true
+            if [ -n "$failure_code" ]; then
+              openai_state=$(jq -cn --argjson configured "$openai_key_flag" \
+                --arg code "$failure_code" --arg age "$age_minutes" \
+                '{configured:$configured,
+                  last_failure:{code:$code, age_minutes:($age|tonumber)}}')
+            else
+              openai_state=$(jq -cn --argjson configured "$openai_key_flag" \
+                '{configured:$configured, last_failure:null}')
+            fi
+            # Shared policy owns OpenAI breakers, credential probes and cooldowns.
+            if ! openai_policy=$(python "$routing_script" openai \
+                --state-json "$openai_state" 2>/dev/null) \
+                || ! jq -e 'type == "object" and (.available | type == "boolean") and (.reason | type == "string")' \
+                    <<<"$openai_policy" >/dev/null 2>&1; then
+              action=SURVIVAL
+              provider=deterministic
+              reason="${prefix}OPENAI_PROVIDER_POLICY_UNVERIFIED"
+              return
+            fi
+            openai_available=$(jq -r '.available' <<<"$openai_policy")
+            openai_reason=$(jq -r '.reason' <<<"$openai_policy")
+            openai_breaker=$(jq -r '.breaker_active // false' <<<"$openai_policy")
+            if [ "$openai_available" = "true" ]; then
+              action=DISPATCH
+              provider=openai
+              case "$openai_reason" in
+                CREDENTIAL_RESTORED_PRIMARY_PROBE:*)
+                  reason="${prefix}${openai_reason}" ;;
+                *)
+                  if [ -n "$origin" ]; then
+                    reason="${origin}:OPENAI_PRIMARY_AVAILABLE"
+                  else
+                    reason="${MANUAL_REASON:-MANUAL_ENGINEERING_DISPATCH}"
+                  fi ;;
+              esac
+            elif [ "$openai_breaker" = "true" ] && [ -n "$failure_code" ]; then
+              if secondary_usable; then
                 action=DISPATCH
                 provider=anthropic
-                reason="${prefix}CIRCUIT_BREAKER:${breaker_code}"
+                reason="${prefix}CIRCUIT_BREAKER:${failure_code}"
               else
                 action=SURVIVAL
                 provider=deterministic
-                reason="${prefix}CIRCUIT_BREAKER:${breaker_code}:SECONDARY_UNAVAILABLE_OR_FAILED"
+                reason="${prefix}CIRCUIT_BREAKER:${failure_code}:SECONDARY_UNAVAILABLE_OR_FAILED"
                 independent_fallback_allowed=true
               fi
-            elif [ -n "${OPENAI_API_KEY:-}" ]; then
-              action=DISPATCH
-              provider=openai
-              if [ -n "$origin" ]; then
-                reason="${origin}:OPENAI_PRIMARY_AVAILABLE"
+            elif [ "$openai_reason" = "OPENAI_API_KEY_MISSING" ]; then
+              if secondary_usable; then
+                action=DISPATCH
+                provider=anthropic
+                reason="${prefix}OPENAI_API_KEY_MISSING"
               else
-                reason="${MANUAL_REASON:-MANUAL_ENGINEERING_DISPATCH}"
+                action=SURVIVAL
+                provider=deterministic
+                reason="${prefix}NO_HEALTHY_ENGINEERING_PROVIDER_AVAILABLE"
+                independent_fallback_allowed=true
               fi
-            elif secondary_usable; then
-              action=DISPATCH
-              provider=anthropic
-              reason="${prefix}OPENAI_API_KEY_MISSING"
             else
               action=SURVIVAL
               provider=deterministic
-              reason="${prefix}NO_HEALTHY_ENGINEERING_PROVIDER_AVAILABLE"
+              reason="${prefix}${openai_reason}"
               independent_fallback_allowed=true
             fi
           }
