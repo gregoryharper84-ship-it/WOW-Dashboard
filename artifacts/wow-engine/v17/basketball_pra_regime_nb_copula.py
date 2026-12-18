@@ -20,6 +20,20 @@ CAN_EXECUTE = False
 VERSION = "WOW_BASKETBALL_PRA_REGIME_NB_COPULA_V1"
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 COMPONENTS = ("PTS", "REB", "AST")
+MIN_SIMULATION_COUNT = 10_000
+MAX_SIMULATION_COUNT = 250_000
+MAX_COMPONENT_DRAW = 10_000
+ALLOWED_OPPORTUNITY_ADJUSTMENT_KINDS = frozenset({
+    "BLOWOUT_SHIFT",
+    "INJURY_RETURN",
+    "MINUTES_SHIFT",
+    "REGIME_WEIGHT_SHIFT",
+    "ROTATION_UNCERTAINTY",
+    "STARTER_BENCH_TRANSITION",
+    "TEAMMATE_ABSENCE",
+    "TRADE_TEAM_DEBUT",
+    "USAGE_REDISTRIBUTION",
+})
 STAT_COMPONENTS = {
     "PTS": ("PTS",), "POINTS": ("PTS",),
     "REB": ("REB",), "REBOUNDS": ("REB",),
@@ -65,6 +79,56 @@ def _is_sha256(value: Any) -> bool:
     )
 
 
+def _canonical_json_bytes(payload: Mapping[str, Any]) -> bytes:
+    return json.dumps(
+        dict(payload), sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def _parse_and_verify_bound_evidence(
+    expected_sha256: Any,
+    *,
+    evidence_bytes: Any = None,
+    evidence_payload: Any = None,
+) -> dict[str, Any] | None:
+    """Cryptographically bind expected SHA-256 and return canonical immutable evidence."""
+    if not _is_sha256(expected_sha256):
+        return None
+    parsed_from_bytes: dict[str, Any] | None = None
+    if evidence_bytes is not None:
+        if not isinstance(evidence_bytes, (bytes, bytearray)) or len(evidence_bytes) == 0:
+            return None
+        raw_bytes = bytes(evidence_bytes)
+        if sha256(raw_bytes).hexdigest() != expected_sha256:
+            return None
+        try:
+            decoded = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return None
+        if not isinstance(decoded, dict) or len(decoded) == 0:
+            return None
+        parsed_from_bytes = decoded
+    parsed_from_payload: dict[str, Any] | None = None
+    if evidence_payload is not None:
+        if not isinstance(evidence_payload, Mapping) or len(evidence_payload) == 0:
+            return None
+        try:
+            encoded = _canonical_json_bytes(evidence_payload)
+        except (TypeError, ValueError):
+            return None
+        if parsed_from_bytes is None and sha256(encoded).hexdigest() != expected_sha256:
+            return None
+        parsed_from_payload = json.loads(encoded.decode("utf-8"))
+    if parsed_from_bytes is not None and parsed_from_payload is not None:
+        try:
+            if _canonical_json_bytes(parsed_from_bytes) != _canonical_json_bytes(parsed_from_payload):
+                return None
+        except (TypeError, ValueError):
+            return None
+        return parsed_from_bytes
+    return parsed_from_bytes if parsed_from_bytes is not None else parsed_from_payload
+
+
 def _verify_bound_evidence_digest(
     expected_sha256: Any,
     *,
@@ -72,20 +136,69 @@ def _verify_bound_evidence_digest(
     evidence_payload: Any = None,
 ) -> bool:
     """Cryptographically bind expected SHA-256 to actual immutable evidence bytes or payload."""
-    if not _is_sha256(expected_sha256):
-        return False
-    if evidence_bytes is not None:
-        if not isinstance(evidence_bytes, (bytes, bytearray)) or len(evidence_bytes) == 0:
-            return False
-        return sha256(bytes(evidence_bytes)).hexdigest() == expected_sha256
-    if evidence_payload is not None:
-        if not isinstance(evidence_payload, Mapping) or len(evidence_payload) == 0:
-            return False
-        encoded = json.dumps(
-            dict(evidence_payload), sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode("utf-8")
-        return sha256(encoded).hexdigest() == expected_sha256
-    return False
+    return (
+        _parse_and_verify_bound_evidence(
+            expected_sha256,
+            evidence_bytes=evidence_bytes,
+            evidence_payload=evidence_payload,
+        )
+        is not None
+    )
+
+
+def _float_close(a: float, b: float, *, tol: float = 1e-12) -> bool:
+    return isfinite(a) and isfinite(b) and abs(a - b) <= tol
+
+
+def _validate_bound_opp_scalar(
+    opp_adj: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    field: str,
+    *,
+    minimum: float,
+    maximum: float,
+) -> float | None:
+    raw = opp_adj.get(field)
+    ev_raw = evidence.get(field)
+    if raw is None and ev_raw is None:
+        return None
+    if raw is None or ev_raw is None:
+        raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
+    val = _number(raw, minimum=minimum, maximum=maximum)
+    ev_val = _number(ev_raw, minimum=minimum, maximum=maximum)
+    if not _float_close(val, ev_val):
+        raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
+    return val
+
+
+def _validate_bound_opp_mapping(
+    opp_adj: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    field: str,
+    keys: Sequence[str],
+    *,
+    minimum: float,
+    maximum: float,
+    default: float | None = None,
+) -> dict[str, float] | None:
+    raw = opp_adj.get(field)
+    ev_raw = evidence.get(field)
+    if raw is None and ev_raw is None:
+        return None
+    if not isinstance(raw, Mapping) or not isinstance(ev_raw, Mapping):
+        raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
+    result: dict[str, float] = {}
+    for k in keys:
+        rv = raw.get(k, default) if default is not None else raw.get(k)
+        ev_v = ev_raw.get(k, default) if default is not None else ev_raw.get(k)
+        if rv is None or ev_v is None:
+            raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
+        fv = _number(rv, minimum=minimum, maximum=maximum)
+        fev = _number(ev_v, minimum=minimum, maximum=maximum)
+        if not _float_close(fv, fev):
+            raise ValueError("OPPORTUNITY_EVIDENCE_VALUE_MISMATCH")
+        result[k] = fv
+    return result
 
 
 def artifact_digest(artifact: Mapping[str, Any]) -> str:
@@ -95,7 +208,13 @@ def artifact_digest(artifact: Mapping[str, Any]) -> str:
     return sha256(encoded).hexdigest()
 
 
-def _validate_regime(regime: Mapping[str, Any], *, role: str, decision_as_of: datetime | None = None):
+def _validate_regime(
+    regime: Mapping[str, Any],
+    *,
+    player_id: str,
+    role: str,
+    decision_as_of: datetime | None = None,
+):
     name = str(regime.get("name") or "").strip()
     if not name or str(regime.get("role") or "").upper() != role:
         raise ValueError("REGIME_ROLE_OR_NAME_INVALID")
@@ -121,16 +240,34 @@ def _validate_regime(regime: Mapping[str, Any], *, role: str, decision_as_of: da
                 or not _is_sha256(regime.get("rate_artifact_sha256"))
                 or regime.get("rate_verification_status") != "PASS"):
             raise ValueError("REGIME_RATE_PROVENANCE_MISSING")
-        if not _verify_bound_evidence_digest(
+        rate_evidence = _parse_and_verify_bound_evidence(
             regime.get("rate_artifact_sha256"),
             evidence_bytes=regime.get("rate_evidence_bytes"),
             evidence_payload=regime.get("rate_evidence_payload"),
-        ):
+        )
+        if rate_evidence is None:
             raise ValueError("REGIME_RATE_DIGEST_MISMATCH")
         rate_cutoff = _utc(regime.get("rate_fit_cutoff_utc"))
         if decision_as_of is not None and rate_cutoff > decision_as_of:
             raise ValueError("REGIME_RATE_FUTURE_CUTOFF")
-        rates = np.asarray([_number(rates_raw.get(key), minimum=0.0) for key in COMPONENTS], dtype=float)
+        if (str(rate_evidence.get("player_id") or "").strip() != player_id
+                or str(rate_evidence.get("role") or "").strip().upper() != role
+                or str(rate_evidence.get("regime") or "").strip() != name):
+            raise ValueError("REGIME_RATE_EVIDENCE_IDENTITY_MISMATCH")
+        ev_cutoff = _utc(rate_evidence.get("rate_fit_cutoff_utc"))
+        if ev_cutoff != rate_cutoff:
+            raise ValueError("REGIME_RATE_EVIDENCE_CHRONOLOGY_MISMATCH")
+        ev_rates = rate_evidence.get("component_rates_per_minute")
+        if not isinstance(ev_rates, Mapping):
+            raise ValueError("REGIME_RATE_EVIDENCE_MISMATCH")
+        rates_list: list[float] = []
+        for key in COMPONENTS:
+            r_val = _number(rates_raw.get(key), minimum=0.0)
+            ev_val = _number(ev_rates.get(key), minimum=0.0)
+            if not _float_close(r_val, ev_val):
+                raise ValueError("REGIME_RATE_EVIDENCE_MISMATCH")
+            rates_list.append(r_val)
+        rates = np.asarray(rates_list, dtype=float)
     corr = np.asarray(regime.get("copula_correlation"), dtype=float)
     if corr.shape != (3, 3) or not np.isfinite(corr).all():
         raise ValueError("COPULA_CORRELATION_INVALID")
@@ -208,8 +345,10 @@ def score_regime_nb_copula_candidate(
         direction = str(candidate.get("direction") or "").upper()
         if direction not in {"MORE", "LESS"}:
             raise ValueError("DIRECTION_INVALID")
-        if isinstance(simulation_count, bool) or not isinstance(simulation_count, int) or simulation_count < 10_000:
+        if isinstance(simulation_count, bool) or not isinstance(simulation_count, int) or simulation_count < MIN_SIMULATION_COUNT:
             raise ValueError("SIMULATION_COUNT_BELOW_RESEARCH_MINIMUM")
+        if simulation_count > MAX_SIMULATION_COUNT:
+            raise ValueError("SIMULATION_COUNT_ABOVE_RESEARCH_MAXIMUM")
         as_of = _utc(candidate.get("decision_as_of_utc"))
         event_start = _utc(candidate.get("event_start_utc"))
         if not as_of < event_start:
@@ -233,7 +372,10 @@ def score_regime_nb_copula_candidate(
         regimes_raw = artifact.get("regimes")
         if not isinstance(regimes_raw, Sequence) or isinstance(regimes_raw, (str, bytes)) or len(regimes_raw) < 2:
             raise ValueError("ROLE_REGIME_MIXTURE_INCOMPLETE")
-        regimes = [_validate_regime(row, role=role, decision_as_of=as_of) for row in regimes_raw if isinstance(row, Mapping)]
+        regimes = [
+            _validate_regime(row, player_id=player_id, role=role, decision_as_of=as_of)
+            for row in regimes_raw if isinstance(row, Mapping)
+        ]
         if len(regimes) != len(regimes_raw):
             raise ValueError("REGIME_ROW_INVALID")
         normalized_names = [row[0].upper() for row in regimes]
@@ -255,6 +397,13 @@ def score_regime_nb_copula_candidate(
             if not isinstance(opp_adj, Mapping):
                 raise ValueError("OPPORTUNITY_ADJUSTMENT_INVALID")
             adj_kind = str(opp_adj.get("kind") or "").strip().upper()
+            if adj_kind not in ALLOWED_OPPORTUNITY_ADJUSTMENT_KINDS:
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_ADJUSTMENT_KIND_UNSUPPORTED",
+                    simulation_count=simulation_count, seed=seed,
+                )
             provenance_ok = (
                 opp_adj.get("verification_status") == "PASS"
                 and opp_adj.get("source_use_authorized") is True
@@ -267,20 +416,34 @@ def score_regime_nb_copula_candidate(
                     blocker="OPPORTUNITY_ADJUSTMENT_PROVENANCE_UNVERIFIED",
                     simulation_count=simulation_count, seed=seed,
                 )
-            if not _verify_bound_evidence_digest(
+            opp_evidence = _parse_and_verify_bound_evidence(
                 opp_adj.get("evidence_sha256"),
                 evidence_bytes=opp_adj.get("evidence_bytes"),
                 evidence_payload=opp_adj.get("evidence_payload"),
-            ):
+            )
+            if opp_evidence is None:
                 return _opportunity_hold_receipt(
                     sport=sport, event_id=event_id, player_id=player_id, role=role,
                     stat=stat, line=line, direction=direction, expected_digest=expected_digest,
                     blocker="OPPORTUNITY_EVIDENCE_BYTES_OR_DIGEST_MISMATCH",
                     simulation_count=simulation_count, seed=seed,
                 )
+            if (str(opp_evidence.get("event_id") or "").strip() != event_id
+                    or str(opp_evidence.get("player_id") or "").strip() != player_id
+                    or str(opp_evidence.get("role") or "").strip().upper() != role
+                    or str(opp_evidence.get("kind") or "").strip().upper() != adj_kind
+                    or ("sport" in opp_evidence and str(opp_evidence.get("sport") or "").strip().upper() != sport)):
+                return _opportunity_hold_receipt(
+                    sport=sport, event_id=event_id, player_id=player_id, role=role,
+                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                    blocker="OPPORTUNITY_EVIDENCE_IDENTITY_MISMATCH",
+                    simulation_count=simulation_count, seed=seed,
+                )
             try:
                 obs_at = _utc(opp_adj.get("observed_at_utc"))
                 avail_at = _utc(opp_adj.get("available_at_utc"))
+                ev_obs_at = _utc(opp_evidence.get("observed_at_utc"))
+                ev_avail_at = _utc(opp_evidence.get("available_at_utc"))
             except ValueError:
                 return _opportunity_hold_receipt(
                     sport=sport, event_id=event_id, player_id=player_id, role=role,
@@ -288,34 +451,39 @@ def score_regime_nb_copula_candidate(
                     blocker="OPPORTUNITY_EVIDENCE_FUTURE_OR_INVALID_CHRONOLOGY",
                     simulation_count=simulation_count, seed=seed,
                 )
-            if not (obs_at <= avail_at <= as_of):
+            if not (obs_at == ev_obs_at and avail_at == ev_avail_at and obs_at <= avail_at <= as_of):
                 return _opportunity_hold_receipt(
                     sport=sport, event_id=event_id, player_id=player_id, role=role,
                     stat=stat, line=line, direction=direction, expected_digest=expected_digest,
                     blocker="OPPORTUNITY_EVIDENCE_FUTURE_OR_INVALID_CHRONOLOGY",
                     simulation_count=simulation_count, seed=seed,
                 )
-            if opp_adj.get("regime_weights_override") is not None:
-                override_map = opp_adj.get("regime_weights_override")
-                if not isinstance(override_map, Mapping):
-                    return _opportunity_hold_receipt(
-                        sport=sport, event_id=event_id, player_id=player_id, role=role,
-                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
-                        blocker="OPPORTUNITY_REGIME_WEIGHT_OVERRIDE_INVALID",
-                        simulation_count=simulation_count, seed=seed,
-                    )
+            if opp_adj.get("regime_weights_override") is not None or opp_evidence.get("regime_weights_override") is not None:
                 try:
-                    override_weights = np.asarray(
-                        [_number(override_map.get(row[0]), minimum=0.0, maximum=1.0) for row in regimes],
-                        dtype=float,
+                    bound_override = _validate_bound_opp_mapping(
+                        opp_adj,
+                        opp_evidence,
+                        "regime_weights_override",
+                        [row[0] for row in regimes],
+                        minimum=0.0,
+                        maximum=1.0,
                     )
-                except ValueError:
+                except ValueError as exc:
+                    blocker = (
+                        "OPPORTUNITY_EVIDENCE_VALUE_MISMATCH"
+                        if str(exc) == "OPPORTUNITY_EVIDENCE_VALUE_MISMATCH"
+                        else "OPPORTUNITY_REGIME_WEIGHT_OVERRIDE_INVALID"
+                    )
                     return _opportunity_hold_receipt(
                         sport=sport, event_id=event_id, player_id=player_id, role=role,
                         stat=stat, line=line, direction=direction, expected_digest=expected_digest,
-                        blocker="OPPORTUNITY_REGIME_WEIGHT_OVERRIDE_INVALID",
+                        blocker=blocker,
                         simulation_count=simulation_count, seed=seed,
                     )
+                override_weights = np.asarray(
+                    [bound_override[row[0]] for row in regimes],
+                    dtype=float,
+                )
                 if np.any(override_weights <= 0) or abs(float(override_weights.sum()) - 1.0) > 1e-6:
                     return _opportunity_hold_receipt(
                         sport=sport, event_id=event_id, player_id=player_id, role=role,
@@ -327,7 +495,7 @@ def score_regime_nb_copula_candidate(
                 applied_opportunity_factors.append("REGIME_WEIGHT_SHIFT")
 
             needs_rates = any(
-                opp_adj.get(k) is not None
+                opp_adj.get(k) is not None or opp_evidence.get(k) is not None
                 for k in ("expected_minutes_delta", "expected_minutes_scale", "usage_multipliers", "rotation_uncertainty_std")
             ) or adj_kind in {
                 "MINUTES_SHIFT", "STARTER_BENCH_TRANSITION", "TEAMMATE_ABSENCE",
@@ -341,36 +509,49 @@ def score_regime_nb_copula_candidate(
                     blocker="OPPORTUNITY_ADJUSTMENT_UNSUPPORTED_WITHOUT_EMPIRICAL_RATES",
                     simulation_count=simulation_count, seed=seed,
                 )
-            if adj_kind == "TRADE_TEAM_DEBUT" and opp_adj.get("team_transition_cohort_verified") is not True:
-                return _opportunity_hold_receipt(
-                    sport=sport, event_id=event_id, player_id=player_id, role=role,
-                    stat=stat, line=line, direction=direction, expected_digest=expected_digest,
-                    blocker="TRADE_DEBUT_TRANSITION_UNSUPPORTED",
-                    simulation_count=simulation_count, seed=seed,
-                )
-            if opp_adj.get("expected_minutes_scale") is not None:
-                minutes_scale_override = _number(opp_adj.get("expected_minutes_scale"), minimum=0.05, maximum=2.5)
-                applied_opportunity_factors.append("MINUTES_SCALE")
-            if opp_adj.get("expected_minutes_delta") is not None:
-                minutes_delta_override = _number(opp_adj.get("expected_minutes_delta"), minimum=-40.0, maximum=40.0)
-                applied_opportunity_factors.append("MINUTES_DELTA")
-            if opp_adj.get("rotation_uncertainty_std") is not None:
-                extra_minutes_std = _number(opp_adj.get("rotation_uncertainty_std"), minimum=0.0, maximum=20.0)
-                applied_opportunity_factors.append("ROTATION_UNCERTAINTY")
-            if opp_adj.get("usage_multipliers") is not None:
-                um = opp_adj.get("usage_multipliers")
-                if not isinstance(um, Mapping):
+            if adj_kind == "TRADE_TEAM_DEBUT":
+                if (opp_adj.get("team_transition_cohort_verified") is not True
+                        or opp_evidence.get("team_transition_cohort_verified") is not True):
                     return _opportunity_hold_receipt(
                         sport=sport, event_id=event_id, player_id=player_id, role=role,
                         stat=stat, line=line, direction=direction, expected_digest=expected_digest,
-                        blocker="OPPORTUNITY_USAGE_REDISTRIBUTION_UNSUPPORTED",
+                        blocker="TRADE_DEBUT_TRANSITION_UNSUPPORTED",
                         simulation_count=simulation_count, seed=seed,
                     )
-                usage_multipliers = np.asarray(
-                    [_number(um.get(key, 1.0), minimum=0.1, maximum=3.0) for key in COMPONENTS],
-                    dtype=float,
+            try:
+                bound_scale = _validate_bound_opp_scalar(
+                    opp_adj, opp_evidence, "expected_minutes_scale", minimum=0.05, maximum=2.5
                 )
-                applied_opportunity_factors.append("USAGE_REDISTRIBUTION")
+                if bound_scale is not None:
+                    minutes_scale_override = bound_scale
+                    applied_opportunity_factors.append("MINUTES_SCALE")
+                bound_delta = _validate_bound_opp_scalar(
+                    opp_adj, opp_evidence, "expected_minutes_delta", minimum=-40.0, maximum=40.0
+                )
+                if bound_delta is not None:
+                    minutes_delta_override = bound_delta
+                    applied_opportunity_factors.append("MINUTES_DELTA")
+                bound_rot_std = _validate_bound_opp_scalar(
+                    opp_adj, opp_evidence, "rotation_uncertainty_std", minimum=0.0, maximum=20.0
+                )
+                if bound_rot_std is not None:
+                    extra_minutes_std = bound_rot_std
+                    applied_opportunity_factors.append("ROTATION_UNCERTAINTY")
+                bound_um = _validate_bound_opp_mapping(
+                    opp_adj, opp_evidence, "usage_multipliers", COMPONENTS, minimum=0.1, maximum=3.0, default=1.0
+                )
+                if bound_um is not None:
+                    usage_multipliers = np.asarray([bound_um[key] for key in COMPONENTS], dtype=float)
+                    applied_opportunity_factors.append("USAGE_REDISTRIBUTION")
+            except ValueError as exc:
+                if str(exc) == "OPPORTUNITY_EVIDENCE_VALUE_MISMATCH":
+                    return _opportunity_hold_receipt(
+                        sport=sport, event_id=event_id, player_id=player_id, role=role,
+                        stat=stat, line=line, direction=direction, expected_digest=expected_digest,
+                        blocker="OPPORTUNITY_EVIDENCE_VALUE_MISMATCH",
+                        simulation_count=simulation_count, seed=seed,
+                    )
+                raise
 
         rng = np.random.default_rng(seed)
         chosen = rng.choice(len(regimes), size=simulation_count, p=weights)
@@ -417,6 +598,8 @@ def score_regime_nb_copula_candidate(
                         vals = nbinom.ppf(uniforms[positive, component_index], shape, prob_vec)
                         if not np.isfinite(vals).all():
                             raise ValueError("NEGATIVE_BINOMIAL_DRAW_INVALID")
+                        if np.any(vals < 0.0) or np.any(vals > MAX_COMPONENT_DRAW):
+                            raise ValueError("NEGATIVE_BINOMIAL_DRAW_OVERFLOW")
                         draws[positive, component_index] = vals.astype(np.int64)
                 else:
                     mu = float(eff_means[component_index])
@@ -425,6 +608,8 @@ def score_regime_nb_copula_candidate(
                         values = nbinom.ppf(uniforms[:, component_index], shape, probability)
                         if not np.isfinite(values).all():
                             raise ValueError("NEGATIVE_BINOMIAL_DRAW_INVALID")
+                        if np.any(values < 0.0) or np.any(values > MAX_COMPONENT_DRAW):
+                            raise ValueError("NEGATIVE_BINOMIAL_DRAW_OVERFLOW")
                         draws[:, component_index] = values.astype(np.int64)
             component_draws[mask] = draws
             if stat == "PRA":
