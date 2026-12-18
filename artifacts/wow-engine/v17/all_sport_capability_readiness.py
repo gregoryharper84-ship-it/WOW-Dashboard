@@ -140,8 +140,20 @@ def _readiness(
     calibration_dependency_satisfied = normalized == "MLB" or (
         normalized == "NFL" and runtime_artifact_certified
     )
-    hydration_dependency_satisfied = normalized in {"MLB", "NFL"} and (
-        normalized != "NFL" or runtime_artifact_certified
+    nba_server_hydration_bound = False
+    if normalized == "NBA":
+        try:
+            from v17.nba_server_hydration_install import nba_server_hydration_installed
+
+            nba_server_hydration_bound = nba_server_hydration_installed() is True
+        except Exception:
+            nba_server_hydration_bound = False
+        if nba_server_hydration_bound:
+            hydration_mode = "SERVER_OWNED_ESPN_CAPTURE"
+    hydration_dependency_satisfied = (
+        (normalized == "MLB")
+        or (normalized == "NFL" and runtime_artifact_certified)
+        or (normalized == "NBA" and nba_server_hydration_bound)
     )
 
     if normalized in _REQUEST_DEPENDENT_MULTISPORT and request_scoring_path_ready:
