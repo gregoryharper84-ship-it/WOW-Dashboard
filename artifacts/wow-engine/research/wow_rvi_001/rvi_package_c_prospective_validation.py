@@ -54,19 +54,21 @@ def _freeze_mapping(obj: Any) -> Any:
 
 
 def _resolve_attestation_key(attestation_key: bytes | None = None) -> bytes | None:
-    """Resolve durable protected attestation key (explicit injection or protected env var).
+    """Resolve durable protected attestation key strictly from the server-owned env var.
 
-    Never falls back to an ephemeral process-local random key that would break
-    verification across process restarts.
+    Never falls back to an ephemeral process-local random key and never accepts an
+    arbitrary caller-chosen key that differs from the server-owned protected env key.
     """
-    if attestation_key is not None:
-        if isinstance(attestation_key, (bytes, bytearray)) and len(attestation_key) >= 16:
-            return bytes(attestation_key)
-        return None
     env_val = os.environ.get(ATTESTATION_KEY_ENV_VAR, "").strip()
-    if len(env_val.encode("utf-8")) >= 16:
-        return env_val.encode("utf-8")
-    return None
+    env_bytes = env_val.encode("utf-8")
+    if len(env_bytes) < 16:
+        return None
+    if attestation_key is not None:
+        if not isinstance(attestation_key, (bytes, bytearray)) or len(attestation_key) < 16:
+            return None
+        if not hmac.compare_digest(bytes(attestation_key), env_bytes):
+            return None
+    return env_bytes
 
 
 def _hmac_sig(domain: str, payload: Any, *, key: bytes) -> str:
@@ -122,18 +124,22 @@ def compute_ledger_snapshot_mac(
 
 def open_trusted_ledger_reader_from_authenticated_snapshot(
     *,
-    snapshot_hmac_key: bytes,
     snapshot_mac: str,
     incumbent_captures: Sequence[Mapping[str, Any]],
     challenger_captures: Sequence[Mapping[str, Any]],
     official_settlements: Sequence[Mapping[str, Any]],
+    snapshot_hmac_key: bytes | None = None,
     capture_pathway: str = TRUSTED_CAPTURE_PATHWAY,
     settlement_pathway: str = TRUSTED_SETTLEMENT_PATHWAY,
     reader_authority: str = "SUPABASE_READ_ONLY_SNAPSHOT_LEDGER",
 ) -> TrustedLedgerReader:
-    """Mint a sealed TrustedLedgerReader only after verifying protected snapshot HMAC."""
+    """Mint a sealed TrustedLedgerReader only after verifying protected snapshot HMAC
+    against the server-owned protected env key (never an arbitrary caller-chosen key)."""
+    server_key = _resolve_attestation_key(snapshot_hmac_key)
+    if server_key is None:
+        raise ValueError("LEDGER_SNAPSHOT_SERVER_KEY_INVALID_OR_MISSING")
     expected_mac = compute_ledger_snapshot_mac(
-        snapshot_hmac_key=snapshot_hmac_key,
+        snapshot_hmac_key=server_key,
         capture_pathway=capture_pathway,
         settlement_pathway=settlement_pathway,
         incumbent_captures=incumbent_captures,
@@ -156,16 +162,41 @@ def open_trusted_ledger_reader_from_authenticated_snapshot(
     )
 
 
+def compute_supabase_client_attestation(*, client_id: str, attestation_key: bytes) -> str:
+    """Compute server-owned HMAC binding an authenticated Supabase client adapter."""
+    if not isinstance(attestation_key, (bytes, bytearray)) or len(attestation_key) < 16:
+        raise ValueError("PROSPECTIVE_ATTESTATION_KEY_INVALID")
+    return _hmac_sig("SUPABASE_CLIENT_BINDING", {"client_id": str(client_id)}, key=bytes(attestation_key))
+
+
 def open_trusted_ledger_reader_from_supabase(
     client: Any,
     *,
     sport: str = "NCAAF",
     capture_pathway: str = TRUSTED_CAPTURE_PATHWAY,
     settlement_pathway: str = TRUSTED_SETTLEMENT_PATHWAY,
+    client_id: str | None = None,
+    client_attestation_mac: str | None = None,
 ) -> TrustedLedgerReader:
-    """Mint a sealed TrustedLedgerReader bound directly to a server-owned Supabase client."""
+    """Mint a sealed TrustedLedgerReader bound directly to a server-owned Supabase client.
+
+    Rejects unauthenticated duck-typed caller objects: requires the server-owned
+    protected env key and either an authentic supabase/postgrest client instance or
+    a valid server-key HMAC ``client_attestation_mac`` over ``client_id``.
+    """
     if client is None or not hasattr(client, "table"):
         raise ValueError("SUPABASE_READ_ONLY_CLIENT_REQUIRED")
+    server_key = _resolve_attestation_key()
+    if server_key is None:
+        raise ValueError("PROSPECTIVE_ATTESTATION_KEY_MISSING")
+    client_mod = str(getattr(type(client), "__module__", "") or "")
+    is_real_supabase = client_mod.startswith("supabase.") or client_mod.startswith("postgrest.")
+    if not is_real_supabase:
+        if not client_id or not _is_sha256_hex(client_attestation_mac):
+            raise ValueError("SUPABASE_CLIENT_ATTESTATION_REQUIRED")
+        expected_cmac = compute_supabase_client_attestation(client_id=client_id, attestation_key=server_key)
+        if not hmac.compare_digest(expected_cmac, str(client_attestation_mac).strip().lower()):
+            raise ValueError("SUPABASE_CLIENT_ATTESTATION_INVALID")
     capture_table = capture_pathway.split(".", 1)[-1]
     settlement_table = settlement_pathway.split(".", 1)[-1]
     inc_version = str(NCAAF_FROZEN_CHALLENGER_SPEC["deployed_incumbent_version"])

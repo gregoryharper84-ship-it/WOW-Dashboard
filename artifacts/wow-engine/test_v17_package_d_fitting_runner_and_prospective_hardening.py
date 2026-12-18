@@ -40,10 +40,11 @@ from research.wow_rvi_001.rvi_package_d_fitting_runner import (
 
 
 TEST_ATTEST_KEY = b"wow-v17-test-prospective-key-32bytes"
-TEST_SNAP_KEY = b"wow-v17-test-snapshot-key-32bytes!!"
+TEST_SNAP_KEY = TEST_ATTEST_KEY
 
 
 def _frozen_fixture(monkeypatch):
+    monkeypatch.setenv(ATTESTATION_KEY_ENV_VAR, TEST_ATTEST_KEY.decode("utf-8"))
     art = b'{"model":"NCAAF_CHA_fd6d1c07ff3e2eb2","weights":[0.42,-0.11]}'
     cal = b'{"calibrator":"NCAAF_CAL_a2cdbc92395c5e01","method":"IDENTITY_RAW_PROBABILITY_V1"}'
     corpus = b'{"corpus_id":"ncaaf_2026_frozen","rows":7850}'
@@ -855,4 +856,73 @@ def test_package_f_soccer_expected_classes_default_ordering_and_mlb_refit_cohort
     bad_adapted[0]["cohort_key"] = "WRONG_COHORT"
     with pytest.raises(RefitEvidenceError, match="REFIT_COHORT_MISMATCH"):
         build_recalibration_candidate(proposal, bad_adapted)
+
+
+def test_package_h_server_key_binding_rejects_caller_chosen_keys_and_unattested_duck_client(monkeypatch):
+    from research.wow_rvi_001.rvi_package_c_prospective_validation import (
+        compute_supabase_client_attestation,
+        open_trusted_ledger_reader_from_supabase,
+    )
+
+    spec, receipt, art, cal, corpus = _frozen_fixture(monkeypatch)
+    rogue_key = b"rogue-caller-chosen-key-32bytes!!"
+
+    # 1. Caller-chosen attestation_key differing from server env key MUST fail closed
+    bad_bind = verify_frozen_artifact_binding(
+        artifact_bytes=art,
+        expected_artifact_sha256=sha256(art).hexdigest(),
+        calibrator_bytes=cal,
+        expected_calibrator_sha256=sha256(cal).hexdigest(),
+        corpus_bytes=corpus,
+        expected_corpus_sha256=sha256(corpus).hexdigest(),
+        spec=spec,
+        attestation_key=rogue_key,
+    )
+    assert bad_bind["binding_verified"] is False
+    assert "PROSPECTIVE_ATTESTATION_KEY_MISSING" in bad_bind["blockers"]
+
+    # 2. Caller-chosen snapshot_hmac_key differing from server env key MUST be rejected
+    rogue_mac = compute_ledger_snapshot_mac(
+        snapshot_hmac_key=rogue_key,
+        capture_pathway=TRUSTED_CAPTURE_PATHWAY,
+        settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
+        incumbent_captures=[],
+        challenger_captures=[],
+        official_settlements=[],
+    )
+    with pytest.raises(ValueError, match="LEDGER_SNAPSHOT_SERVER_KEY_INVALID_OR_MISSING"):
+        open_trusted_ledger_reader_from_authenticated_snapshot(
+            snapshot_hmac_key=rogue_key,
+            snapshot_mac=rogue_mac,
+            incumbent_captures=[],
+            challenger_captures=[],
+            official_settlements=[],
+        )
+
+    # 3. Unauthenticated duck-typed Supabase client object MUST be rejected
+    class FakeSupabaseClient:
+        def table(self, name):
+            return self
+
+    with pytest.raises(ValueError, match="SUPABASE_CLIENT_ATTESTATION_REQUIRED"):
+        open_trusted_ledger_reader_from_supabase(FakeSupabaseClient())
+
+    # 4. Wrong client attestation MAC MUST be rejected
+    with pytest.raises(ValueError, match="SUPABASE_CLIENT_ATTESTATION_INVALID"):
+        open_trusted_ledger_reader_from_supabase(
+            FakeSupabaseClient(),
+            client_id="fake-client-1",
+            client_attestation_mac="0" * 64,
+        )
+
+    # 5. Server-key attested adapter succeeds and mints a sealed reader
+    valid_cmac = compute_supabase_client_attestation(
+        client_id="server-adapter-1", attestation_key=TEST_ATTEST_KEY
+    )
+    sealed_reader = open_trusted_ledger_reader_from_supabase(
+        FakeSupabaseClient(),
+        client_id="server-adapter-1",
+        client_attestation_mac=valid_cmac,
+    )
+    assert isinstance(sealed_reader, TrustedLedgerReader)
 

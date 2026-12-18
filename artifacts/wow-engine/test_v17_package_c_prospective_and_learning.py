@@ -52,7 +52,8 @@ def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay
     corpus_bytes = b'{"corpus":"ncaaf_frozen_v1"}'
     corpus_sha = sha256(corpus_bytes).hexdigest()
     test_key = b"wow-v17-test-prospective-key-32bytes"
-    snap_key = b"wow-v17-test-snapshot-key-32bytes!!"
+    snap_key = test_key
+    monkeypatch.setenv(pv_mod.ATTESTATION_KEY_ENV_VAR, test_key.decode("utf-8"))
     spec = _freeze_mapping({
         **NCAAF_FROZEN_CHALLENGER_SPEC,
         "historical_corpus_sha256": corpus_sha,
