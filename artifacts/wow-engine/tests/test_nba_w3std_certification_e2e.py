@@ -334,7 +334,7 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
     # 3. Candidate-scoped replay clears holdout/calibrator blockers from the
-    #    embedded notes. Source attestation remains the only blocker.
+    #    embedded notes. Source provenance and raw evidence remain blocked.
     replay = run_nba_team_event_certification_replay(db, candidate_binding=binding)
     assert replay["candidate_scoped_replay"] is True
     assert replay["replay_scope"] == "CANDIDATE_BOUND"
@@ -345,7 +345,11 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert replay["status"] == "REPLAY_EVIDENCE_REPRODUCED_BUT_BUNDLE_INCOMPLETE"
     assert "CANDIDATE_HOLDOUT_EVIDENCE_MISSING" not in replay["blockers"]
     assert "CALIBRATOR_NOT_READY" not in replay["blockers"]
-    assert replay["blockers"] == ["SOURCE_PROVENANCE_NOT_CERTIFIED"]
+    assert replay["blockers"] == [
+        "RAW_SOURCE_EVIDENCE_EMPTY",
+        "RAW_SOURCE_EVIDENCE_INVALID",
+        "SOURCE_PROVENANCE_NOT_CERTIFIED",
+    ]
     assert replay["exact_bundle_match"] is False
     assert replay["probability_publishable"] is False
     assert replay["rank_eligible"] is False
