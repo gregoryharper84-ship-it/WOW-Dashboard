@@ -183,7 +183,7 @@ def test_hook_function_is_least_privilege_and_not_security_definer(db):
     ).fetchone()
     assert row["prosecdef"] is False
     assert any(str(item).replace(" ", "") == 'search_path=""' for item in (row["proconfig"] or []))
-    assert "SECURITY INVOKER" in row["definition"]
+    assert "SECURITY DEFINER" not in row["definition"]
     privileges = db.execute(
         "select has_function_privilege('supabase_auth_admin',"
         " 'wow_private.wow_mcp_owner_scoring_hook(jsonb)', 'execute') as auth_admin,"
