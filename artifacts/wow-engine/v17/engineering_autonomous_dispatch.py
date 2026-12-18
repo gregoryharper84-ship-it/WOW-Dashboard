@@ -97,6 +97,12 @@ RECEIPT_PROVIDER_BY_ADMISSION = {
 }
 INCIDENT_RE = re.compile(r"^[1-9][0-9]*$")
 LEASE_RE = re.compile(r"^(?:GLOBAL|P0_[A-Z0-9_]+)$")
+
+
+def _is_p0_domain_lease(value: str) -> bool:
+    return value.startswith("P0_") and LEASE_RE.fullmatch(value) is not None
+
+
 SAFE_CODE_RE = re.compile(r"^[A-Z0-9_]{1,80}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LEASE_TITLE_RE = re.compile(r"(?:^|\s)lease=([A-Za-z0-9_-]+)(?=\s|$)")
@@ -452,6 +458,8 @@ def select_target(
         "manifest_open_records": len(records),
         "rapid_p0_open": sum(1 for row in records if row["severity"] == "P0"),
         "standard_open": sum(1 for row in records if row["severity"] != "P0"),
+        "eligible_count": 0,
+        "blocked_count": 0,
         "writer_active": bool(active_runs),
         "active_run_ids": sorted(run["run_id"] for run in active_runs),
         "active_lease_groups": sorted({
@@ -488,7 +496,7 @@ def select_target(
         if severity == "P0":
             if lane != "RAPID":
                 reasons.append("RAPID_LANE_INVALID")
-            if not lease_group.startswith("P0_"):
+            if not _is_p0_domain_lease(lease_group):
                 reasons.append("P0_DOMAIN_LEASE_MISSING")
             if not record.get("rapid_stream"):
                 reasons.append("RAPID_STREAM_MISSING")
@@ -498,14 +506,15 @@ def select_target(
                 reasons.append("STANDARD_LANE_INVALID")
             if lease_group not in {"", "GLOBAL"}:
                 reasons.append("STANDARD_LEASE_MUST_BE_GLOBAL")
-            overlap = standard_conflicts_with_rapid(queue, incident)
-            if overlap:
-                reasons.append("OPEN_P0_CONFLICT_KEYS:" + "+".join(overlap))
+            if lane == "STANDARD":
+                overlap = standard_conflicts_with_rapid(queue, incident)
+                if overlap:
+                    reasons.append("OPEN_P0_CONFLICT_KEYS:" + "+".join(overlap))
             effective_lease = "GLOBAL"
         if entry.get("amrt_owned") is True:
             if not (
                 severity == "P0" and lane == "RAPID"
-                and lease_group.startswith("P0_")
+                and _is_p0_domain_lease(lease_group)
                 and entry.get("change_class") in {"A", "B"}
                 and entry.get("can_execute") is False
                 and isinstance(entry.get("conflict_keys"), list)
@@ -1698,8 +1707,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "selected_lease_group": selected.get("lease_group", "GLOBAL"),
             "selected_severity": selected.get("severity", ""),
             "selected_execution_lane": selected.get("execution_lane", ""),
-            "queue_open_count": result["queue"]["manifest_open_records"],
-            "queue_blocked_count": result["queue"]["blocked_count"],
+            "queue_open_count": result["queue"].get("manifest_open_records", 0),
+            "queue_blocked_count": result["queue"].get("blocked_count", 0),
         })
         _write_json(Path(args.output) if args.output else None, result)
         return 0
