@@ -8,7 +8,7 @@ test('S256 code exchange, replay rejection and refresh rotation against isolated
   const issuer='https://fixture.invalid/auth/v1';
   const clientInformation={client_id:randomUUID()};
   const redirectUrl='https://chatgpt.com/connector/oauth/test';
-  const resource=new URL('https://wow-v17-mcp-acceptance.onrender.com/mcp');
+  const resource=new URL('https://wow-v17-mcp-candidate-0979556.onrender.com/mcp');
   const metadata={authorization_endpoint:issuer+'/oauth/authorize',token_endpoint:issuer+'/oauth/token',
     response_types_supported:['code'],code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['none']};
   const state=randomUUID();

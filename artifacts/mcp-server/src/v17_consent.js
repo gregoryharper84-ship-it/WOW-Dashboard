@@ -2,6 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { V17OAuthError } from './v17_oauth.js';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+// Supabase Auth issues authorization_id as a random alphanumeric string (32 chars), not a UUID.
+const requestId = /^[A-Za-z0-9]{32,128}$/;
 export function ownerConfig(config, env = process.env) {
   const owner = env.WOW_MCP_OAUTH_OWNER_SUBJECT;
   const client = env.WOW_MCP_OAUTH_OWNER_CLIENT_ID;
@@ -14,7 +16,7 @@ export function ownerConfig(config, env = process.env) {
       config.issuer !== 'https://iczfhsmjrrafhvcpmqhr.supabase.co/auth/v1' ||
       config.jwksUrl !== config.issuer + '/.well-known/jwks.json' ||
       config.authorizationServers.join() !== config.issuer ||
-      config.resourceUrl !== 'https://wow-v17-mcp-acceptance.onrender.com/mcp' ||
+      config.resourceUrl !== 'https://wow-v17-mcp-candidate-0979556.onrender.com/mcp' ||
       config.audience !== config.resourceUrl || config.scopesSupported.join() !== 'openid' ||
       config.permissionClaim !== 'app_metadata.wow_permissions') throw Error('Invalid owner OAuth configuration');
   return { owner, client, callback, key, issuer: config.issuer };
@@ -100,7 +102,7 @@ export function consent(req, res, url, binding) {
   res.setHeader('Cache-Control','no-store');
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('X-Content-Type-Options','nosniff');
-  if (req.method !== 'GET' || ids.length !== 1 || !uuid.test(ids[0])) {
+  if (req.method !== 'GET' || ids.length !== 1 || !requestId.test(ids[0])) {
     res.writeHead(400);
     return res.end('Invalid authorization request');
   }

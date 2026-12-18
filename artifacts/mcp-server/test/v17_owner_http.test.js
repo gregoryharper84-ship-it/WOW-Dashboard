@@ -17,7 +17,7 @@ test('OAuth HTTP rejects other identities before tool dispatch and lists health 
   const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'P-256'});
   const jwk={...publicKey.export({format:'jwk'}),kid:'local',alg:'ES256'};
   const issuer='https://iczfhsmjrrafhvcpmqhr.supabase.co/auth/v1';
-  const aud='https://wow-v17-mcp-acceptance.onrender.com/mcp';
+  const aud='https://wow-v17-mcp-candidate-0979556.onrender.com/mcp';
   const client_id=randomUUID(),sub=randomUUID(),session_id=randomUUID();
   const claims={sub,client_id,session_id,iss:issuer,aud,is_anonymous:false,role:'authenticated',
     exp:Math.floor(Date.now()/1000)+120,app_metadata:{wow_permissions:['wow.runtime.read']}};

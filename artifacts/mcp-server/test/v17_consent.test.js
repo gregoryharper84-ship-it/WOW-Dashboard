@@ -1,9 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
-import {ownerConfig,assertVerifiedOwner} from '../src/v17_consent.js';
+import {consent,ownerConfig,assertVerifiedOwner} from '../src/v17_consent.js';
 import {oauthConfig,verifyOAuthAccessToken} from '../src/v17_oauth.js';
-const id=randomUUID(), client=randomUUID(), aud='https://wow-v17-mcp-acceptance.onrender.com/mcp';
+const id=randomUUID(), client=randomUUID(), aud='https://wow-v17-mcp-candidate-0979556.onrender.com/mcp';
 const env={WOW_MCP_OAUTH_ISSUER:'https://iczfhsmjrrafhvcpmqhr.supabase.co/auth/v1',
   WOW_MCP_OAUTH_ALLOWED_CLIENT_IDS:client, WOW_MCP_OAUTH_OWNER_SUBJECT:id,
   WOW_MCP_OAUTH_OWNER_CLIENT_ID:client, WOW_MCP_OAUTH_RESOURCE_URL:aud,
@@ -36,4 +36,24 @@ test('no implicit owner, full registry, wildcard callback or alternate JWKS',()=
   for(const e of [{WOW_MCP_OAUTH_OWNER_SUBJECT:''},{WOW_MCP_HEALTH_ONLY:'0'},{WOW_MCP_OAUTH_CALLBACK:'https://chatgpt.com/*'},{WOW_MCP_OAUTH_JWKS_URL:'https://other.invalid'}]){
     const x={...env,...e};assert.throws(()=>ownerConfig(oauthConfig(x),x));
   }
+});
+function page(query,method='GET'){
+  const out={headers:{}};
+  consent({method},{setHeader(k,v){out.headers[k]=v;},writeHead(s,h={}){out.status=s;Object.assign(out.headers,h);},end(b){out.body=b;}},
+    new URL('https://gateway.invalid/oauth/consent'+query),owner);
+  return out;
+}
+test('consent accepts the 32-character alphanumeric authorization_id that Supabase Auth issues',()=>{
+  const request='Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z';
+  const out=page('?authorization_id='+request);
+  assert.equal(out.status,200);
+  assert.match(out.headers['Content-Security-Policy'],/frame-ancestors 'none'/);
+  assert.ok(out.body.includes(request));
+  assert.equal(out.body.includes(id),false);
+});
+test('consent rejects missing, duplicate, short, injected and non-GET requests',()=>{
+  const ok='Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z';
+  for(const q of ['','?authorization_id=','?authorization_id=short',`?authorization_id=${ok}&authorization_id=${ok}`,
+    '?authorization_id='+encodeURIComponent(ok+'")</script>'),'?authorization_id='+encodeURIComponent('../'+ok)]) assert.equal(page(q).status,400,q);
+  assert.equal(page('?authorization_id='+ok,'POST').status,400);
 });

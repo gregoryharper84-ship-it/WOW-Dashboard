@@ -7,7 +7,7 @@ returns jsonb language plpgsql stable security invoker set search_path = '' as $
 declare
   c jsonb := event->'claims';
   m jsonb := coalesce(nullif(c->'app_metadata','null'::jsonb),'{}'::jsonb) - 'wow_permissions';
-  audience constant text := 'https://wow-v17-mcp-acceptance.onrender.com/mcp';
+  audience constant text := 'https://wow-v17-mcp-candidate-0979556.onrender.com/mcp';
 begin
   if c is null then raise exception 'Missing claims'; end if;
   if c->'is_anonymous' = 'false'::jsonb and c->>'role' = 'authenticated'
