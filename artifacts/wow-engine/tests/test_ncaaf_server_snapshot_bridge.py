@@ -429,6 +429,7 @@ def test_bridge_preserves_typed_calibrator_unavailable_failure():
     with pytest.raises(HTTPException) as caught:
         _score(db, _request(snapshot, _refreshed_context()))
     detail = caught.value.detail
+    assert caught.value.status_code == 409
     assert detail["code"] == "MODEL_UNAVAILABLE"
     assert "NCAAF_CERTIFIED_CALIBRATOR_NOT_FOUND" in detail["blockers"]
     assert detail["model_invoked"] is False
