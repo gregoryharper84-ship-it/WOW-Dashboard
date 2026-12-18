@@ -13,6 +13,7 @@ from hashlib import sha256
 import hmac
 import json
 from math import isfinite
+import os
 from typing import Any
 
 import numpy as np
@@ -82,6 +83,19 @@ def _is_sha256(value: Any) -> bool:
 
 
 _VERIFIER_SEAL = object()
+EVIDENCE_HMAC_KEY_ENV_VAR = "WOW_V17_BASKETBALL_EVIDENCE_HMAC_KEY"
+TRUSTED_STORE_AUTHORITIES = frozenset({
+    "SUPABASE_IMMUTABLE_EVIDENCE_STORE",
+    "WOW_V17_TRUSTED_EVIDENCE_STORE",
+})
+
+
+def _resolve_server_evidence_hmac_key() -> bytes | None:
+    """Resolve server-owned durable HMAC key from protected environment."""
+    raw = os.environ.get(EVIDENCE_HMAC_KEY_ENV_VAR, "").strip()
+    if len(raw.encode("utf-8")) < 16:
+        return None
+    return raw.encode("utf-8")
 
 
 def _strict_no_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -126,12 +140,24 @@ class TrustedEvidenceStore:
         if not isinstance(hmac_key, (bytes, bytearray)) or len(hmac_key) < 16:
             raise ValueError("TRUSTED_STORE_HMAC_KEY_INVALID")
         authority = str(store_authority or "").strip()
-        if not authority:
+        if not authority or authority not in TRUSTED_STORE_AUTHORITIES:
             raise ValueError("TRUSTED_STORE_AUTHORITY_INVALID")
         self._seal = _VERIFIER_SEAL
         self._hmac_key = bytes(hmac_key)
         self._store_authority = authority
         self._records: dict[tuple[str, str], TrustedEvidenceRecord] = {}
+
+    @classmethod
+    def from_server_env(
+        cls,
+        *,
+        store_authority: str = "WOW_V17_TRUSTED_EVIDENCE_STORE",
+    ) -> "TrustedEvidenceStore":
+        """Construct a sealed store bound strictly to the server-owned protected env key."""
+        server_key = _resolve_server_evidence_hmac_key()
+        if server_key is None:
+            raise ValueError("TRUSTED_STORE_SERVER_KEY_MISSING")
+        return cls(hmac_key=server_key, store_authority=store_authority)
 
     @property
     def store_authority(self) -> str:
@@ -256,7 +282,14 @@ class TrustedEvidenceStore:
 
 
 def _is_sealed_verifier(verifier: Any) -> bool:
-    return isinstance(verifier, TrustedEvidenceStore) and getattr(verifier, "_seal", None) is _VERIFIER_SEAL
+    if not (isinstance(verifier, TrustedEvidenceStore) and getattr(verifier, "_seal", None) is _VERIFIER_SEAL):
+        return False
+    if verifier.store_authority not in TRUSTED_STORE_AUTHORITIES:
+        return False
+    server_key = _resolve_server_evidence_hmac_key()
+    if server_key is None:
+        return False
+    return hmac.compare_digest(verifier._hmac_key, server_key)
 
 
 def _parse_and_verify_bound_evidence(

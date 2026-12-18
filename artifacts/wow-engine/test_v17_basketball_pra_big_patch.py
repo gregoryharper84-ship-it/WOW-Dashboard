@@ -12,6 +12,7 @@ from v17.basketball_pra_context_research import (
     build_role_regime_layer, build_symmetric_team_availability_layer, implied_team_points,
 )
 from v17.basketball_pra_regime_nb_copula import (
+    EVIDENCE_HMAC_KEY_ENV_VAR,
     TrustedEvidenceStore,
     artifact_digest, discrete_distribution_metrics, grade_discrete_outcome,
     score_regime_nb_copula_candidate,
@@ -406,10 +407,14 @@ def test_m1_defect6_regime_nb_copula_rejects_duplicate_regime_names_preserving_d
 TEST_VERIFIER_KEY = b"wow-v17-test-trusted-evidence-store-key-32b"
 
 
+@pytest.fixture(autouse=True)
+def _bind_server_evidence_hmac_key(monkeypatch):
+    monkeypatch.setenv(EVIDENCE_HMAC_KEY_ENV_VAR, TEST_VERIFIER_KEY.decode("utf-8"))
+
+
 def _make_store() -> TrustedEvidenceStore:
-    return TrustedEvidenceStore(
-        hmac_key=TEST_VERIFIER_KEY,
-        store_authority="WOW_V17_TEST_EVIDENCE_STORE",
+    return TrustedEvidenceStore.from_server_env(
+        store_authority="WOW_V17_TRUSTED_EVIDENCE_STORE",
     )
 
 
@@ -1014,3 +1019,43 @@ def test_pkg_g_duplicate_json_keys_and_role_history_missing_sport_rejected():
     res_dual = build_role_regime_layer(payload_dual)
     assert res_dual["status"] == "NOT_VERIFIED"
     assert res_dual["blocker"] == "ROLE_PRIOR_AMBIGUOUS_REPRESENTATION"
+
+
+def test_pkg_h_caller_minted_store_wrong_key_or_untrusted_authority_or_missing_env_rejected(monkeypatch):
+    # 1. Untrusted authority is rejected at construction
+    with pytest.raises(ValueError, match="TRUSTED_STORE_AUTHORITY_INVALID"):
+        TrustedEvidenceStore(hmac_key=TEST_VERIFIER_KEY, store_authority="CALLER_SELF_ASSERTED_STORE")
+
+    # 2. Caller-minted store with a different HMAC key cannot pass _is_sealed_verifier
+    rogue_store = TrustedEvidenceStore(
+        hmac_key=b"rogue-caller-chosen-key-32-bytes!",
+        store_authority="WOW_V17_TRUSTED_EVIDENCE_STORE",
+    )
+    art_plain = make_artifact()
+    cand = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": art_plain, "artifact_sha256": artifact_digest(art_plain),
+        "opportunity_adjustment": _verified_opp_adj(store=rogue_store, kind="MINUTES_SHIFT", expected_minutes_delta=3.0),
+    }
+    res_rogue = score_regime_nb_copula_candidate(cand, simulation_count=10_000, seed=17, evidence_verifier=rogue_store)
+    assert res_rogue["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res_rogue["blocker"] == "OPPORTUNITY_EVIDENCE_VERIFIER_UNAVAILABLE"
+    assert res_rogue["can_execute"] is False
+    assert res_rogue["probability_publishable"] is False
+
+    # 3. Missing server env key fails closed even with a previously constructed store
+    valid_store = _make_store()
+    cand_valid = {
+        "sport": "NBA", "event_id": "evt-1", "player_id": "p1", "role": "STARTER",
+        "stat_type": "PRA", "exact_line": 29.5, "direction": "MORE",
+        "decision_as_of_utc": ASOF, "event_start_utc": START,
+        "artifact": art_plain, "artifact_sha256": artifact_digest(art_plain),
+        "opportunity_adjustment": _verified_opp_adj(store=valid_store, kind="MINUTES_SHIFT", expected_minutes_delta=3.0),
+    }
+    monkeypatch.delenv(EVIDENCE_HMAC_KEY_ENV_VAR, raising=False)
+    res_no_env = score_regime_nb_copula_candidate(cand_valid, simulation_count=10_000, seed=17, evidence_verifier=valid_store)
+    assert res_no_env["status"] == "HOLD_OPPORTUNITY_UNSUPPORTED"
+    assert res_no_env["blocker"] == "OPPORTUNITY_EVIDENCE_VERIFIER_UNAVAILABLE"
+    assert res_no_env["can_execute"] is False
