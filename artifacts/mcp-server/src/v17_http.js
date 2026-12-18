@@ -5,7 +5,12 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 
-import { CAN_EXECUTE, TERMINAL_AUTHORITY } from "./v17_contract.js";
+import {
+  CAN_EXECUTE,
+  TERMINAL_AUTHORITY,
+  V17_HEALTH_ONLY_SCOPES,
+  V17_OWNER_SCORING_SCOPES,
+} from "./v17_contract.js";
 import {
   V17OAuthError,
   assertOAuthPermissions,
@@ -131,9 +136,28 @@ async function authenticate(req, res, origin) {
   return null;
 }
 
+function assertAllowedOAuthTools(authContext, body) {
+  if (authContext?.mode !== "oauth" || !authContext.allowedTools) return;
+  const messages = Array.isArray(body) ? body : [body];
+  for (const message of messages) {
+    if (message?.method !== "tools/call") continue;
+    const toolName = message?.params?.name;
+    if (!authContext.allowedTools.has(toolName)) {
+      throw new V17OAuthError("MCP_OAUTH_PERMISSION_DENIED", "OAuth token is not authorized for this WOW MCP tool.", {
+        status: 403,
+        details: {
+          tool: String(toolName || ""),
+          allowed_tools: [...authContext.allowedTools],
+        },
+      });
+    }
+  }
+}
+
 function authorizeBody(authContext, body, res, origin) {
   try {
     assertOAuthPermissions(authContext, requiredPermissionsForMcpBody(body));
+    assertAllowedOAuthTools(authContext, body);
     return true;
   } catch (error) {
     oauthFailure(res, error, origin);
@@ -141,8 +165,16 @@ function authorizeBody(authContext, body, res, origin) {
   }
 }
 
+function sessionSurface(authContext) {
+  if (authContext?.mode === "oauth") return authContext.toolSurface || "health_only";
+  return authContext?.mode || "unknown";
+}
+
 function authorizeSession(authContext, session, res, origin) {
-  if (session?.authFingerprint !== oauthSessionFingerprint(authContext)) {
+  if (
+    session?.authFingerprint !== oauthSessionFingerprint(authContext)
+    || session?.toolSurface !== sessionSurface(authContext)
+  ) {
     oauthFailure(
       res,
       new V17OAuthError("MCP_OAUTH_SESSION_IDENTITY_MISMATCH", "MCP session is bound to a different authenticated identity.", { status: 403 }),
@@ -178,12 +210,16 @@ async function readJsonBody(req) {
 
 async function createSession(authContext) {
   let transport;
-  const server = createV17McpServer({ healthOnly: HEALTH_ONLY });
+  const serverOptions = authContext?.mode === "oauth"
+    ? { allowedTools: [...authContext.allowedTools] }
+    : { healthOnly: HEALTH_ONLY };
+  const server = createV17McpServer(serverOptions);
   const authFingerprint = oauthSessionFingerprint(authContext);
+  const toolSurface = sessionSurface(authContext);
   transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (sessionId) => {
-      sessions.set(sessionId, { transport, server, authFingerprint });
+      sessions.set(sessionId, { transport, server, authFingerprint, toolSurface });
     },
   });
   transport.onclose = () => {
@@ -251,7 +287,13 @@ function protectedResourceMetadata(origin) {
     authorizationServers: OAUTH_CONFIG.authorizationServers,
     scopesSupported: OAUTH_CONFIG.scopesSupported,
   });
-  return owner ? { ...metadata, wow_permissions_supported: ["wow.runtime.read"] } : metadata;
+  if (!owner) return metadata;
+  return {
+    ...metadata,
+    wow_permissions_supported: owner.scoring
+      ? [...V17_OWNER_SCORING_SCOPES]
+      : [...V17_HEALTH_ONLY_SCOPES],
+  };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -284,6 +326,7 @@ const server = http.createServer(async (req, res) => {
         can_execute: CAN_EXECUTE,
         auth_mode: AUTH_MODE,
         health_only: HEALTH_ONLY,
+        owner_scoring: Boolean(owner?.scoring),
         oauth_configured: Boolean(OAUTH_CONFIG.issuer && OAUTH_CONFIG.jwksUrl && OAUTH_CONFIG.allowedClientIds.size),
         backend_credential_mode: BACKEND_CREDENTIAL_MODE,
         backend_key_present: backendKeyPresent,
