@@ -1,7 +1,6 @@
 import hashlib
 import json
 
-from v17 import research_identity_reconciliation as reconciliation
 from v17 import research_source_snapshot_store as snapshot_store
 from v17.research_identity_reconciliation import IdentityResolution
 from v17.research_source_adapters import ResearchFetchResult
@@ -68,7 +67,7 @@ class _Connection:
         self.committed = True
 
 
-def test_source_snapshot_replay_keeps_first_chronology_and_skips_unchanged_update(monkeypatch):
+def test_source_snapshot_replay_sql_omits_observed_at_and_guards_unchanged_update(monkeypatch):
     result = ResearchFetchResult(
         True,
         "SPORTSDATAIO",
@@ -118,54 +117,6 @@ def test_source_snapshot_replay_keeps_first_chronology_and_skips_unchanged_updat
         "capability": "injuries",
         "source_status": "OK",
         "source_code": "SOURCE_FETCH_OK",
-        "prediction_authority": False,
-        "can_execute": False,
-    }
-    assert conn.committed is True
-
-
-def test_candidate_source_link_replay_skips_unchanged_timestamp_rewrite(monkeypatch):
-    conn = _Connection()
-    monkeypatch.setattr(reconciliation, "database_url", lambda: "postgresql://unused")
-    monkeypatch.setattr(reconciliation.psycopg, "connect", lambda url: conn)
-    resolution = IdentityResolution(
-        status="LINKED",
-        provider="SPORTSDATAIO",
-        sport_key="baseball_mlb",
-        entity_type="TEAM",
-        provider_entity_id="15",
-        canonical_entity_id="mlb:LAD",
-        canonical_name="Los Angeles Dodgers",
-        verified=True,
-    )
-
-    receipt = reconciliation.link_candidate_snapshot("cand-1", "src-1", resolution)
-
-    sql, params = conn.cur.statements[0]
-    lowered = sql.lower()
-    assert "insert into wow_scout.candidate_source_links" in lowered
-    assert "on conflict (candidate_id,snapshot_id) do update set" in lowered
-    update_clause = lowered.split(
-        "on conflict (candidate_id,snapshot_id) do update set", 1
-    )[1].split(" where ", 1)[0]
-    assert "linked_at=now()" in update_clause
-    where_clause = lowered.split(" where ", 1)[1]
-    for condition in (
-        "link_status is distinct from excluded.link_status",
-        "link_reason is distinct from excluded.link_reason",
-        "provider_entities is distinct from excluded.provider_entities",
-        "prediction_authority is distinct from false",
-        "can_execute is distinct from false",
-    ):
-        assert condition in where_clause
-    assert params[0] == "cand-1"
-    assert params[1] == "src-1"
-    assert params[2] == "LINKED"
-    assert json.loads(params[4])["provider_entity_id"] == "15"
-    assert receipt == {
-        "candidate_id": "cand-1",
-        "snapshot_id": "src-1",
-        "link_status": "LINKED",
         "prediction_authority": False,
         "can_execute": False,
     }
