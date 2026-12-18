@@ -30,6 +30,36 @@ CAN_EXECUTE = False
 WORKER_VERSION = "V17_SCOUT_DURABLE_HANDOFF_V1"
 LEASE_SECONDS = 900
 POLL_SECONDS = 2.0
+IDLE_POLL_MAX_SECONDS = 30.0
+IDLE_POLL_BACKOFF_FACTOR = 2.0
+
+
+class AdaptiveIdleClaimBackoff:
+    """Exponential idle-claim backoff to eliminate redundant empty DB claim polls
+    while preserving immediate zero-latency reset whenever work is claimed or enqueued."""
+
+    def __init__(
+        self,
+        *,
+        base_seconds: float = POLL_SECONDS,
+        max_seconds: float = IDLE_POLL_MAX_SECONDS,
+        factor: float = IDLE_POLL_BACKOFF_FACTOR,
+    ) -> None:
+        self.base_seconds = max(0.05, float(base_seconds))
+        self.max_seconds = max(self.base_seconds, float(max_seconds))
+        self.factor = max(1.0, float(factor))
+        self._current = self.base_seconds
+        self.consecutive_idle_polls = 0
+
+    def next_idle_delay(self) -> float:
+        delay = self._current
+        self.consecutive_idle_polls += 1
+        self._current = min(self.max_seconds, self._current * self.factor)
+        return delay
+
+    def reset(self) -> None:
+        self._current = self.base_seconds
+        self.consecutive_idle_polls = 0
 
 def _release_process_memory() -> None:
     """Best-effort RSS reclamation after an in-process specialist job.
@@ -747,7 +777,10 @@ async def worker_loop(
     team_score_fn: Callable[..., dict[str, Any]],
     worker_id: str,
     stop_event: asyncio.Event,
+    wake_event: asyncio.Event | None = None,
+    idle_backoff: AdaptiveIdleClaimBackoff | None = None,
 ) -> None:
+    backoff = idle_backoff or AdaptiveIdleClaimBackoff()
     while not stop_event.is_set():
         permit = None
         try:
@@ -767,11 +800,33 @@ async def worker_loop(
             if job is None:
                 permit.release()
                 permit = None
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
-                except asyncio.TimeoutError:
-                    pass
+                delay = backoff.next_idle_delay()
+                if wake_event is not None:
+                    wake_event.clear()
+                    stop_task = asyncio.create_task(stop_event.wait())
+                    wake_task = asyncio.create_task(wake_event.wait())
+                    try:
+                        done, pending = await asyncio.wait(
+                            {stop_task, wake_task},
+                            timeout=delay,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for p in pending:
+                            p.cancel()
+                        if wake_task in done:
+                            backoff.reset()
+                    finally:
+                        for t in (stop_task, wake_task):
+                            if not t.done():
+                                t.cancel()
+                else:
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                    except asyncio.TimeoutError:
+                        pass
                 continue
+
+            backoff.reset()
 
             try:
                 await asyncio.to_thread(
@@ -812,7 +867,9 @@ async def worker_loop(
 
 
 __all__ = [
+    "AdaptiveIdleClaimBackoff",
     "CAN_EXECUTE",
+    "IDLE_POLL_MAX_SECONDS",
     "ScoutCandidateEnvelope",
     "ScoutHandoffPlan",
     "WORKER_VERSION",

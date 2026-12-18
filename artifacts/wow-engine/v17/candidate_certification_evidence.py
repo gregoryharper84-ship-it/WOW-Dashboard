@@ -1,11 +1,13 @@
 """Candidate-bound source review and deterministic replay evidence. Evidence only."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from math import isclose
+import threading
 from typing import Any, Mapping
 
 from fastapi import FastAPI
@@ -16,6 +18,29 @@ CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
 VERIFIER_VERSION = "V17_CANDIDATE_BOUND_BINARY_REPLAY_V2"
 RECEIPT_TABLE = "wow_d1_certification_evidence_receipts"
+_FROZEN_CORPUS_CACHE_MAX_ENTRIES = 32
+_FROZEN_CORPUS_CACHE: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], ...]] = OrderedDict()
+_FROZEN_CORPUS_LOCK = threading.Lock()
+_D1_CORPUS_METRICS: dict[str, int] = {
+    "cache_hits": 0,
+    "cache_misses": 0,
+    "keyset_pages": 0,
+    "offset_fallback_pages": 0,
+}
+
+
+def clear_frozen_corpus_cache() -> None:
+    """Clear the bounded in-process immutable frozen-corpus cache and reset telemetry."""
+    with _FROZEN_CORPUS_LOCK:
+        _FROZEN_CORPUS_CACHE.clear()
+        for k in _D1_CORPUS_METRICS:
+            _D1_CORPUS_METRICS[k] = 0
+
+
+def get_d1_corpus_fetch_metrics() -> dict[str, int]:
+    """Return a snapshot of D1 frozen-corpus cache and keyset-pagination metrics."""
+    with _FROZEN_CORPUS_LOCK:
+        return dict(_D1_CORPUS_METRICS)
 
 
 def _hash(value: Any) -> str:
@@ -43,26 +68,64 @@ def _all_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not created_at:
         raise ValueError("CANDIDATE_CREATED_AT_REQUIRED_FOR_FROZEN_CORPUS")
     corpus_bound = _iso(created_at)
+    cache_key = (
+        id(db),
+        str(candidate["sport"]),
+        str(candidate["league"]),
+        str(candidate["model_family"]),
+        str(candidate["feature_schema_version"]),
+        corpus_bound,
+    )
+    with _FROZEN_CORPUS_LOCK:
+        cached = _FROZEN_CORPUS_CACHE.get(cache_key)
+        if cached is not None:
+            _FROZEN_CORPUS_CACHE.move_to_end(cache_key)
+            _D1_CORPUS_METRICS["cache_hits"] += 1
+            return [dict(r) for r in cached]
+        _D1_CORPUS_METRICS["cache_misses"] += 1
+
     rows: list[dict[str, Any]] = []
+    select_cols = (
+        "training_row_id,created_at,official_event_id,event_start_time,feature_as_of,"
+        "features,outcome_json,source_manifest,source_manifest_sha256,market_features_used,can_execute"
+    )
+    last_training_row_id: Any = None
     offset = 0
     while True:
-        page = (
+        base_query = (
             db.table("wow_d1_training_rows")
-            .select("training_row_id,created_at,official_event_id,event_start_time,feature_as_of,features,outcome_json,source_manifest,source_manifest_sha256,market_features_used,can_execute")
+            .select(select_cols)
             .eq("sport", candidate["sport"])
             .eq("league", candidate["league"])
             .eq("model_family", candidate["model_family"])
             .eq("feature_schema_version", candidate["feature_schema_version"])
             .lte("created_at", corpus_bound)
             .order("training_row_id")
-            .range(offset, offset + 999)
-            .execute()
         )
+        # Prefer keyset pagination (training_row_id > last_id) to avoid O(N^2) OFFSET scans
+        # while falling back gracefully to .range() only for legacy test doubles lacking .gt/.limit.
+        use_keyset = hasattr(base_query, "gt") and hasattr(base_query, "limit")
+        if use_keyset:
+            if last_training_row_id is not None:
+                base_query = base_query.gt("training_row_id", last_training_row_id)
+            page = base_query.limit(1000).execute()
+            with _FROZEN_CORPUS_LOCK:
+                _D1_CORPUS_METRICS["keyset_pages"] += 1
+        else:
+            page = base_query.range(offset, offset + 999).execute()
+            with _FROZEN_CORPUS_LOCK:
+                _D1_CORPUS_METRICS["offset_fallback_pages"] += 1
         batch = [dict(row) for row in (getattr(page, "data", None) or [])]
         rows.extend(batch)
         if len(batch) < 1000:
             break
-        offset += 1000
+        if use_keyset:
+            next_cursor = batch[-1].get("training_row_id")
+            if next_cursor is None or next_cursor == last_training_row_id:
+                break
+            last_training_row_id = next_cursor
+        else:
+            offset += 1000
     # The append-only ledger retains multiple source versions of an event.
     # Reconstruct the last version that was present when this fitted
     # candidate was saved. Source/dataset/model/calibrator/metric hash checks
@@ -93,6 +156,11 @@ def _all_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
                 raise ValueError("CANDIDATE_CORPUS_LATEST_VERSION_AMBIGUOUS")
     unique_rows = list(latest_by_event.values())
     unique_rows.sort(key=lambda row: (_iso(row["event_start_time"]), str(row["official_event_id"])))
+    with _FROZEN_CORPUS_LOCK:
+        _FROZEN_CORPUS_CACHE[cache_key] = tuple(dict(r) for r in unique_rows)
+        _FROZEN_CORPUS_CACHE.move_to_end(cache_key)
+        while len(_FROZEN_CORPUS_CACHE) > _FROZEN_CORPUS_CACHE_MAX_ENTRIES:
+            _FROZEN_CORPUS_CACHE.popitem(last=False)
     return unique_rows
 
 

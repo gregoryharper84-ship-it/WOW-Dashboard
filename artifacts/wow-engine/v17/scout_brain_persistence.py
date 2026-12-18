@@ -6,9 +6,11 @@ wow_scout schema so research can accumulate across days.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -149,7 +151,89 @@ def observation_rows(candidate_id: str, row: dict[str, Any]) -> list[tuple[Any, 
     return items
 
 
-def _persist_source_provenance(cur: Any, candidate_id: str, row: dict[str, Any]) -> tuple[int, int]:
+_PERSISTED_SNAPSHOT_CACHE_MAX = 4096
+# Maps snapshot_id -> (payload_hash, source_status, source_code, source_http_status, earliest_observed_iso_or_none)
+_PERSISTED_SNAPSHOT_CACHE: OrderedDict[str, tuple[str, str, Any, Any, str | None]] = OrderedDict()
+_PERSISTED_LINK_CACHE: OrderedDict[tuple[str, str], bool] = OrderedDict()
+_PERSISTED_CACHE_LOCK = threading.Lock()
+
+
+def clear_persisted_snapshot_cache() -> None:
+    """Clear bounded in-process Scout snapshot/link dedup caches."""
+    with _PERSISTED_CACHE_LOCK:
+        _PERSISTED_SNAPSHOT_CACHE.clear()
+        _PERSISTED_LINK_CACHE.clear()
+
+
+def _parse_observed_iso(value: Any) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return str(value).strip()
+
+
+def _is_noop_snapshot_write(
+    snapshot_id: str,
+    payload_hash: str,
+    source_status: str,
+    source_code: Any,
+    source_http_status: Any,
+    observed_at: Any,
+) -> bool:
+    """Return True only when an identical snapshot signature is already persisted
+    and the incoming observed_at does not precede the stored earliest timestamp."""
+    obs_iso = _parse_observed_iso(observed_at)
+    with _PERSISTED_CACHE_LOCK:
+        cached = _PERSISTED_SNAPSHOT_CACHE.get(snapshot_id)
+        if cached is None:
+            return False
+        c_hash, c_status, c_code, c_http, c_obs = cached
+        if (c_hash, c_status, c_code, c_http) != (payload_hash, source_status, source_code, source_http_status):
+            return False
+        # Preserve earliest observed_at chronology: if incoming timestamp is earlier
+        # (or arrives when previously None), we MUST write through.
+        if obs_iso is not None and (c_obs is None or obs_iso < c_obs):
+            return False
+        _PERSISTED_SNAPSHOT_CACHE.move_to_end(snapshot_id)
+        return True
+
+
+def _record_persisted_snapshot(
+    snapshot_id: str,
+    payload_hash: str,
+    source_status: str,
+    source_code: Any,
+    source_http_status: Any,
+    observed_at: Any,
+) -> None:
+    obs_iso = _parse_observed_iso(observed_at)
+    with _PERSISTED_CACHE_LOCK:
+        existing = _PERSISTED_SNAPSHOT_CACHE.get(snapshot_id)
+        if existing is not None and existing[0] == payload_hash and existing[4] is not None:
+            if obs_iso is None or existing[4] < obs_iso:
+                obs_iso = existing[4]
+        _PERSISTED_SNAPSHOT_CACHE[snapshot_id] = (
+            payload_hash, source_status, source_code, source_http_status, obs_iso
+        )
+        _PERSISTED_SNAPSHOT_CACHE.move_to_end(snapshot_id)
+        while len(_PERSISTED_SNAPSHOT_CACHE) > _PERSISTED_SNAPSHOT_CACHE_MAX:
+            _PERSISTED_SNAPSHOT_CACHE.popitem(last=False)
+
+
+def _persist_source_provenance(
+    cur: Any,
+    candidate_id: str,
+    row: dict[str, Any],
+    *,
+    batch_written_snapshots: dict[str, tuple[str, str, Any, Any, str | None]] | None = None,
+    batch_written_links: set[tuple[str, str]] | None = None,
+    skip_telemetry: dict[str, int] | None = None,
+) -> tuple[int, int]:
     snapshots = 0
     links = 0
     sport = str(row.get("sport_key") or "UNKNOWN")
@@ -166,40 +250,86 @@ def _persist_source_provenance(cur: Any, candidate_id: str, row: dict[str, Any])
         source_status = str(row.get("market_evidence_status") or "AVAILABLE")
         source_code = evidence.get("source_code") or evidence.get("primary_source_failure")
         source_http_status = evidence.get("source_http_status")
-        cur.execute("""
-            insert into wow_scout.source_snapshots
-            (snapshot_id,provider,sport_key,capability,source_class,observed_at,source_status,source_code,source_http_status,
-             payload,payload_hash,prediction_authority,can_execute)
-            values (%s,%s,%s,'MARKET_EVIDENCE',%s,
-              coalesce(%s::timestamptz,(select x.observed_at from wow_scout.source_snapshots x where x.snapshot_id = %s),now()),
-              %s,%s,%s,%s::jsonb,%s,false,false)
-            on conflict (snapshot_id) do update set
-              observed_at=excluded.observed_at, source_status=excluded.source_status,
-              source_code=excluded.source_code, source_http_status=excluded.source_http_status,
-              payload=excluded.payload, payload_hash=excluded.payload_hash,
-              prediction_authority=false, can_execute=false
-            where wow_scout.source_snapshots.observed_at is distinct from excluded.observed_at
-               or wow_scout.source_snapshots.source_status is distinct from excluded.source_status
-               or wow_scout.source_snapshots.source_code is distinct from excluded.source_code
-               or wow_scout.source_snapshots.source_http_status is distinct from excluded.source_http_status
-               or wow_scout.source_snapshots.payload is distinct from excluded.payload
-               or wow_scout.source_snapshots.payload_hash is distinct from excluded.payload_hash
-               or wow_scout.source_snapshots.prediction_authority is distinct from false
-               or wow_scout.source_snapshots.can_execute is distinct from false
-        """, (snapshot_id,provider,sport,source_class,observed_at,snapshot_id,source_status,source_code,source_http_status,payload,payload_hash))
+        obs_iso = _parse_observed_iso(observed_at)
+
+        # Skip redundant no-op upserts when identical snapshot is already written in this batch
+        # or persisted in-process, while strictly preserving earliest observed_at chronology.
+        batch_hit = False
+        if batch_written_snapshots is not None and snapshot_id in batch_written_snapshots:
+            b_hash, b_status, b_code, b_http, b_obs = batch_written_snapshots[snapshot_id]
+            if (b_hash, b_status, b_code, b_http) == (payload_hash, source_status, source_code, source_http_status):
+                if obs_iso is None or (b_obs is not None and obs_iso >= b_obs):
+                    batch_hit = True
+
+        if batch_hit or _is_noop_snapshot_write(
+            snapshot_id, payload_hash, source_status, source_code, source_http_status, observed_at
+        ):
+            if skip_telemetry is not None:
+                skip_telemetry["source_snapshots_skipped_noop"] = skip_telemetry.get("source_snapshots_skipped_noop", 0) + 1
+        else:
+            cur.execute("""
+                insert into wow_scout.source_snapshots
+                (snapshot_id,provider,sport_key,capability,source_class,observed_at,source_status,source_code,source_http_status,
+                 payload,payload_hash,prediction_authority,can_execute)
+                values (%s,%s,%s,'MARKET_EVIDENCE',%s,
+                  coalesce(%s::timestamptz,(select x.observed_at from wow_scout.source_snapshots x where x.snapshot_id = %s),now()),
+                  %s,%s,%s,%s::jsonb,%s,false,false)
+                on conflict (snapshot_id) do update set
+                  observed_at=least(wow_scout.source_snapshots.observed_at, excluded.observed_at),
+                  source_status=excluded.source_status,
+                  source_code=excluded.source_code, source_http_status=excluded.source_http_status,
+                  payload=excluded.payload, payload_hash=excluded.payload_hash,
+                  prediction_authority=false, can_execute=false
+                where (excluded.observed_at is not null and excluded.observed_at < wow_scout.source_snapshots.observed_at)
+                   or wow_scout.source_snapshots.source_status is distinct from excluded.source_status
+                   or wow_scout.source_snapshots.source_code is distinct from excluded.source_code
+                   or wow_scout.source_snapshots.source_http_status is distinct from excluded.source_http_status
+                   or wow_scout.source_snapshots.payload is distinct from excluded.payload
+                   or wow_scout.source_snapshots.payload_hash is distinct from excluded.payload_hash
+                   or wow_scout.source_snapshots.prediction_authority is distinct from false
+                   or wow_scout.source_snapshots.can_execute is distinct from false
+            """, (snapshot_id,provider,sport,source_class,observed_at,snapshot_id,source_status,source_code,source_http_status,payload,payload_hash))
+            if batch_written_snapshots is not None:
+                batch_written_snapshots[snapshot_id] = (
+                    payload_hash, source_status, source_code, source_http_status, obs_iso
+                )
+            _record_persisted_snapshot(
+                snapshot_id, payload_hash, source_status, source_code, source_http_status, observed_at
+            )
+            if skip_telemetry is not None:
+                skip_telemetry["source_snapshots_written"] = skip_telemetry.get("source_snapshots_written", 0) + 1
         snapshots += 1
-        cur.execute("""
-            insert into wow_scout.candidate_source_links
-            (candidate_id,snapshot_id,link_status,link_reason,provider_entities,prediction_authority,can_execute)
-            values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE','{}'::jsonb,false,false)
-            on conflict (candidate_id,snapshot_id) do update set
-              link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE',
-              prediction_authority=false, can_execute=false, linked_at=now()
-            where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status
-               or wow_scout.candidate_source_links.link_reason is distinct from excluded.link_reason
-               or wow_scout.candidate_source_links.prediction_authority is distinct from false
-               or wow_scout.candidate_source_links.can_execute is distinct from false
-        """, (candidate_id,snapshot_id))
+
+        link_key = (candidate_id, snapshot_id)
+        with _PERSISTED_CACHE_LOCK:
+            link_cached = link_key in _PERSISTED_LINK_CACHE
+            if link_cached:
+                _PERSISTED_LINK_CACHE.move_to_end(link_key)
+        if (batch_written_links is not None and link_key in batch_written_links) or link_cached:
+            if skip_telemetry is not None:
+                skip_telemetry["candidate_source_links_skipped_noop"] = skip_telemetry.get("candidate_source_links_skipped_noop", 0) + 1
+        else:
+            cur.execute("""
+                insert into wow_scout.candidate_source_links
+                (candidate_id,snapshot_id,link_status,link_reason,provider_entities,prediction_authority,can_execute)
+                values (%s,%s,'LINKED','DIRECT_CANDIDATE_MARKET_EVIDENCE','{}'::jsonb,false,false)
+                on conflict (candidate_id,snapshot_id) do update set
+                  link_status='LINKED', link_reason='DIRECT_CANDIDATE_MARKET_EVIDENCE',
+                  prediction_authority=false, can_execute=false, linked_at=now()
+                where wow_scout.candidate_source_links.link_status is distinct from excluded.link_status
+                   or wow_scout.candidate_source_links.link_reason is distinct from excluded.link_reason
+                   or wow_scout.candidate_source_links.prediction_authority is distinct from false
+                   or wow_scout.candidate_source_links.can_execute is distinct from false
+            """, (candidate_id,snapshot_id))
+            if batch_written_links is not None:
+                batch_written_links.add(link_key)
+            with _PERSISTED_CACHE_LOCK:
+                _PERSISTED_LINK_CACHE[link_key] = True
+                _PERSISTED_LINK_CACHE.move_to_end(link_key)
+                while len(_PERSISTED_LINK_CACHE) > _PERSISTED_SNAPSHOT_CACHE_MAX * 2:
+                    _PERSISTED_LINK_CACHE.popitem(last=False)
+            if skip_telemetry is not None:
+                skip_telemetry["candidate_source_links_written"] = skip_telemetry.get("candidate_source_links_written", 0) + 1
         links += 1
     return snapshots, links
 
@@ -214,6 +344,14 @@ def persist_handoff(handoff: dict[str, Any], *, research_run_id: str | None = No
     candidate_source_link_count = 0
     observation_count = 0
     sport_counts: dict[str, int] = {}
+    batch_written_snapshots: dict[str, tuple[str, str, Any, Any, str | None]] = {}
+    batch_written_links: set[tuple[str, str]] = set()
+    skip_telemetry: dict[str, int] = {
+        "source_snapshots_written": 0,
+        "source_snapshots_skipped_noop": 0,
+        "candidate_source_links_written": 0,
+        "candidate_source_links_skipped_noop": 0,
+    }
 
     with psycopg.connect(database_url()) as conn:
         with conn.cursor() as cur:
@@ -282,7 +420,14 @@ def persist_handoff(handoff: dict[str, Any], *, research_run_id: str | None = No
                         on conflict (candidate_id,agent_id,checksum) do nothing
                     """, obs)
                 observation_count += len(observations)
-                snapshot_delta, link_delta = _persist_source_provenance(cur, cid, row)
+                snapshot_delta, link_delta = _persist_source_provenance(
+                    cur,
+                    cid,
+                    row,
+                    batch_written_snapshots=batch_written_snapshots,
+                    batch_written_links=batch_written_links,
+                    skip_telemetry=skip_telemetry,
+                )
                 source_snapshot_count += snapshot_delta
                 candidate_source_link_count += link_delta
                 history_snapshot = json.dumps(
@@ -329,9 +474,18 @@ def persist_handoff(handoff: dict[str, Any], *, research_run_id: str | None = No
         "observation_count": observation_count,
         "source_snapshot_count": source_snapshot_count,
         "candidate_source_link_count": candidate_source_link_count,
+        "source_snapshots_written": skip_telemetry["source_snapshots_written"],
+        "source_snapshots_skipped_noop": skip_telemetry["source_snapshots_skipped_noop"],
+        "candidate_source_links_written": skip_telemetry["candidate_source_links_written"],
+        "candidate_source_links_skipped_noop": skip_telemetry["candidate_source_links_skipped_noop"],
         "sport_counts": sport_counts,
         "can_execute": False,
     }
 
 
-__all__ = ["persist_handoff", "stable_candidate_id", "stable_source_snapshot_id"]
+__all__ = [
+    "clear_persisted_snapshot_cache",
+    "persist_handoff",
+    "stable_candidate_id",
+    "stable_source_snapshot_id",
+]
