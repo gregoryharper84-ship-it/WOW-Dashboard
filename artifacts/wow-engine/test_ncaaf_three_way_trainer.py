@@ -46,10 +46,38 @@ def test_research_screen_never_changes_publication_state():
     assert candidate.probability_publishable is False
 
 
+def test_three_way_metrics_measure_calibration_bias_and_lower_bound_reliability():
+    candidate = train_calibrate_test(make_rows())
+    metrics = candidate.metrics
+    assert -1.0 <= metrics.raw_test_calibration_bias <= 1.0
+    assert -1.0 <= metrics.calibrated_test_calibration_bias <= 1.0
+    assert metrics.calibration_bias == pytest.approx(metrics.calibrated_test_calibration_bias)
+    assert 0.0 < metrics.calibrated_test_lower_bound_mean < 1.0
+    assert -1.0 <= metrics.calibrated_test_lower_bound_reliability_gap <= 1.0
+    assert metrics.calibrated_test_lower_bound_ordering_violations == 0
+
+
 def test_three_way_rejects_small_sample():
     with pytest.raises(NCAAFTrainingError) as exc:
         train_calibrate_test(make_rows(299))
     assert exc.value.code == "NCAAF_THREE_WAY_SAMPLE_INSUFFICIENT"
+
+
+def test_three_way_rejects_duplicate_official_event_overlap():
+    rows = make_rows()
+    rows = [
+        TrainingRow(
+            event_start_time=row.event_start_time,
+            feature_as_of=row.feature_as_of,
+            home_won=row.home_won,
+            features=row.features,
+            official_event_id="evt-shared" if index in {10, 11} else f"evt-{index}",
+        )
+        for index, row in enumerate(rows)
+    ]
+    with pytest.raises(NCAAFTrainingError) as exc:
+        train_calibrate_test(rows)
+    assert exc.value.code == "NCAAF_TRAINING_EVENT_OVERLAP_DETECTED"
 
 
 def test_three_way_rejects_leakage():
