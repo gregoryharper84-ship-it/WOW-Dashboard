@@ -67,10 +67,10 @@ Authority: `can_execute=false`; `V17_TERMINAL_REDUCER` remains the sole terminal
   - Rejects duplicate `official_event_id` rows with `NCAAF_TRAINING_EVENT_OVERLAP_DETECTED`.
   - Dataset hash binds `official_event_id`.
 - `ncaaf_trainer.py`
-  - `TrainingRow` accepts optional `official_event_id`.
-  - Candidate training rejects duplicate event overlap and binds event identity into the dataset hash.
+  - `TrainingRow` accepts optional `official_event_id`, `label_settled_at`, `feature_row_id`, and `feature_source_manifest_sha256`.
+  - Candidate training rejects duplicate event overlap and binds event identity plus snapshot/label provenance into the dataset hash.
 - `ncaaf_candidate_training_runner.py`
-  - Passes official event identity into `TrainingRow`; persists the new validation metrics in research-only candidate rows.
+  - Passes official event identity, settled-label timestamp, and feature snapshot identity into `TrainingRow`; persists the new validation metrics in research-only candidate rows.
 - No artifact was promoted, no calibrator marked PASS, no probability made publishable.
 
 ## 4. Mandatory acceptance matrix
@@ -110,6 +110,20 @@ Additional focused suites also passed: `tests/test_nba_personnel_hydration.py`,
 `test_ncaaf_static_calibrator.py`, `tests/test_v17_cross_sport_parity_repair.py`.
 
 `py_compile` passed for every modified Python module.
+
+## 6. Owner review resolution
+
+- NCAAF chronological split now proves as-of label settlement:
+  - `TrainingRow` carries `label_settled_at`, `feature_row_id`, and `feature_source_manifest_sha256`.
+  - `ncaaf_candidate_training_runner.py` maps the governed game `result_source_timestamp` to `label_settled_at` and hashes the feature source manifest into `feature_source_manifest_sha256`.
+  - `ncaaf_three_way_trainer.py` rejects missing/invalid label timestamps, labels not after kickoff, train labels settled at/after the first calibration event start, calibration labels settled at/after the first untouched-test event start, missing snapshot identity, and duplicate or missing `official_event_id`.
+  - One event row carries both directions from its single label, so both directions stay in one partition; a duplicate event straddling a boundary is rejected.
+  - Dataset hashes bind `official_event_id`, `feature_row_id`, `feature_source_manifest_sha256`, and `label_settled_at`.
+  - Regression tests cover late-final labels, corrected labels, cutoff violations, duplicate/straddling events, missing snapshot identity, and hash sensitivity.
+- NBA hydration review:
+  - `tests/test_nba_server_hydration_install.py` isolates its raw bridge health test from the global readiness overlay installed by other test imports.
+  - A new integration test installs the real producer, replays one actual eligible pregame capture, verifies `RAW_CAPTURE_HASH_AND_EVENT_REPLAY_PASS`, `timestamp_attestation=VERIFIED`, and `source_snapshot_id`, then scores through the registered bridge and asserts the exact typed hold `NBA_INJURY_REPORT_NOT_CURRENT` (HTTP 422, `MODEL_INPUTS_INSUFFICIENT`, `model_invoked=false`, `can_execute=false`).
+  - `tests/test_v17_all_sport_capability_readiness.py` proves an authorized producer never clears `request_scoring_path_ready` while `TEAM_EVENT_CERTIFICATION_NOT_ACTIVE` remains.
 
 ## 7. Exact remaining blockers
 
