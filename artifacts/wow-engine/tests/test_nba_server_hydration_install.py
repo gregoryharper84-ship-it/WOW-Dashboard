@@ -21,6 +21,13 @@ from v17.nba_scoreboard_capture_loader import (
 )
 from v17.nba_server_hydration import MAX_CAPTURE_BYTES, replay_scoreboard
 
+@pytest.fixture(autouse=True)
+def _reset_nba_install_state():
+    install_mod.reset_nba_hydration_install_state()
+    yield
+    install_mod.reset_nba_hydration_install_state()
+
+
 NOW = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
 TIP = NOW + timedelta(hours=1)  # 18:00 ET on 12-01
 PACKAGE = {"status": "PASS", "sport": "NBA", "official_event_id": "espn-401999999", "home_team_id": "espn-1",
@@ -151,3 +158,43 @@ def test_production_route_installer_wires_producer_only_with_grant(monkeypatch, 
     request_runtime.install_team_event_request_routes(_fake_app(), auth_dependency=object(),
                                                       db_client_fn=lambda: object(), event_api=api)
     assert callable(getattr(api, "hydrate_nba_features", None)) is granted
+
+
+def test_health_clears_nba_hydration_blocker_only_while_producer_is_authorized(monkeypatch):
+    import v17.team_event_bridge_runtime as bridges
+
+    monkeypatch.setattr(bridges, "TEAM_EVENT_BRIDGES", dict(bridges.TEAM_EVENT_BRIDGES))
+    monkeypatch.setenv("WOW_V17_NBA_TEAM_EVENT_BRIDGE", "1")
+    monkeypatch.delenv(install_mod.AUTHORIZATION_ENV, raising=False)
+    assert bridges._register_nba_bridge_if_available() is True
+
+    blocked = bridges.team_event_bridge_health()["NBA"]
+    assert blocked["status"] == "BLOCKED"
+    assert blocked["request_scoring_path_ready"] is False
+    assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" in blocked["readiness_blockers"]
+    assert blocked["nba_hydration_producer"]["available"] is False
+
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    monkeypatch.setattr(install_mod, "hydrate_nba_features", lambda *a, **k: "hydrated")
+    install_mod.install_nba_server_hydration(SimpleNamespace(), db_client_fn=lambda: object())
+
+    live = bridges.team_event_bridge_health()["NBA"]
+    assert live["status"] == "UP"
+    assert live["request_scoring_path_ready"] is True
+    assert "NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE" not in live["readiness_blockers"]
+    assert live["nba_hydration_producer"]["available"] is True
+
+    # Revoking the owner grant disables the producer on the next call.
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "false")
+    revoked = bridges.team_event_bridge_health()["NBA"]
+    assert revoked["status"] == "BLOCKED"
+    assert revoked["nba_hydration_producer"]["reason"] == "NBA_SCOREBOARD_CAPTURE_NOT_AUTHORIZED"
+
+
+def test_recorded_install_failure_keeps_nba_health_blocked(monkeypatch):
+    monkeypatch.setenv(install_mod.AUTHORIZATION_ENV, "true")
+    status = install_mod.record_nba_hydration_install_failure(RuntimeError("boom"))
+    assert status["available"] is False
+    assert status["reason"] == "NBA_HYDRATION_INSTALL_FAILED"
+    assert status["last_error_type"] == "RuntimeError"
+    assert status["can_execute"] is False

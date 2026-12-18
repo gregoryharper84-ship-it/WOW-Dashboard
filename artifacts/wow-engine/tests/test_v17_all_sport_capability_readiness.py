@@ -166,6 +166,10 @@ def _install_isolated_overlay(monkeypatch):
 
 def test_readiness_overlay_preserves_nba_hydration_blocker(monkeypatch):
     """Bridge-native HOLDs must survive the capability readiness overlay."""
+    from v17.nba_server_hydration_install import reset_nba_hydration_install_state
+
+    reset_nba_hydration_install_state()
+    monkeypatch.delenv("WOW_NBA_SCOREBOARD_CAPTURE_AUTHORIZED", raising=False)
     monkeypatch.setattr(
         bridge_runtime,
         "TEAM_EVENT_BRIDGES",
@@ -213,3 +217,65 @@ def test_installed_health_to_parity_keeps_request_dependent_certification(monkey
     assert state["model_capability_ready"] is False
     assert "SERVER_CALIBRATION_ARTIFACT_NOT_BOUND" in state["readiness_blockers"]
     assert state["can_execute"] is False
+
+
+def test_ncaaf_runtime_artifact_probe_can_prove_readiness_without_static_promotion():
+    row = _readiness(
+        "NCAAF",
+        _health(
+            certification="CANDIDATE_REGISTERED_UNCERTIFIED",
+            certification_id=None,
+            runtime_artifact_certification_status="PASS",
+            runtime_artifact_certification_code="NCAAF_CERTIFIED_ARTIFACT_AND_CALIBRATOR_PROVEN",
+            runtime_model_artifact_version="NCAAF_LOGISTIC_V1-TEST",
+            runtime_calibration_version="NCAAF_CAL-TEST",
+            runtime_calibration_training_n=60,
+            fitted_implementation_present=True,
+            artifact_presence_policy="RUNTIME_PROBE_REQUIRED",
+        ),
+    )
+    assert row["certification_identity_status"] == "CANDIDATE_REGISTERED_UNCERTIFIED"
+    assert row["runtime_artifact_certification_status"] == "PASS"
+    assert row["model_capability_ready"] is True
+    assert row["request_scoring_path_ready"] is True
+    assert row["readiness_blockers"] == []
+    assert row["calibration_dependency_satisfied"] is True
+    assert row["hydration_dependency_satisfied"] is True
+    assert row["hydration_mode"] == "SERVER_CANONICAL_NCAAF_SNAPSHOT_HANDOFF"
+    assert row["calibration_mode"] == "SERVER_STATIC_CALIBRATOR_DYNAMIC_BOUND_PENDING"
+    assert row["can_execute"] is False
+
+
+def test_ncaaf_missing_runtime_artifact_keeps_typed_blockers():
+    row = _readiness(
+        "NCAAF",
+        _health(
+            artifact=False,
+            certification="CANDIDATE_REGISTERED_UNCERTIFIED",
+            runtime_artifact_certification_status="UNPROVEN",
+            runtime_artifact_certification_code="NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND",
+            fitted_implementation_present=True,
+            artifact_presence_policy="RUNTIME_PROBE_REQUIRED",
+        ),
+    )
+    assert row["model_capability_ready"] is False
+    assert row["request_scoring_path_ready"] is False
+    assert "TEAM_EVENT_MODEL_ARTIFACT_NOT_RESOLVABLE" in row["readiness_blockers"]
+    assert "TEAM_EVENT_CERTIFICATION_NOT_ACTIVE" in row["readiness_blockers"]
+    assert "NCAAF_CERTIFIED_ARTIFACT_AND_CALIBRATOR_NOT_PROVEN" in row["readiness_blockers"]
+    assert row["fitted_implementation_present"] is True
+    assert row["can_execute"] is False
+
+
+def test_ncaaf_runtime_probe_fails_closed_without_database(monkeypatch):
+    from v17 import all_sport_capability_readiness as readiness
+
+    monkeypatch.setattr(
+        readiness,
+        "_runtime_db_client",
+        lambda: (_ for _ in ()).throw(RuntimeError("TEAM_EVENT_READINESS_DB_CLIENT_UNAVAILABLE")),
+    )
+    probe = readiness._ncaaf_runtime_artifact_probe()
+    assert probe["runtime_artifact_certification_status"] == "UNPROVEN"
+    assert probe["runtime_model_artifact_version"] is None
+    assert probe["can_execute"] is False
