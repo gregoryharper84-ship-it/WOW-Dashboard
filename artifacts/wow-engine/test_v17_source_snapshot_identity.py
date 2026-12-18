@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -51,23 +52,9 @@ def test_linked_identity_still_has_no_prediction_or_execution_authority():
     assert payload["can_execute"] is False
 
 
-class _Cursor:
-    def __init__(self):
-        self.statements = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def execute(self, sql, params=None):
-        self.statements.append((" ".join(sql.split()), params))
-
-
 class _Connection:
     def __init__(self):
-        self.cur = _Cursor()
+        self.statements = []
         self.committed = False
 
     def __enter__(self):
@@ -77,23 +64,36 @@ class _Connection:
         return False
 
     def cursor(self):
-        return self.cur
+        return self
+
+    def execute(self, sql, params=None):
+        self.statements.append((" ".join(sql.split()), params))
 
     def commit(self):
         self.committed = True
 
 
-def test_source_snapshot_replay_sql_omits_observed_at_and_guards_unchanged_update(monkeypatch):
-    result = ResearchFetchResult(
-        True,
-        "SPORTSDATAIO",
+def _result(provider, observed_at, *, ok=True, data=None, status=None, code=None):
+    return ResearchFetchResult(
+        ok,
+        provider,
         "americanfootball_nfl",
         "injuries",
         "ESTABLISHED_STATS_PROVIDER",
+        data=data,
+        status=status,
+        code=code,
+        observed_at=observed_at,
+    )
+
+
+def test_source_snapshot_replay_sql_omits_observed_at_and_guards_unchanged_update(monkeypatch):
+    result = _result(
+        "SPORTSDATAIO",
+        "2026-09-12T04:00:00Z",
         data=[{"PlayerID": 1, "Status": "Questionable"}],
         status=200,
         code="SOURCE_FETCH_OK",
-        observed_at="2026-09-12T04:00:00Z",
     )
     conn = _Connection()
     monkeypatch.setattr(snapshot_store, "database_url", lambda: "postgresql://unused")
@@ -101,7 +101,7 @@ def test_source_snapshot_replay_sql_omits_observed_at_and_guards_unchanged_updat
 
     receipt = snapshot_store.persist_source_result(result)
 
-    sql, params = conn.cur.statements[0]
+    sql, params = conn.statements[0]
     lowered = sql.lower()
     assert "insert into wow_scout.source_snapshots" in lowered
     assert "on conflict (snapshot_id) do update set" in lowered
@@ -154,22 +154,10 @@ def _snapshot_row(conn, snapshot_id):
         return cur.fetchone()
 
 
-def _result(provider, *, ok, data=None, status=None, code=None, observed_at):
-    return ResearchFetchResult(
-        ok,
-        provider,
-        "americanfootball_nfl",
-        "injuries",
-        "ESTABLISHED_STATS_PROVIDER",
-        data=data,
-        status=status,
-        code=code,
-        observed_at=observed_at,
+def _assert_observed_at(row, hour):
+    assert row["observed_at"].astimezone(timezone.utc) == datetime(
+        2026, 9, 12, hour, tzinfo=timezone.utc
     )
-
-
-def _assert_observed_at(row, expected):
-    assert row["observed_at"].astimezone(timezone.utc) == expected
 
 
 @pytest.fixture
@@ -187,15 +175,13 @@ def snapshot_pg(monkeypatch):
     try:
         yield dsn, provider
     finally:
-        try:
+        with suppress(Exception):
             with psycopg.connect(dsn, autocommit=True) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         "delete from wow_scout.source_snapshots where provider = %s",
                         (provider,),
                     )
-        except Exception:
-            pass
 
 
 @requires_postgres
@@ -203,16 +189,15 @@ def test_source_snapshot_upsert_postgres_identical_replay_is_noop(snapshot_pg):
     dsn, provider = snapshot_pg
     first = _result(
         provider,
-        ok=True,
+        "2026-09-12T04:00:00Z",
         data=[{"PlayerID": 1, "Status": "Questionable"}],
         status=200,
         code="SOURCE_FETCH_OK",
-        observed_at="2026-09-12T04:00:00Z",
     )
     snapshot_id = snapshot_store.persist_source_result(first)["snapshot_id"]
     with psycopg.connect(dsn, autocommit=True) as conn:
         before = _snapshot_row(conn, snapshot_id)
-        _assert_observed_at(before, datetime(2026, 9, 12, 4, 0, tzinfo=timezone.utc))
+        _assert_observed_at(before, 4)
         assert before["source_status"] == "OK"
         assert before["source_code"] == "SOURCE_FETCH_OK"
         assert before["source_http_status"] == 200
@@ -222,15 +207,14 @@ def test_source_snapshot_upsert_postgres_identical_replay_is_noop(snapshot_pg):
 
         replay = _result(
             provider,
-            ok=True,
+            "2026-09-12T05:00:00Z",
             data=[{"PlayerID": 1, "Status": "Questionable"}],
             status=200,
             code="SOURCE_FETCH_OK",
-            observed_at="2026-09-12T05:00:00Z",
         )
         assert snapshot_store.persist_source_result(replay)["snapshot_id"] == snapshot_id
         after_replay = _snapshot_row(conn, snapshot_id)
-        _assert_observed_at(after_replay, datetime(2026, 9, 12, 4, 0, tzinfo=timezone.utc))
+        _assert_observed_at(after_replay, 4)
         assert after_replay["xmin"] == before["xmin"]
         assert after_replay["payload_hash"] == before["payload_hash"]
 
@@ -238,80 +222,46 @@ def test_source_snapshot_upsert_postgres_identical_replay_is_noop(snapshot_pg):
 @requires_postgres
 def test_source_snapshot_upsert_postgres_handles_null_fields_and_changed_updates(snapshot_pg):
     dsn, provider = snapshot_pg
-    first = _result(
-        provider,
-        ok=False,
-        data=None,
-        status=None,
-        code=None,
-        observed_at="2026-09-12T06:00:00Z",
-    )
+    first = _result(provider, "2026-09-12T06:00:00Z", ok=False)
     snapshot_id = snapshot_store.persist_source_result(first)["snapshot_id"]
     with psycopg.connect(dsn, autocommit=True) as conn:
         before = _snapshot_row(conn, snapshot_id)
-        _assert_observed_at(before, datetime(2026, 9, 12, 6, 0, tzinfo=timezone.utc))
+        _assert_observed_at(before, 6)
         assert before["source_status"] == "BLOCKED"
         assert before["source_code"] is None
         assert before["source_http_status"] is None
         assert before["payload"] is None
 
-        replay = _result(
-            provider,
-            ok=False,
-            data=None,
-            status=None,
-            code=None,
-            observed_at="2026-09-12T07:00:00Z",
-        )
+        replay = _result(provider, "2026-09-12T07:00:00Z", ok=False)
         assert snapshot_store.persist_source_result(replay)["snapshot_id"] == snapshot_id
         after_replay = _snapshot_row(conn, snapshot_id)
         assert after_replay["xmin"] == before["xmin"]
-        _assert_observed_at(after_replay, datetime(2026, 9, 12, 6, 0, tzinfo=timezone.utc))
+        assert after_replay["payload_hash"] == before["payload_hash"]
+        _assert_observed_at(after_replay, 6)
 
-        code_only = _result(
-            provider,
-            ok=False,
-            data=None,
-            status=None,
-            code="SOURCE_FETCH_OK",
-            observed_at="2026-09-12T08:00:00Z",
-        )
+        code_only = _result(provider, "2026-09-12T08:00:00Z", ok=False, code="SOURCE_FETCH_OK")
         assert snapshot_store.persist_source_result(code_only)["snapshot_id"] == snapshot_id
         code_row = _snapshot_row(conn, snapshot_id)
         assert code_row["source_status"] == "BLOCKED"
         assert code_row["source_code"] == "SOURCE_FETCH_OK"
         assert code_row["source_http_status"] is None
-        _assert_observed_at(code_row, datetime(2026, 9, 12, 6, 0, tzinfo=timezone.utc))
+        _assert_observed_at(code_row, 6)
         assert code_row["xmin"] != before["xmin"]
 
-        changed = _result(
-            provider,
-            ok=True,
-            data=None,
-            status=200,
-            code="SOURCE_FETCH_OK",
-            observed_at="2026-09-12T09:00:00Z",
-        )
+        changed = _result(provider, "2026-09-12T09:00:00Z", status=200, code="SOURCE_FETCH_OK")
         assert snapshot_store.persist_source_result(changed)["snapshot_id"] == snapshot_id
         changed_row = _snapshot_row(conn, snapshot_id)
         assert changed_row["source_status"] == "OK"
         assert changed_row["source_code"] == "SOURCE_FETCH_OK"
         assert changed_row["source_http_status"] == 200
-        _assert_observed_at(changed_row, datetime(2026, 9, 12, 6, 0, tzinfo=timezone.utc))
+        _assert_observed_at(changed_row, 6)
         assert changed_row["xmin"] != code_row["xmin"]
 
-        back_to_null = _result(
-            provider,
-            ok=False,
-            data=None,
-            status=None,
-            code=None,
-            observed_at="2026-09-12T10:00:00Z",
-        )
+        back_to_null = _result(provider, "2026-09-12T10:00:00Z", ok=False)
         assert snapshot_store.persist_source_result(back_to_null)["snapshot_id"] == snapshot_id
         final_row = _snapshot_row(conn, snapshot_id)
         assert final_row["source_status"] == "BLOCKED"
         assert final_row["source_code"] is None
         assert final_row["source_http_status"] is None
-        _assert_observed_at(final_row, datetime(2026, 9, 12, 6, 0, tzinfo=timezone.utc))
+        _assert_observed_at(final_row, 6)
         assert final_row["xmin"] != changed_row["xmin"]
