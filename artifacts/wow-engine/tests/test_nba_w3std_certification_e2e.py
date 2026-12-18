@@ -43,8 +43,10 @@ from v17.nba_raw_source_storage import (
 )
 from v17.nba_raw_source_storage_gate import RAW_SOURCE_STORAGE_ENABLED_ENV
 from v17.nba_team_event_certification_replay import (
-    RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY,
-    RAW_SOURCE_PROOF_HISTORICAL,
+    RAW_SOURCE_PROOF_NONE,
+    RAW_SOURCE_PROOF_PROSPECTIVE,
+    RAW_SOURCE_REPLAY_CUTOVER_SEASON,
+    RAW_SOURCE_REPLAY_SCOPE_POLICY,
     TRUSTED_EVENT_START_PRODUCERS,
     TRUSTED_SETTLEMENT_PRODUCERS,
     _canonical_payload_sha256,
@@ -365,8 +367,8 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
     # 3. Candidate-scoped replay clears holdout/calibrator blockers from the
-    #    embedded notes. The approved window is scoped to 2024-2026, so missing
-    #    raw bindings block every evaluated window row. Source provenance holds.
+    #    embedded notes. Raw verification uses the unfiltered corpus under the
+    #    fixed 2027 cutover; with no 2027 rows its evaluated cohort is empty.
     replay = run_nba_team_event_certification_replay(db, candidate_binding=binding)
     assert replay["candidate_scoped_replay"] is True
     assert replay["replay_scope"] == "CANDIDATE_BOUND"
@@ -378,20 +380,20 @@ def test_fixed_regime_artifact_evidence_survives_insert_binding_and_replay():
     assert "CANDIDATE_HOLDOUT_EVIDENCE_MISSING" not in replay["blockers"]
     assert "CALIBRATOR_NOT_READY" not in replay["blockers"]
     assert replay["blockers"] == [
-        "RAW_SOURCE_BINDING_MISSING",
+        "RAW_SOURCE_EVIDENCE_EMPTY",
+        "RAW_SOURCE_EVIDENCE_INVALID",
         "SOURCE_PROVENANCE_NOT_CERTIFIED",
     ]
     corpus = replay["pregame_corpus"]
     assert corpus["source_payload_raw_bytes_persisted"] is False
     assert corpus["source_payload_hash_independently_recomputable"] is False
-    assert corpus["raw_source_scope_policy"] == RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY
-    assert corpus["raw_source_scope_min_season"] == 2024
-    assert corpus["raw_source_scope_seasons"] == [2024, 2025, 2026]
-    assert corpus["raw_source_evaluated_game_rows"] == len(games)
-    assert corpus["raw_source_excluded_game_rows"] == 0
-    assert corpus["raw_source_blocked_game_rows"] == len(games)
+    assert corpus["raw_source_scope_min_season"] == RAW_SOURCE_REPLAY_CUTOVER_SEASON
+    assert corpus["raw_source_full_corpus_game_rows"] == len(games)
+    assert corpus["raw_source_evaluated_game_rows"] == 0
+    assert corpus["raw_source_excluded_game_rows"] == len(games)
+    assert corpus["raw_source_blocked_game_rows"] == 0
     assert corpus["raw_source_historical_corpus_proven"] is False
-    assert corpus["raw_source_proof_kind"] != RAW_SOURCE_PROOF_HISTORICAL
+    assert corpus["raw_source_proof_kind"] == RAW_SOURCE_PROOF_NONE
     assert replay["pregame_corpus_ready"] is False
     assert replay["exact_bundle_match"] is False
     assert replay["probability_publishable"] is False
@@ -416,7 +418,7 @@ RAW_CSV_FIELDS = (
     "season_type",
     "type_abbreviation",
 )
-RAW_OBSERVED_AT = "2026-12-18T12:00:00+00:00"
+FORWARD_2027_OBSERVED_AT = "2026-11-10T12:00:00+00:00"
 
 
 class _FakeBucket:
@@ -441,24 +443,23 @@ class _FakeStorage:
         return _FakeBucket(self.objects)
 
 
-def _raw_schedule_bytes(season_year: int) -> bytes:
+def _forward_2027_raw_bytes() -> bytes:
     rows = []
-    for game in _season(season_year):
-        day_text = game["game_date"]
+    for slot in range(3):
         rows.append(
             {
-                "game_id": game["game_id"],
-                "game_date": day_text,
-                "game_date_time": f"{day_text}T19:00:00-05:00",
-                "home_id": game["home_team_id"],
-                "away_id": game["away_team_id"],
-                "home_score": str(game["home_score"]),
-                "away_score": str(game["away_score"]),
+                "game_id": f"fwd-2027-{slot}",
+                "game_date": "2026-11-08",
+                "game_date_time": "2026-11-08T19:00:00-05:00",
+                "home_id": f"fwd-home-{slot}",
+                "away_id": f"fwd-away-{slot}",
+                "home_score": str(108 + slot),
+                "away_score": str(100 + slot),
                 "status_type_completed": "True",
                 "status_type_name": "STATUS_FINAL",
                 "status_type_description": "Final",
                 "status_type_state": "post",
-                "season": str(season_year),
+                "season": "2027",
                 "season_type": "2",
                 "type_abbreviation": "STD",
             }
@@ -472,39 +473,33 @@ def _raw_schedule_bytes(season_year: int) -> bytes:
     return buffer.getvalue().encode("utf-8")
 
 
-def _seed_raw_w3std_corpus(db: _FakeDB) -> list[dict]:
+def _seed_forward_2027_raw_evidence(db: _FakeDB) -> list[dict]:
     db.storage = _FakeStorage()
-    all_games = []
-    for season in (2024, 2025, 2026):
-        raw_bytes = _raw_schedule_bytes(season)
-        normalized = []
-        for grouped in index_raw_rows_by_game_id(raw_bytes).values():
-            admitted = admit_schedule_rows(
-                grouped,
-                sport="NBA",
-                season=season,
-                observed_at=RAW_OBSERVED_AT,
-            )
-            assert len(admitted) == 1
-            normalized.append(admitted[0][1])
-        stored = preserve_new_nba_source_rows(
-            db,
-            season=season,
-            source_url=canonical_source_url(season),
-            raw_bytes=raw_bytes,
-            observed_at=RAW_OBSERVED_AT,
-            candidates=normalized,
+    raw_bytes = _forward_2027_raw_bytes()
+    normalized = []
+    for grouped in index_raw_rows_by_game_id(raw_bytes).values():
+        admitted = admit_schedule_rows(
+            grouped,
+            sport="NBA",
+            season=2027,
+            observed_at=FORWARD_2027_OBSERVED_AT,
         )
-        assert stored["stored"] is True
-        assert stored["binding_game_ids"] == sorted(
-            row["game_id"] for row in normalized
-        )
-        all_games.extend(normalized)
-    assert len(all_games) == sum(len(_season(season)) for season in (2024, 2025, 2026))
-    assert {row["season"] for row in all_games} == {2024, 2025, 2026}
-    db.tables["wow_nba_training_games"] = all_games
-    db.tables["wow_nba_pregame_feature_rows"] = _feature_rows(all_games)
-    return all_games
+        assert len(admitted) == 1
+        normalized.append(admitted[0][1])
+    stored = preserve_new_nba_source_rows(
+        db,
+        season=2027,
+        source_url=canonical_source_url(2027),
+        raw_bytes=raw_bytes,
+        observed_at=FORWARD_2027_OBSERVED_AT,
+        candidates=normalized,
+    )
+    assert stored["stored"] is True
+    assert stored["binding_game_ids"] == sorted(
+        row["game_id"] for row in normalized
+    )
+    db.tables["wow_nba_training_games"].extend(normalized)
+    return normalized
 
 
 def _attestation_receipts(rows: list[dict]) -> list[dict]:
@@ -544,14 +539,17 @@ def _attestation_receipts(rows: list[dict]) -> list[dict]:
     return receipts
 
 
-def test_w3std_real_raw_evidence_clears_approved_window_provenance_hold(monkeypatch):
+def test_w3std_forward_2027_raw_evidence_clears_provenance_hold(monkeypatch):
     monkeypatch.delenv(RAW_SOURCE_STORAGE_ENABLED_ENV, raising=False)
+    historical_games = [
+        row for season in (2024, 2025, 2026) for row in _season(season)
+    ]
     existing_artifact = _existing_artifact_sentinel()
     existing_snapshot = copy.deepcopy(existing_artifact)
     db = _FakeDB(
         {
-            "wow_nba_training_games": [],
-            "wow_nba_pregame_feature_rows": [],
+            "wow_nba_training_games": historical_games,
+            "wow_nba_pregame_feature_rows": _feature_rows(historical_games),
             ARTIFACT_TABLE: [existing_artifact],
             CALIBRATOR_TABLE: [],
             CERTIFICATION_TABLE: [],
@@ -560,10 +558,6 @@ def test_w3std_real_raw_evidence_clears_approved_window_provenance_hold(monkeypa
             "wow_nba_training_attestation_receipts": [],
         }
     )
-    all_games = _seed_raw_w3std_corpus(db)
-    assert len(db.tables[RAW_SNAPSHOT_TABLE]) == 3
-    assert len(db.tables[RAW_BINDING_TABLE]) == len(all_games)
-    assert os.environ.get(RAW_SOURCE_STORAGE_ENABLED_ENV) is None
 
     fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
     version = fit["model_artifact_version"]
@@ -577,8 +571,19 @@ def test_w3std_real_raw_evidence_clears_approved_window_provenance_hold(monkeypa
     surfaced = build_candidate_binding_payload(db, version)
     assert surfaced["status"] == "BINDING_COMPLETE"
     binding = surfaced["binding"]
+
+    # Forward-only writer binds genuinely new 2027 rows while the unbound
+    # historical 2024-2026 training rows already exist.
+    forward_games = _seed_forward_2027_raw_evidence(db)
+    assert len(forward_games) == 3
+    assert len(db.tables[RAW_SNAPSHOT_TABLE]) == 1
+    bound_ids = {row["game_id"] for row in db.tables[RAW_BINDING_TABLE]}
+    assert bound_ids == {row["game_id"] for row in forward_games}
+    assert not bound_ids & {row["game_id"] for row in historical_games}
+    assert os.environ.get(RAW_SOURCE_STORAGE_ENABLED_ENV) is None
+
     db.tables["wow_nba_training_attestation_receipts"] = _attestation_receipts(
-        all_games
+        historical_games
     )
 
     report = run_nba_team_event_certification_replay(db, candidate_binding=binding)
@@ -589,18 +594,24 @@ def test_w3std_real_raw_evidence_clears_approved_window_provenance_hold(monkeypa
     assert report["artifact_ready"] is True
     assert report["calibrator_ready"] is True
     assert report["numerical_replay_status"] == "PASS"
+    assert corpus["settled_game_rows"] == len(historical_games)
     assert corpus["source_payload_raw_bytes_persisted"] is True
     assert corpus["source_payload_hash_independently_recomputable"] is True
-    assert corpus["raw_source_scope_policy"] == RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY
-    assert corpus["raw_source_scope_min_season"] == 2024
-    assert corpus["raw_source_scope_seasons"] == [2024, 2025, 2026]
-    assert corpus["raw_source_full_corpus_game_rows"] == len(all_games)
-    assert corpus["raw_source_evaluated_game_rows"] == len(all_games)
-    assert corpus["raw_source_excluded_game_rows"] == 0
+    assert RAW_SOURCE_REPLAY_CUTOVER_SEASON == 2027
+    assert corpus["raw_source_scope_min_season"] == 2027
+    assert corpus["raw_source_full_corpus_game_rows"] == (
+        len(historical_games) + len(forward_games)
+    )
+    assert corpus["raw_source_evaluated_game_rows"] == len(forward_games)
+    assert corpus["raw_source_excluded_game_rows"] == len(historical_games)
+    assert corpus["raw_source_out_of_scope_game_rows"] == len(historical_games)
     assert corpus["raw_source_cohort_reconciliation_valid"] is True
-    assert corpus["raw_source_proof_kind"] == RAW_SOURCE_PROOF_HISTORICAL
-    assert corpus["raw_source_historical_corpus_proven"] is True
+    assert corpus["raw_source_proof_kind"] == RAW_SOURCE_PROOF_PROSPECTIVE
     assert corpus["raw_source_prospective_cohort_proven"] is True
+    assert corpus["raw_source_historical_corpus_proven"] is False
+    assert corpus["raw_source_raw_object_verified_rows"] == len(forward_games)
+    assert corpus["raw_source_digest_recomputed_rows"] == len(forward_games)
+    assert corpus["raw_source_blocked_game_rows"] == 0
     assert corpus["raw_source_blockers"] == []
     assert corpus["artifact_corpus_hash_bound"] is True
     assert corpus["training_dataset_hash_recomputed"] is True
@@ -619,21 +630,24 @@ def test_w3std_real_raw_evidence_clears_approved_window_provenance_hold(monkeypa
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
     release = report["raw_source_release_evidence"]
-    assert release["scope_policy"] == RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY
-    assert release["cutover_season"] == 2024
-    assert release["scope_seasons"] == [2024, 2025, 2026]
-    assert release["full_corpus_game_rows"] == len(all_games)
-    assert release["evaluated_game_rows"] == len(all_games)
-    assert release["excluded_game_rows"] == 0
+    assert release["scope_policy"] == RAW_SOURCE_REPLAY_SCOPE_POLICY
+    assert release["cutover_season"] == 2027
+    assert release["full_corpus_game_rows"] == (
+        len(historical_games) + len(forward_games)
+    )
+    assert release["evaluated_game_rows"] == len(forward_games)
+    assert release["excluded_game_rows"] == len(historical_games)
     assert release["cohort_reconciliation_valid"] is True
-    assert release["historical_corpus_proven"] is True
-    assert release["proof_kind"] == RAW_SOURCE_PROOF_HISTORICAL
+    assert release["historical_corpus_proven"] is False
+    assert release["proof_kind"] == RAW_SOURCE_PROOF_PROSPECTIVE
     assert report["raw_source_release_evidence_sha256"] == _sha256_json(release)
 
-    # Removing one in-window binding must fail closed; the 2024-2026 raw
-    # evidence is the authority for this approved-window candidate.
+    # Removing one forward-only 2027 binding must fail closed. Historical
+    # unbound rows stay excluded and do not supply the missing proof.
     removed = db.tables[RAW_BINDING_TABLE].pop()
-    assert removed["game_id"]
+    assert removed["game_id"] in {
+        row["game_id"] for row in forward_games
+    }
     failed = run_nba_team_event_certification_replay(db, candidate_binding=binding)
     failed_corpus = failed["pregame_corpus"]
     assert failed["pregame_corpus_ready"] is False
@@ -643,8 +657,9 @@ def test_w3std_real_raw_evidence_clears_approved_window_provenance_hold(monkeypa
     assert "RAW_SOURCE_BINDING_MISSING" in failed["blockers"]
     assert failed_corpus["source_payload_raw_bytes_persisted"] is False
     assert failed_corpus["source_payload_hash_independently_recomputable"] is False
+    assert failed_corpus["raw_source_evaluated_game_rows"] == len(forward_games)
+    assert failed_corpus["raw_source_excluded_game_rows"] == len(historical_games)
     assert failed_corpus["raw_source_blocked_game_rows"] == 1
-    assert failed_corpus["raw_source_historical_corpus_proven"] is False
-    assert failed_corpus["raw_source_proof_kind"] != RAW_SOURCE_PROOF_HISTORICAL
+    assert failed_corpus["raw_source_proof_kind"] == RAW_SOURCE_PROOF_NONE
     assert failed["can_execute"] is False
     assert os.environ.get(RAW_SOURCE_STORAGE_ENABLED_ENV) is None

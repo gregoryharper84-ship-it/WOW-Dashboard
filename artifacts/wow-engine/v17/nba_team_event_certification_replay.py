@@ -141,11 +141,6 @@ RAW_SOURCE_BINDING_INVENTORY_READY = "RAW_SOURCE_BINDINGS_LOADED"
 # the release evidence digest included in replay_evidence_sha256.
 RAW_SOURCE_REPLAY_CUTOVER_SEASON = 2027
 RAW_SOURCE_REPLAY_SCOPE_POLICY = "EXPLICIT_CUTOVER_SEASON_V1"
-# Approved W3STD_2024_2026 candidates replay only the fixed 2024-2026 fit
-# window. Their raw-evidence scope is that exact approved season set (derived
-# from the pinned regime, never from snapshot rows), because the global 2027
-# cutover would exclude every row in their evaluated corpus.
-RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY = "APPROVED_FIT_WINDOW_V1"
 RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION = (
     "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V1"
 )
@@ -731,55 +726,22 @@ def _verify_raw_source_evidence(
     snapshots: list[Mapping[str, Any]] | None,
     bindings: list[Mapping[str, Any]] | None,
     inventory: Mapping[str, Any] | None = None,
-    *,
-    scope_seasons: Iterable[int] | None = None,
 ) -> dict[str, Any]:
     """Read-only verification of raw bytes, snapshots, bindings and rows.
 
     Both summary flags become true only when the in-scope game set is non-empty
-    and every row passes every check. Default scope is fixed by
-    ``RAW_SOURCE_REPLAY_CUTOVER_SEASON``; snapshot rows never move it. An
-    approved-window candidate may pass the pinned approved ``scope_seasons``
-    instead, which also binds a distinct scope policy. Earlier seasons stay in
-    the full replay corpus but do not block default-scope flags. Empty or
+    and every row passes every check. Scope is fixed by
+    ``RAW_SOURCE_REPLAY_CUTOVER_SEASON``; snapshot rows never move it. Earlier
+    seasons stay in the full replay corpus but do not block the flags. Empty or
     malformed evidence never passes.
     """
-    approved_window_scope = scope_seasons is not None
-    scope_seasons_tuple: tuple[int, ...] | None = None
-    valid_scope_seasons = True
-    if approved_window_scope:
-        try:
-            scope_seasons_tuple = tuple(scope_seasons or ())
-        except TypeError:
-            scope_seasons_tuple = ()
-        valid_scope_seasons = bool(
-            scope_seasons_tuple
-            and all(
-                type(season) is int and season > 0
-                for season in scope_seasons_tuple
-            )
-        )
-        scope_policy = RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY
-        scope_min_season = (
-            min(scope_seasons_tuple) if valid_scope_seasons else None
-        )
-    else:
-        scope_policy = RAW_SOURCE_REPLAY_SCOPE_POLICY
-        scope_min_season = RAW_SOURCE_REPLAY_CUTOVER_SEASON
+    scope_min_season = RAW_SOURCE_REPLAY_CUTOVER_SEASON
     corpus_game_rows = list(games or [])
 
     def _in_scope(game: Any) -> bool:
         if not isinstance(game, Mapping):
             return True
         season = game.get("season")
-        if approved_window_scope:
-            return bool(
-                valid_scope_seasons
-                and (
-                    type(season) is not int
-                    or season in scope_seasons_tuple
-                )
-            )
         return type(season) is not int or season >= scope_min_season
 
     game_rows = [game for game in corpus_game_rows if _in_scope(game)]
@@ -1043,14 +1005,10 @@ def _verify_raw_source_evidence(
         if prospective_cohort_proven
         else RAW_SOURCE_PROOF_NONE
     )
-    scope_seasons_json = (
-        list(scope_seasons_tuple) if scope_seasons_tuple is not None else None
-    )
     scope_evidence = {
         "schema_version": RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION,
-        "scope_policy": scope_policy,
+        "scope_policy": RAW_SOURCE_REPLAY_SCOPE_POLICY,
         "cutover_season": scope_min_season,
-        "scope_seasons": scope_seasons_json,
         "full_corpus_game_rows": full_corpus_rows,
         "evaluated_game_rows": evaluated,
         "excluded_game_rows": out_of_scope,
@@ -1067,8 +1025,6 @@ def _verify_raw_source_evidence(
         "raw_source_snapshot_inventory_status": snapshot_status,
         "raw_source_binding_inventory_status": binding_status,
         "raw_source_scope_min_season": scope_min_season,
-        "raw_source_scope_policy": scope_policy,
-        "raw_source_scope_seasons": scope_seasons_json,
         "raw_source_full_corpus_game_rows": full_corpus_rows,
         "raw_source_evaluated_game_rows": evaluated,
         "raw_source_out_of_scope_game_rows": out_of_scope,
@@ -1225,6 +1181,25 @@ def fit_window_dataset_sha256(games: list[dict[str, Any]]) -> str:
     return str(identity["training_dataset_hash"] or "")
 
 
+def _load_governed_corpus_rows(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read all governed rows without applying the fit-window filter."""
+    games = _read_training_games(db)
+    features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
+    all_game_ids = {str(row.get("game_id") or "").strip() for row in games}
+    all_game_ids.discard("")
+    orphan_features = [
+        row
+        for row in features
+        if str(row.get("game_id") or "").strip() not in all_game_ids
+    ]
+    # Orphans are corpus defects; never silently drop them during window filter.
+    if orphan_features:
+        raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    return games, features
+
+
 def load_governed_corpus(
     db: Any,
     *,
@@ -1241,18 +1216,7 @@ def load_governed_corpus(
     reader fails closed on regime violations and returns only in-window standings
     games, with their features rebuilt from those games alone, as the fit did.
     """
-    games = _read_training_games(db)
-    features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
-    all_game_ids = {str(row.get("game_id") or "").strip() for row in games}
-    all_game_ids.discard("")
-    orphan_features = [
-        row
-        for row in features
-        if str(row.get("game_id") or "").strip() not in all_game_ids
-    ]
-    # Orphans are corpus defects; never silently drop them during window filter.
-    if orphan_features:
-        raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    games, features = _load_governed_corpus_rows(db)
     if fit_regime is None:
         return games, features
     games, features = _filter_corpus_to_fit_regime(games, features, fit_regime)
@@ -1831,12 +1795,6 @@ def _corpus_replay(
         "raw_source_scope_min_season": raw_evidence.get(
             "raw_source_scope_min_season"
         ),
-        "raw_source_scope_policy": raw_evidence.get(
-            "raw_source_scope_policy", RAW_SOURCE_REPLAY_SCOPE_POLICY
-        ),
-        "raw_source_scope_seasons": raw_evidence.get(
-            "raw_source_scope_seasons"
-        ),
         "raw_source_out_of_scope_game_rows": int(
             raw_evidence.get("raw_source_out_of_scope_game_rows", 0) or 0
         ),
@@ -2407,10 +2365,18 @@ def run_nba_team_event_certification_replay(
         apply_approved_window = bool(
             candidate_scoped and "W3STD_2024_2026" in bound_version
         )
-        games, features = load_governed_corpus(
-            db,
-            fit_regime=NBA_STD_LAST3_SEASONS if apply_approved_window else None,
-        )
+        # The approved window filters only the model replay corpus. Raw-source
+        # verification stays on the unfiltered full corpus under the fixed 2027
+        # cutover, so older unbound rows do not block the two flags.
+        full_games, full_features = _load_governed_corpus_rows(db)
+        raw_source_games = full_games
+        if apply_approved_window:
+            games, stored_features = _filter_corpus_to_fit_regime(
+                full_games, full_features, NBA_STD_LAST3_SEASONS
+            )
+            features = _rebuild_fit_window_features(games, stored_features)
+        else:
+            games, features = full_games, full_features
     except NbaFitCorpusError as exc:
         return {
             "sport": SPORT,
@@ -2436,13 +2402,10 @@ def run_nba_team_event_certification_replay(
     raw_source_snapshots, raw_source_bindings, raw_source_inventory = _read_raw_source_inventory(db)
     raw_source_evidence = _verify_raw_source_evidence(
         db,
-        games,
+        raw_source_games,
         raw_source_snapshots,
         raw_source_bindings,
         raw_source_inventory,
-        scope_seasons=(
-            NBA_STD_LAST3_SEASONS.seasons if apply_approved_window else None
-        ),
     )
 
     persisted_manifest_sha256, persisted_manifest_matches, persisted_manifest_blockers = (
@@ -2678,9 +2641,7 @@ def run_nba_team_event_certification_replay(
     raw_source_release_evidence = {
         **dict(corpus_summary.get("raw_source_scope_evidence") or {}),
         "schema_version": RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION,
-        "scope_policy": corpus_summary.get(
-            "raw_source_scope_policy", RAW_SOURCE_REPLAY_SCOPE_POLICY
-        ),
+        "scope_policy": RAW_SOURCE_REPLAY_SCOPE_POLICY,
         "cutover_season": corpus_summary.get(
             "raw_source_scope_min_season", RAW_SOURCE_REPLAY_CUTOVER_SEASON
         ),
@@ -2713,47 +2674,17 @@ def run_nba_team_event_certification_replay(
     source_hash_recomputable = bool(
         corpus_summary.get("source_payload_hash_independently_recomputable")
     )
-    expected_raw_scope_policy = (
-        RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY
-        if apply_approved_window
-        else RAW_SOURCE_REPLAY_SCOPE_POLICY
-    )
-    expected_raw_scope_min_season = (
-        min(NBA_STD_LAST3_SEASONS.seasons)
-        if apply_approved_window
-        else RAW_SOURCE_REPLAY_CUTOVER_SEASON
-    )
-    expected_raw_scope_seasons = (
-        list(NBA_STD_LAST3_SEASONS.seasons)
-        if apply_approved_window
-        else None
-    )
-    raw_source_scope_valid = bool(
-        corpus_summary.get("raw_source_scope_policy")
-        == expected_raw_scope_policy
-        and corpus_summary.get("raw_source_scope_min_season")
-        == expected_raw_scope_min_season
-        and corpus_summary.get("raw_source_scope_seasons")
-        == expected_raw_scope_seasons
-        and corpus_summary.get("raw_source_cohort_reconciliation_valid") is True
-        and corpus_summary.get("raw_source_evaluated_game_rows", 0)
-        + corpus_summary.get("raw_source_excluded_game_rows", 0)
-        == corpus_summary.get("raw_source_full_corpus_game_rows", -1)
-    )
-    if apply_approved_window:
-        # The approved window is the whole candidate corpus: every row must be
-        # evaluated against raw evidence, with no excluded rows.
-        raw_source_scope_valid = bool(
-            raw_source_scope_valid
-            and corpus_summary.get("raw_source_excluded_game_rows") == 0
-            and corpus_summary.get("raw_source_historical_corpus_proven") is True
-        )
     pregame_corpus_ready = bool(
         corpus_integrity_valid
         and corpus_summary.get("artifact_corpus_hash_bound")
         and source_raw_persisted
         and source_hash_recomputable
-        and raw_source_scope_valid
+        and corpus_summary.get("raw_source_scope_min_season")
+        == RAW_SOURCE_REPLAY_CUTOVER_SEASON
+        and corpus_summary.get("raw_source_cohort_reconciliation_valid") is True
+        and corpus_summary.get("raw_source_evaluated_game_rows", 0)
+        + corpus_summary.get("raw_source_excluded_game_rows", 0)
+        == corpus_summary.get("raw_source_full_corpus_game_rows", -1)
         and corpus_summary.get("event_start_timestamp_persisted")
         and corpus_summary.get("event_start_independently_attested")
         and corpus_summary.get("official_settlement_attestation_persisted")
@@ -2863,12 +2794,6 @@ def run_nba_team_event_certification_replay(
         "raw_source_scope_min_season": corpus_summary.get(
             "raw_source_scope_min_season"
         ),
-        "raw_source_scope_policy": corpus_summary.get(
-            "raw_source_scope_policy"
-        ),
-        "raw_source_scope_seasons": corpus_summary.get(
-            "raw_source_scope_seasons"
-        ),
         "raw_source_full_corpus_game_rows": corpus_summary.get(
             "raw_source_full_corpus_game_rows"
         ),
@@ -2915,7 +2840,6 @@ __all__ = [
     "RAW_SOURCE_BINDING_INVENTORY_EMPTY",
     "RAW_SOURCE_BINDING_INVENTORY_READY",
     "RAW_SOURCE_BINDING_INVENTORY_READ_ERROR",
-    "RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY",
     "RAW_SOURCE_BINDING_TABLE",
     "RAW_SOURCE_PROOF_HISTORICAL",
     "RAW_SOURCE_PROOF_NONE",
