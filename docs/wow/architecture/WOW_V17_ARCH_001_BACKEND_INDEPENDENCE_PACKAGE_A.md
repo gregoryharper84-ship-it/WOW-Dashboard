@@ -13,7 +13,7 @@ Status: `SOURCE_PROPOSAL_DRAFT` — dependency audit, minimal source repairs, an
 ## 1. Preflight and ownership reconciliation
 
 - `main` HEAD is `d52d1893e90316ad176cf14108e4716c68c0b064` (Merge #3178). Public read-only production evidence captured on 2026-12-18 shows the same `deployed_sha` on `GET https://wow-governed-probability-engine.onrender.com/health` and `/governance` (HTTP 200): `runtime_generation=V17_ACTIVE`, `can_execute=false`, `global_terminal_authority=V17_TERMINAL_REDUCER`, `governed_probability_capability=AVAILABLE`, 11/11 deployment gates PASS, `PROP_PROBABILITY` and `MLB_EVENT_PROBABILITY` lanes `AVAILABLE`.
-- Open PR overlap was checked before edits. `#3244` and `#3245` own `artifacts/mcp-server/**` and MCP SQL. `#3242` owns engineering autonomy workflows. `#3243` owns scout handoff. None of those files are touched in this batch. This batch changes only engine runtime wrappers, the state ledger helper, observability logging, a new test file, and this document.
+- Open PR overlap was checked before edits. `#3244` and `#3245` own `artifacts/mcp-server/**` and MCP SQL. `#3242` owns engineering autonomy workflows. `#3243` owns scout handoff. None of those files are touched in this batch. This batch changes only engine runtime wrappers, the state ledger helper, observability logging, test files, and this document.
 - Writer admission: per `AGENTS.md` and `docs/WOW_GOVERNANCE_V3_SINGLE_OWNER.md`, Freebuff cannot obtain a source writer lease; leases are granted only through the existing Engineering workflow to GitHub Actions workers. No authenticated Supabase, Render, or GitHub Actions write credential is available in this environment, so active `wow_writer_leases` rows and engineering incident state could not be read directly. The branch is an owner source-proposal from verified `main`; it is not merged or deployed. Exact native blocker: `WRITER_ADMISSION_NOT_OBTAINED_FREEBUFF_READ_ONLY_PROPOSAL_ONLY`.
 - No production configuration, secrets, Render settings, Supabase policies, model promotions, or workflow files were changed. No new endpoint, worker, scheduler, controller, probability engine, or publication authority was created.
 
@@ -25,13 +25,13 @@ Status: `SOURCE_PROPOSAL_DRAFT` — dependency audit, minimal source repairs, an
 - Impact: on the primary multi-row COMPACT client path (Dashboard, MCP, OIDC auto-advance), durable rows lost explicit identity/hydration readiness evidence (`identity_verified_explicit=false`, `model_inputs_ready_explicit=false`) and downstream transitions were persisted as synthetic gap-fill instead of explicit evidence. A `PickRequestStatePersistenceError` raised inside a worker row was also caught by the parallel wrapper and converted into a HELD `ROW_SCORING_UNAVAILABLE` row (HTTP 200) instead of the typed `503 RECEIPT_SERVICE_UNREACHABLE` failure used by the serial path. No sporting probability, calibration, or terminal reducer semantics were changed.
 - Repair:
   - `artifacts/wow-engine/v17/interactive_pick_parallel.py`: submit each row with `copy_context().run(...)`, and re-raise `PickRequestStatePersistenceError` instead of converting it to a row-level HELD outcome.
-  - `artifacts/wow-engine/v17/pick_request_state_hooks.py`: serialize state-hook persistence with a module `RLock` so parallel row threads never race on the shared run context or DB client.
-- Regression proof: the two new tests below failed on unmodified source (worker rows saw `False` context and typed failure returned HTTP 200), then passed after the repair. Explicit readiness flags and transitions are now recorded for parallel COMPACT rows, and the persistence failure returns HTTP 503 with `code=RECEIPT_SERVICE_UNREACHABLE`.
+  - `artifacts/wow-engine/v17/pick_request_state_hooks.py`: attach a per-run-context `RLock` to the active `RunContext` and hold it around state-hook persistence. Parallel rows in one run serialize access to the shared run ledger and DB client without blocking unrelated requests.
+- Regression proof: the two new integration tests below failed on unmodified source (worker rows saw `False` context and typed failure returned HTTP 200), then passed after the repair. Focused tests also cover copied context in the parallel wrapper, direct typed re-raise, shared-run persistence serialization, and the observability failure log. Explicit readiness flags and transitions are now recorded for parallel COMPACT rows, and a real database persistence failure returns HTTP 503 with `code=RECEIPT_SERVICE_UNREACHABLE`.
 
 ### 2.2 Critical route-hook installation failures were silently hidden
 
 - Root cause: `artifacts/wow-engine/v17_observability.py` wrapped the whole critical hook-install block (hydration, parallel scoring, NFL identity boundary, durable state, run control, durable job queue, scout handoff queue) in `except Exception: pass`. One failing installer could silently disable all later backend-independence hooks with no log line.
-- Repair: preserve historical fail-open startup behavior, but emit `WOW_V17_OBSERVABILITY_HOOK_INSTALL_FAILED can_execute=false` with the exception traceback through the module logger.
+- Repair: preserve historical fail-open startup behavior, but emit `WOW_V17_OBSERVABILITY_HOOK_INSTALL_FAILED can_execute=false` with the exception traceback through the module logger. A deterministic test injects a hook-install failure, checks the log record and traceback, and confirms the observability return contract is unchanged.
 
 ## 3. Workstream A — Dependency audit and classification
 
@@ -112,15 +112,16 @@ Existing infrastructure only; no new controller, worker service, scheduler, or p
 | Stale inputs | New `test_stale_input_is_rejected_before_scoring_without_probability`; existing stale-slate reducer test | PASS |
 | Failed certification | New missing/uncertified artifact HTTP test; production bridge blockers show `TEAM_EVENT_CERTIFICATION_NOT_ACTIVE` for uncertified sports | PASS (no bypass) |
 | Terminal reducer HOLD | Existing `test_prop_terminal_reducer_v2.py` HOLD/market-hold/final-refresh tests | PASS |
-| Database persistence failure | New `test_parallel_compact_scoring_preserves_typed_persistence_failure` (HTTP 503 `RECEIPT_SERVICE_UNREACHABLE`); existing state-ledger typed failure test | PASS |
+| Database persistence failure | New `test_parallel_compact_scoring_preserves_typed_persistence_failure` forces a real `ROW_TABLE` upsert failure inside a parallel worker (HTTP 503 `RECEIPT_SERVICE_UNREACHABLE`); `test_parallel_row_persistence_failure_is_re_raised`; existing state-ledger typed failure test | PASS |
+| Hook-install failure visibility and hook persistence serialization | New `test_observability_logs_hook_install_failure_and_keeps_fail_open_contract` and `test_persist_serializes_calls_for_shared_run_context` | PASS |
 | Identical frozen inputs across supported clients | New frozen-input test comparing Action-key (GPT Action), MCP-acceptance, and OIDC bodies | PASS (deterministic test specialist; live fitted-specialist proof pending) |
 | Existing certified model regression | Existing focused regression suite (see below) | PASS |
 
 Commands executed from `artifacts/wow-engine` with the workspace venv:
 
 - Pre-fix new tests: two parallel-state tests failed as expected (context `[False, False]`; typed persistence failure returned HTTP 200 with HELD rows).
-- Post-fix new test file: `15 passed`.
-- Focused regression suite (new tests plus `v17/test_interactive_pick_parallel.py`, `test_v17_github_oidc.py`, `test_mcp_acceptance_auth.py`, `test_pick_request_runtime.py`, `test_v17_pick_request_scorer_failure_semantics.py`, `test_prop_terminal_reducer_v2.py`, `v17/test_pick_request_state_runtime.py`, `v17/test_pick_request_run_control.py`, `v17/test_pick_request_durable_job_queue.py`, `v17/test_pick_request_durable_job_queue_installer.py`, `v17/test_pick_request_durable_job_queue_hardening.py`, `v17/test_pick_request_state_reliability_patch.py`, `v17/test_pick_request_run_control_hardening.py`, `tests/test_v17_daily_snapshot_oidc_bridge.py`, `tests/test_v17_daily_async_runner.py`, `test_v17_interactive_latency_telemetry.py`, `test_v17_mcp_oidc_auth_composition.py`): `163 passed`.
+- Post-fix new test file: `16 passed`.
+- Focused regression suite (new tests plus `v17/test_interactive_pick_parallel.py`, `v17/test_pick_request_state_hooks.py`, `test_v17_github_oidc.py`, `test_mcp_acceptance_auth.py`, `test_pick_request_runtime.py`, `test_v17_pick_request_scorer_failure_semantics.py`, `test_prop_terminal_reducer_v2.py`, `v17/test_pick_request_state_runtime.py`, `v17/test_pick_request_run_control.py`, `v17/test_pick_request_durable_job_queue.py`, `v17/test_pick_request_durable_job_queue_installer.py`, `v17/test_pick_request_durable_job_queue_hardening.py`, `v17/test_pick_request_state_reliability_patch.py`, `v17/test_pick_request_run_control_hardening.py`, `tests/test_v17_daily_snapshot_oidc_bridge.py`, `tests/test_v17_daily_async_runner.py`, `test_v17_interactive_latency_telemetry.py`, `test_v17_mcp_oidc_auth_composition.py`): `169 passed`.
 - `py_compile` passed on all changed Python files.
 
 ## 9. Changed files (this batch)
@@ -129,6 +130,8 @@ Commands executed from `artifacts/wow-engine` with the workspace venv:
 - `artifacts/wow-engine/v17/pick_request_state_hooks.py`
 - `artifacts/wow-engine/v17_observability.py`
 - `artifacts/wow-engine/tests/test_v17_backend_independence.py`
+- `artifacts/wow-engine/v17/test_interactive_pick_parallel.py`
+- `artifacts/wow-engine/v17/test_pick_request_state_hooks.py`
 - `docs/wow/architecture/WOW_V17_ARCH_001_BACKEND_INDEPENDENCE_PACKAGE_A.md`
 
 ## 10. Remaining blockers and independent acceptance requirements
