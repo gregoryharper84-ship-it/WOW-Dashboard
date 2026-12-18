@@ -123,12 +123,19 @@ misused service-role credential.
       corpus evidence, and the release-evidence digest is included in
       `replay_evidence_sha256`. Extra or malformed snapshot rows cannot move the
       scope, and an unbound or malformed settled row inside scope keeps both
-      flags false.
+      flags false. For an approved `W3STD_2024_2026` candidate, the fit-window
+      filter leaves no 2027 rows, so its replay scope is the exact pinned
+      2024-2026 window (`RAW_SOURCE_APPROVED_WINDOW_SCOPE_POLICY`), with every
+      in-window row evaluated, zero excluded rows and
+      `HISTORICAL_CORPUS_PROOF`. This scope comes only from
+      `NBA_STD_LAST3_SEASONS`, never from snapshot rows; any unbound or
+      malformed in-window row keeps both flags false.
 - [ ] **Proof kind:** require `raw_source_proof_kind =
       PROSPECTIVE_COHORT_PROOF` when excluded rows exist; that proves only the
       evaluated prospective cohort, not the historical corpus. Report
       `raw_source_historical_corpus_proven = true` only when every row in the
-      full corpus was evaluated and passed, with zero excluded rows.
+      full corpus was evaluated and passed, with zero excluded rows (required
+      for the approved-window W3STD candidate).
 - [ ] **Activation approval:** after all checks pass, record owner approval,
       then set `WOW_NBA_RAW_SOURCE_STORAGE_ENABLED=true` only in the server
       environment. Confirm the first controlled canary writes the derived object
