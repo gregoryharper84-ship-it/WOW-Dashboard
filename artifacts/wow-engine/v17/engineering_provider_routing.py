@@ -117,33 +117,34 @@ def evaluate_openai(
     if failure is not None:
         code, age, _delivery_other = failure
         failure_eligible = code in OPENAI_FAILOVER_ELIGIBLE
-        if failure_eligible:
-            breaker = circuit_breaker_active(
-                code, age_minutes=age, cooldown_minutes=cooldown_minutes,
+        if not failure_eligible:
+            return _result(
+                "openai", False, f"OPENAI_NON_PROVIDER_FAILURE:{code}",
+                state_verified=True, breaker_active=False, credential_probe=False,
+                code=code, failure_eligible=False,
             )
-            if breaker:
-                probe = credential_restored_primary_probe(
-                    code, openai_key_present=configured, age_minutes=age,
-                    credential_recheck_interval_minutes=recheck_minutes,
-                )
-                if probe:
-                    return _result(
-                        "openai", True, f"CREDENTIAL_RESTORED_PRIMARY_PROBE:{code}",
-                        state_verified=True, breaker_active=True, credential_probe=True,
-                        code=code, failure_eligible=True,
-                    )
+        breaker = circuit_breaker_active(
+            code, age_minutes=age, cooldown_minutes=cooldown_minutes,
+        )
+        if breaker:
+            probe = credential_restored_primary_probe(
+                code, openai_key_present=configured, age_minutes=age,
+                credential_recheck_interval_minutes=recheck_minutes,
+            )
+            if probe:
                 return _result(
-                    "openai", False, f"CIRCUIT_BREAKER:{code}",
-                    state_verified=True, breaker_active=True, credential_probe=False,
+                    "openai", True, f"CREDENTIAL_RESTORED_PRIMARY_PROBE:{code}",
+                    state_verified=True, breaker_active=True, credential_probe=True,
                     code=code, failure_eligible=True,
                 )
+            return _result(
+                "openai", False, f"CIRCUIT_BREAKER:{code}",
+                state_verified=True, breaker_active=True, credential_probe=False,
+                code=code, failure_eligible=True,
+            )
     if not configured:
-        if code and not failure_eligible:
-            reason = f"OPENAI_NON_PROVIDER_FAILURE:{code}"
-        else:
-            reason = "OPENAI_API_KEY_MISSING"
         return _result(
-            "openai", False, reason,
+            "openai", False, "OPENAI_API_KEY_MISSING",
             state_verified=True, breaker_active=False, credential_probe=False,
             code=code, failure_eligible=failure_eligible,
         )

@@ -92,7 +92,8 @@ calls and duplicated Python policy code were removed.
 - OpenAI: billing/quota/auth failures are persistent breakers; only the bounded
   `OPENAI_API_KEY_MISSING` re-probe can retry primary after the 60-minute
   recheck interval with a present key. Transient rate-limit/upstream failures
-  use the 120-minute cooldown. Non-provider failures do not switch providers.
+  use the 120-minute cooldown. A non-provider failure holds with
+  `OPENAI_NON_PROVIDER_FAILURE:<code>` even when a key is present.
 - Anthropic: the shared policy applies the 2-run UTC daily cap first, then
   credit/billing/auth/rate-limit holds and the 1,440-minute bounded re-probe.
   A verified delivery refusal for a different exact incident allows one retry;

@@ -185,6 +185,44 @@ def test_authorized_gemini_fallback_and_route_provider_parity():
     assert routed["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
+def test_non_provider_openai_failure_holds_with_present_key():
+    state = {"configured": True, "last_failure": {
+        "code": "NON_PROVIDER_FAILURE", "age_minutes": 5}}
+    expected = {
+        "available": False,
+        "reason": "OPENAI_NON_PROVIDER_FAILURE:NON_PROVIDER_FAILURE",
+        "breaker_active": False,
+        "credential_probe": False,
+    }
+    shared = policy.evaluate_openai(state)
+    for key, value in expected.items():
+        assert shared[key] == value
+    cli_result = cli("openai", state)
+    for key, value in expected.items():
+        assert cli_result[key] == value
+    assert cli_result["can_execute"] is False
+
+    providers = {
+        "openai": state,
+        "anthropic": {"configured": False},
+        "gemini": {"authorized": False},
+        "independent": {"authorized": True},
+    }
+    routed = mod.route_provider(selection(), providers)
+    assert routed["action"] == "SURVIVAL"
+    assert routed["provider"] == "deterministic"
+    assert routed["reason"] == (
+        "NO_HEALTHY_ENGINEERING_PROVIDER_AVAILABLE:"
+        "OPENAI=OPENAI_NON_PROVIDER_FAILURE:NON_PROVIDER_FAILURE;"
+        "ANTHROPIC=ANTHROPIC_AUTH_MISSING;"
+        "GEMINI=GEMINI_DISABLED_OR_UNAUTHORIZED"
+    )
+    assert routed["provider_states"]["openai"] == {
+        "available": False,
+        "reason": "OPENAI_NON_PROVIDER_FAILURE:NON_PROVIDER_FAILURE",
+    }
+
+
 def test_route_provider_matches_shared_anthropic_reprobe_decision():
     providers = {
         "openai": {"configured": False},
