@@ -72,4 +72,8 @@ the hook in Supabase Auth, deploying the gateway, and setting
 - Python tests cover the review-only SQL pins, 31/17 operation separation,
   authentic fitted NFL and MLB prop execution from real artifact files, and
   immutable pregame receipt reconciliation through the existing lookup runtime.
+- A disposable PostgreSQL contract applies the permission-claim, Stage 2, and
+  Stage 3 SQL, then executes `wow_mcp_owner_scoring_hook` to verify exact health
+  and owner-scoring grants, order-insensitive allowlist matching, fail-closed
+  rejection, and least-privilege execute grants.
 - `can_execute=false` and `V17_TERMINAL_REDUCER` remain invariant.

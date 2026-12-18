@@ -44,7 +44,14 @@ begin
        and p.client_id = c->>'client_id'
        and p.owner_subject::text = c->>'sub'
        and p.resource_audience = audience
-       and (p.permissions = health_only or p.permissions = owner_scoring);
+       and (
+         p.permissions = health_only
+         or (
+           cardinality(p.permissions) = cardinality(owner_scoring)
+           and p.permissions @> owner_scoring
+           and p.permissions <@ owner_scoring
+         )
+       );
     if granted is not null then
       c := jsonb_set(c,'{aud}',to_jsonb(audience));
       m := m || jsonb_build_object('wow_permissions', to_jsonb(granted));

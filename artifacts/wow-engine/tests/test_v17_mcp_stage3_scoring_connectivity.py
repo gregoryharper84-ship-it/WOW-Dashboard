@@ -51,7 +51,10 @@ def test_stage3_sql_preserves_owner_scoped_grant_and_restricted_health_only():
     assert "security definer" not in sql
     assert "health_only constant text[] := array['wow.runtime.read']::text[]" in sql
     assert "'wow.predictions.score'" in sql and "'wow.predictions.read'" in sql
-    assert "p.permissions = health_only or p.permissions = owner_scoring" in sql
+    assert "p.permissions = health_only" in sql
+    assert "cardinality(p.permissions) = cardinality(owner_scoring)" in sql
+    assert "p.permissions @> owner_scoring" in sql
+    assert "p.permissions <@ owner_scoring" in sql
     assert "p.owner_subject::text = c->>'sub'" in sql
     assert "p.resource_audience = audience" in sql
     assert "p.enabled" in sql

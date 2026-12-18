@@ -194,6 +194,17 @@ test('stage 3 owner scoring is authorized while restricted and forged tokens fai
       assert.equal(body.error,'MCP_OAUTH_PERMISSION_DENIED');
       assert.equal(body.can_execute,false);
     }
+    // A mixed JSON-RPC batch must be denied before any allowed call is dispatched.
+    const mixedBatch=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json',
+      'mcp-session-id':ownerTransport.sessionId,Authorization:'Bearer '+fx.token()},
+      body:JSON.stringify([
+        {jsonrpc:'2.0',method:'tools/call',id:10,params:{name:'getWowV17BackendHealth',arguments:{}}},
+        {jsonrpc:'2.0',method:'tools/call',id:11,params:{name:'scoreWowProp',arguments:{}}}
+      ])});
+    assert.equal(mixedBatch.status,403);
+    const mixedBody=await mixedBatch.json();
+    assert.equal(mixedBody.error,'MCP_OAUTH_PERMISSION_DENIED');
+    assert.equal(mixedBody.can_execute,false);
     assert.equal(backend.calls.length,2);
 
     // Restricted health-only grant keeps access to health and cannot score.
