@@ -394,13 +394,40 @@ jobs:
             echo "::error::SOURCE_REVIEW_HEAD_REF_MISMATCH"; exit 1;
           }
           mkdir -p "$RUNNER_TEMP/reuse"
+          reuse_status=0
           summary=$(python .github/scripts/independent_source_review_receipt.py \
             --discover-reuse --repository "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" --head-ref "$head_ref" --base-sha "$base_sha" \
             --diff-sha256 "$diff_sha" --policy-mode "$POLICY_MODE" \
-            --current-run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/reuse")
-          disposition=$(jq -er '.disposition' <<<"$summary")
-          reason=$(jq -er '.reason' <<<"$summary")
+            --current-run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/reuse") || reuse_status=$?
+          # A HOLD exits non-zero after writing its typed summary. Capture that
+          # status instead of letting set -e discard the reason. Prefer the
+          # written summary when stdout is not a JSON object with a disposition,
+          # and normalize the CLI's exception HOLD shape ({status, reason}) to
+          # disposition=hold while preserving its typed reason.
+          if [ -s "$RUNNER_TEMP/reuse/reuse-summary.json" ] && \
+             ! jq -e 'type == "object" and (.disposition | type == "string")' \
+                 >/dev/null 2>&1 <<<"$summary"; then
+            summary=$(cat "$RUNNER_TEMP/reuse/reuse-summary.json")
+          fi
+          if ! disposition=$(jq -er '
+              if type == "object" then
+                if (.disposition | type) == "string" then .disposition
+                elif .status == "HOLD" then "hold"
+                else empty end
+              else empty end
+            ' <<<"$summary" 2>/dev/null); then
+            echo "disposition=hold" >> "$GITHUB_OUTPUT"
+            echo "reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED" >> "$GITHUB_OUTPUT"
+            echo "::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:SOURCE_REVIEW_REUSE_DISCOVERY_FAILED"
+            exit 1
+          fi
+          reason=$(jq -er '.reason // empty' <<<"$summary" 2>/dev/null || true)
+          reason=${reason:-SOURCE_REVIEW_REUSE_REASON_MISSING}
+          if [ "$reuse_status" -ne 0 ] && [ "$disposition" != "hold" ]; then
+            disposition=hold
+            reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED
+          fi
           echo "disposition=$disposition" >> "$GITHUB_OUTPUT"
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
           echo "diff_sha=$diff_sha" >> "$GITHUB_OUTPUT"
