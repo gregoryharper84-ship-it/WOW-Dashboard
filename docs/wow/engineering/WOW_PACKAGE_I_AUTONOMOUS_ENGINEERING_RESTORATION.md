@@ -123,10 +123,19 @@ writer.
 worker-failure `workflow_run` handoffs, and manual `force_provider=auto`
 without an explicit target:
 
-- Bounded, fail-closed inventory: open issues (`limit 1000`), open PRs
-  (`limit 1000`), and worker runs across ChatGPT/Claude/Gemini workers
-  (`limit 1000` each), each with truncation rejection. Any failure stops before
-  provider routing.
+- Bounded, fail-closed inventory: open issues (`limit 1000`, reject
+  `>=1000`) and open PRs (`limit 1000`, reject `>=1000`) are snapshotted
+  directly. Worker runs across ChatGPT/Claude/Gemini workers use bounded
+  time-window pagination through the GitHub Actions workflow-runs API instead
+  of one newest-first `--limit 1000` list: a 90-day run-retention horizon
+  (GitHub's public-repo maximum) is read in 30-day `created` windows, each
+  paginated at 100 per page and failing closed with
+  `WORKER_RUN_INVENTORY_TRUNCATED` at `>=1000` results in one window. Active
+  runs (`queued`, `in_progress`, `waiting`, `requested`, `pending`) are
+  fetched independently of the window and horizon, so an old active writer is
+  never dropped; duplicate run ids at inclusive window boundaries are merged
+  with the later (fresher) state. Any unreadable, malformed, short or
+  truncated page stops before provider routing.
 - Passes `selection_state`, `selection_reason`, `selected_incident` and
   `selected_lease_group` to the existing route step.
 - Route step turns EMPTY_QUEUE/BLOCKED_QUEUE into typed `NO_ACTION` without
@@ -156,6 +165,21 @@ without an explicit target:
   `FAILOVER_TARGET_NOT_VERIFIED`. Verified interrupted recovery and new issue
   evidence still pass through the unchanged provider identity and single-writer
   routing. Gemini verified child targets must match the controller selection.
+
+**Inventory cost and 1000-run limit assessment (review #7828012733):** the
+previous per-worker `gh run list --limit 1000` plus `length < 1000` guard
+permanently hard-stopped queue diagnosis once any worker accumulated 1000
+retained runs (~42 days at 24 launches/day), because the list is newest-first
+and truncation exited before routing. Windowed pagination removes total
+history accumulation from the stop: only volume inside one 30-day window per
+worker (`>=1000` runs, ~33/day) or one active status (`>=200` runs per
+worker/status) is rejected, with worker, window/status and the typed
+`WORKER_RUN_INVENTORY_TRUNCATED` code. Typical cost is 2 open-inventory calls
++ 3 workers × (3 window calls + 5 active-status calls) = **26 API requests**
+per step run, each usually one response page. Hard request bound is 2 + 3 ×
+(3×10 + 5×2) = **122 requests**, all fail-closed. The 90-day horizon covers
+public-repo Actions run retention and therefore the full 24-hour attempt
+window plus prior-attempt receipt reuse.
 
 ### Manifest admission
 
@@ -258,9 +282,9 @@ worker runs):
 
 ## 5. Regression and failure testing
 
-Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
+Targeted suite (run from artifacts/wow-engine): python -m pytest -q ...
 
-- New: `test_v17_engineering_autonomous_restoration.py` (39 tests) — eligible
+- New: `test_v17_engineering_autonomous_restoration.py` (42 tests) — eligible
   P0 selection, empty vs blocked, STANDARD/RAPID conflict filtering, existing PR
   ownership, active writer/duplicate writer rejection, receipt reuse, bounded
   retries/attempt cap, interrupted recovery/backoff, unverifiable timestamps on
@@ -271,7 +295,8 @@ Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
   recovery, full lifecycle, tamper/incomplete rejection, completed checkpoint
   final-evidence validation, durable checkpoint resume, two-cycle acceptance,
   CLI, dispatcher/worker workflow wiring, executed shell route/selection steps,
-  and the direct worker-failure failover gate (receipt reuse, interrupted
+  paginated worker-run windows, active-run preservation and fail-closed
+  truncation, and the direct worker-failure failover gate (receipt reuse, interrupted
   backoff, attempt cap, verified interrupted recovery, new evidence, and source
   target mismatch).
 - New: `test_v17_engineering_provider_routing.py` (12 tests) — shared policy
@@ -304,6 +329,20 @@ Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
   `test_v17_chatgpt_engineering_worker_workflow.py`,
   `test_v17_provider_manual_lease_concurrency.py`.
 - All passed (see PR for final run count).
+
+### Owner coverage reconciliation (review #7828012733)
+
+`governance_trust_roots()` includes the new controller, the shared provider
+routing policy, and the selector it imports. Active `.github/CODEOWNERS` and
+proposed `artifacts/wow-engine/v17/agent_identity/CODEOWNERS.proposed` both add
+owner coverage for:
+
+- `artifacts/wow-engine/v17/engineering_24x7_selector.py`
+- `artifacts/wow-engine/v17/engineering_autonomous_dispatch.py`
+- `artifacts/wow-engine/v17/engineering_provider_routing.py`
+
+Existing active coverage entries, broad `/.github/`, `/.agents/` and `/.claude/`
+rules, and owner tests are preserved. No protection is removed or weakened.
 
 Protected controls preserved: provider-control receipt validation, remote writer
 fence, single-writer concurrency group, deterministic survival, Gemini
@@ -357,8 +396,9 @@ Assumptions grounded in the observed live queue and hourly schedule:
   blocked by open P0 conflict keys. The controller now reports this truthfully
   as `BLOCKED_QUEUE`; unblocking requires existing PR review/merge or owner label
   removal, which are protected release/owner actions.
-- Protected merge, deployment and production verification remain with the
-  release authority.
+- Offline acceptance cycles are deterministic evidence, not live acceptance,
+  and grant no merge authorization for any new head. Protected merge,
+  deployment and production verification remain with the release authority.
 
 ## 9. Changed files
 
@@ -369,6 +409,8 @@ Assumptions grounded in the observed live queue and hourly schedule:
 - `artifacts/wow-engine/v17/engineering_remote_writer_release.py`
 - `artifacts/wow-engine/v17/cursor_automation_workflow.py`
 - `.github/workflows/wow-v17-engineering-provider-dispatcher.yml`
+- `.github/CODEOWNERS`
+- `artifacts/wow-engine/v17/agent_identity/CODEOWNERS.proposed`
 - `.github/workflows/wow-v17-claude-engineering-worker.yml`
 - `.github/workflows/wow-v17-chatgpt-engineering-worker.yml`
 - `artifacts/wow-engine/test_v17_engineering_autonomous_restoration.py` (new)

@@ -964,6 +964,14 @@ def test_provider_dispatcher_runs_queue_diagnosis_before_provider_routing():
     assert "OPEN_ISSUE_INVENTORY_TRUNCATED" in run
     assert "OPEN_PR_INVENTORY_TRUNCATED" in run
     assert "WORKER_RUN_INVENTORY_TRUNCATED" in run
+    assert "RUN_HISTORY_DAYS=90" in run
+    assert "RUN_WINDOW_DAYS=30" in run
+    assert "actions/workflows/${worker}/runs?per_page=100&page=${page}" in run
+    assert '"&created=${created}"' in run
+    assert "for status in queued in_progress waiting requested pending" in run
+    assert "WORKER_RUN_INVENTORY_UNREADABLE" in run
+    assert "WORKER_RUN_INVENTORY_INVALID" in run
+    assert "WORKER_RUN_INVENTORY_INCOMPLETE" in run
     assert "engineering_autonomous_dispatch.py select" in run
     assert "AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}" in text
     assert "AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}" in text
@@ -1103,7 +1111,7 @@ def test_selection_step_executes_with_fake_gh_and_writes_outputs(tmp_path):
         case "$1 $2" in
           "issue list") cat "{fixture}/issues.json" ;;
           "pr list") cat "{fixture}/prs.json" ;;
-          "run list") cat "{fixture}/runs.json" ;;
+          "api "*) jq -c '{{total_count: length, workflow_runs: [.[] | {{id: .databaseId, display_title: .displayTitle, status: .status, conclusion: .conclusion, created_at: .createdAt, updated_at: .updatedAt}}]}}' "{fixture}/runs.json" ;;
           *) echo "unexpected gh $*" >&2; exit 9 ;;
         esac
     """))
@@ -1131,6 +1139,174 @@ def test_selection_step_executes_with_fake_gh_and_writes_outputs(tmp_path):
     assert f"selected_reason={selection['selected']['reason']}" in lines
     assert "selected_incident=1988" in lines
     assert "selected_lease_group=P0_NBA_RESTORE" in lines
+
+
+def test_selection_step_paginates_time_windows_and_preserves_active_runs(tmp_path):
+    script = _selection_step_run()
+    real_now = datetime.now(timezone.utc)
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "issues.json").write_text(
+        json.dumps([issue(1988, updated=real_now - timedelta(minutes=60))])
+    )
+    (fixture / "prs.json").write_text("[]")
+    runs = [
+        {
+            "databaseId": 8000 + index,
+            "displayTitle": f"wow-v17-chatgpt-engineering-worker lease=GLOBAL incident={5000 + index}",
+            "status": "completed", "conclusion": "success",
+            "createdAt": iso(real_now - timedelta(hours=2, minutes=index)),
+            "updatedAt": iso(real_now - timedelta(hours=1, minutes=index)),
+        }
+        for index in range(100)
+    ]
+    # This completed attempt is on page 2 of the first time window.
+    runs.append(run(8500, conclusion="failure",
+                    created=real_now - timedelta(minutes=40),
+                    updated=real_now - timedelta(minutes=20)))
+    # Older than the 90-day history horizon: only the active-status sweep sees it.
+    older = real_now - timedelta(days=120)
+    runs.append({
+        "databaseId": 8600,
+        "displayTitle": "wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+        "status": "in_progress", "conclusion": None,
+        "createdAt": iso(older), "updatedAt": iso(older + timedelta(minutes=5)),
+    })
+    (fixture / "runs.json").write_text(json.dumps(runs))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import json, os, sys
+        from datetime import datetime
+        from pathlib import Path
+        from urllib.parse import parse_qs, urlparse
+        args = sys.argv[1:]
+        with open(os.environ["GH_CALLS"], "a", encoding="utf-8") as handle:
+            handle.write(" ".join(args) + "\\n")
+        fixture = Path(os.environ["FIXTURE_DIR"])
+        if args[:2] == ["issue", "list"]:
+            print((fixture / "issues.json").read_text()); raise SystemExit(0)
+        if args[:2] == ["pr", "list"]:
+            print((fixture / "prs.json").read_text()); raise SystemExit(0)
+        if args[:1] == ["api"]:
+            url = urlparse(args[1])
+            query = parse_qs(url.query)
+            all_runs = json.loads((fixture / "runs.json").read_text())
+            if "wow-v17-chatgpt-engineering-worker.yml" not in url.path:
+                print(json.dumps({{"total_count": 0, "workflow_runs": []}})); raise SystemExit(0)
+            def parse(value):
+                return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if "created" in query:
+                start, end = query["created"][0].split("..")
+                selected = [r for r in all_runs
+                            if parse(start) <= parse(r["createdAt"]) <= parse(end)]
+            elif "status" in query:
+                selected = [r for r in all_runs if r["status"] == query["status"][0]]
+            else:
+                raise SystemExit(3)
+            page = int(query.get("page", ["1"])[0])
+            per_page = int(query.get("per_page", ["100"])[0])
+            chunk = selected[(page - 1) * per_page:page * per_page]
+            print(json.dumps({{
+                "total_count": len(selected),
+                "workflow_runs": [
+                    {{"id": r["databaseId"], "display_title": r["displayTitle"],
+                      "status": r["status"], "conclusion": r["conclusion"],
+                      "created_at": r["createdAt"], "updated_at": r["updatedAt"]}}
+                    for r in chunk
+                ],
+            }}))
+            raise SystemExit(0)
+        raise SystemExit(9)
+    """))
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    python = bin_dir / "python"
+    python.write_text(f"#!/usr/bin/env bash\nexec '{sys.executable}' \"$@\"\n")
+    python.chmod(python.stat().st_mode | stat.S_IEXEC)
+    calls = tmp_path / "gh-calls"
+    calls.write_text("")
+    output = tmp_path / "github-output"
+    output.write_text("")
+    env = dict(
+        os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+        RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output),
+        GITHUB_REPOSITORY="test/repo", GH_TOKEN="test-token",
+        FIXTURE_DIR=str(fixture), GH_CALLS=str(calls),
+    )
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    selection = json.loads((tmp_path / "wow-autonomous-selection.json").read_text())
+    assert selection["state"] == "BLOCKED_QUEUE"
+    reasons = selection["blocked"][0]["reasons"]
+    assert "PRIOR_ATTEMPT_NO_NEW_EVIDENCE" in reasons
+    assert "WRITER_ACTIVE" in reasons
+    assert selection["queue"]["active_run_ids"] == [8600]
+    assert selection["blocked"][0]["attempts"]["latest_run_id"] == 8500
+    api_calls = [line for line in calls.read_text().splitlines() if line.startswith("api ")]
+    window_calls = [line for line in api_calls if "created=" in line]
+    active_calls = [line for line in api_calls if "status=" in line]
+    assert len(window_calls) == 10          # 3 windows per worker + one page-2 read
+    assert len(active_calls) == 15          # 5 active statuses per worker
+    assert any("page=2" in line for line in api_calls)
+    assert len(api_calls) == len(window_calls) + len(active_calls) == 25
+
+
+@pytest.mark.parametrize("marker, total, label", [
+    ("created=", 1000, "window"),
+    ("status=in_progress", 200, "active:in_progress"),
+])
+def test_selection_step_fails_closed_on_bounded_worker_run_truncation(
+    tmp_path, marker, total, label,
+):
+    script = _selection_step_run()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "issues.json").write_text(json.dumps([issue(1988)]))
+    gh = bin_dir / "gh"
+    gh.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import json, sys
+        args = sys.argv[1:]
+        if args[:2] == ["issue", "list"]:
+            print(open({str(fixture / 'issues.json')!r}, encoding="utf-8").read())
+            raise SystemExit(0)
+        if args[:2] == ["pr", "list"]:
+            print("[]"); raise SystemExit(0)
+        if args[:1] == ["api"]:
+            url = args[1]
+            if "wow-v17-chatgpt-engineering-worker.yml" in url and {marker!r} in url:
+                print(json.dumps({{"total_count": {total}, "workflow_runs": []}}))
+            else:
+                print(json.dumps({{"total_count": 0, "workflow_runs": []}}))
+            raise SystemExit(0)
+        raise SystemExit(9)
+    """))
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    python = bin_dir / "python"
+    python.write_text(f"#!/usr/bin/env bash\nexec '{sys.executable}' \"$@\"\n")
+    python.chmod(python.stat().st_mode | stat.S_IEXEC)
+    output = tmp_path / "github-output"
+    output.write_text("")
+    env = dict(
+        os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+        RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output),
+        GITHUB_REPOSITORY="test/repo", GH_TOKEN="test-token",
+    )
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode != 0
+    assert "WORKER_RUN_INVENTORY_TRUNCATED" in result.stderr
+    assert label in result.stderr
+    assert not (tmp_path / "wow-autonomous-selection.json").exists()
 
 
 def test_worker_failure_route_rejects_source_target_not_selected_by_queue(tmp_path):
@@ -1284,7 +1460,12 @@ def test_worker_failure_failover_gate_applies_queue_rules_but_allows_recovery(tm
                 else
                   printf '[]\\n'
                 fi ;;
-              "api "*) printf '{"total_count":0,"workflow_runs":[]}\\n' ;;
+              "api "*)
+                if [[ "$2" == *"wow-v17-chatgpt-engineering-worker.yml"* ]]; then
+                  jq -c '{total_count: length, workflow_runs: [.[] | {id: .databaseId, display_title: .displayTitle, status: .status, conclusion: .conclusion, created_at: .createdAt, updated_at: .updatedAt}]}' "$FIXTURE_DIR/runs.json"
+                else
+                  printf '{"total_count":0,"workflow_runs":[]}\\n'
+                fi ;;
               *) echo "unexpected gh $*" >&2; exit 9 ;;
             esac
         """))

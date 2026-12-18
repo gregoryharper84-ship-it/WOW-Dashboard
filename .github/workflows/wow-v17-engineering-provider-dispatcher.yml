@@ -158,6 +158,10 @@ jobs:
           set -euo pipefail
           # Bounded, fail-closed inventory. GitHub is authoritative; the
           # controller never invents incidents or dispatch authority.
+          RUN_HISTORY_DAYS=90
+          RUN_WINDOW_DAYS=30
+          RUN_WINDOW_MAX_PAGES=10
+          RUN_ACTIVE_MAX_PAGES=2
           gh issue list \
             --repo "$GITHUB_REPOSITORY" \
             --state open \
@@ -176,22 +180,69 @@ jobs:
           jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-prs.json" > /dev/null || {
             echo "::error::OPEN_PR_INVENTORY_TRUNCATED"; exit 1
           }
+          # Worker runs use paginated time windows instead of one newest-first
+          # --limit 1000 list, so total history cannot hard-stop dispatch.
+          # Each request is bounded: a 30-day window accepts at most 999 runs
+          # (10 pages of 100) and each active status at most 199 (2 pages);
+          # exceeding either or a short page fails closed with a typed error.
+          fetch_worker_runs() {
+            local worker="$1" query="$2" max_pages="$3" label="$4" tmp_file="$5"
+            local page=1 count=0 total=0 collected=0 payload
+            local max_results=$((max_pages * 100))
+            while [ "$page" -le "$max_pages" ]; do
+              if ! payload=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${worker}/runs?per_page=100&page=${page}${query}"); then
+                echo "::error::WORKER_RUN_INVENTORY_UNREADABLE:${label}" >&2
+                exit 1
+              fi
+              if ! jq -e '(.workflow_runs | type == "array") and (.total_count | type == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor))' <<<"$payload" >/dev/null; then
+                echo "::error::WORKER_RUN_INVENTORY_INVALID:${label}" >&2
+                exit 1
+              fi
+              total=$(jq -r '.total_count' <<<"$payload")
+              count=$(jq -r '.workflow_runs | length' <<<"$payload")
+              if [ "$total" -ge "$max_results" ]; then
+                echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${label}" >&2
+                exit 1
+              fi
+              jq -c '.workflow_runs[] | {databaseId: .id, displayTitle: .display_title, status: .status, conclusion: .conclusion, createdAt: .created_at, updatedAt: .updated_at}' <<<"$payload" >> "$tmp_file"
+              collected=$((collected + count))
+              if [ "$collected" -ge "$total" ]; then
+                return 0
+              fi
+              if [ "$count" -eq 0 ]; then
+                echo "::error::WORKER_RUN_INVENTORY_INCOMPLETE:${label}" >&2
+                exit 1
+              fi
+              page=$((page + 1))
+            done
+            echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${label}" >&2
+            exit 1
+          }
           run_files=()
+          now_epoch=$(date -u +%s)
+          horizon_epoch=$((now_epoch - RUN_HISTORY_DAYS * 86400))
           for worker in \
             wow-v17-chatgpt-engineering-worker.yml \
             wow-v17-claude-engineering-worker.yml \
             wow-v17-gemini-engineering-worker.yml
           do
             run_file="$RUNNER_TEMP/wow-autonomous-runs-${worker}.json"
-            gh run list \
-              --repo "$GITHUB_REPOSITORY" \
-              --workflow "$worker" \
-              --limit 1000 \
-              --json databaseId,displayTitle,status,conclusion,createdAt,updatedAt \
-              > "$run_file"
-            jq -e 'type == "array" and length < 1000' "$run_file" > /dev/null || {
-              echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${worker}"; exit 1
-            }
+            run_tmp="$run_file.tmp"
+            : > "$run_tmp"
+            window_end=$now_epoch
+            while [ "$window_end" -gt "$horizon_epoch" ]; do
+              window_start=$((window_end - RUN_WINDOW_DAYS * 86400))
+              if [ "$window_start" -lt "$horizon_epoch" ]; then
+                window_start=$horizon_epoch
+              fi
+              created="$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)..$(date -u -d "@${window_end}" +%Y-%m-%dT%H:%M:%SZ)"
+              fetch_worker_runs "$worker" "&created=${created}" "$RUN_WINDOW_MAX_PAGES" "${worker}:window:${created}" "$run_tmp"
+              window_end=$window_start
+            done
+            for status in queued in_progress waiting requested pending; do
+              fetch_worker_runs "$worker" "&status=${status}" "$RUN_ACTIVE_MAX_PAGES" "${worker}:active:${status}" "$run_tmp"
+            done
+            jq -s 'reduce .[] as $row ({}; .[($row.databaseId | tostring)] = $row) | map(.)' "$run_tmp" > "$run_file"
             run_files+=("$run_file")
           done
           jq -s 'add' "${run_files[@]}" > "$RUNNER_TEMP/wow-autonomous-runs.json"
