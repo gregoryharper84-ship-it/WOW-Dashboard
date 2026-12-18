@@ -44,10 +44,13 @@ def data(n=300):
             "training_game_id": tid, "official_event_id": f"evt-{i}", "season": 2022 + i // 120,
             "event_start_time": kickoff.isoformat(), "neutral_site": False, "home_team": f"H{i}", "away_team": f"A{i}",
             "home_won": (signal + (0.25 if i % 3 else -0.25)) > 0,
+            "result_source_timestamp": (kickoff + timedelta(hours=3)).isoformat(),
         })
         features.append({
+            "feature_row_id": f"fr-{i}",
             "training_game_id": tid, "feature_schema_version": "NCAAF_FEATURES_V1",
             "feature_as_of": (kickoff - timedelta(hours=12)).isoformat(),
+            "feature_source_manifest": {"source": "test", "training_game_id": tid},
             "home_power_rating": signal, "away_power_rating": 0.0,
             "home_off_epa": signal*.4, "away_off_epa": 0.0, "home_def_epa": -signal*.2, "away_def_epa": 0.0,
             "home_success_rate": .5, "away_success_rate": .4, "home_explosiveness": 1.1, "away_explosiveness": 1.0,
@@ -80,9 +83,58 @@ def test_candidate_runner_persists_only_candidate_blocked_nonpublishable_artifac
     assert model_write["active"] is False and model_write["promoted"] is False and model_write["probability_publishable"] is False
     assert cal_write["active"] is False and cal_write["calibration_health_status"] == "BLOCKED" and cal_write["probability_publishable"] is False
     assert model_write["can_execute"] is False and cal_write["can_execute"] is False
+    assert model_write["validation_metrics"]["label_as_of_policy"] == "LABEL_SETTLED_BEFORE_NEXT_PARTITION_CUTOFF"
+    assert model_write["validation_metrics"]["snapshot_binding"] == "FEATURE_ROW_ID_AND_SOURCE_MANIFEST_SHA256"
+    assert len(model_write["training_dataset_hash"]) == 64
 
 
 def test_candidate_runner_requires_auditable_code_sha():
     with pytest.raises(NCAAFTrainingRunnerUnavailable) as exc:
         train_and_persist_candidate(DB(data()), training_code_sha="bad")
     assert exc.value.code == "NCAAF_TRAINING_CODE_SHA_REQUIRED"
+
+
+def test_candidate_runner_rejects_late_final_label_after_calibration_cutoff():
+    payload = data()
+    games = payload["wow_ncaaf_training_games"]
+    games[5]["result_source_timestamp"] = games[180]["event_start_time"]
+    with pytest.raises(NCAAFTrainingRunnerUnavailable) as exc:
+        train_and_persist_candidate(DB(payload), training_code_sha="abcdef1234567890")
+    assert exc.value.code == "NCAAF_TRAINING_LABEL_NOT_AVAILABLE_BEFORE_CALIBRATION_CUTOFF"
+
+
+def test_candidate_runner_rejects_missing_label_settlement_timestamp():
+    payload = data()
+    payload["wow_ncaaf_training_games"][5].pop("result_source_timestamp")
+    with pytest.raises(NCAAFTrainingRunnerUnavailable) as exc:
+        train_and_persist_candidate(DB(payload), training_code_sha="abcdef1234567890")
+    assert exc.value.code == "NCAAF_TRAINING_LABEL_AS_OF_MISSING"
+
+
+def _model_hash(payload):
+    db = DB(payload)
+    train_and_persist_candidate(db, training_code_sha="abcdef1234567890")
+    rows = next(rows for name, rows, _ in db.writes if name == "wow_ncaaf_fitted_model_artifacts")
+    assert rows["training_rows"] == 300
+    return rows["training_dataset_hash"]
+
+
+def test_candidate_runner_dataset_hash_changes_for_corrected_label_or_snapshot():
+    base_hash = _model_hash(data())
+
+    corrected = data()
+    corrected["wow_ncaaf_training_games"][0]["home_won"] = not corrected["wow_ncaaf_training_games"][0]["home_won"]
+    corrected_hash = _model_hash(corrected)
+
+    snapshot = data()
+    snapshot["wow_ncaaf_training_features"][0]["feature_row_id"] = "fr-other"
+    snapshot_hash = _model_hash(snapshot)
+
+    settled = data()
+    settled["wow_ncaaf_training_games"][0]["result_source_timestamp"] = (
+        datetime.fromisoformat(settled["wow_ncaaf_training_games"][0]["event_start_time"].replace("Z", "+00:00"))
+        + timedelta(hours=4)
+    ).isoformat()
+    settled_hash = _model_hash(settled)
+
+    assert len({base_hash, corrected_hash, snapshot_hash, settled_hash}) == 4

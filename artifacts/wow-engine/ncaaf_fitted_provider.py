@@ -7,7 +7,10 @@ or reviewed model-family adapter is missing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 from math import isfinite
+import re
 from typing import Any, Callable, Mapping, Optional
 
 PROVIDER_IDENTITY = "WOW_NCAAF_FITTED_MODEL_V1"
@@ -86,6 +89,13 @@ def register_model_family_adapter(model_family: str, adapter: Adapter) -> None:
 
 def clear_model_family_adapters() -> None:
     _ADAPTERS.clear()
+
+
+def _canonical_artifact_checksum(payload: Mapping[str, Any]) -> str:
+    """Match the training runner's canonical JSON SHA-256 artifact digest."""
+    return sha256(
+        json.dumps(dict(payload), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def resolve_certified_artifact(client: Any, *, feature_schema_version: str) -> Optional[ResolvedNCAAFArtifact]:
@@ -174,6 +184,15 @@ def resolve_certified_artifact(client: Any, *, feature_schema_version: str) -> O
         raise NCAAFFittedProviderUnavailable(
             "NCAAF_FEATURE_SCHEMA_MISMATCH",
             "Resolved NCAAF artifact does not match requested feature schema.",
+        )
+    checksum = resolved.artifact_checksum.strip().lower()
+    if (
+        not re.fullmatch(r"[0-9a-f]{64}", checksum)
+        or checksum != _canonical_artifact_checksum(artifact_payload)
+    ):
+        raise NCAAFFittedProviderUnavailable(
+            "NCAAF_MODEL_ARTIFACT_CHECKSUM_MISMATCH",
+            "Resolved NCAAF artifact checksum does not match its canonical payload.",
         )
     return resolved
 

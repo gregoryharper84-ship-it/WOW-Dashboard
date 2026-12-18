@@ -524,13 +524,41 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
         probe = probe_sport(sport)
         certification, certification_id = certification_state(sport, registered=registered)
         # NBA may be registered while canonical server hydration is still absent.
-        # Keep the typed scorer failure, but do not report health as UP.
-        nba_hydration_blocked = registered and sport == "NBA"
+        # Probe the actual producer state so /health clears only when the
+        # window server genuinely bound an authorized producer.
+        nba_producer_status: dict[str, Any] | None = None
+        if sport == "NBA":
+            try:
+                from v17.nba_server_hydration_install import nba_hydration_producer_status
+                nba_producer_status = nba_hydration_producer_status()
+            except Exception as exc:  # noqa: BLE001 - health must fail closed
+                nba_producer_status = {
+                    "available": False,
+                    "reason": "NBA_HYDRATION_PRODUCER_PROBE_FAILED",
+                    "last_error_type": type(exc).__name__,
+                    "can_execute": False,
+                }
+        nba_hydration_blocked = bool(
+            registered
+            and sport == "NBA"
+            and not (nba_producer_status or {}).get("available")
+        )
         scoring_blockers = (
             ["NBA_CANONICAL_SERVER_HYDRATION_UNAVAILABLE"]
             if nba_hydration_blocked else []
         )
-        health[sport] = {
+        fitted_implementation_present = bool(
+            probe.fitted_module and probe.scorer_resolvable
+        )
+        # A provider module is not a promoted serving artifact. Sports whose
+        # artifact must be proven through a runtime registry expose that proof
+        # separately; the readiness overlay updates model_artifact_present only
+        # after the live resolver succeeds.
+        model_artifact_present = bool(
+            fitted_implementation_present
+            and probe.artifact_presence_policy != "RUNTIME_PROBE_REQUIRED"
+        )
+        row = {
             "status": (
                 "BLOCKED" if nba_hydration_blocked
                 else "UP" if registered
@@ -546,7 +574,9 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "supported_regimes": list(
                 registration.supported_regimes if registered else ()
             ),
-            "model_artifact_present": bool(probe.fitted_module) and probe.scorer_resolvable,
+            "model_artifact_present": model_artifact_present,
+            "fitted_implementation_present": fitted_implementation_present,
+            "artifact_presence_policy": probe.artifact_presence_policy,
             "adapter_importable": probe.adapter_importable,
             "implementation_resolvable": probe.scorer_resolvable,
             # Registration is the runtime truth: dispatch calls the scorer bound
@@ -601,6 +631,9 @@ def team_event_bridge_health() -> dict[str, dict[str, Any]]:
             "probability_publishable": False,
             "can_execute": False,
         }
+        if sport == "NBA":
+            row["nba_hydration_producer"] = nba_producer_status
+        health[sport] = row
     return health
 
 
@@ -991,7 +1024,14 @@ def score_ncaaf_team_event_request(
     event_api: Any = None,
     canonical_hydration_required: bool = True,
 ) -> dict[str, Any]:
-    """Governed scoring entrypoint for NCAA college football team events."""
+    """Governed NCAAF scoring from a server-owned immutable pregame snapshot.
+
+    Caller-provided feature maps are never scored. The only live path reads
+    ``wow_ncaaf_latest_event_features``, verifies its provenance manifest and
+    refreshed current-context receipts, applies the active governed static
+    calibrator, and keeps dynamic lower-bound publication blocked until
+    independently certified bounds exist.
+    """
     scout_research_barrier = _base_runtime._run_mandatory_scout_research(req)
     evidence = getattr(req, "sport_specific_evidence", None)
     evidence_map = dict(evidence) if isinstance(evidence, Mapping) else {}
@@ -1001,13 +1041,56 @@ def score_ncaaf_team_event_request(
     if client is None and (hasattr(event_api, "table") or hasattr(event_api, "rpc")):
         client = event_api
 
+    scout_passed = bool(scout_research_barrier.get("pass_scout_research_barrier"))
     artifact = None
-    try:
-        from ncaaf_fitted_provider import resolve_certified_artifact
-        if client is not None:
-            artifact = resolve_certified_artifact(client, feature_schema_version="NCAAF_FEATURES_V1")
-    except Exception:
-        artifact = None
+    if client is not None:
+        try:
+            from ncaaf_fitted_provider import (
+                NCAAFFittedProviderUnavailable,
+                resolve_certified_artifact,
+            )
+            artifact = resolve_certified_artifact(
+                client, feature_schema_version="NCAAF_FEATURES_V1"
+            )
+        except NCAAFFittedProviderUnavailable as exc:
+            # Preserve the provider's native typed classification. Only an
+            # explicit no-artifact answer may fall back to the frozen forecast.
+            if exc.code != "NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND":
+                unavailable_codes = {
+                    "NCAAF_BUNDLE_NOT_CERTIFIED",
+                    "NCAAF_ARTIFACT_NOT_PUBLISHABLE",
+                    "NCAAF_PROVIDER_IDENTITY_MISMATCH",
+                    "NCAAF_FEATURE_SCHEMA_MISMATCH",
+                    "NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND",
+                }
+                failure_code = (
+                    MODEL_UNAVAILABLE if exc.code in unavailable_codes else MODEL_SCORER_FAILED
+                )
+                raise _model_failure_detail(
+                    req,
+                    code=failure_code,
+                    blocker=exc.code,
+                    status_code=409 if failure_code == MODEL_UNAVAILABLE else 503,
+                    extra={
+                        "model_invoked": False,
+                        "canonical_hydration_required": canonical_hydration_required,
+                        "scout_barrier_passed": scout_passed,
+                    },
+                ) from exc
+            artifact = None
+        except Exception as exc:
+            raise _model_failure_detail(
+                req,
+                code=MODEL_SCORER_FAILED,
+                blocker=f"NCAAF_ARTIFACT_RESOLUTION_FAILED:{type(exc).__name__}",
+                status_code=503,
+                extra={
+                    "model_invoked": False,
+                    "canonical_hydration_required": canonical_hydration_required,
+                    "error_type": type(exc).__name__,
+                    "scout_barrier_passed": scout_passed,
+                },
+            ) from exc
 
     if artifact is None:
         forecast, forecast_reason = _frozen_forward_forecast(req, sport="NCAAF", event_api=event_api)
@@ -1022,60 +1105,193 @@ def score_ncaaf_team_event_request(
                 "forward_capture_status": forecast_reason,
                 "model_invoked": False,
                 "canonical_hydration_required": canonical_hydration_required,
-                "scout_barrier_passed": bool(scout_research_barrier.get("pass_scout_research_barrier")),
+                "scout_barrier_passed": scout_passed,
             },
         )
 
-    features = evidence_map.get("features") or evidence_map.get("feature_package")
-    if not features:
+    official_event_id = str(getattr(req, "official_event_id", "") or "").strip()
+    home_team = str(getattr(req, "home_team", "") or "").strip()
+    away_team = str(getattr(req, "away_team", "") or "").strip()
+    event_start_time = str(
+        getattr(req, "event_start_time_utc", "") or getattr(req, "event_start_time", "") or ""
+    ).strip()
+    if not official_event_id or not home_team or not away_team or not event_start_time:
         raise _model_failure_detail(
             req,
             code=MODEL_INPUTS_INSUFFICIENT,
-            blocker="NCAAF_PREGAME_FEATURES_INSUFFICIENT",
+            blocker="NCAAF_EVENT_IDENTITY_INCOMPLETE",
             status_code=422,
-            extra={"model_invoked": False, "canonical_hydration_required": canonical_hydration_required},
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "scout_barrier_passed": scout_passed,
+            },
+        )
+    if client is None:
+        raise _model_failure_detail(
+            req,
+            code=MODEL_INPUTS_INSUFFICIENT,
+            blocker="NCAAF_CANONICAL_SERVER_HYDRATION_UNAVAILABLE",
+            status_code=422,
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "scout_barrier_passed": scout_passed,
+            },
+        )
+
+    expected_manifest = str(evidence_map.get("expected_source_manifest_sha256") or "").strip().lower()
+    current_context = evidence_map.get("current_context")
+    if not isinstance(current_context, Mapping):
+        raise _model_failure_detail(
+            req,
+            code=MODEL_INPUTS_INSUFFICIENT,
+            blocker="NCAAF_CURRENT_EVENT_CONTEXT_REFRESH_REQUIRED",
+            status_code=422,
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "scout_barrier_passed": scout_passed,
+            },
+        )
+
+    if len(expected_manifest) != 64 or any(ch not in "0123456789abcdef" for ch in expected_manifest):
+        raise _model_failure_detail(
+            req,
+            code=MODEL_INPUTS_INSUFFICIENT,
+            blocker="NCAAF_SOURCE_MANIFEST_MISMATCH",
+            status_code=422,
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "scout_barrier_passed": scout_passed,
+            },
         )
 
     try:
-        from ncaaf_logistic_adapter import logistic_adapter
-        from ncaaf_fitted_provider import NCAAFInferenceRequest
-
-        inf_req = NCAAFInferenceRequest(
-            official_event_id=str(getattr(req, "official_event_id", "")),
-            feature_schema_version=str(features.get("feature_schema_version") or "NCAAF_FEATURES_V1"),
-            feature_as_of=str(features.get("feature_as_of") or ""),
-            home_team=str(getattr(req, "home_team", "")),
-            away_team=str(getattr(req, "away_team", "")),
+        from ncaaf_event_feature_handoff import (
+            NCAAFEventFeatureHandoffUnavailable,
+            score_current_event_snapshot,
         )
-        raw = logistic_adapter(artifact, inf_req, features)
-        home_p = float(raw.home_probability)
-        away_p = float(raw.away_probability)
-    except Exception as exc:
+        from ncaaf_fitted_provider import NCAAFInferenceRequest
+        from ncaaf_logistic_adapter import logistic_adapter
+
+        def _score_resolved_artifact(
+            _db: Any,
+            *,
+            request: NCAAFInferenceRequest,
+            features: Mapping[str, Any],
+        ) -> Any:
+            return logistic_adapter(artifact, request, features)
+
+        scored = score_current_event_snapshot(
+            client,
+            official_event_id=official_event_id,
+            event_start_time=event_start_time,
+            home_team=home_team,
+            away_team=away_team,
+            expected_source_manifest_sha256=expected_manifest,
+            current_context=current_context,
+            scorer=_score_resolved_artifact,
+        )
+    except NCAAFEventFeatureHandoffUnavailable as exc:
+        handoff_code = str(exc.code)
+        detail = str(getattr(exc, "detail", "") or "")
+        if not detail and str(exc) != handoff_code:
+            detail = str(exc)
+        if handoff_code.startswith("NCAAF_"):
+            blocker = handoff_code
+        elif detail and detail != handoff_code:
+            blocker = detail
+        else:
+            blocker = handoff_code
+        unavailable_codes = {
+            "NCAAF_CERTIFIED_MODEL_ARTIFACT_NOT_FOUND",
+            "NCAAF_CERTIFIED_CALIBRATOR_NOT_FOUND",
+            "NCAAF_CALIBRATION_HEALTH_NOT_PASS",
+            "NCAAF_CALIBRATION_SAMPLE_INSUFFICIENT",
+            "NCAAF_CALIBRATOR_REGISTRY_UNAVAILABLE",
+            "NCAAF_CALIBRATOR_MODEL_VERSION_MISMATCH",
+            "NCAAF_CALIBRATOR_VERSION_MISSING",
+        }
+        scorer_failure_codes = {
+            "NCAAF_STATIC_CALIBRATION_FAILED",
+            "NCAAF_CALIBRATOR_PAYLOAD_INVALID",
+            "NCAAF_CALIBRATOR_BIN_INVALID",
+            "NCAAF_CALIBRATOR_EMPTY",
+            "NCAAF_CALIBRATION_METHOD_UNSUPPORTED",
+            "NCAAF_RAW_PROBABILITY_INVALID",
+            "NCAAF_CALIBRATED_PROBABILITY_INVALID",
+        }
+        if handoff_code == "MODEL_UNAVAILABLE":
+            failure_code, status_code = MODEL_UNAVAILABLE, 409
+        elif handoff_code == "MODEL_OUTPUT_INVALID":
+            failure_code, status_code = MODEL_OUTPUT_INVALID, 500
+        elif handoff_code == "MODEL_SCORER_FAILED":
+            failure_code, status_code = MODEL_SCORER_FAILED, 503
+            if detail and not detail.startswith("NCAAF_"):
+                blocker = f"NCAAF_SCORER_FAILED:{detail}"
+        elif handoff_code in unavailable_codes:
+            failure_code, status_code = MODEL_UNAVAILABLE, 409
+        elif handoff_code in scorer_failure_codes:
+            failure_code, status_code = MODEL_SCORER_FAILED, 500
+        else:
+            failure_code, status_code = MODEL_INPUTS_INSUFFICIENT, 422
         raise _model_failure_detail(
             req,
-            code=MODEL_SCORER_FAILED,
-            blocker=f"NCAAF_SCORER_FAILED:{type(exc).__name__}",
-            status_code=500,
-            extra={"model_invoked": True, "error_type": type(exc).__name__},
+            code=failure_code,
+            blocker=blocker,
+            status_code=status_code,
+            extra={
+                "model_invoked": False,
+                "canonical_hydration_required": canonical_hydration_required,
+                "handoff_code": handoff_code,
+                "handoff_detail": detail,
+                "scout_barrier_passed": scout_passed,
+            },
         ) from exc
 
+    calibrated_home = float(scored["static_calibrated_home_probability"])
+    calibrated_away = round(1.0 - calibrated_home, 12)
+    blockers = list(dict.fromkeys([
+        "NCAAF_MODEL_CANDIDATE_UNCERTIFIED",
+        "OFFICIAL_PUBLICATION_NOT_CERTIFIED",
+        *[str(value) for value in (scored.get("blockers") or []) if str(value).strip()],
+    ]))
+    source_manifest = str(scored.get("source_manifest_sha256") or "")
     return {
-        "candidate_id": str(getattr(req, "event_key", "") or getattr(req, "official_event_id", "") or ""),
+        "candidate_id": str(getattr(req, "event_key", "") or official_event_id or ""),
         "sport": "NCAAF",
         "league": getattr(req, "league", "NCAAF"),
-        "official_event_id": str(getattr(req, "official_event_id", "")),
-        "event_key": str(getattr(req, "event_key", "") or getattr(req, "official_event_id", "") or ""),
-        "home_team": str(getattr(req, "home_team", "")),
-        "away_team": str(getattr(req, "away_team", "")),
+        "official_event_id": official_event_id,
+        "event_key": str(getattr(req, "event_key", "") or official_event_id or ""),
+        "event_start_time_utc": event_start_time,
+        "home_team": home_team,
+        "away_team": away_team,
         "controlling_specialist": "NCAAF_GAME_WIN_PROBABILITY_EXPERT_V1",
         "model_family": "NCAAF_LOGISTIC_V1",
         "model_version": artifact.model_artifact_version,
-        "calibrated_probability": home_p,
-        "calibrated_home_probability": home_p,
-        "calibrated_away_probability": away_p,
+        "model_artifact_version": artifact.model_artifact_version,
+        "model_artifact_checksum": artifact.artifact_checksum,
+        "calibration_method": str(scored.get("calibration_method") or artifact.calibration_method),
+        "calibration_version": str(scored.get("calibrator_version") or artifact.calibrator_version),
+        "calibration_training_n": int(scored.get("calibration_training_n") or artifact.calibration_training_n),
+        "raw_home_probability": float(scored["raw_home_probability"]),
+        "raw_away_probability": float(scored["raw_away_probability"]),
+        "static_calibrated_home_probability": calibrated_home,
+        "static_calibration_lower_diagnostic": scored.get("static_calibration_lower_diagnostic"),
+        "static_calibration_upper_diagnostic": scored.get("static_calibration_upper_diagnostic"),
+        "calibrated_probability": calibrated_home,
+        "calibrated_home_probability": calibrated_home,
+        "calibrated_away_probability": calibrated_away,
+        "calibrated_lower_bound": None,
+        "calibrated_upper_bound": None,
+        "source_manifest_sha256": source_manifest or None,
+        "source_snapshot_id": f"ncaaf-snapshot:{source_manifest}" if source_manifest else None,
+        "canonical_hydration_verified": True,
         "code": "MODEL_RESEARCH_ONLY_HOLD",
         "model_status": "MODEL_RESEARCH_ONLY_HOLD",
-        "blockers": ["NCAAF_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"],
+        "blockers": blockers,
         "terminal_label": "MODEL_RESEARCH_ONLY_HOLD",
         "global_terminal_authority": "V17_TERMINAL_REDUCER",
         "model_invoked": True,
