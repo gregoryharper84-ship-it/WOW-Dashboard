@@ -15,13 +15,16 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/github_read_backoff.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/agent_identity_policy.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_24x7_selector.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_agent_team.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_autonomous_dispatch.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_manifest.json @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_dispatch_queue.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/p0_parallel_dispatch.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_incident_identity.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_effectiveness.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_failover.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_provider_routing.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_provider_worker_admission.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_inference_independence.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_gemini_headless.py @gregoryharper84-ship-it
