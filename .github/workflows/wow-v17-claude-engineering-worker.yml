@@ -1374,6 +1374,16 @@ jobs:
             LEASE_STATE=RELEASED_ON_NO_ACTION
             LEAD_ACTION=NO_ACTION
           fi
+          # Lifecycle finalization: once a governed PR is delivered, this run
+          # no longer owns the source writer and must release the heartbeat
+          # immediately instead of holding RUNNING until lease expiry (#1021).
+          if [ "$JOB_STATUS" = "success" ] \
+              && [ "${LEAD_ACTION:-}" = "REPAIR" ] \
+              && { [ "${DELIVERY:-}" = "PR_READY" ] || [ "${DELIVERY:-}" = "DRAFT_PR_GATES_FAILED" ]; }; then
+            WORKER_MODE=SAFE_HOLD
+            LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            LEASE_STATE=RELEASED_ON_DELIVERY
+          fi
           # A REPAIR whose delivery step did not report is itself a typed failure, never blank.
           if [ "${LEAD_ACTION:-}" = "REPAIR" ] && [ -z "${DELIVERY_CODE:-}" ]; then
             DELIVERY=FAILED

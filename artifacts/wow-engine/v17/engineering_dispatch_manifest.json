@@ -237,6 +237,23 @@
       "amrt_accountable_owner": "gregoryharper84-ship-it"
     },
     {
+      "issue_number": 1988,
+      "severity": "P0",
+      "priority_rank": 8,
+      "execution_lane": "RAPID",
+      "rapid_stream": "NBA_PROPS_RESTORE",
+      "lease_group": "P0_NBA_RESTORE",
+      "conflict_keys": [
+        "NBA_PROPS",
+        "NBA_POINT_SPECIALIST",
+        "ALL_SPORTS_PROPS"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
       "issue_number": 1952,
       "severity": "P0",
       "priority_rank": 8,
