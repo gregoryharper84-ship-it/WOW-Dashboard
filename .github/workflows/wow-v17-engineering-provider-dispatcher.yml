@@ -136,6 +136,68 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Diagnose autonomous engineering queue and select single target
+        id: queue
+        if: >-
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.name == 'wow-v17-nightly-engineering-scan') ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.force_provider == 'auto' &&
+           inputs.target_incident == '' &&
+           inputs.cursor_verification_pilot == 'off')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Bounded, fail-closed inventory. GitHub is authoritative; the
+          # controller never invents incidents or dispatch authority.
+          gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --limit 1000 \
+            --json number,title,body,state,updatedAt,labels \
+            > "$RUNNER_TEMP/wow-autonomous-issues.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-issues.json" > /dev/null || {
+            echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1
+          }
+          gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --limit 1000 \
+            --json number,title,body,state,isDraft,headRefName,headRefOid,baseRefName,author \
+            > "$RUNNER_TEMP/wow-autonomous-prs.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-prs.json" > /dev/null || {
+            echo "::error::OPEN_PR_INVENTORY_TRUNCATED"; exit 1
+          }
+          run_files=()
+          for worker in \
+            wow-v17-chatgpt-engineering-worker.yml \
+            wow-v17-claude-engineering-worker.yml \
+            wow-v17-gemini-engineering-worker.yml
+          do
+            run_file="$RUNNER_TEMP/wow-autonomous-runs-${worker}.json"
+            gh run list \
+              --repo "$GITHUB_REPOSITORY" \
+              --workflow "$worker" \
+              --limit 1000 \
+              --json databaseId,displayTitle,status,conclusion,createdAt,updatedAt \
+              > "$run_file"
+            jq -e 'type == "array" and length < 1000' "$run_file" > /dev/null || {
+              echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${worker}"; exit 1
+            }
+            run_files+=("$run_file")
+          done
+          jq -s 'add' "${run_files[@]}" > "$RUNNER_TEMP/wow-autonomous-runs.json"
+          python artifacts/wow-engine/v17/engineering_autonomous_dispatch.py select \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
+            --issues "$RUNNER_TEMP/wow-autonomous-issues.json" \
+            --prs "$RUNNER_TEMP/wow-autonomous-prs.json" \
+            --runs "$RUNNER_TEMP/wow-autonomous-runs.json" \
+            --output "$RUNNER_TEMP/wow-autonomous-selection.json" \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Resolve provider action
         id: route
         shell: bash
@@ -157,6 +219,10 @@ jobs:
           GEMINI_AUTO_ROUTING_ENABLED: ${{ vars.GEMINI_AUTO_ROUTING_ENABLED }}
           GEMINI_SPEND_CAP_CONFIRMED: ${{ vars.GEMINI_SPEND_CAP_CONFIRMED }}
           SOURCE_DISPLAY_TITLE: ${{ github.event.workflow_run.display_title }}
+          AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}
+          AUTO_SELECTION_REASON: ${{ steps.queue.outputs.selection_reason }}
+          AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}
+          AUTO_SELECTION_LEASE_GROUP: ${{ steps.queue.outputs.selected_lease_group }}
         run: |
           set -euo pipefail
           action=NO_ACTION
@@ -185,6 +251,46 @@ jobs:
           # Classify against the exact workflow identity, not a suffixed
           # Actions display title. Preserve SOURCE_WORKFLOW in receipts.
           receipt="$RUNNER_TEMP/provider-route.json"
+
+          # Package I (#1021/#1988): automatic queue diagnosis is authoritative
+          # before any provider health check or paid worker launch. An empty or
+          # blocked queue is a typed NO_ACTION (never a provider launch), and a
+          # selected target is passed unchanged to the existing single writer.
+          queue_state="NOT_EVALUATED"
+          selection_blocked=false
+          if [ -n "${AUTO_SELECTION_STATE:-}" ]; then
+            queue_state="$AUTO_SELECTION_STATE"
+            case "$queue_state" in
+              TARGET_SELECTED)
+                target_incident="${AUTO_TARGET_INCIDENT:-}"
+                lease_group="${AUTO_SELECTION_LEASE_GROUP:-GLOBAL}"
+                if ! [[ "$target_incident" =~ ^[1-9][0-9]*$ ]] \
+                    || ! [[ "$lease_group" =~ ^(GLOBAL|P0_[A-Z0-9_]+)$ ]]; then
+                  echo "AUTO_SELECTION_TARGET_INVALID" >&2
+                  exit 1
+                fi
+                ;;
+              EMPTY_QUEUE|BLOCKED_QUEUE)
+                action=NO_ACTION
+                provider=none
+                reason="${AUTO_SELECTION_REASON:-$queue_state}"
+                case "$reason" in
+                  ""|*[!A-Za-z0-9_:,.-]*)
+                    echo "AUTO_SELECTION_REASON_INVALID" >&2
+                    exit 1
+                    ;;
+                esac
+                target_incident=""
+                lease_group="GLOBAL"
+                independent_fallback_allowed=false
+                selection_blocked=true
+                ;;
+              *)
+                echo "AUTO_SELECTION_STATE_INVALID" >&2
+                exit 1
+                ;;
+            esac
+          fi
 
           classify_run() {
             local run_id="$1"
@@ -693,6 +799,7 @@ jobs:
             [[ "$age_minutes" =~ ^[0-9]+$ ]] && [ "$age_minutes" -ge 1440 ]
           }
 
+          if [ "$selection_blocked" != "true" ]; then
           if [ "$EVENT_NAME" = "workflow_run" ] && [ "$source_workflow_id" != "wow-v17-nightly-engineering-scan" ]; then
             if [ "$source_workflow_id" = "wow-v17-gemini-engineering-worker" ]; then
               gemini_result=$(verify_gemini_child)
@@ -793,6 +900,7 @@ jobs:
               route_existing_provider ""
             fi
           fi
+          fi
 
           jq -n \
             --arg action "$action" \
@@ -801,6 +909,7 @@ jobs:
             --arg parent_run_id "$parent_run" \
             --arg target_incident "$target_incident" \
             --arg lease_group "$lease_group" \
+            --arg queue_state "${queue_state:-NOT_EVALUATED}" \
             --argjson independent_fallback_allowed "$independent_fallback_allowed" \
             '{
               action: $action,
@@ -809,6 +918,7 @@ jobs:
               parent_run_id: $parent_run_id,
               target_incident: $target_incident,
               lease_group: $lease_group,
+              queue_state: $queue_state,
               cursor_status: (if $provider == "cursor" then null else "CURSOR_NOT_CONFIGURED" end),
               independent_fallback_allowed: $independent_fallback_allowed,
               can_execute: false,
@@ -1069,6 +1179,8 @@ jobs:
           GEMINI_DISPATCH_OUTCOME: ${{ steps.dispatch_gemini.outcome }}
           RECEIPT_VALIDATION_OUTCOME: ${{ steps.receipt_validation.outcome }}
           RECEIPT_UPLOAD_OUTCOME: ${{ steps.provider_receipt.outcome }}
+          QUEUE_STATE: ${{ steps.queue.outputs.selection_state }}
+          QUEUE_REASON: ${{ steps.queue.outputs.selection_reason }}
         run: |
           set -euo pipefail
           router_status=ROUTER_READY
@@ -1109,6 +1221,10 @@ jobs:
             echo "- parent_run_id: ${PARENT_RUN_ID:-NONE}"
             echo "- issue_id: ${TARGET_INCIDENT:-AUTO}"
             echo "- lease_group: ${LEASE_GROUP:-GLOBAL}"
+            if [ -n "${QUEUE_STATE:-}" ]; then
+              echo "- queue_state: $QUEUE_STATE"
+              echo "- queue_reason: ${QUEUE_REASON:-UNKNOWN}"
+            fi
             echo "- OpenAI primary: wow-v17-chatgpt-engineering-worker"
             echo "- Anthropic fallback: wow-v17-claude-engineering-worker"
             deterministic_survival=false
