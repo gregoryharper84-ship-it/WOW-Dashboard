@@ -515,21 +515,18 @@ jobs:
                 # terminal or a reset plan limit) would hold Claude forever (#1021).
                 failure_age_minutes=$(jq -er '.[0].updatedAt | fromdateiso8601
                     | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$recent" 2>/dev/null) || return 1
-                if [ "$failure_age_minutes" -ge 1440 ]; then
-                  state_json=$(jq -cn --argjson runs_today "$runs_today" \
-                    --argjson age "$failure_age_minutes" \
-                    '{configured:true, runs_today:$runs_today,
-                      last_failure:{code:"ANTHROPIC_PRIOR_FAILURE", age_minutes:$age}}')
-                  if ! policy_json=$(python "$routing_script" anthropic \
-                      --state-json "$state_json" 2>/dev/null); then
-                    return 1
-                  fi
-                  if [ "$(jq -r '.available // false' <<<"$policy_json")" = "true" ] \
-                      && [ "$(jq -r '.reprobe // false' <<<"$policy_json")" = "true" ]; then
-                    echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
-                    return 0
-                  fi
+                state_json=$(jq -cn --argjson runs_today "$runs_today" \
+                  --argjson age "$failure_age_minutes" \
+                  '{configured:true, runs_today:$runs_today,
+                    last_failure:{code:"ANTHROPIC_PRIOR_FAILURE", age_minutes:$age}}')
+                if ! policy_json=$(python "$routing_script" anthropic \
+                    --state-json "$state_json" 2>/dev/null); then
                   return 1
+                fi
+                if [ "$(jq -r '.available // false' <<<"$policy_json")" = "true" ] \
+                    && [ "$(jq -r '.reprobe // false' <<<"$policy_json")" = "true" ]; then
+                  echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                  return 0
                 fi
                 [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]] || return 1
                 run_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1

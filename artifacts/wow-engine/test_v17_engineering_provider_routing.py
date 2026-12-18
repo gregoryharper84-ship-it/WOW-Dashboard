@@ -52,6 +52,8 @@ def test_shared_policy_is_the_only_live_routing_rule_set():
     assert '$routing_script" anthropic' in workflow
     assert "engineering_provider_failover.py circuit-breaker" not in workflow
     assert "credential-restored-primary-probe" not in workflow
+    assert 'failure_age_minutes" -ge 1440' not in workflow
+    assert "claude_daily_cap=2" not in workflow
     dispatch = DISPATCH.read_text(encoding="utf-8")
     assert "from .engineering_provider_routing import" in dispatch
     for constant in ("OPENAI_CIRCUIT_BREAKER_MINUTES = 120",
