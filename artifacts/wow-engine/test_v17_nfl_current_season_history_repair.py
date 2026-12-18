@@ -67,6 +67,28 @@ def _model_result():
         "calibration_method": "PLATT",
         "calibration_version": "test",
         "calibration_training_n": 100,
+        "calibration_operation_receipt": {
+            "schema_version": "NFL_CALIBRATION_OPERATION_V1",
+            "producer": "nfl_event_model_v17.score_feature_row",
+            "status": "COMPLETED",
+            "model_artifact_id": "model-1",
+            "artifact_checksum": "artifact-sha256",
+            "model_version": "NFL_EVENT_V17_TEST",
+            "calibration_method": "PLATT",
+            "calibration_version": "test",
+            "calibration_training_n": 100,
+            "uncertainty_method": "test",
+            "model_timestamp": "2026-09-23T00:00:00Z",
+            "feature_row_hash": "row-2-2",
+            "raw_home_probability": 0.61,
+            "calibrated_home_probability": 0.60,
+            "calibrated_away_probability": 0.40,
+            "calibrated_home_lower_bound": 0.55,
+            "calibrated_home_upper_bound": 0.65,
+            "calibrated_away_lower_bound": 0.35,
+            "calibrated_away_upper_bound": 0.45,
+            "can_execute": False,
+        },
         "uncertainty_method": "test",
         "can_execute": False,
     }
@@ -133,6 +155,8 @@ def _patch_model(monkeypatch, *, publishable=True):
             artifact_id="model-1",
             model_artifact_version="NFL_EVENT_V17_TEST",
             model_family="NFL_EVENT_V17_TEST",
+            feature_schema_version="NFL_P2_FEATURES_V1",
+            artifact_checksum="artifact-sha256",
             probability_publishable=publishable,
         ),
     )
@@ -471,5 +495,151 @@ def test_publishable_nfl_champion_keeps_certified_model_reason(monkeypatch):
 
     for record in (first, reused):
         assert record["probability_publishable"] is True
+        assert record["row_gates_pass"] is True
         assert record["model_reason"] == "CERTIFIED_NFL_P2_FITTED_MODEL"
         assert record["can_execute"] is False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        "missing_source_snapshot",
+        "missing_source_hashes",
+        "source_after_kickoff",
+        "model_after_kickoff",
+        "feature_schema_mismatch",
+        "artifact_identity_mismatch",
+        "execution_enabled",
+        "calibration_receipt_missing",
+        "calibration_receipt_probability_mismatch",
+        "calibrated_bounds_invalid",
+        "calibrated_pair_not_normalized",
+        "invalid_event_start_time",
+        "naive_source_timestamp",
+        "missing_feature_row_hash",
+        "empty_source_hash_value",
+        "artifact_checksum_missing",
+        "model_version_mismatch",
+        "calibration_method_missing",
+        "calibration_version_missing",
+        "calibration_training_n_invalid",
+        "research_run_id_missing",
+    ),
+)
+def test_publishability_requires_artifact_and_row_gate_conjunction(monkeypatch, failure):
+    req = _req()
+    feature = _feature(2, 2)
+    model_result = _model_result()
+
+    if failure == "missing_source_snapshot":
+        req.source_snapshot_id = ""
+    elif failure == "missing_source_hashes":
+        feature["source_content_sha256s"] = []
+    elif failure == "source_after_kickoff":
+        req.latest_material_update_timestamp = "2026-09-26T00:00:00Z"
+    elif failure == "model_after_kickoff":
+        model_result["model_timestamp"] = "2026-09-26T00:00:00Z"
+    elif failure == "feature_schema_mismatch":
+        feature["feature_schema_version"] = "UNEXPECTED_SCHEMA"
+    elif failure == "artifact_identity_mismatch":
+        model_result["model_artifact_id"] = "different-artifact"
+    elif failure == "calibration_receipt_missing":
+        model_result["calibration_operation_receipt"] = None
+    elif failure == "calibration_receipt_probability_mismatch":
+        model_result["calibrated_home_probability"] = 0.58
+    elif failure == "calibrated_bounds_invalid":
+        model_result["calibrated_home_lower_bound"] = 0.70
+        model_result["calibration_operation_receipt"]["calibrated_home_lower_bound"] = 0.70
+    elif failure == "calibrated_pair_not_normalized":
+        model_result["calibrated_away_probability"] = 0.30
+        model_result["calibration_operation_receipt"]["calibrated_away_probability"] = 0.30
+    elif failure == "invalid_event_start_time":
+        req.event_start_time_utc = "not-a-timestamp"
+    elif failure == "naive_source_timestamp":
+        req.latest_material_update_timestamp = "2026-09-23T15:00:00"
+    elif failure == "missing_feature_row_hash":
+        feature["row_inputs_hash"] = ""
+    elif failure == "empty_source_hash_value":
+        feature["source_content_sha256s"] = ["schedule-sha", ""]
+    elif failure == "model_version_mismatch":
+        model_result["model_version"] = "DIFFERENT_MODEL_VERSION"
+    elif failure == "calibration_method_missing":
+        model_result["calibration_method"] = None
+    elif failure == "calibration_version_missing":
+        model_result["calibration_version"] = None
+    elif failure == "calibration_training_n_invalid":
+        model_result["calibration_training_n"] = "not-an-integer"
+    elif failure == "research_run_id_missing":
+        req.research_run_id = ""
+    else:
+        model_result["can_execute"] = True
+
+    monkeypatch.setattr(specialist, "_prediction_feature_row", lambda **_kwargs: feature)
+    _patch_model(monkeypatch, publishable=True)
+    if failure == "artifact_checksum_missing":
+        model = specialist.load_champion_model(None)
+        model.artifact_checksum = ""
+        monkeypatch.setattr(specialist, "load_champion_model", lambda _db: model)
+    monkeypatch.setattr(
+        specialist, "score_feature_row", lambda _model, _feature: model_result,
+    )
+    db = _DB()
+
+    result = specialist.score_nfl_team_event(req, db=db)
+    stored = db.predictions.rows[0]
+
+    assert stored["model_probability_publishable"] is False
+    assert stored["model_output_snapshot"]["row_gates_pass"] is False
+    assert result["model_probability_publishable"] is False
+    assert result["probability_publishable"] is False
+    assert result["row_gates_pass"] is False
+    assert result["can_execute"] is False
+
+
+@pytest.mark.parametrize("concurrent_row_gates_pass", (True, False))
+def test_concurrent_duplicate_insert_reuses_winning_immutable_row_without_upgrading_gates(
+    monkeypatch, concurrent_row_gates_pass,
+):
+    """A uniqueness race re-reads the winner; absent/false row gates stay held."""
+    monkeypatch.setattr(specialist, "_prediction_feature_row", lambda **_kwargs: _feature(2, 2))
+    _patch_model(monkeypatch, publishable=True)
+    db = _DB()
+    insert = db.predictions
+    select_calls = {"n": 0}
+
+    def concurrent_execute():
+        if insert.mode == "select":
+            select_calls["n"] += 1
+            if select_calls["n"] == 1:
+                insert.mode = None
+                return SimpleNamespace(data=[])
+            matches = [
+                row for row in insert.rows
+                if row.get("prediction_identity_key") == insert.identity_key
+            ]
+            insert.mode = None
+            return SimpleNamespace(data=matches[:1])
+
+        assert insert.mode == "insert"
+        winner = {
+            **insert.payload,
+            "score_snapshot_id": "score-concurrent-winner",
+            "event_prediction_id": "prediction-concurrent-winner",
+        }
+        if not concurrent_row_gates_pass:
+            winner["model_output_snapshot"]["row_gates_pass"] = False
+        insert.rows.append(winner)
+        insert.mode = None
+        raise RuntimeError("concurrent writer won immutable identity insert")
+
+    monkeypatch.setattr(insert, "execute", concurrent_execute)
+    result = specialist.score_nfl_team_event(_req(), db=db)
+
+    assert select_calls["n"] == 2
+    assert len(insert.rows) == 1
+    assert result["prediction_reused"] is True
+    assert result["event_prediction_id"] == "prediction-concurrent-winner"
+    assert result["row_gates_pass"] is concurrent_row_gates_pass
+    assert result["model_probability_publishable"] is concurrent_row_gates_pass
+    assert result["probability_publishable"] is concurrent_row_gates_pass
+    assert result["can_execute"] is False
