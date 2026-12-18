@@ -625,35 +625,6 @@ def select_target(
 # Credit-aware provider routing
 # ---------------------------------------------------------------------------
 
-def _provider_failure(value: Any) -> tuple[str, float] | None | bool:
-    """Compatibility helper; shared policy owns all failure normalization."""
-    if value is None:
-        return None
-    if not isinstance(value, Mapping):
-        return False
-    code = value.get("code")
-    age = value.get("age_minutes")
-    if not isinstance(code, str) or not SAFE_CODE_RE.fullmatch(code):
-        return False
-    if isinstance(age, bool) or not isinstance(age, (int, float)) or age < 0:
-        return False
-    return code, float(age)
-
-
-def _openai_provider_state(status: Any, *, cooldown_minutes: int, recheck_minutes: int) -> tuple[bool, str]:
-    result = evaluate_openai(
-        status, cooldown_minutes=cooldown_minutes, recheck_minutes=recheck_minutes,
-    )
-    return result["available"], result["reason"]
-
-
-def _anthropic_provider_state(status: Any, *, daily_cap: int, reprobe_minutes: int) -> tuple[bool, str]:
-    result = evaluate_anthropic(
-        status, daily_cap=daily_cap, reprobe_minutes=reprobe_minutes,
-    )
-    return result["available"], result["reason"]
-
-
 def route_provider(
     selection: Mapping[str, Any],
     providers: Mapping[str, Any],

@@ -968,14 +968,20 @@ jobs:
               reason="$code"
               action=SURVIVAL
               provider=deterministic
-              case "$code" in
-                ANTHROPIC_API_CREDIT_EXHAUSTED|ANTHROPIC_API_BILLING_REQUIRED|ANTHROPIC_API_RATE_LIMITED)
-                  if gemini_backup_ready; then
-                    action=DISPATCH
-                    provider=gemini
-                    reason="${code}:${gemini_route_reason}"
-                  fi ;;
-              esac
+              # Shared policy owns which Anthropic failures allow Gemini backup.
+              backup_state=$(jq -cn --arg code "$code" \
+                '{configured:true, runs_today:0,
+                  last_failure:{code:$code, age_minutes:0}}')
+              backup_policy=$(python "$(provider_routing_script)" anthropic \
+                --state-json "$backup_state" 2>/dev/null) || backup_policy=""
+              if [ -n "$backup_policy" ] \
+                  && [ "$(jq -r '.gemini_backup_eligible // false' <<<"$backup_policy" 2>/dev/null)" = "true" ]; then
+                if gemini_backup_ready; then
+                  action=DISPATCH
+                  provider=gemini
+                  reason="${code}:${gemini_route_reason}"
+                fi
+              fi
               if [ "$provider" != "gemini" ] && [[ "$code" == ANTHROPIC_API_* ]]; then
                 independent_fallback_allowed=true
               fi

@@ -54,6 +54,9 @@ def test_shared_policy_is_the_only_live_routing_rule_set():
     assert "credential-restored-primary-probe" not in workflow
     assert 'failure_age_minutes" -ge 1440' not in workflow
     assert "claude_daily_cap=2" not in workflow
+    assert "gemini_backup_eligible" in workflow
+    assert "ANTHROPIC_API_CREDIT_EXHAUSTED|" not in workflow
+    assert "ANTHROPIC_API_BILLING_REQUIRED|ANTHROPIC_API_RATE_LIMITED" not in workflow
     dispatch = DISPATCH.read_text(encoding="utf-8")
     assert "from .engineering_provider_routing import" in dispatch
     for constant in ("OPENAI_CIRCUIT_BREAKER_MINUTES = 120",
@@ -221,6 +224,28 @@ def test_non_provider_openai_failure_holds_with_present_key():
         "available": False,
         "reason": "OPENAI_NON_PROVIDER_FAILURE:NON_PROVIDER_FAILURE",
     }
+
+
+def test_anthropic_gemini_backup_eligibility_is_shared_for_claude_failures():
+    for code in ("ANTHROPIC_API_CREDIT_EXHAUSTED",
+                 "ANTHROPIC_API_BILLING_REQUIRED",
+                 "ANTHROPIC_API_RATE_LIMITED"):
+        state = {"configured": True, "runs_today": 0, "last_failure": {
+            "code": code, "age_minutes": 0}}
+        result = policy.evaluate_anthropic(state)
+        assert result["gemini_backup_eligible"] is True, code
+        assert cli("anthropic", state) == result
+    for code in ("ANTHROPIC_API_AUTH_FAILED",
+                 "ANTHROPIC_API_UPSTREAM_UNAVAILABLE",
+                 "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE",
+                 "NON_PROVIDER_FAILURE"):
+        state = {"configured": True, "runs_today": 0, "last_failure": {
+            "code": code, "age_minutes": 0}}
+        result = policy.evaluate_anthropic(state)
+        assert result["gemini_backup_eligible"] is False, code
+        assert cli("anthropic", state) == result
+    healthy = policy.evaluate_anthropic({"configured": True, "runs_today": 0})
+    assert healthy["gemini_backup_eligible"] is False
 
 
 def test_route_provider_matches_shared_anthropic_reprobe_decision():

@@ -36,12 +36,14 @@ OPENAI_CIRCUIT_BREAKER_MINUTES = 120
 OPENAI_CREDIT_RECHECK_MINUTES = 60
 ANTHROPIC_REPROBE_MINUTES = 1440
 ANTHROPIC_DAILY_CAP = 2
-ANTHROPIC_CREDIT_CODES = frozenset({
+ANTHROPIC_GEMINI_BACKUP_CODES = frozenset({
     "ANTHROPIC_API_CREDIT_EXHAUSTED",
     "ANTHROPIC_API_BILLING_REQUIRED",
-    "ANTHROPIC_API_AUTH_FAILED",
     "ANTHROPIC_API_RATE_LIMITED",
 })
+ANTHROPIC_CREDIT_CODES = ANTHROPIC_GEMINI_BACKUP_CODES | {
+    "ANTHROPIC_API_AUTH_FAILED",
+}
 SAFE_CODE_RE = re.compile(r"^[A-Z0-9_]{1,80}$")
 
 
@@ -95,8 +97,8 @@ def evaluate_openai(
     Persistent quota/billing/auth breakers do not heal with time. Only the
     bounded ``OPENAI_API_KEY_MISSING`` primary probe uses key presence plus the
     60-minute recheck interval. Transient provider failures use the 120-minute
-    cooldown. A non-provider/non-failover failure never activates a provider
-    breaker and never triggers a provider switch.
+    cooldown. A non-provider/non-failover failure holds closed with
+    ``OPENAI_NON_PROVIDER_FAILURE:<code>`` even when a key is present.
     """
     if not isinstance(status, Mapping):
         return _result("openai", False, "OPENAI_STATE_UNVERIFIED",
@@ -110,28 +112,21 @@ def evaluate_openai(
         return _result("openai", False, "OPENAI_STATE_UNVERIFIED",
                        state_verified=False, breaker_active=False, credential_probe=False)
     code: str | None = None
-    age: float | None = None
     failure_eligible = False
-    breaker = False
-    probe = False
     if failure is not None:
         code, age, _delivery_other = failure
-        failure_eligible = code in OPENAI_FAILOVER_ELIGIBLE
-        if not failure_eligible:
+        if code not in OPENAI_FAILOVER_ELIGIBLE:
             return _result(
                 "openai", False, f"OPENAI_NON_PROVIDER_FAILURE:{code}",
                 state_verified=True, breaker_active=False, credential_probe=False,
                 code=code, failure_eligible=False,
             )
-        breaker = circuit_breaker_active(
-            code, age_minutes=age, cooldown_minutes=cooldown_minutes,
-        )
-        if breaker:
-            probe = credential_restored_primary_probe(
+        failure_eligible = True
+        if circuit_breaker_active(code, age_minutes=age, cooldown_minutes=cooldown_minutes):
+            if credential_restored_primary_probe(
                 code, openai_key_present=configured, age_minutes=age,
                 credential_recheck_interval_minutes=recheck_minutes,
-            )
-            if probe:
+            ):
                 return _result(
                     "openai", True, f"CREDENTIAL_RESTORED_PRIMARY_PROBE:{code}",
                     state_verified=True, breaker_active=True, credential_probe=True,
@@ -186,19 +181,21 @@ def evaluate_anthropic(
         return _result(
             "anthropic", False, "ANTHROPIC_DAILY_CAP_REACHED",
             state_verified=True, daily_cap_reached=True, runs_today=runs_today,
-            daily_cap=cap, reprobe=False,
+            daily_cap=cap, reprobe=False, gemini_backup_eligible=False,
         )
     failure = _provider_failure(status.get("last_failure"))
     if failure is False:
         return _result("anthropic", False, "ANTHROPIC_STATE_UNVERIFIED", state_verified=False)
     if failure is not None:
         code, age, delivery_other = failure
+        backup_eligible = code in ANTHROPIC_GEMINI_BACKUP_CODES
         if age >= reprobe_minutes:
             return _result(
                 "anthropic", True, f"ANTHROPIC_BOUNDED_REPROBE:{code}",
                 state_verified=True, daily_cap_reached=False, runs_today=runs_today,
                 daily_cap=cap, reprobe=True, failure_code=code, failure_age_minutes=age,
                 delivery_refusal_other_target=delivery_other,
+                gemini_backup_eligible=backup_eligible,
             )
         if delivery_other:
             return _result(
@@ -206,6 +203,7 @@ def evaluate_anthropic(
                 state_verified=True, daily_cap_reached=False, runs_today=runs_today,
                 daily_cap=cap, reprobe=False, failure_code=code,
                 failure_age_minutes=age, delivery_refusal_other_target=True,
+                gemini_backup_eligible=backup_eligible,
             )
         if code in ANTHROPIC_CREDIT_CODES:
             reason = f"ANTHROPIC_CREDIT_BLOCKED:{code}"
@@ -216,12 +214,13 @@ def evaluate_anthropic(
             state_verified=True, daily_cap_reached=False, runs_today=runs_today,
             daily_cap=cap, reprobe=False, failure_code=code,
             failure_age_minutes=age, delivery_refusal_other_target=False,
+            gemini_backup_eligible=backup_eligible,
         )
     return _result(
         "anthropic", True, "ANTHROPIC_SECONDARY_AVAILABLE",
         state_verified=True, daily_cap_reached=False, runs_today=runs_today,
         daily_cap=cap, reprobe=False, failure_code=None,
-        delivery_refusal_other_target=False,
+        delivery_refusal_other_target=False, gemini_backup_eligible=False,
     )
 
 

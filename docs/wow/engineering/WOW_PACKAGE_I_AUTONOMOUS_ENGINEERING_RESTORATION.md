@@ -137,8 +137,10 @@ without an explicit target:
   writer fence and receipt validation).
 - OpenAI breaker/probe and Anthropic daily-cap/credit/re-probe decisions in the
   shell now call `engineering_provider_routing.py` (`openai` / `anthropic`)
-  instead of re-implementing those rules inline. Existing route reasons,
-  notices, fail-closed checks and provider identity are preserved.
+  instead of re-implementing those rules inline. The shared Anthropic result
+  also says which Claude failures allow the Gemini backup; the workflow no
+  longer keeps its own credit-code list. Existing route reasons, notices,
+  fail-closed checks and provider identity are preserved.
 - Existing provider identity, failover, Gemini provenance, survival, receipt
   validation and concurrency controls are unchanged; `queue_state` is added to
   the route receipt and step summary.
@@ -272,10 +274,11 @@ Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
   and the direct worker-failure failover gate (receipt reuse, interrupted
   backoff, attempt cap, verified interrupted recovery, new evidence, and source
   target mismatch).
-- New: `test_v17_engineering_provider_routing.py` (10 tests) — shared policy
+- New: `test_v17_engineering_provider_routing.py` (12 tests) — shared policy
   is the only live rule set; OpenAI persistent quota, 60-minute key-missing
-  probe, 120-minute transient cooldown; Anthropic cap precedence, credit block,
-  1,440-minute bounded re-probe, refusal-other-target; malformed state fails
+  probe, 120-minute transient cooldown, fail-closed non-provider failure;
+  Anthropic cap precedence, credit block, 1,440-minute bounded re-probe,
+  refusal-other-target, Gemini backup eligibility; malformed state fails
   closed; authorized Gemini fallback; CLI/Python and `route_provider`/selector
   parity.
 - Existing adjacent suites: `test_v17_provider_workflow_identity.py`,
