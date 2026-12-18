@@ -20,12 +20,15 @@ from research.wow_rvi_001.rvi_package_c_postmortem_learning import (
     reconcile_opportunity_forecast_vs_actual,
     validate_learning_patch_and_emit_receipt,
 )
+from research.wow_rvi_001 import rvi_package_c_prospective_validation as pv_mod
 from research.wow_rvi_001.rvi_package_c_prospective_validation import (
     NCAAF_FROZEN_CHALLENGER_SPEC,
     TRUSTED_CAPTURE_PATHWAY,
     TRUSTED_SETTLEMENT_PATHWAY,
-    TrustedLedgerReader,
+    _freeze_mapping,
+    compute_ledger_snapshot_mac,
     evaluate_prospective_paired_shadow,
+    open_trusted_ledger_reader_from_authenticated_snapshot,
     read_prospective_paired_records_from_trusted_ledger,
     verify_frozen_artifact_binding,
 )
@@ -43,18 +46,21 @@ from v17.si_opportunity_contract import (
 SHA64 = "a" * 64
 
 
-def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay():
+def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay(monkeypatch):
     art = b'{"model":"NCAAF_CHA_fd6d1c07ff3e2eb2"}'
     cal = b'{"calibrator":"NCAAF_CAL_a2cdbc92395c5e01"}'
     corpus_bytes = b'{"corpus":"ncaaf_frozen_v1"}'
     corpus_sha = sha256(corpus_bytes).hexdigest()
-    spec = {
+    test_key = b"wow-v17-test-prospective-key-32bytes"
+    snap_key = b"wow-v17-test-snapshot-key-32bytes!!"
+    spec = _freeze_mapping({
         **NCAAF_FROZEN_CHALLENGER_SPEC,
         "historical_corpus_sha256": corpus_sha,
         "challenger_artifact_sha256": sha256(art).hexdigest(),
         "calibrator_sha256": sha256(cal).hexdigest(),
         "freeze_timestamp_utc": "2026-12-01T00:00:00+00:00",
-    }
+    })
+    monkeypatch.setattr(pv_mod, "NCAAF_FROZEN_CHALLENGER_SPEC", spec)
     ok = verify_frozen_artifact_binding(
         artifact_bytes=art,
         expected_artifact_sha256=sha256(art).hexdigest(),
@@ -63,6 +69,7 @@ def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay
         corpus_bytes=corpus_bytes,
         expected_corpus_sha256=corpus_sha,
         spec=spec,
+        attestation_key=test_key,
     )
     assert ok["binding_verified"] is True
     assert ok["promotion_authorized"] is False
@@ -76,6 +83,7 @@ def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay
         corpus_bytes=b"tampered",
         expected_corpus_sha256=corpus_sha,
         spec=spec,
+        attestation_key=test_key,
     )
     assert bad["binding_verified"] is False
     assert "ARTIFACT_SHA256_MISMATCH" in bad["blockers"]
@@ -98,12 +106,14 @@ def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay
         }
         for i in range(60)
     ]
-    res_hist = evaluate_prospective_paired_shadow(hist_records, binding_receipt=ok, spec=spec)
+    res_hist = evaluate_prospective_paired_shadow(
+        hist_records, binding_receipt=ok, spec=spec, attestation_key=test_key
+    )
     assert res_hist["disposition"] == "PROSPECTIVE_HOLD_VIOLATION"
     assert "HISTORICAL_REPLAY_REJECTED_AS_PROSPECTIVE" in res_hist["blockers"]
     assert res_hist["distinct_prospective_events"] == 0
 
-    # Authentic prospective records paired via trusted ledger adapter pass for owner review
+    # Authentic prospective records paired via sealed trusted ledger adapter pass for owner review
     inc_caps, cha_caps, settlements = [], [], []
     for i in range(55):
         y = 1 if i % 2 == 0 else 0
@@ -143,23 +153,33 @@ def test_chunk2_ncaaf_artifact_binding_and_prospective_rejects_historical_replay
             "event_start_time_utc": ev_start.isoformat(),
             "target": y,
         })
-    reader = TrustedLedgerReader(
+    snap_mac = compute_ledger_snapshot_mac(
+        snapshot_hmac_key=snap_key,
         capture_pathway=TRUSTED_CAPTURE_PATHWAY,
         settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
-        read_incumbent_captures=lambda: inc_caps,
-        read_challenger_captures=lambda: cha_caps,
-        read_official_settlements=lambda: settlements,
+        incumbent_captures=inc_caps,
+        challenger_captures=cha_caps,
+        official_settlements=settlements,
+    )
+    reader = open_trusted_ledger_reader_from_authenticated_snapshot(
+        snapshot_hmac_key=snap_key,
+        snapshot_mac=snap_mac,
+        incumbent_captures=inc_caps,
+        challenger_captures=cha_caps,
+        official_settlements=settlements,
     )
     adapted = read_prospective_paired_records_from_trusted_ledger(
         reader,
         binding_receipt=ok,
         spec=spec,
+        attestation_key=test_key,
     )
     assert adapted["adapter_status"] == "PAIRED_READY"
     res_ok = evaluate_prospective_paired_shadow(
         adapted["paired_records"],
         binding_receipt=ok,
         spec=spec,
+        attestation_key=test_key,
     )
     assert res_ok["disposition"] == "PROSPECTIVE_ACCEPTED_FOR_OWNER_REVIEW"
     assert res_ok["production_shadow_activated"] is False

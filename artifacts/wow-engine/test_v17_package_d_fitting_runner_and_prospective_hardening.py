@@ -14,13 +14,18 @@ import json
 
 import pytest
 
+from research.wow_rvi_001 import rvi_package_c_prospective_validation as pv_mod
 from research.wow_rvi_001.rvi_package_c_prospective_validation import (
+    ATTESTATION_KEY_ENV_VAR,
     NCAAF_FROZEN_CHALLENGER_SPEC,
     TRUSTED_CAPTURE_PATHWAY,
     TRUSTED_SETTLEMENT_PATHWAY,
     TrustedLedgerReader,
+    _freeze_mapping,
     build_prospective_paired_records_from_ledger,
+    compute_ledger_snapshot_mac,
     evaluate_prospective_paired_shadow,
+    open_trusted_ledger_reader_from_authenticated_snapshot,
     read_prospective_paired_records_from_trusted_ledger,
     verify_frozen_artifact_binding,
 )
@@ -34,17 +39,22 @@ from research.wow_rvi_001.rvi_package_d_fitting_runner import (
 )
 
 
-def _frozen_fixture():
+TEST_ATTEST_KEY = b"wow-v17-test-prospective-key-32bytes"
+TEST_SNAP_KEY = b"wow-v17-test-snapshot-key-32bytes!!"
+
+
+def _frozen_fixture(monkeypatch):
     art = b'{"model":"NCAAF_CHA_fd6d1c07ff3e2eb2","weights":[0.42,-0.11]}'
     cal = b'{"calibrator":"NCAAF_CAL_a2cdbc92395c5e01","method":"IDENTITY_RAW_PROBABILITY_V1"}'
     corpus = b'{"corpus_id":"ncaaf_2026_frozen","rows":7850}'
-    spec = {
+    spec = _freeze_mapping({
         **NCAAF_FROZEN_CHALLENGER_SPEC,
         "historical_corpus_sha256": sha256(corpus).hexdigest(),
         "challenger_artifact_sha256": sha256(art).hexdigest(),
         "calibrator_sha256": sha256(cal).hexdigest(),
         "freeze_timestamp_utc": "2026-12-01T00:00:00+00:00",
-    }
+    })
+    monkeypatch.setattr(pv_mod, "NCAAF_FROZEN_CHALLENGER_SPEC", spec)
     receipt = verify_frozen_artifact_binding(
         artifact_bytes=art,
         expected_artifact_sha256=sha256(art).hexdigest(),
@@ -53,6 +63,7 @@ def _frozen_fixture():
         corpus_bytes=corpus,
         expected_corpus_sha256=sha256(corpus).hexdigest(),
         spec=spec,
+        attestation_key=TEST_ATTEST_KEY,
     )
     assert receipt["binding_verified"] is True
     return spec, receipt, art, cal, corpus
@@ -113,30 +124,40 @@ def _make_attested_records(
             mutate_stl(i, stl_row)
         cha_caps.append(cha_row)
         settlements.append(stl_row)
-    reader = TrustedLedgerReader(
+    snap_mac = compute_ledger_snapshot_mac(
+        snapshot_hmac_key=TEST_SNAP_KEY,
         capture_pathway=TRUSTED_CAPTURE_PATHWAY,
         settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
-        read_incumbent_captures=lambda: inc_caps,
-        read_challenger_captures=lambda: cha_caps,
-        read_official_settlements=lambda: settlements,
+        incumbent_captures=inc_caps,
+        challenger_captures=cha_caps,
+        official_settlements=settlements,
     )
-    adapted = read_prospective_paired_records_from_trusted_ledger(reader, binding_receipt=receipt, spec=spec)
+    reader = open_trusted_ledger_reader_from_authenticated_snapshot(
+        snapshot_hmac_key=TEST_SNAP_KEY,
+        snapshot_mac=snap_mac,
+        incumbent_captures=inc_caps,
+        challenger_captures=cha_caps,
+        official_settlements=settlements,
+    )
+    adapted = read_prospective_paired_records_from_trusted_ledger(
+        reader, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY
+    )
     assert adapted["adapter_status"] == "PAIRED_READY"
     return adapted["paired_records"]
 
 
-def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_settlement():
-    spec, receipt, *_ = _frozen_fixture()
+def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_settlement(monkeypatch):
+    spec, receipt, *_ = _frozen_fixture(monkeypatch)
     base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
     records = _make_attested_records(55, spec=spec, receipt=receipt, base=base)
 
     # Missing binding receipt -> HOLD
-    res_no_bind = evaluate_prospective_paired_shadow(records, binding_receipt=None, spec=spec)
+    res_no_bind = evaluate_prospective_paired_shadow(records, binding_receipt=None, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "VERIFIED_ARTIFACT_BINDING_REQUIRED" in res_no_bind["blockers"]
 
     # Tampered binding receipt -> HOLD
     tampered = {**receipt, "artifact_sha256": "f" * 64}
-    res_tamp = evaluate_prospective_paired_shadow(records, binding_receipt=tampered, spec=spec)
+    res_tamp = evaluate_prospective_paired_shadow(records, binding_receipt=tampered, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "BINDING_RECEIPT_TAMPERED" in res_tamp["blockers"]
 
     # Missing/non-strict-bool features_complete -> HOLD
@@ -147,7 +168,7 @@ def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_set
             cha.pop("features_complete")
 
     bad_fc = _make_attested_records(55, spec=spec, receipt=receipt, base=base, mutate_cha=_bad_fc_mut)
-    res_fc = evaluate_prospective_paired_shadow(bad_fc, binding_receipt=receipt, spec=spec)
+    res_fc = evaluate_prospective_paired_shadow(bad_fc, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "PROSPECTIVE_FEATURES_COMPLETE_NOT_STRICT_BOOL" in res_fc["blockers"]
 
     # Identical incumbent/challenger capture_id or missing settlement -> HOLD
@@ -162,13 +183,13 @@ def test_prospective_rejects_unattested_tampered_binding_and_unbound_capture_set
     bad_cap = _make_attested_records(
         55, spec=spec, receipt=receipt, base=base, mutate_cha=_bad_cap_mut, mutate_stl=_bad_stl_mut
     )
-    res_cap = evaluate_prospective_paired_shadow(bad_cap, binding_receipt=receipt, spec=spec)
+    res_cap = evaluate_prospective_paired_shadow(bad_cap, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "PROSPECTIVE_CAPTURE_ID_BINDING_INVALID" in res_cap["blockers"]
     assert "PROSPECTIVE_OFFICIAL_SETTLEMENT_UNBOUND" in res_cap["blockers"]
 
 
-def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejection():
-    spec, receipt, *_ = _frozen_fixture()
+def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejection(monkeypatch):
+    spec, receipt, *_ = _frozen_fixture(monkeypatch)
     base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
     records = _make_attested_records(52, spec=spec, receipt=receipt, base=base)
 
@@ -176,7 +197,7 @@ def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejecti
     pre = _make_attested_records(
         1, spec=spec, receipt=receipt, base=datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc), id_prefix="NCAAF_PRE"
     )
-    res_pre = evaluate_prospective_paired_shadow(records + pre, binding_receipt=receipt, spec=spec)
+    res_pre = evaluate_prospective_paired_shadow(records + pre, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "PRE_FREEZE_RECORD_REJECTED" in res_pre["blockers"]
     assert res_pre["pre_freeze_rejected"] == 1
 
@@ -184,12 +205,12 @@ def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejecti
     late = _make_attested_records(
         1, spec=spec, receipt=receipt, base=datetime(2027, 2, 15, 12, 0, tzinfo=timezone.utc), id_prefix="NCAAF_LATE"
     )
-    res_late = evaluate_prospective_paired_shadow(records + late, binding_receipt=receipt, spec=spec)
+    res_late = evaluate_prospective_paired_shadow(records + late, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "EVALUATION_WINDOW_EXCEEDED" in res_late["blockers"]
     assert res_late["window_exceeded"] == 1
 
     # Exact duplicate row is deduplicated (does NOT inflate distinct_prospective_events)
-    res_dup = evaluate_prospective_paired_shadow(records + [dict(records[0])], binding_receipt=receipt, spec=spec)
+    res_dup = evaluate_prospective_paired_shadow(records + [dict(records[0])], binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert res_dup["distinct_prospective_events"] == 52
     assert res_dup["duplicate_event_rows_deduped"] == 1
     assert res_dup["disposition"] == "PROSPECTIVE_ACCEPTED_FOR_OWNER_REVIEW"
@@ -199,34 +220,36 @@ def test_prospective_enforces_freeze_45d_window_and_event_dedup_conflict_rejecti
         1, spec=spec, receipt=receipt, base=base, id_prefix="NCAAF_E",
         mutate_stl=lambda _i, stl: stl.__setitem__("target", 1 - stl["target"]),
     )
-    res_conf = evaluate_prospective_paired_shadow(records + conflict, binding_receipt=receipt, spec=spec)
+    res_conf = evaluate_prospective_paired_shadow(records + conflict, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY)
     assert "PROSPECTIVE_DUPLICATE_EVENT_CONFLICT" in res_conf["blockers"]
     assert res_conf["conflicting_event_rows"] == 1
 
 
-def test_ledger_adapter_rejects_untrusted_pathway_and_historical_rows():
-    spec, receipt, *_ = _frozen_fixture()
-    reader = TrustedLedgerReader(
+def test_ledger_adapter_rejects_untrusted_pathway_and_historical_rows(monkeypatch):
+    spec, receipt, *_ = _frozen_fixture(monkeypatch)
+    inc = [{"source_pathway": "public.untrusted_table", "event_id": "E1"}]
+    cha = [{"source_pathway": TRUSTED_CAPTURE_PATHWAY, "historical_reconstruction": True, "event_id": "E1"}]
+    stl = [{"source_pathway": TRUSTED_SETTLEMENT_PATHWAY, "event_id": "E1"}]
+    snap_mac = compute_ledger_snapshot_mac(
+        snapshot_hmac_key=TEST_SNAP_KEY,
         capture_pathway=TRUSTED_CAPTURE_PATHWAY,
         settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
-        read_incumbent_captures=lambda: [{
-            "source_pathway": "public.untrusted_table",
-            "event_id": "E1",
-        }],
-        read_challenger_captures=lambda: [{
-            "source_pathway": TRUSTED_CAPTURE_PATHWAY,
-            "historical_reconstruction": True,
-            "event_id": "E1",
-        }],
-        read_official_settlements=lambda: [{
-            "source_pathway": TRUSTED_SETTLEMENT_PATHWAY,
-            "event_id": "E1",
-        }],
+        incumbent_captures=inc,
+        challenger_captures=cha,
+        official_settlements=stl,
+    )
+    reader = open_trusted_ledger_reader_from_authenticated_snapshot(
+        snapshot_hmac_key=TEST_SNAP_KEY,
+        snapshot_mac=snap_mac,
+        incumbent_captures=inc,
+        challenger_captures=cha,
+        official_settlements=stl,
     )
     adapted = read_prospective_paired_records_from_trusted_ledger(
         reader,
         binding_receipt=receipt,
         spec=spec,
+        attestation_key=TEST_ATTEST_KEY,
     )
     assert adapted["adapter_status"] == "ADAPTER_HOLD"
     assert "UNTRUSTED_INCUMBENT_CAPTURE_PATHWAY" in adapted["blockers"]
@@ -250,7 +273,13 @@ def test_chunk4_fitting_runner_idempotent_resume_and_no_silent_retry(tmp_path):
             calls[lane] += 1
             if lane == "NHL" and fail_nhl["should_fail"]:
                 raise RuntimeError("simulated downstream NHL failure")
-            return {"artifact_id": f"{lane}_ART_1", "artifact_sha256": "a" * 64, "metrics": {"brier": 0.21}}
+            return {
+                "artifact_id": f"{lane}_ART_1",
+                "artifact_payload": {"lane": lane, "weights": [0.25, -0.15]},
+                "calibrator_id": f"{lane}_CAL_1",
+                "calibrator_payload": {"method": "IDENTITY_RAW_PROBABILITY_V1"},
+                "metrics": {"brier": 0.21},
+            }
         return LaneFitRequest(
             lane=lane,
             corpus_sha256="b" * 64,
@@ -498,14 +527,14 @@ def test_review_7824766275_pre_invocation_reservation_crash_recovery_and_concurr
     assert conc_calls["n"] == 0
 
 
-def test_review_7824766275_prospective_mandatory_digests_keyed_receipt_and_no_override():
+def test_review_7824766275_prospective_mandatory_digests_keyed_receipt_and_no_override(monkeypatch):
     # 1. Default frozen spec MUST have mandatory challenger & calibrator digests and be immutable
     assert len(NCAAF_FROZEN_CHALLENGER_SPEC["challenger_artifact_sha256"]) == 64
     assert len(NCAAF_FROZEN_CHALLENGER_SPEC["calibrator_sha256"]) == 64
     with pytest.raises(TypeError):
         NCAAF_FROZEN_CHALLENGER_SPEC["freeze_timestamp_utc"] = "2020-01-01T00:00:00+00:00"  # type: ignore[index]
 
-    # 2. Spec missing challenger/calibrator digests MUST fail closed
+    # 2. Caller-supplied custom spec override MUST fail closed with UNTRUSTED_SPEC_OVERRIDE_REJECTED
     spec_missing = {
         k: v for k, v in NCAAF_FROZEN_CHALLENGER_SPEC.items()
         if k not in ("challenger_artifact_sha256", "calibrator_sha256")
@@ -518,13 +547,13 @@ def test_review_7824766275_prospective_mandatory_digests_keyed_receipt_and_no_ov
         corpus_bytes=b"x",
         expected_corpus_sha256=NCAAF_FROZEN_CHALLENGER_SPEC["historical_corpus_sha256"],
         spec=spec_missing,
+        attestation_key=TEST_ATTEST_KEY,
     )
     assert bad_spec["binding_verified"] is False
-    assert "SPEC_CHALLENGER_DIGEST_MISSING" in bad_spec["blockers"]
-    assert "SPEC_CALIBRATOR_DIGEST_MISSING" in bad_spec["blockers"]
+    assert "UNTRUSTED_SPEC_OVERRIDE_REJECTED" in bad_spec["blockers"]
 
     # 3. Caller-forged unkeyed binding receipt and caller-asserted ledger_source_attested MUST fail
-    spec, receipt, *_ = _frozen_fixture()
+    spec, receipt, *_ = _frozen_fixture(monkeypatch)
     forged_receipt = {k: v for k, v in receipt.items() if k != "binding_attestation_hmac"}
     forged_receipt["binding_attestation_hmac"] = "a" * 64
     base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
@@ -552,13 +581,147 @@ def test_review_7824766275_prospective_mandatory_digests_keyed_receipt_and_no_ov
         "target": 1,
         "features_complete": True,
     }
-    res_forged = evaluate_prospective_paired_shadow([raw_caller_record], binding_receipt=forged_receipt, spec=spec)
+    res_forged = evaluate_prospective_paired_shadow(
+        [raw_caller_record], binding_receipt=forged_receipt, spec=spec, attestation_key=TEST_ATTEST_KEY
+    )
     assert "BINDING_RECEIPT_ATTESTATION_INVALID" in res_forged["blockers"]
     assert "UNATTESTED_PROSPECTIVE_SOURCE" in res_forged["blockers"]
 
     # 4. Acceptance-time freeze_timestamp_utc override is removed
     with pytest.raises(TypeError):
-        evaluate_prospective_paired_shadow([], binding_receipt=receipt, spec=spec, freeze_timestamp_utc="2020-01-01T00:00:00Z")  # type: ignore[call-arg]
+        evaluate_prospective_paired_shadow(
+            [], binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY,
+            freeze_timestamp_utc="2020-01-01T00:00:00Z"  # type: ignore[call-arg]
+        )
+
+
+def test_package_g_hold_7825792454_unsealed_reader_custom_spec_and_cross_restart_attestation(monkeypatch):
+    spec, receipt, art, cal, corpus = _frozen_fixture(monkeypatch)
+
+    # 1. Directly constructed unsealed TrustedLedgerReader with caller callbacks MUST fail closed
+    unsealed = TrustedLedgerReader(
+        capture_pathway=TRUSTED_CAPTURE_PATHWAY,
+        settlement_pathway=TRUSTED_SETTLEMENT_PATHWAY,
+        read_incumbent_captures=lambda: [],
+        read_challenger_captures=lambda: [],
+        read_official_settlements=lambda: [],
+    )
+    res_unsealed = read_prospective_paired_records_from_trusted_ledger(
+        unsealed, binding_receipt=receipt, spec=spec, attestation_key=TEST_ATTEST_KEY
+    )
+    assert res_unsealed["adapter_status"] == "ADAPTER_HOLD"
+    assert "TRUSTED_LEDGER_READER_UNSEALED" in res_unsealed["blockers"]
+
+    # 2. Custom replacement spec with weaker protocol thresholds MUST fail closed
+    weak_spec = {
+        **spec,
+        "predeclared_protocol": {**spec["predeclared_protocol"], "min_prospective_events": 1},
+    }
+    res_weak = evaluate_prospective_paired_shadow(
+        [], binding_receipt=receipt, spec=weak_spec, attestation_key=TEST_ATTEST_KEY
+    )
+    assert "UNTRUSTED_SPEC_OVERRIDE_REJECTED" in res_weak["blockers"]
+
+    # 3. Missing durable protected attestation key fails closed
+    monkeypatch.delenv(ATTESTATION_KEY_ENV_VAR, raising=False)
+    no_key = verify_frozen_artifact_binding(
+        artifact_bytes=art,
+        expected_artifact_sha256=sha256(art).hexdigest(),
+        calibrator_bytes=cal,
+        expected_calibrator_sha256=sha256(cal).hexdigest(),
+        corpus_bytes=corpus,
+        expected_corpus_sha256=sha256(corpus).hexdigest(),
+        spec=spec,
+    )
+    assert no_key["binding_verified"] is False
+    assert "PROSPECTIVE_ATTESTATION_KEY_MISSING" in no_key["blockers"]
+
+    # 4. Cross-process restart durability via protected env key
+    monkeypatch.setenv(ATTESTATION_KEY_ENV_VAR, TEST_ATTEST_KEY.decode("utf-8"))
+    base = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
+    records = _make_attested_records(52, spec=spec, receipt=receipt, base=base)
+    res_restart = evaluate_prospective_paired_shadow(records, binding_receipt=receipt, spec=spec)
+    assert res_restart["disposition"] == "PROSPECTIVE_ACCEPTED_FOR_OWNER_REVIEW"
+
+
+def test_package_g_mandatory_artifact_and_calibrator_serialization_and_corruption_block(tmp_path):
+    # 1. Missing calibrator payload emits typed FAILED_ARTIFACT_PERSISTENCE without retry or extra budget
+    calls = {"n": 0}
+    def _runner_missing_cal():
+        calls["n"] += 1
+        return {
+            "artifact_id": "NBA_ART_1",
+            "artifact_payload": {"weights": [0.1, 0.2]},
+            "metrics": {"brier": 0.21},
+        }
+
+    req = LaneFitRequest(
+        lane="NBA",
+        corpus_sha256="b" * 64,
+        spec_sha256="c" * 64,
+        trainer_owner="v17.binary_candidate_lifecycle.train_binary_candidate",
+        runner=_runner_missing_cal,
+    )
+    budget = FittingBudgetSpec(
+        run_id="PKG_G_SER_001",
+        authorized_lanes=("NBA",),
+        max_total_invocations=1,
+        max_invocations_per_lane=1,
+        owner_authorization_receipt="OWNER_AUTH_G",
+        fitting_authorized=True,
+    )
+    r1 = execute_idempotent_fitting_run([req], budget=budget, receipt_dir=tmp_path)
+    assert calls["n"] == 1
+    assert r1["lane_results"]["NBA"]["status"] == "FAILED_ARTIFACT_PERSISTENCE"
+    assert r1["lane_results"]["NBA"]["failure_code"] == "CALIBRATOR_PAYLOAD_MISSING"
+    assert r1["lane_results"]["NBA"]["payloads_persisted_verified"] is False
+    assert r1["total_invocations_consumed"] == 1
+
+    # Re-running does NOT automatically retry or consume another invocation
+    r2 = execute_idempotent_fitting_run([req], budget=budget, receipt_dir=tmp_path)
+    assert calls["n"] == 1
+    assert r2["lane_results"]["NBA"]["status"] == "BLOCKED_LANE_BUDGET_EXHAUSTED"
+
+    # 2. Successful persistence writes verified bytes; deleting persisted artifact blocks resume
+    ok_calls = {"n": 0}
+    def _runner_ok():
+        ok_calls["n"] += 1
+        return {
+            "artifact_id": "NHL_ART_1",
+            "artifact_payload": {"weights": [0.3, -0.2]},
+            "calibrator_id": "NHL_CAL_1",
+            "calibrator_payload": {"method": "EMPIRICAL_WILSON_BINS_V1", "bins": []},
+            "metrics": {"brier": 0.22},
+        }
+    req_ok = LaneFitRequest(
+        lane="NHL",
+        corpus_sha256="d" * 64,
+        spec_sha256="e" * 64,
+        trainer_owner="v17.binary_candidate_lifecycle.train_binary_candidate",
+        runner=_runner_ok,
+    )
+    budget_ok = FittingBudgetSpec(
+        run_id="PKG_G_SER_002",
+        authorized_lanes=("NHL",),
+        max_total_invocations=1,
+        max_invocations_per_lane=1,
+        owner_authorization_receipt="OWNER_AUTH_G2",
+        fitting_authorized=True,
+    )
+    res_ok = execute_idempotent_fitting_run([req_ok], budget=budget_ok, receipt_dir=tmp_path)
+    assert res_ok["lane_results"]["NHL"]["status"] == "COMPLETED"
+    assert res_ok["lane_results"]["NHL"]["payloads_persisted_verified"] is True
+    art_path = res_ok["lane_results"]["NHL"]["artifact_path"]
+    cal_path = res_ok["lane_results"]["NHL"]["calibrator_path"]
+    assert sha256(open(art_path, "rb").read()).hexdigest() == res_ok["lane_results"]["NHL"]["artifact_sha256"]
+    assert sha256(open(cal_path, "rb").read()).hexdigest() == res_ok["lane_results"]["NHL"]["calibrator_sha256"]
+
+    # Corrupt persisted artifact on disk -> resume MUST fail closed with zero trainer invocations
+    open(art_path, "wb").write(b"corrupted-bytes")
+    res_corrupt = execute_idempotent_fitting_run([req_ok], budget=budget_ok, receipt_dir=tmp_path)
+    assert ok_calls["n"] == 1
+    assert res_corrupt["lane_results"]["NHL"]["status"] == "BLOCKED_ARTIFACT_PAYLOAD_MISSING_OR_CORRUPTED"
+    assert res_corrupt["lane_results"]["NHL"]["artifact_verified"] is False
 
 
 def test_review_7824766275_nfl_resolver_same_snapshot_hex_finite_chronology_and_metadata():

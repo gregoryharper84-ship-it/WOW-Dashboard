@@ -179,6 +179,84 @@ def _create_exclusive_reservation(
     return record, None
 
 
+def _artifact_payload_path(receipt_dir: Path, run_id: str, lane: str) -> Path:
+    return receipt_dir / "artifacts" / f"{_safe_filename(run_id)}__{_safe_filename(lane)}.artifact.bin"
+
+
+def _calibrator_payload_path(receipt_dir: Path, run_id: str, lane: str) -> Path:
+    return receipt_dir / "artifacts" / f"{_safe_filename(run_id)}__{_safe_filename(lane)}.calibrator.bin"
+
+
+def _extract_required_payload_bytes(
+    outcome: Mapping[str, Any],
+    *,
+    bytes_key: str,
+    payload_key: str,
+    expected_sha_key: str,
+    missing_code: str,
+    ambiguous_code: str,
+    mismatch_code: str,
+) -> tuple[bytes, str]:
+    raw_bytes = outcome.get(bytes_key)
+    raw_payload = outcome.get(payload_key)
+    if raw_bytes is not None and raw_payload is not None:
+        raise ValueError(ambiguous_code)
+    if raw_bytes is not None:
+        if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
+            raise ValueError(missing_code)
+        serialized = bytes(raw_bytes)
+    elif raw_payload is not None:
+        if not isinstance(raw_payload, Mapping) or len(raw_payload) == 0:
+            raise ValueError(missing_code)
+        serialized = json.dumps(
+            dict(raw_payload), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    else:
+        raise ValueError(missing_code)
+    actual_sha = sha256(serialized).hexdigest()
+    expected_sha = outcome.get(expected_sha_key)
+    if expected_sha is not None:
+        if not isinstance(expected_sha, str) or expected_sha.strip().lower() != actual_sha:
+            raise ValueError(mismatch_code)
+    return serialized, actual_sha
+
+
+def _persist_and_verify_payload_atomic(path: Path, raw_bytes: bytes, expected_sha256: str) -> tuple[str, int]:
+    """Atomically write payload bytes to disk, fsync, rename, and read back to verify SHA-256."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    fd = os.open(str(tmp), os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, raw_bytes)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    # Mandatory read-back verification before marking persisted
+    readback = path.read_bytes()
+    if len(readback) == 0 or len(readback) != len(raw_bytes):
+        raise OSError("PAYLOAD_READBACK_LENGTH_MISMATCH")
+    actual_sha = sha256(readback).hexdigest()
+    if actual_sha != expected_sha256:
+        raise OSError("PAYLOAD_READBACK_SHA256_MISMATCH")
+    return str(path), len(readback)
+
+
+def _verify_persisted_payload_file(path_str: Any, expected_sha256: Any) -> bool:
+    if not isinstance(path_str, str) or not path_str.strip():
+        return False
+    if not isinstance(expected_sha256, str) or len(expected_sha256.strip()) != 64:
+        return False
+    p = Path(path_str)
+    if not p.exists() or not p.is_file():
+        return False
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return False
+    return len(raw) > 0 and sha256(raw).hexdigest() == expected_sha256.strip().lower()
+
+
 def _write_receipt_atomic(path: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {k: v for k, v in payload.items() if k != "receipt_sha256"}
@@ -393,6 +471,28 @@ def execute_idempotent_fitting_run(
 
             if prior is not None and prior.get("status") == "COMPLETED":
                 if prior.get("invocation_key") == inv_key:
+                    art_ok = _verify_persisted_payload_file(
+                        prior.get("artifact_path"), prior.get("artifact_sha256")
+                    )
+                    cal_ok = _verify_persisted_payload_file(
+                        prior.get("calibrator_path"), prior.get("calibrator_sha256")
+                    )
+                    if not (prior.get("payloads_persisted_verified") is True and art_ok and cal_ok):
+                        lane_results[req.lane] = {
+                            "lane": req.lane,
+                            "status": "BLOCKED_ARTIFACT_PAYLOAD_MISSING_OR_CORRUPTED",
+                            "invoked": False,
+                            "attempt_count": prior_attempts,
+                            "artifact_verified": art_ok,
+                            "calibrator_verified": cal_ok,
+                            "can_execute": False,
+                            "probability_publishable": False,
+                            "promotion_authorized": False,
+                        }
+                        if stop_on_failure:
+                            failed_lane = req.lane
+                            break
+                        continue
                     lane_results[req.lane] = {
                         **prior,
                         "status": "SKIPPED_ALREADY_COMPLETED",
@@ -516,6 +616,73 @@ def execute_idempotent_fitting_run(
                     break
                 continue
 
+            try:
+                art_bytes, art_sha = _extract_required_payload_bytes(
+                    outcome,
+                    bytes_key="artifact_bytes",
+                    payload_key="artifact_payload",
+                    expected_sha_key="artifact_sha256",
+                    missing_code="FITTED_ARTIFACT_PAYLOAD_MISSING",
+                    ambiguous_code="FITTED_ARTIFACT_PAYLOAD_AMBIGUOUS",
+                    mismatch_code="FITTED_ARTIFACT_SHA256_MISMATCH",
+                )
+                cal_bytes, cal_sha = _extract_required_payload_bytes(
+                    outcome,
+                    bytes_key="calibrator_bytes",
+                    payload_key="calibrator_payload",
+                    expected_sha_key="calibrator_sha256",
+                    missing_code="CALIBRATOR_PAYLOAD_MISSING",
+                    ambiguous_code="CALIBRATOR_PAYLOAD_AMBIGUOUS",
+                    mismatch_code="CALIBRATOR_SHA256_MISMATCH",
+                )
+                art_path, art_len = _persist_and_verify_payload_atomic(
+                    _artifact_payload_path(rdir, budget.run_id, req.lane),
+                    art_bytes,
+                    art_sha,
+                )
+                cal_path, cal_len = _persist_and_verify_payload_atomic(
+                    _calibrator_payload_path(rdir, budget.run_id, req.lane),
+                    cal_bytes,
+                    cal_sha,
+                )
+            except Exception as exc:  # noqa: BLE001 - durable typed failure receipt without retry
+                failure_code = str(exc) if isinstance(exc, ValueError) else "ARTIFACT_PERSISTENCE_IO_FAILED"
+                rec = _write_receipt_atomic(
+                    rpath,
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "run_id": budget.run_id,
+                        "lane": req.lane,
+                        "invocation_key": inv_key,
+                        "reservation_sha256": reservation["reservation_sha256"],
+                        "trainer_owner": req.trainer_owner,
+                        "corpus_sha256": req.corpus_sha256,
+                        "spec_sha256": req.spec_sha256,
+                        "owner_authorization_receipt": budget.owner_authorization_receipt,
+                        "status": "FAILED_ARTIFACT_PERSISTENCE",
+                        "failure_code": failure_code,
+                        "attempt_count": next_attempt,
+                        "started_at_utc": started_at,
+                        "finished_at_utc": _utc_now(),
+                        "artifact_id": outcome.get("artifact_id"),
+                        "payloads_persisted_verified": False,
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc)[:500],
+                        "can_execute": False,
+                        "probability_publishable": False,
+                        "automatic_promotion": False,
+                        "promotion_authorized": False,
+                        "DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS": True,
+                        "terminal_authority": TERMINAL_AUTHORITY,
+                    },
+                )
+                existing_by_lane[req.lane] = rec
+                lane_results[req.lane] = {**rec, "invoked": True}
+                failed_lane = req.lane
+                if stop_on_failure:
+                    break
+                continue
+
             rec = _write_receipt_atomic(
                 rpath,
                 {
@@ -533,7 +700,14 @@ def execute_idempotent_fitting_run(
                     "started_at_utc": started_at,
                     "finished_at_utc": _utc_now(),
                     "artifact_id": outcome.get("artifact_id"),
-                    "artifact_sha256": outcome.get("artifact_sha256"),
+                    "artifact_sha256": art_sha,
+                    "artifact_path": art_path,
+                    "artifact_bytes_len": art_len,
+                    "calibrator_id": outcome.get("calibrator_id"),
+                    "calibrator_sha256": cal_sha,
+                    "calibrator_path": cal_path,
+                    "calibrator_bytes_len": cal_len,
+                    "payloads_persisted_verified": True,
                     "metrics": outcome.get("metrics"),
                     "can_execute": False,
                     "probability_publishable": False,
@@ -547,7 +721,7 @@ def execute_idempotent_fitting_run(
             lane_results[req.lane] = {**rec, "invoked": True}
 
         statuses = [v["status"] for v in lane_results.values()]
-        if failed_lane is not None or "FAILED" in statuses:
+        if failed_lane is not None or any(s.startswith("FAILED") for s in statuses):
             overall_status = "PARTIAL_FAILED_SAFE_TO_RESUME"
         elif any(s.startswith("BLOCKED_") for s in statuses):
             overall_status = "COMPLETED_WITH_BLOCKED_LANES"
