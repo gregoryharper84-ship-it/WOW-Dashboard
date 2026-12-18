@@ -20,7 +20,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | Code | Owning lane/stage | Meaning | Rank eligible? |
 |---|---|---|---:|
 | `SOURCE_CAPTURE_PAYLOAD_INVALID` | NBA/NCAAB server-clock source capture attestation | Malformed feature serialization or audit mapping; recovery class: SOURCE_SNAPSHOT_RECONCILIATION. Reject before database access; clear stale attestation identifiers and keep all authority flags false. | No |
-| `TARGETED_PR_SYNC_INELIGIBLE` | Engineering keep-current targeted path | Requested PR fails identity, same-repository/main, open/non-draft, eligibility or App auto-merge guard; stops without further mutation. | No |
+| `TARGETED_PR_SYNC_INELIGIBLE` | Engineering keep-current targeted path | Requested PR fails identity, same-repository/main, open state, eligibility or App auto-merge guard; a draft is eligible only on the explicit owner-authorized exact-head sync-only lane and must stay a draft. Stops without further mutation. | No |
 | `BRANCH_SYNC_TIMEOUT` | Engineering keep-current targeted path | Accepted asynchronous update did not produce a changed head with verified current-main ancestry within the bounded polling window. No success or automatic retry claimed. | No |
 | `BRANCH_SYNC_HTTP_ERROR` | Engineering keep-current targeted path | API or transport failure with stage and actual HTTP status when available; 409/422 alone do not prove a merge conflict. | No |
 | `PR_UPDATE_CONFLICT` | Engineering keep-current | Confirmed dirty mergeability on the targeted PR; preserve the PR and stop. Legacy broad-sweep classification is outside this prerequisite repair. | No |
@@ -492,6 +492,11 @@ Codes below belong solely to the engineering GitHub-to-Cursor control plane. Non
 | `CURSOR_GITHUB_AUTH_MISSING`, `CURSOR_GITHUB_PR_HTTP_<status>` | GitHub PR evidence | Missing GitHub credential or PR REST error; no authoritative head validation |
 | `CURSOR_GITHUB_PR_RESPONSE_INVALID`, `CURSOR_GITHUB_INCIDENT_RESPONSE_INVALID`, `CURSOR_CURRENT_MAIN_UNVERIFIED` | GitHub identity evidence | Required same-repository PR, incident, or current-main response is malformed |
 | `CURSOR_API_KEY_MISSING`, `CURSOR_AUTH_OR_ACCESS_DENIED` | Cursor credential gate | No Cursor API key or failed provider authentication/permissions |
+| `CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED` | Cursor credential preflight | Credential identity response does not establish user or service-account key type |
+| `CURSOR_REPOSITORY_INVENTORY_UNVERIFIED` | Cursor credential preflight | Connected repository list is malformed or incomplete; no create or writer reservation |
+| `CURSOR_REPOSITORY_NOT_ENTITLED` | Cursor credential preflight | Complete user-key repository inventory does not contain the exact target repository |
+| `CURSOR_SERVICE_ACCOUNT_ENTITLEMENT_UNVERIFIED` | Cursor credential preflight | Service-account repository inventory cannot establish entitlement; absence is not a denial |
+| `CURSOR_PREFLIGHT_LAUNCH_INPUTS_NOT_ALLOWED` | Cursor credential preflight | Launch arguments supplied to read-only entitlement mode; no provider call |
 | `CURSOR_BILLING_OR_RATE_LIMIT_BLOCKED` | Cursor spending/rate control | Cursor rejects with HTTP 402/429; no claim of started agent |
 | `CURSOR_AUTOMATIC_INCIDENT_ID_MISSING`, `CURSOR_AUTOMATIC_INCIDENT_NOT_OPEN` | trusted PR-label admission | No canonical linked incident or linked GitHub incident is not open |
 | `CURSOR_GLOBAL_AGENT_INVENTORY_UNVERIFIED`, `CURSOR_GLOBAL_ACTIVE_AGENT_EXISTS` | account-wide cost/concurrency gate | Cursor account inventory is incomplete or another agent is active |
@@ -499,7 +504,9 @@ Codes below belong solely to the engineering GitHub-to-Cursor control plane. Non
 | `CURSOR_ACTIVE_PR_AGENT_EXISTS` | Cursor single-PR admission | An active Cloud Agent is already associated with that PR |
 | `CURSOR_DUPLICATE_DISPATCH_SUPPRESSED` | Cursor idempotent create | Server reports `agent_id_conflict` on deterministic agent ID |
 | `CURSOR_API_CONFLICT_UNRESOLVED`, `CURSOR_API_HTTP_<status>` | Cursor create / API | Unclassified 409 or other HTTP error; fail closed |
-| `CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS` | Cursor API preflight | Provider rejects request, target repository or configuration |
+| `CURSOR_REQUEST_VALIDATION_FAILED` | Cursor API HTTP 400 | Provider returns documented structured validation error; correct the request before retry |
+| `CURSOR_PROVIDER_REPOSITORY_ACCESS_DENIED` | Cursor API HTTP 400 | Provider returns documented structured repository-access error; verify repository entitlement/configuration |
+| `CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS` | Cursor API HTTP 400 | Provider error is missing, unknown, malformed or ambiguous; no definitive attribution and no automatic retry |
 | `CURSOR_NETWORK_OR_RESPONSE_UNVERIFIED`, `CURSOR_API_RESPONSE_INVALID` | Remote evidence | Network, timeout, unparsable or non-object response |
 | `CURSOR_DISPATCH_RECEIPT_UNVERIFIED` | Cursor enqueue confirmation | Create did not return matching agent ID and run ID |
 | `CURSOR_CREATE_FAILED_NO_AGENT_PROVEN` | failed-launch reconciliation | Authenticated read-only probe (`GET /v1/agents/{id}` HTTP 404 plus complete archived global and PR inventories) proves no Cursor agent was created after a failed create attempt (catalog version `2026-10-31.2`; consumer parsers updated in lock-step in `engineering_remote_writer_release.py` and `cursor_terminal_status_receipt.py`) |
@@ -509,6 +516,8 @@ Codes below belong solely to the engineering GitHub-to-Cursor control plane. Non
 Positive research-only state: `CURSOR_AGENT_ENQUEUED` means Cursor accepted a create request and returned a valid agent/run receipt, **not** started code execution, merged changes, or independently verified production. Receipts keep `TASK_DISPATCHED`, `CURSOR_AGENT_STARTED`, `CODE_VERIFIED`, and `PRODUCTION_VERIFIED` as separate evidence states. These statuses do not override `V17_TERMINAL_REDUCER`. `can_execute=false` remains invariant.
 
 Every Cursor create first persists a held reservation to the shared #1138 writer ledger while holding the existing implementation-single-writer Actions concurrency group. Provider workers recheck that ledger after acquiring the same group. The hold remains until remote termination and independent review are verified; ambiguous dispatches do not release it.
+
+The owner-only `cursor_verification_pilot=entitlement` mode uses the same handoff key for read-only identity and repository inventory checks without running provider control, reserving a writer or starting a Cloud Agent. `CURSOR_REPOSITORY_ENTITLEMENT_VERIFIED` establishes that the exact repository appears in a complete user-key inventory, not that all create/write permissions, costs, or production readiness have been verified. A service-account inventory may legitimately be empty; require separately established repository access before any launch. #2008 prevention: do not infer repository denial from an unstructured HTTP 400 or retry it blindly; use the bounded typed evidence and retain reconciliation requirements for any attempted create.
 
 
 ### Universal Intelligence paired research replay statuses — research only (#2059)
@@ -810,7 +819,24 @@ Reported as `forward_capture_status` beside the bridge's own failure, which is u
 | `FORWARD_CAPTURE_HISTORY_STALE` | Either team has played since the capture, so its features are out of date. | AWAIT_NEXT_CAPTURE | No |
 | `FORWARD_CAPTURE_PROBABILITIES_INVALID` | Stored probabilities are missing, out of domain or not normalized. | SOURCE_PROVENANCE_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_UNAVAILABLE` | The reviewed lower-bound calibrator is not ACTIVE or the capture carries no bound. | AWAIT_NEXT_CAPTURE | No |
+| `FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY` | The frozen bin bound is above the forecast's own probability. The probability stays visible; only the bound is withheld (`lower_bound_status=WITHHELD_EXCEEDS_PROBABILITY`). | CALIBRATION_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_MISMATCH` | Stored selected side or lower bound does not reproduce from the reviewed bins. | SOURCE_PROVENANCE_REVIEW | No |
+
+## NCAAB certificate reader (#433)
+
+Reported as `certificate_status` on every served NCAAB forecast, and added to `blockers` unless the answer is simply that no certificate exists. None of these codes hides, changes or publishes the stored forecast. Every row keeps `probability_publishable=false`, `rank_eligible=false` and `can_execute=false`.
+
+| Typed code | Condition | Recovery class | Rank eligible? |
+| --- | --- | --- | --- |
+| `TEAM_EVENT_SPECIALIST_CERTIFICATION_READY` | The certificate matches this exact artifact, calibrator and input contract. Sets `model_probability_publishable`; the row is `MODEL_QUALIFIED_HOLD` until the final gates run. | FINAL_GATES | No |
+| `TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED` | No active, publishable certificate. The normal state today. | INDEPENDENT_CERTIFICATION | No |
+| `TEAM_EVENT_SPECIALIST_CERTIFICATION_REVOKED` | The newest certificate is revoked. Applies at once; only the no-certificate answer is cached. | INDEPENDENT_CERTIFICATION | No |
+| `NCAAB_CERTIFICATE_IDENTITY_MISMATCH` | The certificate names another scope, specialist, model, artifact, feature schema, input contract or calibrator. See `certificate_mismatched_fields`. | SOURCE_PROVENANCE_REVIEW | No |
+| `NCAAB_CERTIFICATE_NOT_YET_EFFECTIVE` | `certified_at` is in the future. | SOURCE_PROVENANCE_REVIEW | No |
+| `NCAAB_CERTIFIED_PACKAGE_INVALID` | The certificate is valid but this game's package fails the shared rules. `CALIBRATED_PROBABILITY_BOUNDS_INVALID` means the probability is outside its reviewed range; the range is never widened to fit. | AWAIT_NEXT_CAPTURE, or Class C calibration review | No |
+| `NCAAB_CERTIFICATE_READ_FAILED` | Unexpected reader exception; error type logged only. | TOOLING | No |
+
+Codes from the shared certificate contract (`TEAM_EVENT_CERTIFICATION_*`, `TEAM_EVENT_INDEPENDENT_VERIFICATION_NOT_PASS`, `TEAM_EVENT_SPECIALIST_NOT_CERTIFIED`) and the frozen candidate read (`FORWARD_EVIDENCE_FROZEN_CANDIDATE_*`) pass through unchanged.
 
 ## Forward grade chronology audit (#3103, proposed)
 

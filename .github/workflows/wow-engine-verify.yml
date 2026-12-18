@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: wow-engine-verify-${{ github.event_name }}-${{ github.ref }}
@@ -35,7 +36,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -48,7 +52,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 6379:6379
         options: >-
@@ -57,7 +64,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       postgrest:
-        image: postgrest/postgrest:v12.2.3
+        image: ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401
         env:
           PGRST_DB_URI: postgres://wow_agent_ci:wow_agent_ci@postgres:5432/wow_agent_ci
           PGRST_DB_SCHEMAS: public
@@ -110,7 +117,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -123,7 +133,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 6379:6379
         options: >-
@@ -132,7 +145,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       postgrest:
-        image: postgrest/postgrest:v12.2.3
+        image: ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401
         env:
           PGRST_DB_URI: postgres://wow_agent_ci:wow_agent_ci@postgres:5432/wow_agent_ci
           PGRST_DB_SCHEMAS: public
@@ -373,7 +386,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -478,7 +494,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -565,7 +584,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci

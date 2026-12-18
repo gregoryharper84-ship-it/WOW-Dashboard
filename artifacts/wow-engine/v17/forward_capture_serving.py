@@ -9,8 +9,9 @@ existed still ended as ``MODEL_INPUTS_INSUFFICIENT`` / ``MODEL_UNAVAILABLE``.
 This module only reads. It computes no probability, fits nothing and changes no
 threshold. It returns the stored forecast when event, ordered teams, start time,
 artifact, chronology, history freshness and lower bound all check out, and a
-typed ``ForwardCaptureUnavailable`` otherwise. Every returned row is uncertified:
-``probability_publishable``, ``rank_eligible`` and ``can_execute`` stay false.
+typed ``ForwardCaptureUnavailable`` otherwise. ``probability_publishable``,
+``rank_eligible`` and ``can_execute`` stay false on every returned row, including
+an NCAAB row whose certificate ``v17.ncaab_certificate_reader`` has verified.
 """
 from __future__ import annotations
 
@@ -62,8 +63,11 @@ class ForwardCaptureUnavailable(RuntimeError):
 
 
 def reset_cache() -> None:
+    from v17 import ncaab_certificate_reader
+
     with _LOCK:
         _CACHE.clear()
+    ncaab_certificate_reader.reset_cache()
 
 
 def _aware(value: Any) -> datetime:
@@ -235,9 +239,24 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
     else:
         _verify_ncaaf(db, req, capture, captured_at, start)
 
+    blockers = [f"{sport}_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"]
+    # A frozen bin pools many probabilities, so its Wilson lower can exceed the
+    # probability of a forecast near the bin's low end. That is not a lower bound
+    # for this forecast: withhold it. Never cap or recompute it here.
+    if float(lower) <= probabilities[side]:
+        # The frozen calibrator bounds the selected side only.
+        bound = {
+            "selected_calibrated_lower_bound": float(lower),
+            f"calibrated_{side.lower()}_lower_bound": float(lower),
+            "lower_bound_status": "FROZEN_SELECTED_SIDE",
+        }
+    else:
+        bound = {"lower_bound_status": "WITHHELD_EXCEEDS_PROBABILITY"}
+        blockers.append("FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY")
+
     official_event_id = str(getattr(req, "official_event_id", "") or "")
     event_key = str(getattr(req, "event_key", "") or official_event_id)
-    return {
+    forecast = {
         "candidate_id": event_key,
         "sport": sport,
         "league": getattr(req, "league", sport),
@@ -261,9 +280,7 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
         "selected_outcome": side,
         "selected_team": str(req.home_team if side == "HOME" else req.away_team),
         "selected_calibrated_probability": probabilities[side],
-        "selected_calibrated_lower_bound": float(lower),
-        # The frozen calibrator bounds the selected side only.
-        f"calibrated_{side.lower()}_lower_bound": float(lower),
+        **bound,
         "bound_calibrator_id": capture["bound_calibrator_id"],
         "sporting_probability_completed": True,
         "sporting_probability_status": "COMPLETED_HELD_UNCERTIFIED",
@@ -271,12 +288,19 @@ def load_frozen_forecast(req: Any, *, sport: str, event_api: Any, now: datetime 
         "code": HOLD_CODE,
         "model_status": HOLD_CODE,
         "terminal_label": HOLD_CODE,
-        "blockers": [f"{sport}_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"],
+        "blockers": blockers,
         "global_terminal_authority": "V17_TERMINAL_REDUCER",
         "probability_publishable": False,
         "rank_eligible": False,
         "can_execute": False,
     }
+    if sport != "NCAAB":  # NCAAF certificates live in their own registry
+        return forecast
+    from v17.ncaab_certificate_reader import apply_ncaab_certificate
+
+    return apply_ncaab_certificate(
+        db, forecast, registration=registration, bins=bins, now=now,
+        latest_material_update=getattr(req, "latest_material_update_timestamp", None))
 
 
 __all__ = ["CAN_EXECUTE", "ForwardCaptureUnavailable", "load_frozen_forecast", "reset_cache"]

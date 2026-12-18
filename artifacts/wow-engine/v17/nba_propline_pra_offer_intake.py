@@ -199,7 +199,9 @@ def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str,
     if str(game.get("game_date") or "")[:10] != _probe._eastern_date(tip).isoformat():
         raise _Hold("LINEUP_GAME_DATE_MISMATCH")
     teams = game.get("teams")
-    if not isinstance(teams, list) or len(teams) != 2 or {t.get("home") for t in teams if isinstance(t, Mapping)} != {True, False}:
+    if (not isinstance(teams, list) or len(teams) != 2
+            or any(not isinstance(t, Mapping) or not isinstance(t.get("home"), bool) for t in teams)
+            or {t["home"] for t in teams} != {True, False}):
         raise _Hold("LINEUP_TEAMS_INVALID")
     return game
 
@@ -262,6 +264,24 @@ def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[M
     if str(player.get("status") or "").strip().lower() not in _STARTER_STATUS_BASIS:
         raise _Hold("PLAYER_LINEUP_STATUS_NOT_PLAYABLE")
     return team, player, match.group(1)
+
+
+def _confirmed_first_offers(game: Mapping[str, Any], offers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use existing history slots on exact confirmed starters before provisional ones.
+
+    This is acquisition ordering only. The normal identity, deduplication,
+    freshness, chronology and verified snapshot gates still run for each offer.
+    Keep stable book/line order inside each priority class; an "official" label
+    is not the strict "confirmed" label required by the same-pass scorer.
+    """
+    def priority(offer: Mapping[str, Any]) -> int:
+        try:
+            _team, player, _person_id = _lineup_player(game, offer)
+        except _Hold:
+            return 1
+        return 0 if str(player.get("status") or "").strip().lower() == "confirmed" else 1
+
+    return sorted(offers, key=priority)
 
 
 def _stat(stats: Mapping[str, Any], name: str) -> float | None:
@@ -554,8 +574,16 @@ def capture_nba_pra_offer(
             # Reserve a history attempt for a later event when it can still get
             # its own odds request. The total allowances remain unchanged.
             history_ceiling = MAX_GAME_LOG_CALLS
-            if index + 1 < len(upcoming) and odds_calls + 1 < MAX_ODDS_CALLS:
-                history_ceiling = max(game_log_calls + 1, MAX_GAME_LOG_CALLS - 1)
+            if odds_calls + 1 < MAX_ODDS_CALLS:
+                for later_tip, later_id, _later_event in upcoming[index + 1:]:
+                    if clock().astimezone(timezone.utc) + MIN_LEAD >= later_tip:
+                        continue
+                    try:
+                        _lineup_game(games, later_id, later_tip)
+                    except _Hold:
+                        continue
+                    history_ceiling = max(game_log_calls + 1, MAX_GAME_LOG_CALLS - 1)
+                    break
             game_outcome.update(status="HELD", reason="NO_NEW_OFFER_FROZEN")
             try:
                 odds_calls += 1
@@ -571,7 +599,7 @@ def capture_nba_pra_offer(
                 out["holds"].append({"propline_event_id": event_id, "code": "NO_TWO_SIDED_PRA_OFFER",
                                      "books": len(odds.get("bookmakers") or [])})
                 continue
-            for offer in offers:
+            for offer in _confirmed_first_offers(game, offers):
                 if game_log_calls >= history_ceiling:
                     break
                 try:
