@@ -1,4 +1,4 @@
-import { consent, ownerConfig, assertVerifiedOwner } from "./v17_consent.js";
+import { SCORING_INSTRUCTIONS, consent, ownerConfig, assertVerifiedOwner } from "./v17_consent.js";
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -178,7 +178,12 @@ async function readJsonBody(req) {
 
 async function createSession(authContext) {
   let transport;
-  const server = createV17McpServer({ healthOnly: HEALTH_ONLY });
+  const server = createV17McpServer({
+    healthOnly: HEALTH_ONLY,
+    // An owner session lists only the tools its verified grants cover.
+    permissions: owner ? authContext.permissions : null,
+    instructions: owner?.profile === "scoring" ? SCORING_INSTRUCTIONS : null,
+  });
   const authFingerprint = oauthSessionFingerprint(authContext);
   transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
@@ -251,7 +256,7 @@ function protectedResourceMetadata(origin) {
     authorizationServers: OAUTH_CONFIG.authorizationServers,
     scopesSupported: OAUTH_CONFIG.scopesSupported,
   });
-  return owner ? { ...metadata, wow_permissions_supported: ["wow.runtime.read"] } : metadata;
+  return owner ? { ...metadata, wow_permissions_supported: owner.grants } : metadata;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -284,6 +289,7 @@ const server = http.createServer(async (req, res) => {
         can_execute: CAN_EXECUTE,
         auth_mode: AUTH_MODE,
         health_only: HEALTH_ONLY,
+        owner_profile: owner?.profile ?? null,
         oauth_configured: Boolean(OAUTH_CONFIG.issuer && OAUTH_CONFIG.jwksUrl && OAUTH_CONFIG.allowedClientIds.size),
         backend_credential_mode: BACKEND_CREDENTIAL_MODE,
         backend_key_present: backendKeyPresent,

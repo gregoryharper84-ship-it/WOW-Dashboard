@@ -12,8 +12,9 @@ function resultEnvelope(payload, isError = false) {
   };
 }
 
-export function getV17VisibleTools({ healthOnly = false } = {}) {
-  return healthOnly ? V17_TOOLS.filter((entry) => entry.name === "getWowV17BackendHealth") : V17_TOOLS;
+export function getV17VisibleTools({ healthOnly = false, permissions = null } = {}) {
+  const tools = healthOnly ? V17_TOOLS.filter((entry) => entry.name === "getWowV17BackendHealth") : V17_TOOLS;
+  return permissions ? tools.filter((entry) => permissions.has(V17_OPERATIONS[entry.name].scope)) : tools;
 }
 
 export function createV17McpServer(options = {}) {
@@ -21,7 +22,7 @@ export function createV17McpServer(options = {}) {
   const visibleNames = new Set(visibleTools.map((entry) => entry.name));
   const server = new Server(
     { name: "wow-v17-mcp", version: "1.0.0" },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, ...(options.instructions ? { instructions: options.instructions } : {}) },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: visibleTools }));

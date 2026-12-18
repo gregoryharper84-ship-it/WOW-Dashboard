@@ -151,6 +151,29 @@ Creating that database function alone does not activate it. Supabase Auth Hook c
 
 `WOW_ACTION_API_KEY` must remain a secret on the MCP server and must never be returned to ChatGPT, committed to GitHub, placed in a Skill file, or written into logs.
 
+### Owner access profiles
+
+In OAuth mode the gateway serves one owner account through one ChatGPT client. `WOW_MCP_OAUTH_OWNER_PROFILE` selects a fixed profile; it cannot carry a custom permission list.
+
+| Profile | `WOW_MCP_HEALTH_ONLY` | Permissions | Tools |
+|---|---|---|---|
+| `health` (default) | `1` | `wow.runtime.read` | `getWowV17BackendHealth` |
+| `scoring` | `0` | `wow.evidence.read`, `wow.governance.read`, `wow.predictions.read`, `wow.predictions.score`, `wow.runtime.read` | 13: health, contracts, evidence, scoring, receipt lookup, snapshot rows |
+
+`scoring` withholds `runWowV17DailySnapshot`, `recordWowV17Recommendations` and `settleWowV17Recommendations`. Publication still needs a recorded row with `display_authorized=true`, so this profile scores and checks but cannot publish.
+
+The token must carry exactly the profile's permissions. A missing or extra permission is refused. The gateway and the token hook (`artifacts/wow-engine/v17/sql/20261218_v17_owner_access_profiles.sql`) hold the same lists, and a test compares them.
+
+Merging or applying the SQL does not enable scoring. Enabling it is a separate owner-approved promotion, in this order:
+
+1. Apply the SQL. An existing health row keeps exactly its health grant.
+2. Revoke the owner's existing consent for the client. Supabase skips the approval screen when the same scopes were already approved, so without this the owner would not see the wider access.
+3. Set the client row's `permissions` to the scoring list (statement in the SQL file).
+4. On the gateway, set `WOW_ACTION_API_KEY` (owner only, server-side), `WOW_MCP_OAUTH_OWNER_PROFILE=scoring` and `WOW_MCP_HEALTH_ONLY=0`, then redeploy.
+5. Reconnect in ChatGPT, approve, and refresh the plugin's tools.
+
+To go back, set the row to `array['wow.runtime.read']`, set the profile to `health` and `WOW_MCP_HEALTH_ONLY=1`, and redeploy. Between steps 3 and 5 requests can be refused with 403; nothing falls open.
+
 ## Protocol-version promotion note
 
 The current acceptance server is still built on the TypeScript MCP SDK v1 line and therefore exercises the established initialize/session era. MCP `2026-07-28` is now the current protocol and the TypeScript SDK v2 line can serve both the new stateless era and legacy 2025-era traffic. Production cutover must therefore prove one of the following rather than assume compatibility:
