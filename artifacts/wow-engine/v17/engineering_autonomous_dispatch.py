@@ -78,20 +78,22 @@ OPENAI_CREDIT_RECHECK_MINUTES = 60
 ANTHROPIC_REPROBE_MINUTES = 1440
 ANTHROPIC_DAILY_CAP = 2
 
-ACTIVE_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 INTERRUPTED_CONCLUSIONS = frozenset({
     "cancelled", "timed_out", "startup_failure", "action_required", "stale",
 })
-HTTP_TERMINAL_CONCLUSIONS = frozenset({
-    "failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale",
-})
 PRODUCTIVE_RELEASE_STATES = frozenset({"RELEASED_ON_DELIVERY", "RELEASED_ON_SUCCESS"})
+SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "gemini"})
+# engineering_receipts has no "gemini" provider code; Gemini engineering
+# receipts use its existing "automation" code so all authorized routes can
+# finalize through the same validated receipt contract.
+RECEIPT_PROVIDER_BY_ADMISSION = {
+    "openai": "openai", "anthropic": "claude", "gemini": "automation",
+}
 INCIDENT_RE = re.compile(r"^[1-9][0-9]*$")
 LEASE_RE = re.compile(r"^(?:GLOBAL|P0_[A-Z0-9_]+)$")
 SAFE_CODE_RE = re.compile(r"^[A-Z0-9_]{1,80}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LEASE_TITLE_RE = re.compile(r"(?:^|\s)lease=([A-Za-z0-9_-]+)(?=\s|$)")
-SHA256_OR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 
 LIFECYCLE_STAGES = (
     "INCIDENT_SELECTION",
@@ -105,7 +107,7 @@ LIFECYCLE_STAGES = (
 CHECKPOINT_VERIFIED_KEYS = (
     "lease_group", "severity", "execution_lane", "provider", "worker_id",
     "lease_id", "lease_epoch", "worker_run_id", "head_sha", "pr_number",
-    "regression_command",
+    "regression_command", "receipt_id",
 )
 
 
@@ -508,6 +510,8 @@ def select_target(
         if related:
             reasons.append("EXISTING_PR:" + "+".join(str(n) for n in related[:5]))
         issue_updated = issue_times.get(number, (None, None))[0]
+        if issue_updated is None:
+            reasons.append("ISSUE_TIMESTAMP_UNVERIFIED")
         attempts = _prior_attempt_analysis(
             incident, normalized_runs, issue_updated,
             now_ts=now_ts, backoff_minutes=backoff_minutes,
@@ -898,7 +902,7 @@ def admit_writer(
     provider = provider_admission.get("provider")
     provider_ok = (
         provider_admission.get("status") == "PROVIDER_ADMITTED"
-        and provider in {"openai", "anthropic", "gemini"}
+        and provider in SUPPORTED_PROVIDERS
         and provider_admission.get("can_execute") is False
         and provider_admission.get("terminal_authority") == TERMINAL_AUTHORITY
         and str(provider_admission.get("incident_id") or incident) == str(incident)
@@ -1024,7 +1028,7 @@ def _validate_admission_stage(adm: Any, state: Mapping[str, Any]) -> tuple[list[
         blockers.append("ADMISSION_PROVIDER_RECEIPT_MISSING")
     else:
         provider = provider_admission.get("provider")
-        if provider not in {"openai", "anthropic"}:
+        if provider not in SUPPORTED_PROVIDERS:
             blockers.append("ADMISSION_PROVIDER_UNSUPPORTED")
         if provider_admission.get("status") != "PROVIDER_ADMITTED":
             blockers.append("ADMISSION_PROVIDER_NOT_ADMITTED")
@@ -1158,7 +1162,7 @@ def _validate_receipt_stage(receipt: Any, state: Mapping[str, Any]) -> tuple[lis
             blockers.append("RECEIPT_HEAD_SHA_MISMATCH")
         if str(row.get("worker_run_id")) != state.get("worker_run_id"):
             blockers.append("RECEIPT_WORKER_RUN_MISMATCH")
-        expected_provider = {"openai": "openai", "anthropic": "claude"}.get(state.get("provider"))
+        expected_provider = RECEIPT_PROVIDER_BY_ADMISSION.get(state.get("provider"))
         if row.get("provider") != expected_provider:
             blockers.append("RECEIPT_PROVIDER_MISMATCH")
         if row.get("role") != "implementer":
@@ -1268,7 +1272,7 @@ def _validate_checkpoint(checkpoint: Any) -> tuple[list[str], dict[str, Any]]:
             for key in required_by_stage[stage]:
                 if key not in verified:
                     blockers.append(f"CHECKPOINT_VERIFIED_MISSING:{key}")
-        if "provider" in verified and verified["provider"] not in {"openai", "anthropic"}:
+        if "provider" in verified and verified["provider"] not in SUPPORTED_PROVIDERS:
             blockers.append("CHECKPOINT_PROVIDER_INVALID")
         if "lease_epoch" in verified and (
             type(verified["lease_epoch"]) is not int or verified["lease_epoch"] < 1
@@ -1362,14 +1366,6 @@ def reduce_lifecycle(evidence: Mapping[str, Any], *,
                 checkpoint=None,
             )
 
-    if len(completed) == len(LIFECYCLE_STAGES):
-        return _receipt(
-            status="PRODUCTIVE_CYCLE", productive=True, stage="COMPLETE",
-            completed_stages=completed, blockers=[], resumed_from_checkpoint=True,
-            cycle_id=cycle_id, incident_id=incident_id,
-            checkpoint=_checkpoint_document(cycle_id, incident_id, completed, state),
-        )
-
     validators = {
         "INCIDENT_SELECTION": lambda value, st: _validate_selection_stage(value, st),
         "ADMISSION": lambda value, st: _validate_admission_stage(value, st),
@@ -1388,22 +1384,41 @@ def reduce_lifecycle(evidence: Mapping[str, Any], *,
         "ENGINEERING_RECEIPT": "receipt",
         "WRITER_RELEASE": "release",
     }
+    # A checkpoint only proves earlier stage inputs/results; a completed
+    # checkpoint still requires every stage's evidence so receipt, PR, head and
+    # writer release are independently validated before PRODUCTIVE_CYCLE.
+    if len(completed) == len(LIFECYCLE_STAGES):
+        missing_final = [
+            stage for stage in LIFECYCLE_STAGES
+            if evidence.get(stage_keys[stage]) is None
+        ]
+        if missing_final:
+            return _receipt(
+                status="REJECTED", productive=False, stage="CHECKPOINT",
+                completed_stages=completed,
+                blockers=["CHECKPOINT_FINAL_EVIDENCE_MISSING:" + ",".join(missing_final)],
+                resumed_from_checkpoint=True, cycle_id=cycle_id, incident_id=incident_id,
+                checkpoint=_checkpoint_document(cycle_id, incident_id, completed, state),
+            )
     for index, stage in enumerate(LIFECYCLE_STAGES):
-        if index < len(completed):
-            continue
         key = stage_keys[stage]
         value = evidence.get(key)
+        already_completed = index < len(completed)
         if value is None:
-            status = "INCOMPLETE"
-            blockers = [f"MISSING_STAGE_EVIDENCE:{stage}"]
+            if already_completed:
+                continue
             return _receipt(
-                status=status, productive=False, stage=stage,
-                completed_stages=completed, blockers=blockers,
+                status="INCOMPLETE", productive=False, stage=stage,
+                completed_stages=completed, blockers=[f"MISSING_STAGE_EVIDENCE:{stage}"],
                 resumed_from_checkpoint=checkpoint is not None,
                 cycle_id=cycle_id, incident_id=incident_id,
                 checkpoint=_checkpoint_document(cycle_id, incident_id, completed, state),
             )
         blockers, updates = validators[stage](value, state)
+        if not blockers and already_completed:
+            for field, expected in updates.items():
+                if field in state and state[field] is not None and state[field] != expected:
+                    blockers.append(f"CHECKPOINT_STAGE_MISMATCH:{stage}:{field}")
         if blockers:
             return _receipt(
                 status="REJECTED", productive=False, stage=stage,
@@ -1412,6 +1427,8 @@ def reduce_lifecycle(evidence: Mapping[str, Any], *,
                 cycle_id=cycle_id, incident_id=incident_id,
                 checkpoint=_checkpoint_document(cycle_id, incident_id, completed, state),
             )
+        if already_completed:
+            continue
         if stage == "INCIDENT_SELECTION":
             if evidence_incident is not None and evidence_incident != updates.get("incident_id"):
                 return _receipt(
@@ -1484,7 +1501,7 @@ def _acceptance_evidence(incident: str, cycle_id: str, selection: Mapping[str, A
                          head_sha: str, pr_number: int, worker_run_id: str,
                          release: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     provider = route["provider"]
-    receipt_provider = {"openai": "openai", "anthropic": "claude"}[provider]
+    receipt_provider = RECEIPT_PROVIDER_BY_ADMISSION[provider]
     return {
         "cycle_id": cycle_id,
         "incident_id": incident,

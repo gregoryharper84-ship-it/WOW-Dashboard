@@ -607,12 +607,16 @@ def full_evidence(incident: str = "1988", *, provider: str = "anthropic",
                          keys=(key,)))
     selection = mod.select_target(doc, [issue(number)], [], [], now=NOW)
     assert selection["state"] == "TARGET_SELECTED"
-    route = mod.route_provider(selection, providers(**{
+    provider_status = providers(**{
         "openai": {"configured": True, "last_failure": None} if provider == "openai" else {
             "configured": True,
             "last_failure": {"code": "OPENAI_API_QUOTA_EXCEEDED", "age_minutes": 5000},
         },
-    }))
+    })
+    if provider == "gemini":
+        provider_status["anthropic"] = {"configured": False}
+        provider_status["gemini"] = {"authorized": True, "reason": "GEMINI_CANARY_HEALTHY"}
+    route = mod.route_provider(selection, provider_status)
     assert route["provider"] == provider
     admission = mod.admit_writer(
         selection,
@@ -632,7 +636,7 @@ def full_evidence(incident: str = "1988", *, provider: str = "anthropic",
     release = mod.build_writer_release(
         admission, lease_state="RELEASED_ON_DELIVERY", released_at=NOW,
     )
-    receipt_provider = {"openai": "openai", "anthropic": "claude"}[provider]
+    receipt_provider = {"openai": "openai", "anthropic": "claude", "gemini": "automation"}[provider]
     return {
         "cycle_id": f"cycle-{incident}",
         "incident_id": incident,
@@ -769,6 +773,65 @@ def test_durable_checkpoint_resumes_without_repeating_completed_stages(tmp_path)
     invalid = mod.reduce_lifecycle(evidence, checkpoint=tampered, now=NOW)
     assert invalid["status"] == "INVALID_CHECKPOINT"
     assert "CHECKPOINT_STAGES_INVALID" in invalid["blockers"]
+
+
+def test_malformed_issue_timestamp_fails_closed_for_fresh_target():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    for mutate in (lambda row: row.pop("updatedAt"), lambda row: row.update({"updatedAt": "bad"})):
+        fresh = issue(1988)
+        mutate(fresh)
+        result = mod.select_target(doc, [fresh], [], [], now=NOW)
+        assert result["state"] == "BLOCKED_QUEUE"
+        assert "ISSUE_TIMESTAMP_UNVERIFIED" in result["blocked_reason_codes"]
+        assert result["selected"] is None
+
+
+def test_gemini_authorized_route_completes_lifecycle_with_valid_receipt():
+    result = mod.reduce_lifecycle(full_evidence("1988", provider="gemini"), now=NOW)
+    assert result["status"] == "PRODUCTIVE_CYCLE", result
+    assert result["productive"] is True
+    assert result["blockers"] == []
+
+
+def test_completed_checkpoint_requires_and_validates_final_evidence():
+    evidence = full_evidence()
+    done = mod.reduce_lifecycle(evidence, now=NOW)
+    checkpoint = done["checkpoint"]
+    assert "receipt_id" in checkpoint["verified"]
+    missing = mod.reduce_lifecycle({}, checkpoint=checkpoint, now=NOW)
+    assert missing["status"] == "REJECTED"
+    assert missing["productive"] is False
+    assert any(code.startswith("CHECKPOINT_FINAL_EVIDENCE_MISSING:") for code in missing["blockers"])
+    tampered = json.loads(json.dumps(evidence))
+    tampered["release"]["worker_mode"] = "RUNNING"
+    rejected = mod.reduce_lifecycle(tampered, checkpoint=checkpoint, now=NOW)
+    assert rejected["status"] == "REJECTED"
+    assert "RELEASE_MODE_NOT_SAFE_HOLD" in rejected["blockers"]
+    valid = mod.reduce_lifecycle(evidence, checkpoint=checkpoint, now=NOW)
+    assert valid["status"] == "PRODUCTIVE_CYCLE"
+    assert valid["resumed_from_checkpoint"] is True
+
+
+def test_cursor_reservation_verifies_abandoned_local_writer():
+    class CursorApi:
+        def __init__(self):
+            self.paths = []
+
+        def request(self, path, body=None, method="GET"):
+            self.paths.append((method, path))
+            if "/actions/runs/700" in path:
+                return {"id": 700, "status": "completed", "conclusion": "cancelled"}
+            return {"id": 901}
+
+    api = CursorApi()
+    comment_id, result = remote.reserve_cursor(
+        api, [heartbeat(700)], incident="1988", main_sha=MAIN_SHA,
+        pr_number=4001, pr_sha=HEAD_A, cursor_agent_id="agent-1",
+        worker_id="github-actions:1:1", branch="cursor/fix-1988",
+    )
+    assert comment_id == 901
+    assert result["status"] == "CURSOR_LAUNCH_RESERVED"
+    assert ("GET", "/repos/gregoryharper84-ship-it/WOW-Dashboard/actions/runs/700") in api.paths
 
 
 def test_two_productive_unattended_cycles_acceptance(tmp_path):

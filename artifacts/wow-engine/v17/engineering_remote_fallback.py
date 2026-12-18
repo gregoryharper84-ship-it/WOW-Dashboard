@@ -211,7 +211,9 @@ def reserve_cursor(api, comments, *, incident, main_sha, pr_number, pr_sha,
     assert_no_remote_writer(
         comments, get_run=lambda run_id: api.request(
             f"/repos/{REPOSITORY}/actions/runs/{run_id}"))
-    assert_no_local_writer(comments)
+    assert_no_local_writer(
+        comments, get_run=lambda run_id: api.request(
+            f"/repos/{REPOSITORY}/actions/runs/{run_id}"))
     if any(row.get("provider") == "cursor"
            and str(row.get("pr_number")) == str(pr_number)
            and row.get("pr_sha") == pr_sha

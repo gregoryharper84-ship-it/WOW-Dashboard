@@ -74,7 +74,8 @@ Pure, deterministic module and CLI (`select`, `route`, `writer-state`,
   interrupted executions (`cancelled`, `timed_out`, `startup_failure`,
   `action_required`, `stale`) require a 15-minute backoff and are then
   recoverable with `RECOVERY_AFTER_INTERRUPTED_EXECUTION`. Malformed or
-  incomplete run/issue timestamps fail closed.
+  incomplete run/issue timestamps fail closed for every record, including a
+  fresh target with no prior run (`ISSUE_TIMESTAMP_UNVERIFIED`).
 - Returns `can_execute=false`, `terminal_authority=V17_TERMINAL_REDUCER`.
 
 **Credit-aware provider routing (`route_provider`):**
@@ -88,7 +89,10 @@ Pure, deterministic module and CLI (`select`, `route`, `writer-state`,
   backoff for credit/billing/auth/rate-limit failures. Exhausted credits never
   trigger a tight retry loop.
 - Gemini: only if explicitly authorized by caller-verified enablement, spend cap
-  and healthy canary/recovery evidence.
+  and healthy canary/recovery evidence. Gemini routes finalize through the same
+  lifecycle and validated receipt contract; because `engineering_receipts` has
+  no `gemini` provider code, Gemini engineering receipts use its existing
+  `automation` provider code.
 - Independent fallback flag is true only when an authorized independent path is
   supplied; otherwise the result is deterministic SURVIVAL. A blocked/empty
   queue always returns NO_ACTION (provider `none`) before provider checks.
@@ -136,8 +140,8 @@ prior manifest contract tests are preserved.
 ### Stale reservation and abandoned execution recovery
 
 `engineering_remote_fallback.local_heartbeat_state` (used by
-`assert_no_local_writer` in remote fallback, Cursor automation and Cursor
-release) now classifies local RUNNING heartbeats:
+`assert_no_local_writer` in remote fallback, Cursor reservation/automation and
+Cursor release) now classifies local RUNNING heartbeats:
 
 - `EXPIRED`: past `lease_expires_at` → recoverable, existing behavior preserved.
 - `ABANDONED`: future expiry, but GitHub API confirms the owning
@@ -178,10 +182,12 @@ REGRESSION_VERIFICATION → PR_CREATION → ENGINEERING_RECEIPT → WRITER_RELEA
 - Any NO_ACTION selection (EMPTY_QUEUE/BLOCKED_QUEUE) is `NOT_PRODUCTIVE`, never
   a productive cycle.
 - The reducer emits a durable checkpoint containing completed stages and
-  verified fields. A resumed run accepts that checkpoint (validated as a stage
-  prefix with matching cycle/incident) and continues from the next stage without
-  repeating completed work. Invalid/tampered checkpoints fail closed as
-  `INVALID_CHECKPOINT`.
+  verified fields (including `receipt_id`). A resumed run accepts that
+  checkpoint (validated as a stage prefix with matching cycle/incident) and
+  continues from the next stage without repeating completed work. A completed
+  checkpoint alone cannot return `PRODUCTIVE_CYCLE`: all seven stages' evidence
+  is still required and revalidated, and supplied evidence must match the
+  checkpoint. Invalid/tampered checkpoints fail closed as `INVALID_CHECKPOINT`.
 
 ### Two productive unattended cycles (offline acceptance)
 
@@ -224,14 +230,16 @@ worker runs):
 
 Targeted suite (from `artifacts/wow-engine`, `python -m pytest -q ...`):
 
-- New: `test_v17_engineering_autonomous_restoration.py` (33 tests) — eligible
+- New: `test_v17_engineering_autonomous_restoration.py` (37 tests) — eligible
   P0 selection, empty vs blocked, STANDARD/RAPID conflict filtering, existing PR
   ownership, active writer/duplicate writer rejection, receipt reuse, bounded
-  retries/attempt cap, interrupted recovery/backoff, unverifiable timestamps,
-  exhausted credits, persistent quota, credential probe, Anthropic daily cap and
-  bounded re-probe, transient cooldown, Gemini authorization, malformed provider
-  state, expired/abandoned/unverified local heartbeat, full lifecycle,
-  tamper/incomplete rejection, durable checkpoint resume, two-cycle acceptance,
+  retries/attempt cap, interrupted recovery/backoff, unverifiable timestamps on
+  fresh and retried targets, exhausted credits, persistent quota, credential
+  probe, Anthropic daily cap and bounded re-probe, transient cooldown, Gemini
+  authorization and full lifecycle receipt, malformed provider state,
+  expired/abandoned/unverified local heartbeat, Cursor reservation abandoned
+  recovery, full lifecycle, tamper/incomplete rejection, completed checkpoint
+  final-evidence validation, durable checkpoint resume, two-cycle acceptance,
   CLI, dispatcher/worker workflow wiring and executed shell route/selection steps.
 - Existing adjacent suites: `test_v17_provider_workflow_identity.py`,
   `test_v17_engineering_ai_resource_resilience.py`,
@@ -297,6 +305,13 @@ Assumptions grounded in the observed live queue and hourly schedule:
 
 ## 8. Remaining blockers
 
+- **Direct worker-failure `workflow_run` handoffs keep the existing shell
+  failover policy.** The new queue diagnosis, receipt reuse, attempt cap and
+  backoff gate applies to scheduled cycles, nightly-scan handoffs and manual
+  `force_provider=auto` selection. Existing provider identity/fallback tests
+  for direct worker-failure handoffs remain unchanged; wiring those triggers
+  through the controller is a follow-up because immediate failed-run handoff
+  has different recovery semantics from the scheduled selection path.
 - **Live demonstration of two productive cycles is blocked in this environment:**
   it requires real GitHub Actions dispatch, provider credentials, and paid
   model inference (plus production changes for the full merge/deploy path),
