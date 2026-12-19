@@ -434,18 +434,6 @@ jobs:
           echo 'mode=NO_ACTION' >> "$GITHUB_OUTPUT"
           # END_WOW_EMPTY_QUEUE_GUARD
 
-      - name: Verify Anthropic authentication
-        if: steps.selection.outputs.mode == 'CHECK_TARGET'
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-            echo "::error::Anthropic fallback authentication is missing."
-            exit 1
-          fi
-
       - name: Recheck anthropic provider breaker under the global writer mutex
         id: provider_admission
         shell: bash
@@ -519,6 +507,18 @@ jobs:
             echo "- terminal_authority: V17_TERMINAL_REDUCER"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "lane=RAN" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Anthropic authentication
+        if: steps.selection.outputs.mode == 'CHECK_TARGET' && steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+            echo "::error::Anthropic fallback authentication is missing."
+            exit 1
+          fi
 
       - name: Engineering Lead agent
         id: lead_agent
@@ -634,21 +634,11 @@ jobs:
           EXPECTED_INCIDENT: ${{ steps.lead.outputs.incident }}
         run: |
           set -euo pipefail
-          repairable=$(jq -r '.repairable' <<<"$RESULT")
-          risk=$(jq -r '.risk_class' <<<"$RESULT")
-          incident=$(jq -r '.incident_id' <<<"$RESULT")
-          if [ -z "${EXPECTED_INCIDENT:-}" ] || [ "$incident" != "$EXPECTED_INCIDENT" ]; then
-            echo "::error::Triage incident $incident does not match Lead incident ${EXPECTED_INCIDENT:-MISSING}."
-            exit 1
-          fi
-          subsystem=$(jq -r '.primary_subsystem // "UNKNOWN"' <<<"$RESULT")
-          failure=$(jq -r '.typed_failure // "NONE"' <<<"$RESULT")
-          echo "repairable=$repairable" >> "$GITHUB_OUTPUT"
-          echo "risk=$risk" >> "$GITHUB_OUTPUT"
-          echo "incident=$incident" >> "$GITHUB_OUTPUT"
-          echo "subsystem=$subsystem" >> "$GITHUB_OUTPUT"
-          echo "failure=$failure" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "$RESULT" > artifacts/wow-engine/v17/.agent-handoff/triage.json
+          mkdir -p artifacts/wow-engine/v17/.agent-handoff
+          printf '%s' "$RESULT" | python artifacts/wow-engine/v17/engineering_triage_packet.py normalize \
+            --expected-incident "${EXPECTED_INCIDENT:-}" \
+            --artifact artifacts/wow-engine/v17/.agent-handoff/triage.json \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Route specialist subagent
         id: specialist_route
