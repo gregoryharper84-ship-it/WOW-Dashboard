@@ -634,21 +634,11 @@ jobs:
           EXPECTED_INCIDENT: ${{ steps.lead.outputs.incident }}
         run: |
           set -euo pipefail
-          repairable=$(jq -r '.repairable' <<<"$RESULT")
-          risk=$(jq -r '.risk_class' <<<"$RESULT")
-          incident=$(jq -r '.incident_id' <<<"$RESULT")
-          if [ -z "${EXPECTED_INCIDENT:-}" ] || [ "$incident" != "$EXPECTED_INCIDENT" ]; then
-            echo "::error::Triage incident $incident does not match Lead incident ${EXPECTED_INCIDENT:-MISSING}."
-            exit 1
-          fi
-          subsystem=$(jq -r '.primary_subsystem // "UNKNOWN"' <<<"$RESULT")
-          failure=$(jq -r '.typed_failure // "NONE"' <<<"$RESULT")
-          echo "repairable=$repairable" >> "$GITHUB_OUTPUT"
-          echo "risk=$risk" >> "$GITHUB_OUTPUT"
-          echo "incident=$incident" >> "$GITHUB_OUTPUT"
-          echo "subsystem=$subsystem" >> "$GITHUB_OUTPUT"
-          echo "failure=$failure" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "$RESULT" > artifacts/wow-engine/v17/.agent-handoff/triage.json
+          mkdir -p artifacts/wow-engine/v17/.agent-handoff
+          printf '%s' "$RESULT" | python artifacts/wow-engine/v17/engineering_triage_packet.py normalize \
+            --expected-incident "${EXPECTED_INCIDENT:-}" \
+            --artifact artifacts/wow-engine/v17/.agent-handoff/triage.json \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Route specialist subagent
         id: specialist_route
