@@ -19,13 +19,22 @@ class WorkflowIntakeTests(unittest.TestCase):
         self.assertIn('cron: "*/5 * * * *"', triggers)
         self.assertNotIn('\n  workflow_run:', triggers)
         self.assertIn('\n  issues:', triggers)
-        self.assertIn('\n  pull_request_target:', triggers)
+        self.assertIn('\n  push:', triggers)
         self.assertIn('\n  workflow_dispatch:', triggers)
         self.assertIn('\n  pull_request:', triggers)
         # The exact selector must still run for scheduled and owner-targeted
         # paths; disabling the fan-out is not disabling all autonomous work.
         self.assertIn("github.event_name != 'pull_request'", wf)
         self.assertIn('python artifacts/wow-engine/v17/engineering_intake_api.py', wf)
+
+    def test_blocked_pull_request_target_is_replaced_with_main_push(self):
+        wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
+        triggers = wf.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+        self.assertNotIn('pull_request_target', wf)
+        push = triggers.split('\n  push:\n', 1)[1].split('\n  workflow_dispatch:', 1)[0]
+        self.assertIn('branches: [main]', push)
+        self.assertIn("github.event_name != 'pull_request'", wf)
+        self.assertIn("github.ref == 'refs/heads/main'", wf)
 
     def test_every_intake_stage_uses_verified_pager(self):
         wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()

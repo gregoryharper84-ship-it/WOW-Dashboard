@@ -1,7 +1,7 @@
 name: wow-engineering-24x7
 
 # One GitHub-native controller. Five-minute scheduled intake plus issues,
-# protected PR closure and explicit manual target are retained.
+# protected-main merges and explicit manual target are retained.
 # Do not trigger on every completed workflow: 2026-11-17 main receipts prove
 # workflow_run fan-out caused repeated overlapping intakes with issues-page-1
 # API failures. A regular five-minute scan already reconciles check completions.
@@ -11,9 +11,8 @@ on:
     - cron: "*/5 * * * *"
   issues:
     types: [opened, reopened, labeled, unlabeled, closed]
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
   workflow_dispatch:
     inputs:
       target_incident:
