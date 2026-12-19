@@ -7,6 +7,7 @@ exact player identity, and injury freshness gate stay unchanged.
 """
 from datetime import datetime, timedelta, timezone
 import json
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -143,12 +144,14 @@ def http_get_stats_down(*, prior_games=12):
         calls.append(url)
         if url == w.WNBA_SCHEDULE_URL:
             return Response(schedule_payload(prior_games=prior_games))
-        if "stats.wnba.com" in url:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if host == "stats.wnba.com":
             raise TimeoutError("stats.wnba.com read timed out")
-        if url.startswith("https://www.wnba.com/team/"):
-            return Response(content=team_page(url.rsplit("/", 1)[-1]), text=team_page(url.rsplit("/", 1)[-1]).decode())
-        if url.startswith("https://www.wnba.com/game/"):
-            game_id = url.rsplit("/", 1)[-1]
+        if host == "www.wnba.com" and parsed.path.startswith("/team/"):
+            return Response(content=team_page(parsed.path.rsplit("/", 1)[-1]), text=team_page(parsed.path.rsplit("/", 1)[-1]).decode())
+        if host == "www.wnba.com" and parsed.path.startswith("/game/"):
+            game_id = parsed.path.rsplit("/", 1)[-1]
             index = int(game_id[-2:])
             if index >= prior_games:
                 raise AssertionError(f"unexpected prior game {game_id}")
