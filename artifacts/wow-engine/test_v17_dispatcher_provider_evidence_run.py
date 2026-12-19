@@ -28,6 +28,7 @@ import json, os, sys
 args = sys.argv[1:]
 runs = json.loads(os.environ["FAKE_RUNS"])
 jobs = json.loads(os.environ["FAKE_JOBS"])
+natives = json.loads(os.environ.get("FAKE_NATIVE_JOBS") or "{}")
 if args[:2] == ["run", "list"]:
     limit = int(args[args.index("--limit") + 1])
     print(json.dumps(runs[:limit])); sys.exit(0)
@@ -42,6 +43,8 @@ if args[:1] == ["api"]:
         print(json.dumps({"total_count": len(today), "workflow_runs": today})); sys.exit(0)
     if path.endswith("/jobs?per_page=100"):
         rid = int(path.split("/actions/runs/")[1].split("/")[0])
+        if str(rid) in natives:
+            print(json.dumps(natives[str(rid)])); sys.exit(0)
         kind = jobs.get(str(rid), "ran")
         if kind == "unreadable":
             sys.exit(4)
@@ -72,7 +75,7 @@ def stamp(hours_ago: float) -> str:
     return (NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def secondary(runs, jobs, *, today=0, today_runs=None):
+def secondary(runs, jobs, *, today=0, today_runs=None, native_jobs=None):
     if not shutil.which("jq"):
         pytest.skip("requires jq (present on GitHub Actions)")
     with tempfile.TemporaryDirectory() as directory:
@@ -86,6 +89,7 @@ def secondary(runs, jobs, *, today=0, today_runs=None):
                    GITHUB_REPOSITORY=REPO, CLAUDE_CODE_OAUTH_TOKEN="x",
                    FAKE_RUNS=json.dumps(runs), FAKE_JOBS=json.dumps(jobs),
                    FAKE_TODAY=str(today), target_incident="",
+                   FAKE_NATIVE_JOBS=json.dumps(native_jobs or {}),
                    FAKE_TODAY_RUNS=today_runs if isinstance(today_runs, str) else json.dumps(today_runs) if today_runs is not None else "")
         env.pop("GH_TOKEN", None)
         out = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
@@ -205,3 +209,120 @@ def test_unreadable_job_evidence_counts():
 def test_unreadable_or_oversized_listing_fails_closed():
     assert "rc=1" in secondary(PRODUCTION, HELD, today_runs="unreadable")
     assert "rc=1" in secondary(PRODUCTION, HELD, today_runs=today_runs(*["completed"] * 101))
+
+
+def test_worker_gates_anthropic_auth_after_provider_admission():
+    # Non-invoked admission holds (provider_invoked=false, mode!=INFERENCE_AVAILABLE)
+    # must skip Verify Anthropic authentication so claude_free_run excludes them
+    # from the 2-run UTC daily cap without weakening genuine auth-failure evidence.
+    worker = (ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
+    admission_pos = worker.index("- name: Recheck anthropic provider breaker under the global writer mutex")
+    auth_pos = worker.index("- name: Verify Anthropic authentication")
+    lead_pos = worker.index("- name: Engineering Lead agent")
+    assert admission_pos < auth_pos < lead_pos
+    auth_block = worker[auth_pos:lead_pos]
+    assert "steps.selection.outputs.mode == 'CHECK_TARGET'" in auth_block
+    assert "steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in auth_block
+
+WORKER = ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml"
+JOB_NAME = "WOW V17 Claude fallback engineering team"
+
+
+def _worker_step_names():
+    names = []
+    for line in WORKER.read_text(encoding="utf-8").splitlines():
+        if line.startswith("      - name: "):
+            name = line.split("- name: ", 1)[1].strip()
+            if len(name) >= 2 and name[0] == name[-1] and name[0] in "'\"":
+                name = name[1:-1]
+            names.append(name)
+    return names
+
+
+def _native_job(run_id, *, auth, agents, job_conclusion="failure"):
+    """Build the authentic native jobs API payload for one worker outcome."""
+    steps = []
+    for name in _worker_step_names():
+        if name == "Verify Anthropic authentication":
+            conclusion = auth
+        elif name.endswith("agent"):
+            conclusion = agents
+        elif name == "Enforce actionable repair delivery":
+            conclusion = "success" if job_conclusion == "success" else "failure"
+        else:
+            conclusion = "success"
+        steps.append({"name": name, "status": "completed", "conclusion": conclusion})
+    return {"total_count": 1, "jobs": [{
+        "run_id": run_id,
+        "name": JOB_NAME,
+        "status": "completed",
+        "conclusion": job_conclusion,
+        "steps": steps,
+    }]}
+
+
+def test_native_job_fixture_matches_worker_steps():
+    names = _worker_step_names()
+    assert JOB_NAME in WORKER.read_text(encoding="utf-8")
+    assert names.count("Verify Anthropic authentication") == 1
+    assert names.count("Engineering Lead agent") == 1
+    assert names.count("Enforce actionable repair delivery") == 1
+    hold = _native_job(951, auth="skipped", agents="skipped")["jobs"][0]
+    assert hold["name"] == JOB_NAME and hold["conclusion"] == "failure"
+    by_name = {s["name"]: s["conclusion"] for s in hold["steps"]}
+    assert by_name["Verify Anthropic authentication"] == "skipped"
+    assert all(by_name[n] == "skipped" for n in names if n.endswith("agent"))
+
+
+def test_native_admission_hold_skips_auth_and_agents_and_does_not_consume_cap():
+    # GH native outcome after #3251's auth gate: an admission HOLD skips auth
+    # and every inference agent. It must not consume one of the two daily slots.
+    hold = _native_job(104, auth="skipped", agents="skipped")
+    today_hold = _native_job(951, auth="skipped", agents="skipped")
+    today_invoked = _native_job(950, auth="success", agents="success", job_conclusion="success")
+    out = secondary(
+        [run(104, "failure", 1), run(101, "failure", 90)],
+        {"101": "ran"},
+        today_runs=today_runs("completed", "completed"),
+        native_jobs={"104": hold, "950": today_invoked, "951": today_hold},
+    )
+    assert "CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:951" in out
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED" not in out
+    assert "CLAUDE_PROVIDER_EVIDENCE_RUN:101:skipped_admission_only_after=104" in out
+    assert "rc=0" in out
+
+
+def test_native_auth_failure_and_invocation_still_count_toward_cap():
+    today_invoked = _native_job(950, auth="success", agents="success", job_conclusion="success")
+    today_auth_fail = _native_job(951, auth="failure", agents="skipped")
+    out = secondary(
+        [run(101, "failure", 90)],
+        {"101": "ran"},
+        today_runs=today_runs("completed", "completed"),
+        native_jobs={"950": today_invoked, "951": today_auth_fail},
+    )
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED:runs=2" in out and "rc=1" in out
+    assert "CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS" not in out
+
+
+def test_native_auth_failure_is_still_provider_evidence():
+    auth_fail = _native_job(104, auth="failure", agents="skipped")
+    out = secondary(
+        [run(104, "failure", 1), run(101, "failure", 90)],
+        {"101": "ran"},
+        native_jobs={"104": auth_fail},
+    )
+    assert "rc=1" in out
+    assert "CLAUDE_PROVIDER_EVIDENCE_RUN" not in out
+
+
+def test_native_latest_non_invoked_hold_preserves_older_provider_failure_evidence():
+    latest_hold = _native_job(104, auth="skipped", agents="skipped")
+    older_failure = _native_job(101, auth="success", agents="success")
+    out = secondary(
+        [run(104, "failure", 1), run(101, "failure", 3)],
+        {},
+        native_jobs={"104": latest_hold, "101": older_failure},
+    )
+    assert "CLAUDE_PROVIDER_EVIDENCE_RUN:101:skipped_admission_only_after=104" in out
+    assert "rc=1" in out

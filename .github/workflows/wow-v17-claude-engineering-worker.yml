@@ -434,18 +434,6 @@ jobs:
           echo 'mode=NO_ACTION' >> "$GITHUB_OUTPUT"
           # END_WOW_EMPTY_QUEUE_GUARD
 
-      - name: Verify Anthropic authentication
-        if: steps.selection.outputs.mode == 'CHECK_TARGET'
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-            echo "::error::Anthropic fallback authentication is missing."
-            exit 1
-          fi
-
       - name: Recheck anthropic provider breaker under the global writer mutex
         id: provider_admission
         shell: bash
@@ -519,6 +507,18 @@ jobs:
             echo "- terminal_authority: V17_TERMINAL_REDUCER"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "lane=RAN" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Anthropic authentication
+        if: steps.selection.outputs.mode == 'CHECK_TARGET' && steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+            echo "::error::Anthropic fallback authentication is missing."
+            exit 1
+          fi
 
       - name: Engineering Lead agent
         id: lead_agent
