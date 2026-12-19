@@ -119,3 +119,52 @@ canonical epoch. Preserve the Cursor hold until the complete attested cutover.
   behavior, but cannot certify native multi-connection races or live grants.
 - Fresh assistant review is advisory code review, not signed Security,
   CODEOWNER, QA App or Release App approval. No existing approval transfers.
+
+## 2026-12-11 — Engineering build / mutation boundary
+
+The recurring admission failure is addressed in two staged source changes:
+
+- **PR #3134:** provider inventory treats `queued`, `pending`, `waiting` and
+  `requested` sibling runs as non-active. Unknown states and genuinely active
+  conflicts remain fail-closed. This removes the self-block where a queued
+  sibling prevented the active worker from completing.
+- **PR #3135:** ChatGPT and Claude workers prepare an isolated local patch and
+  persist its diff, exact base SHA, incident/risk identity and SHA-256 manifest
+  before the remote-writer check, Engineering App token mint, persistent-worker
+  safety projection and mutation gate. The implementation agent receives no
+  GitHub source-write credential and is explicitly prohibited from shared
+  writes. The mutation gate now follows local patch preparation.
+
+This is an **intermediate boundary**, not the completed gateway cutover:
+
+1. The workflow-level global concurrency group remains in place. It is not
+   removed until all source mutation routes use the durable fenced gateway.
+2. The #1138 comment ledger remains telemetry/epoch projection, not a
+   transactional lease. The PR #3135 gate must not be described as proof of
+   database-level mutation fencing.
+3. `engineering_fenced_writer.py`, its mutation CLI and the review-only SQL
+   migration are present in source, but the live validation database does not
+   yet have the mutation-intent table/functions from that migration.
+4. No production migration, credential change, merge or deployment is
+   authorized by these source PRs.
+
+### Remaining full-cutover work
+
+- Split provider workers into a read/diagnose/patch/test build stage and a
+  separately serialized source-mutation gateway stage.
+- Move the global mutex from the entire provider workflow to the gateway job,
+  preserving one authorized writer while allowing build-only work to proceed
+  independently.
+- Route every protected branch/PR write through the existing fenced gateway;
+  remove direct provider/App write routes only after gateway acceptance.
+- Apply the reviewed mutation-fence migration only after exact project identity,
+  legacy lease/intent inventory, independent review and explicit authorization.
+- Prove same-incident exclusion, GLOBAL-vs-domain conflicts, disjoint-domain
+  behavior, stale-writer rejection, ambiguous-ACK readback, close-and-drain,
+  and actual platform credential restrictions.
+- Preserve exact-head CI, independent QA, Release Authority, protected merge,
+  production SHA parity and the negative production canary.
+
+**Current verdict:** admission false-positive repair and pre-mutation patch
+preservation are in source PRs; the permanent parallel build / serialized
+mutation architecture is NOT YET CUT OVER or production verified.
