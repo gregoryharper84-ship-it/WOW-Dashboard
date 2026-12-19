@@ -205,3 +205,17 @@ def test_unreadable_job_evidence_counts():
 def test_unreadable_or_oversized_listing_fails_closed():
     assert "rc=1" in secondary(PRODUCTION, HELD, today_runs="unreadable")
     assert "rc=1" in secondary(PRODUCTION, HELD, today_runs=today_runs(*["completed"] * 101))
+
+
+def test_worker_gates_anthropic_auth_after_provider_admission():
+    # Non-invoked admission holds (provider_invoked=false, mode!=INFERENCE_AVAILABLE)
+    # must skip Verify Anthropic authentication so claude_free_run excludes them
+    # from the 2-run UTC daily cap without weakening genuine auth-failure evidence.
+    worker = (ROOT / ".github/workflows/wow-v17-claude-engineering-worker.yml").read_text()
+    admission_pos = worker.index("- name: Recheck anthropic provider breaker under the global writer mutex")
+    auth_pos = worker.index("- name: Verify Anthropic authentication")
+    lead_pos = worker.index("- name: Engineering Lead agent")
+    assert admission_pos < auth_pos < lead_pos
+    auth_block = worker[auth_pos:lead_pos]
+    assert "steps.selection.outputs.mode == 'CHECK_TARGET'" in auth_block
+    assert "steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in auth_block
