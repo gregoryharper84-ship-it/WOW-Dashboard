@@ -163,10 +163,19 @@ def test_durable_audit_scores_before_counting_and_is_unchanged_without_a_scorer(
     req = PriorityPropDurableAuditRequest(routes=[NFL_ROUTE])
     plain = run_priority_durable_audit(req, db=db)
     assert "pregame_forward_scoring" not in plain and db.tables["wow_predictions"] == []
+    plain_receipt = plain["pregame_forward_scoring_receipt"]
+    assert plain_receipt["present"] is False
+    assert plain_receipt["status"] == "SKIPPED_NO_MARKET_API"
+    assert plain_receipt["can_execute"] is False
     scored = run_priority_durable_audit(req, db=db, market_api=_Market(), now=NOW)
     stage = scored["pregame_forward_scoring"]
     assert stage["status"] == "PASS" and stage["result"]["captured_forward_predictions"] == 2
     assert len(db.tables["wow_predictions"]) == 2
+    scored_receipt = scored["pregame_forward_scoring_receipt"]
+    assert scored_receipt["present"] is True
+    assert scored_receipt["status"] == "PASS"
+    assert scored_receipt["captured_forward_predictions"] == 2
+    assert scored_receipt["probability_publishable"] is False
     assert scored["automatic_certification"] is False and scored["automatic_promotion"] is False
     assert scored["can_execute"] is False
 
