@@ -185,7 +185,11 @@ def test_generic_hydration_registration_is_exact_route_scoped() -> None:
     assert hydration_route_registered("MLB", "PLATE_APPEARANCES") is True
     assert hydration_route_registered("WNBA", "POINTS") is True
     assert hydration_route_registered("WNBA", "THREE_POINTERS_MADE") is True
+    assert hydration_route_registered("WNBA", "PRA") is True
+    assert hydration_route_registered("NBA", "POINTS") is True
+    assert hydration_route_registered("NBA", "PRA") is True
     assert hydration_route_registered("NBA", "FANTASY_SCORE") is False
+    assert hydration_route_registered("NBA", "THREE_POINTERS_MADE") is False
     assert hydration_route_registered("MLB", "1ST_INNING_PITCHES_THROWN") is False
 
 
