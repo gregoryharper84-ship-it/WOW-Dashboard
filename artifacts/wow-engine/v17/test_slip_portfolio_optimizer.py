@@ -129,3 +129,42 @@ def test_prior_session_ledger_blocks_reusing_exact_thesis_on_later_card():
     )
     assert any(r["removed_row_id"] == "later" for r in result.removals)
     assert result.probability_fields_mutated is False
+ 
+
+def test_non_prizepicks_sgp_auto_runs_research_preflight_and_holds_unverified_joint_risk():
+    first = _leg("sgp-a", player="Player A", prob=0.70, game="same-event", stat="POINTS", line=19.5)
+    second = _leg("sgp-b", player="Player B", prob=0.69, game="same-event", stat="REBOUNDS", line=7.5)
+    for leg in (first, second):
+        leg.update({
+            "platform": "GENERIC_SPORTSBOOK",
+            "sport": "NBA",
+            "official_event_id": "nba-same-event",
+            "market_family": "PLAYER_PROP",
+            "market_period": "FULL_GAME",
+            "side": "MORE",
+            "settlement_basis": "INCL_OT",
+            "exact_line": leg["line"],
+            "event_start_utc": "2099-01-01T02:00:00Z",
+            "source_snapshot_at_utc": "2026-12-14T20:00:00Z",
+            "source_snapshot_receipt_id": "synthetic-snapshot",
+        })
+    result = optimize_portfolio([
+        {
+            "card_id": "generic-sgp",
+            "structure": "SGP",
+            "platform": "GENERIC_SPORTSBOOK",
+            "legs": [first, second],
+        }
+    ])
+    assert result.research_preflight is not None
+    review = result.research_preflight["cards"][0]
+    assert "SAME_EVENT_JOINT_DEPENDENCE_UNVERIFIED" in review["blockers"]
+    assert "EXACT_MARKET_QUOTE_MISSING" in review["legs"][0]["blockers"]
+    assert review["joint_probability"] is None
+    governance = result.cards[0]["portfolio_governance"]
+    assert governance["research_only"] is True
+    assert governance["portfolio_status"] == "HELD_RESEARCH_ONLY"
+    assert governance["portfolio_qualified"] is False
+    assert result.can_execute is False
+    assert result.probability_fields_mutated is False
+
