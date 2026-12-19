@@ -136,7 +136,59 @@ def test_nfl_runtime_diagnostic_does_not_authorize_retraining():
     diagnostic = result["nfl_home_away_identity_diagnostic"]
     assert diagnostic["investigation_lane"] == "DATA_INTEGRITY"
     assert diagnostic["model_retrain_authorized"] is False
+    assert diagnostic["status"] == "ORIENTATION_INCOMPLETE"
     assert result["calibrated_home_probability"] == 0.62
+
+
+def test_zero_lower_bound_is_not_replaced_by_the_other_side():
+    req = _request()
+    result = attach_exact_line_economics(
+        req,
+        _result(
+            calibrated_away_probability=0.15,
+            calibrated_away_lower_bound=0.0,
+            calibrated_away_upper_bound=0.22,
+            calibrated_home_lower_bound=0.70,
+            calibrated_lower_bound=0.70,
+        ),
+        as_of=NOW,
+    )
+    decision = result["exact_line_market_economics"]["decisions"][0]
+    assert decision["calibrated_probability"] == 0.15
+    assert decision["calibrated_lower_bound"] == 0.0
+    assert result["calibrated_away_lower_bound"] == 0.0
+
+
+def test_two_sided_quotes_do_not_require_both_sides_to_pass():
+    req = _request(market_input=None)
+    captured = (NOW - timedelta(minutes=2)).isoformat()
+    result = attach_exact_line_economics(
+        req,
+        _result(
+            calibrated_home_probability=0.48,
+            calibrated_home_lower_bound=0.43,
+            calibrated_home_upper_bound=0.55,
+            calibrated_away_probability=0.52,
+            calibrated_away_lower_bound=0.47,
+            calibrated_away_upper_bound=0.58,
+            llp_market_features_shadow={
+                "current": {
+                    "timestamp": captured,
+                    "best_price": {
+                        "home": {"american_odds": 150, "updated_at": captured},
+                        "away": {"american_odds": -180, "updated_at": captured},
+                    },
+                }
+            },
+        ),
+        as_of=NOW,
+    )
+    economics = result["exact_line_market_economics"]
+    by_selection = {row["selection"]: row for row in economics["decisions"]}
+    assert by_selection["New York Knicks"]["economic_pass"] is True
+    assert by_selection["San Antonio Spurs"]["economic_pass"] is False
+    assert economics["economic_pass"] is False
+    assert economics["publishable_pick"] is False
 
 
 def test_preservation_route_keeps_published_probability_when_receipt_is_missing():

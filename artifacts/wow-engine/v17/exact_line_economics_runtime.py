@@ -31,15 +31,29 @@ _PRESERVED_FIELDS = (
 )
 
 
+def _present(primary: Any, fallback: Any) -> Any:
+    return fallback if primary is None else primary
+
+
+def _norm_selection(value: Any) -> str:
+    return str(value or "").strip().casefold()
+
+
 def _side_package(result: dict[str, Any], side: str) -> dict[str, Any]:
     prefix = "home" if side == "home" else "away"
     return {
-        "calibrated_probability": result.get(f"calibrated_{prefix}_probability")
-        or result.get("calibrated_probability"),
-        "calibrated_lower_bound": result.get(f"calibrated_{prefix}_lower_bound")
-        or result.get("calibrated_lower_bound"),
-        "calibrated_upper_bound": result.get(f"calibrated_{prefix}_upper_bound")
-        or result.get("calibrated_upper_bound"),
+        "calibrated_probability": _present(
+            result.get(f"calibrated_{prefix}_probability"),
+            result.get("calibrated_probability"),
+        ),
+        "calibrated_lower_bound": _present(
+            result.get(f"calibrated_{prefix}_lower_bound"),
+            result.get("calibrated_lower_bound"),
+        ),
+        "calibrated_upper_bound": _present(
+            result.get(f"calibrated_{prefix}_upper_bound"),
+            result.get("calibrated_upper_bound"),
+        ),
         "epistemic_uncertainty": result.get("epistemic_uncertainty"),
         "probability_publishable": result.get("probability_publishable"),
         "rank_eligible": result.get("rank_eligible"),
@@ -206,12 +220,24 @@ def attach_exact_line_economics(
             request_away=getattr(req, "away_team", None),
             receipt_home=receipt.get("home_team"),
             receipt_away=receipt.get("away_team"),
-            market_home=evidence.get("home_team") or getattr(req, "home_team", None),
-            market_away=evidence.get("away_team") or getattr(req, "away_team", None),
+            market_home=evidence.get("home_team"),
+            market_away=evidence.get("away_team"),
             official_event_id=getattr(req, "official_event_id", None),
         )
 
-    economic_pass = bool(decisions) and all(row.get("economic_pass") is True for row in decisions)
+    requested_selection = None
+    market_input = getattr(req, "market_input", None)
+    if isinstance(market_input, dict) and market_input.get("selection"):
+        requested_selection = market_input.get("selection")
+    elif len(markets) == 1:
+        requested_selection = markets[0].get("selection")
+    # Two complementary sides cannot both clear a vigged lower-bound hurdle.
+    # Top-level economic_pass is therefore bound to the requested selection only.
+    economic_pass = bool(requested_selection) and any(
+        row.get("economic_pass") is True
+        and _norm_selection(row.get("selection")) == _norm_selection(requested_selection)
+        for row in decisions
+    )
     out["exact_line_market_economics"] = {
         "owner": "EXACT_LINE_MARKET_ECONOMICS",
         "sporting_owner": "LLP_TEAM_BETTING_ENGINE",

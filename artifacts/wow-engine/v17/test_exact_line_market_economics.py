@@ -88,6 +88,19 @@ def test_american_odds_convert_to_raw_breakeven_not_sporting_probability():
     assert american_breakeven_probability(-620) != pytest.approx(0.74)
 
 
+def test_missing_bounds_are_unavailable_not_interval_invalid():
+    result = evaluate_exact_line_economics(
+        _sporting(calibrated_upper_bound=None),
+        _market(),
+        _receipt(),
+        _identity(),
+        as_of=NOW,
+    )
+    assert result.economic_pass is False
+    assert "CALIBRATED_UPPER_BOUND_UNAVAILABLE" in result.blockers
+    assert "PROBABILITY_INTERVAL_INVALID" not in result.blockers
+
+
 def test_probability_interval_invariants_are_required():
     result = evaluate_exact_line_economics(
         _sporting(calibrated_lower_bound=0.81, calibrated_probability=0.80),

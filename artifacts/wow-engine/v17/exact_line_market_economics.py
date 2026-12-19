@@ -180,7 +180,12 @@ def evaluate_exact_line_economics(
         blockers.append("CALIBRATED_LOWER_BOUND_UNAVAILABLE")
     if upper is None:
         blockers.append("CALIBRATED_UPPER_BOUND_UNAVAILABLE")
-    if not probability_interval_valid(lower, calibrated, upper):
+    if (
+        lower is not None
+        and calibrated is not None
+        and upper is not None
+        and not probability_interval_valid(lower, calibrated, upper)
+    ):
         blockers.append("PROBABILITY_INTERVAL_INVALID")
 
     prediction_id = _text(
