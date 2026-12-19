@@ -18,6 +18,8 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
+
 SPORT = "MLB"
 STAT_TYPE = "PITCHER_STRIKEOUTS"
 PROVIDER = "WOW_PROP_FITTED_MODEL_V1"
@@ -117,22 +119,11 @@ def _eligible_snapshots(db: Any, limit: int, *, now: datetime) -> list[dict[str,
         # entirely, silently capturing nothing while still reporting success.
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
+        .order("captured_at", desc=True)
         .limit(limit * 3)
         .execute().data or [],
     )
-    selected: list[dict[str, Any]] = []
-    for raw in rows:
-        row = dict(raw)
-        captured = _aware(row.get("captured_at"))
-        event_start = _aware(row.get("event_start_time"))
-        if row.get("blockers") or not row.get("source_snapshot_id"):
-            continue
-        if captured is None or event_start is None or captured >= event_start or event_start <= now:
-            continue
-        selected.append(row)
-        if len(selected) >= limit:
-            break
-    return selected
+    return select_latest_pregame_snapshots(rows, limit=limit, now=now, aware=_aware)
 
 
 def _existing_forward_keys(db: Any) -> set[tuple[str, str]]:

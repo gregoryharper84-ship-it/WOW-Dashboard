@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 import v17.fantasy_score_forward_cohort_runtime as runtime
+from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
 
 _INSTALLED = False
 
@@ -39,22 +40,13 @@ def _eligible_snapshots_live_schema(
         .eq("hydration_status", "PASS")
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
+        .order("captured_at", desc=True)
         .limit(limit * 3)
         .execute().data or [],
     )
-    selected: list[dict[str, Any]] = []
-    for raw in rows:
-        row = dict(raw)
-        captured = runtime._aware(row.get("captured_at"))
-        event_start = runtime._aware(row.get("event_start_time"))
-        if row.get("blockers") or not row.get("source_snapshot_id"):
-            continue
-        if captured is None or event_start is None or captured >= event_start or event_start <= now:
-            continue
-        selected.append(row)
-        if len(selected) >= limit:
-            break
-    return selected
+    return select_latest_pregame_snapshots(
+        rows, limit=limit, now=now, aware=runtime._aware,
+    )
 
 
 def install_fantasy_score_forward_schema_repair() -> bool:

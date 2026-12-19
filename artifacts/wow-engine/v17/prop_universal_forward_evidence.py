@@ -16,7 +16,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 from uuid import NAMESPACE_URL, uuid5
 
@@ -31,6 +30,7 @@ from v17.fantasy_score_forward_cohort_runtime import (
 )
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
+from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION
 
 CAN_EXECUTE = False
@@ -193,10 +193,7 @@ def _aware(value: Any) -> datetime | None:
 
 
 def _normalized_line(value: Any) -> str | None:
-    try:
-        return format(Decimal(str(value)).normalize(), "f")
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+    return normalized_finite_line(value)
 
 
 def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
@@ -229,28 +226,13 @@ def _eligible_snapshots(
         .eq("hydration_status", "PASS")
         .gt("event_start_time", now.isoformat())
         .order("event_start_time")
-        .order("captured_at")
+        .order("captured_at", desc=True)
         .limit(limit * 10)
         .execute().data or [],
     )
-    selected: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for raw in rows:
-        row = dict(raw)
-        captured = _aware(row.get("captured_at"))
-        event_start = _aware(row.get("event_start_time"))
-        key = thesis_key(row)
-        if row.get("blockers") or not row.get("source_snapshot_id") or key is None:
-            continue
-        if captured is None or event_start is None or captured >= event_start or event_start <= now:
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(row)
-        if len(selected) >= limit:
-            break
-    return selected
+    return select_latest_pregame_snapshots(
+        rows, limit=limit, now=now, aware=_aware, key_fn=thesis_key,
+    )
 
 
 def _existing_thesis_directions(db: Any, sport: str, stat_type: str) -> set[tuple[tuple[str, str, str, str], str]]:
