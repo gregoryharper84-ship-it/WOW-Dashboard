@@ -45,6 +45,22 @@ class WorkflowIntakeTests(unittest.TestCase):
         self.assertIn('ENGINEERING_INTAKE_TOTAL_MISMATCH', helper)
         self.assertIn('ENGINEERING_INTAKE_REPOSITORY_UNTRUSTED', helper)
 
+    def test_unsupported_24x7_provider_reconciles_through_authorized_dispatcher(self):
+        wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
+        self.assertNotIn('CODING_PROVIDER_UNAVAILABLE', wf)
+        self.assertIn('provider_kind=delegated', wf)
+        self.assertIn('wow-v17-engineering-provider-dispatcher.yml', wf)
+        self.assertIn('force_provider=auto', wf)
+        self.assertIn('WOW_24X7_PROVIDER_RECONCILE', wf)
+        self.assertIn('NO_WORKER_ADMITTED', wf)
+        self.assertIn('PROVIDER_DISPATCHER_ALREADY_ACTIVE', wf)
+        self.assertIn('RECENT_PROVIDER_RECONCILE', wf)
+        self.assertIn('WOW V17 engineering provider control plane', wf)
+        self.assertIn('24x7-dispatch-receipt', wf)
+        self.assertIn('terminal_authority: "V17_TERMINAL_REDUCER"', wf)
+        self.assertIn('can_execute: false', wf)
+        self.assertIn('PROVIDER_ROUTE_RECEIPT_INVALID', wf)
+
 
 if __name__ == '__main__':
     unittest.main()

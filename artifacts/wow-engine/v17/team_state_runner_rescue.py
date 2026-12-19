@@ -113,6 +113,8 @@ class _CaptureTable:
 class CaptureClient:
     """Minimal Supabase-compatible write capture for source-heavy lanes only."""
 
+    write_capture_only = True
+
     def __init__(self) -> None:
         self.batches: list[dict[str, Any]] = []
 

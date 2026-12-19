@@ -400,7 +400,7 @@ class _ScoringReceiptMarketApi:
                 is_fantasy_score_request,
                 score_fantasy_candidate_research,
             )
-            from v17.nba_scalar_candidate_bridge import (
+            from v17.nba_scalar_candidate_persistence_bridge import (
                 is_nba_scalar_candidate_request,
                 score_nba_scalar_candidate_research,
             )

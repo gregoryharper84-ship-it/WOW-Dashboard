@@ -1017,6 +1017,12 @@ def _build_cross_sport_terminal_rows(
         if str(row.get("official_event_id") or "") in covered_event_ids:
             continue
         payload = _promote_cross_sport_scorer_result(row)
+        stage_status = _cross_sport_stage_status(row)
+        if stage_status == "COMPLETED":
+            # Same official-publication proof as the MLB canonical loop. It can
+            # only depublish/hold; hard terminals and typed failures never
+            # reach this branch, so they pass through unchanged.
+            payload, stage_status = _guard_moneyline_result(payload)
         rows.append(
             _terminal_row(
                 "MONEYLINE",
@@ -1031,9 +1037,7 @@ def _build_cross_sport_terminal_rows(
                     )
                 },
                 payload,
-                assert_no_terminal_upgrade(
-                    reduce_row_terminal([_cross_sport_stage_status(row)])
-                ),
+                assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
             )
         )
     return rows

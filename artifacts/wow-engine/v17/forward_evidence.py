@@ -46,6 +46,9 @@ DEFAULT_HORIZON_DAYS = 8
 SETTLEMENT_GRACE = timedelta(hours=3)
 SETTLEMENT_LOOKBACK = timedelta(days=21)
 MAX_EVENTS_PER_RUN = 400
+READ_PAGE = 1000
+EVENT_ID_BATCH = 200
+SETTLEMENT_BATCH = 100
 _INERT = {
     "probability_publishable": False,
     "rank_eligible": False,
@@ -116,6 +119,31 @@ def _rows(response: Any) -> list[Mapping[str, Any]]:
     if not isinstance(data, list) or not all(isinstance(row, Mapping) for row in data):
         raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_READ_INVALID")
     return data
+
+
+def _read_all(query_fn: Any, key: str = "capture_id") -> list[Mapping[str, Any]]:
+    """Read every row of a filtered query by advancing a unique key.
+
+    PostgREST caps each response (1,000 rows in production) whatever ``limit``
+    asks for, and says nothing when it does. Only an empty page ends the read,
+    so a lower cap cannot hide rows. ``query_fn`` returns a fresh query that
+    selects ``key``.
+    """
+    rows: list[Mapping[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        query = query_fn()
+        if cursor is not None:
+            query = query.gt(key, cursor)
+        batch = _rows(query.order(key).limit(READ_PAGE).execute())
+        if not batch:
+            return rows
+        for row in batch:
+            value = row.get(key)
+            if value is None or (cursor is not None and str(value) <= cursor):
+                raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_PAGE_CURSOR_INVALID")
+            cursor = str(value)
+        rows.extend(batch)
 
 
 def _code(exc: BaseException, default: str) -> str:
@@ -416,25 +444,45 @@ def capture_row(registration: Mapping[str, Any], candidate: Mapping[str, Any], e
 
 def _pending_settlements(db: Any, adapter: SportAdapter, registration: Mapping[str, Any],
                          now: datetime) -> list[Mapping[str, Any]]:
-    captured = _rows(
-        db.table(CAPTURE_TABLE).select("official_event_id,event_start_time_utc")
+    captured = _read_all(
+        lambda: db.table(CAPTURE_TABLE).select("capture_id,official_event_id,event_start_time_utc")
         .eq("registration_id", registration["registration_id"])
         .lt("event_start_time_utc", (now - SETTLEMENT_GRACE).isoformat())
         .gt("event_start_time_utc", (now - SETTLEMENT_LOOKBACK).isoformat())
-        .limit(5000).execute()
     )
     by_event: dict[str, Mapping[str, Any]] = {}
     for row in captured:
         by_event.setdefault(str(row["official_event_id"]), row)
-    if not by_event:
-        return []
-    settled = _rows(
-        db.table(SETTLEMENT_TABLE).select("official_event_id")
-        .eq("sport", adapter.sport).eq("league", adapter.league)
-        .in_("official_event_id", sorted(by_event)).execute()
-    )
-    done = {str(row["official_event_id"]) for row in settled}
+    event_ids = sorted(by_event)
+    done: set[str] = set()
+    for start in range(0, len(event_ids), EVENT_ID_BATCH):  # ids travel in the URL
+        done.update(str(row["official_event_id"]) for row in _rows(
+            db.table(SETTLEMENT_TABLE).select("official_event_id")
+            .eq("sport", adapter.sport).eq("league", adapter.league)
+            .in_("official_event_id", event_ids[start:start + EVENT_ID_BATCH]).execute()
+        ))
     return [row for event_id, row in sorted(by_event.items()) if event_id not in done]
+
+
+def _write_settlements(db: Any, rows: Sequence[dict[str, Any]], blocked: dict[str, int]) -> int:
+    """Insert one batch; if the database rejects it, retry each row alone.
+
+    A batch is all-or-nothing, so one bad row costs a retry, never the others.
+    """
+    try:
+        db.table(SETTLEMENT_TABLE).insert(list(rows)).execute()
+        return len(rows)
+    except Exception:  # noqa: BLE001 - each row reports its own code below
+        pass
+    written = 0
+    for row in rows:
+        try:
+            db.table(SETTLEMENT_TABLE).insert(row).execute()
+            written += 1
+        except Exception as exc:  # noqa: BLE001
+            key = "FORWARD_EVIDENCE_SETTLEMENT_DUPLICATE" if _is_duplicate(exc) else "FORWARD_EVIDENCE_SETTLEMENT_WRITE_FAILED"
+            blocked[key] = blocked.get(key, 0) + 1
+    return written
 
 
 # Owner decision 2026-12-07 14:14 UTC (Greg, #1952): NHL moneyline is gated by
@@ -646,16 +694,16 @@ def scorecard(db: Any, registration: Mapping[str, Any], *,
               holdout_rows: Sequence[Mapping[str, Any]] | None = None,
               holdout_replay_id: str | None = None,
               holdout_status: str | None = None) -> dict[str, Any]:
-    columns = "official_event_id,brier,log_loss,outcome_probability,probabilities,outcome"
+    columns = "capture_id,official_event_id,brier,log_loss,outcome_probability,probabilities,outcome"
     if bound_calibrator_id:
         columns += ",bound_calibrator_id,selected_outcome,calibrated_lower_bound"
-    rows = _rows(
-        db.table(GRADED_VIEW).select(columns)
-        .eq("registration_id", registration["registration_id"]).limit(10000).execute()
+    rows = _read_all(
+        lambda: db.table(GRADED_VIEW).select(columns)
+        .eq("registration_id", registration["registration_id"])
     )
-    captured = _rows(
-        db.table(CAPTURE_TABLE).select("official_event_id")
-        .eq("registration_id", registration["registration_id"]).limit(20000).execute()
+    captured = _read_all(
+        lambda: db.table(CAPTURE_TABLE).select("capture_id,official_event_id")
+        .eq("registration_id", registration["registration_id"])
     )
     n = len(rows)
     card: dict[str, Any] = {
@@ -816,18 +864,15 @@ def run_forward_evidence(
         else:
             receipt["capture_skipped_reason"] = capture_skip_reason or "CAPTURE_DISABLED_BY_CALLER"
 
+        finals: list[dict[str, Any]] = []
         for row in adapter.settlements(db, _pending_settlements(db, adapter, registration, now)):
             if row.get("blocked_code"):
                 key = str(row["blocked_code"])
                 settle_blocked[key] = settle_blocked.get(key, 0) + 1
                 continue
-            try:
-                db.table(SETTLEMENT_TABLE).insert({**row, "sport": adapter.sport,
-                                                   "league": adapter.league, "can_execute": False}).execute()
-                receipt["settled"] += 1
-            except Exception as exc:  # noqa: BLE001
-                key = "FORWARD_EVIDENCE_SETTLEMENT_DUPLICATE" if _is_duplicate(exc) else "FORWARD_EVIDENCE_SETTLEMENT_WRITE_FAILED"
-                settle_blocked[key] = settle_blocked.get(key, 0) + 1
+            finals.append({**row, "sport": adapter.sport, "league": adapter.league, "can_execute": False})
+        for start in range(0, len(finals), SETTLEMENT_BATCH):
+            receipt["settled"] += _write_settlements(db, finals[start:start + SETTLEMENT_BATCH], settle_blocked)
         receipt["scorecard"] = scorecard(
             db, registration, bound_calibrator_id=bound_id, bound_bins=bound_bins if bound_id else None,
             holdout_rows=holdout_rows if bound_id and holdout["status"] == "ACTIVE" else None,

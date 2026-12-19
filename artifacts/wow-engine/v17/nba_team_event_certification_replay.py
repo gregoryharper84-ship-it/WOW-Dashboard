@@ -31,6 +31,10 @@ from basketball_team_event_specialist import (
     build_pregame_features,
 )
 from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
+from v17.nba_team_event_source_payload_archive import (
+    evaluate_corpus_source_payload_provenance,
+    read_source_payload_archives,
+)
 
 CAN_EXECUTE = False
 SPORT = "NBA"
@@ -507,6 +511,13 @@ def _read_attestation_inventory(
     )
 
 
+def _read_source_payload_archive_inventory(
+    db: Any,
+) -> tuple[list[dict[str, Any]], str]:
+    """Load prospective immutable source preimage archives (fail closed)."""
+    return read_source_payload_archives(db, read_all_fn=_read_all)
+
+
 def _read_training_games(db: Any) -> list[dict[str, Any]]:
     """Settled training corpus only; attestation proofs are not row metadata."""
     return _read_all(db, TRAINING_TABLE, TRAINING_FIELDS, settled_only=True)
@@ -897,6 +908,8 @@ def _corpus_replay(
     attestation_receipts: list[Mapping[str, Any]] | None = None,
     source_capture_receipts: list[Mapping[str, Any]] | None = None,
     attestation_inventory: Mapping[str, str] | None = None,
+    source_payload_archives: list[Mapping[str, Any]] | None = None,
+    source_payload_archive_inventory_status: str | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
     blockers: list[str] = []
     games_by_id: dict[str, dict[str, Any]] = {}
@@ -1109,6 +1122,12 @@ def _corpus_replay(
         and source_provenance_fields_valid
         and feature_hashes_valid
     )
+    # Flags stay False unless every training row has authentic archive bytes
+    # whose SHA-256 independently recomputes source_payload_sha256.
+    source_payload_provenance = evaluate_corpus_source_payload_provenance(
+        list(games_by_id.values()),
+        source_payload_archives,
+    )
     summary = {
         "settled_game_rows": len(games_raw),
         "distinct_settled_game_ids": len(games_by_id),
@@ -1120,8 +1139,27 @@ def _corpus_replay(
         "source_providers": sorted(providers),
         "source_endpoints": sorted(endpoints),
         "source_provenance_fields_valid": source_provenance_fields_valid,
-        "source_payload_raw_bytes_persisted": False,
-        "source_payload_hash_independently_recomputable": False,
+        "source_payload_raw_bytes_persisted": bool(
+            source_payload_provenance.get("source_payload_raw_bytes_persisted")
+        ),
+        "source_payload_hash_independently_recomputable": bool(
+            source_payload_provenance.get(
+                "source_payload_hash_independently_recomputable"
+            )
+        ),
+        "source_payload_archive_inventory_status": (
+            source_payload_archive_inventory_status
+            or "SOURCE_PAYLOAD_ARCHIVE_INVENTORY_UNSET"
+        ),
+        "source_payload_archive_rows_loaded": int(
+            source_payload_provenance.get("source_payload_archive_rows_loaded") or 0
+        ),
+        "source_payload_archive_rows_matched": int(
+            source_payload_provenance.get("source_payload_archive_rows_matched") or 0
+        ),
+        "source_payload_archive_rows_required": int(
+            source_payload_provenance.get("source_payload_archive_rows_required") or 0
+        ),
         "feature_payload_hashes_valid": feature_hashes_valid,
         "feature_reconstruction_status": "PASS" if corpus_integrity_valid else "BLOCKED",
         "observed_corpus_manifest_sha256": digest_hex,
@@ -1671,6 +1709,9 @@ def run_nba_team_event_certification_replay(
         return _read_failure("PREGAME_CORPUS", exc)
 
     dedicated_receipts, capture_receipts, attestation_inventory = _read_attestation_inventory(db)
+    source_payload_archives, source_payload_archive_status = (
+        _read_source_payload_archive_inventory(db)
+    )
 
     persisted_manifest_sha256, persisted_manifest_matches, persisted_manifest_blockers = (
         _persisted_corpus_manifest_binding(artifact_row, games, features)
@@ -1684,6 +1725,8 @@ def run_nba_team_event_certification_replay(
             attestation_receipts=dedicated_receipts,
             source_capture_receipts=capture_receipts,
             attestation_inventory=attestation_inventory,
+            source_payload_archives=source_payload_archives,
+            source_payload_archive_inventory_status=source_payload_archive_status,
         )
     except Exception as exc:  # noqa: BLE001 - isolate NBA replay failure from the D1 replay route
         return {
@@ -2041,6 +2084,7 @@ __all__ = [
     "_event_start_independently_attested",
     "_official_settlement_attested",
     "_read_attestation_inventory",
+    "_read_source_payload_archive_inventory",
     "_resolve_candidate_replay_evidence",
     "_settlement_identity_payload",
     "candidate_binding_complete",

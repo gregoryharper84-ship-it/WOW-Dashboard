@@ -1203,3 +1203,49 @@ def test_nba_numerical_replay_does_not_substitute_for_missing_registered_calibra
     assert report["status"] == "CALIBRATOR_MISSING"
     assert report["probability_publishable"] is False
     assert report["can_execute"] is False
+
+
+def test_nba_replay_sets_source_payload_flags_only_from_authentic_archives():
+    """Complete archives clear the two source flags; not a certification claim."""
+    tables = _fixture()
+    archives = []
+    for index, row in enumerate(tables["wow_nba_training_games"]):
+        preimage = "source:" + row["game_id"]
+        archives.append({
+            "archive_id": f"archive-{index}",
+            "archived_at": "2026-12-17T00:00:00+00:00",
+            "game_id": row["game_id"],
+            "sport": "NBA",
+            "source_provider": row["source_provider"],
+            "source_endpoint": row["source_endpoint"],
+            "source_retrieved_at": row["source_retrieved_at"],
+            "source_payload_sha256": row["source_payload_sha256"],
+            "payload_preimage_utf8": preimage,
+            "payload_preimage_bytes": len(preimage.encode("utf-8")),
+            "hash_scope": "SPORTSDATAVERSE_CSV_ROW_CANONICAL_JSON_V1",
+            "can_execute": False,
+        })
+    tables["wow_nba_team_event_source_payload_archives"] = archives
+
+    report = run_nba_team_event_certification_replay(_DB(tables))
+    corpus = report["pregame_corpus"]
+    assert corpus["source_payload_raw_bytes_persisted"] is True
+    assert corpus["source_payload_hash_independently_recomputable"] is True
+    assert corpus["source_payload_archive_rows_matched"] == len(archives)
+    # Tipoff/settlement attestations remain absent → provenance still held.
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in report["blockers"]
+    assert report["pregame_corpus_ready"] is False
+    assert report["exact_bundle_match"] is False
+    assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_nba_replay_keeps_source_flags_false_when_archive_table_absent():
+    report = run_nba_team_event_certification_replay(_DB(_fixture()))
+    corpus = report["pregame_corpus"]
+    assert corpus["source_payload_raw_bytes_persisted"] is False
+    assert corpus["source_payload_hash_independently_recomputable"] is False
+    assert corpus["source_payload_archive_inventory_status"] in {
+        "SOURCE_PAYLOAD_ARCHIVE_TABLE_ABSENT",
+        "SOURCE_PAYLOAD_ARCHIVES_EMPTY",
+    }

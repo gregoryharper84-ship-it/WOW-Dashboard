@@ -508,3 +508,42 @@ def test_cfbd_neutral_site_is_raw_boolean_or_unknown_not_coerced():
         )
         assert result["neutral_site"] is expected
         assert result["prediction_authority"] is False
+
+
+def test_schedule_season_year_maps_january_bowls_to_prior_autumn():
+    from datetime import datetime, timezone
+
+    assert identity.schedule_season_year(
+        datetime(2027, 1, 1, 20, 0, tzinfo=timezone.utc)
+    ) == 2026
+    assert identity.schedule_season_year(
+        datetime(2026, 11, 25, 18, 0, tzinfo=timezone.utc)
+    ) == 2026
+    assert identity.schedule_season_year(
+        datetime(2026, 7, 1, 0, 0, tzinfo=timezone.utc)
+    ) == 2026
+    assert identity.schedule_season_year(
+        datetime(2026, 6, 30, 23, 59, tzinfo=timezone.utc)
+    ) == 2025
+
+
+def test_january_bowl_tip_queries_cfbd_autumn_season_not_calendar_year():
+    # CFBD stores bowl games under the autumn season year. Calendar-year lookup
+    # for a 2027-01 tip queried year=2027 and fail-closed as NOT_FOUND even when
+    # the 2026 season asset held the unique participant+start match.
+    client = _Client([{
+        "id": 401900999,
+        "startDate": "2027-01-01T20:00:00Z",
+        "homeTeam": "Ohio State",
+        "awayTeam": "Notre Dame",
+    }])
+    out = identity.resolve_ncaaf_current_event_identity(
+        event_start_time="2027-01-01T20:00:00Z",
+        home_team="Ohio State Buckeyes",
+        away_team="Notre Dame Fighting Irish",
+        client=client,
+    )
+    assert out["event_id"] == "401900999"
+    assert client.calls == [(2026, "fbs")]
+    assert out["can_execute"] is False
+    assert out["prediction_authority"] is False

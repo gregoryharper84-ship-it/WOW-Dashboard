@@ -3,12 +3,15 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import v17.interactive_pick_parallel as subject
 from pick_request_runtime_core import PickRequestBatch
+from v17.pick_request_state_runtime import PickRequestStatePersistenceError
 
 
 def _row(key: str) -> dict:
@@ -164,3 +167,84 @@ def test_full_mode_keeps_canonical_serial_boundary(monkeypatch):
     assert response.status_code == 200
     assert response.json()["can_execute"] is False
     assert calls == [2]
+
+
+def test_parallel_rows_receive_copied_caller_context(monkeypatch):
+    monkeypatch.setenv("WOW_INTERACTIVE_PROP_SCORE_WORKERS", "2")
+    monkeypatch.setattr(subject, "prehydrate_batch", lambda batch, market_api: batch)
+    monkeypatch.setattr(
+        subject,
+        "_merge_compact_response",
+        lambda batch, outcomes, *, workers: {"rows": outcomes, "can_execute": False},
+    )
+    marker = ContextVar("marker", default="missing")
+    seen = []
+    app = FastAPI()
+
+    @app.post("/score-pick-request", operation_id="scoreWowPickRequest")
+    def canonical(batch: PickRequestBatch):
+        seen.append(marker.get())
+        row = batch.rows[0]
+        return {
+            "rows": [
+                {
+                    "row_key": row.row_key,
+                    "terminal_status": "HELD",
+                    "code": "TEST_HELD",
+                    "model_evaluated": False,
+                    "probability_publishable": False,
+                    "rank_eligible": False,
+                    "can_execute": False,
+                }
+            ],
+            "can_execute": False,
+        }
+
+    assert subject.install_interactive_pick_parallel_wrapper(app, market_api=object()) is True
+    route = next(
+        route
+        for route in app.router.routes
+        if getattr(route, "path", None) == "/score-pick-request"
+    )
+    batch = PickRequestBatch(
+        request_id="parallel-context",
+        response_mode="COMPACT",
+        rows=[_row("a"), _row("b")],
+    )
+    token = marker.set("caller-value")
+    try:
+        response = route.endpoint(batch, None)
+    finally:
+        marker.reset(token)
+
+    assert response["can_execute"] is False
+    assert seen == ["caller-value", "caller-value"]
+
+
+def test_parallel_row_persistence_failure_is_re_raised(monkeypatch):
+    monkeypatch.setenv("WOW_INTERACTIVE_PROP_SCORE_WORKERS", "2")
+    monkeypatch.setattr(subject, "prehydrate_batch", lambda batch, market_api: batch)
+    app = FastAPI()
+
+    @app.post("/score-pick-request", operation_id="scoreWowPickRequest")
+    def canonical(batch: PickRequestBatch):
+        raise PickRequestStatePersistenceError(
+            operation="TEST_PERSIST",
+            row_key=str(batch.rows[0].row_key),
+        )
+
+    assert subject.install_interactive_pick_parallel_wrapper(app, market_api=object()) is True
+    route = next(
+        route
+        for route in app.router.routes
+        if getattr(route, "path", None) == "/score-pick-request"
+    )
+    batch = PickRequestBatch(
+        request_id="parallel-typed-failure",
+        response_mode="COMPACT",
+        rows=[_row("a"), _row("b")],
+    )
+
+    with pytest.raises(PickRequestStatePersistenceError) as excinfo:
+        route.endpoint(batch, None)
+    assert excinfo.value.operation == "TEST_PERSIST"

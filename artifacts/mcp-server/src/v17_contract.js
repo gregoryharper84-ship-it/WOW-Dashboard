@@ -355,6 +355,21 @@ export const V17_OPERATIONS = Object.freeze({
 
 export const V17_TOOL_NAMES = Object.freeze(V17_TOOLS.map((entry) => entry.name));
 
+// Stage 3 owner-only scoring surface. It reuses the existing governed operation
+// map and scopes; restricted clients remain limited to the single health tool.
+export const V17_HEALTH_TOOL_NAME = "getWowV17BackendHealth";
+export const V17_HEALTH_ONLY_SCOPES = Object.freeze(["wow.runtime.read"]);
+export const V17_OWNER_SCORING_SCOPES = Object.freeze([
+  "wow.runtime.read",
+  "wow.predictions.score",
+  "wow.predictions.read",
+]);
+export const V17_OWNER_SCORING_TOOLS = Object.freeze([
+  V17_HEALTH_TOOL_NAME,
+  "scoreWowPickRequest",
+  "lookupWowV17PredictionReceipts",
+]);
+
 export function assertV17Contract() {
   const tools = new Set(V17_TOOL_NAMES);
   const ops = new Set(Object.keys(V17_OPERATIONS));
@@ -368,6 +383,17 @@ export function assertV17Contract() {
   const forbidden = /(place|submit|execute|route|approve|cancel).*(bet|wager|order)|(?:bet|wager|order).*(place|submit|execute|route|approve|cancel)/i;
   const unsafe = V17_TOOL_NAMES.filter((name) => forbidden.test(name));
   if (unsafe.length) throw new Error(`WAGER_EXECUTION_TOOL_FORBIDDEN:${unsafe.join(",")}`);
+  if (!V17_OWNER_SCORING_TOOLS.includes(V17_HEALTH_TOOL_NAME)) throw new Error("V17_OWNER_SCORING_HEALTH_MISSING");
+  const ownerScoringTools = new Set(V17_OWNER_SCORING_TOOLS);
+  if (ownerScoringTools.size !== V17_OWNER_SCORING_TOOLS.length) throw new Error("V17_OWNER_SCORING_DUPLICATE_TOOL");
+  for (const name of V17_OWNER_SCORING_TOOLS) {
+    if (!V17_TOOL_NAMES.includes(name) || !V17_OPERATIONS[name]) throw new Error(`V17_OWNER_SCORING_UNKNOWN_TOOL:${name}`);
+  }
+  const ownerScoringScopes = new Set(V17_OWNER_SCORING_TOOLS.map((name) => V17_OPERATIONS[name].scope));
+  const expectedScopes = new Set(V17_OWNER_SCORING_SCOPES);
+  if (ownerScoringScopes.size !== expectedScopes.size || [...expectedScopes].some((scope) => !ownerScoringScopes.has(scope))) {
+    throw new Error("V17_OWNER_SCORING_SCOPE_MISMATCH");
+  }
   return true;
 }
 

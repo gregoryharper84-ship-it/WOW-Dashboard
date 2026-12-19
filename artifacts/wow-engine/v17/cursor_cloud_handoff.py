@@ -27,6 +27,7 @@ GITHUB_API = "https://api.github.com"
 CURSOR_API = "https://api.cursor.com"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+REPO_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/?", re.IGNORECASE | re.ASCII)
 INCIDENT_RE = re.compile(r"^Incident: *#([1-9][0-9]*)$", re.MULTILINE)
 AUTHORIZED_BOTS = {"github-actions[bot]", "wow-engineering[bot]"}
 
@@ -98,6 +99,36 @@ def payload(repo: str, number: int, sha: str, task: str) -> dict:
     }
 
 
+def _unique_object(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate JSON key")
+        out[key] = value
+    return out
+
+
+def _classify_bad_request(exc: error.HTTPError) -> str:
+    # Only documented codes from bounded, well-formed JSON are evidence.
+    # Never copy provider messages, repository data or unknown codes into receipts.
+    fallback = "CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS"
+    try:
+        raw = exc.read(4097)
+        if not isinstance(raw, bytes) or len(raw) > 4096:
+            return fallback
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+        detail = data.get("error") if isinstance(data, dict) else None
+        code = detail.get("code") if isinstance(detail, dict) else None
+        if isinstance(code, str):
+            return {
+                "validation_error": "CURSOR_REQUEST_VALIDATION_FAILED",
+                "repository_access": "CURSOR_PROVIDER_REPOSITORY_ACCESS_DENIED",
+            }.get(code.lower(), fallback)
+    except (OSError, ValueError, RecursionError, AttributeError):
+        pass
+    return fallback
+
+
 def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
              body: dict | None = None) -> dict | list:
     auth = ("Basic " + base64.b64encode((token + ":").encode()).decode()
@@ -113,8 +144,9 @@ def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
         },
     )
     try:
-        with request.urlopen(req, timeout=15) as response:
-            out = json.load(response)
+        timeout = 60 if basic and method == "GET" and url == CURSOR_API + "/v1/repositories" else 15
+        with request.urlopen(req, timeout=timeout) as response:
+            out = json.load(response, object_pairs_hook=_unique_object)
             if not isinstance(out, dict) and not (not basic and isinstance(out, list)):
                 raise HandoffBlocked("CURSOR_API_RESPONSE_INVALID")
             return out
@@ -144,7 +176,7 @@ def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
                 ) from exc
             if status_code == 400:
                 raise HandoffBlocked(
-                    "CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS", provider_http_status=status_code,
+                    _classify_bad_request(exc), provider_http_status=status_code,
                 ) from exc
             raise HandoffBlocked(
                 f"CURSOR_API_HTTP_{status_code}", provider_http_status=status_code,
@@ -152,6 +184,43 @@ def api_json(url: str, *, token: str, basic: bool = False, method: str = "GET",
         raise HandoffBlocked(f"CURSOR_GITHUB_PR_HTTP_{status_code}") from exc
     except (error.URLError, TimeoutError, ValueError) as exc:
         raise HandoffBlocked("CURSOR_NETWORK_OR_RESPONSE_UNVERIFIED") from exc
+
+
+def repository_entitlement(repo: str, cursor_token: str, api=api_json) -> dict:
+    """Read-only confirmation using the actual handoff credential; no launch."""
+    if not REPO_RE.fullmatch(repo):
+        raise HandoffBlocked("CURSOR_IDENTITY_INPUT_INVALID")
+    if not cursor_token:
+        raise HandoffBlocked("CURSOR_API_KEY_MISSING")
+    identity = api(CURSOR_API + "/v1/me", token=cursor_token, basic=True)
+    if (not isinstance(identity, dict)
+            or any(not isinstance(identity.get(k), str) or not identity[k].strip()
+                   for k in ("apiKeyName", "createdAt"))
+            or ("userId" in identity and
+                (type(identity["userId"]) is not int or identity["userId"] <= 0))):
+        raise HandoffBlocked("CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED")
+    service = "userId" not in identity
+    inventory = api(CURSOR_API + "/v1/repositories", token=cursor_token, basic=True)
+    if (not isinstance(inventory, dict)
+            or not isinstance(inventory.get("items"), list)
+            or inventory.get("nextCursor") not in (None, "")):
+        raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+    repositories = set()
+    for item in inventory["items"]:
+        url = item.get("url") if isinstance(item, dict) else None
+        match = REPO_URL_RE.fullmatch(url) if isinstance(url, str) else None
+        if not match:
+            raise HandoffBlocked("CURSOR_REPOSITORY_INVENTORY_UNVERIFIED")
+        repositories.add(match.group(1).casefold())
+    # Team-owned keys may return an empty inventory by design. Neither absence
+    # nor an unexpected nonempty list proves service-account repository access.
+    if service:
+        raise HandoffBlocked("CURSOR_SERVICE_ACCOUNT_ENTITLEMENT_UNVERIFIED",
+                             credential_kind="service_account", repository_entitled=None)
+    if repo.casefold() not in repositories:
+        raise HandoffBlocked("CURSOR_REPOSITORY_NOT_ENTITLED",
+                             credential_kind="user", repository_entitled=False)
+    return {"credential_kind": "user", "repository_entitled": True}
 
 
 def _validate_incident(data: dict, *, repo: str, number: int) -> None:
@@ -246,6 +315,8 @@ def dispatch(repo: str, pr_number: int, expected_head: str, task: str,
         raise HandoffBlocked("CURSOR_AGENT_INVENTORY_UNVERIFIED")
     if any(item.get("status") == "ACTIVE" for item in inventory["items"]):
         raise HandoffBlocked("CURSOR_ACTIVE_PR_AGENT_EXISTS")
+
+    repository_entitlement(repo, cursor_token, api)
 
     # Recheck before the irreversible dispatch; Cursor also gets SHA-lock instructions.
     current_pr = api(gh_url, token=github_token)
@@ -355,16 +426,29 @@ def dispatch(repo: str, pr_number: int, expected_head: str, task: str,
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--pr-number", required=True)
+    parser.add_argument("--pr-number", default="")
     parser.add_argument("--incident-number", default="")
     parser.add_argument("--actor", default="")
-    parser.add_argument("--expected-head", required=True)
-    parser.add_argument("--task", required=True)
+    parser.add_argument("--expected-head", default="")
+    parser.add_argument("--task", default="")
+    parser.add_argument("--preflight-only", action="store_true")
     parser.add_argument("--receipt", required=True)
     args = parser.parse_args()
     pr_number = args.pr_number
     incident_number = args.incident_number
     try:
+        if args.preflight_only:
+            if any((args.pr_number, args.incident_number, args.actor, args.expected_head, args.task)):
+                raise HandoffBlocked("CURSOR_PREFLIGHT_LAUNCH_INPUTS_NOT_ALLOWED")
+            receipt = {
+                "status": "CURSOR_REPOSITORY_ENTITLEMENT_VERIFIED",
+                **repository_entitlement(args.repo, os.environ.get("CURSOR_API_KEY", "")),
+                "can_execute": False, "production_verified": False,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+            }
+            Path(args.receipt).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+            print(json.dumps(receipt, sort_keys=True))
+            return 0
         try:
             pr_number = int(args.pr_number)
         except ValueError:
@@ -384,8 +468,9 @@ def main() -> int:
     except HandoffBlocked as exc:
         receipt = {
             "status": "BLOCKED_WITH_EXACT_REASON", "code": exc.code,
-            "pr_number": pr_number, "incident_number": incident_number,
-            "expected_head": args.expected_head,
+            "pr_number": None if args.preflight_only else pr_number,
+            "incident_number": None if args.preflight_only else incident_number,
+            "expected_head": None if args.preflight_only else args.expected_head,
             "can_execute": False, "production_verified": False,
             "terminal_authority": "V17_TERMINAL_REDUCER",
             **exc.details,

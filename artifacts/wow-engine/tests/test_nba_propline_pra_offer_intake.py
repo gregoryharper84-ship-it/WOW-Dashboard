@@ -589,3 +589,66 @@ def test_two_eligible_games_share_the_existing_provider_budget(
     daily._run_nba_pra_offer_intake(db, object())
     assert any(code in caplog.text for code in ("NO_VERIFIED_CAPTURE", "NO_CONFIRMED_CAPTURE"))
     assert calls == [second[0]["source_snapshot_id"]]
+
+
+@pytest.mark.parametrize("malformed_later", [False, True])
+def test_unusable_later_lineup_does_not_reserve_history(malformed_later):
+    second_tip = TIP + timedelta(minutes=30)
+    second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip)}
+    lineups = deepcopy(LINEUPS)
+    if malformed_later:
+        later_game = deepcopy(lineups["games"][0])
+        later_game.update(event_id="991180", source_game_id="0022601230",
+                          game_date=probe._eastern_date(second_tip).isoformat())
+        later_game["teams"][0]["home"] = []
+        lineups["games"].append(later_game)
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["outcomes"].extend(
+        [_outcome(side, -110, name="Jayson Tatum", pid="nba:1628369")
+         for side in ("Over", "Under")]
+    )
+    static = _fetcher(events=[*EVENTS, second_event], lineups=lineups, odds=odds)
+    histories = []
+
+    def fetch(url, timeout):
+        path = urlsplit(url).path
+        if not path.endswith("/games"):
+            return static(url, timeout)
+        first = "Dyson" in path
+        histories.append("Dyson" if first else "Jayson")
+        payload = _games(n=0) if first else {**_games(team="BOS"), "player_name": "Jayson Tatum"}
+        return 200, {"x-daily-remaining": "900", "x-daily-used": "100"}, json.dumps(payload).encode()
+
+    db, out = _run(fetch=fetch)
+    assert histories == ["Dyson", "Jayson"]
+    assert db.snapshots.upserts == 1
+    assert out["status"] == "READBACK_VERIFIED"
+    assert out["capture"]["player"] == "Jayson Tatum"
+    assert out["game_outcomes"][1]["status"] == "NOT_ATTEMPTED"
+    assert out["game_outcomes"][1]["reason"] == "PASS_REQUEST_BUDGET_EXHAUSTED"
+    assert out["game_outcomes"][1]["identity_hold"] == (
+        "LINEUP_TEAMS_INVALID" if malformed_later else "LINEUP_EVENT_NOT_LISTED"
+    )
+
+
+@pytest.mark.parametrize("invalid_home", [[], {}, None, "true", 1])
+def test_malformed_skipped_lineup_preserves_confirmed_handoff(invalid_home):
+    second_tip = TIP + timedelta(minutes=30)
+    second_event = {**EVENTS[0], "id": "991180", "commence_time": _z(second_tip)}
+    lineups = _confirmed_lineup(NOW - timedelta(minutes=1))
+    later_game = deepcopy(lineups["games"][0])
+    later_game.update(event_id="991180", source_game_id="0022601230",
+                      game_date=probe._eastern_date(second_tip).isoformat())
+    later_game["teams"][0]["home"] = invalid_home
+    lineups["games"].append(later_game)
+    calls = []
+    db, out = _run(events=[*EVENTS, second_event], lineups=lineups, calls=calls)
+    assert [kind for kind, _query in calls] == ["EVENTS", "LINEUPS", "ODDS", "GAMES"]
+    assert out["status"] == "READBACK_VERIFIED"
+    assert out["capture"]["lineup_status"] == "confirmed"
+    assert out["capture"]["snapshot_blockers"] == []
+    assert out["game_outcomes"][1]["status"] == "NOT_ATTEMPTED"
+    assert out["game_outcomes"][1]["reason"] == "CONFIRMED_OFFER_ALREADY_SELECTED"
+    assert out["game_outcomes"][1]["identity_hold"] == "LINEUP_TEAMS_INVALID"
+    from v17 import prop_universal_forward_evidence as forward
+    assert forward._eligible_exact_pra_snapshot(db, out["capture"]["source_snapshot_id"], NOW)
