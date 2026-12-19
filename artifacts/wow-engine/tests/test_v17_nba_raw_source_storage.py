@@ -677,6 +677,92 @@ def test_preserve_duplicate_retry_is_idempotent_and_conflicts_fail_closed():
     assert conflict_snapshot.tables[BINDING_TABLE] == []
 
 
+@pytest.mark.parametrize("partial_binding", [True, False])
+def test_retry_reuses_verified_bindings_when_csv_bytes_change(monkeypatch, partial_binding):
+    rows = [_raw_row(), _raw_row(game_id="401000002", home_id="11", away_id="21")]
+    original = _csv_bytes(rows)
+    changed = _csv_bytes(rows, bom=True, crlf=True)
+    client = FakeRawSourceClient()
+    candidates = _normalized_rows(original)
+    kwargs = dict(season=SEASON, source_url=URL, observed_at=OBSERVED_ISO)
+
+    if partial_binding:
+        original_execute = _FakeQuery.execute
+
+        def fail_second_binding(query):
+            if (
+                query.op == "insert"
+                and query.table == BINDING_TABLE
+                and len(client.tables[BINDING_TABLE]) == 1
+            ):
+                raise RuntimeError("interrupted binding write")
+            return original_execute(query)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_FakeQuery, "execute", fail_second_binding)
+            with pytest.raises(NbaRawSourceStorageError, match="NBA_RAW_SOURCE_BINDING_WRITE_FAILED"):
+                preserve_new_nba_source_rows(client, raw_bytes=original, candidates=candidates, **kwargs)
+    else:
+        preserve_new_nba_source_rows(client, raw_bytes=original, candidates=candidates, **kwargs)
+        # Training admission has not committed, so all rows remain candidates.
+
+    retained = [dict(row) for row in client.tables[BINDING_TABLE]]
+    result = preserve_new_nba_source_rows(
+        client, raw_bytes=changed, candidates=_normalized_rows(changed), **kwargs
+    )
+    assert result["binding_game_ids"] == sorted(row["game_id"] for row in candidates)
+    assert all(row in client.tables[BINDING_TABLE] for row in retained)
+    assert len(client.tables[BINDING_TABLE]) == 2
+    assert _verify(client, candidates)["raw_source_blockers"] == []
+    assert len(client.tables[SNAPSHOT_TABLE]) == (2 if partial_binding else 1)
+
+
+def test_retry_rejects_damaged_retained_object_before_new_writes():
+    rows = [_raw_row(), _raw_row(game_id="401000002", home_id="11", away_id="21")]
+    original = _csv_bytes(rows)
+    client = FakeRawSourceClient()
+    kwargs = dict(season=SEASON, source_url=URL, observed_at=OBSERVED_ISO)
+    preserve_new_nba_source_rows(
+        client, raw_bytes=original, candidates=_normalized_rows(original)[:1], **kwargs
+    )
+    client.objects[next(iter(client.objects))] = b"corrupted"
+    changed = _csv_bytes(rows, bom=True)
+    with pytest.raises(NbaRawSourceStorageError, match="NBA_RAW_SOURCE_OBJECT_LENGTH_MISMATCH"):
+        preserve_new_nba_source_rows(
+            client, raw_bytes=changed, candidates=_normalized_rows(changed), **kwargs
+        )
+    assert len(client.tables[BINDING_TABLE]) == 1
+    assert len(client.tables[SNAPSHOT_TABLE]) == 1
+    assert len(client.objects) == 1
+
+
+def test_verified_source_commitments_bind_rows_and_extractor_and_ignore_order(monkeypatch):
+    rows = [_raw_row(), _raw_row(game_id="401000002", home_id="11", away_id="21")]
+    client = FakeRawSourceClient()
+    _, bindings, games = _seed_evidence(client, _csv_bytes(rows))
+    first = _verify(client, games)
+    evidence = first["raw_source_scope_evidence"]
+    assert first["raw_source_blockers"] == []
+    assert evidence["verified_source_commitment_rows"] == 2
+    assert _verify(client, list(reversed(games)))["raw_source_scope_evidence"] == evidence
+
+    changed_client = FakeRawSourceClient()
+    changed_rows = [dict(rows[0], home_score="111"), rows[1]]
+    _, _, changed_games = _seed_evidence(changed_client, _csv_bytes(changed_rows))
+    changed = _verify(changed_client, changed_games)
+    assert changed["raw_source_blockers"] == []
+    assert changed["raw_source_scope_evidence"]["verified_source_commitments_sha256"] != evidence["verified_source_commitments_sha256"]
+
+    alternate_hash = "a" * 64
+    for binding in bindings:
+        binding["extractor_version"] = "alternate"
+        binding["extractor_code_sha256"] = alternate_hash
+    monkeypatch.setattr(replay, "resolve_allowlisted_extractor", lambda version: alternate_hash)
+    alternate = _verify(client, games)
+    assert alternate["raw_source_blockers"] == []
+    assert alternate["raw_source_scope_evidence"]["verified_source_commitments_sha256"] != evidence["verified_source_commitments_sha256"]
+
+
 def test_preserve_upload_readback_failure_writes_no_metadata():
     raw = _csv_bytes([_raw_row()])
     candidates = _normalized_rows(raw)

@@ -288,6 +288,117 @@ def _insert_binding(client: Any, binding_insert: Mapping[str, Any]) -> dict[str,
     return stored
 
 
+def _retained_bindings(client: Any, game_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    bindings: dict[str, dict[str, Any]] = {}
+    for offset in range(0, len(game_ids), 100):
+        batch = list(game_ids[offset:offset + 100])
+        try:
+            result = (
+                client.table(BINDING_TABLE)
+                .select(BINDING_FIELDS)
+                .in_("game_id", batch)
+                .execute()
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on unreadable evidence
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_BINDING_READ_FAILED") from exc
+        rows = getattr(result, "data", None)
+        if not isinstance(rows, list):
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_BINDING_READ_FAILED")
+        for row in rows:
+            if (
+                not isinstance(row, Mapping)
+                or row.get("game_id") not in batch
+                or row.get("game_id") in bindings
+            ):
+                raise NbaRawSourceStorageError("NBA_RAW_SOURCE_BINDING_READ_FAILED")
+            bindings[row["game_id"]] = dict(row)
+    return bindings
+
+
+def _verify_retained_binding(
+    client: Any,
+    binding: Mapping[str, Any],
+    offered: Mapping[str, Any],
+    *,
+    season: int,
+    source_url: str,
+    observed_at: str,
+    extractor_sha256: str,
+    snapshot_cache: dict[str, dict[str, list[dict[str, Any]]]],
+) -> None:
+    snapshot_id = binding.get("snapshot_id")
+    if (
+        not isinstance(snapshot_id, str)
+        or not snapshot_id.strip()
+        or binding.get("source_payload_sha256") != offered.get("source_payload_sha256")
+        or binding.get("extractor_version") != EXTRACTOR_VERSION
+        or binding.get("extractor_code_sha256") != extractor_sha256
+        or binding.get("can_execute") is not False
+    ):
+        raise NbaRawSourceStorageError("NBA_RAW_SOURCE_BINDING_CONFLICT")
+    if snapshot_id not in snapshot_cache:
+        try:
+            result = (
+                client.table(SNAPSHOT_TABLE)
+                .select(SNAPSHOT_FIELDS)
+                .eq("snapshot_id", snapshot_id)
+                .execute()
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on unreadable evidence
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_SNAPSHOT_READ_FAILED") from exc
+        rows = getattr(result, "data", None)
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_SNAPSHOT_READ_FAILED")
+        snapshot = rows[0]
+        raw_sha = snapshot.get("source_raw_sha256")
+        byte_count = snapshot.get("raw_byte_count")
+        if not (
+            snapshot.get("snapshot_id") == snapshot_id
+            and snapshot.get("provider") == PROVIDER
+            and snapshot.get("dataset") == DATASET
+            and type(snapshot.get("season")) is int
+            and snapshot.get("season") == season
+            and snapshot.get("source_url") == source_url
+            and _is_sha256(raw_sha)
+            and type(byte_count) is int
+            and 1 <= byte_count <= MAX_RAW_SOURCE_BYTES
+            and snapshot.get("can_execute") is False
+        ):
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_SNAPSHOT_CONFLICT")
+        try:
+            downloaded = client.storage.from_(RAW_BUCKET).download(object_key(season, raw_sha))
+        except Exception as exc:  # noqa: BLE001 - fail closed on unreadable evidence
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_OBJECT_READBACK_FAILED") from exc
+        if not isinstance(downloaded, (bytes, bytearray, memoryview)):
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_OBJECT_READBACK_FAILED")
+        payload = bytes(downloaded)
+        if len(payload) != byte_count:
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_OBJECT_LENGTH_MISMATCH")
+        if sha256(payload).hexdigest() != raw_sha:
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_OBJECT_DIGEST_MISMATCH")
+        try:
+            snapshot_cache[snapshot_id] = index_raw_rows_by_game_id(payload)
+        except NbaRawSourceExtractorError as exc:
+            raise NbaRawSourceStorageError("NBA_RAW_SOURCE_EXTRACTOR_FAILED") from exc
+    try:
+        admitted = admit_schedule_rows(
+            snapshot_cache[snapshot_id].get(str(offered["game_id"]), []),
+            sport="NBA",
+            season=season,
+            observed_at=observed_at,
+        )
+    except NbaRawSourceExtractorError as exc:
+        raise NbaRawSourceStorageError("NBA_RAW_SOURCE_EXTRACTOR_FAILED") from exc
+    if len(admitted) != 1:
+        raise NbaRawSourceStorageError("NBA_RAW_SOURCE_BINDING_CONFLICT")
+    raw_row, extracted = admitted[0]
+    if (
+        not verify_extracted_row(offered, extracted, season=season, source_url=source_url)
+        or source_payload_sha256(raw_row) != binding["source_payload_sha256"]
+    ):
+        raise NbaRawSourceStorageError("NBA_RAW_SOURCE_BINDING_CONFLICT")
+
+
 def verify_extracted_row(
     offered: Any,
     extracted: Any,
@@ -426,9 +537,25 @@ def preserve_new_nba_source_rows(
             raise NbaRawSourceStorageError("NBA_RAW_SOURCE_ROW_MISMATCH")
         prepared.append((game_id, digest))
 
-    _upload_and_verify_object(
-        client, derived_key, payload, raw_sha256, len(payload)
-    )
+    retained = _retained_bindings(client, [game_id for game_id, _ in prepared])
+    snapshot_cache: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    offered_by_id = {row["game_id"]: row for row in new_rows}
+    for game_id, binding in retained.items():
+        _verify_retained_binding(
+            client, binding, offered_by_id[game_id], season=season,
+            source_url=source_url, observed_at=observed_at,
+            extractor_sha256=extractor_sha256, snapshot_cache=snapshot_cache,
+        )
+    unbound = [(game_id, digest) for game_id, digest in prepared if game_id not in retained]
+    if not unbound:
+        snapshot_ids = {binding["snapshot_id"] for binding in retained.values()}
+        return {
+            "stored": True,
+            "snapshot_id": next(iter(snapshot_ids)) if len(snapshot_ids) == 1 else None,
+            "binding_game_ids": [game_id for game_id, _ in prepared],
+        }
+
+    _upload_and_verify_object(client, derived_key, payload, raw_sha256, len(payload))
     snapshot_insert = {
         "provider": PROVIDER,
         "dataset": DATASET,
@@ -439,7 +566,7 @@ def preserve_new_nba_source_rows(
         "can_execute": False,
     }
     snapshot_id = _insert_snapshot(client, snapshot_insert)
-    for game_id, digest in prepared:
+    for game_id, digest in unbound:
         _insert_binding(
             client,
             {

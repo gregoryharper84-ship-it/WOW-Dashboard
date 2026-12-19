@@ -142,7 +142,7 @@ RAW_SOURCE_BINDING_INVENTORY_READY = "RAW_SOURCE_BINDINGS_LOADED"
 RAW_SOURCE_REPLAY_CUTOVER_SEASON = 2027
 RAW_SOURCE_REPLAY_SCOPE_POLICY = "EXPLICIT_CUTOVER_SEASON_V1"
 RAW_SOURCE_RELEASE_EVIDENCE_SCHEMA_VERSION = (
-    "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V1"
+    "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V2"
 )
 RAW_SOURCE_PROOF_NONE = "NO_RAW_SOURCE_PROOF"
 RAW_SOURCE_PROOF_PROSPECTIVE = "PROSPECTIVE_COHORT_PROOF"
@@ -887,6 +887,7 @@ def _verify_raw_source_evidence(
         add("RAW_SOURCE_EVIDENCE_INVALID")
 
     snapshot_cache: dict[str, dict[str, Any]] = {}
+    verified_commitments: list[dict[str, str]] = []
     for game in game_rows:
         row_blockers: list[str] = []
         game_id = ""
@@ -978,6 +979,14 @@ def _verify_raw_source_evidence(
                                                 hash_verified += 1
                                             if not _raw_source_row_matches(extracted, game, snapshot):
                                                 row_blockers.append("RAW_SOURCE_ROW_MISMATCH")
+                                            if not row_blockers:
+                                                verified_commitments.append({
+                                                    "game_id": game_id,
+                                                    "source_payload_sha256": recomputed,
+                                                    "source_raw_sha256": snapshot["source_raw_sha256"],
+                                                    "extractor_version": binding["extractor_version"],
+                                                    "extractor_code_sha256": binding["extractor_code_sha256"],
+                                                })
         if row_blockers:
             blocked_rows += 1
             for code in sorted(set(row_blockers)):
@@ -1015,6 +1024,10 @@ def _verify_raw_source_evidence(
         "cohort_reconciliation_valid": scope_reconciliation_valid,
         "evaluated_cohort_sha256": evaluated_cohort_sha256,
         "excluded_cohort_sha256": excluded_cohort_sha256,
+        "verified_source_commitment_rows": len(verified_commitments),
+        "verified_source_commitments_sha256": _sha256_json(
+            sorted(verified_commitments, key=lambda item: item["game_id"])
+        ),
         "proof_kind": proof_kind,
         "prospective_cohort_proven": prospective_cohort_proven,
         "historical_corpus_proven": historical_corpus_proven,

@@ -119,8 +119,11 @@ misused service-role credential.
       raw_source_full_corpus_game_rows` and
       `raw_source_cohort_reconciliation_valid` is true. Confirm
       `raw_source_release_evidence` and `raw_source_release_evidence_sha256` bind
-      the cutover and exact evaluated/excluded cohorts to the artifact and
-      corpus evidence, and the release-evidence digest is included in
+      the cutover, exact evaluated/excluded cohorts, and sorted verified game
+      row digests, raw snapshot hashes and extractor version/code hashes to the
+      artifact and corpus evidence. The V2 evidence contains the verified
+      commitment count and a digest of those sorted commitments; the
+      release-evidence digest is included in
       `replay_evidence_sha256`. Extra or malformed snapshot rows cannot move the
       scope, and an unbound or malformed settled row inside scope keeps both
       flags false. For an approved `W3STD_2024_2026` candidate, raw verification
@@ -129,6 +132,10 @@ misused service-role credential.
       unbound rows stay excluded and do not block the flags; forward-only 2027
       rows must pass. A candidate with no in-scope 2027 rows keeps both flags
       false.
+- [ ] **Partial-write retry:** confirm retained bindings are checked against
+      their original snapshot, object and extracted row before reuse, even when
+      a later response contains different CSV bytes. Conflicting or unreadable
+      retained evidence must stop admission without replacing the binding.
 - [ ] **Proof kind:** require `raw_source_proof_kind =
       PROSPECTIVE_COHORT_PROOF` when excluded rows exist; that proves only the
       evaluated prospective cohort, not the historical corpus. Report

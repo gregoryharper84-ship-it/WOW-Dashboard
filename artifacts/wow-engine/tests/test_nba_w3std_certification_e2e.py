@@ -39,6 +39,7 @@ from v17.nba_raw_source_storage import (
     RAW_BUCKET,
     SNAPSHOT_TABLE as RAW_SNAPSHOT_TABLE,
     canonical_source_url,
+    object_key,
     preserve_new_nba_source_rows,
 )
 from v17.nba_raw_source_storage_gate import RAW_SOURCE_STORAGE_ENABLED_ENV
@@ -641,6 +642,21 @@ def test_w3std_forward_2027_raw_evidence_clears_provenance_hold(monkeypatch):
     assert release["historical_corpus_proven"] is False
     assert release["proof_kind"] == RAW_SOURCE_PROOF_PROSPECTIVE
     assert report["raw_source_release_evidence_sha256"] == _sha256_json(release)
+    assert release["verified_source_commitment_rows"] == len(forward_games)
+
+    # Same rows and model corpus, but a different, valid source byte snapshot.
+    snapshot = db.tables[RAW_SNAPSHOT_TABLE][0]
+    changed_bytes = b"\xef\xbb\xbf" + _forward_2027_raw_bytes()
+    changed_hash = hashlib.sha256(changed_bytes).hexdigest()
+    snapshot["source_raw_sha256"] = changed_hash
+    snapshot["raw_byte_count"] = len(changed_bytes)
+    db.storage.objects[object_key(2027, changed_hash)] = changed_bytes
+    changed = run_nba_team_event_certification_replay(db, candidate_binding=binding)
+    assert changed["pregame_corpus"]["source_payload_raw_bytes_persisted"] is True
+    assert changed["raw_source_release_evidence"]["evaluated_cohort_sha256"] == release["evaluated_cohort_sha256"]
+    assert changed["raw_source_release_evidence"]["verified_source_commitments_sha256"] != release["verified_source_commitments_sha256"]
+    assert changed["raw_source_release_evidence_sha256"] != report["raw_source_release_evidence_sha256"]
+    assert changed["replay_evidence_sha256"] != report["replay_evidence_sha256"]
 
     # Removing one forward-only 2027 binding must fail closed. Historical
     # unbound rows stay excluded and do not supply the missing proof.
