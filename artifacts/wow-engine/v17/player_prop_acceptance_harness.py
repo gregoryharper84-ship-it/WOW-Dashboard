@@ -59,7 +59,19 @@ _BLOCKED_AVAILABILITY = frozenset({
     "OUT", "SCRATCHED", "INACTIVE", "DNP", "IR", "PUP", "SUSPENDED", "DOUBTFUL",
 })
 _TERMINAL_RESULTS = frozenset({
-    "HIT", "MISS", "PUSH", "VOID_PLAYER_DNP", "VOID_POSTPONED", "VOID_EVENT_CANCELLED",
+    "HIT",
+    "MISS",
+    "PUSH",
+    "VOID_PLAYER_DNP",
+    "VOID_POSTPONED",
+    "VOID_EVENT_CANCELLED",
+    "VOID_NOT_STARTING_PITCHER",
+    "VOID_NOT_STARTING_BATTER",
+})
+_SETTLED_STATUSES = frozenset({
+    "SETTLED",
+    "SETTLED_VOID_DNP",
+    "SETTLED_VOID_NOT_STARTER",
 })
 _HOLD_SETTLEMENT_STATUSES = frozenset({
     "IDENTITY_UNRESOLVED",
@@ -93,9 +105,48 @@ def _player_key(value: Any) -> str:
 
 def _line_key(value: Any) -> str | None:
     try:
-        return format(Decimal(str(value)).normalize(), "f")
+        parsed = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         return None
+    if not parsed.is_finite():
+        return None
+    return format(parsed.normalize(), "f")
+
+
+def _positive_seconds(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if seconds != seconds or seconds <= 0.0 or seconds == float("inf"):
+        return None
+    return seconds
+
+
+def _unique_match_count(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _receipt_is_immutable_pregame(lookup: Mapping[str, Any]) -> bool:
+    if lookup.get("is_immutable_pregame") is True:
+        return True
+    matches = lookup.get("matches")
+    if (
+        isinstance(matches, list)
+        and len(matches) == 1
+        and isinstance(matches[0], Mapping)
+        and matches[0].get("is_immutable_pregame") is True
+    ):
+        return True
+    return False
 
 
 def _aware(value: Any) -> datetime | None:
@@ -248,34 +299,40 @@ def classify_settlement_result(result: Mapping[str, Any] | None) -> dict[str, An
     outcome = _mapping(payload.get("outcome"))
     official_result = _text(payload.get("official_result") or outcome.get("official_result")).upper()
     source = _text(payload.get("settlement_source") or outcome.get("settlement_source"))
+    prediction_id = _text(payload.get("prediction_id") or outcome.get("prediction_id")) or None
 
     classification = "HOLD_UNCLASSIFIED"
     retry_allowed = False
     dnp_inferred = False
     reconciled = False
+    hold_present = status in _HOLD_SETTLEMENT_STATUSES or (
+        bool(blocker) and status not in _SETTLED_STATUSES
+    )
 
-    if official_result in _TERMINAL_RESULTS and source:
-        classification = f"RECONCILED_{official_result}"
-        reconciled = True
-    elif status in {"SETTLED", "SETTLED_VOID_DNP"} and official_result in _TERMINAL_RESULTS:
-        classification = "HOLD_SETTLEMENT_SOURCE_MISSING"
-    elif status == "IDENTITY_UNRESOLVED":
+    if hold_present and status == "IDENTITY_UNRESOLVED":
         classification = "HOLD_CANONICAL_IDENTITY_UNRESOLVED"
-    elif status == "OFFICIAL_PLAYER_STAT_ROW_MISSING":
+    elif hold_present and status == "OFFICIAL_PLAYER_STAT_ROW_MISSING":
         if roster_status == "ACT":
             classification = "HOLD_ACTIVE_ROSTER_PLAYER_GAME_ROW_MISSING"
         else:
             classification = "HOLD_PLAYER_GAME_ROW_MISSING"
-    elif status == "NOT_FINAL":
+    elif hold_present and status == "NOT_FINAL":
         official_state = _text(payload.get("official_state")).upper()
         classification = (
             "HOLD_EVENT_POSTPONED_OR_NOT_FINAL"
             if official_state in {"POSTPONED", "DELAYED", "PRE", "IN"}
             else "HOLD_EVENT_NOT_FINAL"
         )
-    elif status in _HOLD_SETTLEMENT_STATUSES or blocker in _RETRYABLE_PROVIDER:
+    elif hold_present:
         classification = f"HOLD_{status or blocker}"
         retry_allowed = status == "OFFICIAL_SOURCE_UNAVAILABLE" or (blocker in _RETRYABLE_PROVIDER)
+    elif official_result in _TERMINAL_RESULTS and source and (
+        not status or status in _SETTLED_STATUSES
+    ):
+        classification = f"RECONCILED_{official_result}"
+        reconciled = True
+    elif status in _SETTLED_STATUSES and official_result in _TERMINAL_RESULTS:
+        classification = "HOLD_SETTLEMENT_SOURCE_MISSING"
     elif not payload:
         classification = "HOLD_SETTLEMENT_EVIDENCE_MISSING"
 
@@ -290,6 +347,7 @@ def classify_settlement_result(result: Mapping[str, Any] | None) -> dict[str, An
         "blocker": blocker,
         "roster_status": roster_status,
         "official_result": official_result or None,
+        "prediction_id": prediction_id,
         "reconciled": reconciled,
         "retry_allowed": retry_allowed,
         "dnp_inferred_from_active_roster": dnp_inferred,
@@ -341,10 +399,15 @@ def evaluate_snapshot_integrity(
     *,
     requested_snapshot_id: str,
     now: datetime | None = None,
+    allow_started_event: bool = False,
 ) -> dict[str, Any]:
     blockers: list[str] = []
     parsed: list[tuple[datetime, dict[str, Any]]] = []
     seen_ids: set[str] = set()
+    if now is None:
+        blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
+    if not _text(requested_snapshot_id):
+        blockers.append("REQUESTED_SNAPSHOT_ID_MISSING")
     for raw in snapshots:
         row = _mapping(raw)
         snapshot_id = _text(row.get("source_snapshot_id"))
@@ -358,7 +421,7 @@ def evaluate_snapshot_integrity(
         seen_ids.add(snapshot_id)
         if captured >= start:
             blockers.append("SNAPSHOT_NOT_PREGAME")
-        if now is not None and start <= now:
+        if now is not None and start <= now and not allow_started_event:
             blockers.append("EVENT_ALREADY_STARTED")
         parsed.append((captured, row))
 
@@ -409,13 +472,23 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
 
     snapshot = _mapping(packet.get("snapshot"))
     snapshots = packet.get("snapshots")
-    requested_id = _text(packet.get("requested_snapshot_id") or snapshot.get("source_snapshot_id"))
+    requested_id = _text(packet.get("requested_snapshot_id"))
     scored_id = _text(packet.get("scored_snapshot_id"))
     now = _aware(packet.get("now"))
+    prediction_id = _text(packet.get("prediction_id"))
+    settlement = classify_settlement_result(packet.get("settlement"))
+    settlement_bound = bool(
+        settlement["reconciled"]
+        and prediction_id
+        and settlement.get("prediction_id") == prediction_id
+    )
 
     if isinstance(snapshots, (list, tuple)) and snapshots:
         integrity = evaluate_snapshot_integrity(
-            snapshots, requested_snapshot_id=requested_id, now=now
+            snapshots,
+            requested_snapshot_id=requested_id,
+            now=now,
+            allow_started_event=settlement_bound,
         )
         blockers.extend(integrity["blockers"])
         if not snapshot and integrity["selected_snapshot_id"]:
@@ -439,25 +512,40 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
             blockers.append("SNAPSHOT_BLOCKED")
         captured = _aware(snapshot.get("captured_at"))
         start = _aware(snapshot.get("event_start_time") or packet.get("event_start_time"))
-        if captured is None or start is None:
+        age_limit = _positive_seconds(packet.get("max_snapshot_age_seconds"))
+        if captured is None or start is None or now is None or age_limit is None:
             blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
         else:
             if captured >= start:
                 blockers.append("SNAPSHOT_NOT_PREGAME")
-            max_age = packet.get("max_snapshot_age_seconds")
-            if now is not None and max_age is not None:
-                try:
-                    age_limit = float(max_age)
-                except (TypeError, ValueError):
-                    blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
-                else:
-                    if (now - captured).total_seconds() > age_limit:
-                        blockers.append("SNAPSHOT_STALE")
+            if captured > now:
+                blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
+            scored_at = _aware(packet.get("scored_at"))
+            if now < start or not settlement_bound:
+                freshness_anchor = now
+            elif scored_at is None:
+                # Postgame acceptance keeps the pregame capture rule. Game
+                # duration alone does not make a snapshot that was fresh at
+                # scoring time stale.
+                freshness_anchor = None
+            elif scored_at < start and captured <= scored_at:
+                freshness_anchor = scored_at
+            else:
+                blockers.append("SNAPSHOT_FRESHNESS_UNPROVEN")
+                freshness_anchor = None
+            if freshness_anchor is not None and (
+                freshness_anchor - captured
+            ).total_seconds() > age_limit:
+                blockers.append("SNAPSHOT_STALE")
+            if start <= now and not settlement_bound:
+                blockers.append("EVENT_ALREADY_STARTED")
         availability = _text(snapshot.get("availability_status") or packet.get("availability_status")).upper()
         if availability in _BLOCKED_AVAILABILITY:
             blockers.append("PLAYER_UNAVAILABLE_OR_SCRATCHED")
 
     snapshot_id = _text(snapshot.get("source_snapshot_id"))
+    if not requested_id:
+        blockers.append("REQUESTED_SNAPSHOT_ID_MISSING")
     if not requested_id or not scored_id or requested_id != scored_id or (snapshot_id and scored_id != snapshot_id):
         blockers.append("REQUESTED_SNAPSHOT_SCORED_SNAPSHOT_MISMATCH")
 
@@ -490,7 +578,6 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
     elif calibrated is not None and lower > calibrated:
         blockers.append("CALIBRATED_LOWER_BOUND_EXCEEDS_PROBABILITY")
 
-    prediction_id = _text(packet.get("prediction_id"))
     lookup = _mapping(packet.get("receipt_lookup"))
     if not prediction_id:
         blockers.append("IMMUTABLE_RECEIPT_MISSING")
@@ -499,19 +586,27 @@ def evaluate_acceptance(packet: Mapping[str, Any]) -> dict[str, Any]:
     if not lookup:
         blockers.append("INDEPENDENT_RECEIPT_LOOKUP_MISSING")
     else:
-        if _text(lookup.get("prediction_id")) != prediction_id:
+        lookup_prediction_id = _text(
+            lookup.get("prediction_id") or lookup.get("governed_prediction_id")
+        )
+        if lookup_prediction_id != prediction_id:
             blockers.append("RECEIPT_LOOKUP_PREDICTION_MISMATCH")
-        if int(lookup.get("match_count") or 0) != 1:
+        if _unique_match_count(lookup.get("match_count")) != 1:
             blockers.append("RECEIPT_LOOKUP_NOT_UNIQUE")
+        if not _receipt_is_immutable_pregame(lookup):
+            blockers.append("RECEIPT_NOT_PROVEN_IMMUTABLE_PREGAME")
         blockers.extend(_identity_blockers(identity, lookup, "RECEIPT"))
         if _text(lookup.get("source_snapshot_id")) != scored_id:
             blockers.append("RECEIPT_LOOKUP_SNAPSHOT_MISMATCH")
 
-    settlement = classify_settlement_result(packet.get("settlement"))
     if not settlement["reconciled"]:
         blockers.append(settlement["classification"])
     elif settlement["official_result"] not in _TERMINAL_RESULTS:
         blockers.append("SETTLEMENT_RESULT_UNRECOGNIZED")
+    elif not settlement.get("prediction_id"):
+        blockers.append("HOLD_SETTLEMENT_PREDICTION_ID_MISSING")
+    elif settlement.get("prediction_id") != prediction_id:
+        blockers.append("HOLD_SETTLEMENT_PREDICTION_MISMATCH")
 
     unique_blockers = tuple(dict.fromkeys(blockers))
     scoring_gates_complete = not unique_blockers

@@ -63,6 +63,7 @@ def _packet(**overrides):
         "receipt_lookup": {
             "prediction_id": "pred-1",
             "match_count": 1,
+            "is_immutable_pregame": True,
             "event_id": "2026_15_SF_LAC",
             "player": "KhaDarel Hodge",
             "stat_type": "RECEIVING_YARDS",
@@ -73,6 +74,7 @@ def _packet(**overrides):
         },
         "settlement": {
             "status": "SETTLED",
+            "prediction_id": "pred-1",
             "official_result": "MISS",
             "settlement_source": "nflverse:stats_player_week_2026.csv#game_id=2026_15_SF_LAC",
         },
@@ -157,6 +159,7 @@ def test_wnba_complete_evidence_stays_hold_only():
         receipt_lookup={
             "prediction_id": "pred-1",
             "match_count": 1,
+            "is_immutable_pregame": True,
             "event_id": "1022600200",
             "player": "Test Player",
             "stat_type": "POINTS",
@@ -274,6 +277,7 @@ def test_push_void_dnp_and_postponement_reconcile_only_with_official_source():
         classified = classify_settlement_result(
             {
                 "status": "SETTLED" if official == "PUSH" else "SETTLED_VOID_DNP",
+                "prediction_id": "pred-1",
                 "official_result": official,
                 "settlement_source": "official-source",
             }
@@ -283,6 +287,7 @@ def test_push_void_dnp_and_postponement_reconcile_only_with_official_source():
             _packet(
                 settlement={
                     "status": "SETTLED" if official == "PUSH" else "SETTLED_VOID_DNP",
+                    "prediction_id": "pred-1",
                     "official_result": official,
                     "settlement_source": "official-source",
                 }
@@ -315,6 +320,7 @@ def test_active_roster_missing_stat_row_is_not_converted_to_dnp():
         {
             "status": "SETTLED_VOID_DNP",
             "official_result": "VOID_PLAYER_DNP",
+            "prediction_id": "pred-1",
             "settlement_source": "forged",
             "roster_status": "ACT",
         }
@@ -348,3 +354,202 @@ def test_post_deploy_procedure_does_not_claim_production():
     assert procedure["production_operational_claim"] is False
     assert procedure["can_execute"] is False
     assert len(procedure["steps"]) == 8
+
+
+def test_freshness_requested_id_and_nonfinite_line_fail_closed():
+    missing_age = evaluate_acceptance(_packet(max_snapshot_age_seconds=None))
+    assert missing_age["acceptance_status"] == "HOLD"
+    assert "SNAPSHOT_FRESHNESS_UNPROVEN" in missing_age["blockers"]
+
+    naive_now = evaluate_acceptance(_packet(now="2026-12-15T10:46:00"))
+    assert "SNAPSHOT_FRESHNESS_UNPROVEN" in naive_now["blockers"]
+
+    omitted_requested = evaluate_acceptance(_packet(requested_snapshot_id=""))
+    assert "REQUESTED_SNAPSHOT_ID_MISSING" in omitted_requested["blockers"]
+    assert omitted_requested["acceptance_status"] == "HOLD"
+
+    nonfinite = evaluate_acceptance(
+        _packet(
+            line="NaN",
+            snapshot=_snapshot(line="NaN"),
+            receipt_lookup={**_packet()["receipt_lookup"], "line": "NaN"},
+        )
+    )
+    assert nonfinite["acceptance_status"] == "HOLD"
+    assert "EXACT_IDENTITY_INCOMPLETE" in nonfinite["blockers"]
+
+
+def test_started_event_holds_until_bound_settlement_is_reconciled():
+    after_start = START + timedelta(hours=4)
+    unsettled = evaluate_acceptance(
+        _packet(
+            now=after_start.isoformat(),
+            settlement={
+                "status": "NOT_FINAL",
+                "official_state": "IN",
+            },
+        )
+    )
+    assert "EVENT_ALREADY_STARTED" in unsettled["blockers"]
+    assert unsettled["acceptance_status"] == "HOLD"
+
+    settled = evaluate_acceptance(_packet(now=after_start.isoformat()))
+    assert settled["acceptance_status"] == "PASSED"
+    assert "EVENT_ALREADY_STARTED" not in settled["blockers"]
+    assert "SNAPSHOT_STALE" not in settled["blockers"]
+
+    stale_at_score = evaluate_acceptance(
+        _packet(
+            now=after_start.isoformat(),
+            scored_at=(CAPTURED + timedelta(hours=7)).isoformat(),
+        )
+    )
+    assert "SNAPSHOT_STALE" in stale_at_score["blockers"]
+
+
+def test_receipt_lookup_requires_immutable_pregame_and_safe_match_count():
+    unproven = evaluate_acceptance(
+        _packet(
+            receipt_lookup={
+                **_packet()["receipt_lookup"],
+                "is_immutable_pregame": False,
+            }
+        )
+    )
+    assert "RECEIPT_NOT_PROVEN_IMMUTABLE_PREGAME" in unproven["blockers"]
+
+    nested = evaluate_acceptance(
+        _packet(
+            receipt_lookup={
+                "prediction_id": "pred-1",
+                "match_count": 1,
+                "event_id": "2026_15_SF_LAC",
+                "player": "KhaDarel Hodge",
+                "stat_type": "RECEIVING_YARDS",
+                "period": "FULL_GAME",
+                "line": "17.5",
+                "direction": "LESS",
+                "source_snapshot_id": "snap-latest",
+                "matches": [{"is_immutable_pregame": True}],
+            }
+        )
+    )
+    assert nested["acceptance_status"] == "PASSED"
+
+    malformed = evaluate_acceptance(
+        _packet(receipt_lookup={**_packet()["receipt_lookup"], "match_count": "N/A"})
+    )
+    assert "RECEIPT_LOOKUP_NOT_UNIQUE" in malformed["blockers"]
+    assert malformed["can_execute"] is False
+
+
+def test_settlement_hold_and_prediction_binding_fail_closed():
+    conflicting = classify_settlement_result(
+        {
+            "status": "IDENTITY_UNRESOLVED",
+            "blocker": "NFL_CANONICAL_EVENT_PLAYER_IDENTITY_REQUIRED",
+            "prediction_id": "pred-1",
+            "official_result": "MISS",
+            "settlement_source": "official-source",
+        }
+    )
+    assert conflicting["reconciled"] is False
+    assert conflicting["classification"] == "HOLD_CANONICAL_IDENTITY_UNRESOLVED"
+    held = evaluate_acceptance(
+        _packet(
+            settlement={
+                "status": "IDENTITY_UNRESOLVED",
+                "blocker": "NFL_CANONICAL_EVENT_PLAYER_IDENTITY_REQUIRED",
+                "prediction_id": "pred-1",
+                "official_result": "MISS",
+                "settlement_source": "official-source",
+            }
+        )
+    )
+    assert held["acceptance_status"] == "HOLD"
+    assert "HOLD_CANONICAL_IDENTITY_UNRESOLVED" in held["blockers"]
+
+    mismatched = evaluate_acceptance(
+        _packet(
+            settlement={
+                "status": "SETTLED",
+                "prediction_id": "pred-other",
+                "official_result": "MISS",
+                "settlement_source": "official-source",
+            }
+        )
+    )
+    assert "HOLD_SETTLEMENT_PREDICTION_MISMATCH" in mismatched["blockers"]
+
+    missing_id = evaluate_acceptance(
+        _packet(
+            settlement={
+                "status": "SETTLED",
+                "official_result": "MISS",
+                "settlement_source": "official-source",
+            }
+        )
+    )
+    assert "HOLD_SETTLEMENT_PREDICTION_ID_MISSING" in missing_id["blockers"]
+
+
+def test_mlb_nonstarter_voids_are_recognized_terminal_results():
+    for official, status in (
+        ("VOID_NOT_STARTING_PITCHER", "SETTLED_VOID_NOT_STARTER"),
+        ("VOID_NOT_STARTING_BATTER", "SETTLED_VOID_NOT_STARTER"),
+    ):
+        classified = classify_settlement_result(
+            {
+                "status": status,
+                "outcome": {
+                    "prediction_id": "pred-mlb",
+                    "official_result": official,
+                    "settlement_source": "mlb-statsapi",
+                },
+            }
+        )
+        assert classified["reconciled"] is True
+        assert classified["classification"] == f"RECONCILED_{official}"
+        assert classified["prediction_id"] == "pred-mlb"
+
+    pitcher = evaluate_acceptance(
+        _packet(
+            sport="MLB",
+            event_id="823499",
+            player="Max Fried",
+            stat_type="PITCHER_STRIKEOUTS",
+            line=5.5,
+            direction="MORE",
+            controlling_specialist="wow.mlb-pitcher-failure-path-expert",
+            snapshot=_snapshot(
+                event_id="823499",
+                player="Max Fried",
+                stat_type="PITCHER_STRIKEOUTS",
+                line=5.5,
+                direction="MORE",
+            ),
+            receipt_lookup={
+                "prediction_id": "pred-1",
+                "match_count": 1,
+                "is_immutable_pregame": True,
+                "event_id": "823499",
+                "player": "Max Fried",
+                "stat_type": "PITCHER_STRIKEOUTS",
+                "period": "FULL_GAME",
+                "line": "5.5",
+                "direction": "MORE",
+                "source_snapshot_id": "snap-latest",
+            },
+            settlement={
+                "status": "SETTLED_VOID_NOT_STARTER",
+                "outcome": {
+                    "prediction_id": "pred-1",
+                    "official_result": "VOID_NOT_STARTING_PITCHER",
+                    "settlement_source": "mlb-statsapi",
+                },
+            },
+        )
+    )
+    assert pitcher["acceptance_status"] == "PASSED"
+    assert pitcher["production_operational_claim"] is False
+    assert pitcher["settlement"]["official_result"] == "VOID_NOT_STARTING_PITCHER"
