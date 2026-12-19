@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 from pathlib import Path
@@ -32,6 +33,9 @@ natives = json.loads(os.environ.get("FAKE_NATIVE_JOBS") or "{}")
 if args[:2] == ["run", "list"]:
     limit = int(args[args.index("--limit") + 1])
     print(json.dumps(runs[:limit])); sys.exit(0)
+if args[:2] == ["run", "view"]:
+    print(os.environ.get("FAKE_LOG") or "2026-12-19T00:00:00Z ##[error]Claude AI usage limit reached")
+    sys.exit(0)
 if args[:1] == ["api"]:
     path = args[1]
     if "/runs?created=" in path:
@@ -41,7 +45,7 @@ if args[:1] == ["api"]:
         if today is None:
             today = [{"id": 900 + i, "status": "completed"} for i in range(int(os.environ.get("FAKE_TODAY", "0")))]
         print(json.dumps({"total_count": len(today), "workflow_runs": today})); sys.exit(0)
-    if path.endswith("/jobs?per_page=100"):
+    if "/actions/runs/" in path and "/jobs" in path:
         rid = int(path.split("/actions/runs/")[1].split("/")[0])
         if str(rid) in natives:
             print(json.dumps(natives[str(rid)])); sys.exit(0)
@@ -58,9 +62,19 @@ if args[:1] == ["api"]:
                "status": "completed", "conclusion": "success" if kind.startswith("noclaude") else "failure",
                "steps": steps}
         print(json.dumps({"total_count": 1, "jobs": [job]})); sys.exit(0)
+    if "/actions/runs/" in path and "?" not in path:
+        rid = int(path.split("/actions/runs/")[1])
+        row = next((r for r in runs if r.get("databaseId") == rid), {})
+        print(json.dumps({
+            "id": rid, "repository": {"full_name": "test/repo"},
+            "path": ".github/workflows/wow-v17-claude-engineering-worker.yml",
+            "head_branch": "main", "event": "workflow_dispatch",
+            "status": "completed", "conclusion": "failure",
+            "head_sha": "a" * 40, "run_attempt": 1,
+            "updated_at": row.get("updatedAt", "2020-01-01T00:00:00Z"),
+        })); sys.exit(0)
 sys.exit(9)
 '''
-
 
 def _functions() -> str:
     text = DISPATCHER.read_text()
@@ -75,7 +89,8 @@ def stamp(hours_ago: float) -> str:
     return (NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def secondary(runs, jobs, *, today=0, today_runs=None, native_jobs=None):
+def secondary(runs, jobs, *, today=0, today_runs=None, native_jobs=None,
+              target="", log_text=None):
     if not shutil.which("jq"):
         pytest.skip("requires jq (present on GitHub Actions)")
     with tempfile.TemporaryDirectory() as directory:
@@ -84,11 +99,15 @@ def secondary(runs, jobs, *, today=0, today_runs=None, native_jobs=None):
         gh = bin_dir / "gh"
         gh.write_text(FAKE_GH)
         gh.chmod(0o755)
+        python_bin = bin_dir / "python"
+        python_bin.symlink_to(sys.executable)
         script = _functions() + "\nsecondary_usable\necho \"rc=$?\"\n"
         env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
-                   GITHUB_REPOSITORY=REPO, CLAUDE_CODE_OAUTH_TOKEN="x",
+                   GITHUB_REPOSITORY=REPO, RUNNER_TEMP=directory,
+                   CLAUDE_CODE_OAUTH_TOKEN="x",
                    FAKE_RUNS=json.dumps(runs), FAKE_JOBS=json.dumps(jobs),
-                   FAKE_TODAY=str(today), target_incident="",
+                   FAKE_TODAY=str(today), target_incident=target,
+                   FAKE_LOG=log_text or "",
                    FAKE_NATIVE_JOBS=json.dumps(native_jobs or {}),
                    FAKE_TODAY_RUNS=today_runs if isinstance(today_runs, str) else json.dumps(today_runs) if today_runs is not None else "")
         env.pop("GH_TOKEN", None)
@@ -427,3 +446,78 @@ def test_combined_revision_proves_skip_auth_hold_and_multiline_triage_gate(tmp_p
         else:
             artifact.parent.mkdir(parents=True, exist_ok=True)
             artifact.write_bytes(original)
+
+
+def _native_triage_job(run_id):
+    """Native job shape of failed run 50420568744: auth + Lead ran, triage
+    normalization failed, then the delivery gate failed."""
+    steps = []
+    for name in _worker_step_names():
+        if name == "Verify Anthropic authentication":
+            conclusion = "success"
+        elif name == "Engineering Lead agent":
+            conclusion = "success"
+        elif name == "Normalize Triage packet":
+            conclusion = "failure"
+        elif name == "Enforce actionable repair delivery":
+            conclusion = "failure"
+        elif name.endswith("agent"):
+            conclusion = "skipped"
+        else:
+            conclusion = "success"
+        steps.append({"name": name, "status": "completed", "conclusion": conclusion})
+    return {"total_count": 1, "jobs": [{
+        "run_id": run_id, "name": JOB_NAME, "status": "completed",
+        "conclusion": "failure", "steps": steps,
+    }]}
+
+
+TRIAGE_FAILED_LOG = "2026-12-19T00:52:34Z ##[error]ACTIONABLE_REPAIR_TRIAGE_FAILED: incident=1951; triage outcome=failure."
+
+
+def test_non_provider_triage_failure_allows_dispatch_with_exact_run_evidence():
+    out = secondary(
+        [run(104, "failure", 1)], {}, target="2749",
+        native_jobs={"104": _native_triage_job(104)},
+        log_text=TRIAGE_FAILED_LOG,
+    )
+    assert "rc=0" in out
+    assert "CLAUDE_SECONDARY_DECISION:ALLOW:NON_PROVIDER_TASK_FAILURE:ACTIONABLE_REPAIR_TRIAGE_FAILED" in out
+
+
+def test_non_provider_triage_failure_with_provider_signal_stays_held():
+    out = secondary(
+        [run(104, "failure", 1)], {}, target="2749",
+        native_jobs={"104": _native_triage_job(104)},
+        log_text=TRIAGE_FAILED_LOG + "\n##[error]Claude AI usage limit reached",
+    )
+    assert "rc=1" in out
+    assert "CLAUDE_SECONDARY_DECISION:HELD:PROVIDER_FAILURE_POLICY:ANTHROPIC_API_RATE_LIMITED" in out
+
+
+def test_non_invoked_mutex_hold_after_true_quota_failure_keeps_quota_protection():
+    out = secondary(
+        [run(104, "failure", 1), run(101, "failure", 3)],
+        {"104": "held", "101": "ran"},
+        target="2749",
+    )
+    assert "rc=1" in out
+    assert "CLAUDE_PROVIDER_EVIDENCE_RUN:101:skipped_admission_only_after=104" in out
+    assert "CLAUDE_SECONDARY_DECISION:HELD:PROVIDER_FAILURE_POLICY:ANTHROPIC_API_RATE_LIMITED" in out
+
+
+def test_triage_failure_requires_explicit_target_and_unique_emitted_code():
+    out = secondary(
+        [run(104, "failure", 1)], {}, target="",
+        native_jobs={"104": _native_triage_job(104)},
+        log_text=TRIAGE_FAILED_LOG,
+    )
+    assert "rc=1" in out
+    assert "CLAUDE_SECONDARY_DECISION:HELD:EXPLICIT_TARGET_REQUIRED:ACTIONABLE_REPAIR_TRIAGE_FAILED" in out
+    duplicate = secondary(
+        [run(104, "failure", 1)], {}, target="2749",
+        native_jobs={"104": _native_triage_job(104)},
+        log_text=TRIAGE_FAILED_LOG + "\n" + TRIAGE_FAILED_LOG,
+    )
+    assert "rc=1" in duplicate
+    assert "HELD:TASK_FAILURE_EVIDENCE_INCOMPLETE" in duplicate

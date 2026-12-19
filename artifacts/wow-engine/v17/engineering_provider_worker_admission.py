@@ -103,6 +103,47 @@ def _scoped_refusal(job: dict[str, Any], log: str, provider: str) -> tuple[str, 
     return (finding.code, originals[0]) if len(originals) == 1 else None
 
 
+def _typed_non_provider_task_failure(job: dict[str, Any], log: str,
+                                     provider: str) -> tuple[str, str] | None:
+    """(code, incident) when complete evidence proves the provider worked and
+    the run failed in a typed task/plumbing gate, without a provider signal.
+
+    These failures are not provider-capacity evidence. They are never accepted
+    as owner holds (the scoped pair above stays strict), and any missing,
+    ambiguous or provider-bearing evidence still fails closed to review hold.
+    """
+    if provider not in AUTH_STEPS or job.get("conclusion") != "failure":
+        return None
+    steps = job.get("steps")
+    if not isinstance(steps, list) or any(not isinstance(s, dict) for s in steps):
+        return None
+
+    def unique(name: str, conclusion: str) -> bool:
+        rows = [s for s in steps if s.get("name") == name]
+        return (len(rows) == 1 and rows[0].get("status") == "completed"
+                and rows[0].get("conclusion") == conclusion)
+
+    if not unique(AUTH_STEPS[provider], "success") or not unique(AGENT_STEP, "success"):
+        return None
+    if not any(s.get("conclusion") == "failure" for s in steps):
+        return None
+    finding = classify_provider_failure(provider, log)
+    code = finding.code
+    if (finding.disposition != "UNRESOLVED_TYPED_FAILURE"
+            or finding.provider_signal is not None
+            or not isinstance(code, str)
+            or not re.fullmatch(r"ACTIONABLE_REPAIR_[A-Z_]+", code)
+            or code in INCIDENT_SCOPED_REFUSALS):
+        return None
+    if set(_EMITTED_DELIVERY_CODE.findall(log)) != {code}:
+        return None
+    originals = re.findall(
+        rf"##\[error\]{re.escape(code)}:\s*incident=([1-9][0-9]*);",
+        log,
+    )
+    return (code, originals[0]) if len(originals) == 1 else None
+
+
 def _verified_different_incident_delivery(job: dict[str, Any], log: str,
                                           target_incident: str,
                                           provider: str = "anthropic") -> bool:
@@ -368,6 +409,17 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                     continue
                 if scoped is not None and _owner_resolved_after(read, effective_incident, completed):
                     candidate_code = "PROVIDER_TASK_ONLY_OWNER_RESOLVED"
+                    continue
+                task_failure = (
+                    _typed_non_provider_task_failure(job, logs, provider)
+                    if current_seen and run.get("conclusion") == "failure"
+                    and run.get("head_branch") == "main"
+                    and run.get("event") == "workflow_dispatch"
+                    and run.get("path") == f".github/workflows/{workflow}"
+                    else None)
+                if task_failure is not None:
+                    if candidate_code is None:
+                        candidate_code = "PROVIDER_TASK_FAILURE_NON_PROVIDER:" + task_failure[0]
                     continue
                 # All other policy, code and unclassified failures remain held.
                 return held("PROVIDER_WORKER_FAILED_REVIEW_REQUIRED:"+finding.code)
