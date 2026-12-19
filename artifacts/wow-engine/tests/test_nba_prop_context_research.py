@@ -97,3 +97,23 @@ def test_points_scenario_is_not_pra():
     assert r['conditional_stat']==r['conditional_components']['PTS']
     assert r['distance_to_line']==r['conditional_stat']-21.5
     assert r['conditional_PRA']>r['conditional_stat']
+
+
+@pytest.mark.parametrize(('stat','alias','keys'), [
+    ('POINTS_REBOUNDS','PTS+REB',('PTS','REB')),
+    ('POINTS_ASSISTS','PTS+AST',('PTS','AST')),
+    ('REBOUNDS_ASSISTS','REB+AST',('REB','AST')),
+])
+def test_composite_scenario_uses_exact_components(stat, alias, keys):
+    s=sample(); s.update(stat_type=stat,line='20.5')
+    ctx={'scenarios':{'competitive':{'event_id':'0022601229','player_id':'1','source':'synthetic','captured_at':ASOF,
+         'values':{'minutes':36,'PTS_rate_factor':1,'REB_rate_factor':1,'AST_rate_factor':1}}}}
+    report=run(s,expected_stat=alias,expected_line=20.5,context=ctx)
+    scenario=report['scenario_status']['competitive']
+    assert report['stat_type']==stat
+    assert scenario['conditional_stat']==sum(scenario['conditional_components'][k] for k in keys)
+    assert scenario['distance_to_line']==scenario['conditional_stat']-20.5
+    assert scenario['conditional_stat'] < scenario['conditional_PRA']
+    assert report['rank_eligible'] is False and report['probability_publishable'] is False
+    with pytest.raises(ValueError,match='MARKET_IDENTITY_MISMATCH'):
+        run(s,expected_stat='PRA',expected_line=20.5)
