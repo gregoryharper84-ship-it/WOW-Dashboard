@@ -90,11 +90,17 @@ def fit_selected_side(home_probabilities: Sequence[float], home_won: Sequence[in
     return bins
 
 
-def lower_bound(probabilities: Mapping[str, Any], bins: Sequence[Mapping[str, Any]]) -> tuple[str, float, float]:
+def lower_bound(
+    probabilities: Mapping[str, Any],
+    bins: Sequence[Mapping[str, Any]],
+    *,
+    clamp_to_probability: bool = False,
+) -> tuple[str, float, float]:
     """(selected outcome, selected probability, calibrated lower bound).
 
     Mirrors the capture guard in the migration: nearest raw_mean, ties to the
-    lowest bin index.
+    lowest bin index. When `clamp_to_probability=True`, enforces strict
+    `lower_bound <= selected_probability` to prevent bin-edge exceedances.
     """
     if not bins:
         raise ForwardBoundCalibratorError("FORWARD_BOUND_CALIBRATOR_EMPTY")
@@ -102,6 +108,8 @@ def lower_bound(probabilities: Mapping[str, Any], bins: Sequence[Mapping[str, An
     mapped_side, lower = bound_lower_bound(probabilities, bins)  # the one shared mapping
     if mapped_side != side:
         raise ForwardBoundCalibratorError("FORWARD_BOUND_SELECTED_SIDE_DISAGREEMENT")
+    if clamp_to_probability and lower > p:
+        lower = float(p)
     return side, p, lower
 
 
