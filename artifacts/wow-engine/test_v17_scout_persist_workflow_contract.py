@@ -159,6 +159,53 @@ def test_resume_keeps_transient_no_receipt_failures_retryable() -> None:
     assert 'if [ "$receipt_count" -eq 0 ]' in cancelled
 
 
+def test_jq_preserves_boolean_false_can_execute(tmp_path) -> None:
+    import json
+    import shutil
+    import subprocess
+
+    if shutil.which("jq") is None:
+        raise AssertionError("jq is required to verify receipt governance reads")
+    receipt = tmp_path / "persistence-receipt.json"
+    receipt.write_text(json.dumps({"can_execute": False}), encoding="utf-8")
+    buggy = subprocess.check_output(
+        ["jq", "-r", ".can_execute // empty", str(receipt)], text=True
+    )
+    fixed = subprocess.check_output(
+        [
+            "jq",
+            "-r",
+            'if .can_execute == false then "false" elif .can_execute == true then "true" else empty end',
+            str(receipt),
+        ],
+        text=True,
+    )
+    assert buggy == ""
+    assert fixed.strip() == "false"
+
+
+def test_cancelled_persist_does_not_publish_a_terminal_receipt() -> None:
+    """Cancellation/timeout must not upload a success or blocked receipt.
+
+    A cancelled writer leaves NO_RECEIPT, which resume treats as retryable.
+    That is not a VERIFIED_RECEIPT and must not refresh boards.
+    """
+    text = _persist_text()
+    report = text.split("Report persistence receipt", 1)[1].split("Upload persistence receipt", 1)[0]
+    upload = text.split("Upload persistence receipt", 1)[1].split(
+        "Materialize current Scout boards", 1
+    )[0]
+    board = text.split("Materialize current Scout boards after successful persistence", 1)[1]
+    assert "!cancelled()" in report
+    assert "!cancelled()" in upload
+    assert "success()" in board.split("run:", 1)[0]
+    assert "timeout-minutes: 45" in text
+    assert "group: wow-v17-scout-brain-persist-global" in text
+    persist_idx = text.index("Persist through governed Supabase Edge OIDC")
+    concurrency_idx = text.index("group: wow-v17-scout-brain-persist-global")
+    assert concurrency_idx < persist_idx
+
+
 def test_resume_holds_corrupt_or_mismatched_receipt_artifacts() -> None:
     """Unreadable/mismatched receipts must HOLD as UNVERIFIED_RECEIPT."""
     text = _resume_text()
@@ -177,6 +224,8 @@ def test_resume_holds_corrupt_or_mismatched_receipt_artifacts() -> None:
     assert "discovery_artifact_name_invalid" in check
     assert "can_execute_not_false" in check
     assert "terminal_authority_invalid" in check
+    assert ".can_execute // empty" not in check
+    assert 'if .can_execute == false then "false"' in check
 
     hold_step = text.split(
         "Hold automatic Scout persistence recovery for unverified receipt", 1

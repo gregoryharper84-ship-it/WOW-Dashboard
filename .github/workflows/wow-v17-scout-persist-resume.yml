@@ -426,7 +426,8 @@ jobs:
           recovery_class=$(jq -r '.recovery_class // empty' "$receipt_file")
           status=$(jq -r '.status // empty' "$receipt_file")
           code=$(jq -r '.code // empty' "$receipt_file")
-          can_execute=$(jq -r '.can_execute // empty' "$receipt_file")
+          # jq `//` treats JSON false as absent. Preserve boolean false exactly.
+          can_execute=$(jq -r 'if .can_execute == false then "false" elif .can_execute == true then "true" else empty end' "$receipt_file")
           terminal_authority=$(jq -r '.terminal_authority // empty' "$receipt_file")
           bound_source=$(jq -r '.source_workflow_run_id // empty' "$receipt_file")
           discovery_name=$(jq -r '.discovery_artifact_name // empty' "$receipt_file")
