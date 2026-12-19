@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from math import log
+from decimal import Decimal, InvalidOperation
+from math import isfinite, log
 from typing import Any, Iterable, Mapping, Sequence
 
 from calibration import PHASE_B_MIN_N
@@ -69,6 +70,9 @@ CALIBRATION_FAILURE = "CALIBRATION_FAILURE"
 TERMINAL_RECEIPT_FAILURE = "TERMINAL_RECEIPT_FAILURE"
 VOID_OR_PUSH = "VOID_OR_PUSH_EXCLUDED_FROM_HIT_METRICS"
 NBA_SOURCE_RIGHTS_MISSING = "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+INVALID_CALIBRATED_PROBABILITY = "INVALID_CALIBRATED_PROBABILITY"
+TERMINAL_SETTLEMENT_STATUSES = frozenset({"HIT", "MISS", "VOID", "PUSH", "SETTLED"})
+UNSETTLED_STATUSES = frozenset({"", "UNSETTLED", "PENDING"})
 
 
 @dataclass(frozen=True)
@@ -314,10 +318,13 @@ def build_all_sport_prop_inventory(
     settlement = _settlement_index()
     collectors = _collector_index()
     requested = tuple(dict.fromkeys(normalize_prop_sport(sport) for sport in sports))
+    requested_sports = set(requested)
     rows: list[dict[str, Any]] = []
     seen_sports: set[str] = set()
 
     for (sport, stat_type), capability in sorted(DECLARED_PROP_LANES.items()):
+        if sport not in requested_sports:
+            continue
         adapter = SPORT_ADAPTERS[sport]
         settlement_row = settlement.get((sport, stat_type), {})
         collector_row = collectors.get((sport, stat_type), {})
@@ -453,15 +460,39 @@ def _aware(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def _participant_name(row: Mapping[str, Any]) -> str:
+    raw = row.get("player") or row.get("fighter") or ""
+    return " ".join(str(raw).split()).casefold()
+
+
+def _normalized_line(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _open_unit_probability(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not isfinite(number) or not 0.0 < number < 1.0:
+        return None
+    return number
+
+
 def thesis_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, str] | None:
     sport = normalize_prop_sport(str(row.get("sport") or ""))
     event_id = str(row.get("event_id") or "").strip()
-    player = str(row.get("player") or "").strip()
+    player = _participant_name(row)
     stat_type = normalize_prop_stat(sport, str(row.get("stat_type") or ""))
-    line = row.get("line")
+    line = _normalized_line(row.get("line"))
     if not sport or not event_id or not player or not stat_type or line is None:
         return None
-    return (sport, event_id, player, stat_type, str(line))
+    return (sport, event_id, player, stat_type, line)
 
 
 def assess_lifecycle_request(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -482,9 +513,11 @@ def assess_lifecycle_request(payload: Mapping[str, Any]) -> dict[str, Any]:
     def ok(stage: str) -> None:
         stages[stage] = {"status": STAGE_SUCCESS, "blocker": None, "can_execute": False}
 
-    if not payload.get("event_id") or not payload.get("player"):
+    participant = payload.get("player") or payload.get("fighter")
+    expected_participant = payload.get("expected_player") or payload.get("expected_fighter")
+    if not payload.get("event_id") or not participant:
         hold("OFFICIAL_EVENT_AND_PLAYER_IDENTITY", PLAYER_IDENTITY_MISMATCH)
-    elif payload.get("expected_player") and _norm(payload.get("player")) != _norm(payload.get("expected_player")):
+    elif expected_participant and _norm(participant) != _norm(expected_participant):
         fail("OFFICIAL_EVENT_AND_PLAYER_IDENTITY", PLAYER_IDENTITY_MISMATCH)
     else:
         ok("OFFICIAL_EVENT_AND_PLAYER_IDENTITY")
@@ -618,15 +651,17 @@ def reconcile_exact_once(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             disposition = DUPLICATE_SETTLEMENT
         elif key is not None and key in seen_theses:
             disposition = "DIRECTION_TWIN"
-        elif row.get("settlement_status") in {None, "", "UNSETTLED"}:
+        elif _norm(row.get("settlement_status")) in UNSETTLED_STATUSES:
             disposition = "UNSETTLED"
-        else:
+        elif _norm(row.get("settlement_status")) in TERMINAL_SETTLEMENT_STATUSES:
             disposition = "RECONCILED"
+        else:
+            disposition = "UNRECONCILED"
         if prediction_id:
             seen_predictions.add(prediction_id)
         if settlement_id:
             seen_settlements.add(settlement_id)
-        if key is not None and disposition != "DIRECTION_TWIN":
+        if key is not None and disposition not in {"DIRECTION_TWIN", "UNRECONCILED"}:
             seen_theses.add(key)
         dispositions.append({"prediction_id": prediction_id or None, "disposition": disposition, "can_execute": False})
     counts: dict[str, int] = {}
@@ -684,19 +719,23 @@ def report_forward_cohort(rows: Sequence[Mapping[str, Any]], *, holdout_fraction
         if key is None:
             exclusions[MISSING_EVIDENCE] = exclusions.get(MISSING_EVIDENCE, 0) + 1
             continue
+        if status in {"VOID", "PUSH"}:
+            exclusions[VOID_OR_PUSH] = exclusions.get(VOID_OR_PUSH, 0) + 1
+            continue
+        probability = _open_unit_probability(row.get("calibrated_probability"))
+        if status not in {"HIT", "MISS"} or row.get("calibrated_probability") is None:
+            unmatched += 1
+            exclusions[UNMATCHED_OUTCOME] = exclusions.get(UNMATCHED_OUTCOME, 0) + 1
+            continue
+        if probability is None:
+            exclusions[INVALID_CALIBRATED_PROBABILITY] = exclusions.get(INVALID_CALIBRATED_PROBABILITY, 0) + 1
+            continue
         if key in seen:
             duplicates += 1
             exclusions[DUPLICATE_THESIS] = exclusions.get(DUPLICATE_THESIS, 0) + 1
             continue
         seen.add(key)
-        if status in {"VOID", "PUSH"}:
-            exclusions[VOID_OR_PUSH] = exclusions.get(VOID_OR_PUSH, 0) + 1
-            continue
-        if status not in {"HIT", "MISS"} or row.get("calibrated_probability") is None:
-            unmatched += 1
-            exclusions[UNMATCHED_OUTCOME] = exclusions.get(UNMATCHED_OUTCOME, 0) + 1
-            continue
-        eligible.append(dict(row, _captured=captured, _hit=1 if status == "HIT" else 0))
+        eligible.append(dict(row, _captured=captured, _hit=1 if status == "HIT" else 0, calibrated_probability=probability))
 
     eligible.sort(key=lambda row: row["_captured"])
     holdout_n = int(len(eligible) * holdout_fraction) if eligible else 0
@@ -708,11 +747,12 @@ def report_forward_cohort(rows: Sequence[Mapping[str, Any]], *, holdout_fraction
     lower_n = 0
     lower_sum = 0.0
     for row in eligible:
-        lower = row.get("calibrated_lower_bound")
-        if lower is None:
+        lower = _open_unit_probability(row.get("calibrated_lower_bound"))
+        point = _open_unit_probability(row.get("calibrated_probability"))
+        if lower is None or point is None or lower > point:
             continue
         lower_n += 1
-        lower_sum += float(lower)
+        lower_sum += lower
         lower_hits += int(row["_hit"])
     thin = len(eligible) < PHASE_B_MIN_N
     empirical_hit_rate = (lower_hits / lower_n) if lower_n else None

@@ -14,6 +14,7 @@ from v17.all_sport_prop_infrastructure import (
     reconcile_exact_once,
     report_forward_cohort,
     sport_adapter,
+    thesis_key,
 )
 from v17.cross_sport_certification_inventory import CERTIFICATION_SPORTS
 from v17.prop_capability_manifest import DECLARED_PROP_LANES
@@ -123,6 +124,13 @@ def test_inventory_covers_every_declared_route_without_production_upgrade() -> N
     assert all(row["can_execute"] is False for row in inventory["routes"])
     assert all(summary["production_registered_n"] == 0 for summary in inventory["sports"])
 
+    scoped = build_all_sport_prop_inventory(sports=["NFL"])
+    assert scoped["sport_n"] == 1
+    assert {row["sport"] for row in scoped["routes"]} == {"NFL"}
+    assert scoped["route_n"] == sum(1 for sport, _stat in DECLARED_PROP_LANES if sport == "NFL")
+    assert scoped["production_registered_n"] == 0
+    assert scoped["can_execute"] is False
+
 
 def _success_payload(**overrides):
     start = datetime(2026, 12, 20, 1, 0, tzinfo=timezone.utc)
@@ -176,6 +184,19 @@ def test_lifecycle_fail_closed_regression_cases() -> None:
         (_success_payload(calibration_failed=True), "SCORING_AND_CALIBRATION", STAGE_FAILURE, "CALIBRATION_FAILURE"),
         (_success_payload(terminal_receipt_ok=False), "TERMINAL_REDUCER_RECEIPT", STAGE_HOLD, "TERMINAL_RECEIPT_FAILURE"),
         (_success_payload(sport="NHL", stat_type="POINTS"), "FITTED_SPECIALIST_ROUTING", STAGE_HOLD, "PROP_FITTED_SPECIALIST_BUILD_REQUIRED"),
+        (
+            _success_payload(
+                sport="MMA",
+                stat_type="SIGNIFICANT_STRIKES",
+                player=None,
+                expected_player=None,
+                fighter="Fighter A",
+                expected_fighter="Fighter A",
+            ),
+            "FITTED_SPECIALIST_ROUTING",
+            STAGE_HOLD,
+            "PROP_FITTED_SPECIALIST_BUILD_REQUIRED",
+        ),
     ]
     for payload, stage, status, blocker in cases:
         result = assess_lifecycle_request(payload)
@@ -253,6 +274,58 @@ def test_exact_once_reconciliation_conserves_rows_and_independent_theses() -> No
     assert result["disposition_counts"]["UNSETTLED"] == 1
     assert result["can_execute"] is False
 
+    pending = reconcile_exact_once(
+        [
+            {
+                "prediction_id": "p-pending",
+                "sport": "NFL",
+                "event_id": "g-pending",
+                "player": "A",
+                "stat_type": "PASSING_YARDS",
+                "line": 250,
+                "settlement_status": "PENDING",
+            },
+            {
+                "prediction_id": "p-error",
+                "sport": "NFL",
+                "event_id": "g-error",
+                "player": "B",
+                "stat_type": "RUSHING_YARDS",
+                "line": 70.5,
+                "settlement_status": "ERROR",
+            },
+        ]
+    )
+    assert pending["disposition_counts"]["UNSETTLED"] == 1
+    assert pending["disposition_counts"]["UNRECONCILED"] == 1
+    assert "RECONCILED" not in pending["disposition_counts"]
+
+    recovered = reconcile_exact_once(
+        [
+            {
+                "sport": "NFL",
+                "event_id": "g-recover",
+                "player": "A",
+                "stat_type": "PASSING_YARDS",
+                "line": 250.0,
+                "settlement_status": "HIT",
+            },
+            {
+                "prediction_id": "p-recover",
+                "settlement_id": "s-recover",
+                "sport": "NFL",
+                "event_id": "g-recover",
+                "player": "a",
+                "stat_type": "PASSING_YARDS",
+                "line": 250,
+                "settlement_status": "HIT",
+            },
+        ]
+    )
+    assert recovered["rows"][0]["disposition"] == "UNRECONCILED"
+    assert recovered["rows"][1]["disposition"] == "RECONCILED"
+    assert recovered["independent_thesis_n"] == 1
+
 
 def test_forward_cohort_uses_chronology_and_never_certifies_thin_samples() -> None:
     start = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
@@ -326,3 +399,94 @@ def test_forward_cohort_uses_chronology_and_never_certifies_thin_samples() -> No
     assert report["train_metrics"]["brier"] is not None
     assert report["holdout_metrics"]["log_loss"] is not None
     assert report["can_execute"] is False
+
+
+def test_thesis_identity_normalizes_line_case_and_combat_fighter() -> None:
+    assert thesis_key(
+        {"sport": "NFL", "event_id": "g", "player": "A", "stat_type": "PASSING_YARDS", "line": 250}
+    ) == thesis_key(
+        {"sport": "NFL", "event_id": "g", "player": "a", "stat_type": "PASSING_YARDS", "line": 250.0}
+    )
+    assert thesis_key(
+        {"sport": "MMA", "event_id": "f1", "fighter": "Fighter A", "stat_type": "SIGNIFICANT_STRIKES", "line": 40.5}
+    ) is not None
+
+
+def test_combat_identity_accepts_declared_fighter_field() -> None:
+    start = datetime(2026, 12, 20, 1, 0, tzinfo=timezone.utc)
+    result = assess_lifecycle_request(
+        {
+            "sport": "MMA",
+            "stat_type": "SIGNIFICANT_STRIKES",
+            "event_id": "fight-1",
+            "fighter": "Fighter A",
+            "expected_fighter": "Fighter A",
+            "line": 40.5,
+            "offered_line": 40.5,
+            "captured_at": (start - timedelta(hours=2)).isoformat(),
+            "event_start_time": start.isoformat(),
+            "evidence_status": "PASS",
+        }
+    )
+    assert result["stages"]["OFFICIAL_EVENT_AND_PLAYER_IDENTITY"]["status"] == STAGE_SUCCESS
+    assert result["can_execute"] is False
+
+
+def test_forward_cohort_keeps_later_settled_row_and_rejects_invalid_probability() -> None:
+    start = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+    unsettled_then_settled = [
+        {
+            "sport": "MLB",
+            "event_id": "g0",
+            "player": "Pitcher",
+            "stat_type": "PITCHER_STRIKEOUTS",
+            "line": 5.5,
+            "model_timestamp": (start - timedelta(hours=3)).isoformat(),
+            "event_start_time": start.isoformat(),
+            "settlement_status": "UNSETTLED",
+        },
+        {
+            "sport": "MLB",
+            "event_id": "g0",
+            "player": "pitcher",
+            "stat_type": "PITCHER_STRIKEOUTS",
+            "line": "5.50",
+            "model_timestamp": (start - timedelta(hours=2)).isoformat(),
+            "event_start_time": start.isoformat(),
+            "calibrated_probability": 0.6,
+            "settlement_status": "HIT",
+        },
+    ]
+    report = report_forward_cohort(unsettled_then_settled)
+    assert report["independent_sample_n"] == 1
+    assert report["unmatched_outcome_n"] == 1
+
+    invalid = report_forward_cohort(
+        [
+            {
+                "sport": "MLB",
+                "event_id": "g1",
+                "player": "Pitcher",
+                "stat_type": "PITCHER_STRIKEOUTS",
+                "line": 5.5,
+                "model_timestamp": (start - timedelta(hours=3)).isoformat(),
+                "event_start_time": start.isoformat(),
+                "calibrated_probability": "bad",
+                "settlement_status": "HIT",
+            },
+            {
+                "sport": "MLB",
+                "event_id": "g2",
+                "player": "Pitcher",
+                "stat_type": "PITCHER_STRIKEOUTS",
+                "line": 5.5,
+                "model_timestamp": (start - timedelta(hours=3)).isoformat(),
+                "event_start_time": start.isoformat(),
+                "calibrated_probability": 1.5,
+                "settlement_status": "MISS",
+            },
+        ]
+    )
+    assert invalid["independent_sample_n"] == 0
+    assert invalid["exclusions"]["INVALID_CALIBRATED_PROBABILITY"] == 2
+    assert invalid["can_execute"] is False
