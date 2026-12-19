@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import mlb_1ip_ingress_runtime as ingress
 from mlb_1ip_artifact_pipeline import TrainingRow
-from mlb_1ip_empirical_pmf import fit_empirical_pmf
+from mlb_1ip_empirical_pmf import CALIBRATOR_VERSION, FEATURE_TRANSFORM_VERSION, fit_empirical_pmf
 
 
 VALIDATED_LINES = [11.5, 13.5, 15.5, 17.5, 19.5, 21.5]
@@ -36,8 +36,11 @@ class _Table:
 class _Client:
     def __init__(self, *, fail=False):
         self.table_obj = _Table(fail=fail)
+        self.snapshot_obj = _Table(fail=False)
 
     def table(self, name):
+        if name == "wow_prop_evidence_snapshots":
+            return self.snapshot_obj
         assert name == "wow_mlb_1ip_refresh_queue"
         return self.table_obj
 
@@ -59,6 +62,13 @@ def _artifact():
         "supported_line_min": 11.5,
         "supported_line_max": 21.5,
         "feature_schema_version": "PROP_FEATURES_V1",
+        "feature_transform_version": FEATURE_TRANSFORM_VERSION,
+        "calibrator_version": CALIBRATOR_VERSION,
+        "specialist_version": "wow.mlb-first-inning-pitch-count-expert@1",
+        "lifecycle_state": "PROSPECTIVE_CERTIFIED",
+        "training_dataset_hash": "training-dataset-hash",
+        "training_code_sha": "training-code-sha",
+        "training_rows": payload["training_rows"],
         "validation_metrics": {"validated_lines": VALIDATED_LINES},
         "probability_publishable": False,
         "can_execute": False,
@@ -69,7 +79,17 @@ class _MarketAPI:
     def __init__(self, *, fail=False):
         client = _Client(fail=fail)
         self.client = client
-        self.prod = SimpleNamespace(get_client=lambda: client)
+        self.prod = SimpleNamespace(
+            get_client=lambda: client,
+            base_api=SimpleNamespace(
+                _persist_fn=lambda row: {
+                    "prediction_id": "11111111-1111-5111-8111-111111111111",
+                    "probability_publishable": False,
+                    "source_snapshot_id": row.source_snapshot_id,
+                    "can_execute": False,
+                }
+            ),
+        )
         self._artifact = _artifact()
 
     def _prop_route_artifact(self, sport, stat):
