@@ -78,3 +78,4 @@ GEMINI.md @gregoryharper84-ship-it
 # Referenced by the AMRT resolver/bind steps in both protected engineering workers.
 /artifacts/wow-engine/v17/amrt_operating_loop.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_repair_binding.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_triage_packet.py @gregoryharper84-ship-it

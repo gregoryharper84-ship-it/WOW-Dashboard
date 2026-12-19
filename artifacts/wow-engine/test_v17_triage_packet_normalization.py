@@ -258,6 +258,16 @@ def test_helper_normalizes_large_multiline_diagnostics_without_truncation_loss()
     assert validate_triage_packet(packet) == []
 
 
+def test_helper_is_owner_covered_in_active_and_proposed_codeowners():
+    entry = "/artifacts/wow-engine/v17/engineering_triage_packet.py @gregoryharper84-ship-it"
+    for rel in (
+        ".github/CODEOWNERS",
+        "artifacts/wow-engine/v17/agent_identity/CODEOWNERS.proposed",
+    ):
+        lines = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+        assert entry in lines, rel
+
+
 def test_workflow_step_uses_the_scalar_normalizer_and_keeps_artifact_path():
     body = _step_body()
     script = _step_script()
