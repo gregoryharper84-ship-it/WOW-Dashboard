@@ -59,8 +59,37 @@ def recorder(monkeypatch):
     return rec
 
 
+def _pad_header_to_envelope(header: dict, target: int) -> dict:
+    """Restore the measured APPEND envelope after bulky fields were omitted."""
+    padded = dict(header)
+    padded["measured_envelope_pad"] = ""
+    envelope = sync_mod.envelope_bytes(sync_mod.handoff_header(padded))
+    if envelope > target:
+        raise AssertionError(f"reduced header envelope {envelope} already exceeds {target}")
+    padded["measured_envelope_pad"] = "P" * (target - envelope)
+    envelope = sync_mod.envelope_bytes(sync_mod.handoff_header(padded))
+    while envelope < target:
+        padded["measured_envelope_pad"] += "P"
+        envelope = sync_mod.envelope_bytes(sync_mod.handoff_header(padded))
+    while envelope > target and padded["measured_envelope_pad"]:
+        padded["measured_envelope_pad"] = padded["measured_envelope_pad"][:-1]
+        envelope = sync_mod.envelope_bytes(sync_mod.handoff_header(padded))
+    if envelope != target:
+        raise AssertionError(f"padded envelope {envelope} != measured {target}")
+    return padded
+
+
+def _measured_header(fixture_name: str, meta_name: str) -> dict:
+    meta = json.loads((FIXTURES / meta_name).read_text())
+    header = json.loads((FIXTURES / fixture_name).read_text())
+    return _pad_header_to_envelope(header, int(meta["measured_envelope_bytes"]))
+
+
 def _dec15_like_handoff() -> dict:
-    header = json.loads((FIXTURES / "dec15_49454503344_valid_envelope_header.json").read_text())
+    header = _measured_header(
+        "dec15_49454503344_valid_envelope_header.json",
+        "dec15_49454503344_valid_envelope_handoff.meta.json",
+    )
     candidates = []
     for i in range(60):
         row = {
@@ -104,13 +133,15 @@ def _dec15_like_handoff() -> dict:
 
 
 def test_measured_envelope_fixtures_are_source_review_patchable() -> None:
-    """GitHub omits patches for single-line fixture blobs, which HOLDs Independent QA."""
+    """GitHub omits files-API patches above ~100 KiB, which HOLDs Independent QA."""
     for name in (
         "nov24_45411370646_oversized_envelope_header.json",
         "dec15_49454503344_valid_envelope_header.json",
     ):
-        text = (FIXTURES / name).read_text()
+        path = FIXTURES / name
+        text = path.read_text()
         lines = text.splitlines()
+        assert path.stat().st_size < 60_000
         assert len(lines) > 1
         assert max(len(line) for line in lines) <= 240
         assert isinstance(json.loads(text), dict)
@@ -126,12 +157,17 @@ def test_nov24_oversized_envelope_fails_closed_before_begin(tmp_path, recorder, 
     )
     monkeypatch.setenv("DISCOVERY_ARTIFACT_ID", "45411370646-artifact")
     monkeypatch.setenv("ORIGINAL_HANDOFF_SHA256", "b" * 64)
-    src = FIXTURES / "nov24_45411370646_oversized_envelope_header.json"
-    handoff = json.loads(src.read_text())
+    handoff = _measured_header(
+        "nov24_45411370646_oversized_envelope_header.json",
+        "nov24_45411370646_oversized_envelope_header.meta.json",
+    )
     header = sync_mod.handoff_header(handoff)
     envelope = sync_mod.envelope_bytes(header)
+    assert envelope == 282878
     assert envelope > CEILING
     assert envelope - CEILING >= 20000
+    src = tmp_path / "model-handoff.json"
+    src.write_text(json.dumps(handoff, separators=(",", ":")))
     sanitized_sha = sync_mod.file_sha256(str(src))
 
     receipt_path = tmp_path / "persistence-receipt.json"
@@ -166,6 +202,7 @@ def test_dec15_valid_envelope_preserves_sixty_candidates_under_ceiling(tmp_path,
     handoff = _dec15_like_handoff()
     header = sync_mod.handoff_header(handoff)
     envelope = sync_mod.envelope_bytes(header)
+    assert envelope == 112075
     assert 100_000 <= envelope <= 120_000
 
     src = tmp_path / "model-handoff.json"

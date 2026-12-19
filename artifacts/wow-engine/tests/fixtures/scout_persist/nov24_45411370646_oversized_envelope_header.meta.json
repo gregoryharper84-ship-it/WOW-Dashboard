@@ -1,6 +1,22 @@
 {
-  "source_run_id": "45411370646",
+  "envelope_bytes": 283019,
+  "fixture_form": "reviewable reduced header; tests pad measured_envelope_pad to measured_envelope_bytes",
+  "measured_envelope_bytes": 282878,
+  "note": "header-only after transport sanitizer; candidates omitted. Bulky coverage/source_blockers/registry fields are hash-bound and omitted so GitHub returns a source-review patch. Tests reconstruct the measured APPEND envelope by padding.",
+  "omitted_bulky_fields": {
+    "coverage": {
+      "compact_bytes": 139508,
+      "sha256": "2863ba87035c6ece06b57edbef7e3fd11d34de425e20b77a36246a167758b2ad"
+    },
+    "source_blockers": {
+      "compact_bytes": 110583,
+      "sha256": "d2f15beea5022360f8a194361454348594ee36648b862a69a72494bab29cec12"
+    },
+    "sport_scout_registry": {
+      "compact_bytes": 25169,
+      "sha256": "0affdfc258ef14e52adbba9905d33f5a47ff38d230428f4f4e6ea3df51055c21"
+    }
+  },
   "slate_date": "2026-11-24",
-  "note": "header-only after transport sanitizer; candidates omitted. File is line-wrapped compact JSON so protected source review can read the patch; parsed header and measured envelope are unchanged.",
-  "envelope_bytes": 283019
+  "source_run_id": "45411370646"
 }

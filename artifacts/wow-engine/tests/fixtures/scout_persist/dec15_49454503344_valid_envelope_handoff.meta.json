@@ -1,15 +1,30 @@
 {
-  "source_run_id": "49454503344",
-  "slate_date": "2026-12-15",
-  "header_fixture": "dec15_49454503344_valid_envelope_header.json",
-  "real_measured_header_bytes": 112075,
-  "real_measured_append_requests": 15,
-  "real_measured_max_post_bytes": 250478,
-  "fixture_header_bytes": 112075,
-  "expected_candidates": 60,
-  "expected_append_requests": 15,
-  "target_entry_bytes": 34600,
-  "fixture_line_wrap": "compact JSON wrapped so GitHub returns a source-review patch; parsed header unchanged",
   "ceiling_bytes": 262144,
-  "evidence_rows_per_request": 25
+  "evidence_rows_per_request": 25,
+  "expected_append_requests": 15,
+  "expected_candidates": 60,
+  "fixture_form": "reviewable reduced header; tests pad measured_envelope_pad to measured_envelope_bytes",
+  "fixture_header_bytes": 112075,
+  "header_fixture": "dec15_49454503344_valid_envelope_header.json",
+  "measured_envelope_bytes": 112075,
+  "omitted_bulky_fields": {
+    "coverage": {
+      "compact_bytes": 40049,
+      "sha256": "8d9f7c09830346bb2e1ab20a7a8fb6edfbd19efb7eb2df7020b72da938d02511"
+    },
+    "source_blockers": {
+      "compact_bytes": 38916,
+      "sha256": "4f12d7fcc439037708ecaa7a0420575ca8421a41a3812b3ad61aefe2b6db0ad0"
+    },
+    "sport_scout_registry": {
+      "compact_bytes": 25169,
+      "sha256": "0affdfc258ef14e52adbba9905d33f5a47ff38d230428f4f4e6ea3df51055c21"
+    }
+  },
+  "real_measured_append_requests": 15,
+  "real_measured_header_bytes": 112075,
+  "real_measured_max_post_bytes": 250478,
+  "slate_date": "2026-12-15",
+  "source_run_id": "49454503344",
+  "target_entry_bytes": 34600
 }
