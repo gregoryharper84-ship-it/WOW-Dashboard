@@ -14,14 +14,21 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 
+def normalized_finite_line(value: Any) -> str | None:
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not parsed.is_finite():
+        return None
+    return format(parsed.normalize(), "f")
+
+
 def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
     event_id = str(row.get("event_id") or "").strip()
     player = " ".join(str(row.get("player") or "").split()).casefold()
     stat_type = str(row.get("stat_type") or "").strip().upper()
-    try:
-        line = format(Decimal(str(row.get("line"))).normalize(), "f")
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+    line = normalized_finite_line(row.get("line"))
     if not event_id or not player or not stat_type or line is None:
         return None
     return event_id, player, stat_type, line

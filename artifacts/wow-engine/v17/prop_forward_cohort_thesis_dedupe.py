@@ -11,18 +11,14 @@ can_execute=false; no scoring/publication semantics are changed.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import v17.prop_forward_cohort_runtime as runtime
-from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
+from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 
 
 def _normalized_line(value: Any) -> str | None:
-    try:
-        return format(Decimal(str(value)).normalize(), "f")
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+    return normalized_finite_line(value)
 
 
 def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:

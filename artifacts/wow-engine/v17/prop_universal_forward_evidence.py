@@ -16,7 +16,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 from uuid import NAMESPACE_URL, uuid5
 
@@ -31,7 +30,7 @@ from v17.fantasy_score_forward_cohort_runtime import (
 )
 from v17.prop_capability_manifest import BUILD_REQUIRED, DECLARED_PROP_LANES, normalize_prop_sport
 from v17.prop_forward_cohort_runtime import PropForwardCohortRequest, run_prop_forward_cohort
-from v17.prop_forward_latest_snapshot import select_latest_pregame_snapshots
+from v17.prop_forward_latest_snapshot import normalized_finite_line, select_latest_pregame_snapshots
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION
 
 CAN_EXECUTE = False
@@ -194,10 +193,7 @@ def _aware(value: Any) -> datetime | None:
 
 
 def _normalized_line(value: Any) -> str | None:
-    try:
-        return format(Decimal(str(value)).normalize(), "f")
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+    return normalized_finite_line(value)
 
 
 def thesis_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:

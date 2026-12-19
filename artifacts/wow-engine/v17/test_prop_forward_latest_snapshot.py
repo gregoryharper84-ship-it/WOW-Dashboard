@@ -9,12 +9,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 import v17.fantasy_score_forward_cohort_runtime as fantasy_runtime
 import v17.fantasy_score_forward_cohort_thesis_dedupe as fantasy_dedupe
 import v17.prop_forward_cohort_runtime as mlb_runtime
 import v17.prop_forward_cohort_thesis_dedupe as mlb_dedupe
 import v17.prop_universal_forward_evidence as universal
 import v17.prop_universal_forward_schema_repair as schema_repair
+from v17.prop_forward_latest_snapshot import thesis_key as latest_thesis_key
 
 
 NOW = datetime(2026, 12, 15, 10, 46, tzinfo=timezone.utc)
@@ -229,3 +232,39 @@ def test_fantasy_selector_requests_the_latest_snapshot():
         _Db(rows), fantasy_runtime.LANE_SPECS["NBA"], 8, now=NOW,
     )
     assert [row["source_snapshot_id"] for row in selected] == ["fs-new"]
+
+
+def _identity(line):
+    return {
+        "event_id": "2026_15_SF_LAC",
+        "player": "Mike Evans",
+        "stat_type": "ANYTIME_TD",
+        "line": line,
+    }
+
+
+@pytest.mark.parametrize("line", ["NaN", "Infinity", "-Infinity", float("nan"), float("inf"), float("-inf")])
+def test_thesis_key_rejects_non_finite_lines(line):
+    assert latest_thesis_key(_identity(line)) is None
+    assert universal.thesis_key(_identity(line)) is None
+    assert mlb_dedupe.thesis_key(_identity(line)) is None
+    assert fantasy_dedupe.thesis_key(_identity(line)) is None
+
+
+@pytest.mark.parametrize("line, expected", [(0.5, "0.5"), ("0.50", "0.5"), ("30.500", "30.5")])
+def test_thesis_key_keeps_normalized_finite_lines(line, expected):
+    assert latest_thesis_key(_identity(line)) == ("2026_15_SF_LAC", "mike evans", "ANYTIME_TD", expected)
+    assert universal.thesis_key(_identity(line))[-1] == expected
+    assert mlb_dedupe.thesis_key(_identity(line))[-1] == expected
+    assert fantasy_dedupe.thesis_key(_identity(line))[-1] == expected
+
+
+def test_non_finite_line_does_not_consume_the_forward_selection_limit():
+    rows = [
+        _row("nan-line", "2026-12-15T10:15:57.199140+00:00", line="NaN", player="Invalid Line"),
+        _row(LATEST, "2026-12-15T10:10:00+00:00"),
+    ]
+    selected = schema_repair._eligible_snapshots_live_schema(
+        _Db(rows), sport="NFL", stat_type="ANYTIME_TD", limit=1, now=NOW,
+    )
+    assert [row["source_snapshot_id"] for row in selected] == [LATEST]
