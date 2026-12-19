@@ -166,7 +166,9 @@ def synthetic(tmp_path: Path) -> dict:
     (source_dir / "nba_schedule_2024.csv").write_bytes(raw)
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_bytes(manifest_bytes(manifest))
-    plan = archive.build_plan(manifest_path, source_dir)
+    plan = archive.build_plan(
+        manifest_path, source_dir, expected_manifest_sha256=None
+    )
     return {
         "tmp_path": tmp_path,
         "raw": raw,
@@ -520,9 +522,41 @@ def test_build_plan_rejects_modified_local_source(synthetic):
     (synthetic["source_dir"] / "nba_schedule_2024.csv").write_bytes(
         synthetic["raw"] + b"\n"
     )
+    synthetic_sha = hashlib.sha256(synthetic["manifest_path"].read_bytes()).hexdigest()
+    with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
+        archive.build_plan(
+            synthetic["manifest_path"],
+            synthetic["source_dir"],
+            expected_manifest_sha256=synthetic_sha,
+        )
+    assert exc.value.code == "NBA_SOURCE_MANIFEST_ENTRY_MISMATCH"
+
+
+def test_build_plan_requires_canonical_manifest_pin(synthetic):
+    from v17.nba_w3std_historical_source_manifest import (
+        CANONICAL_MANIFEST_RELATIVE_PATH,
+        CANONICAL_MANIFEST_SHA256,
+    )
+
+    assert CANONICAL_MANIFEST_SHA256 == COMMITTED_MANIFEST_SHA256
+    assert ENGINE_ROOT / CANONICAL_MANIFEST_RELATIVE_PATH == COMMITTED_MANIFEST
     with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
         archive.build_plan(synthetic["manifest_path"], synthetic["source_dir"])
-    assert exc.value.code == "NBA_SOURCE_MANIFEST_ENTRY_MISMATCH"
+    assert exc.value.code == "NBA_HISTORICAL_ARCHIVE_SOURCE_MANIFEST_PIN_MISMATCH"
+    synthetic_sha = hashlib.sha256(synthetic["manifest_path"].read_bytes()).hexdigest()
+    plan = archive.build_plan(
+        synthetic["manifest_path"],
+        synthetic["source_dir"],
+        expected_manifest_sha256=synthetic_sha,
+    )
+    assert plan["expected_standings_game_count"] == 2
+    with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
+        archive.build_plan(
+            synthetic["manifest_path"],
+            synthetic["source_dir"],
+            expected_manifest_sha256="not-a-sha",
+        )
+    assert exc.value.code == "NBA_HISTORICAL_ARCHIVE_SOURCE_MANIFEST_PIN_INVALID"
 
 
 # --------------------------------------------------------------------------
@@ -684,6 +718,7 @@ def test_apply_is_idempotent_and_verify_emits_complete_receipt(
         git_commit_sha=COMMIT_SHA,
         apply=False,
         verified_at=VERIFIED_AT,
+        expected_manifest_sha256=None,
     )
     assert runner["applied"] is None
     assert runner["receipt"]["status"] == "COMPLETE"
@@ -887,3 +922,226 @@ def test_immutable_receipt_write_is_idempotent_and_rejects_conflict(
         archive.write_immutable_receipt(path, mutated)
     assert exc.value.code == "NBA_HISTORICAL_ARCHIVE_RECEIPT_CONFLICT"
     assert path.read_bytes() == first_bytes
+
+
+def test_legacy_calendar_year_endpoint_is_accepted_only_for_prior_year_games(
+    monkeypatch, synthetic
+):
+    _install_contract(monkeypatch)
+    client = FakeClient()
+    plan = synthetic["plan"]
+    _seed_training_rows(client, plan)
+    archive.apply_historical_archive(client, plan)
+    legacy_url = archive.SOURCE_URL_TEMPLATE.format(season=2023)
+    client.tables[archive.TRAINING_TABLE][0]["source_endpoint"] = legacy_url
+
+    receipt = archive.verify_archive_completeness(
+        client, plan, git_commit_sha=COMMIT_SHA, verified_at=VERIFIED_AT
+    )
+    assert receipt["status"] == "COMPLETE"
+    assert receipt["legacy_calendar_year_endpoint_rows"] == 1
+    assert receipt["season_results"][0]["legacy_calendar_year_endpoint_rows"] == 1
+    assert receipt["training_row_mismatches"] == 0
+
+    # A wrong year is never accepted.
+    client.tables[archive.TRAINING_TABLE][0]["source_endpoint"] = (
+        archive.SOURCE_URL_TEMPLATE.format(season=2022)
+    )
+    receipt = archive.verify_archive_completeness(
+        client, plan, git_commit_sha=COMMIT_SHA, verified_at=VERIFIED_AT
+    )
+    assert receipt["status"] == "INCOMPLETE"
+    assert receipt["training_row_mismatches"] == 1
+
+    # The legacy label is only valid for games in the prior calendar year.
+    client.tables[archive.TRAINING_TABLE][0]["source_endpoint"] = legacy_url
+    client.tables[archive.TRAINING_TABLE][0]["game_date"] = "2024-01-15"
+    receipt = archive.verify_archive_completeness(
+        client, plan, git_commit_sha=COMMIT_SHA, verified_at=VERIFIED_AT
+    )
+    assert receipt["status"] == "INCOMPLETE"
+    assert receipt["training_row_mismatches"] == 1
+    assert receipt["legacy_calendar_year_endpoint_rows"] == 0
+
+
+def test_out_of_scope_forward_capture_rows_do_not_break_completeness(
+    monkeypatch, synthetic
+):
+    _install_contract(monkeypatch)
+    client = FakeClient()
+    plan = synthetic["plan"]
+    _seed_training_rows(client, plan)
+    archive.apply_historical_archive(client, plan)
+
+    client.tables[archive.SNAPSHOT_TABLE].append(
+        {
+            "snapshot_id": "snap-forward-2027",
+            "provider": PROVIDER,
+            "dataset": DATASET,
+            "season": 2027,
+            "source_url": SOURCE_URL_TEMPLATE.format(season=2027),
+            "source_raw_sha256": "2" * 64,
+            "raw_byte_count": 10,
+            "can_execute": False,
+        }
+    )
+    client.tables[archive.BINDING_TABLE].append(
+        {
+            "game_id": "espn-9999",
+            "snapshot_id": "snap-forward-2027",
+            "source_payload_sha256": "3" * 64,
+            "extractor_version": EXTRACTOR_VERSION,
+            "extractor_code_sha256": EXTRACTOR_CODE_SHA256,
+            "can_execute": False,
+        }
+    )
+    client.tables[archive.TRAINING_TABLE].append(
+        {
+            "game_id": "espn-9999",
+            "season": 2027,
+            "game_date": "2026-10-20",
+            "status": "Final",
+            "home_team_id": "espn-1",
+            "away_team_id": "espn-2",
+            "home_score": 100,
+            "away_score": 99,
+            "home_win": True,
+            "source_provider": PROVIDER,
+            "source_endpoint": SOURCE_URL_TEMPLATE.format(season=2027),
+            "source_payload_sha256": "3" * 64,
+            "settled": True,
+        }
+    )
+
+    receipt = archive.verify_archive_completeness(
+        client, plan, git_commit_sha=COMMIT_SHA, verified_at=VERIFIED_AT
+    )
+    assert receipt["status"] == "COMPLETE"
+    assert receipt["duplicate_or_unaccounted_records"] == 0
+    assert receipt["blockers"] == []
+    assert receipt["archived_game_count"] == 2
+
+
+def test_snapshot_conflict_blocks_apply_before_any_write(monkeypatch, synthetic):
+    _install_contract(monkeypatch)
+    client = FakeClient()
+    plan = synthetic["plan"]
+    _seed_training_rows(client, plan)
+    sp = plan["seasons"][2024]
+    client.tables[archive.SNAPSHOT_TABLE].append(
+        {
+            "snapshot_id": "snap-existing",
+            "provider": PROVIDER,
+            "dataset": DATASET,
+            "season": 2024,
+            "source_url": sp["source_url"],
+            "source_raw_sha256": sp["raw_sha256"],
+            "raw_byte_count": sp["raw_byte_count"] + 1,
+            "can_execute": False,
+        }
+    )
+    with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
+        archive.apply_historical_archive(client, plan)
+    assert exc.value.code == "NBA_HISTORICAL_ARCHIVE_SNAPSHOT_CONFLICT"
+    assert client.upload_calls == []
+    assert client.insert_calls == []
+    assert len(client.tables[archive.SNAPSHOT_TABLE]) == 1
+
+
+def test_binding_snapshot_mismatch_blocks_apply_before_any_write(
+    monkeypatch, synthetic
+):
+    _install_contract(monkeypatch)
+    client = FakeClient()
+    plan = synthetic["plan"]
+    _seed_training_rows(client, plan)
+    sp = plan["seasons"][2024]
+    client.tables[archive.SNAPSHOT_TABLE].append(
+        {
+            "snapshot_id": "snap-good",
+            "provider": PROVIDER,
+            "dataset": DATASET,
+            "season": 2024,
+            "source_url": sp["source_url"],
+            "source_raw_sha256": sp["raw_sha256"],
+            "raw_byte_count": sp["raw_byte_count"],
+            "can_execute": False,
+        }
+    )
+    first_game = sp["completed_games"][0]
+    client.tables[archive.BINDING_TABLE].append(
+        {
+            "game_id": first_game["game_id"],
+            "snapshot_id": "snap-other",
+            "source_payload_sha256": first_game["source_payload_sha256"],
+            "extractor_version": EXTRACTOR_VERSION,
+            "extractor_code_sha256": EXTRACTOR_CODE_SHA256,
+            "can_execute": False,
+        }
+    )
+    with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
+        archive.apply_historical_archive(client, plan)
+    assert exc.value.code == "NBA_HISTORICAL_ARCHIVE_BINDING_CONFLICT"
+    assert client.upload_calls == []
+    assert client.insert_calls == []
+    assert len(client.tables[archive.SNAPSHOT_TABLE]) == 1
+    assert len(client.tables[archive.BINDING_TABLE]) == 1
+
+
+def _load_cli():
+    import importlib.util
+
+    path = ENGINE_ROOT / "scripts" / "backfill_nba_w3std_historical_archive.py"
+    spec = importlib.util.spec_from_file_location(
+        "backfill_nba_w3std_historical_archive_cli", path
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_cli_pins_manifest_and_persists_only_complete_receipt(
+    monkeypatch, synthetic, tmp_path, capsys
+):
+    cli = _load_cli()
+    assert cli.DEFAULT_MANIFEST == COMMITTED_MANIFEST
+    _install_contract(monkeypatch)
+    client = FakeClient()
+    plan = synthetic["plan"]
+    _seed_training_rows(client, plan)
+    monkeypatch.setattr(cli, "_client", lambda: client)
+    original = cli.run_historical_archive_backfill
+
+    def unpinned(*args, **kwargs):
+        kwargs["expected_manifest_sha256"] = None
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_historical_archive_backfill", unpinned)
+    out = tmp_path / "final_receipt.json"
+    base_args = [
+        "--source-dir",
+        str(synthetic["source_dir"]),
+        "--manifest",
+        str(synthetic["manifest_path"]),
+        "--git-commit-sha",
+        COMMIT_SHA,
+        "--verified-at",
+        VERIFIED_AT,
+        "--receipt-out",
+        str(out),
+    ]
+
+    # Incomplete run returns 2, prints the receipt JSON, and leaves the final
+    # immutable receipt path untouched so a later COMPLETE run is not blocked.
+    assert cli.main(base_args) == 2
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["status"] == "INCOMPLETE"
+    assert "RECEIPT_NOT_PERSISTED" in captured.err
+
+    assert cli.main(base_args + ["--apply"]) == 0
+    assert out.exists()
+    first_bytes = out.read_bytes()
+    capsys.readouterr()
+    assert cli.main(base_args + ["--apply"]) == 0
+    assert out.read_bytes() == first_bytes

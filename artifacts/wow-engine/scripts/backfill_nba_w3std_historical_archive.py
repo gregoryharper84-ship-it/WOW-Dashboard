@@ -10,6 +10,9 @@ never executes.
 The tool requires ``SUPABASE_URL`` and ``SUPABASE_SERVICE_ROLE_KEY`` (or
 ``SUPABASE_SERVICE_KEY``) in the operator environment. It prints the receipt
 JSON; exit code 0 means COMPLETE, 2 means INCOMPLETE, 3 means a typed failure.
+``--receipt-out`` is written only for a COMPLETE receipt; an INCOMPLETE run is
+printed but never persisted at the immutable receipt path. The manifest is
+pinned to the canonical SHA-256 and cannot be swapped for a subset manifest.
 
 Usage (from artifacts/wow-engine):
   python scripts/backfill_nba_w3std_historical_archive.py \
@@ -73,6 +76,11 @@ def main(argv=None) -> int:
     parser.add_argument("--git-commit-sha", required=True)
     parser.add_argument("--receipt-out", type=Path, default=None)
     parser.add_argument(
+        "--verified-at",
+        default=None,
+        help="optional fixed ISO-8601 verification timestamp for reproducible receipts",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         help="write the idempotent archive backfill; default is verify-only",
@@ -86,10 +94,21 @@ def main(argv=None) -> int:
             source_dir=args.source_dir,
             git_commit_sha=args.git_commit_sha,
             apply=bool(args.apply),
+            verified_at=args.verified_at,
         )
         receipt = result["receipt"]
         if args.receipt_out is not None:
-            write_immutable_receipt(args.receipt_out, receipt)
+            if receipt.get("status") == "COMPLETE":
+                write_immutable_receipt(args.receipt_out, receipt)
+            else:
+                # Never persist an INCOMPLETE diagnostics record at the final
+                # immutable receipt path; that would block a later COMPLETE
+                # receipt as a conflict. The caller still receives the JSON.
+                print(
+                    "RECEIPT_NOT_PERSISTED status="
+                    f"{receipt.get('status')} path={args.receipt_out}",
+                    file=sys.stderr,
+                )
     except (NbaHistoricalArchiveError, NbaHistoricalSourceManifestError) as exc:
         code = getattr(exc, "code", "NBA_HISTORICAL_ARCHIVE_FAILED")
         print(f"FAILED {code}: {exc}", file=sys.stderr)
