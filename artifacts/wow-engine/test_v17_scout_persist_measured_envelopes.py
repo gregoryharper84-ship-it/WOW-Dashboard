@@ -103,6 +103,19 @@ def _dec15_like_handoff() -> dict:
     return handoff
 
 
+def test_measured_envelope_fixtures_are_source_review_patchable() -> None:
+    """GitHub omits patches for single-line fixture blobs, which HOLDs Independent QA."""
+    for name in (
+        "nov24_45411370646_oversized_envelope_header.json",
+        "dec15_49454503344_valid_envelope_header.json",
+    ):
+        text = (FIXTURES / name).read_text()
+        lines = text.splitlines()
+        assert len(lines) > 1
+        assert max(len(line) for line in lines) <= 240
+        assert isinstance(json.loads(text), dict)
+
+
 def test_nov24_oversized_envelope_fails_closed_before_begin(tmp_path, recorder, monkeypatch):
     monkeypatch.setenv("WOW_SCOUT_PERSIST_REQUEST_BYTES", str(CEILING))
     monkeypatch.setenv("WOW_SCOUT_PERSIST_EVIDENCE_ROWS", str(EVIDENCE_ROWS))

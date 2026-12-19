@@ -9,6 +9,7 @@
   "expected_candidates": 60,
   "expected_append_requests": 15,
   "target_entry_bytes": 34600,
+  "fixture_line_wrap": "compact JSON wrapped so GitHub returns a source-review patch; parsed header unchanged",
   "ceiling_bytes": 262144,
   "evidence_rows_per_request": 25
 }

@@ -1,6 +1,6 @@
 {
   "source_run_id": "45411370646",
   "slate_date": "2026-11-24",
-  "note": "header-only after transport sanitizer; candidates omitted",
+  "note": "header-only after transport sanitizer; candidates omitted. File is line-wrapped compact JSON so protected source review can read the patch; parsed header and measured envelope are unchanged.",
   "envelope_bytes": 283019
 }
