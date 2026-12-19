@@ -34,7 +34,10 @@ def test_lossless_recovery_does_not_weaken_scout_governance():
     resume = RESUME_WORKFLOW.read_text(encoding="utf-8")
     persist = PERSIST_WORKFLOW.read_text(encoding="utf-8")
 
-    assert 'force_replay="true"' in resume
-    assert 'if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then' in resume
+    # Bare workflow_dispatch is not an implicit force_replay.
+    assert "force_replay=true requires an exact numeric source_run_id" in resume
+    assert "force_replay=true requires a non-empty force_replay_reason" in resume
+    assert "environment: wow-qa" in resume
     assert "SCOUT_PERSISTENCE_RECOVERY_COOLDOWN_ACTIVE" in resume
     assert "cancel-in-progress: false" in persist
+    assert 'force_replay="false"' in resume

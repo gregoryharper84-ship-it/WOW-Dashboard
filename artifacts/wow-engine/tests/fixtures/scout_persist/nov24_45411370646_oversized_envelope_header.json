@@ -1,0 +1,270 @@
+{
+  "acquisition_budget": {
+    "market_chunk_size": 10,
+    "max_markets_per_event": 30,
+    "multi_region_opt_in": false
+  },
+  "can_execute": false,
+  "coverage": {
+    "compact_bytes": 139508,
+    "omitted_for_source_review": true,
+    "sha256": "2863ba87035c6ece06b57edbef7e3fd11d34de425e20b77a36246a167758b2ad"
+  },
+  "delivery": {
+    "artifact_name": "wow-v17-multiscout-wow-scout-45411370646-1",
+    "github_run_attempt": "1",
+    "github_run_id": "45411370646",
+    "github_run_url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/actions/runs/45411370646",
+    "recovery_key": "wow-scout-45411370646-1",
+    "repository": "gregoryharper84-ship-it/WOW-Dashboard",
+    "research_run_id": "wow-scout-45411370646-1",
+    "retention_days": 90,
+    "run_id": "wow-scout-45411370646-1",
+    "source_revision": "4c36a9884b63e61e59df041488591977bfcdfa69",
+    "workflow": "wow-v17-nightly-multiscout"
+  },
+  "generated_at": "2026-11-24T14:41:26Z",
+  "governance": {
+    "can_execute": false,
+    "final_probability_requires_controlling_specialist": true,
+    "market_evidence_is_separate_from_sporting_probability": true,
+    "research_worker_probability_authority": false,
+    "scout_consensus_is_model_probability": false,
+    "sport_scout_probability_authority": false,
+    "sportsbook_implied_probability_is_model_probability": false,
+    "upset_alert_requires_governed_llp_probability": true,
+    "v17_terminal_reducer_is_terminal_authority": true
+  },
+  "market_evidence_snapshot_bridge": {
+    "ambiguous_events": 52,
+    "can_execute": false,
+    "candidates_touched": 163,
+    "evidence_rows_attached": 14,
+    "freshness_policy": "SPORTSBOOK_FEED_MAX_AGE_15_MINUTES_AT_CONSUMPTION",
+    "historical_opener_rows_quarantined": 192,
+    "identity_policy": "EXACT_TEAMS_OR_PROVIDER_H2H_CANONICAL_ALIAS_PLUS_SPORT_AND_TIME_TOLERANCE",
+    "matched_events": 2,
+    "prediction_authority": false,
+    "prop_candidates_seeded": 0,
+    "prop_seed_events_outside_window": 8,
+    "prop_seed_rows_rejected": 0,
+    "prop_seed_rows_stale_quarantined": 0,
+    "snapshot_events": 60,
+    "snapshot_rows": 60,
+    "snapshot_status": "MARKET_EVIDENCE_CAPTURED",
+    "source_disagreement_alert_count": 0,
+    "sportsbook_evidence_only": true,
+    "stale_or_unknown_rows_quarantined": 87508,
+    "tolerance_minutes": 180.0,
+    "unmatched_events": 0
+  },
+  "matchup_discovery_summary": {
+    "can_execute": false,
+    "model_rescore_verified": false,
+    "prediction_authority": false,
+    "prop_candidates": 0,
+    "review_requested_rows": 341,
+    "review_status_counts": {
+      "MATCHUP_EVIDENCE_NOT_OBSERVED": 211,
+      "PARTIAL_MATCHUP_REVIEW": 130
+    },
+    "rows_with_missing_critical_evidence": 341,
+    "rows_with_screened_exact_quote": 130,
+    "schema_version": "wow.v17.matchup_discovery_coverage.v1",
+    "team_event_candidates": 341
+  },
+  "model_handoff": {
+    "prop_candidates": [],
+    "team_event_candidates": []
+  },
+  "model_handoff_ready": true,
+  "native_swarm_pilot": {
+    "can_execute": false,
+    "may_publish_or_qualify": false,
+    "mode": "ONE_CANONICAL_PREGAME_EVENT",
+    "official_event_id": "2026020385",
+    "paid_provider_calls": 0,
+    "requested_count": 1,
+    "schema_version": "wow.v17.native_swarm_pilot_admission.v1",
+    "sport_key": "icehockey_nhl",
+    "status": "VERIFIED_EVENT_OPTED_IN"
+  },
+  "news_fitted_rescore_summary": {
+    "can_execute": false,
+    "candidates_considered": 0,
+    "model_rescore_verified": false,
+    "prediction_authority": false,
+    "rescore_verified": 0,
+    "schema_version": "wow.v17.news_fitted_rescore_summary.v1",
+    "status_counts": {}
+  },
+  "public_news_discovery_bridge": {
+    "article_count": 0,
+    "can_execute": false,
+    "candidates_touched": 28,
+    "model_feature_eligible": false,
+    "model_rescore_verified": false,
+    "prediction_authority": false,
+    "source_code": "SOURCE_RATE_LIMITED",
+    "source_observed_at": "2026-11-24T14:41:43.259484Z",
+    "source_sha256": "476194d06ebb231bfadb562aa9132e8ce8d37a15e83a6cb3447e564d0b312ebb",
+    "source_status": "BLOCKED",
+    "sport_key": "icehockey_nhl",
+    "status": "NEWS_SOURCE_BLOCKED"
+  },
+  "public_news_discovery_receipt": {
+    "article_count": 0,
+    "articles": [],
+    "attempt_count": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "delay_before_seconds": 0,
+        "http_status": 429,
+        "observed_at": "2026-11-24T14:41:43.259484Z",
+        "retry_after_seconds": null,
+        "source_code": "SOURCE_RATE_LIMITED"
+      }
+    ],
+    "attribution": "The GDELT Project (https://www.gdeltproject.org/)",
+    "cadence": "one sport per 6-hour slot; not a full 13-sport feed",
+    "can_execute": false,
+    "historical_pregame_eligible": false,
+    "model_feature_eligible": false,
+    "model_rescore_verified": false,
+    "prediction_authority": false,
+    "query": "NHL injury",
+    "retry_after_seconds": null,
+    "retry_deferred": true,
+    "retry_policy": {
+      "defer_to": "NEXT_SCHEDULED_SOURCE_REFRESH",
+      "last_probed_utc": "2026-11-18T21:12:54Z",
+      "nominal_refresh_interval_seconds": 21600,
+      "rate_limit_recovery_not_established": true,
+      "recovery_verified": false,
+      "same_run_retry": false
+    },
+    "schema_version": "wow.v17.public_news_receipt.v1",
+    "selection_policy": "ACTIVE_SLATE_ROTATION",
+    "slate_active_event_counts": {
+      "americanfootball_ncaaf": 4,
+      "americanfootball_nfl": 2,
+      "basketball_nba": 20,
+      "basketball_ncaab": 283,
+      "icehockey_nhl": 27
+    },
+    "slate_manifest_source": "COMPACT_SIBLING",
+    "slate_manifest_status": "ACTIVE_SPORT_SELECTED",
+    "source_code": "SOURCE_RATE_LIMITED",
+    "source_observed_at": "2026-11-24T14:41:43.259484Z",
+    "source_status": "BLOCKED",
+    "sport_key": "icehockey_nhl",
+    "total_wait_seconds": 0
+  },
+  "reconciliation": {
+    "candidate_rows_total": 341,
+    "coverage_rows": 355,
+    "exact_run_identity_present": true,
+    "prop_candidate_rows": 0,
+    "team_event_candidate_rows": 341
+  },
+  "regions_configured": [
+    "us",
+    "us2",
+    "uk",
+    "eu",
+    "au"
+  ],
+  "regions_requested": [
+    "us"
+  ],
+  "research_promotion": {
+    "can_execute": false,
+    "final_probability_requires_controlling_specialist": true,
+    "market_observations_are_one_source_family": true,
+    "promotion_requires_required_domain_coverage": true,
+    "research_ceiling": "RESEARCH_INTEREST",
+    "sportsbook_evidence_only": true,
+    "status_counts": {
+      "NO_INTEREST": 0,
+      "QUARANTINED": 0,
+      "RESEARCH_INTEREST_HIGH": 0,
+      "RESEARCH_INTEREST_LOW": 130,
+      "RESEARCH_INTEREST_MEDIUM": 0,
+      "WATCH": 211
+    }
+  },
+  "research_run_id": "wow-scout-45411370646-1",
+  "research_worker_registry": {
+    "can_execute": false,
+    "prediction_authority": false,
+    "research_ceiling": "RESEARCH_INTEREST",
+    "sport_aware_briefs_attached": true,
+    "worker_ids": [
+      "wow.source-provenance-researcher",
+      "wow.participant-status-researcher",
+      "wow.history-comparables-researcher",
+      "wow.matchup-context-researcher",
+      "wow.market-settlement-researcher"
+    ]
+  },
+  "run_id": "wow-scout-45411370646-1",
+  "schema_version": "wow.v17.nightly_multiscout.v1",
+  "scout_team": [
+    "BOARD_SCOUT",
+    "CROSS_SPORT_OPPORTUNITY_SCOUT",
+    "MATCHUP_AND_GAME_SCRIPT_SCOUT",
+    "ROLE_NEWS_STATUS_SCOUT",
+    "MARKET_ALTERNATE_LINE_SCOUT",
+    "CONTRARIAN_RED_TEAM_SCOUT"
+  ],
+  "source_blockers": {
+    "compact_bytes": 110583,
+    "omitted_for_source_review": true,
+    "sha256": "d2f15beea5022360f8a194361454348594ee36648b862a69a72494bab29cec12"
+  },
+  "source_disagreement_alerts": [],
+  "sport_scout_registry": {
+    "compact_bytes": 25169,
+    "omitted_for_source_review": true,
+    "sha256": "0affdfc258ef14e52adbba9905d33f5a47ff38d230428f4f4e6ea3df51055c21"
+  },
+  "sportsbook_coverage": {
+    "bookmaker_count": 26,
+    "bookmakers_seen": [
+      "rundownmarketevidence__rundown_affiliate11",
+      "rundownmarketevidence__rundown_affiliate14",
+      "rundownmarketevidence__rundown_affiliate16",
+      "rundownmarketevidence__rundown_affiliate18",
+      "rundownmarketevidence__rundown_affiliate19",
+      "rundownmarketevidence__rundown_affiliate2",
+      "rundownmarketevidence__rundown_affiliate21",
+      "rundownmarketevidence__rundown_affiliate22",
+      "rundownmarketevidence__rundown_affiliate23",
+      "rundownmarketevidence__rundown_affiliate24",
+      "rundownmarketevidence__rundown_affiliate25",
+      "rundownmarketevidence__rundown_affiliate26",
+      "rundownmarketevidence__rundown_affiliate28",
+      "rundownmarketevidence__rundown_affiliate29",
+      "rundownmarketevidence__rundown_affiliate3",
+      "rundownmarketevidence__rundown_affiliate30",
+      "rundownmarketevidence__rundown_affiliate31",
+      "rundownmarketevidence__rundown_affiliate32",
+      "rundownmarketevidence__rundown_affiliate33",
+      "rundownmarketevidence__rundown_affiliate34",
+      "rundownmarketevidence__rundown_affiliate35",
+      "rundownmarketevidence__rundown_affiliate36",
+      "rundownmarketevidence__rundown_affiliate4",
+      "rundownmarketevidence__rundown_affiliate6",
+      "rundownmarketevidence__rundown_affiliate7",
+      "rundownmarketevidence__rundown_affiliate9"
+    ],
+    "mode": "ALL_BOOKMAKERS_RETURNED_BY_CONFIGURED_PUBLIC_ODDS_FEED",
+    "note": "No claim is made for a sportsbook not exposed by the configured public feed; omissions remain visible in coverage telemetry."
+  },
+  "status": "DISCOVERY_COMPLETE_WITH_SOURCE_BLOCKERS",
+  "window": {
+    "from": "2026-11-24T14:33:11Z",
+    "to": "2026-11-26T02:33:11Z"
+  }
+}
