@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -21,8 +22,10 @@ from basketball_specialist_pipeline import (
     TRAINING_DATASET_HASH_SCOPE,
     TRAINING_EVENT_IDS_HASH_SCOPE,
     _canonical_sha256,
+    _training_dataset_identity,
     game_id_set_sha256,
 )
+from basketball_team_event_specialist import TrainingGame, build_pregame_features
 from v17.nba_candidate_binding_producer import (
     ARTIFACT_TABLE,
     build_candidate_binding_payload,
@@ -35,14 +38,17 @@ from v17.nba_team_event_certification_replay import (
     FEATURE_SCHEMA_VERSION,
     MODEL_FAMILY,
     candidate_binding_complete,
+    load_governed_corpus,
     ordered_corpus_manifest_sha256,
+    run_nba_team_event_certification_replay,
 )
+from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS
 
 GAME_ROWS = [
     {
         "game_id": "g1",
         "settled": True,
-        "season": "2024",
+        "season": 2024,
         "game_date": "2024-01-02",
         "scheduled_start_utc": "2024-01-02T23:00:00Z",
         "home_team_id": "1610612738",
@@ -58,7 +64,7 @@ GAME_ROWS = [
     {
         "game_id": "g2",
         "settled": True,
-        "season": "2025",
+        "season": 2025,
         "game_date": "2025-01-03",
         "scheduled_start_utc": "2025-01-03T23:30:00Z",
         "home_team_id": "1610612747",
@@ -74,7 +80,7 @@ GAME_ROWS = [
     {
         "game_id": "g3",
         "settled": True,
-        "season": "2026",
+        "season": 2026,
         "game_date": "2026-01-04",
         "scheduled_start_utc": "2026-01-04T23:30:00Z",
         "home_team_id": "1610612751",
@@ -89,32 +95,64 @@ GAME_ROWS = [
     },
 ]
 
-FEATURE_ROWS = [
-    {
-        "game_id": "g1",
-        "as_of": "2024-01-02T12:00:00Z",
-        "feature_schema_version": "NBA_TEAM_EVENT_V1",
-        "home_games_prior": 20,
-        "away_games_prior": 19,
-        "feature_payload_sha256": "c" * 64,
-    },
-    {
-        "game_id": "g2",
-        "as_of": "2025-01-03T12:00:00Z",
-        "feature_schema_version": "NBA_TEAM_EVENT_V1",
-        "home_games_prior": 21,
-        "away_games_prior": 20,
-        "feature_payload_sha256": "d" * 64,
-    },
-    {
-        "game_id": "g3",
-        "as_of": "2026-01-04T12:00:00Z",
-        "feature_schema_version": "NBA_TEAM_EVENT_V1",
-        "home_games_prior": 22,
-        "away_games_prior": 21,
-        "feature_payload_sha256": "f" * 64,
-    },
-]
+# Five earlier meetings per pairing, so g1-g3 have the history a feature row needs.
+for _home, _away in [(row["home_team_id"], row["away_team_id"]) for row in GAME_ROWS[:3]]:
+    for _day in range(1, 6):
+        GAME_ROWS.append({
+            **GAME_ROWS[0],
+            "game_id": f"warmup-{_home}-{_day}",
+            "game_date": f"2023-11-{_day * 3:02d}",
+            "scheduled_start_utc": f"2023-11-{_day * 3:02d}T23:00:00Z",
+            "home_team_id": _home,
+            "away_team_id": _away,
+            "home_score": 100 + _day,
+            "source_payload_sha256": hashlib.sha256(f"{_home}-{_day}".encode()).hexdigest(),
+            "away_score": 98,
+        })
+
+
+def _fit_inputs(rows):
+    """The games and features as basketball_specialist_pipeline gives them to the fit."""
+    games = [
+        TrainingGame(
+            game_id=row["game_id"], sport="NBA", season=row["season"],
+            game_date=date.fromisoformat(row["game_date"]),
+            home_team_id=row["home_team_id"], away_team_id=row["away_team_id"],
+            home_score=row["home_score"], away_score=row["away_score"],
+            source_provider=row["source_provider"].upper(), source_endpoint=row["source_endpoint"],
+            source_retrieved_at=row["source_retrieved_at"],
+            source_payload_sha256=row["source_payload_sha256"],
+        )
+        for row in rows
+    ]
+    return games, build_pregame_features(games, "NBA")
+
+
+def _feature_rows(rows, **value_overrides):
+    out = []
+    for feature in _fit_inputs(rows)[1]:
+        payload = {
+            "sport": "NBA", "game_id": feature.game_id, "game_date": feature.game_date.isoformat(),
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior, "away_games_prior": feature.away_games_prior,
+            "features": {**dict(zip(FEATURE_NAMES, map(float, feature.values))), **value_overrides},
+        }
+        out.append({
+            "game_id": feature.game_id, "as_of": f"{feature.game_date.isoformat()}T00:00:00Z",
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior, "away_games_prior": feature.away_games_prior,
+            "feature_payload": payload,
+            "feature_payload_sha256": hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+        })
+    return out
+
+
+# What the windowed fit used, and what the every-season table holds instead.
+FEATURE_ROWS = _feature_rows(GAME_ROWS)
+STORED_FEATURE_ROWS = _feature_rows(GAME_ROWS, home_win_rate_prior=0.123)
+DATASET_SHA256 = _training_dataset_identity(
+    "NBA", *_fit_inputs(GAME_ROWS), provenance_complete=True)["training_dataset_hash"]
 
 VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_20240104T000000Z"
 CALIBRATOR_VERSION = "NBA_TEAM_EVENT_PLATT_V1_20240104T000000Z"
@@ -214,7 +252,7 @@ def _artifact_payload(**overrides):
         "holdout_brier": 0.2,
         "holdout_log_loss": 0.6,
         "holdout_accuracy": 0.55,
-        "training_dataset_hash": "7" * 64,
+        "training_dataset_hash": DATASET_SHA256,
         "training_dataset_hash_scope": TRAINING_DATASET_HASH_SCOPE,
         "training_code_sha": training_code_sha,
         "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
@@ -293,7 +331,7 @@ def _db(*, artifact=None, calibrators=None, games=None, features=None):
             ),
             "wow_nba_training_games": list(GAME_ROWS if games is None else games),
             "wow_nba_pregame_feature_rows": list(
-                FEATURE_ROWS if features is None else features
+                STORED_FEATURE_ROWS if features is None else features
             ),
         }
     )
@@ -492,6 +530,40 @@ def test_persist_refuses_training_corpus_shape_mismatch_before_binding():
     assert db.updates == []
 
 
+@pytest.mark.parametrize("field,value", [
+    ("home_score", 111), ("source_payload_sha256", "0" * 64), ("source_endpoint", "/other"),
+])
+def test_persist_refuses_a_corpus_the_model_was_not_fitted_on(field, value):
+    """Same games and counts; one value changed after the fit."""
+    db = _db()
+    db.tables["wow_nba_training_games"][0][field] = value
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert receipt["blockers"] == ["CANDIDATE_TRAINING_DATASET_HASH_MISMATCH"]
+    assert db.updates == []
+
+
+@pytest.mark.parametrize("value", [None, "", "2024-01-02T23:00:00"])
+def test_persist_waits_for_every_tip_time(value):
+    """A binding is permanent and covers tip times, so none is written before they exist."""
+    db = _db()
+    db.tables["wow_nba_training_games"][0]["scheduled_start_utc"] = value
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert receipt["blockers"] == ["CANDIDATE_CORPUS_EVENT_START_MISSING"]
+    assert db.updates == []
+
+
+def test_persist_holds_when_a_fitted_game_has_no_stored_feature_row():
+    receipt = persist_candidate_corpus_binding(db := _db(features=STORED_FEATURE_ROWS[1:]), VERSION)
+    assert receipt["code"] == "CANDIDATE_CORPUS_FEATURE_METADATA_MISSING"
+    assert db.updates == []
+
+
 def test_persist_refuses_training_code_manifest_digest_mismatch():
     db = _db()
     db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_code_manifest"][0]["sha256"] = "f" * 64
@@ -580,7 +652,7 @@ def test_persist_drops_out_of_window_seasons_before_binding():
     extra_game.update(
         {
             "game_id": "g-legacy",
-            "season": "2022",
+            "season": 2022,
             "game_date": "2022-01-01",
             "source_payload_sha256": "1" * 64,
         }
@@ -662,6 +734,52 @@ def test_persist_verify_fails_closed_when_readback_reports_blockers(monkeypatch)
     assert "CANDIDATE_CORPUS_UNREADABLE" in receipt["verify_blockers"]
 
 
+W3STD_VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_20261216T133444Z"
+
+
+def _linked_w3std_candidate():
+    db = _db(
+        artifact=_artifact_row(
+            model_artifact_version=W3STD_VERSION,
+            artifact_payload={"model_artifact_version": W3STD_VERSION},
+        ),
+        calibrators=[_calibrator_row(model_artifact_version=W3STD_VERSION)],
+    )
+    assert persist_candidate_corpus_binding(db, W3STD_VERSION)["status"] == "BINDING_PERSISTED"
+    surfaced = build_candidate_binding_payload(db, W3STD_VERSION)
+    assert surfaced["status"] == "BINDING_COMPLETE", surfaced["blockers"]
+    return db, surfaced["binding"]
+
+
+def test_certification_replay_accepts_the_link_the_producer_wrote():
+    """A link is permanent, so the replay must read the same corpus as the producer."""
+    db, link = _linked_w3std_candidate()
+    result = run_nba_team_event_certification_replay(db, candidate_binding=link)
+    corpus = result["pregame_corpus"]
+    assert corpus["artifact_ordered_corpus_manifest_matches_observed"] is True
+    assert corpus["feature_reconstruction_status"] == "PASS"
+    assert corpus["training_dataset_hash_recomputed"] is True
+    assert "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH" not in result["blockers"]
+    assert result["probability_publishable"] is result["can_execute"] is False
+
+
+def test_certification_replay_rejects_data_that_changed_after_the_fit():
+    db, link = _linked_w3std_candidate()
+    db.tables["wow_nba_training_games"][0]["home_score"] = 111
+    # Even if the corpus manifest were rewritten to match, the fit's own hash is not.
+    games, features = load_governed_corpus(db, fit_regime=NBA_STD_LAST3_SEASONS)
+    moved = ordered_corpus_manifest_sha256(games, features)
+    db.tables[ARTIFACT_TABLE][0]["ordered_corpus_manifest_sha256"] = moved
+    result = run_nba_team_event_certification_replay(
+        db, candidate_binding={**link, "ordered_corpus_manifest_sha256": moved}
+    )
+    assert "ARTIFACT_ORDERED_CORPUS_MANIFEST_MISMATCH" not in result["blockers"]
+    assert "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH" in result["blockers"]
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in result["blockers"]
+    assert result["pregame_corpus"]["training_dataset_hash_recomputed"] is False
+    assert result["exact_bundle_match"] is False
+
+
 def test_persist_refuses_unsupported_sport():
     receipt = persist_candidate_corpus_binding(_db(), VERSION, sport="WNBA")
     assert receipt["code"] == "CANDIDATE_BINDING_SPORT_UNSUPPORTED"
@@ -690,8 +808,7 @@ def test_binding_still_holds_without_dataset_and_code_hashes():
 
 
 def test_binding_complete_round_trips_through_the_bridge():
-    payload = {"training_dataset_hash": "7" * 64}
-    db = _db(artifact=_artifact_row(artifact_payload=payload))
+    db = _db()
     persist_candidate_corpus_binding(db, VERSION)
 
     result = build_candidate_binding_payload(db, VERSION)
@@ -708,16 +825,14 @@ def test_binding_complete_round_trips_through_the_bridge():
 
 
 def test_binding_refuses_unpersisted_manifest():
-    payload = {"training_dataset_hash": "7" * 64}
-    db = _db(artifact=_artifact_row(artifact_payload=payload))
+    db = _db()
     result = build_candidate_binding_payload(db, VERSION)
     assert result["candidate"] is None
     assert "CANDIDATE_CORPUS_MANIFEST_NOT_PERSISTED" in result["blockers"]
 
 
 def test_binding_refuses_manifest_that_no_longer_matches_corpus():
-    payload = {"training_dataset_hash": "7" * 64}
-    db = _db(artifact=_artifact_row(artifact_payload=payload))
+    db = _db()
     persist_candidate_corpus_binding(db, VERSION)
     # The governed corpus moves on; the artifact's expectation must not.
     db.tables["wow_nba_training_games"][0]["home_score"] = 111
@@ -737,8 +852,7 @@ def test_binding_refuses_malformed_digests():
 
 
 def test_no_payload_can_enable_execution():
-    payload = {"training_dataset_hash": "7" * 64}
-    db = _db(artifact=_artifact_row(artifact_payload=payload))
+    db = _db()
     persist = persist_candidate_corpus_binding(db, VERSION)
     built = build_candidate_binding_payload(db, VERSION)
     for document in (persist, built):
@@ -758,8 +872,7 @@ def test_no_payload_can_enable_execution():
 def test_cli_binds_and_emits_a_complete_candidate(monkeypatch, tmp_path):
     from v17 import nba_candidate_binding_producer as producer
 
-    payload = {"training_dataset_hash": "7" * 64}
-    db = _db(artifact=_artifact_row(artifact_payload=payload))
+    db = _db()
     monkeypatch.setattr("basketball_specialist_pipeline._client", lambda: db)
 
     out = tmp_path / "candidate.json"

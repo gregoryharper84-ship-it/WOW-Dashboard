@@ -181,6 +181,43 @@ def test_features_use_local_date_rest_and_exclude_finals_stored_after_cutoff():
     assert rows[0]["probability_publishable"] is False and rows[0]["can_execute"] is False
 
 
+def _windowed_db():
+    """The same candidate registered under the three-season window."""
+    version = VERSION.replace("_V1_2026", "_V1_W3STD_2024_2026_2026")
+    payload = {**PAYLOAD, "model_artifact_version": version}
+    checksum = lane._sha256({key: payload[key] for key in lane._CHECKSUM_KEYS})
+    db = _db()
+    db.rows["wow_basketball_team_event_certification"][0]["model_artifact_version"] = version
+    db.rows["wow_basketball_team_event_calibrators"][0]["model_artifact_version"] = version
+    db.rows["wow_basketball_team_event_model_artifacts"][0].update(
+        model_artifact_version=version, artifact_payload=payload, artifact_checksum=checksum)
+    return db
+
+
+def test_windowed_candidate_is_not_loaded_without_its_training_link():
+    with pytest.raises(lane.NBACandidateForwardShadowError) as exc:
+        lane.load_candidate(_windowed_db())
+    assert exc.value.typed_failure == "MODEL_INPUTS_INSUFFICIENT"
+
+
+def test_windowed_capture_uses_the_window_and_this_season_only(monkeypatch):
+    monkeypatch.setattr(lane, "_require_candidate_binding", lambda db, version: {"bindings_complete": True})
+    db = _windowed_db()
+    games = db.rows["wow_nba_training_games"]
+    # One home win per earlier season for team 1; 2023 is before the window.
+    for season in (2023, 2024, 2025, 2026):
+        games.append({**_game(f"espn-{season}", f"{season}-01-05", "espn-1", "espn-9", 130, 100), "season": season})
+    candidate = lane.load_candidate(db)
+    events, _ = lane.upcoming_events([_sched()], now=NOW)
+    (row,), holds = lane.build_capture_rows(
+        candidate, events, lane.load_settled_games(db), knowledge_cutoff=NOW)
+    assert holds == {}
+    # Team 1: 3 windowed wins, then 6 wins and 1 loss this season. 2023 is excluded.
+    assert row["features"]["home_win_rate_prior"] == pytest.approx(9 / 10)
+    assert row["features"]["home_back_to_back"] == 1.0  # played last night, this season
+    assert row["history_max_game_date"] == "2026-11-20"
+
+
 def test_insufficient_history_and_post_tipoff_cutoff_hold_typed():
     db = _db(wow_nba_training_games=[])
     candidate = lane.load_candidate(db)
