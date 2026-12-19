@@ -111,8 +111,8 @@ def secondary(runs, jobs, *, today=0, today_runs=None, native_jobs=None,
                    FAKE_NATIVE_JOBS=json.dumps(native_jobs or {}),
                    FAKE_TODAY_RUNS=today_runs if isinstance(today_runs, str) else json.dumps(today_runs) if today_runs is not None else "")
         env.pop("GH_TOKEN", None)
-        out = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
-                             text=True, timeout=60)
+        out = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env,
+                             capture_output=True, text=True, timeout=60)
         return out.stdout
 
 

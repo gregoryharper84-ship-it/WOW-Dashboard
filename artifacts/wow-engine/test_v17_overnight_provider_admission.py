@@ -121,8 +121,8 @@ def _route(*, event="schedule", primary="failure", secondary="failure",
             GEMINI_SPEND_CAP_CONFIRMED="true" if gemini else "",
             GEMINI_AUTO_ROUTING_ENABLED="",
         )
-        proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
-                              text=True, timeout=20)
+        proc = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=20)
         assert proc.returncode == 0, proc.stderr
         receipt = json.loads((root / "provider-route.json").read_text())
         assert receipt["can_execute"] is False
