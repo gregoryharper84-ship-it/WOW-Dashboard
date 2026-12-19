@@ -25,6 +25,12 @@ from v17.prop_capability_manifest import (
     normalize_prop_stat,
 )
 from v17.prop_route_lifecycle import FEATURE_SCHEMA_VERSION, hydration_route_registered
+from v17.prop_universal_forward_evidence import (
+    COLLECTOR_FANTASY,
+    COLLECTOR_GENERIC,
+    COLLECTOR_SEPARATE,
+    COLLECTOR_STRIKEOUT,
+)
 
 CAN_EXECUTE = False
 STAGE_SUCCESS = "SUCCESS"
@@ -317,7 +323,14 @@ def build_all_sport_prop_inventory(
         collector_row = collectors.get((sport, stat_type), {})
         hydration = hydration_route_registered(sport, stat_type)
         evidence_blocker = pregame_evidence_blocker(sport, stat_type)
-        scoring_available = collector_row.get("collector") not in {None, "NO_COLLECTOR"}
+        collector_name = collector_row.get("collector")
+        if collector_name in {COLLECTOR_STRIKEOUT, COLLECTOR_FANTASY, COLLECTOR_GENERIC}:
+            scoring_availability = "COLLECTOR_AVAILABLE"
+        elif collector_name == COLLECTOR_SEPARATE:
+            scoring_availability = "SEPARATE_CONTRACT"
+        else:
+            scoring_availability = "NO_COLLECTOR"
+        scoring_available = scoring_availability != "NO_COLLECTOR"
         settlement_ready = settlement_row.get("status") == "OFFICIAL_SETTLEMENT_ADAPTER_READY"
         blockers = [
             blocker
@@ -350,7 +363,7 @@ def build_all_sport_prop_inventory(
                 "hydration_availability": "REGISTERED" if hydration else "NOT_REGISTERED",
                 "pregame_evidence_availability": "BLOCKED" if evidence_blocker else "HYDRATION_CONTRACT_READY",
                 "pregame_evidence_blocker": evidence_blocker,
-                "scoring_availability": "COLLECTOR_AVAILABLE" if scoring_available else "NO_COLLECTOR",
+                "scoring_availability": scoring_availability,
                 "forward_collector": collector_row.get("collector"),
                 "forward_collector_status": collector_row.get("status"),
                 "settlement_availability": settlement_row.get("status"),

@@ -107,6 +107,11 @@ def test_inventory_covers_every_declared_route_without_production_upgrade() -> N
     assert mlb_k["settlement_availability"] == "OFFICIAL_SETTLEMENT_ADAPTER_READY"
     assert mlb_k["production_registration"] == "NOT_PRODUCTION_REGISTERED"
 
+    mlb_1ip = by_key[("MLB", "1ST_INNING_PITCHES_THROWN")]
+    assert mlb_1ip["hydration_availability"] == "NOT_REGISTERED"
+    assert mlb_1ip["scoring_availability"] == "SEPARATE_CONTRACT"
+    assert mlb_1ip["settlement_availability"] == "OFFICIAL_SETTLEMENT_ADAPTER_READY"
+
     nhl_points = by_key[("NHL", "POINTS")]
     assert nhl_points["fitted_artifact_availability"] == "FITTED_MODEL_BUILD_REQUIRED"
     assert nhl_points["hydration_availability"] == "NOT_REGISTERED"
