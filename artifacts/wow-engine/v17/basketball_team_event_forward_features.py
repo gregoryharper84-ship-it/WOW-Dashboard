@@ -142,6 +142,7 @@ def hydrate_current_basketball_features(
     home_team_alias: str,
     away_team_alias: str,
     event_id: str | None = None,
+    fit_regime: str | None = None,
     nba_identity_resolver: Callable[..., Mapping[str, Any]] = resolve_nba_current_event_identity,
     wnba_identity_resolver: Callable[..., Mapping[str, Any]] = resolve_wnba_current_event_identity,
 ) -> dict[str, Any]:
@@ -178,6 +179,13 @@ def hydrate_current_basketball_features(
         raise BasketballForwardFeatureError("BASKETBALL_CANONICAL_IDENTITY_INCOMPLETE")
 
     games = load_games(db, normalized)
+    if normalized == "NBA" and fit_regime == "NBA_STD_LAST3_SEASONS":
+        from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, apply_fit_corpus_regime
+
+        in_window = [g for g in games if int(getattr(g, "season", 0) or 0) <= max(NBA_STD_LAST3_SEASONS.seasons)]
+        post_window = [g for g in games if int(getattr(g, "season", 0) or 0) > max(NBA_STD_LAST3_SEASONS.seasons)]
+        filtered_window = apply_fit_corpus_regime(in_window, NBA_STD_LAST3_SEASONS)
+        games = list(filtered_window) + list(post_window)
     if normalized == "NBA":
         # The certified schedule resolver produces ESPN team identities.
         # BallDontLie uses different numeric team IDs; equal-looking numbers

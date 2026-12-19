@@ -172,8 +172,26 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
         blockers.append("CANDIDATE_INERTNESS_VIOLATION")
     if c.get("research_screen_pass") is not True:
         blockers.append("RESEARCH_SCREEN_FAILED")
-    if str(c.get("source_policy_id") or "") != "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1" or not str(c.get("model_family") or "").endswith("_DYNAMIC_TEAM_STATE_LOGIT_V2"):
+    model_family_str = str(c.get("model_family") or "")
+    source_policy_str = str(c.get("source_policy_id") or "")
+    is_dynamic_v2 = (
+        source_policy_str == "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1"
+        and model_family_str.endswith("_DYNAMIC_TEAM_STATE_LOGIT_V2")
+    )
+    is_ncaaf_result_form = (
+        str(c.get("sport") or "").upper() == "NCAAF"
+        and model_family_str == "NCAAF_RESULT_FORM_LOGIT_V1"
+    )
+    is_tennis_main_tour = (
+        str(c.get("sport") or "").upper() == "TENNIS"
+        and model_family_str in {"TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP", "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_WTA"}
+    )
+    if not (is_dynamic_v2 or is_ncaaf_result_form or is_tennis_main_tour):
         blockers.append("CANDIDATE_REPLAY_CONTRACT_UNSUPPORTED")
+    if is_tennis_main_tour:
+        vm = c.get("validation_metrics") or {}
+        if vm.get("retirement_rows_excluded") is not True or vm.get("training_settlement_scope") != "COMPLETED_MATCHES_ONLY":
+            blockers.append("TENNIS_RETIREMENT_FILTER_UNATTESTED")
 
     try:
         rows = _all_rows(db, c)
@@ -206,9 +224,10 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
         outcome = row.get("outcome_json") or {}
         try:
             features = {name: float(row["features"][name]) for name in feature_names}
-            positive = outcome["home_win"]
+            outcome_key = "player1_win" if is_tennis_main_tour else "home_win"
+            positive = outcome[outcome_key]
             if not isinstance(positive, bool):
-                raise TypeError("home_win")
+                raise TypeError(outcome_key)
         except (KeyError, TypeError, ValueError):
             blockers.append("TRAINING_ROW_SHAPE_INVALID")
             continue

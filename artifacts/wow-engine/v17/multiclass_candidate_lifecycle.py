@@ -181,9 +181,71 @@ def _dataset_hash(rows: Sequence[MulticlassTrainingRow], names: tuple[str, ...],
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _fit_ovr_platt(logits: np.ndarray, y: np.ndarray, classes: np.ndarray) -> dict[str, dict[str, float]]:
+    params: dict[str, dict[str, float]] = {}
+    for idx, label in enumerate(classes):
+        y_bin = np.asarray([1 if str(v) == str(label) else 0 for v in y], dtype=int)
+        lr = LogisticRegression(C=1e2, solver="lbfgs", max_iter=500, random_state=0)
+        lr.fit(logits[:, idx].reshape(-1, 1), y_bin)
+        params[str(label)] = {"slope": float(lr.coef_[0][0]), "intercept": float(lr.intercept_[0])}
+    return params
+
+
+def _apply_ovr_platt(logits: np.ndarray, params: Mapping[str, Mapping[str, float]], classes: np.ndarray) -> np.ndarray:
+    out = np.empty_like(logits, dtype=float)
+    for idx, label in enumerate(classes):
+        p = params[str(label)]
+        z = float(p["slope"]) * logits[:, idx] + float(p["intercept"])
+        out[:, idx] = np.clip(1.0 / (1.0 + np.exp(-np.clip(z, -30.0, 30.0))), 1e-6, 1.0 - 1e-6)
+    return out / out.sum(axis=1, keepdims=True)
+
+
+def fit_multiclass_wilson_lower_bounds(
+    y_cal: np.ndarray,
+    probs_cal: np.ndarray,
+    classes: np.ndarray,
+    *,
+    max_bins: int = 5,
+) -> dict[str, list[dict[str, float | int]]]:
+    """Fit per-class Wilson 95% lower bounds strictly on X_cal (never on X_test)."""
+    output: dict[str, list[dict[str, float | int]]] = {}
+    for class_idx, label in enumerate(classes):
+        p = probs_cal[:, class_idx]
+        order = np.argsort(p, kind="stable")
+        bins: list[dict[str, float | int]] = []
+        for chunk in np.array_split(order, min(max_bins, len(order))):
+            if len(chunk) == 0:
+                continue
+            truth = np.asarray([1 if str(y_cal[i]) == str(label) else 0 for i in chunk], dtype=int)
+            wins, n = int(truth.sum()), int(len(chunk))
+            lower, upper = _wilson(wins, n)
+            bins.append({
+                "probability_mean": float(p[chunk].mean()), "n": n, "wins": wins,
+                "observed_rate": wins / n, "wilson_lower": lower, "wilson_upper": upper,
+            })
+        output[str(label)] = bins
+    return output
+
+
+def apply_multiclass_lower_bound(
+    probs_by_class: Mapping[str, float],
+    class_bins: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> tuple[str, float, float]:
+    """Return (top_class, top_probability, clamped_wilson_lower_bound) with 0 <= lb <= p."""
+    top_class = max(probs_by_class.keys(), key=lambda c: (float(probs_by_class[c]), c))
+    top_p = float(probs_by_class[top_class])
+    bins = list(class_bins.get(top_class) or [])
+    if not bins:
+        raise MulticlassCandidateError("MULTICLASS_LOWER_BOUND_BINS_EMPTY", top_class)
+    best = min(bins, key=lambda b: abs(float(b["probability_mean"]) - top_p))
+    lb = min(float(best["wilson_lower"]), top_p)
+    return top_class, top_p, max(0.0, lb)
+
+
 def train_multiclass_candidate(
     rows: Sequence[MulticlassTrainingRow], *, model_family: str,
     feature_names: Sequence[str], expected_classes: Sequence[str], min_rows: int = 500,
+    calibration_mode: str = "TEMPERATURE_ONLY_V1",
 ) -> MulticlassCandidate:
     names = tuple(str(name).strip() for name in feature_names)
     classes_expected = tuple(str(label).strip().upper() for label in expected_classes)
@@ -214,10 +276,28 @@ def train_multiclass_candidate(
     model = LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000, random_state=0)
     model.fit(scaler.transform(X_train), y_train)
     classes = np.asarray(model.classes_, dtype=object)
-    p_cal_raw = model.predict_proba(scaler.transform(X_cal))
-    p_test_raw = model.predict_proba(scaler.transform(X_test))
+    X_cal_s = scaler.transform(X_cal)
+    X_test_s = scaler.transform(X_test)
+    p_cal_raw = model.predict_proba(X_cal_s)
+    p_test_raw = model.predict_proba(X_test_s)
     temperature, _ = _fit_temperature(p_cal_raw, y_cal, classes)
+    p_cal_cal = _temperature_scale(p_cal_raw, temperature)
     p_test_cal = _temperature_scale(p_test_raw, temperature)
+    cal_method = CALIBRATION_METHOD
+    ovr_params: dict[str, dict[str, float]] | None = None
+    if calibration_mode == "PER_LEAGUE_PROPER_SCORE_V2":
+        split_n = max(40, int(len(y_cal) * 0.60))
+        logits_cal = model.decision_function(X_cal_s)
+        logits_test = model.decision_function(X_test_s)
+        t_sub, _ = _fit_temperature(p_cal_raw[:split_n], y_cal[:split_n], classes)
+        ll_temp_ev = float(log_loss(y_cal[split_n:], _temperature_scale(p_cal_raw[split_n:], t_sub), labels=list(classes)))
+        ovr_sub = _fit_ovr_platt(logits_cal[:split_n], y_cal[:split_n], classes)
+        ll_ovr_ev = float(log_loss(y_cal[split_n:], _apply_ovr_platt(logits_cal[split_n:], ovr_sub, classes), labels=list(classes)))
+        if ll_ovr_ev < ll_temp_ev - 1e-12:
+            cal_method = "OVR_PLATT_PER_LEAGUE_V1"
+            ovr_params = _fit_ovr_platt(logits_cal, y_cal, classes)
+            p_cal_cal = _apply_ovr_platt(logits_cal, ovr_params, classes)
+            p_test_cal = _apply_ovr_platt(logits_test, ovr_params, classes)
 
     train_counts = {str(label): int(np.sum(y_train == label)) for label in classes}
     prior = np.asarray([train_counts[str(label)] / len(y_train) for label in classes], dtype=float)
@@ -246,10 +326,15 @@ def train_multiclass_candidate(
         "intercepts": model.intercept_.tolist(), "coefficients": model.coef_.tolist(),
         "split_policy": "CHRONOLOGICAL_60_20_20",
     }
-    calibrator = {
-        "method": CALIBRATION_METHOD, "temperature": temperature,
+    calibrator: dict[str, Any] = {
+        "method": cal_method, "temperature": temperature,
         "calibration_n": len(y_cal), "test_reliability": _class_reliability(y_test, p_test_cal, classes),
     }
+    if ovr_params is not None:
+        calibrator["ovr_platt_params"] = ovr_params
+    if calibration_mode == "PER_LEAGUE_PROPER_SCORE_V2":
+        calibrator["bound_method"] = "MULTICLASS_WILSON_PER_CLASS_V1"
+        calibrator["calibration_lower_bounds"] = fit_multiclass_wilson_lower_bounds(y_cal, p_cal_cal, classes)
     return MulticlassCandidate(
         model_family=str(model_family), feature_names=names, classes=tuple(str(v) for v in classes),
         artifact_payload=artifact, calibrator_payload=calibrator, metrics=metrics,
