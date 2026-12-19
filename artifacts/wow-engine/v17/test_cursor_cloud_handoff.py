@@ -511,16 +511,28 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "CURSOR_SHARED_WRITER_LEASE_ACTIVE")
         self.assertEqual(len(api.cursor_posts), 1)
 
-    def test_automatic_bridge_requires_trusted_actor_and_open_incident(self):
+    def test_owner_comment_bridge_requires_trusted_actor_and_open_incident(self):
         path = ROOT / ".github/workflows/wow-v17-cursor-pr-handoff-bridge.yml"
-        workflow = yaml.safe_load(path.read_text())
+        text = path.read_text()
+        workflow = yaml.safe_load(text)
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(triggers), {"issue_comment"})
+        self.assertNotIn("pull_request_target", text)
+        self.assertNotIn("wow-cursor-ready", text)
         condition = workflow["jobs"]["route-to-existing-dispatcher"]["if"]
         script = workflow["jobs"]["route-to-existing-dispatcher"]["steps"][0]["run"]
+        self.assertIn("github.event_name == 'issue_comment'", condition)
+        self.assertIn("github.event.issue.pull_request != null", condition)
         self.assertIn("github.event.sender.login == github.repository_owner", condition)
-        self.assertIn("github.event.sender.login == 'wow-engineering[bot]'", condition)
+        self.assertIn("startsWith(github.event.comment.body, '/wow-cursor')", condition)
+        self.assertNotIn("wow-engineering[bot]", condition)
         self.assertIn("CURSOR_AUTOMATIC_INCIDENT_ID_MISSING", script)
         self.assertIn("CURSOR_AUTOMATIC_INCIDENT_NOT_OPEN", script)
-        self.assertLess(script.index("incident_json="), script.index('if [ "$EVENT_NAME"'))
+        self.assertNotIn("pull_request_target", script)
+        self.assertNotIn("EVENT_NAME", script)
+        self.assertLess(script.index("incident_json="), script.index("first_line="))
+        self.assertIn("CURSOR_HANDOFF_COMMAND_INVALID", script)
+        self.assertIn("CURSOR_HANDOFF_TASK_INVALID", script)
         self.assertIn('-f target_incident="$incident"', script)
 
     def test_cursor_enablement_without_redundant_billing_attestation(self):
