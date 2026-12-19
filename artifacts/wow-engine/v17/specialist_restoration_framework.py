@@ -1528,8 +1528,8 @@ def score_with_receipt(
         raw_p = predict_raw_binary(bundle, features)
         b_home = apply_binary_calibration_and_bounds(raw_p, calibrator)
         away_cal = _clamp_prob(1.0 - b_home.calibrated_probability)
-        away_lo = max(0.001, min(away_cal, 1.0 - b_home.upper_bound))
-        away_hi = min(0.999, max(away_cal, 1.0 - b_home.lower_bound))
+        away_lo = min(away_cal, max(0.001, 1.0 - b_home.upper_bound))
+        away_hi = max(away_cal, min(0.999, 1.0 - b_home.lower_bound))
         probs_map: dict[str, dict[str, float]] = {
             bundle.classes[1]: {
                 "raw": raw_p,
@@ -1610,6 +1610,26 @@ def verify_scoring_receipt_readback(receipt: ImmutableScoringReceipt) -> None:
             "SCORER_VECTOR_EQUIVALENCE_FAILED",
             "frozen_vector_sha256 != consumed_vector_sha256",
         )
+    expected_pred_key = canonical_sha256(
+        {
+            "run_id": receipt.run_id,
+            "event_id": receipt.event_id,
+            "feature_vector_sha256": receipt.frozen_vector_sha256,
+            "model_artifact_version": receipt.model_artifact_version,
+            "artifact_checksum": receipt.artifact_checksum,
+            "calibrator_version": receipt.calibrator_version,
+        }
+    )
+    if expected_pred_key != receipt.prediction_identity_key:
+        raise RestorationFrameworkError(
+            "RECEIPT_IDENTITY_KEY_MISMATCH",
+            f"Expected {expected_pred_key}, got {receipt.prediction_identity_key}",
+        )
+    if receipt.probabilities != receipt.calibration_operation_receipt.get("probabilities"):
+        raise RestorationFrameworkError(
+            "RECEIPT_PROBABILITIES_MISMATCH",
+            "receipt.probabilities does not match hashed calibration_operation_receipt.probabilities",
+        )
     expected_sha = canonical_sha256(
         {
             "prediction_identity_key": receipt.prediction_identity_key,
@@ -1658,7 +1678,7 @@ class SpecialistRestorationPacket:
     model_artifact_version: str | None
     artifact_checksum: str | None
     calibrator_version: str | None
-    highest_stage: RestorationStage
+    highest_stage: RestorationStage | None
     complete: bool
     stage_status: Mapping[str, bool]
     blockers: tuple[BlockerRecord, ...]
@@ -1882,7 +1902,13 @@ def evaluate_restoration_gates(
             )
         )
 
-    highest = RestorationStage.RESEARCH_RECOVERED
+    # Fail-closed: any supplied extra_blocker halts its stage and all subsequent stages
+    if extra_blockers:
+        earliest_blocked_idx = min(STAGE_ORDER.index(b.stage) for b in extra_blockers)
+        for blocked_stage in STAGE_ORDER[earliest_blocked_idx:]:
+            stages[blocked_stage.value] = False
+
+    highest: RestorationStage | None = None
     for s in STAGE_ORDER:
         if stages[s.value]:
             highest = s
@@ -1896,7 +1922,7 @@ def evaluate_restoration_gates(
         artifact_checksum=bundle.artifact_checksum if bundle else None,
         calibrator_version=calibrator.calibrator_version if calibrator else None,
         highest_stage=highest,
-        complete=stages[RestorationStage.LIVE_SCORING_VERIFIED.value],
+        complete=stages[RestorationStage.LIVE_SCORING_VERIFIED.value] and not blockers,
         stage_status=stages,
         blockers=tuple(blockers),
         reliability_report=reliability,
@@ -1923,7 +1949,7 @@ def build_restoration_dashboard(
                 "model_artifact_version": p.model_artifact_version,
                 "artifact_checksum": p.artifact_checksum,
                 "calibrator_version": p.calibrator_version,
-                "highest_stage": p.highest_stage.value,
+                "highest_stage": p.highest_stage.value if p.highest_stage else "NONE",
                 "complete": p.complete,
                 "blocker_codes": [b.code for b in p.blockers],
                 "blockers": [asdict(b) for b in p.blockers],

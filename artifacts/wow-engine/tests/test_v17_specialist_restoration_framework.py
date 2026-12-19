@@ -724,3 +724,96 @@ def test_nfl_reference_parity_hashes_splits_calibration_and_bounds() -> None:
     assert max_home_hi_diff < 1e-12
     assert max_away_lo_diff < 1e-12
     assert max_away_hi_diff < 1e-12
+
+
+def test_review_hardening_extreme_clamping_extra_blockers_and_receipt_tamper() -> None:
+    """Regression tests for PR #3253 independent review moderate findings."""
+    from v17.specialist_restoration_framework import BlockerRecord
+
+    adapter = NBASpecialistAdapter()
+    records = _synthetic_binary_records(adapter.schema.feature_order, n=400, seed=909)
+    prov = SourceProvenanceAttestation(
+        source_policy_id=adapter.source_policy_id,
+        source_review_status="PASS",
+        settlement_rules_verified=True,
+        raw_source_archive_verified=True,
+    )
+    res = adapter.restore_from_records(
+        records=records, training_code_sha="e" * 40, provenance=prov, min_holdout_n=60
+    )
+    assert res.reliability.passes_calibration_gates is True
+
+    # 1. Extreme probability (> 0.999) must keep 0 <= away_lo <= away_cal <= away_hi <= 1
+    extreme_features = {fname: 0.0 for fname in adapter.schema.feature_order}
+    extreme_features[adapter.schema.feature_order[0]] = 50.0
+    extreme_features[adapter.schema.feature_order[1]] = -50.0
+    extreme_receipt = score_with_receipt(
+        run_id="extreme-run",
+        event_id="extreme-evt",
+        features=extreme_features,
+        bundle=res.bundle,
+        calibrator=res.calibrator,
+    )
+    verify_scoring_receipt_readback(extreme_receipt)
+    away_vals = extreme_receipt.probabilities["AWAY"]
+    assert 0.0 <= away_vals["lower_bound"] <= away_vals["calibrated"] <= away_vals["upper_bound"] <= 1.0
+
+    # 2. Tampering receipt.probabilities without modifying calibration_operation_receipt fails closed
+    tampered_probs = {
+        **extreme_receipt.probabilities,
+        "HOME": {**extreme_receipt.probabilities["HOME"], "calibrated": 0.50},
+    }
+    with pytest.raises(RestorationFrameworkError) as exc_p:
+        verify_scoring_receipt_readback(replace(extreme_receipt, probabilities=tampered_probs))
+    assert exc_p.value.code == "RECEIPT_PROBABILITIES_MISMATCH"
+
+    # Tampering prediction_identity_key fails closed
+    with pytest.raises(RestorationFrameworkError) as exc_k:
+        verify_scoring_receipt_readback(replace(extreme_receipt, prediction_identity_key="0" * 64))
+    assert exc_k.value.code == "RECEIPT_IDENTITY_KEY_MISMATCH"
+
+    # 3. extra_blockers halt stage progression and prevent complete=True; research_recovered=False -> None
+    full_accept = IndependentAcceptanceRecord(
+        sirt_status="PASS",
+        sirt_receipt_id="SIRT-001",
+        certification_id="CERT-001",
+        deployed_sha="f" * 40,
+        live_scoring_receipt_sha256="a" * 64,
+    )
+    blocked_pkt = evaluate_restoration_gates(
+        sport="NBA",
+        league="NBA",
+        research_recovered=True,
+        bundle=res.bundle,
+        calibrator=res.calibrator,
+        reliability=res.reliability,
+        provenance=prov,
+        acceptance=full_accept,
+        extra_blockers=(
+            BlockerRecord(
+                code="EXTERNAL_HOLD",
+                stage=RestorationStage.SIRT_ACCEPTED,
+                evidence="Hold injected",
+                owner="OWNER",
+                next_action="Clear hold",
+            ),
+        ),
+    )
+    assert blocked_pkt.complete is False
+    assert blocked_pkt.highest_stage == RestorationStage.SOURCE_ACCEPTED
+    assert blocked_pkt.stage_status[RestorationStage.SIRT_ACCEPTED.value] is False
+
+    unrecovered_pkt = evaluate_restoration_gates(
+        sport="NBA",
+        league="NBA",
+        research_recovered=False,
+        bundle=None,
+        calibrator=None,
+        reliability=None,
+        provenance=None,
+        acceptance=None,
+    )
+    assert unrecovered_pkt.highest_stage is None
+    assert unrecovered_pkt.complete is False
+    dash = build_restoration_dashboard([unrecovered_pkt])
+    assert dash["cohorts"][0]["highest_stage"] == "NONE"
