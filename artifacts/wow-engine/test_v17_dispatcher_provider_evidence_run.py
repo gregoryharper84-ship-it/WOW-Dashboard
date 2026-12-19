@@ -326,3 +326,104 @@ def test_native_latest_non_invoked_hold_preserves_older_provider_failure_evidenc
     )
     assert "CLAUDE_PROVIDER_EVIDENCE_RUN:101:skipped_admission_only_after=104" in out
     assert "rc=1" in out
+
+
+def test_combined_revision_proves_skip_auth_hold_and_multiline_triage_gate(tmp_path):
+    """#3251 + #3252 combined revision, on the real merged worker workflow.
+
+    1. A no-inference admission hold skips Anthropic auth and every agent, so
+       the native job cannot consume a daily Claude slot.
+    2. The sanitized multi-line triage fixture from failed run 50420568744
+       normalizes through the actual workflow step into scalar GITHUB_OUTPUT
+       values while incident/schema violations still fail closed.
+    """
+    import sys
+    worker = WORKER.read_text(encoding="utf-8")
+    auth_block = worker.split("      - name: Verify Anthropic authentication\n", 1)[1].split(
+        "      - name: Engineering Lead agent\n", 1)[0]
+    assert "if: steps.selection.outputs.mode == 'CHECK_TARGET' && steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in auth_block
+    lead_block = worker.split("      - name: Engineering Lead agent\n", 1)[1].split(
+        "      - name: Normalize Lead dispatch\n", 1)[0]
+    assert "if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'" in lead_block
+    triage_block = worker.split("      - name: Normalize Triage packet\n", 1)[1].split(
+        "      - name: Route specialist subagent\n", 1)[0]
+    assert "python artifacts/wow-engine/v17/engineering_triage_packet.py normalize" in triage_block
+    assert '--expected-incident "${EXPECTED_INCIDENT:-}"' in triage_block
+
+    hold = _native_job(104, auth="skipped", agents="skipped")
+    today_hold = _native_job(951, auth="skipped", agents="skipped")
+    today_invoked = _native_job(950, auth="success", agents="success", job_conclusion="success")
+    out = secondary(
+        [run(104, "failure", 1), run(101, "failure", 90)],
+        {"101": "ran"},
+        today_runs=today_runs("completed", "completed"),
+        native_jobs={"104": hold, "950": today_invoked, "951": today_hold},
+    )
+    assert "CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:951" in out
+    assert "CLAUDE_WORKER_DAILY_CAP_REACHED" not in out
+    assert "CLAUDE_PROVIDER_EVIDENCE_RUN:101:skipped_admission_only_after=104" in out
+    assert "rc=0" in out
+
+    body = worker.split("      - name: Normalize Triage packet\n", 1)[1]
+    kept = []
+    for line in body.splitlines():
+        if line.strip() and len(line) - len(line.lstrip()) <= 6:
+            break
+        kept.append(line)
+    script = textwrap.dedent("\n".join(kept).split("        run: |\n", 1)[1])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "python"
+    shim.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    artifact = ROOT / "artifacts/wow-engine/v17/.agent-handoff/triage.json"
+    original = artifact.read_bytes() if artifact.exists() else None
+    packet = {
+        "incident_id": "1951",
+        "repairable": True,
+        "reproduction_status": "INSUFFICIENT_EVIDENCE for a runtime repro in this sandbox.",
+        "root_cause": "First failing stage: snapshot materialization.\n- Consumer wiring exists.",
+        "risk_class": "R1",
+        "primary_subsystem": "LLP_TEAM_EVENT_ENGINE (NCAAF pregame isolated lane).",
+        "typed_failure": "Preserve typed failures exactly:\n- NCAAF_CURRENT_SOURCE_RECEIPT_MISSING\n- MODEL_UNAVAILABLE",
+        "acceptance_criteria": ["Persist one immutable market-free snapshot."],
+        "recommended_fix_boundary": "Add an NCAAF-only producer module plus tests.",
+        "hard_boundary": "can_execute=false; V17_TERMINAL_REDUCER unchanged.",
+    }
+    output = tmp_path / "github-output.txt"
+
+    def run_step(candidate):
+        artifact.unlink(missing_ok=True)
+        output.write_text("", encoding="utf-8")
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+                   RESULT=json.dumps(candidate), EXPECTED_INCIDENT="1951",
+                   GITHUB_OUTPUT=str(output))
+        proc = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env,
+                              text=True, capture_output=True, timeout=30, check=False)
+        return proc, output.read_text(encoding="utf-8").splitlines()
+
+    try:
+        proc, lines = run_step(packet)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert lines == [
+            "repairable=true",
+            "risk=R1",
+            "incident=1951",
+            "subsystem=LLP_TEAM_EVENT_ENGINE",
+            "failure=NCAAF_CURRENT_SOURCE_RECEIPT_MISSING",
+        ], lines
+        saved = json.loads(artifact.read_text(encoding="utf-8"))
+        assert saved["typed_failure"] == packet["typed_failure"]
+        assert saved["root_cause"] == packet["root_cause"]
+        for bad in ({**packet, "incident_id": "1952"}, {**packet, "unexpected": "field"}):
+            proc, lines = run_step(bad)
+            assert proc.returncode != 0
+            assert "::error::TRIAGE_PACKET_INVALID" in proc.stdout + proc.stderr
+            assert lines == []
+            assert not artifact.exists()
+    finally:
+        if original is None:
+            artifact.unlink(missing_ok=True)
+        else:
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            artifact.write_bytes(original)
