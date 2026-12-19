@@ -24,12 +24,12 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import importlib
-import json
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
 from v17.nba_w3std_historical_source_manifest import (
+    CANONICAL_MANIFEST_SHA256,
     DATASET,
     EXTRACTOR_CODE_SHA256,
     EXTRACTOR_VERSION,
@@ -43,7 +43,6 @@ from v17.nba_w3std_historical_source_manifest import (
     canonical_sha256,
     derive_season_games,
     load_manifest,
-    parse_schedule_csv_bytes,
     row_payload_sha256,
     source_file_name,
     verify_manifest_against_raw,
@@ -474,14 +473,60 @@ def _binding_matches(stored: Mapping[str, Any], desired: Mapping[str, Any]) -> b
     )
 
 
-def _prevalidate_existing_bindings(client: Any, plan: Mapping[str, Any]) -> None:
-    """Detect conflicts read-only before any object or metadata write."""
-    expected_hash: dict[str, str] = {}
+def _prevalidate_archive_state(client: Any, plan: Mapping[str, Any]) -> None:
+    """Detect object/snapshot/binding conflicts read-only before any write.
+
+    Races after prevalidation are still caught by the per-season ensure steps,
+    which never overwrite, update or delete evidence.
+    """
+    expected_snapshots: dict[int, str | None] = {}
+    for season in sorted(plan["seasons"]):
+        season_plan = plan["seasons"][season]
+        expected = _expected_snapshot(season_plan)
+        try:
+            found = _find_snapshot(client, expected)
+        except Exception as exc:  # noqa: BLE001
+            if _is_undefined_relation(exc):
+                raise NbaHistoricalArchiveError(
+                    "NBA_HISTORICAL_ARCHIVE_SNAPSHOTS_TABLE_UNAVAILABLE"
+                ) from exc
+            raise NbaHistoricalArchiveError(
+                "NBA_HISTORICAL_ARCHIVE_SNAPSHOTS_READ_FAILED"
+            ) from exc
+        if not found:
+            expected_snapshots[season] = None
+        elif len(found) != 1 or not _snapshot_matches(found[0], expected):
+            raise NbaHistoricalArchiveError(
+                "NBA_HISTORICAL_ARCHIVE_SNAPSHOT_CONFLICT", str(season)
+            )
+        else:
+            expected_snapshots[season] = str(found[0]["snapshot_id"])
+
     for season_plan in plan["seasons"].values():
+        existing, blocker = _try_download_object(client, season_plan["object_key"])
+        if blocker is None:
+            if (
+                len(existing) != season_plan["raw_byte_count"]
+                or _sha256_bytes(existing) != season_plan["raw_sha256"]
+                or existing != season_plan["raw_bytes"]
+            ):
+                raise NbaHistoricalArchiveError(
+                    "NBA_HISTORICAL_ARCHIVE_OBJECT_CONFLICT"
+                )
+        elif blocker != "NBA_HISTORICAL_ARCHIVE_OBJECT_MISSING":
+            raise NbaHistoricalArchiveError(
+                "NBA_HISTORICAL_ARCHIVE_OBJECT_READBACK_FAILED"
+            )
+
+    expected_by_game: dict[str, tuple[str, int]] = {}
+    for season, season_plan in plan["seasons"].items():
         for game in season_plan["completed_games"]:
-            expected_hash[game["game_id"]] = game["source_payload_sha256"]
+            expected_by_game[game["game_id"]] = (
+                game["source_payload_sha256"],
+                season,
+            )
     try:
-        existing = _read_bindings_for_games(client, sorted(expected_hash))
+        existing_bindings = _read_bindings_for_games(client, sorted(expected_by_game))
     except Exception as exc:  # noqa: BLE001
         if _is_undefined_relation(exc):
             raise NbaHistoricalArchiveError(
@@ -490,21 +535,15 @@ def _prevalidate_existing_bindings(client: Any, plan: Mapping[str, Any]) -> None
         raise NbaHistoricalArchiveError(
             "NBA_HISTORICAL_ARCHIVE_BINDINGS_READ_FAILED"
         ) from exc
-    for game_id, rows in existing.items():
-        if len(rows) != 1:
+    for game_id, rows in existing_bindings.items():
+        source_payload_sha256, season = expected_by_game[game_id]
+        snapshot_id = expected_snapshots.get(season)
+        if len(rows) != 1 or snapshot_id is None:
             raise NbaHistoricalArchiveError(
                 "NBA_HISTORICAL_ARCHIVE_BINDING_CONFLICT", game_id
             )
-        row = rows[0]
-        snapshot_id = row.get("snapshot_id")
-        if (
-            not isinstance(snapshot_id, str)
-            or not snapshot_id.strip()
-            or row.get("source_payload_sha256") != expected_hash[game_id]
-            or row.get("extractor_version") != EXTRACTOR_VERSION
-            or row.get("extractor_code_sha256") != EXTRACTOR_CODE_SHA256
-            or row.get("can_execute") is not False
-        ):
+        desired = _desired_binding(game_id, source_payload_sha256, snapshot_id)
+        if not _binding_matches(rows[0], desired):
             raise NbaHistoricalArchiveError(
                 "NBA_HISTORICAL_ARCHIVE_BINDING_CONFLICT", game_id
             )
@@ -564,9 +603,24 @@ def _ensure_bindings(
     }
 
 
-def build_plan(manifest_path: str | Path, source_dir: str | Path) -> dict[str, Any]:
-    """Load the canonical manifest and verify local raw source bytes against it."""
+def build_plan(
+    manifest_path: str | Path,
+    source_dir: str | Path,
+    *,
+    expected_manifest_sha256: str | None = CANONICAL_MANIFEST_SHA256,
+) -> dict[str, Any]:
+    """Load the pinned canonical manifest and verify local raw bytes against it."""
     manifest, manifest_sha = load_manifest(manifest_path)
+    if expected_manifest_sha256 is not None:
+        if not _is_sha256(expected_manifest_sha256):
+            raise NbaHistoricalArchiveError(
+                "NBA_HISTORICAL_ARCHIVE_SOURCE_MANIFEST_PIN_INVALID"
+            )
+        if manifest_sha != expected_manifest_sha256:
+            raise NbaHistoricalArchiveError(
+                "NBA_HISTORICAL_ARCHIVE_SOURCE_MANIFEST_PIN_MISMATCH",
+                manifest_sha,
+            )
     season_tokens = manifest.get("seasons")
     if not isinstance(season_tokens, Mapping) or not season_tokens:
         raise NbaHistoricalArchiveError("NBA_HISTORICAL_ARCHIVE_MANIFEST_INVALID")
@@ -646,7 +700,7 @@ def build_plan(manifest_path: str | Path, source_dir: str | Path) -> dict[str, A
 def apply_historical_archive(client: Any, plan: Mapping[str, Any]) -> dict[str, Any]:
     """Idempotently upload objects, insert snapshots, and bind completed games."""
     verify_storage_contract()
-    _prevalidate_existing_bindings(client, plan)
+    _prevalidate_archive_state(client, plan)
     summary: dict[str, Any] = {
         "applied": True,
         "objects_uploaded": 0,
@@ -706,9 +760,41 @@ def _training_expected(
     }
 
 
+def _training_source_endpoint(
+    stored_endpoint: Any, expected: Mapping[str, Any], season: int
+) -> tuple[bool, bool]:
+    """Return ``(matches, legacy_calendar_year_used)`` for one stored row.
+
+    The 2026-09-24 ingest labelled October-December games with the calendar
+    year instead of the season-end release year and left the stored link
+    unchanged (see ``v17/nba_tipoff_backfill.py``). Accept that documented
+    legacy label only when the game date is in that prior calendar year and
+    the link is the exact prior-year release URL. The row hash and every other
+    identity field stay strict.
+    """
+    if stored_endpoint == expected["source_endpoint"]:
+        return True, False
+    legacy_year = season - 1
+    legacy_url = SOURCE_URL_TEMPLATE.format(season=legacy_year)
+    if (
+        stored_endpoint == legacy_url
+        and str(expected.get("game_date") or "")[:4] == str(legacy_year)
+    ):
+        return True, True
+    return False, False
+
+
 def _training_row_matches(
-    stored: Mapping[str, Any], expected: Mapping[str, Any]
+    stored: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    *,
+    legacy_endpoint_ok: bool = False,
 ) -> bool:
+    allowed_endpoints = {expected["source_endpoint"]}
+    if legacy_endpoint_ok:
+        allowed_endpoints.add(
+            SOURCE_URL_TEMPLATE.format(season=int(expected["season"]) - 1)
+        )
     return bool(
         stored.get("game_id") == expected["game_id"]
         and type(stored.get("season")) is int
@@ -724,7 +810,8 @@ def _training_row_matches(
         and type(stored.get("home_win")) is bool
         and stored.get("home_win") == expected["home_win"]
         and stored.get("source_provider") == expected["source_provider"]
-        and stored.get("source_endpoint") == expected["source_endpoint"]
+        and stored.get("source_endpoint") in allowed_endpoints
+        and isinstance(stored.get("source_endpoint"), str)
         and stored.get("source_payload_sha256") == expected["source_payload_sha256"]
         and stored.get("settled") is True
     )
@@ -847,6 +934,11 @@ def _verify_and_build(
             add("NBA_HISTORICAL_ARCHIVE_SNAPSHOT_DUPLICATE", len(rows) - 1)
             continue
         unique_snapshots.append(rows[0])
+    snapshot_season_by_id: dict[str, Any] = {
+        row["snapshot_id"]: row.get("season")
+        for row in unique_snapshots
+        if isinstance(row.get("snapshot_id"), str)
+    }
 
     expected_natural: dict[tuple[Any, ...], dict[str, Any]] = {}
     for season, season_plan in plan["seasons"].items():
@@ -895,6 +987,7 @@ def _verify_and_build(
     }
 
     # --- Bindings ----------------------------------------------------------
+    expected_completed_ids = plan["completed_game_ids"]
     binding_groups: dict[str, list[dict[str, Any]]] = {}
     malformed_bindings = 0
     for row in binding_rows:
@@ -902,12 +995,22 @@ def _verify_and_build(
         if not isinstance(game_id, str) or not game_id.strip() or len(game_id) > 128:
             malformed_bindings += 1
             continue
+        if game_id not in expected_completed_ids:
+            snapshot_id = row.get("snapshot_id")
+            season_token = (
+                snapshot_season_by_id.get(snapshot_id)
+                if isinstance(snapshot_id, str)
+                else None
+            )
+            # Bindings attributed by snapshot season to a different season
+            # (for example prospective 2027 forward capture) are outside this
+            # historical archive window and are not counted as unaccounted.
+            if type(season_token) is int and season_token not in plan["seasons"]:
+                continue
         binding_groups.setdefault(game_id, []).append(row)
     if malformed_bindings:
         duplicate_or_unaccounted += malformed_bindings
         add("NBA_HISTORICAL_ARCHIVE_BINDING_MALFORMED", malformed_bindings)
-
-    expected_completed_ids = plan["completed_game_ids"]
     binding_for_game: dict[str, dict[str, Any]] = {}
     for game_id, rows in binding_groups.items():
         if game_id not in expected_completed_ids:
@@ -973,6 +1076,8 @@ def _verify_and_build(
         training_for_game[game_id] = rows[0]
 
     training_ok: dict[str, bool] = {}
+    legacy_endpoint_rows = 0
+    legacy_by_season: Counter[int] = Counter()
     for season in sorted(plan["seasons"]):
         season_plan = plan["seasons"][season]
         for game in season_plan["completed_games"]:
@@ -991,7 +1096,15 @@ def _verify_and_build(
             if not hash_ok:
                 sha_mismatches += 1
                 add("NBA_HISTORICAL_ARCHIVE_TRAINING_HASH_MISMATCH")
-            row_ok = _training_row_matches(row, expected)
+            _, legacy_used = _training_source_endpoint(
+                row.get("source_endpoint"), expected, season
+            )
+            row_ok = _training_row_matches(
+                row, expected, legacy_endpoint_ok=legacy_used
+            )
+            if row_ok and legacy_used:
+                legacy_endpoint_rows += 1
+                legacy_by_season[season] += 1
             if not row_ok:
                 training_row_mismatches += 1
                 add("NBA_HISTORICAL_ARCHIVE_TRAINING_ROW_MISMATCH")
@@ -1011,6 +1124,7 @@ def _verify_and_build(
             "raw_byte_count": season_plan["raw_byte_count"],
             "snapshot_id": snapshot_ids.get(season),
             "object_verified": False,
+            "legacy_calendar_year_endpoint_rows": legacy_by_season.get(season, 0),
             "expected_standings_game_count": entry["standings_game_count"],
             "expected_completed_game_count": entry["completed_game_count"],
             "archived_standings_game_count": 0,
@@ -1150,6 +1264,7 @@ def _verify_and_build(
         "expected_completed_game_count": expected_completed,
         "archived_completed_game_count": archived_completed,
         "excluded_nonstandings_game_count": excluded_nonstandings,
+        "legacy_calendar_year_endpoint_rows": legacy_endpoint_rows,
         "missing_game_bindings": missing_bindings,
         "binding_mismatches": binding_mismatches,
         "missing_training_rows": missing_training,
@@ -1233,9 +1348,14 @@ def run_historical_archive_backfill(
     git_commit_sha: str,
     apply: bool = False,
     verified_at: str | None = None,
+    expected_manifest_sha256: str | None = CANONICAL_MANIFEST_SHA256,
 ) -> dict[str, Any]:
     """Optionally apply the idempotent backfill, then always verify and report."""
-    plan = build_plan(manifest_path, source_dir)
+    plan = build_plan(
+        manifest_path,
+        source_dir,
+        expected_manifest_sha256=expected_manifest_sha256,
+    )
     applied: dict[str, Any] | None = None
     if apply:
         applied = apply_historical_archive(client, plan)

@@ -57,6 +57,14 @@ CORPUS_MANIFEST_SHA256 = (
 CORPUS_DATASET_SHA256 = (
     "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e"
 )
+# Committed canonical manifest for the three-season W3STD window. The backfill
+# pins this exact file digest at runtime unless a test passes an explicit pin.
+CANONICAL_MANIFEST_RELATIVE_PATH = (
+    "v17/datasets/nba_w3std_historical_source_manifest_2024_2026.json"
+)
+CANONICAL_MANIFEST_SHA256 = (
+    "44c9b4b62445ca9eb5241b44fef3aa59991808319e67fa89a0f9e1b3485e48fc"
+)
 
 REQUIRED_CSV_COLUMNS = frozenset(
     {
@@ -540,6 +548,8 @@ def verify_manifest_against_raw(
 
 
 __all__ = [
+    "CANONICAL_MANIFEST_RELATIVE_PATH",
+    "CANONICAL_MANIFEST_SHA256",
     "CORPUS_DATASET_SHA256",
     "CORPUS_MANIFEST_RELATIVE_PATH",
     "CORPUS_MANIFEST_SHA256",
