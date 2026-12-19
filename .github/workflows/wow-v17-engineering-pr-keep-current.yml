@@ -151,9 +151,37 @@ jobs:
             done
             # App targets use isolated CAS + ancestry proof, never ordinary opt-in.
             if [ "$(jq -r '.user.login // empty' <<<"$detail")" = "wow-engineering[bot]" ]; then
-              python artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
-                --pr-number "$ORDINARY_PR" --repository "$GITHUB_REPOSITORY" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 0
+              set +e
+              sync_err=$(
+                python artifacts/wow-engine/v17/engineering_pr_keep_current.py sync-targeted \
+                  --pr-number "$ORDINARY_PR" --repository "$GITHUB_REPOSITORY" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+              )
+              sync_rc=$?
+              set -e
+              denial_stage=""
+              denial_status=""
+              if [ "$sync_rc" -ne 0 ]; then
+                if [[ "$sync_err" =~ BRANCH_SYNC_HTTP_ERROR:merge_fallback:([1-5][0-9]{2})([^0-9]|$) ]]; then
+                  denial_stage="merge_fallback"
+                  denial_status="${BASH_REMATCH[1]}"
+                elif [[ "$sync_err" == *'BRANCH_SYNC_HTTP_ERROR:update:403'* ]]; then
+                  denial_stage="update"
+                  denial_status="403"
+                fi
+              fi
+              if [ -n "$denial_stage" ]; then
+                head_sha=$(jq -r '.head.sha // empty' <<<"$detail")
+                if [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  comment=$(
+                    python artifacts/wow-engine/v17/engineering_pr_keep_current.py denial-comment \
+                      --head-sha "$head_sha" --stage "$denial_stage" --status "$denial_status"
+                  )
+                  body=$(jq -r '.body' <<<"$comment")
+                  gh pr comment "$ORDINARY_PR" --repo "$GITHUB_REPOSITORY" --body "$body" \
+                    >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+                fi
+              fi
+              exit "$sync_rc"
             fi
             plan=$(python artifacts/wow-engine/v17/engineering_pr_keep_current.py plan-ordinary \
               --pr-json <(printf '%s' "$detail") --repository "$GITHUB_REPOSITORY")
