@@ -22,6 +22,10 @@ STATUS_NOT_VERIFIED = "NOT_VERIFIED"
 STATUS_NOT_RETRIEVED = "NOT_RETRIEVED"
 STATUS_NOT_COMPLETED = "NOT_COMPLETED"
 
+# Diagnostic filter only: extreme prices remain visible in raw quote comparisons,
+# but are excluded from the no-vig consensus cohort.
+MAX_ABS_AMERICAN_ODDS_FOR_NO_VIG = 400.0
+
 # Named external intelligences from the utilization audit. These are research
 # retrieval lanes only — never four+ competing controlling specialists.
 AUTHORIZED_EXTERNAL_SOURCES: tuple[dict[str, str], ...] = (
@@ -195,9 +199,29 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
             blocker="PRA_MARKET_MOVEMENT_MISSING",
         )
 
+    extreme_price_quotes = [
+        {
+            "book": row["book"], "line": row["line"],
+            "more_american": row.get("more_american"),
+            "less_american": row.get("less_american"),
+            "reason": "EXTREME_AMERICAN_ODDS",
+        }
+        for row in lines
+        if (
+            row.get("more_american") is not None
+            and row.get("less_american") is not None
+            and (
+                abs(float(row["more_american"])) > MAX_ABS_AMERICAN_ODDS_FOR_NO_VIG
+                or abs(float(row["less_american"])) > MAX_ABS_AMERICAN_ODDS_FOR_NO_VIG
+            )
+        )
+    ]
     two_way = [
         row for row in lines
-        if row.get("more_american") is not None and row.get("less_american") is not None
+        if row.get("more_american") is not None
+        and row.get("less_american") is not None
+        and abs(float(row["more_american"])) <= MAX_ABS_AMERICAN_ODDS_FOR_NO_VIG
+        and abs(float(row["less_american"])) <= MAX_ABS_AMERICAN_ODDS_FOR_NO_VIG
     ]
     by_line: dict[float, dict[str, dict[str, Any]]] = {}
     for row in two_way:
@@ -251,6 +275,8 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
                 "consensus_no_vig_less": 1.0 - avg_more,
                 "per_book": consensus_rows,
                 "excluded_mismatched_line_quotes": mismatched_books,
+                "excluded_extreme_price_quote_count": len(extreme_price_quotes),
+                "excluded_extreme_price_quotes": extreme_price_quotes,
                 "market_evidence_not_governed_probability": True,
             },
             notes="No-vig consensus is market evidence only; never controlling specialist probability.",
@@ -265,6 +291,8 @@ def build_market_intelligence_layers(market: Mapping[str, Any] | None) -> dict[s
                 "distinct_sportsbooks": len(consensus_rows),
                 "per_book": consensus_rows,
                 "excluded_mismatched_line_quotes": mismatched_books,
+                "excluded_extreme_price_quote_count": len(extreme_price_quotes),
+                "excluded_extreme_price_quotes": extreme_price_quotes,
                 "market_evidence_not_governed_probability": True,
             },
             blocker="PRA_NO_VIG_CONSENSUS_SINGLE_BOOK",
