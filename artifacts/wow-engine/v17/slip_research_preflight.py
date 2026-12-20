@@ -488,10 +488,22 @@ def _nfl_first_half_blockers(
     if period not in {"1H", "FIRST_HALF", "1ST_HALF"}:
         return []
     stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
-    receiving = stat in {"RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS", "RECEIVING_TD", "RECEIVING_TDS"}
-    rushing = stat in {"RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS", "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TD", "RUSHING_TDS"}
-    passing = stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TD", "PASSING_TDS"}
-    touchdown = stat in {"ANYTIME_TD", "TOUCHDOWNS", "TD", "RUSHING_TD", "RUSHING_TDS", "RECEIVING_TD", "RECEIVING_TDS", "PASSING_TD", "PASSING_TDS"}
+    receiving = stat in {
+        "RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS",
+        "RECEIVING_TD", "RECEIVING_TDS",
+    }
+    rushing = stat in {
+        "RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS",
+        "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TD", "RUSHING_TDS",
+    }
+    passing = stat in {
+        "PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT",
+        "PASSING_TD", "PASSING_TDS",
+    }
+    touchdown = stat in {
+        "ANYTIME_TD", "TOUCHDOWNS", "TD", "RUSHING_TD", "RUSHING_TDS",
+        "RECEIVING_TD", "RECEIVING_TDS", "PASSING_TD", "PASSING_TDS",
+    }
     if not (receiving or rushing or passing or touchdown):
         return ["NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED"]
     context = leg.get("nfl_opportunity_downside_evidence")
