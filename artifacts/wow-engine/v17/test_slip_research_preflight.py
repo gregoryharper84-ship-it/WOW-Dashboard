@@ -1421,3 +1421,53 @@ def test_nfl_first_half_full_game_rows_keep_existing_contract():
     row = _nov29_nfl_context()
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert not any(code.startswith("NFL_FIRST_HALF_") for code in out["cards"][0]["legs"][0]["blockers"])
+
+
+def test_nfl_first_half_receiving_qb_role_and_inactive_changes_are_conditioned():
+    row = _nov29_nfl_first_half_context()
+    row["confidence_label"] = "STRONG"
+    first = row["nfl_opportunity_downside_evidence"]["first_half"]
+    first.update(quarterback_changed=True, role_changed=True, material_inactive=True)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    blockers = out["cards"][0]["legs"][0]["blockers"]
+    assert "NFL_FIRST_HALF_QB_CHANGE_CONDITIONING_MISSING" in blockers
+    assert "NFL_FIRST_HALF_ROLE_CHANGE_CONDITIONING_MISSING" in blockers
+    assert "NFL_FIRST_HALF_INACTIVE_REALLOCATION_MISSING" in blockers
+
+
+def test_nfl_first_half_passing_market_requires_pass_attempt_and_efficiency_distributions():
+    row = _nov29_nfl_first_half_context("PASSING_YARDS")
+    row["confidence_label"] = "STRONG"
+    first = row["nfl_opportunity_downside_evidence"]["first_half"]
+    first.update(
+        pass_attempt_distribution={"p10": 12, "p50": 18, "p90": 25},
+        pass_attempt_distribution_source_id="synthetic-pass-attempts",
+        pass_yards_per_attempt_distribution={"p10": 5.5, "p50": 7.2, "p90": 9.1},
+        pass_efficiency_source_id="synthetic-pass-efficiency",
+        protection_pressure_scenario_source_id="synthetic-protection-pressure",
+    )
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    blockers = out["cards"][0]["legs"][0]["blockers"]
+    assert not any(code.startswith("NFL_FIRST_HALF_PASS_") for code in blockers)
+    assert out["can_execute"] is False
+
+
+def test_nfl_first_half_touchdown_requires_red_zone_opportunity_distribution():
+    row = _nov29_nfl_first_half_context("ANYTIME_TD")
+    row["confidence_label"] = "STRONG"
+    first = row["nfl_opportunity_downside_evidence"]["first_half"]
+    first.update(
+        red_zone_opportunity_distribution={"p10": 0, "p50": 1, "p90": 3},
+        red_zone_opportunity_source_id="synthetic-red-zone",
+    )
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    blockers = out["cards"][0]["legs"][0]["blockers"]
+    assert "NFL_FIRST_HALF_TD_OPPORTUNITY_DISTRIBUTION_UNVERIFIED" not in blockers
+    assert out["can_execute"] is False
+
+
+def test_nfl_first_half_unsupported_stat_is_held_not_silently_skipped():
+    row = _nov29_nfl_first_half_context("MYSTERY_STAT")
+    row["confidence_label"] = "STRONG"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED" in out["cards"][0]["legs"][0]["blockers"]
