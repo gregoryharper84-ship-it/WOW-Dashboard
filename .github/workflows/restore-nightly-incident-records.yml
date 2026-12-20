@@ -1,6 +1,9 @@
 name: restore-nightly-incident-records
 
 on:
+  push:
+    branches: [feat/v17-six-sport-specialist-restoration-20261219]
+    paths: ['.github/workflows/restore-nightly-incident-records.yml']
   workflow_dispatch:
 
 permissions:
