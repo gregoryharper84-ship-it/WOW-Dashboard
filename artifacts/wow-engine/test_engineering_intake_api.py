@@ -452,7 +452,7 @@ class IntakeTests(unittest.TestCase):
         m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues',
                       '/issues?state=open', runner=run, sleep=lambda _: None)
         self.assertEqual(seen.get('encoding'), 'utf-8')
-        self.assertEqual(seen.get('errors'), 'replace')
+        self.assertNotIn('errors', seen)
 
     def test_transient_page_recovers_on_fifth_attempt(self):
         m = load()
@@ -509,6 +509,51 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(len(run.calls), 11)
         self.assertEqual(delays, [1.0, 2.0, 4.0, 8.0] * 2)
 
+
+    def test_invalid_worker_timestamp_never_leaks_untrusted_value(self):
+        m = load()
+        secret = 'PRIVATE_REJECTED_RESPONSE_CONTENT'
+        bad = {**worker(23), 'created_at': secret}
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(m.IntakeFailure) as caught:
+                m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'runs',
+                              '/actions/workflows/a.yml/runs',
+                              runner=FakeRun([{'total_count': 1, 'workflow_runs': [bad]}] * 5),
+                              sleep=lambda _: None)
+        self.assertNotIn(secret, err.getvalue())
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertIn('row=23 invalid worker timestamp created_at', str(caught.exception))
+
+    def test_invalid_utf8_pr_ownership_bytes_are_rejected_and_retried(self):
+        m = load()
+        selector_spec = importlib.util.spec_from_file_location(
+            'intake_selector', SRC.with_name('engineering_24x7_selector.py'))
+        selector = importlib.util.module_from_spec(selector_spec)
+        selector_spec.loader.exec_module(selector)
+        secret_body = b'[{"number":23,"state":"open","body":"Incident:\\xff #23"}]'
+        calls = []
+        def runner(args, **kwargs):
+            calls.append(kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout=secret_body, stderr=b'')
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / 'prs.json'
+            dest.write_text('[{"number":999,"state":"open","body":"old"}]')
+            with self.assertRaises(m.IntakeFailure):
+                m.collect(repo='gregoryharper84-ship-it/WOW-Dashboard', prs=dest,
+                          runner=runner, sleep=lambda _: None)
+            self.assertEqual(len(calls), 5)
+            self.assertTrue(all(call.get('encoding') == 'utf-8' for call in calls))
+            self.assertTrue(all('errors' not in call for call in calls))
+            self.assertEqual(json.loads(dest.read_text()),
+                             [{'number': 999, 'state': 'open', 'body': 'old'}])
+        with self.assertRaises(m.IntakeFailure):
+            m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'prs', '/pulls',
+                          runner=runner, sleep=lambda _: None)
+        self.assertFalse(selector.plan(
+            [{'number': 23, 'state': 'open', 'labels': ['P0']}], [],
+            runs=[{'databaseId': 1, 'status': 'completed', 'conclusion': 'failure'}]
+        ).get('dispatch'))
 
 if __name__ == '__main__':
     unittest.main()
