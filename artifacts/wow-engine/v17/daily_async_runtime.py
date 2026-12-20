@@ -135,6 +135,18 @@ def _complete(db: Any, *, run_id: str, lease_token: str, result: dict[str, Any])
     return dict(receipt) if isinstance(receipt, dict) else {"status": "INVALID_COMPLETION_RECEIPT"}
 
 
+def _renew(db: Any, *, run_id: str, lease_token: str, lease_seconds: int) -> dict[str, Any]:
+    receipt = db.rpc(
+        "wow_renew_v17_daily_async_run",
+        {
+            "p_run_id": run_id,
+            "p_lease_token": lease_token,
+            "p_lease_seconds": lease_seconds,
+        },
+    ).execute().data
+    return dict(receipt) if isinstance(receipt, dict) else {"status": "INVALID_RENEWAL_RECEIPT"}
+
+
 def _fail(db: Any, *, run_id: str, lease_token: str, error_code: str, max_attempts: int) -> dict[str, Any]:
     receipt = db.rpc(
         "wow_fail_v17_daily_async_run",
@@ -160,6 +172,21 @@ def _complete_from_factory(
     result: dict[str, Any],
 ) -> dict[str, Any]:
     return _complete(db_client_fn(), run_id=run_id, lease_token=lease_token, result=result)
+
+
+def _renew_from_factory(
+    db_client_fn: Any,
+    *,
+    run_id: str,
+    lease_token: str,
+    lease_seconds: int,
+) -> dict[str, Any]:
+    return _renew(
+        db_client_fn(),
+        run_id=run_id,
+        lease_token=lease_token,
+        lease_seconds=lease_seconds,
+    )
 
 
 def _fail_from_factory(
@@ -199,6 +226,43 @@ def _run_existing_daily(
         event_api=event_api,
         _heavy_permit=heavy_permit,
     )
+
+
+async def _lease_heartbeat_loop(
+    *,
+    run_id: str,
+    lease_token: str,
+    db_client_fn: Any,
+    lease_seconds: int,
+    heartbeat_seconds: int,
+) -> bool:
+    """Keep a live worker's fenced lease alive; return false if ownership is lost."""
+    while True:
+        await asyncio.sleep(float(heartbeat_seconds))
+        try:
+            receipt = await asyncio.to_thread(
+                _renew_from_factory,
+                db_client_fn,
+                run_id=run_id,
+                lease_token=lease_token,
+                lease_seconds=lease_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.warning(
+                "WOW_V17_DAILY_ASYNC_LEASE_RENEW_FAILED run_id=%s error=%s can_execute=false",
+                run_id,
+                type(exc).__name__,
+            )
+            continue
+        if receipt.get("status") != "RENEWED":
+            LOGGER.error(
+                "WOW_V17_DAILY_ASYNC_LEASE_LOST run_id=%s status=%s can_execute=false",
+                run_id,
+                receipt.get("status"),
+            )
+            return False
 
 
 async def _worker_loop(
@@ -302,6 +366,15 @@ async def _worker_loop(
                 run_id,
                 claim.get("attempt_count"),
             )
+            heartbeat_task = asyncio.create_task(
+                _lease_heartbeat_loop(
+                    run_id=run_id,
+                    lease_token=lease_token,
+                    db_client_fn=db_client_fn,
+                    lease_seconds=lease_seconds,
+                    heartbeat_seconds=heartbeat_seconds,
+                )
+            )
             try:
                 result = await asyncio.to_thread(
                     _run_existing_daily,
@@ -311,6 +384,18 @@ async def _worker_loop(
                     event_api=event_api,
                     heavy_permit=permit,
                 )
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+                if heartbeat_task.done() and not heartbeat_task.cancelled():
+                    if heartbeat_task.result() is False:
+                        LOGGER.error(
+                            "WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE run_id=%s can_execute=false",
+                            run_id,
+                        )
+                        continue
                 completion = await asyncio.to_thread(
                     _complete_from_factory,
                     db_client_fn,
