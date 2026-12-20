@@ -33,14 +33,14 @@ class PropsMadnessIntelligenceGuardTests(unittest.TestCase):
         self.assertIn("CHART_NOT_VERIFIED",result["reasons"])
 
     def test_material_injury_or_role_change_forces_revalidation(self):
-        before={"availability":"AVAILABLE","minutes_role":"STARTER","status_source":"official","observed_at":"2026-12-20T17:00:00Z"}
-        after={"availability":"QUESTIONABLE","minutes_role":"STARTER","status_source":"official","observed_at":"2026-12-20T17:30:00Z"}
+        before={"availability":"AVAILABLE","minutes_role":"STARTER","status_source":"official","source_verified":True,"athlete_id":"p1","event_id":"e1","observed_at":"2026-12-20T17:00:00Z"}
+        after={"availability":"QUESTIONABLE","minutes_role":"STARTER","status_source":"official","source_verified":True,"athlete_id":"p1","event_id":"e1","observed_at":"2026-12-20T17:30:00Z"}
         result=classify_material_status_change(before,after,"2026-12-20T17:31:00Z")
         self.assertEqual(result["state"],"REVALIDATE")
         self.assertIn("AVAILABILITY_CHANGED",result["reasons"])
 
     def test_stale_or_unproven_status_feed_forces_hold(self):
-        before={"availability":"AVAILABLE","minutes_role":"STARTER","status_source":"official","observed_at":"2026-12-20T15:00:00Z"}
+        before={"availability":"AVAILABLE","minutes_role":"STARTER","status_source":"official","source_verified":True,"athlete_id":"p1","event_id":"e1","observed_at":"2026-12-20T15:00:00Z"}
         result=classify_material_status_change(before,before,"2026-12-20T18:00:00Z")
         self.assertEqual(result["state"],"HELD")
         self.assertIn("STATUS_EVIDENCE_STALE",result["reasons"])
