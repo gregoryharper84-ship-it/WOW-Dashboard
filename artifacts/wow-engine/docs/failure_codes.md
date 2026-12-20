@@ -61,6 +61,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_FIRST_HALF_PASS_ATTEMPT_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half pass-attempt distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half carry distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_TD_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half red-zone opportunity distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_TD_ROLE_UNVERIFIED` | NFL first-half research preflight | First-half touchdown market lacks player role or role provenance. | No |
 | `NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED` | NFL first-half research preflight | The first-half stat family has no supported market-specific evidence contract. | No |
 | `NFL_FIRST_HALF_RESCENARIO_REQUIRED` | NFL first-half research preflight | Material pregame news postdates the first-half opportunity/script envelope; refresh and rebind the exact first-half evidence before claiming strong confidence. | No |
 | `NFL_FIRST_HALF_RECEIVING_TARGET_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half target distribution is missing or malformed. | No |
