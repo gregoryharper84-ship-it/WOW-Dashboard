@@ -7,6 +7,7 @@ across proposed cards so session-level duplicate controls remain meaningful.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from typing import Any, Iterable, Mapping
@@ -48,6 +49,27 @@ def _candidate_leg(row: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
         reasons.append("IMMUTABLE_PREGAME_RECEIPT_UNVERIFIED")
     if row.get("model_certified") is not True:
         reasons.append("MODEL_CERTIFICATION_UNVERIFIED")
+    if row.get("model_provider_identity") != "WOW_PROP_FITTED_MODEL_V1":
+        reasons.append("MODEL_PROVIDER_IDENTITY_UNVERIFIED")
+    for field in ("model_artifact_checksum", "model_bundle_fingerprint", "training_dataset_hash", "feature_snapshot_hash"):
+        value = row.get(field)
+        if not isinstance(value, str) or len(value) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in value):
+            reasons.append(f"{field.upper()}_INVALID")
+    code_sha = row.get("training_code_sha")
+    if not isinstance(code_sha, str) or len(code_sha) != 40 or any(ch not in "0123456789abcdefABCDEF" for ch in code_sha):
+        reasons.append("TRAINING_CODE_SHA_INVALID")
+    for field in ("feature_schema_version", "feature_transform_version", "specialist_version", "certification_id", "model_artifact_version"):
+        if not str(row.get(field) or "").strip():
+            reasons.append(f"{field.upper()}_MISSING")
+    if row.get("model_artifact_lifecycle_state") not in {"PROSPECTIVE_CERTIFIED", "CERTIFIED"}:
+        reasons.append("MODEL_ARTIFACT_NOT_CERTIFIED")
+    event_start = row.get("event_start_time")
+    try:
+        event_start_at = datetime.fromisoformat(str(event_start).replace("Z", "+00:00"))
+        if event_start_at.tzinfo is None or event_start_at.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            reasons.append("EVENT_NOT_PREGAME")
+    except (TypeError, ValueError):
+        reasons.append("EVENT_START_TIME_INVALID")
     if row.get("rank_eligible") is not True or row.get("display_authorized") is not True:
         reasons.append("MODEL_RANK_OR_DISPLAY_NOT_AUTHORIZED")
     if row.get("can_execute") is not False:
