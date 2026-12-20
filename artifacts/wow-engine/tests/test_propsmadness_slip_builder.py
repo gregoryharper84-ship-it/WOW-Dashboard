@@ -1,0 +1,53 @@
+from v17.propsmadness_slip_builder import build_model_slip_proposals
+
+
+def candidate(i, event=None, lower=0.62):
+    return {
+        "candidate_id": f"c{i}", "receipt_id": f"p{i}",
+        "event_id": event or f"e{i}", "sport": "NBA", "player": f"Player {i}",
+        "market": "POINTS", "period": "FULL_GAME", "line": 20.5,
+        "direction": "MORE", "model_probability": lower + 0.04,
+        "calibrated_probability": lower + 0.04, "calibrated_lower_bound": lower,
+        "immutable_pregame_receipt": True, "model_certified": True,
+        "rank_eligible": True, "display_authorized": True, "can_execute": False,
+        "model_timestamp": "2026-12-20T12:00:00Z",
+    }
+
+
+def test_builds_stable_optimizer_qualified_cards_without_probability_mutation():
+    rows = [candidate(i) for i in range(1, 8)]
+    first = build_model_slip_proposals(rows, run_id="run-1")
+    second = build_model_slip_proposals(rows, run_id="run-1")
+    assert first["status"] == "COMPLETE"
+    assert first["slips"] == second["slips"]
+    assert first["qualified_slip_count"] > 0
+    assert first["probability_fields_unchanged"] is True
+    assert first["optimizer_probability_fields_mutated"] is False
+    assert all(s["status"] == "PROPOSED" for s in first["slips"])
+
+
+def test_missing_receipt_or_certification_is_held_not_published():
+    bad = candidate(1)
+    bad["immutable_pregame_receipt"] = False
+    good = candidate(2)
+    result = build_model_slip_proposals([bad, good], run_id="run-2")
+    assert result["slips"] == []
+    assert result["status"] == "HELD"
+    assert "IMMUTABLE_PREGAME_RECEIPT_UNVERIFIED" in result["held"][0]["reasons"]
+
+
+def test_same_event_candidates_are_not_assumed_independent_or_reused():
+    rows = [candidate(1, "same"), candidate(2, "same"), candidate(3, "other")]
+    result = build_model_slip_proposals(rows, run_id="run-3", max_cards=1, max_legs=3)
+    assert result["slips"]
+    assert all(len({leg["event_id"] for leg in slip["legs"]}) == len(slip["legs"]) for slip in result["slips"])
+    assert result["probability_fields_unchanged"] is True
+
+
+def test_duplicate_ids_and_missing_lower_bounds_are_held():
+    one = candidate(1)
+    two = candidate(1)
+    two["calibrated_lower_bound"] = None
+    result = build_model_slip_proposals([one, two, candidate(2)], run_id="run-4")
+    assert any("DUPLICATE_CANDIDATE_ID" in x["reasons"] for x in result["held"])
+    assert result["probability_fields_unchanged"] is True
