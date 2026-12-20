@@ -35,8 +35,10 @@ def _configure_tmp(monkeypatch, tmp_path: Path) -> None:
                 "terminal_authority": "V17_TERMINAL_REDUCER",
                 "can_execute": False,
                 "records": [],
-            }
+            },
+            indent=2,
         )
+        + "\n"
     )
     monkeypatch.setattr(nir, "ROOT", root)
     monkeypatch.setattr(nir, "POSTMORTEMS", postmortems)
@@ -243,7 +245,7 @@ def test_validate_rejects_execution_enablement(monkeypatch, tmp_path: Path) -> N
     _configure_tmp(monkeypatch, tmp_path)
     ledger = json.loads(nir.LEDGER.read_text())
     ledger["can_execute"] = True
-    nir.LEDGER.write_text(json.dumps(ledger))
+    nir.LEDGER.write_text(json.dumps(ledger, indent=2) + "\n")
 
     try:
         nir.validate()
