@@ -56,7 +56,7 @@ def test_longest_rush_uses_player_rush_plays_not_total_rushing_yards():
         stat_type="LONGEST_RUSH",
     )
     assert value == 7
-    assert components["rush_attempt_count"] == 2
+    assert components == {"rush_attempt_count": 2.0, "longest_rush_yards": 7.0}
 
 
 def test_longest_rush_requires_official_play_by_play():
@@ -264,3 +264,18 @@ def test_new_integrity_evidence_is_embedded_in_existing_persisted_jsonb_field():
     assert persisted["platform"] == "PrizePicks"
     assert persisted["opportunity_diagnostics"]["potential_assist_conversion"] == 3/8
     assert persisted["opportunity_diagnostics"]["probability"] is None
+
+
+def test_longest_rush_postmortem_requires_component_to_match_actual():
+    from pydantic import ValidationError
+    from v17.postmortem_engine import PostmortemLegInput
+
+    with pytest.raises(ValidationError, match="LONGEST_RUSH_COMPONENT_TOTAL_MISMATCH"):
+        PostmortemLegInput(
+            row_key="longest-mismatch", position_reference="p", sport="NCAAF",
+            participant="Quarterback", market="LONGEST RUSH", side="LESS",
+            selection="Quarterback LESS 5.5 LONGEST RUSH", exact_line=5.5,
+            actual_stat=8, settled_result="LOSS", settlement_source="official",
+            stat_components={"rush_attempt_count":1,"longest_rush_yards":7},
+            stat_basis="LONGEST_RUSH",
+        )
