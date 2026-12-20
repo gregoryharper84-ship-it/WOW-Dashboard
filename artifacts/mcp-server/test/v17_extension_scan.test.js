@@ -54,7 +54,8 @@ test('canonical DailySnapshot result.outcomes contract is consumed without direc
  assert.equal(extracted.candidates[0].direction,'MORE');
 });
 test('uncertified nested Daily outcome remains held even if outer row is completed',()=>{
- const bad={...row,result:{outcomes:[{...row.result.outcomes[0],payload:{...row.result.outcomes[0].payload,backend_traversal:{...row.result.outcomes[0].payload.backend_traversal,prediction_ledger_write:'NOT_ATTEMPTED'}}}]}};
+ const badOutcome={...row.result.outcomes[1],payload:{...row.result.outcomes[1].payload,backend_traversal:{...row.result.outcomes[1].payload.backend_traversal,prediction_ledger_write:'NOT_ATTEMPTED'}}};
+ const bad={...row,result:{outcomes:[row.result.outcomes[0],badOutcome]}};
  const extracted=extractScoredRows({...result,rows:[bad]},now);
  assert.equal(extracted.candidates.length,1);
  assert.ok(extracted.held.some(x=>x.reason==='NATIVE_TERMINAL_OR_CERTIFICATION_HOLD'));
