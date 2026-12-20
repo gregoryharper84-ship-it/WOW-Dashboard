@@ -5,7 +5,7 @@ def test_only_completed_certified_direction_rows_are_considered():
     row = {
         "lane": "PROPS", "row_status": "COMPLETED",
         "detail": {
-            "identity": {"event_id":"e1","sport":"NBA","player":"P","stat_type":"POINTS","line":20.5,"period":"FULL_GAME"},
+            "identity": {"event_id":"e1","sport":"NBA","player":"P","stat_type":"POINTS","line":20.5,"period":"FULL_GAME","event_start_time":"2030-01-01T00:00:00Z"},
             "result": {"outcomes": [{
                 "status":"COMPLETED","direction":"MORE","prediction_id":"p1",
                 "payload": {
