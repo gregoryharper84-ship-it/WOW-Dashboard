@@ -432,6 +432,13 @@ async def _worker_loop(
                     type(exc).__name__,
                     failure_status,
                 )
+            finally:
+                if not heartbeat_task.done():
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except asyncio.CancelledError:
+                        pass
         except asyncio.CancelledError:
             raise
         finally:
