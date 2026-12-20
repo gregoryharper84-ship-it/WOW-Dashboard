@@ -16,11 +16,22 @@ function init(root){
    !count(cov.eligible_rows)||Object.keys(sports).some(s=>!SPORTS.includes(s)||!count(sports[s]?.eligible_rows))||
    Object.values(sports).reduce((a,s)=>a+s.eligible_rows,0)!==cov.eligible_rows||
    !/^\d{4}-\d{2}-\d{2}$/.test(r.requested_slate_date)||r.requested_timezone!=='America/Chicago')throw Error('SCOPE_ROOT_COVERAGE_INVALID');
+ const acquisition=r.prop_acquisition||r.lane_reconciliation?.PROPS?.acquisition||{};
+ const attempted=Number.isInteger(acquisition.attempted)?acquisition.attempted:0;
+ const persisted=Number.isInteger(acquisition.persisted)?acquisition.persisted:0;
+ const currentAcquisitionComplete=acquisition.status==='COMPLETED'&&attempted>0&&persisted>0;
+ const pmSupportedSports=['NFL','NBA','WNBA','MLB'];
+ const configuredAcquisitionSports=['NFL','NBA','MLB'];
+ const missingPmAcquisitionSports=pmSupportedSports.filter(s=>!configuredAcquisitionSports.includes(s));
+ const externalBoard=r.external_board_coverage_receipt||r.lane_reconciliation?.PROPS?.external_board_coverage_receipt||{};
+ const externalBoardVerified=externalBoard.status==='VERIFIED'&&externalBoard.complete===true&&externalBoard.fresh===true&&externalBoard.source==='PropsMadness';
  const bySport=Object.fromEntries(SPORTS.map(s=>{
    const n=sports[s]?.eligible_rows||0;
    return [s,{eligible_rows:n,scored_rows:0,status:n?'PENDING':'NOT_DISCOVERED_IN_CANONICAL_MANIFEST',offset:0,manifest_hash:null,pages:[],ids:new Set()}];
  }));
  return {resultId:root.result_run_id,date:r.requested_slate_date,tz:r.requested_timezone,bySport,
+   currentAcquisition:{status:acquisition.status||'NOT_AVAILABLE',attempted,persisted,complete:currentAcquisitionComplete,configured_sports:configuredAcquisitionSports,required_pm_sports:pmSupportedSports,missing_pm_sports:missingPmAcquisitionSports},
+   externalBoardVerified,
    pageCount:0,pageAttempts:0,seenRunIds:new Set(),seenResultIds:new Set(),candidates:[],verified:[],held:[],touched:Date.now(),busy:null};
 }
 
@@ -28,9 +39,18 @@ function coverage(state){
  const by_sport=Object.fromEntries(Object.entries(state.bySport).map(([sport,s])=>[sport,{
   eligible_rows:s.eligible_rows,scored_rows:s.scored_rows,status:s.status,manifest_hash:s.manifest_hash,pages:s.pages
  }]));
+ const canonicalReconciled=Object.values(by_sport).every(s=>s.status==='CANONICAL_SCOPE_RECONCILED'||s.status==='NOT_DISCOVERED_IN_CANONICAL_MANIFEST');
+ const admissionBlockers=[];
+ if(!canonicalReconciled)admissionBlockers.push('CANONICAL_SPORT_SCOPE_NOT_RECONCILED');
+ if(state.currentAcquisition?.complete!==true)admissionBlockers.push('CURRENT_PROP_ACQUISITION_RECEIPT_MISSING_OR_INCOMPLETE');
+ for(const sport of state.currentAcquisition?.missing_pm_sports||[])admissionBlockers.push('PROPSMADNESS_SOURCE_ACQUISITION_UNAVAILABLE:'+sport);
+ if(state.externalBoardVerified!==true)admissionBlockers.push('EXTERNAL_BOARD_COVERAGE_RECEIPT_REQUIRED');
+ const optimizerAllowed=admissionBlockers.length===0;
  return {scope:'CANONICAL_ELIGIBLE_PROP_MANIFEST',by_sport,pages_reconciled:state.pageCount,pages_submitted:state.pageAttempts,
-  canonical_eligible_rows_reconciled:Object.values(by_sport).every(s=>s.status==='CANONICAL_SCOPE_RECONCILED'||s.status==='NOT_DISCOVERED_IN_CANONICAL_MANIFEST'),
-  full_board_claim_allowed:false,optimizer_allowed:false,promising_count_claim_allowed:false,optimizer_admission:'HELD_CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED',can_execute:false};
+  canonical_eligible_rows_reconciled:canonicalReconciled,current_acquisition:state.currentAcquisition,
+  external_board_coverage_verified:state.externalBoardVerified,admission_blockers:admissionBlockers,
+  full_board_claim_allowed:optimizerAllowed,optimizer_allowed:optimizerAllowed,promising_count_claim_allowed:optimizerAllowed,
+  optimizer_admission:optimizerAllowed?'PASS':'HELD_CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED',can_execute:false};
 }
 function pending(s){return s.status==='PENDING';}
 function fail(state,sport,status){

@@ -195,7 +195,7 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
          scoped.scope_coverage?.optimizer_allowed!==true||!runIds.length){
         return {...base,native_run_status:nativeStatus,native_blockers:r.result.blockers||[],coverage:r.result.lane_reconciliation,...scoped,
           slips:[],proposal_status:'HELD_CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED',
-          proposal_held:[{reason:'CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED',can_execute:false}]};
+          proposal_held:(scoped.scope_coverage.admission_blockers||['CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED']).map(reason=>({reason,can_execute:false}))};
       }
       const proposal=await native('/v17/daily-snapshot-slip-proposals',{method:'POST',body:{run_ids:runIds}});
       if(proposal.can_execute!==false||!Array.isArray(proposal.slips))throw Error('SLIP_PROPOSAL_RESPONSE_INVALID');
