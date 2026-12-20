@@ -72,7 +72,7 @@ class PropsMadnessIntelligenceGuardTests(unittest.TestCase):
         self.assertEqual(result["state"],"HELD")
 
     def test_temporal_holdout_rejects_training_data_after_cutoff(self):
-        result=validate_temporal_holdout(train_rows=[{"prediction_id":"a","predicted_at":"2026-12-01T00:00:00Z"}],test_rows=[{"prediction_id":"b","predicted_at":"2026-12-03T00:00:00Z","settled_at":"2026-12-04T00:00:00Z"}],cutoff="2026-12-02T00:00:00Z",model_trained_at="2026-12-01T00:00:00Z")
+        result=validate_temporal_holdout(train_rows=[{"prediction_id":"a","predicted_at":"2026-12-01T00:00:00Z","settled_at":"2026-12-01T23:00:00Z"}],test_rows=[{"prediction_id":"b","predicted_at":"2026-12-03T00:00:00Z","settled_at":"2026-12-04T00:00:00Z"}],cutoff="2026-12-02T00:00:00Z",model_trained_at="2026-12-01T00:00:00Z")
         self.assertEqual(result["state"],"PASS")
 
     def test_temporal_holdout_rejects_leakage_and_duplicate_ids(self):

@@ -106,10 +106,13 @@ def classify_material_status_change(
 
     reasons: list[str] = []
     source = str(current.get("status_source") or "").strip()
-    if not source or source.casefold() in {"unknown", "unverified", "manual_guess"}:
+    if not source or source.casefold() in {"unknown", "unverified", "manual_guess"} or current.get("source_verified") is not True:
         reasons.append("STATUS_SOURCE_UNTRUSTED")
     if str(previous.get("status_source") or "").strip().casefold() != source.casefold():
         reasons.append("STATUS_SOURCE_CHANGED")
+    for identity_field in ("athlete_id", "event_id"):
+        if not str(previous.get(identity_field) or "").strip() or previous.get(identity_field) != current.get(identity_field):
+            reasons.append(f"{identity_field.upper()}_MISMATCH")
 
     age = _age_seconds(current.get("observed_at"), as_of)
     if age is None:
@@ -279,8 +282,12 @@ def validate_temporal_holdout(
 
     for row in train:
         predicted = _instant(row.get("predicted_at"))
+        settled = _instant(row.get("settled_at"))
         if predicted is None or predicted >= boundary:
             reasons.append("TRAIN_ROW_AT_OR_AFTER_CUTOFF")
+            break
+        if settled is None or settled >= boundary or settled < predicted:
+            reasons.append("TRAIN_SETTLEMENT_NOT_BEFORE_CUTOFF")
             break
     for row in test:
         predicted = _instant(row.get("predicted_at"))
