@@ -30,6 +30,20 @@ CAN_EXECUTE = False
 WORKER_VERSION = "V17_SCOUT_DURABLE_HANDOFF_V1"
 LEASE_SECONDS = 900
 POLL_SECONDS = 2.0
+MAX_IDLE_POLL_SECONDS = 30.0
+
+
+def _idle_wait_seconds(empty_claims: int) -> float:
+    """Bounded exponential backoff after consecutive empty handoff claims."""
+    exponent = min(max(int(empty_claims) - 1, 0), 4)
+    return float(min(MAX_IDLE_POLL_SECONDS, POLL_SECONDS * (2 ** exponent)))
+
+
+async def _wait_for_next_claim(stop_event: asyncio.Event, timeout: float) -> None:
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        pass
 
 def _release_process_memory() -> None:
     """Best-effort RSS reclamation after an in-process specialist job.
@@ -748,6 +762,7 @@ async def worker_loop(
     worker_id: str,
     stop_event: asyncio.Event,
 ) -> None:
+    idle_claims = 0
     while not stop_event.is_set():
         permit = None
         try:
@@ -767,12 +782,13 @@ async def worker_loop(
             if job is None:
                 permit.release()
                 permit = None
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
-                except asyncio.TimeoutError:
-                    pass
+                # Idle workers poll with bounded backoff instead of hammering
+                # the claim RPC every two seconds while the queue is empty.
+                idle_claims += 1
+                await _wait_for_next_claim(stop_event, _idle_wait_seconds(idle_claims))
                 continue
 
+            idle_claims = 0
             try:
                 await asyncio.to_thread(
                     process_claimed_job,

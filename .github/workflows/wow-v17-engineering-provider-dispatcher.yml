@@ -16,11 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       cursor_verification_pilot:
-        description: Read-only Cursor verification pilot. Preflight sends no launch.
+        description: Cursor verification pilot. Entitlement and preflight send no launch.
         type: choice
         default: "off"
         options:
           - "off"
+          - entitlement
           - preflight
           - launch
       resident_dispatch_id:
@@ -83,7 +84,7 @@ concurrency:
     github.event_name == 'workflow_dispatch' &&
     inputs.force_provider == 'cursor' && 'CURSOR_SINGLE_AGENT' ||
     github.event_name == 'workflow_dispatch' &&
-    (inputs.cursor_verification_pilot == 'preflight' || inputs.cursor_verification_pilot == 'launch') && 'CURSOR_SINGLE_AGENT' ||
+    (inputs.cursor_verification_pilot == 'entitlement' || inputs.cursor_verification_pilot == 'preflight' || inputs.cursor_verification_pilot == 'launch') && 'CURSOR_SINGLE_AGENT' ||
     github.event_name == 'workflow_dispatch' &&
     inputs.lease_group != '' && inputs.lease_group != 'GLOBAL' &&
     inputs.lease_group ||
@@ -101,7 +102,8 @@ jobs:
       github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
       && github.ref == 'refs/heads/main'
       && (github.event_name != 'workflow_dispatch'
-        || (inputs.cursor_verification_pilot != 'preflight' && inputs.cursor_verification_pilot != 'launch'))
+        || (inputs.cursor_verification_pilot != 'preflight' && inputs.cursor_verification_pilot != 'launch'
+            && inputs.cursor_verification_pilot != 'entitlement'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -134,6 +136,142 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Diagnose autonomous engineering queue and select single target
+        id: queue
+        if: >-
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.name == 'wow-v17-nightly-engineering-scan') ||
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.conclusion != 'success' &&
+           (github.event.workflow_run.name == 'wow-v17-chatgpt-engineering-worker' ||
+            github.event.workflow_run.name == 'wow-v17-claude-engineering-worker' ||
+            github.event.workflow_run.name == 'wow-v17-gemini-engineering-worker')) ||
+          (github.event_name == 'workflow_dispatch' &&
+           inputs.force_provider == 'auto' &&
+           inputs.target_incident == '' &&
+           inputs.cursor_verification_pilot == 'off')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Bounded, fail-closed inventory. GitHub is authoritative; the
+          # controller never invents incidents or dispatch authority.
+          RUN_HISTORY_DAYS=90
+          RUN_WINDOW_DAYS=30
+          RUN_WINDOW_MAX_PAGES=10
+          RUN_ACTIVE_MAX_PAGES=2
+          gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --limit 1000 \
+            --json number,title,body,state,updatedAt,labels \
+            > "$RUNNER_TEMP/wow-autonomous-issues.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-issues.json" > /dev/null || {
+            echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1
+          }
+          gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --limit 1000 \
+            --json number,title,body,state,isDraft,headRefName,headRefOid,baseRefName,author \
+            > "$RUNNER_TEMP/wow-autonomous-prs.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-prs.json" > /dev/null || {
+            echo "::error::OPEN_PR_INVENTORY_TRUNCATED"; exit 1
+          }
+          # Worker runs use paginated time windows instead of one newest-first
+          # --limit 1000 list, so total history cannot hard-stop dispatch.
+          # Each request is bounded: a 30-day window accepts at most 999 runs
+          # (10 pages of 100) and each active status at most 199 (2 pages);
+          # exhaustion counts unique run IDs against the highest observed
+          # total_count, and exceeding the bound or failing to cover all unique
+          # IDs fails closed with a typed error.
+          format_utc_epoch() {
+            date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ
+          }
+          fetch_worker_runs() {
+            local worker="$1" query="$2" max_pages="$3" label="$4" tmp_file="$5"
+            local page=1 count=0 total=0 max_total=0 unique_collected=0 prev_unique=0 payload
+            local max_results=$((max_pages * 100))
+            local call_tmp="${tmp_file}.call"
+            : > "$call_tmp"
+            while [ "$page" -le "$max_pages" ]; do
+              if ! payload=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${worker}/runs?per_page=100&page=${page}${query}"); then
+                rm -f "$call_tmp"
+                echo "::error::WORKER_RUN_INVENTORY_UNREADABLE:${label}" >&2
+                exit 1
+              fi
+              if ! jq -e '(.workflow_runs | type == "array") and (.total_count | type == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor)) and (.workflow_runs | all(type == "object" and (.id | type == "number") and (.id > 0) and (.id == (.id | floor))))' <<<"$payload" >/dev/null; then
+                rm -f "$call_tmp"
+                echo "::error::WORKER_RUN_INVENTORY_INVALID:${label}" >&2
+                exit 1
+              fi
+              total=$(jq -r '.total_count' <<<"$payload")
+              count=$(jq -r '.workflow_runs | length' <<<"$payload")
+              if [ "$total" -gt "$max_total" ]; then
+                max_total="$total"
+              fi
+              if [ "$max_total" -ge "$max_results" ]; then
+                rm -f "$call_tmp"
+                echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${label}" >&2
+                exit 1
+              fi
+              jq -c '.workflow_runs[] | {databaseId: .id, displayTitle: .display_title, status: .status, conclusion: .conclusion, createdAt: .created_at, updatedAt: .updated_at}' <<<"$payload" >> "$call_tmp"
+              unique_collected=$(jq -s 'map(.databaseId) | unique | length' "$call_tmp")
+              if [ "$unique_collected" -ge "$max_total" ]; then
+                cat "$call_tmp" >> "$tmp_file"
+                rm -f "$call_tmp"
+                return 0
+              fi
+              if [ "$count" -eq 0 ] || [ "$unique_collected" -le "$prev_unique" ]; then
+                rm -f "$call_tmp"
+                echo "::error::WORKER_RUN_INVENTORY_INCOMPLETE:${label}" >&2
+                exit 1
+              fi
+              prev_unique="$unique_collected"
+              page=$((page + 1))
+            done
+            rm -f "$call_tmp"
+            echo "::error::WORKER_RUN_INVENTORY_TRUNCATED:${label}" >&2
+            exit 1
+          }
+          run_files=()
+          now_epoch=$(date -u +%s)
+          horizon_epoch=$((now_epoch - RUN_HISTORY_DAYS * 86400))
+          for worker in \
+            wow-v17-chatgpt-engineering-worker.yml \
+            wow-v17-claude-engineering-worker.yml \
+            wow-v17-gemini-engineering-worker.yml
+          do
+            run_file="$RUNNER_TEMP/wow-autonomous-runs-${worker}.json"
+            run_tmp="$run_file.tmp"
+            : > "$run_tmp"
+            window_end=$now_epoch
+            while [ "$window_end" -gt "$horizon_epoch" ]; do
+              window_start=$((window_end - RUN_WINDOW_DAYS * 86400))
+              if [ "$window_start" -lt "$horizon_epoch" ]; then
+                window_start=$horizon_epoch
+              fi
+              created="$(format_utc_epoch "${window_start}")..$(format_utc_epoch "${window_end}")"
+              fetch_worker_runs "$worker" "&created=${created}" "$RUN_WINDOW_MAX_PAGES" "${worker}:window:${created}" "$run_tmp"
+              window_end=$window_start
+            done
+            for status in queued in_progress waiting requested pending; do
+              fetch_worker_runs "$worker" "&status=${status}" "$RUN_ACTIVE_MAX_PAGES" "${worker}:active:${status}" "$run_tmp"
+            done
+            jq -s 'reduce .[] as $row ({}; .[($row.databaseId | tostring)] = $row) | map(.)' "$run_tmp" > "$run_file"
+            run_files+=("$run_file")
+          done
+          jq -s 'add' "${run_files[@]}" > "$RUNNER_TEMP/wow-autonomous-runs.json"
+          python artifacts/wow-engine/v17/engineering_autonomous_dispatch.py select \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
+            --issues "$RUNNER_TEMP/wow-autonomous-issues.json" \
+            --prs "$RUNNER_TEMP/wow-autonomous-prs.json" \
+            --runs "$RUNNER_TEMP/wow-autonomous-runs.json" \
+            --output "$RUNNER_TEMP/wow-autonomous-selection.json" \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Resolve provider action
         id: route
         shell: bash
@@ -155,12 +293,19 @@ jobs:
           GEMINI_AUTO_ROUTING_ENABLED: ${{ vars.GEMINI_AUTO_ROUTING_ENABLED }}
           GEMINI_SPEND_CAP_CONFIRMED: ${{ vars.GEMINI_SPEND_CAP_CONFIRMED }}
           SOURCE_DISPLAY_TITLE: ${{ github.event.workflow_run.display_title }}
+          AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}
+          AUTO_SELECTION_REASON: ${{ steps.queue.outputs.selection_reason }}
+          AUTO_SELECTED_REASON: ${{ steps.queue.outputs.selected_reason }}
+          AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}
+          AUTO_SELECTION_LEASE_GROUP: ${{ steps.queue.outputs.selected_lease_group }}
         run: |
           set -euo pipefail
           action=NO_ACTION
           provider=none
           reason=NO_ACTION
           independent_fallback_allowed=false
+          secondary_decision=NOT_EVALUATED
+          secondary_evidence=null
           parent_run="${SOURCE_RUN_ID:-$GITHUB_RUN_ID}"
           target_incident="${MANUAL_TARGET_INCIDENT:-}"
           lease_group="${MANUAL_LEASE_GROUP:-GLOBAL}"
@@ -174,6 +319,7 @@ jobs:
               lease_group="${BASH_REMATCH[1]}"
             fi
           fi
+          source_incident="$target_incident"
           # P0 targets require a manifest domain lease; standard P1 targets
           # carry the exact incident under GLOBAL, validated by the worker.
           if [ -n "$target_incident" ] && ! [[ "$target_incident" =~ ^[0-9]+$ ]]; then
@@ -183,6 +329,76 @@ jobs:
           # Classify against the exact workflow identity, not a suffixed
           # Actions display title. Preserve SOURCE_WORKFLOW in receipts.
           receipt="$RUNNER_TEMP/provider-route.json"
+
+          # Package I (#1021/#1988): automatic queue diagnosis is authoritative
+          # before any provider health check or paid worker launch. An empty or
+          # blocked queue is a typed NO_ACTION (never a provider launch), and a
+          # selected target is passed unchanged to the existing single writer.
+          queue_state="NOT_EVALUATED"
+          selection_blocked=false
+          if [ -n "${AUTO_SELECTION_STATE:-}" ]; then
+            queue_state="$AUTO_SELECTION_STATE"
+            case "$queue_state" in
+              TARGET_SELECTED)
+                target_incident="${AUTO_TARGET_INCIDENT:-}"
+                lease_group="${AUTO_SELECTION_LEASE_GROUP:-GLOBAL}"
+                if ! [[ "$target_incident" =~ ^[1-9][0-9]*$ ]] \
+                    || ! [[ "$lease_group" =~ ^(GLOBAL|P0_[A-Z0-9_]+)$ ]]; then
+                  echo "AUTO_SELECTION_TARGET_INVALID" >&2
+                  exit 1
+                fi
+                ;;
+              EMPTY_QUEUE|BLOCKED_QUEUE)
+                action=NO_ACTION
+                provider=none
+                reason="${AUTO_SELECTION_REASON:-$queue_state}"
+                case "$reason" in
+                  ""|*[!A-Za-z0-9_:,.-]*)
+                    echo "AUTO_SELECTION_REASON_INVALID" >&2
+                    exit 1
+                    ;;
+                esac
+                target_incident=""
+                lease_group="GLOBAL"
+                independent_fallback_allowed=false
+                selection_blocked=true
+                ;;
+              *)
+                echo "AUTO_SELECTION_STATE_INVALID" >&2
+                exit 1
+                ;;
+            esac
+          fi
+          # Worker-failure failover must target the incident selected by the
+          # controller. A different selected incident means the failed source
+          # incident was blocked by receipt reuse, attempt cap, backoff, PR
+          # ownership or a hold, so this handoff stays NO_ACTION.
+          if [ "$selection_blocked" != "true" ] \
+              && [ "$EVENT_NAME" = "workflow_run" ] \
+              && [ "$source_workflow_id" != "wow-v17-nightly-engineering-scan" ] \
+              && [ "$source_workflow_id" != "wow-v17-gemini-engineering-worker" ] \
+              && [ "$queue_state" = "TARGET_SELECTED" ] \
+              && [ -n "${source_incident:-}" ]; then
+            if [ "$source_incident" != "$target_incident" ]; then
+              action=NO_ACTION
+              provider=none
+              reason="FAILOVER_SOURCE_TARGET_NOT_SELECTED:${source_incident}:${target_incident}"
+              target_incident=""
+              lease_group="GLOBAL"
+              independent_fallback_allowed=false
+              selection_blocked=true
+            elif [ -n "${AUTO_SELECTED_REASON:-}" ] \
+                && [ "$AUTO_SELECTED_REASON" != "RECOVERY_AFTER_INTERRUPTED_EXECUTION" ] \
+                && [ "$AUTO_SELECTED_REASON" != "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT" ]; then
+              action=NO_ACTION
+              provider=none
+              reason="FAILOVER_TARGET_NOT_VERIFIED"
+              target_incident=""
+              lease_group="GLOBAL"
+              independent_fallback_allowed=false
+              selection_blocked=true
+            fi
+          fi
 
           classify_run() {
             local run_id="$1"
@@ -302,22 +518,85 @@ jobs:
 
           # Nightly scan completions are new engineering intake, not worker
           # failures. They follow the same credit-aware admission as cron.
+          provider_routing_script() {
+            local candidate="artifacts/wow-engine/v17/engineering_provider_routing.py"
+            if [ -n "${GITHUB_WORKSPACE:-}" ] \
+                && [ -f "$GITHUB_WORKSPACE/$candidate" ]; then
+              printf '%s\n' "$GITHUB_WORKSPACE/$candidate"
+            elif [ -f "$candidate" ]; then
+              printf '%s\n' "$candidate"
+            elif [ -f "../../$candidate" ]; then
+              printf '%s\n' "../../$candidate"
+            else
+              printf '%s\n' "$candidate"
+            fi
+          }
+
+          secondary_evidence_json() {
+            local run_id="${1:-}" attempt="${2:-}" sha="${3:-}" auth="${4:-}" lead="${5:-}" code="${6:-}" signal="${7:-}" disp="${8:-}" evidence="${9:-}"
+            jq -cn --arg run_id "$run_id" --arg attempt "$attempt" --arg sha "$sha" \
+              --arg auth "$auth" --arg lead "$lead" --arg code "$code" --arg signal "$signal" \
+              --arg disp "$disp" --arg evidence "$evidence" '{
+                run_id: (if $run_id == "" then null elif ($run_id | test("^[1-9][0-9]*$")) then ($run_id | tonumber) else null end),
+                run_attempt: (if $attempt == "" then null elif ($attempt | test("^[1-9][0-9]*$")) then ($attempt | tonumber) else null end),
+                head_sha: (if $sha == "" then null else $sha end),
+                auth_step: (if $auth == "" then null else $auth end),
+                lead_step: (if $lead == "" then null else $lead end),
+                code: (if $code == "" then null else $code end),
+                provider_signal: (if $signal == "" then null else $signal end),
+                disposition: (if $disp == "" then null else $disp end),
+                evidence: $evidence
+              }'
+          }
+
+          secondary_decide() {
+            local decision="$1" evidence_json="$2" detail="$3"
+            secondary_decision="$decision"
+            secondary_evidence="$evidence_json"
+            echo "::notice::CLAUDE_SECONDARY_DECISION:${decision}:${detail}"
+          }
+
           secondary_usable() {
-            { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || return 1
+            { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } || {
+              secondary_decide "HELD:AUTH_MISSING" \
+                "$(secondary_evidence_json "" "" "" "" "" "" "" "" "ANTHROPIC_AUTH_MISSING")" "provider=anthropic"
+              return 1
+            }
             local recent conclusion run_id run_meta jobs attempt previous_log previous_incident classification
-            local previous_refusal previous_code
-            local runs_today failure_age_minutes
-            # Owner budget (#1021, Greg 2026-12-09): the Claude worker runs on the
-            # owner's Claude subscription, so automatic dispatch is capped at 2
-            # runs per UTC day that invoked Claude. An unreadable count fails closed.
-            local claude_daily_cap=2 claude_runs_counted claude_runs_excluded
-            claude_runs_today || return 1
+            local previous_refusal emitted_lines profile_ok
+            local runs_today failure_age_minutes claude_runs_counted claude_runs_excluded
+            local routing_script state_json policy_json policy_reason
+            local head_sha auth_step lead_step code provider_signal disposition
+            secondary_decision="NOT_EVALUATED"
+            secondary_evidence="null"
+            routing_script=$(provider_routing_script)
+            if ! claude_runs_today; then
+              secondary_decide "HELD:DAILY_CAP_UNVERIFIED" \
+                "$(secondary_evidence_json "" "" "" "" "" "" "" "" "CLAUDE_DAILY_RUNS_UNVERIFIED")" "CAP_FAIL_CLOSED"
+              return 1
+            fi
             runs_today=$claude_runs_counted
             if [ -n "$claude_runs_excluded" ]; then
               echo "::notice::CLAUDE_DAILY_CAP_EXCLUDED_NO_CLAUDE_RUNS:${claude_runs_excluded}"
             fi
-            if [ "$runs_today" -ge "$claude_daily_cap" ]; then
-              echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=${runs_today}:cap=${claude_daily_cap}"
+            # Shared policy owns daily-cap, credit and bounded re-probe rules.
+            state_json=$(jq -cn --argjson runs_today "$runs_today" \
+              '{configured:true, runs_today:$runs_today, last_failure:null}')
+            if ! policy_json=$(python "$routing_script" anthropic \
+                --state-json "$state_json" 2>/dev/null) \
+                || ! jq -e 'type == "object" and (.available | type == "boolean") and (.reason | type == "string")' \
+                    <<<"$policy_json" >/dev/null 2>&1; then
+              secondary_decide "HELD:DAILY_CAP_POLICY_UNVERIFIED" \
+                "$(secondary_evidence_json "" "" "" "" "" "" "" "" "ANTHROPIC_POLICY_UNVERIFIED")" "POLICY_FAIL_CLOSED"
+              return 1
+            fi
+            if [ "$(jq -r '.available // false' <<<"$policy_json")" != "true" ]; then
+              policy_reason=$(jq -r '.reason // "ANTHROPIC_UNAVAILABLE"' <<<"$policy_json")
+              if [ "$policy_reason" = "ANTHROPIC_DAILY_CAP_REACHED" ]; then
+                echo "::notice::CLAUDE_WORKER_DAILY_CAP_REACHED:runs=$(jq -r '.runs_today' <<<"$policy_json"):cap=$(jq -r '.daily_cap' <<<"$policy_json")"
+              fi
+              secondary_decide "HELD:DAILY_CAP_POLICY" \
+                "$(secondary_evidence_json "" "" "" "" "" "$policy_reason" "" "" "runs_today=$runs_today")" "$policy_reason"
               return 1
             fi
             if ! recent=$(gh run list --repo "$GITHUB_REPOSITORY" \
@@ -328,9 +607,15 @@ jobs:
                     (length == 0 or ((.[0].databaseId | type) == "number"
                     and .[0].databaseId > 0 and .[0].databaseId == (.[0].databaseId | floor)))' \
                     <<<"$recent" >/dev/null 2>&1; then
+              secondary_decide "HELD:RECENT_RUN_UNVERIFIED" \
+                "$(secondary_evidence_json "" "" "" "" "" "" "" "" "CLAUDE_RUN_LIST_UNVERIFIED")" "RUN_LIST_FAIL_CLOSED"
               return 1
             fi
-            [ "$(jq 'length' <<<"$recent")" = "0" ] && return 0
+            if [ "$(jq 'length' <<<"$recent")" = "0" ]; then
+              secondary_decide "ALLOW:NO_PRIOR_CLAUDE_RUN" \
+                "$(secondary_evidence_json "" "" "" "" "" "" "" "" "NO_COMPLETED_CLAUDE_RUN")" "NO_HISTORY"
+              return 0
+            fi
             local newest_id
             newest_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
             recent=$(provider_evidence_run "$recent") || return 1
@@ -339,80 +624,246 @@ jobs:
             fi
             conclusion=$(jq -r '.[0].conclusion // empty' <<<"$recent") || return 1
             case "$conclusion" in
-              success) return 0 ;;
+              success)
+                secondary_decide "ALLOW:PRIOR_RUN_SUCCESS" \
+                  "$(secondary_evidence_json "$(jq -r '.[0].databaseId' <<<"$recent")" "" "" "" "" "" "" "" "CLAUDE_PRIOR_RUN_SUCCESS")" "SUCCESS"
+                return 0 ;;
               failure)
-                # GitHub's native step outcomes distinguish a task-level
-                # refusal from a provider outage. No untrusted logs or worker
-                # artifacts can authorize a future provider admission.
-                # A failure at least 24 hours old allows one re-probe under the
-                # daily cap; otherwise any one failed run (a valid NOT_REPAIRABLE
-                # terminal or a reset plan limit) would hold Claude forever (#1021).
-                if failure_age_minutes=$(jq -er '.[0].updatedAt | fromdateiso8601
-                    | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$recent" 2>/dev/null) \
-                    && [ "$failure_age_minutes" -ge 1440 ]; then
-                  echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                run_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
+                [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || {
+                  secondary_decide "HELD:RUN_ID_INVALID" \
+                    "$(secondary_evidence_json "$run_id" "" "" "" "" "" "" "" "RUN_ID_INVALID")" "RUN_ID_INVALID"
+                  return 1
+                }
+                # Bind the decision to the exact run and attempt before any
+                # provider-failure policy can apply (#1021, owner 00:05Z).
+                if ! run_meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null) \
+                    || ! jq -e --argjson id "$run_id" --arg repo "$GITHUB_REPOSITORY" '
+                      .id == $id and .repository.full_name == $repo
+                      and .path == ".github/workflows/wow-v17-claude-engineering-worker.yml"
+                      and .head_branch == "main" and .event == "workflow_dispatch"
+                      and .status == "completed" and .conclusion == "failure"
+                      and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))
+                      and (.run_attempt | type == "number" and . > 0 and . == floor)
+                      and (.updated_at | type == "string")
+                    ' <<<"$run_meta" >/dev/null 2>&1; then
+                  secondary_decide "HELD:RUN_METADATA_INVALID" \
+                    "$(secondary_evidence_json "$run_id" "" "" "" "" "" "" "" "EXACT_RUN_METADATA_UNVERIFIED")" "METADATA_UNVERIFIED"
+                  return 1
+                fi
+                attempt=$(jq -r '.run_attempt' <<<"$run_meta")
+                head_sha=$(jq -r '.head_sha' <<<"$run_meta")
+                if ! failure_age_minutes=$(jq -er '.updated_at | fromdateiso8601
+                    | ((now - .) / 60 | floor) | select(. >= 0)' <<<"$run_meta" 2>/dev/null); then
+                  secondary_decide "HELD:FAILURE_TIME_INVALID" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "" "" "" "" "" "FAILURE_TIME_INVALID")" "TIME_INVALID"
+                  return 1
+                fi
+                if ! jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" 2>/dev/null) \
+                    || ! jq -e --argjson id "$run_id" '
+                      .total_count == 1 and (.jobs | type == "array" and length == 1)
+                      and .jobs[0].run_id == $id
+                      and .jobs[0].name == "WOW V17 Claude fallback engineering team"
+                      and .jobs[0].status == "completed" and .jobs[0].conclusion == "failure"
+                      and (.jobs[0].steps | type == "array")
+                    ' <<<"$jobs" >/dev/null 2>&1; then
+                  secondary_decide "HELD:JOB_EVIDENCE_INVALID" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "" "" "" "" "" "EXACT_ATTEMPT_JOB_UNVERIFIED")" "JOB_EVIDENCE_UNVERIFIED"
+                  return 1
+                fi
+                auth_step=$(jq -r '[.jobs[0].steps[] | select(.name == "Verify Anthropic authentication" and .status == "completed")] | if length == 1 then .[0].conclusion else "INVALID" end' <<<"$jobs") || return 1
+                lead_step=$(jq -r '[.jobs[0].steps[] | select(.name == "Engineering Lead agent" and .status == "completed")] | if length == 1 then .[0].conclusion else "INVALID" end' <<<"$jobs") || return 1
+                if [ "$auth_step" = "skipped" ] && [ "$lead_step" = "skipped" ]; then
+                  secondary_decide "HELD:NON_INVOKED_ADMISSION_HOLD" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "" "" "" "NO_INFERENCE_INVOKED")" "AUTH_AND_LEAD_SKIPPED"
+                  return 1
+                fi
+                case "$auth_step:$lead_step" in
+                  failure:success|failure:failure|failure:skipped|success:success|success:failure) ;;
+                  *)
+                    secondary_decide "HELD:INVOCATION_EVIDENCE_INCONSISTENT" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "" "" "" "UNPROVEN_INVOCATION")" "INVOCATION_INCOMPLETE"
+                    return 1 ;;
+                esac
+                if ! previous_log=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
+                    --attempt "$attempt" --log-failed 2>/dev/null); then
+                  secondary_decide "HELD:FAILURE_LOG_UNVERIFIED" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "" "" "" "EXACT_ATTEMPT_LOG_UNVERIFIED")" "LOG_UNVERIFIED"
+                  return 1
+                fi
+                local failure_log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-prior-failure-$run_id.log"
+                printf '%s\n' "$previous_log" > "$failure_log" || {
+                  secondary_decide "HELD:FAILURE_LOG_UNWRITABLE" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "" "" "" "FAILURE_LOG_UNWRITABLE")" "LOG_UNWRITABLE"
+                  return 1
+                }
+                if ! classification=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
+                    classify --provider anthropic \
+                    --log-file "$failure_log") \
+                    || ! jq -e 'type == "object" and (.code | type == "string" and length > 0)
+                      and (.provider_signal == null or (.provider_signal | type == "string"))
+                      and (.disposition == null or (.disposition | type == "string"))
+                      and (.failover_eligible | type == "boolean")' <<<"$classification" >/dev/null 2>&1; then
+                  secondary_decide "HELD:CLASSIFICATION_UNVERIFIED" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "" "" "" "CLASSIFICATION_UNVERIFIED")" "CLASSIFICATION_UNVERIFIED"
+                  return 1
+                fi
+                code=$(jq -r '.code' <<<"$classification")
+                provider_signal=$(jq -r '.provider_signal // empty' <<<"$classification")
+                disposition=$(jq -r '.disposition // empty' <<<"$classification")
+                if [[ "$provider_signal" =~ ^(ANTHROPIC|OPENAI)_API_ ]] \
+                    && [[ ! "$code" =~ ^ANTHROPIC_API_ && ! "$code" =~ ^OPENAI_API_ ]]; then
+                  code="$provider_signal"
+                fi
+                # Stale provider evidence permits one bounded re-probe only
+                # AFTER exact invocation, job, log and classification proof.
+                if [[ "$code" == ANTHROPIC_API_* || "$code" == OPENAI_API_* ]]; then
+                  state_json=$(jq -cn --argjson runs_today "$runs_today" \
+                    --arg code "$code" --argjson age "$failure_age_minutes" \
+                    '{configured:true, runs_today:$runs_today,
+                      last_failure:{code:$code, age_minutes:$age}}')
+                  if ! policy_json=$(python "$routing_script" anthropic \
+                      --state-json "$state_json" 2>/dev/null) \
+                      || ! jq -e 'type == "object" and (.available | type == "boolean") and (.reason | type == "string")' \
+                          <<<"$policy_json" >/dev/null 2>&1; then
+                    secondary_decide "HELD:PRIOR_FAILURE_POLICY_UNVERIFIED" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "PRIOR_FAILURE_POLICY_UNVERIFIED")" "$code"
+                    return 1
+                  fi
+                  if [ "$(jq -r '.available // false' <<<"$policy_json")" = "true" ] \
+                      && [ "$(jq -r '.reprobe // false' <<<"$policy_json")" = "true" ]; then
+                    echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                    secondary_decide "ALLOW:STALE_FAILURE_REPROBE" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "BOUNDED_REPROBE_AGE_MINUTES=$failure_age_minutes")" "$code"
+                    return 0
+                  fi
+                fi
+                emitted_lines=$(printf '%s\n' "$previous_log" | sed -n -E \
+                  's/^.*##\[error\](ACTIONABLE_REPAIR_[A-Z_]+):.*/\1/p') || return 1
+                if [[ "$code" == ANTHROPIC_API_* || "$code" == OPENAI_API_* ]]; then
+                  policy_reason=$(jq -r '.reason // "ANTHROPIC_POLICY_DENIED"' <<<"$policy_json" 2>/dev/null || echo ANTHROPIC_POLICY_DENIED)
+                  secondary_decide "HELD:PROVIDER_FAILURE_POLICY" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "PROVIDER_FAILURE_POLICY=$policy_reason")" "$code"
+                  return 1
+                fi
+                # Incident-scoped owner refusals: strict delivery-only native
+                # job, unique emitted refusal, and only a different target runs.
+                if [[ "$code" =~ ^ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)$ ]]; then
+                  if ! jq -e --argjson id "$run_id" '
+                    . as $result
+                    | .total_count == 1 and (.jobs | length == 1)
+                    and .jobs[0].run_id == $id
+                    and .jobs[0].status == "completed" and .jobs[0].conclusion == "failure"
+                    and ([.jobs[0].steps[] | select(.conclusion == "failure")] | length) == 1
+                    and ([
+                      ["Verify Anthropic authentication", "success"],
+                      ["Engineering Lead agent", "success"],
+                      ["Research / Root-Cause Triage agent", "success"],
+                      ["Normalize Triage packet", "success"],
+                      ["Specialist diagnostic subagent", "success"],
+                      ["Normalize specialist packet", "success"],
+                      ["Implementation agent", "skipped"],
+                      ["Enforce mutation safety gate", "skipped"],
+                      ["Enforce actionable repair delivery", "failure"]
+                    ] | all(. as $expected |
+                      ([$result.jobs[0].steps[] | select(.name == $expected[0]
+                        and .status == "completed"
+                        and .conclusion == $expected[1])] | length) == 1))
+                  ' <<<"$jobs" >/dev/null 2>&1; then
+                    secondary_decide "HELD:OWNER_HOLD_EVIDENCE_INVALID" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "DELIVERY_ONLY_PROFILE_INVALID")" "$code"
+                    return 1
+                  fi
+                  expected_disp=UNRESOLVED_TYPED_FAILURE
+                  [ "$code" = "ACTIONABLE_REPAIR_POLICY_BOUNDARY" ] && expected_disp=BLOCKED_WITH_EXACT_REASON
+                  if [ -n "$provider_signal" ] || [ "$disposition" != "$expected_disp" ] \
+                      || [ "$emitted_lines" != "$code" ]; then
+                    secondary_decide "HELD:OWNER_HOLD_CLASSIFICATION_INVALID" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "OWNER_HOLD_REQUIRES_UNIQUE_NON_PROVIDER_CODE")" "$code"
+                    return 1
+                  fi
+                  previous_refusal=$(printf '%s\n' "$previous_log" | sed -n -E \
+                    's/^.*##\[error\](ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)): incident=([1-9][0-9]*);.*/\1 \3/p') || return 1
+                  if ! [[ "$previous_refusal" =~ ^ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)\ [1-9][0-9]*$ ]]; then
+                    secondary_decide "HELD:OWNER_HOLD_INCIDENT_INVALID" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "UNIQUE_EMITTED_REFUSAL_REQUIRED")" "$code"
+                    return 1
+                  fi
+                  previous_code=${previous_refusal%% *}
+                  previous_incident=${previous_refusal##* }
+                  if [ "$previous_code" != "$code" ]; then
+                    secondary_decide "HELD:OWNER_HOLD_CODE_MISMATCH" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "EMITTED_CODE_MISMATCH")" "$code"
+                    return 1
+                  fi
+                  state_json=$(jq -cn --argjson runs_today "$runs_today" \
+                    --arg code "$previous_code" --argjson age "$failure_age_minutes" \
+                    '{configured:true, runs_today:$runs_today,
+                      last_failure:{code:$code, age_minutes:$age,
+                                    delivery_refusal_other_target:true}}')
+                  if ! policy_json=$(python "$routing_script" anthropic \
+                      --state-json "$state_json" 2>/dev/null) \
+                      || ! jq -e 'type == "object" and (.available | type == "boolean") and (.reason | type == "string")' \
+                          <<<"$policy_json" >/dev/null 2>&1; then
+                    secondary_decide "HELD:OWNER_HOLD_POLICY_UNVERIFIED" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "OWNER_HOLD_POLICY_UNVERIFIED")" "$code"
+                    return 1
+                  fi
+                  if [ "$(jq -r '.available // false' <<<"$policy_json")" = "true" ] \
+                      && [ "$(jq -r '.reprobe // false' <<<"$policy_json")" = "true" ]; then
+                    echo "::notice::CLAUDE_STALE_FAILURE_REPROBE:age_minutes=${failure_age_minutes}"
+                    secondary_decide "ALLOW:STALE_TASK_REFUSAL_REPROBE" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "BOUNDED_REPROBE_AGE_MINUTES=$failure_age_minutes")" "$code"
+                    return 0
+                  fi
+                  if ! [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]]; then
+                    secondary_decide "HELD:EXPLICIT_TARGET_REQUIRED" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "OWNER_HOLD_OTHER_TARGET_REQUIRES_EXPLICIT_TARGET")" "$code"
+                    return 1
+                  fi
+                  if [ "$previous_incident" = "$target_incident" ]; then
+                    secondary_decide "HELD:OWNER_HOLD_SAME_INCIDENT" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "REFUSED_INCIDENT=$previous_incident")" "$code"
+                    return 1
+                  fi
+                  if [ "$(jq -r '.available // false' <<<"$policy_json")" != "true" ]; then
+                    secondary_decide "HELD:OWNER_HOLD_POLICY_DENIED" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "OWNER_HOLD_OTHER_TARGET_POLICY_DENIED")" "$code"
+                    return 1
+                  fi
+                  secondary_decide "ALLOW:OWNER_HOLD_OTHER_TARGET" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "REFUSED_INCIDENT=$previous_incident:TARGET=$target_incident")" "$code"
                   return 0
                 fi
-                [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]] || return 1
-                run_id=$(jq -r '.[0].databaseId' <<<"$recent") || return 1
-                run_meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null) || return 1
-                jq -e --argjson id "$run_id" --arg repo "$GITHUB_REPOSITORY" '
-                  .id == $id and .repository.full_name == $repo
-                  and .path == ".github/workflows/wow-v17-claude-engineering-worker.yml"
-                  and .head_branch == "main" and .event == "workflow_dispatch"
-                  and .status == "completed" and .conclusion == "failure"
-                  and (.head_sha | type == "string" and test("^[0-9a-f]{40}$"))
-                  and (.run_attempt | type == "number" and . > 0 and . == floor)
-                ' <<<"$run_meta" >/dev/null 2>&1 || return 1
-                jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || return 1
-                jq -e --argjson id "$run_id" '
-                  . as $root | .total_count == 1 and (.jobs | type == "array" and length == 1)
-                  and .jobs[0].run_id == $id
-                  and .jobs[0].name == "WOW V17 Claude fallback engineering team"
-                  and .jobs[0].status == "completed" and .jobs[0].conclusion == "failure"
-                  and (.jobs[0].steps | type == "array")
-                  and ([.jobs[0].steps[] | select(.conclusion == "failure")] | length) == 1
-                  and ([
-                    ["Verify Anthropic authentication", "success"],
-                    ["Engineering Lead agent", "success"],
-                    ["Research / Root-Cause Triage agent", "success"],
-                    ["Normalize Triage packet", "success"],
-                    ["Specialist diagnostic subagent", "success"],
-                    ["Normalize specialist packet", "success"],
-                    ["Implementation agent", "skipped"],
-                    ["Enforce mutation safety gate", "skipped"],
-                    ["Enforce actionable repair delivery", "failure"]
-                  ] | all(. as $expected |
-                    ([$root.jobs[0].steps[] | select(.name == $expected[0]
-                      and .status == "completed"
-                      and .conclusion == $expected[1])] | length) == 1))
-                ' <<<"$jobs" >/dev/null 2>&1 || return 1
-                # Only a unique GitHub-emitted error proves the previous target.
-                attempt=$(jq -er '.run_attempt | select(type == "number" and . >= 1 and . == floor)' <<<"$run_meta") || return 1
-                previous_log=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
-                  --attempt "$attempt" --log-failed 2>/dev/null) || return 1
-                # Incident-scoped refusals (#1021, owner 2026-12-14): the same
-                # typed pair as engineering_provider_worker_admission. Exactly one
-                # emitted refusal; it keeps holding only the incident it names.
-                previous_refusal=$(printf '%s\n' "$previous_log" | sed -n -E \
-                  's/^.*##\[error\](ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)): incident=([1-9][0-9]*);.*/\1 \3/p') || return 1
-                [[ "$previous_refusal" =~ ^ACTIONABLE_REPAIR_(TRIAGE_NOT_REPAIRABLE|POLICY_BOUNDARY)\ [1-9][0-9]*$ ]] || return 1
-                previous_code=${previous_refusal%% *}
-                previous_incident=${previous_refusal##* }
-                [[ "$previous_incident" != "$target_incident" ]] || return 1
-                printf '%s\n' "$previous_log" > "$RUNNER_TEMP/claude-prior-failure-$run_id.log"
-                classification=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
-                  classify --provider anthropic \
-                  --log-file "$RUNNER_TEMP/claude-prior-failure-$run_id.log") || return 1
-                jq -e --arg code "$previous_code" '.code == $code
-                  and .provider_signal == null
-                  and .disposition == ({
-                    "ACTIONABLE_REPAIR_TRIAGE_NOT_REPAIRABLE": "UNRESOLVED_TYPED_FAILURE",
-                    "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON"
-                  }[$code])' \
-                  <<<"$classification" >/dev/null 2>&1 || return 1
-                ;;
-              *) return 1 ;;
+                # Typed non-provider task/plumbing failures: provider invocation
+                # is proven, but no provider or owner hold applies. A unique
+                # GitHub-emitted code and explicit exact target are mandatory.
+                if [[ "$code" =~ ^ACTIONABLE_REPAIR_[A-Z_]+$ ]] \
+                    && [ -z "$provider_signal" ] \
+                    && [ "$disposition" = "UNRESOLVED_TYPED_FAILURE" ]; then
+                  if ! [[ "${target_incident:-}" =~ ^[1-9][0-9]*$ ]]; then
+                    secondary_decide "HELD:EXPLICIT_TARGET_REQUIRED" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "TASK_FAILURE_REQUIRES_EXPLICIT_TARGET")" "$code"
+                    return 1
+                  fi
+                  previous_refusal=$(printf '%s\n' "$previous_log" | sed -n -E \
+                    "s/^.*##\\[error\\]${code}: incident=([1-9][0-9]*);.*/\\1/p") || return 1
+                  if [ "$emitted_lines" != "$code" ] || ! [[ "$previous_refusal" =~ ^[1-9][0-9]*$ ]]; then
+                    secondary_decide "HELD:TASK_FAILURE_EVIDENCE_INCOMPLETE" \
+                      "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "UNIQUE_EMITTED_TASK_CODE_AND_INCIDENT_REQUIRED")" "$code"
+                    return 1
+                  fi
+                  secondary_decide "ALLOW:NON_PROVIDER_TASK_FAILURE" \
+                    "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "TASK_INCIDENT=$previous_refusal:TARGET=$target_incident")" "$code"
+                  return 0
+                fi
+                secondary_decide "HELD:UNCLASSIFIED_OR_INCOMPLETE_FAILURE" \
+                  "$(secondary_evidence_json "$run_id" "$attempt" "$head_sha" "$auth_step" "$lead_step" "$code" "$provider_signal" "$disposition" "NO_VERIFIED_POLICY_PATH")" "$code"
+                return 1 ;;
+              *)
+                secondary_decide "HELD:UNKNOWN_RUN_CONCLUSION" \
+                  "$(secondary_evidence_json "" "" "" "" "" "" "" "" "UNKNOWN_CLAUDE_CONCLUSION")" "${conclusion:-EMPTY}"
+                return 1 ;;
             esac
           }
 
@@ -522,8 +973,10 @@ jobs:
           route_existing_provider() {
             local origin="$1"
             local latest latest_id latest_conclusion classification code eligible
-            local age_minutes breaker=false breaker_code=""
+            local age_minutes failure_code="" openai_key_flag openai_state openai_policy
+            local openai_available openai_reason openai_breaker routing_script
             local prefix=""
+            routing_script=$(provider_routing_script)
             if [ -n "$origin" ]; then
               prefix="${origin}:"
             fi
@@ -562,55 +1015,72 @@ jobs:
                 reason="${prefix}OPENAI_FAILURE_NOT_FALLBACK_ELIGIBLE:$code"
                 return
               fi
-              breaker_code="$code"
+              failure_code="$code"
               age_minutes=$(python -c 'import datetime as dt,json,sys; rows=json.loads(sys.argv[1]); stamp=(rows[0].get("updatedAt") if rows else None); print("999999" if not stamp else max(0.0,(dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(stamp.replace("Z","+00:00"))).total_seconds()/60.0))' "$latest")
-              breaker=$(python artifacts/wow-engine/v17/engineering_provider_failover.py circuit-breaker \
-                --failure-code "$breaker_code" \
-                --age-minutes "$age_minutes" \
-                --cooldown-minutes 120 | jq -r '.active')
             fi
-
-            if [ "$breaker" = "true" ]; then
-              # Stale KEY_MISSING breakers must not deadlock B02 after the OpenAI
-              # secret is restored when Anthropic secondary is also unavailable.
-              # AUTH_FAILED is excluded: a present key is not rotation evidence.
-              openai_key_flag=false
-              [ -n "${OPENAI_API_KEY:-}" ] && openai_key_flag=true
-              credential_probe=$(python artifacts/wow-engine/v17/engineering_provider_failover.py \
-                credential-restored-primary-probe \
-                --failure-code "$breaker_code" \
-                --openai-key-present "$openai_key_flag" \
-                --age-minutes "$age_minutes" | jq -r '.allowed')
-              if [ "$credential_probe" = "true" ]; then
-                action=DISPATCH
-                provider=openai
-                reason="${prefix}CREDENTIAL_RESTORED_PRIMARY_PROBE:${breaker_code}"
-              elif secondary_usable; then
+            openai_key_flag=false
+            [ -n "${OPENAI_API_KEY:-}" ] && openai_key_flag=true
+            if [ -n "$failure_code" ]; then
+              openai_state=$(jq -cn --argjson configured "$openai_key_flag" \
+                --arg code "$failure_code" --arg age "$age_minutes" \
+                '{configured:$configured,
+                  last_failure:{code:$code, age_minutes:($age|tonumber)}}')
+            else
+              openai_state=$(jq -cn --argjson configured "$openai_key_flag" \
+                '{configured:$configured, last_failure:null}')
+            fi
+            # Shared policy owns OpenAI breakers, credential probes and cooldowns.
+            if ! openai_policy=$(python "$routing_script" openai \
+                --state-json "$openai_state" 2>/dev/null) \
+                || ! jq -e 'type == "object" and (.available | type == "boolean") and (.reason | type == "string")' \
+                    <<<"$openai_policy" >/dev/null 2>&1; then
+              action=SURVIVAL
+              provider=deterministic
+              reason="${prefix}OPENAI_PROVIDER_POLICY_UNVERIFIED"
+              return
+            fi
+            openai_available=$(jq -r '.available' <<<"$openai_policy")
+            openai_reason=$(jq -r '.reason' <<<"$openai_policy")
+            openai_breaker=$(jq -r '.breaker_active // false' <<<"$openai_policy")
+            if [ "$openai_available" = "true" ]; then
+              action=DISPATCH
+              provider=openai
+              case "$openai_reason" in
+                CREDENTIAL_RESTORED_PRIMARY_PROBE:*)
+                  reason="${prefix}${openai_reason}" ;;
+                *)
+                  if [ -n "$origin" ]; then
+                    reason="${origin}:OPENAI_PRIMARY_AVAILABLE"
+                  else
+                    reason="${MANUAL_REASON:-MANUAL_ENGINEERING_DISPATCH}"
+                  fi ;;
+              esac
+            elif [ "$openai_breaker" = "true" ] && [ -n "$failure_code" ]; then
+              if secondary_usable; then
                 action=DISPATCH
                 provider=anthropic
-                reason="${prefix}CIRCUIT_BREAKER:${breaker_code}"
+                reason="${prefix}CIRCUIT_BREAKER:${failure_code}"
               else
                 action=SURVIVAL
                 provider=deterministic
-                reason="${prefix}CIRCUIT_BREAKER:${breaker_code}:SECONDARY_UNAVAILABLE_OR_FAILED"
+                reason="${prefix}CIRCUIT_BREAKER:${failure_code}:SECONDARY_UNAVAILABLE_OR_FAILED"
                 independent_fallback_allowed=true
               fi
-            elif [ -n "${OPENAI_API_KEY:-}" ]; then
-              action=DISPATCH
-              provider=openai
-              if [ -n "$origin" ]; then
-                reason="${origin}:OPENAI_PRIMARY_AVAILABLE"
+            elif [ "$openai_reason" = "OPENAI_API_KEY_MISSING" ]; then
+              if secondary_usable; then
+                action=DISPATCH
+                provider=anthropic
+                reason="${prefix}OPENAI_API_KEY_MISSING"
               else
-                reason="${MANUAL_REASON:-MANUAL_ENGINEERING_DISPATCH}"
+                action=SURVIVAL
+                provider=deterministic
+                reason="${prefix}NO_HEALTHY_ENGINEERING_PROVIDER_AVAILABLE"
+                independent_fallback_allowed=true
               fi
-            elif secondary_usable; then
-              action=DISPATCH
-              provider=anthropic
-              reason="${prefix}OPENAI_API_KEY_MISSING"
             else
               action=SURVIVAL
               provider=deterministic
-              reason="${prefix}NO_HEALTHY_ENGINEERING_PROVIDER_AVAILABLE"
+              reason="${prefix}${openai_reason}"
               independent_fallback_allowed=true
             fi
           }
@@ -691,6 +1161,7 @@ jobs:
             [[ "$age_minutes" =~ ^[0-9]+$ ]] && [ "$age_minutes" -ge 1440 ]
           }
 
+          if [ "$selection_blocked" != "true" ]; then
           if [ "$EVENT_NAME" = "workflow_run" ] && [ "$source_workflow_id" != "wow-v17-nightly-engineering-scan" ]; then
             if [ "$source_workflow_id" = "wow-v17-gemini-engineering-worker" ]; then
               gemini_result=$(verify_gemini_child)
@@ -700,7 +1171,32 @@ jobs:
                   && [ "$(jq -r '.fallback_eligible // false' <<<"$gemini_result")" = "true" ]; then
                 target_incident=$(jq -r '.target_incident' <<<"$gemini_result")
                 lease_group=$(jq -r '.lease_group' <<<"$gemini_result")
-                route_existing_provider "$gemini_code"
+                gemini_target_ok=true
+                if [ "$queue_state" = "TARGET_SELECTED" ] \
+                    && [ -n "${AUTO_TARGET_INCIDENT:-}" ]; then
+                  if [ "$target_incident" != "$AUTO_TARGET_INCIDENT" ]; then
+                    gemini_target_ok=false
+                  fi
+                  if [ -n "${AUTO_SELECTED_REASON:-}" ] \
+                      && [ "$AUTO_SELECTED_REASON" != "RECOVERY_AFTER_INTERRUPTED_EXECUTION" ] \
+                      && [ "$AUTO_SELECTED_REASON" != "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT" ]; then
+                    gemini_target_ok=false
+                  fi
+                fi
+                if [ "$gemini_target_ok" != "true" ]; then
+                  action=NO_ACTION
+                  provider=none
+                  if [ "$target_incident" != "${AUTO_TARGET_INCIDENT:-}" ]; then
+                    reason="FAILOVER_SOURCE_TARGET_NOT_SELECTED:${target_incident}:${AUTO_TARGET_INCIDENT}"
+                  else
+                    reason="FAILOVER_TARGET_NOT_VERIFIED"
+                  fi
+                  target_incident=""
+                  lease_group="GLOBAL"
+                  independent_fallback_allowed=false
+                else
+                  route_existing_provider "$gemini_code"
+                fi
               elif [ "$gemini_status" = "VERIFIED_TESTED_CANDIDATE" ]; then
                 # #2136 provider-advisory: a tested engineering candidate still needs
                 # protected exact-head acceptance, but external Gemini QA reviewer
@@ -736,14 +1232,20 @@ jobs:
               reason="$code"
               action=SURVIVAL
               provider=deterministic
-              case "$code" in
-                ANTHROPIC_API_CREDIT_EXHAUSTED|ANTHROPIC_API_BILLING_REQUIRED|ANTHROPIC_API_RATE_LIMITED)
-                  if gemini_backup_ready; then
-                    action=DISPATCH
-                    provider=gemini
-                    reason="${code}:${gemini_route_reason}"
-                  fi ;;
-              esac
+              # Shared policy owns which Anthropic failures allow Gemini backup.
+              backup_state=$(jq -cn --arg code "$code" \
+                '{configured:true, runs_today:0,
+                  last_failure:{code:$code, age_minutes:0}}')
+              backup_policy=$(python "$(provider_routing_script)" anthropic \
+                --state-json "$backup_state" 2>/dev/null) || backup_policy=""
+              if [ -n "$backup_policy" ] \
+                  && [ "$(jq -r '.gemini_backup_eligible // false' <<<"$backup_policy" 2>/dev/null)" = "true" ]; then
+                if gemini_backup_ready; then
+                  action=DISPATCH
+                  provider=gemini
+                  reason="${code}:${gemini_route_reason}"
+                fi
+              fi
               if [ "$provider" != "gemini" ] && [[ "$code" == ANTHROPIC_API_* ]]; then
                 independent_fallback_allowed=true
               fi
@@ -791,6 +1293,7 @@ jobs:
               route_existing_provider ""
             fi
           fi
+          fi
 
           jq -n \
             --arg action "$action" \
@@ -799,6 +1302,9 @@ jobs:
             --arg parent_run_id "$parent_run" \
             --arg target_incident "$target_incident" \
             --arg lease_group "$lease_group" \
+            --arg queue_state "${queue_state:-NOT_EVALUATED}" \
+            --arg secondary_decision "${secondary_decision:-NOT_EVALUATED}" \
+            --argjson secondary_evidence "${secondary_evidence:-null}" \
             --argjson independent_fallback_allowed "$independent_fallback_allowed" \
             '{
               action: $action,
@@ -807,8 +1313,11 @@ jobs:
               parent_run_id: $parent_run_id,
               target_incident: $target_incident,
               lease_group: $lease_group,
+              queue_state: $queue_state,
               cursor_status: (if $provider == "cursor" then null else "CURSOR_NOT_CONFIGURED" end),
               independent_fallback_allowed: $independent_fallback_allowed,
+              secondary_decision: $secondary_decision,
+              secondary_evidence: $secondary_evidence,
               can_execute: false,
               terminal_authority: "V17_TERMINAL_REDUCER"
             }' > "$receipt"
@@ -821,6 +1330,7 @@ jobs:
           echo "lease_group=$lease_group" >> "$GITHUB_OUTPUT"
           echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
           echo "independent_fallback_allowed=$independent_fallback_allowed" >> "$GITHUB_OUTPUT"
+          echo "secondary_decision=${secondary_decision:-NOT_EVALUATED}" >> "$GITHUB_OUTPUT"
 
       - name: Record AI resource pressure
         id: resource_pressure
@@ -985,6 +1495,8 @@ jobs:
                 and .can_execute == false
                 and .terminal_authority == "V17_TERMINAL_REDUCER"
                 and (.independent_fallback_allowed | type == "boolean")
+                and (.secondary_decision | type == "string" and length > 0)
+                and (.secondary_evidence == null or (.secondary_evidence | type == "object"))
                 and .cursor_status == (
                   if $provider == "cursor" then null else "CURSOR_NOT_CONFIGURED" end
                 )
@@ -1067,6 +1579,8 @@ jobs:
           GEMINI_DISPATCH_OUTCOME: ${{ steps.dispatch_gemini.outcome }}
           RECEIPT_VALIDATION_OUTCOME: ${{ steps.receipt_validation.outcome }}
           RECEIPT_UPLOAD_OUTCOME: ${{ steps.provider_receipt.outcome }}
+          QUEUE_STATE: ${{ steps.queue.outputs.selection_state }}
+          QUEUE_REASON: ${{ steps.queue.outputs.selection_reason }}
         run: |
           set -euo pipefail
           router_status=ROUTER_READY
@@ -1107,6 +1621,10 @@ jobs:
             echo "- parent_run_id: ${PARENT_RUN_ID:-NONE}"
             echo "- issue_id: ${TARGET_INCIDENT:-AUTO}"
             echo "- lease_group: ${LEASE_GROUP:-GLOBAL}"
+            if [ -n "${QUEUE_STATE:-}" ]; then
+              echo "- queue_state: $QUEUE_STATE"
+              echo "- queue_reason: ${QUEUE_REASON:-UNKNOWN}"
+            fi
             echo "- OpenAI primary: wow-v17-chatgpt-engineering-worker"
             echo "- Anthropic fallback: wow-v17-claude-engineering-worker"
             deterministic_survival=false
@@ -1283,6 +1801,40 @@ jobs:
           path: |
             ${{ runner.temp }}/independent-provider-receipt.json
             ${{ runner.temp }}/cursor-handoff.json
+          if-no-files-found: error
+          retention-days: 14
+
+  cursor-entitlement-preflight:
+    name: WOW V17 Cursor repository entitlement (read-only)
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'workflow_dispatch'
+      && github.actor == 'gregoryharper84-ship-it'
+      && github.triggering_actor == github.actor
+      && inputs.cursor_verification_pilot == 'entitlement'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify handoff credential repository entitlement
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: >-
+          python artifacts/wow-engine/v17/cursor_cloud_handoff.py
+          --repo "$GITHUB_REPOSITORY" --preflight-only
+          --receipt "$RUNNER_TEMP/cursor-entitlement.json"
+      - name: Upload entitlement receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-v17-cursor-entitlement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-entitlement.json
           if-no-files-found: error
           retention-days: 14
 

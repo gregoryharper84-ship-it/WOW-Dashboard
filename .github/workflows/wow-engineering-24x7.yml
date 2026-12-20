@@ -1,7 +1,7 @@
 name: wow-engineering-24x7
 
 # One GitHub-native controller. Five-minute scheduled intake plus issues,
-# protected PR closure and explicit manual target are retained.
+# protected-main merges and explicit manual target are retained.
 # Do not trigger on every completed workflow: 2026-11-17 main receipts prove
 # workflow_run fan-out caused repeated overlapping intakes with issues-page-1
 # API failures. A regular five-minute scan already reconciles check completions.
@@ -11,9 +11,8 @@ on:
     - cron: "*/5 * * * *"
   issues:
     types: [opened, reopened, labeled, unlabeled, closed]
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
   workflow_dispatch:
     inputs:
       target_incident:
@@ -279,7 +278,7 @@ jobs:
       vars.WOW_24X7_LEGACY_ROUTES_OFF == 'true'
     needs: [select]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: write
       contents: read
@@ -305,10 +304,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$INCIDENT" =~ ^[1-9][0-9]*$ ]] || exit 2
+          provider_kind=direct
+          worker=""
           case "$PROVIDER" in
             openai) worker=wow-v17-chatgpt-engineering-worker.yml ;;
             claude) worker=wow-v17-claude-engineering-worker.yml ;;
-            *) echo "::warning::CODING_PROVIDER_UNAVAILABLE: no authorized provider"; exit 0 ;;
+            *) provider_kind=delegated ;;
           esac
           # Reuse protected main only, and never dispatch after source drift.
           main_head=$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
@@ -356,25 +357,250 @@ jobs:
             echo "::notice::WORKER_ATTEMPT_ALREADY_ADMITTED: $INCIDENT"; exit 0;
           fi
           prior_ids=$(jq -c '[.[].databaseId]' <<< "$fresh_rows")
-          # The current provider worker still independently owns all execution
-          # guards, quotas and remote-writer reconciliation.
-          gh workflow run "$worker" -R "$GITHUB_REPOSITORY" \
-            --ref main -f target_incident="$INCIDENT" -f lease_group=GLOBAL
-          # Keep the mutex until the new run is actually visible in GitHub.
-          # Unseen dispatch is a typed failure, never evidence of success.
-          for observation in 1 2 3 4 5 6; do
+          if [ "$provider_kind" = "direct" ]; then
+            # The current provider worker still independently owns all execution
+            # guards, quotas and remote-writer reconciliation.
+            gh workflow run "$worker" -R "$GITHUB_REPOSITORY" \
+              --ref main -f target_incident="$INCIDENT" -f lease_group=GLOBAL
+            # Keep the mutex until the new run is actually visible in GitHub.
+            # Unseen dispatch is a typed failure, never evidence of success.
+            for observation in 1 2 3 4 5 6; do
+              sleep 2
+              python artifacts/wow-engine/v17/engineering_intake_api.py \
+                --worker "$worker" --runs "$RUNNER_TEMP/observed-runs.json"
+              observed=$(cat "$RUNNER_TEMP/observed-runs.json")
+              observed_new=$(jq --argjson prior "$prior_ids" --arg n "$INCIDENT" \
+                '[.[] | . as $run | select(($prior | index($run.databaseId)) == null) | select(($run.displayTitle // "") | test("(^|\\s)incident=" + $n + "(\\s|$)"))] | length' <<< "$observed")
+              if [ "$observed_new" -eq 1 ]; then
+                echo "Observed one new $worker run for issue #$INCIDENT; production repair remains unverified." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              if [ "$observed_new" -gt 1 ]; then
+                echo "::error::DUPLICATE_DISPATCH_OBSERVED"; exit 2;
+              fi
+            done
+            echo "::error::DISPATCH_NOT_OBSERVED"; exit 2
+          fi
+          # Configured provider has no direct worker path. Reconcile the selected
+          # incident through the existing authorized provider controller before
+          # any worker is admitted; never change provider settings or bypass it.
+          echo "::notice::CODING_PROVIDER_DELEGATED:${PROVIDER:-UNSET}"
+          receipt_file="$RUNNER_TEMP/24x7-dispatch-receipt.json"
+          write_dispatch_receipt() {
+            local status="$1" code="$2" action="$3" provider="$4" reason="$5"
+            local route_target="$6" dispatcher_id="$7" worker_id="$8" worker_wf="$9"
+            jq -n --arg status "$status" --arg code "$code" --arg action "$action" \
+              --arg provider "$provider" --arg reason "$reason" \
+              --arg configured "${PROVIDER:-UNSET}" --argjson selected "$INCIDENT" \
+              --arg route_target "$route_target" --arg dispatcher_id "$dispatcher_id" \
+              --arg worker_id "$worker_id" --arg worker_wf "$worker_wf" \
+              --argjson now "$(date -u +%s)" '
+              {
+                status: $status,
+                code: $code,
+                action: $action,
+                provider: $provider,
+                reason: $reason,
+                configured_provider: $configured,
+                selected_incident: $selected,
+                route_target_incident: (if $route_target == "" then null else ($route_target | tonumber? // null) end),
+                dispatcher_run_id: (if $dispatcher_id == "" then null else ($dispatcher_id | tonumber? // null) end),
+                worker_run_id: (if $worker_id == "" then null else ($worker_id | tonumber? // null) end),
+                worker_workflow: (if $worker_wf == "" then null else $worker_wf end),
+                can_execute: false,
+                terminal_authority: "V17_TERMINAL_REDUCER",
+                production_verified: false,
+                recorded_at_epoch: $now
+              }' > "$receipt_file"
+          }
+          no_worker_receipt() {
+            local code="$1" action="$2" provider="$3" reason="$4" dispatcher_id="$5"
+            write_dispatch_receipt "NO_WORKER_ADMITTED" "$code" "$action" "$provider" "$reason" "" "$dispatcher_id" "" ""
+            echo "::notice::NO_WORKER_ADMITTED:${action}:${reason}"
+            {
+              echo "## 24x7 provider reconciliation — no admitted worker"
+              echo "- Selected incident: #$INCIDENT"
+              echo "- Configured provider: ${PROVIDER:-UNSET}"
+              echo "- Action: $action"
+              echo "- Provider: $provider"
+              echo "- Reason: $reason"
+              echo "- Dispatcher run: ${dispatcher_id:-none}"
+              echo "- Receipt: status=NO_WORKER_ADMITTED; can_execute=false; terminal_authority=V17_TERMINAL_REDUCER"
+              echo "- No provider setting changed, no extra worker launched, no bypass."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          if ! dispatcher_listing=$(gh run list --repo "$GITHUB_REPOSITORY" \
+              --workflow wow-v17-engineering-provider-dispatcher.yml --limit 20 \
+              --json databaseId,status,conclusion,event,createdAt 2>/dev/null) \
+              || ! jq -e 'type == "array" and length <= 20
+                and all(.[]; (.databaseId | type) == "number" and .databaseId > 0
+                  and .databaseId == (.databaseId | floor)
+                  and (.status | type) == "string"
+                  and (.event | type) == "string")' <<< "$dispatcher_listing" >/dev/null 2>&1; then
+            echo "::error::PROVIDER_DISPATCHER_LIST_UNVERIFIED"; exit 2
+          fi
+          active_dispatcher=$(jq -c '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")] | sort_by(.databaseId) | last // empty' <<< "$dispatcher_listing")
+          if [ -n "$active_dispatcher" ]; then
+            active_id=$(jq -r '.databaseId' <<< "$active_dispatcher")
+            no_worker_receipt "PROVIDER_DISPATCHER_ALREADY_ACTIVE" "NO_ACTION" "none" "AUTHORIZED_PROVIDER_CONTROLLER_ACTIVE" "$active_id"
+          fi
+          now_epoch=$(date -u +%s)
+          recent_manual=$(jq -c --argjson now "$now_epoch" '
+            [.[] | select(.event == "workflow_dispatch")
+              | select(((.createdAt // "") | fromdateiso8601? // 0) >= ($now - 600))]
+            | sort_by(.databaseId) | last // empty' <<< "$dispatcher_listing")
+          if [ -n "$recent_manual" ]; then
+            recent_id=$(jq -r '.databaseId' <<< "$recent_manual")
+            no_worker_receipt "RECENT_PROVIDER_RECONCILE" "NO_ACTION" "none" "PROVIDER_CONTROLLER_RAN_WITHIN_10_MINUTES" "$recent_id"
+          fi
+          dispatcher_prior_ids=$(jq -c '[.[].databaseId]' <<< "$dispatcher_listing")
+          gh workflow run wow-v17-engineering-provider-dispatcher.yml \
+            --repo "$GITHUB_REPOSITORY" --ref main \
+            -f force_provider=auto \
+            -f reason="WOW_24X7_PROVIDER_RECONCILE:${PROVIDER:-UNSET}"
+          dispatcher_run_id=""
+          for observation in 1 2 3 4 5 6 7 8 9 10; do
             sleep 2
-            python artifacts/wow-engine/v17/engineering_intake_api.py \
-              --worker "$worker" --runs "$RUNNER_TEMP/observed-runs.json"
-            observed=$(cat "$RUNNER_TEMP/observed-runs.json")
-            observed_new=$(jq --argjson prior "$prior_ids" --arg n "$INCIDENT" \
-              '[.[] | . as $run | select(($prior | index($run.databaseId)) == null) | select(($run.displayTitle // "") | test("(^|\\s)incident=" + $n + "(\\s|$)"))] | length' <<< "$observed")
-            if [ "$observed_new" -eq 1 ]; then
-              echo "Observed one new $worker run for issue #$INCIDENT; production repair remains unverified." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+            if ! listing=$(gh run list --repo "$GITHUB_REPOSITORY" \
+                --workflow wow-v17-engineering-provider-dispatcher.yml --limit 20 \
+                --json databaseId,status,conclusion,event,createdAt 2>/dev/null) \
+                || ! jq -e 'type == "array" and length <= 20
+                  and all(.[]; (.databaseId | type) == "number" and .databaseId > 0
+                    and .databaseId == (.databaseId | floor))' <<< "$listing" >/dev/null 2>&1; then
+              continue
             fi
-            if [ "$observed_new" -gt 1 ]; then
-              echo "::error::DUPLICATE_DISPATCH_OBSERVED"; exit 2;
+            new_dispatchers=$(jq --argjson prior "$dispatcher_prior_ids" \
+              '[.[] | . as $run | select(($prior | index($run.databaseId)) == null)]' <<< "$listing")
+            new_count=$(jq 'length' <<< "$new_dispatchers")
+            if [ "$new_count" -eq 1 ]; then
+              dispatcher_run_id=$(jq -r '.[0].databaseId' <<< "$new_dispatchers")
+              break
+            fi
+            if [ "$new_count" -gt 1 ]; then
+              echo "::error::DUPLICATE_DISPATCH_OBSERVED"; exit 2
             fi
           done
-          echo "::error::DISPATCH_NOT_OBSERVED"; exit 2
+          if ! [[ "$dispatcher_run_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::DISPATCH_NOT_OBSERVED"; exit 2
+          fi
+          if ! dispatcher_attempt=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$dispatcher_run_id" \
+              --jq '.run_attempt' 2>/dev/null) \
+              || ! [[ "$dispatcher_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::PROVIDER_DISPATCH_ATTEMPT_UNVERIFIED"; exit 2
+          fi
+          # Wait only for provider-control (which owns routing and worker launch),
+          # not independent-provider, so the writer mutex cannot deadlock it.
+          control_status=""
+          control_conclusion=""
+          for attempt in $(seq 1 90); do
+            if jobs_payload=$(gh api \
+                "repos/$GITHUB_REPOSITORY/actions/runs/$dispatcher_run_id/attempts/$dispatcher_attempt/jobs?per_page=100" 2>/dev/null) \
+                && jq -e '.total_count | type == "number"' <<< "$jobs_payload" >/dev/null 2>&1; then
+              control_row=$(jq -c '[.jobs[]? | select(.name == "WOW V17 engineering provider control plane")] | if length == 1 then .[0] else empty end' <<< "$jobs_payload")
+              if [ -n "$control_row" ]; then
+                control_status=$(jq -r '.status // ""' <<< "$control_row")
+                control_conclusion=$(jq -r '.conclusion // ""' <<< "$control_row")
+                if [ "$control_status" = "completed" ]; then
+                  break
+                fi
+              fi
+            fi
+            sleep 5
+          done
+          if [ "$control_status" != "completed" ]; then
+            echo "::error::PROVIDER_ROUTE_NOT_COMPLETED"; exit 2
+          fi
+          if [ "$control_conclusion" != "success" ]; then
+            echo "::error::PROVIDER_ROUTE_FAILED:$control_conclusion"; exit 2
+          fi
+          artifact_dir="$RUNNER_TEMP/provider-route-artifact"
+          rm -rf "$artifact_dir"
+          mkdir -p "$artifact_dir"
+          artifact_name="wow-v17-engineering-provider-receipt-${dispatcher_run_id}-${dispatcher_attempt}"
+          if ! gh run download "$dispatcher_run_id" --repo "$GITHUB_REPOSITORY" \
+              -n "$artifact_name" -D "$artifact_dir" 2>/dev/null; then
+            echo "::error::PROVIDER_ROUTE_ARTIFACT_MISSING"; exit 2
+          fi
+          receipt_path=$(find "$artifact_dir" -type f -name provider-route.json -print -quit)
+          if [ -z "$receipt_path" ] || [ ! -f "$receipt_path" ] \
+              || ! jq -e '
+                type == "object"
+                and (.action == "DISPATCH" or .action == "SURVIVAL" or .action == "NO_ACTION")
+                and (.provider | type == "string" and length > 0)
+                and (.reason | type == "string" and length > 0)
+                and .can_execute == false
+                and .terminal_authority == "V17_TERMINAL_REDUCER"
+                and (.secondary_decision | type == "string" and length > 0)
+                and (.secondary_evidence == null or (.secondary_evidence | type == "object"))
+              ' "$receipt_path" >/dev/null 2>&1; then
+            echo "::error::PROVIDER_ROUTE_RECEIPT_INVALID"; exit 2
+          fi
+          route_action=$(jq -r '.action' "$receipt_path")
+          route_provider=$(jq -r '.provider' "$receipt_path")
+          route_reason=$(jq -r '.reason' "$receipt_path")
+          route_target=$(jq -r '.target_incident // ""' "$receipt_path")
+          if [ "$route_action" != "DISPATCH" ]; then
+            no_worker_receipt "NO_APPROVED_PROVIDER_USABLE" "$route_action" "$route_provider" "$route_reason" "$dispatcher_run_id"
+          fi
+          case "$route_provider" in
+            openai) worker=wow-v17-chatgpt-engineering-worker.yml ;;
+            anthropic) worker=wow-v17-claude-engineering-worker.yml ;;
+            gemini) worker=wow-v17-gemini-engineering-worker.yml ;;
+            *)
+              no_worker_receipt "UNSUPPORTED_PROVIDER" "DISPATCH" "$route_provider" "ROUTE_PROVIDER_NOT_WORKER_CAPABLE" "$dispatcher_run_id"
+              ;;
+          esac
+          if ! [[ "$route_target" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::PROVIDER_ROUTE_TARGET_INVALID"; exit 2
+          fi
+          observed_worker=0
+          worker_run_id=""
+          for observation in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 2
+            if ! observed=$(gh run list --repo "$GITHUB_REPOSITORY" \
+                --workflow "$worker" --limit 30 \
+                --json databaseId,displayTitle,status,conclusion,createdAt 2>/dev/null) \
+                || ! jq -e 'type == "array" and length <= 30
+                  and all(.[]; (.databaseId | type) == "number" and .databaseId > 0
+                    and .databaseId == (.databaseId | floor))' <<< "$observed" >/dev/null 2>&1; then
+              continue
+            fi
+            observed_new=$(jq --argjson prior "$prior_ids" --arg n "$route_target" '
+              [.[] | . as $run
+                | select(($prior | index($run.databaseId)) == null)
+                | select((($run.displayTitle // "") | match("(^|[[:space:]])incident=" + $n + "([[:space:]]|$)")) != null)] | length' <<< "$observed")
+            if [ "$observed_new" -eq 1 ]; then
+              worker_run_id=$(jq --argjson prior "$prior_ids" --arg n "$route_target" -r '
+                [.[] | . as $run
+                  | select(($prior | index($run.databaseId)) == null)
+                  | select((($run.displayTitle // "") | match("(^|[[:space:]])incident=" + $n + "([[:space:]]|$)")) != null)] | .[0].databaseId' <<< "$observed")
+              observed_worker=1
+              break
+            fi
+            if [ "$observed_new" -gt 1 ]; then
+              echo "::error::DUPLICATE_DISPATCH_OBSERVED"; exit 2
+            fi
+          done
+          if [ "$observed_worker" -ne 1 ]; then
+            echo "::error::DISPATCH_NOT_OBSERVED"; exit 2
+          fi
+          write_dispatch_receipt "WORKER_ADMITTED" "ONE_ADMITTED_WORKER_OBSERVED" "DISPATCH" "$route_provider" "$route_reason" "$route_target" "$dispatcher_run_id" "$worker_run_id" "$worker"
+          {
+            echo "## 24x7 provider reconciliation — one admitted worker observed"
+            echo "- Selected incident: #$INCIDENT (configured provider: ${PROVIDER:-UNSET})"
+            echo "- Authorized route: $route_action $route_provider; target #$route_target"
+            echo "- Dispatcher run: $dispatcher_run_id; worker run: $worker_run_id ($worker)"
+            echo "- Receipt: status=WORKER_ADMITTED; can_execute=false; terminal_authority=V17_TERMINAL_REDUCER"
+            echo "- Production repair remains unverified; no provider setting change or bypass."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::ONE_ADMITTED_WORKER_OBSERVED:${worker_run_id}:${route_provider}:incident=${route_target}"
+      - name: Upload 24x7 dispatch reconciliation receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wow-24x7-dispatch-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/24x7-dispatch-receipt.json
+          if-no-files-found: warn
+          retention-days: 14

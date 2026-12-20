@@ -153,14 +153,11 @@ def test_manual_recovery_does_not_create_other_controller_or_approval():
     assert workflow.count("  adopt-reviewed-owner-source:") == 1
     assert workflow.count("  adoption-readonly-preflight:") == 1
     # Review capacity is a backpressure boundary, not a permanently stuck queue.
-    # A genuine App replay PR closing wakes the already-existing protected-main
-    # observer, and the 3-WIP cap is still checked again inside the writer.
-    assert "pull_request_target:\n    types: [closed]" in workflow
-    assert "github.event_name != 'pull_request_target'" in workflow
-    assert "github.event.pull_request.user.login == 'wow-engineering[bot]'" in workflow
-    assert "github.event.pull_request.base.ref == 'main'" in workflow
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in workflow
-    assert "startsWith(github.event.pull_request.head.ref, 'wow-engineering/exact-replay-')" in workflow
+    # Merging a genuine App replay PR pushes to protected main and wakes the
+    # existing read-only observer; the 3-WIP cap is rechecked inside the writer.
+    assert "push:\n    branches: [main]" in workflow
+    assert "pull_request_target" not in workflow
+    assert "github.event_name != 'push'" in workflow
     assert "queue: max" in workflow
     assert "gh pr merge" not in workflow
     assert "gh pr review" not in workflow
@@ -170,23 +167,22 @@ def test_manual_recovery_does_not_create_other_controller_or_approval():
 
 
 
-def test_closed_app_review_slot_wakes_only_existing_protected_main_adopter():
+def test_merged_app_review_slot_wakes_only_existing_protected_main_adopter():
     data = yaml.safe_load(WF.read_text(encoding="utf-8"))
     triggers = data.get("on", data.get(True))
-    assert triggers["pull_request_target"] == {"types": ["closed"], "branches": ["main"]}
+    assert triggers["push"] == {"branches": ["main"]}
+    assert "pull_request_target" not in triggers
     assert set(triggers["workflow_dispatch"]["inputs"]) == {"source_pr", "source_sha"}
     jobs = data["jobs"]
-    # The event is not a license to process arbitrary fork PRs or execute their code.
+    # The push is not a license to run untrusted PR code or fan out hold discovery.
     preflight = jobs["adoption-readonly-preflight"]
     admission = preflight["if"]
     assert "github.repository == 'gregoryharper84-ship-it/WOW-Dashboard'" in admission
-    assert "github.event.pull_request.user.login == 'wow-engineering[bot]'" in admission
-    assert "github.event.pull_request.base.ref == 'main'" in admission
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in admission
-    assert "startsWith(github.event.pull_request.head.ref, 'wow-engineering/exact-replay-')" in admission
+    assert "github.event.pull_request" not in admission
+    assert "github.event_name != 'workflow_run'" in admission
     assert preflight["steps"][0]["with"]["ref"] == "main"
     assert preflight["steps"][0]["with"]["persist-credentials"] is False
-    assert "github.event_name != 'pull_request_target'" in jobs["discover"]["if"]
+    assert "github.event_name != 'push'" in jobs["discover"]["if"]
     writer = jobs["adopt-reviewed-owner-source"]
     assert writer["needs"] == "adoption-readonly-preflight"
     assert writer["concurrency"] == {
@@ -205,7 +201,7 @@ def test_auto_repair_discover_expression_stays_balanced():
     data = yaml.safe_load(WF.read_text(encoding="utf-8"))
     condition = data["jobs"]["discover"]["if"]
     assert condition.count("(") == condition.count(")")
-    assert "github.event_name != 'pull_request_target'" in condition
+    assert "github.event_name != 'push'" in condition
     assert "github.event.workflow_run.conclusion == 'success'" in condition
     assert "wow-v17-independent-qa-check" in condition
     assert "wow-v17-release-authority-check" in condition

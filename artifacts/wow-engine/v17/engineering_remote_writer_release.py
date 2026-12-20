@@ -229,7 +229,10 @@ def append_terminal_release(api, *, cursor_token: str, run_id: int,
             ))):
         raise ReleaseBlocked("REMOTE_RELEASE_ORIGINAL_RESERVATION_UNVERIFIED")
     try:
-        assert_no_local_writer(comments)
+        assert_no_local_writer(
+            comments, get_run=lambda rid: api.request(
+                f"/repos/{REPOSITORY}/actions/runs/{rid}"),
+        )
     except ProviderUnavailable:
         raise ReleaseBlocked("REMOTE_RELEASE_CONCURRENT_WRITER") from None
 
