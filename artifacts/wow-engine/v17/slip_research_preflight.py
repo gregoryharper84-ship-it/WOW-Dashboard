@@ -549,6 +549,8 @@ def _nfl_first_half_blockers(
           or abs(sum(float(scripts[k]) for k in ("leading", "neutral", "trailing")) - 1.0) > 0.02):
         reasons.append("NFL_FIRST_HALF_GAME_SCRIPT_SCENARIOS_UNVERIFIED")
 
+    if not _text(first.get("player_role")) or not _text(first.get("role_source_id")):
+        reasons.append("NFL_FIRST_HALF_PLAYER_ROLE_UNVERIFIED")
     if first.get("quarterback_changed") is True and not _text(first.get("qb_conditioned_distribution_source_id")):
         reasons.append("NFL_FIRST_HALF_QB_CHANGE_CONDITIONING_MISSING")
     if first.get("role_changed") is True and not _text(first.get("role_conditioned_distribution_source_id")):
