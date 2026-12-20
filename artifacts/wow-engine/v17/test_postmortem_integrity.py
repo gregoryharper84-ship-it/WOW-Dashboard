@@ -170,3 +170,50 @@ def test_fantasy_score_retro_requires_explicit_profile_to_be_calibration_eligibl
     result = normalize_leg(leg, run_id=uuid4())
     assert result["settlement_integrity_status"] == "SCORING_PROFILE_UNVERIFIED"
     assert result["calibration_eligible"] is False
+
+
+def test_postmortem_tackle_grade_requires_solo_and_assisted_components():
+    from pydantic import ValidationError
+    from v17.postmortem_engine import PostmortemLegInput
+
+    base = dict(
+        row_key="tackles", position_reference="p", sport="NFL",
+        participant="Linebacker", market="TACKLES_PLUS_ASSISTS", side="MORE",
+        selection="Linebacker MORE 4.5 TACKLES_PLUS_ASSISTS", exact_line=4.5,
+        actual_stat=5, settled_result="WIN", settlement_source="official",
+    )
+    with pytest.raises(ValidationError, match="OFFICIAL_TACKLE_COMPONENTS_REQUIRED"):
+        PostmortemLegInput(**base)
+    leg = PostmortemLegInput(**base, stat_components={"tackles_solo":3,"tackles_assists":2})
+    assert leg.actual_stat == 5
+
+
+def test_postmortem_longest_rush_cannot_use_total_rushing_yards_basis():
+    from pydantic import ValidationError
+    from v17.postmortem_engine import PostmortemLegInput
+
+    with pytest.raises(ValidationError, match="OFFICIAL_LONGEST_RUSH_BASIS_REQUIRED"):
+        PostmortemLegInput(
+            row_key="longest", position_reference="p", sport="NCAAF",
+            participant="Quarterback", market="LONGEST_RUSH", side="LESS",
+            selection="Quarterback LESS 5.5 LONGEST_RUSH", exact_line=5.5,
+            actual_stat=7, settled_result="LOSS", settlement_source="official",
+            stat_components={"rush_attempt_count":1}, stat_basis="RUSHING_YARDS",
+        )
+
+
+def test_postmortem_fantasy_score_profile_calculation_is_exact():
+    from v17.postmortem_engine import PostmortemLegInput
+
+    leg = PostmortemLegInput(
+        row_key="fantasy-profile", position_reference="p", sport="NFL",
+        participant="Receiver", market="FANTASY_SCORE", side="LESS",
+        selection="Receiver LESS 20.5 FANTASY_SCORE", exact_line=20.5,
+        actual_stat=17.5, settled_result="LOSS", settlement_source="official",
+        scoring_profile_id="TEST_PPR_V1",
+        scoring_profile={"profile_id":"TEST_PPR_V1","components":{
+            "receptions":1,"receiving_yards":0.1,"receiving_tds":6,
+        }},
+        stat_components={"receptions":5,"receiving_yards":65,"receiving_tds":1},
+    )
+    assert leg.scoring_profile_id == "TEST_PPR_V1"
