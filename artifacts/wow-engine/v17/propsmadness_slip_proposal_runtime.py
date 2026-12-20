@@ -249,8 +249,10 @@ def build_proposals_from_daily_runs(db: Any, *, run_ids: list[str]) -> dict[str,
         result = build_proposals_from_daily_run(db, run_id=run_id)
         if result.get("status") == "HELD" and not result.get("receipt_verified_candidates"):
             held.append({"run_id": run_id, "reasons": ["DAILY_RUN_PROPOSAL_READBACK_HELD"]})
-        candidates.extend(result.get("receipt_verified_candidates") or [])
-        held.extend(result.get("held") or [])
+        run_candidates = result.get("receipt_verified_candidates") or []
+        candidates.extend(run_candidates)
+        verified_ids = {item.get("candidate_id") for item in run_candidates}
+        held.extend(item for item in (result.get("held") or []) if item.get("candidate_id") not in verified_ids)
     aggregate_id = "scope-" + __import__("hashlib").sha256("|".join(run_ids).encode()).hexdigest()[:24]
     result = build_model_slip_proposals(candidates, run_id=aggregate_id)
     result["held"].extend(held)

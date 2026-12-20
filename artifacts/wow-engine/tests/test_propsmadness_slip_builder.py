@@ -65,3 +65,22 @@ def test_duplicate_ids_and_missing_lower_bounds_are_held():
     result = build_model_slip_proposals([one, two, candidate(2)], run_id="run-4")
     assert any("DUPLICATE_CANDIDATE_ID" in x["reasons"] for x in result["held"])
     assert result["probability_fields_unchanged"] is True
+
+
+def test_candidate_remainder_is_explicitly_held_when_card_budget_is_exhausted():
+    rows = [candidate(i) for i in range(1, 25)]
+    result = build_model_slip_proposals(rows, run_id="run-budget", max_cards=1, max_legs=2)
+    assert result["slips"]
+    assert result["qualified_slip_count"] == 1
+    held_ids = {item.get("candidate_id") for item in result["held"]}
+    assert len(held_ids) == 22
+    assert all("NOT_SELECTED_WITHIN_BOUNDED_CARD_BUDGET" in item["reasons"] for item in result["held"])
+
+
+def test_propsmadness_unsupported_sport_remains_held_outside_pm_slips():
+    unsupported = candidate(1)
+    unsupported["sport"] = "NHL"
+    unsupported["propsmadness_supported"] = False
+    result = build_model_slip_proposals([unsupported, candidate(2)], run_id="run-unsupported")
+    assert result["slips"] == []
+    assert any("PROPSMADNESS_UNSUPPORTED_SPORT" in item["reasons"] for item in result["held"])
