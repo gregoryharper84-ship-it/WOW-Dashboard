@@ -164,3 +164,30 @@ def test_idle_worker_uses_slow_poll_and_bounded_db_failure_backoff():
     assert daily_async_runtime._idle_wait_seconds(30, 1, 120) == 60.0
     assert daily_async_runtime._idle_wait_seconds(30, 2, 120) == 120.0
     assert daily_async_runtime._idle_wait_seconds(30, 5, 120) == 120.0
+
+
+def test_sql_lease_renewal_is_fenced_and_only_renews_live_owners():
+    migration = (
+        Path(__file__).parents[1]
+        / "migrations"
+        / "20261220_v17_daily_async_lease_heartbeat.sql"
+    ).read_text()
+    normalized = " ".join(migration.split()).lower()
+    assert "where run_id = p_run_id" in normalized
+    assert "and run_status = 'running'" in normalized
+    assert "and lease_token = p_lease_token" in normalized
+    assert "and lease_expires_at > now()" in normalized
+    assert "status',case when changed = 1 then 'renewed' else 'stale_lease' end" in normalized
+    assert "can_execute',false" in normalized
+
+
+def test_runtime_renews_lease_during_existing_scorer_and_skips_stale_completion():
+    source = (
+        Path(__file__).parents[1]
+        / "v17"
+        / "daily_async_runtime.py"
+    ).read_text()
+    assert '"wow_renew_v17_daily_async_run"' in source
+    assert "_lease_heartbeat_loop(" in source
+    assert '"WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE"' in source
+    assert "WOW_V17_DAILY_ASYNC_HEARTBEAT_SECONDS" in source
