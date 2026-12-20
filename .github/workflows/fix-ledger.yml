@@ -18,10 +18,9 @@ jobs:
           import json, pathlib
           p = pathlib.Path('artifacts/wow-engine/v17/incident-ledger.json')
           raw = p.read_text()
-          try:
-              data = json.loads(raw)
-          except json.JSONDecodeError:
-              data = json.loads('"' + raw + '"')
+          data = json.loads(raw)
+          while isinstance(data, str):
+              data = json.loads(data)
           p.write_text(json.dumps(data, indent=2) + '\n')
           PY
       - name: Commit and push
