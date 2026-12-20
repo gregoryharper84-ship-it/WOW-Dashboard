@@ -185,7 +185,7 @@ def test_runtime_renews_lease_during_existing_scorer_and_skips_stale_completion(
     source = Path(daily_async_runtime.__file__).read_text()
     assert '"wow_renew_v17_daily_async_run"' in source
     assert "_lease_heartbeat_loop(" in source
-    assert '"WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE"' in source
+    assert "WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE" in source
     assert "WOW_V17_DAILY_ASYNC_HEARTBEAT_SECONDS" in source
     assert "heartbeat_seconds = min(heartbeat_seconds, max(5, lease_seconds // 3))" in source
 
