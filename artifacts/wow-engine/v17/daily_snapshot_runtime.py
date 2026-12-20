@@ -56,6 +56,7 @@ from v17.player_availability_gate import (
 from v17.prop_canonical_identity import canonical_event_start_time, canonical_source_snapshot_ids, canonical_sporting_key, canonicalize_prop_manifest
 from v17.team_event_official_publication_guard import evaluate_team_event_official_publication
 from v17.team_event_request_runtime import TeamEventRequest, score_team_event_request
+from v17.propsmadness_slip_proposal_runtime import install_slip_proposal_route
 
 
 class DailySnapshotRequest(BaseModel):
@@ -1605,6 +1606,7 @@ def install_daily_snapshot_route(app: FastAPI, *, auth_dependency: Any, db_clien
     install_v17_detailed_evidence(app, auth_dependency=auth_dependency, market_api=market_api)
     install_prop_forward_cohort_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn, market_api=market_api)
     _install_prop_evidence_acquisition_scheduler(app, db_client_fn=db_client_fn)
+    install_slip_proposal_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn)
     # Additive LLP read-only readback is OFF unless explicitly enabled. It
     # consumes durable Daily row details; it never calls the NFL Pick'em runtime,
     # changes the existing /rows contract, or performs any scoring.
