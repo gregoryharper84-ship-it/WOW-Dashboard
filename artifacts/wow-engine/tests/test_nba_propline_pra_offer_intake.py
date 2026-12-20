@@ -410,11 +410,22 @@ def test_daily_pass_wiring_is_isolated(monkeypatch, caplog):
     assert "status=INTAKE_UNAVAILABLE error_type=ImportError" in caplog.text
     source = inspect.getsource(daily._run_daily_snapshot_impl)
     call = source.index("_run_nba_pra_offer_intake(db, market_api)")
-    # After rows are scored, before the response, and on every pass: the hourly internal
-    # Daily caller sends max_props=0 (team events only), which must not skip the intake.
+    # After rows are scored and before the response. The only exception is an
+    # explicit canonical-only page: intake would mutate its manifest between
+    # fingerprint-bound pages. Legacy prop and hourly MONEYLINE passes must
+    # still intake independently of max_props/lane. Behavioral tests below
+    # and in test_v17_daily_prop_scope.py enforce this distinction.
     assert source.rindex("for row in prop_rows:", 0, call) < call < source.index("response = {")
-    line = source[source.rindex("\n", 0, call) + 1:call]
-    assert line == "    ", repr(line)  # top level of the function body: not under any condition
+    import ast
+    import textwrap
+    function = ast.parse(textwrap.dedent(source)).body[0]
+    guards = [n for n in function.body if isinstance(n, ast.If)
+              and any(isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                      and isinstance(stmt.value.func, ast.Name)
+                      and stmt.value.func.id == "_run_nba_pra_offer_intake" for stmt in n.body)]
+    assert len(guards) == 1
+    assert ast.dump(guards[0].test) == ast.dump(ast.parse("prop_scope is None", mode="eval").body)
+    assert len(guards[0].body) == 1 and not guards[0].orelse
 
 
 def test_daily_pass_without_permit_touches_nothing(monkeypatch):
@@ -652,3 +663,4 @@ def test_malformed_skipped_lineup_preserves_confirmed_handoff(invalid_home):
     assert out["game_outcomes"][1]["identity_hold"] == "LINEUP_TEAMS_INVALID"
     from v17 import prop_universal_forward_evidence as forward
     assert forward._eligible_exact_pra_snapshot(db, out["capture"]["source_snapshot_id"], NOW)
+

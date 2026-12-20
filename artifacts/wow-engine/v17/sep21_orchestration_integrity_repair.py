@@ -78,7 +78,11 @@ def install_daily_current_acquisition_repair() -> bool:
         _heavy_permit: Any = None,
     ) -> dict[str, Any]:
         lanes = set(getattr(req, "lanes", []) or [])
-        force = "PROPS" in lanes and int(getattr(req, "max_props", 0) or 0) > 0
+        # A scoped page consumes the existing canonical manifest only. The
+        # acquisition orchestrator must run separately before scoped paging;
+        # forcing acquisition per page would invalidate the manifest receipt.
+        scoped = getattr(req, "prop_scope", None) is not None
+        force = not scoped and "PROPS" in lanes and int(getattr(req, "max_props", 0) or 0) > 0
         if not force:
             response = original_run(
                 req,
@@ -89,6 +93,9 @@ def install_daily_current_acquisition_repair() -> bool:
             )
             if "PROPS" in lanes and isinstance(response, dict):
                 response["prop_sport_parity"] = prop_sport_parity_summary()
+                if scoped:
+                    response["current_acquisition_required"] = False
+                    response["current_acquisition_attempted"] = False
                 response["can_execute"] = False
             return response
 
