@@ -1559,6 +1559,14 @@ def test_nfl_first_half_td_variants_keep_their_stat_specific_opportunity_gate(st
         red_zone_opportunity_distribution={"p10": 0, "p50": 1, "p90": 3},
         red_zone_opportunity_source_id="synthetic-red-zone",
     )
+    if stat in {"PASSING_TD", "PASSING_TDS"}:
+        first.update(
+            pass_attempt_distribution={"p10": 12, "p50": 18, "p90": 25},
+            pass_attempt_distribution_source_id="synthetic-pass-attempts",
+            pass_yards_per_attempt_distribution={"p10": 5.5, "p50": 7.2, "p90": 9.1},
+            pass_efficiency_source_id="synthetic-pass-efficiency",
+            protection_pressure_scenario_source_id="synthetic-protection-pressure",
+        )
     first.pop(field)
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert blocker in out["cards"][0]["legs"][0]["blockers"]
