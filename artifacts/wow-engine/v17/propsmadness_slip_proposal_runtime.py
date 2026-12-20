@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from fastapi import HTTPException
 
 from .daily_response_contract import DETAIL_PAGE_MAX_LIMIT, read_row_detail_page
@@ -207,17 +209,49 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
             "certification_id": prediction.get("certification_id"),
             "immutable_pregame_receipt": True,
             "model_certified": True,
+            "propsmadness_supported": prediction.get("sport") in {"NFL", "NBA", "WNBA", "MLB"},
             "rank_eligible": True,
             "display_authorized": True,
             "can_execute": False,
         })
     result = build_model_slip_proposals(verified, run_id=run_id)
     result["held"].extend(held)
+    result["receipt_verified_candidates"] = verified
     result["receipt_verified_candidate_count"] = len(verified)
     result["can_execute"] = False
     result["terminal_authority"] = TERMINAL_AUTHORITY
     return result
 
+
+
+class SlipProposalBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_ids: list[str] = Field(min_length=1, max_length=13)
+
+
+def build_proposals_from_daily_runs(db: Any, *, run_ids: list[str]) -> dict[str, Any]:
+    """Aggregate receipt-verified candidates from completed per-sport Daily pages."""
+    if not run_ids or len(run_ids) > 13 or len(set(run_ids)) != len(run_ids):
+        return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_RUN_SET_INVALID"}], "can_execute": False}
+    candidates: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for run_id in run_ids:
+        if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 128:
+            held.append({"run_id": str(run_id)[:128], "reasons": ["DAILY_RUN_ID_INVALID"]})
+            continue
+        result = build_proposals_from_daily_run(db, run_id=run_id)
+        if result.get("status") == "HELD" and not result.get("receipt_verified_candidates"):
+            held.append({"run_id": run_id, "reasons": ["DAILY_RUN_PROPOSAL_READBACK_HELD"]})
+        candidates.extend(result.get("receipt_verified_candidates") or [])
+        held.extend(result.get("held") or [])
+    aggregate_id = "scope-" + __import__("hashlib").sha256("|".join(run_ids).encode()).hexdigest()[:24]
+    result = build_model_slip_proposals(candidates, run_id=aggregate_id)
+    result["held"].extend(held)
+    result["source_run_ids"] = list(run_ids)
+    result["receipt_verified_candidate_count"] = len(candidates)
+    result["can_execute"] = False
+    result["terminal_authority"] = TERMINAL_AUTHORITY
+    return result
 
 def install_slip_proposal_route(app: Any, *, auth_dependency: Any, db_client_fn: Any) -> None:
     path = "/v17/daily-snapshot-run/{run_id}/slip-proposals"
@@ -231,3 +265,11 @@ def install_slip_proposal_route(app: Any, *, auth_dependency: Any, db_client_fn:
         except Exception as exc:
             raise HTTPException(status_code=503, detail={"code": "SLIP_PROPOSAL_READBACK_UNAVAILABLE", "can_execute": False}) from exc
         return build_proposals_from_daily_run(db, run_id=run_id)
+
+    @app.post("/v17/daily-snapshot-run/slip-proposals", dependencies=[auth_dependency], operation_id="buildWowV17DailySlipProposals")
+    def daily_slip_proposals_batch(request: SlipProposalBatchRequest) -> dict[str, Any]:
+        try:
+            db = db_client_fn()
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail={"code": "SLIP_PROPOSAL_READBACK_UNAVAILABLE", "can_execute": False}) from exc
+        return build_proposals_from_daily_runs(db, run_ids=request.run_ids)

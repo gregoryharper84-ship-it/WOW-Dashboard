@@ -70,6 +70,8 @@ def _candidate_leg(row: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
             reasons.append("EVENT_NOT_PREGAME")
     except (TypeError, ValueError):
         reasons.append("EVENT_START_TIME_INVALID")
+    if row.get("propsmadness_supported") is not True:
+        reasons.append("PROPSMADNESS_UNSUPPORTED_SPORT")
     if row.get("rank_eligible") is not True or row.get("display_authorized") is not True:
         reasons.append("MODEL_RANK_OR_DISPLAY_NOT_AUTHORIZED")
     if row.get("can_execute") is not False:

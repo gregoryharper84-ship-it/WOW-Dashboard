@@ -24,6 +24,7 @@ def candidate(i, event=None, lower=0.62):
         "feature_snapshot_hash": "e" * 64,
         "specialist_version": "specialist-v1",
         "certification_id": "cert-1",
+        "propsmadness_supported": True,
     }
 
 
