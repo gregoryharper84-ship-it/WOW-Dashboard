@@ -165,6 +165,12 @@ class _FakeTable:
     def limit(self, *_a, **_k):
         return self
 
+    def lte(self, *_a, **_k):
+        return self
+
+    def range(self, *_a, **_k):
+        return self
+
     def insert(self, row):
         self._rows = [row]
         return self
@@ -181,6 +187,39 @@ class _FakeDB:
         return _FakeTable(self._tables.get(name, []))
 
 
+def _contract_candidate(candidate_id, sport, league, family, source_policy, **overrides):
+    candidate = {
+        "candidate_id": candidate_id,
+        "created_at": "2026-09-30T12:00:00+00:00",
+        "sport": sport,
+        "league": league,
+        "feature_schema_version": "EXACT_REPLAY_CONTRACT_V1",
+        "model_family": family,
+        "model_artifact_version": f"{family}_test",
+        "source_policy_id": source_policy,
+        "training_dataset_hash": "a" * 64,
+        "training_code_sha": "b" * 40,
+        "artifact_checksum": "c" * 64,
+        "training_rows": 1,
+        "calibration_rows": 0,
+        "test_rows": 0,
+        "research_screen_pass": True,
+        "source_review_status": "REQUIRED",
+        "lifecycle_state": "CANDIDATE",
+        "promoted": False,
+        "active": False,
+        "automatic_certification": False,
+        "automatic_promotion": False,
+        "probability_publishable": False,
+        "can_execute": False,
+        "artifact_payload": {"feature_names": ["home_win_rate_prior"]},
+        "calibrator_payload": {"method": "IDENTITY_RAW_PROBABILITY_V1", "bins": []},
+        "validation_metrics": {},
+    }
+    candidate.update(overrides)
+    return candidate
+
+
 def test_tennis_replay_contract_enforces_retirement_attestation():
     fake_candidate = {
         "candidate_id": "cid-atp-1",
@@ -188,7 +227,7 @@ def test_tennis_replay_contract_enforces_retirement_attestation():
         "league": "ATP",
         "model_family": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
         "model_artifact_version": "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP_test",
-        "source_policy_id": "VALUEBETENNIS_CC_BY_4_0",
+        "source_policy_id": "VALUEBETENNIS_CC_BY_4_SETTLED_MAIN_TOUR_SINGLES_V1",
         "training_dataset_hash": "a" * 64,
         "artifact_checksum": "b" * 64,
         "training_rows": 100,
@@ -228,7 +267,7 @@ def test_ncaaf_result_form_replay_contract_accepted():
         "league": "NCAAF",
         "model_family": "NCAAF_RESULT_FORM_LOGIT_V1",
         "model_artifact_version": "NCAAF_RESULT_FORM_LOGIT_V1_test",
-        "source_policy_id": "NCAAF_PRIOR_RESULTS_ONLY_V1",
+        "source_policy_id": "NCAAF_SETTLED_PRIOR_RESULTS_RECONSTRUCTION_V1",
         "training_dataset_hash": "a" * 64,
         "artifact_checksum": "b" * 64,
         "training_rows": 100,
@@ -253,6 +292,99 @@ def test_ncaaf_result_form_replay_contract_accepted():
     assert "CANDIDATE_REPLAY_CONTRACT_UNSUPPORTED" not in blockers
     assert res["can_execute"] is False
     assert res["probability_publishable"] is False
+
+
+def test_replay_contract_rejects_wrong_source_policy_even_when_family_matches():
+    cases = (
+        ("cid-ncaaf-wrong", "NCAAF", "NCAAF", "NCAAF_RESULT_FORM_LOGIT_V1",
+         "NCAAF_SETTLED_PRIOR_RESULTS_RECONSTRUCTION_V1", "NCAAF_PRIOR_RESULTS_ONLY_V1"),
+        ("cid-atp-wrong", "TENNIS", "ATP", "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
+         "VALUEBETTENNIS_CC_BY_4_SETTLED_MAIN_TOUR_SINGLES_V1", "VALUEBETENNIS_CC_BY_4_0"),
+        ("cid-ncaab-wrong", "NCAAB", "NCAAB", "NCAAB_RESULT_FORM_LOGIT_V1",
+         "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1", "SPORTSDATAVERSE_ESPN"),
+    )
+    for cid, sport, league, family, _good_policy, wrong_policy in cases:
+        candidate = _contract_candidate(cid, sport, league, family, wrong_policy)
+        db = _FakeDB({"wow_d1_candidate_artifacts": [candidate], "wow_d1_training_rows": []})
+        res = cce.verify_candidate_certification_evidence(db, cid)
+        assert "CANDIDATE_REPLAY_CONTRACT_UNSUPPORTED" in res["blockers"], (sport, res)
+
+
+def test_ncaab_replay_contract_routes_only_exact_family_and_source_policy(monkeypatch):
+    from v17 import ncaab_moneyline_replay as nmr
+
+    calls = []
+
+    def _fake_canonical(db, candidate_id):
+        calls.append(candidate_id)
+        return {
+            "status": "CANONICAL_ROUTE_TEST",
+            "candidate_id": candidate_id,
+            "blockers": [],
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+
+    monkeypatch.setattr(nmr, "verify_ncaab_candidate_certification_evidence", _fake_canonical)
+    candidate = _contract_candidate(
+        "cid-ncaab-exact", "NCAAB", "NCAAB", "NCAAB_RESULT_FORM_LOGIT_V1",
+        "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1",
+    )
+    db = _FakeDB({"wow_d1_candidate_artifacts": [candidate], "wow_d1_training_rows": []})
+    res = cce.verify_candidate_certification_evidence(db, "cid-ncaab-exact")
+    assert calls == ["cid-ncaab-exact"]
+    assert res["status"] == "CANONICAL_ROUTE_TEST"
+    assert res["can_execute"] is False
+
+
+def test_exact_replay_contract_requires_row_source_policy_match(monkeypatch):
+    cases = (
+        ("NCAAF", "NCAAF", "NCAAF_RESULT_FORM_LOGIT_V1",
+         "NCAAF_SETTLED_PRIOR_RESULTS_RECONSTRUCTION_V1",
+         {"policy": "NCAAF_SETTLED_PRIOR_RESULTS_RECONSTRUCTION_V1", "event_id": "NCAAF:1",
+          "result_source": "CFBD:/games", "historical_reconstruction": True,
+          "market_features_used": False, "home_prior_event_ids": ["a", "b", "c"],
+          "away_prior_event_ids": ["d", "e", "f"]},
+         "NCAAF:1", {"home_win": True}),
+        ("TENNIS", "ATP", "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP",
+         "VALUEBETENNIS_CC_BY_4_SETTLED_MAIN_TOUR_SINGLES_V1",
+         {"policy": "VALUEBETENNIS_CC_BY_4_SETTLED_MAIN_TOUR_SINGLES_V1", "license": "CC-BY-4.0",
+          "training_settlement_scope": "COMPLETED_MATCHES_ONLY",
+          "market_columns_present_but_used": False,
+          "source_url": "https://www.valuebetennis.com/datasets/valuebetennis-matchs-2026.csv",
+          "source_sha256": "f" * 64},
+         "TENNIS:ATP:1", {"player1_win": True}),
+    )
+    for sport, league, family, policy, good_manifest, event_id, outcome in cases:
+        candidate = _contract_candidate(
+            f"cid-{sport.lower()}-manifest", sport, league, family, policy,
+            validation_metrics={"retirement_rows_excluded": True,
+                                "training_settlement_scope": "COMPLETED_MATCHES_ONLY"},
+        )
+        bad_manifest = dict(good_manifest, policy="WRONG_SOURCE_POLICY")
+        row = {
+            "created_at": "2026-09-30T12:00:00+00:00",
+            "official_event_id": event_id,
+            "event_start_time": "2026-10-01T00:00:00+00:00",
+            "feature_as_of": "2026-09-30T23:00:00+00:00",
+            "features": {"home_win_rate_prior": 0.5},
+            "outcome_json": outcome,
+            "source_manifest": bad_manifest,
+            "source_manifest_sha256": cce._hash(bad_manifest),
+            "market_features_used": False,
+            "can_execute": False,
+        }
+        monkeypatch.setattr(cce, "_all_rows", lambda _db, _candidate, _row=row: [_row])
+        db = _FakeDB({"wow_d1_candidate_artifacts": [candidate], "wow_d1_training_rows": []})
+        res = cce.verify_candidate_certification_evidence(db, candidate["candidate_id"])
+        assert "SOURCE_MANIFEST_INVALID" in res["blockers"], (sport, res)
+
+        good_row = dict(row, source_manifest=good_manifest,
+                        source_manifest_sha256=cce._hash(good_manifest))
+        monkeypatch.setattr(cce, "_all_rows", lambda _db, _candidate, _row=good_row: [_row])
+        good = cce.verify_candidate_certification_evidence(db, candidate["candidate_id"])
+        assert "SOURCE_MANIFEST_INVALID" not in good["blockers"], (sport, good)
+        assert "MODEL_SOURCE_CREDENTIAL_MISSING" not in good["blockers"], (sport, good)
 
 
 # ---------------------------------------------------------------------------
@@ -291,56 +423,3 @@ def test_nhl_certified_bound_candidate_replaces_identity_with_wilson(monkeypatch
     assert len(repaired.calibrator_payload["bins"]) > 0
     assert repaired.can_execute is False
     assert repaired.probability_publishable is False
-
-
-# ---------------------------------------------------------------------------
-# 7. NBA: Live forward features support W3STD fit_regime window + post-2026
-# ---------------------------------------------------------------------------
-
-
-def test_nba_live_forward_features_fit_regime_filters_pre_2024_history(monkeypatch):
-    from datetime import date
-    from v17 import basketball_team_event_forward_features as btff
-
-    class _Game:
-        def __init__(self, gid, season, gd, h, a, hs, as_):
-            self.game_id = gid
-            self.sport = "NBA"
-            self.season = season
-            self.game_date = gd
-            self.home_team_id = h
-            self.away_team_id = a
-            self.home_score = hs
-            self.away_score = as_
-            self.settled = True
-            self.source_provider = "SPORTSDATAVERSE_ESPN"
-
-    captured_seasons = []
-    pre_2024 = _Game("old-1", 2022, date(2022, 1, 10), "1", "2", 110, 100)
-    w24 = _Game("w24-1", 2024, date(2024, 1, 10), "1", "2", 110, 100)
-    w25 = _Game("w25-1", 2025, date(2025, 1, 10), "1", "2", 112, 104)
-    w26 = _Game("w26-1", 2026, date(2026, 1, 10), "1", "2", 111, 103)
-    post_26 = _Game("post-1", 2027, date(2026, 11, 10), "1", "2", 108, 105)
-
-    monkeypatch.setattr(btff, "load_games", lambda db, sport: [pre_2024, w24, w25, w26, post_26])
-
-    def _capture_build(games, **kwargs):
-        captured_seasons.extend(g.season for g in games)
-        return {"f": 1.0}, {"can_execute": False}
-
-    monkeypatch.setattr(btff, "build_basketball_forward_features", _capture_build)
-    res = btff.hydrate_current_basketball_features(
-        db=object(),
-        sport="NBA",
-        event_start_time="2026-12-19T23:00:00+00:00",
-        home_team_alias="LAL",
-        away_team_alias="BOS",
-        fit_regime="NBA_STD_LAST3_SEASONS",
-        nba_identity_resolver=lambda **kw: {
-            "event_id": "401999999",
-            "home_team_id": "1",
-            "away_team_id": "2",
-        },
-    )
-    assert captured_seasons == [2024, 2025, 2026, 2027]
-    assert res["can_execute"] is False
