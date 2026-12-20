@@ -60,6 +60,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_FIRST_HALF_INACTIVE_REALLOCATION_MISSING` | NFL first-half research preflight | A material inactive lacks workload reallocation evidence. | No |
 | `NFL_FIRST_HALF_RECEIVING_ROUTE_PARTICIPATION_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half route participation distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_PASS_ATTEMPT_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half pass-attempt distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_PASSING_ROLE_UNVERIFIED` | NFL first-half research preflight | Passing-yard/attempt/TD candidate does not have a source-bound QB player role. | No |
 | `NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half carry distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_TD_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half red-zone opportunity distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_TD_ROLE_UNVERIFIED` | NFL first-half research preflight | First-half touchdown market lacks player role or role provenance. | No |
