@@ -1335,6 +1335,11 @@ def test_nov29_strong_card_claim_applies_nfl_context_hold_to_legs():
 def _nov29_nfl_first_half_context(stat="RECEIVING_YARDS", side="OVER"):
     row = _nov29_nfl_context(stat, side)
     row["market_period"] = "1H"
+    row["market_quote"]["market_period"] = "1H"
+    for evidence_name in ("prop_matchup_evidence", "opportunity_evidence"):
+        evidence = row.get(evidence_name)
+        if isinstance(evidence, dict):
+            evidence["market_period"] = "1H"
     context = row["nfl_opportunity_downside_evidence"]
     context["market_period"] = "1H"
     context["first_half"] = dict(
