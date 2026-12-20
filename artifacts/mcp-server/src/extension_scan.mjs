@@ -84,7 +84,7 @@ export async function transport(path,{method='GET',body,fetchImpl=fetch,env=proc
   if(method==='GET'&&path==='/health')url.pathname='/health';
   else if(method==='POST'&&path==='/v17/daily-snapshot-submit')url.pathname='/v17/daily-snapshot-submit';
   else if(method==='POST'&&path==='/v17/prediction-receipts/lookup')url.pathname='/v17/prediction-receipts/lookup';
-  else if(method==='POST'&&path==='/v17/daily-snapshot-run/slip-proposals')url.pathname='/v17/daily-snapshot-run/slip-proposals';
+  else if(method==='POST'&&path==='/v17/daily-snapshot-slip-proposals')url.pathname='/v17/daily-snapshot-run/slip-proposals';
   else {
     const poll=typeof path==='string'&&path.match(/^\/v17\/daily-snapshot-run\/([A-Za-z0-9_-]{1,128})$/);
     const detail=typeof path==='string'&&path.match(/^\/v17\/daily-snapshot-run\/([A-Za-z0-9_-]{1,128})\/rows\?offset=(0|[1-9]\d*)&limit=([1-9]\d*)$/);

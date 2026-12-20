@@ -266,7 +266,7 @@ def install_slip_proposal_route(app: Any, *, auth_dependency: Any, db_client_fn:
             raise HTTPException(status_code=503, detail={"code": "SLIP_PROPOSAL_READBACK_UNAVAILABLE", "can_execute": False}) from exc
         return build_proposals_from_daily_run(db, run_id=run_id)
 
-    @app.post("/v17/daily-snapshot-run/slip-proposals", dependencies=[auth_dependency], operation_id="buildWowV17DailySlipProposals")
+    @app.post("/v17/daily-snapshot-slip-proposals", dependencies=[auth_dependency], operation_id="buildWowV17DailySlipProposals")
     def daily_slip_proposals_batch(request: SlipProposalBatchRequest) -> dict[str, Any]:
         try:
             db = db_client_fn()

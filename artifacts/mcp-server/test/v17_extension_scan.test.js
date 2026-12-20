@@ -63,13 +63,13 @@ test('uncertified nested Daily outcome remains held even if outer row is complet
 
 test('transport allows only the authenticated bounded slip proposal route',async()=>{
  const env={WOW_V17_BACKEND_URL:'https://backend.example',WOW_ACTION_API_KEY:'synthetic'};
- await transport('/v17/daily-snapshot-run/slip-proposals',{method:'POST',body:{run_ids:['result-1']},env,fetchImpl:async(url,opts)=>{
-  assert.equal(url.href,'https://backend.example/v17/daily-snapshot-run/slip-proposals');
+ await transport('/v17/daily-snapshot-slip-proposals',{method:'POST',body:{run_ids:['result-1']},env,fetchImpl:async(url,opts)=>{
+  assert.equal(url.href,'https://backend.example/v17/daily-snapshot-slip-proposals');
   assert.equal(opts.method,'POST');assert.equal(opts.redirect,'error');
   assert.equal(opts.headers.Authorization,'Bearer synthetic');
   return {ok:true,json:async()=>({can_execute:false,slips:[]})};
  }});
- await assert.rejects(transport('/v17/daily-snapshot-run/slip-proposals',{env,fetchImpl:async()=>assert.fail('GET must not be allowed')}),/NATIVE_ROUTE_NOT_ALLOWED/);
+ await assert.rejects(transport('/v17/daily-snapshot-slip-proposals',{env,fetchImpl:async()=>assert.fail('GET must not be allowed')}),/NATIVE_ROUTE_NOT_ALLOWED/);
 });
 test('transport allows only bounded authenticated Daily row-detail pagination',async()=>{
  const env={WOW_V17_BACKEND_URL:'https://backend.example',WOW_ACTION_API_KEY:'synthetic'};
