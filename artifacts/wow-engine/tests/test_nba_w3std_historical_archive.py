@@ -580,7 +580,7 @@ def test_object_key_and_source_url_follow_storage_contract():
 
 def test_storage_contract_matches_stub_and_fails_closed(monkeypatch):
     for name in ("v17.nba_raw_source_extractor", "v17.nba_raw_source_storage"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+        monkeypatch.setitem(sys.modules, name, None)
     with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
         archive.verify_storage_contract()
     assert exc.value.code == "NBA_HISTORICAL_ARCHIVE_STORAGE_CONTRACT_ABSENT"
@@ -606,7 +606,7 @@ def test_storage_contract_drift_fails_closed(monkeypatch):
 
 def test_apply_fails_closed_without_storage_contract(monkeypatch, synthetic):
     for name in ("v17.nba_raw_source_extractor", "v17.nba_raw_source_storage"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+        monkeypatch.setitem(sys.modules, name, None)
     client = FakeClient()
     _seed_training_rows(client, synthetic["plan"])
     with pytest.raises(archive.NbaHistoricalArchiveError) as exc:
