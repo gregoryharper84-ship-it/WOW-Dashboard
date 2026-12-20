@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import uuid4
@@ -874,6 +875,76 @@ def _prop_handoff_reconciliation(
     }
 
 
+def _canonical_prop_sport_coverage(
+    manifest: list[dict[str, Any]],
+    terminal_rows: list[dict[str, Any]],
+    *,
+    read_complete: bool,
+    requested_limit: int | None,
+) -> dict[str, Any]:
+    """Account for canonical eligible rows, including sports excluded by the cap.
+
+    This is not external market-board discovery or a confidence/optimizer pass.
+    It adds coverage evidence without modifying model selection or any terminal.
+    """
+    def sport_of(row: dict[str, Any]) -> str:
+        return str(row.get("sport") or "UNKNOWN").upper().strip() or "UNKNOWN"
+
+    def key(row: dict[str, Any]) -> tuple[str, str]:
+        return sport_of(row), str(row.get("source_snapshot_id") or "")
+
+    manifest_keys = Counter(key(row) for row in manifest)
+    terminal_keys = Counter(key(row.get("identity") or {}) for row in terminal_rows)
+    identity_balanced = (
+        all(sport != "UNKNOWN" and snapshot and count == 1
+            for (sport, snapshot), count in manifest_keys.items())
+        and all(count == 1 and manifest_keys.get(identity) == 1
+                for identity, count in terminal_keys.items())
+    )
+    sports = sorted({sport for sport, _ in manifest_keys} | {sport for sport, _ in terminal_keys})
+    by_sport = {}
+    for sport in sports:
+        eligible = sum(count for (s, _), count in manifest_keys.items() if s == sport)
+        scored = [row for row in terminal_rows if sport_of(row.get("identity") or {}) == sport]
+        counts = _reconcile(scored)
+        by_sport[sport] = {
+            "eligible_rows": eligible,
+            "scored_rows": len(scored),
+            "unscored_rows": max(eligible - len(scored), 0),
+            "completed_rows": counts["rows_completed"],
+            "held_rows": counts["rows_held"],
+            "rejected_rows": counts["rows_rejected"],
+            "balanced": counts["balanced"] and len(scored) <= eligible,
+        }
+    # Verify that the actual terminal identities equal the bounded selection.
+    # A missing selected row is an accounting fault, not an ordinary cap hold.
+    selected_keys = Counter(key(row) for row in manifest[:requested_limit])
+    selection_balanced = selected_keys == terminal_keys
+    balanced = (
+        read_complete is True and identity_balanced and selection_balanced
+        and all(entry["balanced"] for entry in by_sport.values())
+    )
+    unscored = sum(entry["unscored_rows"] for entry in by_sport.values())
+    return {
+        "scope": "CANONICAL_ELIGIBLE_PROP_MANIFEST",
+        "status": (
+            "INCOMPLETE_ACCOUNTING" if not balanced
+            else "PARTIAL_ROW_LIMIT" if unscored
+            else "CANONICAL_ELIGIBLE_ROWS_ACCOUNTED"
+        ),
+        "requested_global_row_limit": requested_limit,
+        "eligible_rows": len(manifest),
+        "scored_rows": len(terminal_rows),
+        "unscored_rows": unscored,
+        "balanced": balanced,
+        "identity_balanced": identity_balanced,
+        "selection_balanced": selection_balanced,
+        "full_board_claim_allowed": False,
+        "by_sport": by_sport,
+        "can_execute": False,
+    }
+
+
 def _lane_reconciliation(
     rows: list[dict[str, Any]],
     lane: str,
@@ -882,6 +953,7 @@ def _lane_reconciliation(
     canonical_manifest: list[dict[str, Any]] | None = None,
     requested_limit: int | None = None,
     exclusions: list[dict[str, Any]] | None = None,
+    canonical_read_complete: bool = False,
 ) -> dict[str, Any]:
     blockers = blockers or []
     lane_rows = [row for row in rows if row.get("lane") == lane]
@@ -927,6 +999,10 @@ def _lane_reconciliation(
     result["scoring_run_status"] = _compute_scoring_run_status(lane_rows, lane_progression)
     result["stage_progression"] = lane_progression
     if lane == "PROPS":
+        result["canonical_sport_coverage"] = _canonical_prop_sport_coverage(
+            canonical_manifest or [], lane_rows,
+            read_complete=canonical_read_complete, requested_limit=requested_limit,
+        )
         result["handoff_reconciliation"] = _prop_handoff_reconciliation(
             acquisition=acquisition,
             canonical_manifest=canonical_manifest or [],
@@ -1462,6 +1538,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             prop_manifest if lane == "PROPS" else None,
             requested_limit=requested_limits.get(lane),
             exclusions=prop_exclusions if lane == "PROPS" else None,
+            canonical_read_complete=bool(prop_candidate_accounting and prop_candidate_accounting.get("balanced") is True),
         )
         for lane in requested_lanes
     }
