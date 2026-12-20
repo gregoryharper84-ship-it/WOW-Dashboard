@@ -264,3 +264,90 @@ def test_w3std_forward_capture_requires_a_persisted_candidate_binding(monkeypatc
     assert forward_shadow._require_candidate_binding(
         object(), "NBA_TEAM_EVENT_LOGISTIC_V1_20261124T133404Z"
     ) is None
+
+
+_W3STD_VERSION = "NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_20261215T133315Z"
+
+
+def test_w3std_empty_schedule_capture_is_a_completed_noop(monkeypatch):
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(
+        forward_shadow,
+        "load_candidate",
+        lambda _db: {
+            "model_artifact_version": _W3STD_VERSION,
+            "capability_status": "SHADOW",
+        },
+    )
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    result = forward_shadow.capture(
+        object(),
+        schedule_rows_fn=lambda _year: [],
+        clock=lambda: now,
+    )
+    assert result["status"] == "COMPLETED"
+    assert result["events_in_window"] == 0
+    assert result["rows_scored"] == 0
+    assert result["rows_inserted"] == 0
+
+    # A nonempty capture still fails closed when the fitted seasons are absent.
+    event = {
+        "official_event_id": "espn-1",
+        "event_game_date": date(2026, 12, 21),
+        "event_start_time_utc": datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc),
+        "home_team_id": "home",
+        "away_team_id": "away",
+        "source_snapshot_id": "snap",
+        "source_observed_at": now,
+    }
+    with pytest.raises(forward_shadow.NBACandidateForwardShadowError) as caught:
+        forward_shadow.build_capture_rows(
+            {"model_artifact_version": _W3STD_VERSION},
+            [event],
+            [],
+            knowledge_cutoff=now,
+            verified_window=[
+                _training_game("s24", 2024, date(2024, 1, 1), "h", "a", 100, 90),
+            ],
+        )
+    assert caught.value.code == "NBA_FIT_CORPUS_SEASON_ABSENT"
+
+
+def _window_corpus():
+    games = [
+        _training_game("s24", 2024, date(2024, 1, 1), "h", "a", 100, 90),
+        _training_game("s25", 2025, date(2025, 1, 1), "h", "a", 101, 90),
+        _training_game("s26", 2026, date(2026, 1, 1), "h", "a", 102, 90),
+        _training_game("current", 2027, date(2026, 11, 1), "h", "a", 103, 90),
+    ]
+    raw = [_db_game(game) for game in games]
+    return games, raw, _persisted_feature_rows(games)
+
+
+def test_w3std_capture_rejects_a_window_game_written_after_the_binding_read():
+    from datetime import datetime, timezone
+
+    games, raw, features = _window_corpus()
+    window_raw = [row for row in raw if row["season"] in {2024, 2025, 2026}]
+    dataset_hash = replay.fit_window_dataset_sha256(window_raw)
+    assert dataset_hash
+    db = _DB(raw, features)
+    stored = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    cutoff = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    settled = [(game, stored) for game in games]
+    candidate = {
+        "model_artifact_version": _W3STD_VERSION,
+        "training_dataset_hash": dataset_hash,
+    }
+
+    verified = forward_shadow._verified_window_for_capture(db, candidate, settled, cutoff)
+    assert [game.game_id for game in verified] == ["s24", "s25", "s26"]
+
+    extra = _training_game("late-window", 2026, date(2026, 3, 1), "h", "a", 110, 90)
+    with pytest.raises(forward_shadow.NBACandidateForwardShadowError) as caught:
+        forward_shadow._verified_window_for_capture(
+            db, candidate, settled + [(extra, stored)], cutoff
+        )
+    assert caught.value.code == "CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH"
+    assert caught.value.typed_failure == "MODEL_INPUTS_INSUFFICIENT"
