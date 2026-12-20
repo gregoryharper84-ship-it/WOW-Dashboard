@@ -501,7 +501,9 @@ def _nfl_first_half_blockers(
     seen = _time(first.get("observed_at_utc"))
     identity_fields = ("sport", "official_event_id", "official_player_id",
                        "stat_type", "side", "market_period", "settlement_basis")
+    parent_seen = _time(context.get("observed_at_utc"))
     if (seen is None or seen > as_of or seen >= start
+            or (parent_seen is not None and seen < parent_seen)
             or any(not _text(leg.get(k)) or not _text(first.get(k)) for k in identity_fields)
             or any(_text(first.get(k)).upper() != _text(leg.get(k)).upper()
                    for k in identity_fields)
@@ -510,6 +512,12 @@ def _nfl_first_half_blockers(
             or not _text(first.get("source_receipt_id"))):
         return ["NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
     reasons: list[str] = []
+    if (_text(first.get("player_role")) and _text(context.get("player_role"))
+            and _text(first.get("player_role")).upper() != _text(context.get("player_role")).upper()):
+        reasons.append("NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH")
+    if (_text(first.get("starting_qb_id")) and _text(context.get("starting_qb_id"))
+            and _text(first.get("starting_qb_id")) != _text(context.get("starting_qb_id"))):
+        reasons.append("NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH")
     news = leg.get("news_evidence")
     if isinstance(news, Mapping) and news.get("material_change") is True:
         reviewed = _time(news.get("last_reviewed_at_utc"))
