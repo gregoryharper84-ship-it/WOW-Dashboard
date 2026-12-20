@@ -1,0 +1,20 @@
+# WOW V17 First-Half Prop Intelligence
+
+status=RESEARCH_ONLY
+probability_authority=CONTROLLING_SPECIALIST_ONLY
+terminal_authority=V17_TERMINAL_REDUCER
+can_execute=false
+
+Run v17.first_half_prop_intelligence.evaluate_first_half_candidate for every NFL first-half candidate after exact-line canonicalization and before ranking.
+
+Require exact event/player/market identity, line, direction and 1H period; immutable pregame timestamp; exact current offer and timestamp; confirmed starting QB identity/status; player availability and current role; expected first-half exposure; first-half opportunity distribution; and game-script scenarios.
+
+Passing markets require first-half pass-attempt scenarios and QB-conditioned distribution. Receiving markets require route participation and QB-conditioned route/target/catch distributions. Rushing markets require verified backfield role, carry scenarios, designed QB runs/scrambles where relevant, and workload reallocation evidence for material inactive teammates. Composite markets require a governed joint distribution.
+
+Hard HOLD on live/started/final rows, postgame feature leakage, QB change without conditioned distribution, role change without conditioned distribution, inactive without workload reallocation evidence, missing exact offer, stale offer, unknown player status, or missing first-half distribution.
+
+A comparable first-half sample below eight is a warning. L10 hit rate, matchup grade, sportsbook price, research score and evidence completeness are descriptive only and must never be converted into WOW probability.
+
+Postgame outcomes belong in a separate settlement/retro dataset after exact event, period, market, player, line and official result reconciliation. Never backfill pregame receipts or leak postgame values into pregame scoring.
+
+No fitted specialist, calibration, lower-bound, certification, publication, terminal or execution changes. Missing evidence remains typed HOLD. can_execute=false.
