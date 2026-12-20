@@ -90,7 +90,7 @@ export async function transport(path,{method='GET',body,fetchImpl=fetch,env=proc
     if(poll)url.pathname='/v17/daily-snapshot-run/'+poll[1];
     else{
       const offset=Number(detail[2]),limit=Number(detail[3]);
-      if(!Number.isSafeInteger(offset)||offset>10000||!Number.isSafeInteger(limit)||limit>100)throw Error('NATIVE_ROUTE_NOT_ALLOWED');
+      if(!Number.isSafeInteger(offset)||offset>10000||!Number.isSafeInteger(limit)||limit>25)throw Error('NATIVE_ROUTE_NOT_ALLOWED');
       url.pathname='/v17/daily-snapshot-run/'+detail[1]+'/rows';
       url.searchParams.set('offset',String(offset));url.searchParams.set('limit',String(limit));
     }
@@ -127,7 +127,7 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
       const detailedRows=[];let offset=0,pages=0;
       while(detailedRows.length<retrieval.rows_available){
         if(++pages>20)throw Error('NATIVE_DAILY_ROW_DETAIL_PAGE_LIMIT');
-        const page=await native('/v17/daily-snapshot-run/'+r.result_run_id+'/rows?offset='+offset+'&limit=100');
+        const page=await native('/v17/daily-snapshot-run/'+r.result_run_id+'/rows?offset='+offset+'&limit=25');
         if(page.run_id!==r.result_run_id||page.status!=='OK'||!Array.isArray(page.rows)||page.rows.length===0)throw Error('NATIVE_DAILY_ROW_DETAIL_RETRIEVAL_FAILED');
         for(const item of page.rows){
           if(item.run_id!==r.result_run_id||item.row_index!==detailedRows.length||!item.detail||typeof item.detail!=='object'||item.detail.lane!==item.lane||item.detail.row_status!==item.row_status)throw Error('NATIVE_DAILY_ROW_DETAIL_IDENTITY_MISMATCH');
