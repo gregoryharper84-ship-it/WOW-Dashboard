@@ -475,6 +475,89 @@ def _nfl_opportunity_downside_blockers(
     return reasons
 
 
+
+def _nfl_first_half_blockers(
+    leg: Mapping[str, Any], as_of: datetime, start: datetime,
+) -> list[str]:
+    """Validate first-half-only opportunity evidence; shape checks are not authentication."""
+    if _text(leg.get("sport")).upper() != "NFL":
+        return []
+    period = _text(leg.get("market_period")).upper().replace(" ", "_")
+    if period not in {"1H", "FIRST_HALF", "1ST_HALF"}:
+        return []
+    stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
+    receiving = stat in {"RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS"}
+    rushing = stat in {"RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS"}
+    if not (receiving or rushing):
+        return []
+    context = leg.get("nfl_opportunity_downside_evidence")
+    first = context.get("first_half") if isinstance(context, Mapping) else None
+    if not isinstance(first, Mapping):
+        return ["NFL_FIRST_HALF_OPPORTUNITY_EVIDENCE_MISSING"]
+    seen = _time(first.get("observed_at_utc"))
+    identity_fields = ("sport", "official_event_id", "official_player_id",
+                       "stat_type", "side", "market_period", "settlement_basis")
+    if (seen is None or seen > as_of or seen >= start
+            or any(not _text(leg.get(k)) or not _text(first.get(k)) for k in identity_fields)
+            or any(_text(first.get(k)).upper() != _text(leg.get(k)).upper()
+                   for k in identity_fields)
+            or _number(first.get("exact_line")) is None
+            or _line_key(first.get("exact_line")) != _line_key(leg.get("exact_line"))
+            or not _text(first.get("source_receipt_id"))):
+        return ["NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
+    reasons: list[str] = []
+    exposure, opportunity, scripts = (first.get("expected_exposure_distribution"),
+                                      first.get("opportunity_distribution"),
+                                      first.get("game_script_scenarios"))
+    def valid_quantiles(value: Any) -> bool:
+        if not isinstance(value, Mapping):
+            return False
+        q10, q50, q90 = (_number(value.get(k)) for k in ("p10", "p50", "p90"))
+        return q10 is not None and q50 is not None and q90 is not None and q10 <= q50 <= q90
+    if not valid_quantiles(exposure) or not _text(first.get("exposure_source_id")):
+        reasons.append("NFL_FIRST_HALF_EXPOSURE_DISTRIBUTION_UNVERIFIED")
+    if not valid_quantiles(opportunity) or not _text(first.get("opportunity_source_id")):
+        reasons.append("NFL_FIRST_HALF_OPPORTUNITY_DISTRIBUTION_UNVERIFIED")
+    if not isinstance(scripts, Mapping) or not _text(scripts.get("source_id")):
+        reasons.append("NFL_FIRST_HALF_GAME_SCRIPT_SCENARIOS_UNVERIFIED")
+    elif (not all(_number(scripts.get(k), minimum=0) is not None for k in ("leading", "neutral", "trailing"))
+          or abs(sum(float(scripts[k]) for k in ("leading", "neutral", "trailing")) - 1.0) > 0.02):
+        reasons.append("NFL_FIRST_HALF_GAME_SCRIPT_SCENARIOS_UNVERIFIED")
+    if receiving:
+        if not _text(first.get("starting_qb_id")) or not _text(first.get("starting_qb_status")) or not _text(first.get("starting_qb_status_source_id")):
+            reasons.append("NFL_FIRST_HALF_STARTING_QB_UNVERIFIED")
+        for field in ("route_participation_distribution", "target_distribution", "catch_distribution"):
+            if not valid_quantiles(first.get(field)):
+                reasons.append("NFL_FIRST_HALF_RECEIVING_" + field.upper() + "_UNVERIFIED")
+        for field in ("route_participation_source_id", "target_distribution_source_id", "catch_distribution_source_id"):
+            if not _text(first.get(field)):
+                reasons.append("NFL_FIRST_HALF_RECEIVING_SOURCE_MISSING")
+        if stat in {"RECEIVING_YARDS", "REC_YDS"} and (
+            not valid_quantiles(first.get("yards_per_catch_distribution"))
+            or not _text(first.get("yards_per_catch_source_id"))
+            or not _text(first.get("explosive_tail_scenario_source_id"))
+        ):
+            reasons.append("NFL_FIRST_HALF_RECEIVING_YARD_TAIL_UNVERIFIED")
+    if rushing:
+        if not _text(first.get("player_role")) or not _text(first.get("role_source_id")):
+            reasons.append("NFL_FIRST_HALF_RUSHING_ROLE_UNVERIFIED")
+        if not valid_quantiles(first.get("carry_distribution")) or not _text(first.get("carry_distribution_source_id")):
+            reasons.append("NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED")
+        if first.get("quarterback_changed") is True and not _text(first.get("qb_conditioned_distribution_source_id")):
+            reasons.append("NFL_FIRST_HALF_QB_CHANGE_CONDITIONING_MISSING")
+        if first.get("role_changed") is True and not _text(first.get("role_conditioned_distribution_source_id")):
+            reasons.append("NFL_FIRST_HALF_ROLE_CHANGE_CONDITIONING_MISSING")
+        if first.get("material_inactive") is True and not _text(first.get("workload_reallocation_source_id")):
+            reasons.append("NFL_FIRST_HALF_INACTIVE_REALLOCATION_MISSING")
+        if _text(first.get("player_role")).upper() == "QB":
+            for field in ("designed_run_distribution_source_id", "scramble_distribution_source_id",
+                          "pressure_to_scramble_source_id", "kneel_settlement_source_id"):
+                if not _text(first.get(field)):
+                    reasons.append("NFL_FIRST_HALF_QB_RUSH_COMPONENTS_UNVERIFIED")
+                    break
+    return list(dict.fromkeys(reasons))
+
+
 def _player_blockers(leg: Mapping[str, Any], as_of: datetime, start: datetime) -> list[str]:
     if not _text(leg.get("official_player_id")):
         return ["PROP_PLAYER_ID_UNVERIFIED"]
@@ -893,6 +976,7 @@ def audit_research_slips(
                     reasons.extend(_prop_context_blockers(leg, at, start))
                     reasons.extend(_dec09_prop_context_blockers(leg, at, start))
                     nfl_context_findings = _nfl_opportunity_downside_blockers(leg, at, start)
+                    nfl_context_findings.extend(_nfl_first_half_blockers(leg, at, start))
                     high_confidence_claim = (
                         _text(slip.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS
                         or _text(leg.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS
