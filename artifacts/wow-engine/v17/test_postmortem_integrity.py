@@ -116,3 +116,57 @@ def test_only_exact_pregame_final_binary_rows_are_learning_eligible():
                     official_final=True, settled_result="WIN", probability=0.7)
         base.update(overrides)
         assert evaluate_learning_eligibility(**base)["eligible"] is False
+
+
+def test_postmortem_leg_exposes_opportunity_diagnostics_without_probability_authority():
+    from uuid import uuid4
+    from v17.postmortem_engine import PostmortemLegInput, normalize_leg
+
+    leg = PostmortemLegInput(
+        row_key="opportunity", position_reference="p", sport="NBA",
+        participant="Player One", market="ASSISTS", side="MORE",
+        selection="Player One MORE 5.5 ASSISTS", exact_line=5.5,
+        actual_stat=3, settled_result="LOSS", settlement_source="official",
+        opportunity_context={"potential_assists":8,"assists":3},
+    )
+    result = normalize_leg(leg, run_id=uuid4())
+    assert result["opportunity_diagnostics"]["potential_assist_conversion"] == 3/8
+    assert result["opportunity_diagnostics"]["probability"] is None
+    assert result["calibration_eligible"] is False
+
+
+def test_linked_recommendation_rejects_changed_exact_line():
+    from uuid import uuid4
+    from v17.postmortem_engine import PostmortemLegInput, normalize_leg
+
+    leg = PostmortemLegInput(
+        row_key="line", position_reference="p", sport="NFL",
+        participant="Player One", market="RECEIVING_YARDS", side="MORE",
+        selection="Player One MORE 60 RECEIVING_YARDS", exact_line=60,
+        actual_stat=80, settled_result="WIN", settlement_source="official",
+        event_id="BUF-CHI-2026-12-19", recommendation_record_id=str(uuid4()),
+    )
+    recommendation = {
+        "recommendation_record_id":leg.recommendation_record_id,
+        "sport":"NFL", "participant":"Player One", "market_family":"RECEIVING_YARDS",
+        "selection":leg.selection, "event_id":leg.event_id, "capture_timing":"PREGAME",
+        "display_payload":{"line":55,"direction":"MORE"},
+    }
+    with pytest.raises(ValueError, match="recommendation identity mismatch"):
+        normalize_leg(leg, run_id=uuid4(), recommendation=recommendation)
+
+
+def test_fantasy_score_retro_requires_explicit_profile_to_be_calibration_eligible():
+    from uuid import uuid4
+    from v17.postmortem_engine import PostmortemLegInput, normalize_leg
+
+    leg = PostmortemLegInput(
+        row_key="fantasy", position_reference="p", sport="NFL",
+        participant="Player One", market="FANTASY_SCORE", side="MORE",
+        selection="Player One MORE 20.5 FANTASY_SCORE", exact_line=20.5,
+        actual_stat=17.5, settled_result="LOSS", settlement_source="official",
+        scoring_profile_id=None,
+    )
+    result = normalize_leg(leg, run_id=uuid4())
+    assert result["settlement_integrity_status"] == "SCORING_PROFILE_UNVERIFIED"
+    assert result["calibration_eligible"] is False
