@@ -24,6 +24,10 @@ Before final ranking, invoke `WOW_V17_RESEARCH_MARKET_CONTEXT_SKILL.md` for mate
 
 For prop candidates with sufficient pregame role/opportunity/distribution evidence, run `WOW_V17_JS_STYLE_INTELLIGENCE_SKILL.md` as an additive research annotation. JS research priority may change research order only; it cannot remove non-JS rows from discovery, create model probability, modify calibration/lower bounds, or override typed blockers. Preserve same-event thesis clusters as dependency context for downstream construction rather than as a probability bonus.
 
+### NFL first-half prop research gate
+
+For every NFL 1H receiving or rushing candidate, the existing `v17.slip_research_preflight.audit_research_slips` applies an additional first-half evidence envelope. The nested `nfl_opportunity_downside_evidence.first_half` must bind the exact event/player/stat/side/1H period/settlement/line and pregame timestamp. It requires ordered p10/p50/p90 distributions for exposure and opportunity, normalized leading/neutral/trailing game-script scenarios, and market-specific distributions. Receiving requires confirmed QB status plus route, target and catch distributions; receiving yards additionally require yards-per-catch and explosive-tail evidence. Rushing requires role and carry distributions; QB rushes require designed-run/scramble/pressure/kneel components. QB/role changes and material inactives require conditioned reallocation evidence. These source IDs and payloads remain caller claims, not authenticated facts. No first-half probability is inferred from full-game rates, L10, or JS priority.
+
 ## Orchestration
 ### Mode A — DAILY_DISCOVERY
 1. Run broad discovery through `WOW_V17_BEST_PROPS_SKILL.md` and `WOW_V17_ML_WINNERS_SKILL.md`.
