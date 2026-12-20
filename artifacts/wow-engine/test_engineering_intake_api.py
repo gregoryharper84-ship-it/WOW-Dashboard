@@ -523,10 +523,6 @@ class IntakeTests(unittest.TestCase):
 
     def test_invalid_utf8_pr_ownership_bytes_are_rejected_and_retried(self):
         m = load()
-        selector_spec = importlib.util.spec_from_file_location(
-            'intake_selector', SRC.with_name('engineering_24x7_selector.py'))
-        selector = importlib.util.module_from_spec(selector_spec)
-        selector_spec.loader.exec_module(selector)
         secret_body = b'[{"number":23,"state":"open","body":"Incident:\\xff #23"}]'
         calls = []
         def runner(args, **kwargs):
