@@ -123,7 +123,7 @@ test('automatic league verification fails closed on a stalled queue instead of l
 });
 
 test('native scan renderer exposes model slip status and all-leg PM evidence state',()=>{
-  assert.match(sidepanel,/Model slip proposals:/);
-  assert.match(sidepanel,/PM_EVIDENCE_BACKED/);
-  assert.match(sidepanel,/SLIP PROPOSAL HOLDS/);
+  assert.match(source,/Model slip proposals:/);
+  assert.match(source,/PM_EVIDENCE_BACKED/);
+  assert.match(source,/SLIP PROPOSAL HOLDS/);
 });
