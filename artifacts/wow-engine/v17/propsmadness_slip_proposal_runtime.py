@@ -1,6 +1,7 @@
 """Read-only, receipt-backed model slip proposal route for a completed Daily run."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -41,6 +42,14 @@ def _scored_directions(detail_row: dict[str, Any]) -> list[dict[str, Any]]:
         prediction = payload.get("prediction") if isinstance(payload.get("prediction"), dict) else {}
         prediction_id = prediction.get("prediction_id") or outcome.get("prediction_id")
         direction = outcome.get("direction") or payload.get("direction")
+        event_start = identity.get("event_start_time")
+        try:
+            event_start_at = datetime.fromisoformat(str(event_start).replace("Z", "+00:00"))
+            event_is_future = event_start_at.tzinfo is not None and event_start_at.astimezone(timezone.utc) > datetime.now(timezone.utc)
+        except (TypeError, ValueError):
+            event_is_future = False
+        if not event_is_future:
+            continue
         if not (
             payload.get("can_execute") is False
             and payload.get("probability_publishable") is True
@@ -78,6 +87,7 @@ def _scored_directions(detail_row: dict[str, Any]) -> list[dict[str, Any]]:
             "calibrated_lower_bound": model.get("calibrated_probability_lower_bound", payload.get("calibrated_probability_lower_bound", payload.get("calibrated_lower_bound"))),
             "model_timestamp": prediction.get("model_timestamp") or payload.get("model_timestamp"),
             "period": identity.get("period") or "FULL_GAME",
+            "event_start_time": event_start,
         })
     return out
 
@@ -175,13 +185,21 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
             "line": candidate["line"],
             "direction": candidate["direction"],
             "period": candidate["period"],
+            "event_start_time": candidate["event_start_time"],
             "model_probability": candidate["model_probability"],
             "calibrated_probability": candidate["calibrated_probability"],
             "calibrated_lower_bound": candidate["calibrated_lower_bound"],
             "model_timestamp": prediction.get("model_timestamp"),
             "model_artifact_version": prediction.get("model_artifact_version"),
             "model_artifact_checksum": prediction.get("model_artifact_checksum"),
+            "model_bundle_fingerprint": prediction.get("model_bundle_fingerprint"),
+            "training_dataset_hash": prediction.get("training_dataset_hash"),
+            "training_code_sha": prediction.get("training_code_sha"),
+            "feature_schema_version": prediction.get("feature_schema_version"),
+            "feature_transform_version": prediction.get("feature_transform_version"),
             "feature_snapshot_hash": prediction.get("feature_snapshot_hash"),
+            "specialist_version": prediction.get("specialist_version"),
+            "model_provider_identity": prediction.get("model_provider_identity"),
             "certification_id": prediction.get("certification_id"),
             "immutable_pregame_receipt": True,
             "model_certified": True,
