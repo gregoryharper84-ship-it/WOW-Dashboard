@@ -5,6 +5,7 @@
 - domain: NBA forward-feature default-loader contract in six-sport integration PR
 - primary_subsystem: LLP_TEAM_EVENT_ENGINE
 - workflow_stage: INDEPENDENT_REVIEW
+- review_status: PENDING
 - current_owner: INDEPENDENT_REVIEW_AGENT
 - reported_by: operator
 - created_utc: 2026-12-20T18:57:35Z
