@@ -1,0 +1,75 @@
+name: update-pr-3258-body
+on:
+  push:
+    branches: [feat/v17-six-sport-specialist-restoration-20261219]
+    paths: ['.github/workflows/update-pr-3258-body.yml']
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  update-body:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/v17-six-sport-specialist-restoration-20261219
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: update PR 3258 description
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repo = 'gregoryharper84-ship-it/WOW-Dashboard'
+          token = os.environ['GH_TOKEN']
+          def api(method, path, payload=None):
+              req = urllib.request.Request(
+                  f'https://api.github.com/repos/{repo}{path}',
+                  method=method,
+                  headers={
+                      'Authorization': f'Bearer {token}',
+                      'Accept': 'application/vnd.github+json',
+                      'User-Agent': 'update-pr-body',
+                  },
+                  data=json.dumps(payload).encode() if payload is not None else None,
+              )
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+          pr = api('GET', '/pulls/3258')
+          lines = pr['body'].splitlines()
+          assert lines[14] == '### Changes Included (19 files)', lines[14]
+          lines[14] = '### Changes Included (9 files)'
+          assert lines[24].startswith('10. **') and lines[25].startswith('11. **')
+          split_note = (
+              '**Split from #3288:** The governance incident records (incident ledger, three postmortems, '
+              'three engineering-fix records) and the pretty-JSON ledger check '
+              '(`nightly_incident_records.py`, `test_nightly_incident_records.py`, '
+              '`v17/test_nightly_incident_records.py`) moved out of this PR to #3288. '
+              'This PR contains only the 9 six-sport code and test files listed above.'
+          )
+          lines = lines[:24] + [split_note] + lines[26:]
+          body = '\n'.join(lines)
+          old_checks = '- Local focused checks at repaired head: **99 passed** (`test_nightly_incident_records.py`, `v17/test_nightly_incident_records.py`, `test_engineering_agent_team.py`, `test_nightly_engineering_team_contract.py`, `test_v17_ncaab_moneyline_replay.py`, `tests/test_v17_six_sport_specialist_restoration_repairs.py`).'
+          new_checks = '- Local focused checks at the earlier code head: **75 passed**; wider local affected suite: **336 passed**; merged-main worktree slice: **301 passed**. Governance and pretty-JSON ledger tests moved to #3288.'
+          assert old_checks in body
+          body = body.replace(old_checks, new_checks)
+          old_wider = '- Wider local affected suite at repaired code state: **336 passed**; merged-main worktree slice: **301 passed**; earlier code-head local focused run: **75 passed**.\n'
+          assert old_wider in body
+          body = body.replace(old_wider, '')
+          old_git = '- `git diff --check` clean; incident ledger validates locally (`10 postmortems, 10 fixes, 5 team-governed records`).'
+          new_git = '- `git diff --check` clean. Incident-ledger validation and pretty-JSON checks are covered in #3288.'
+          assert old_git in body
+          body = body.replace(old_git, new_git)
+          old_ci = '- Hosted exact-head CI for the final documentation commit is polled before merge; no candidate promoted, published, or activated; `can_execute=false`, `V17_TERMINAL_REDUCER`, and `DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true` are preserved.'
+          new_ci = '- Hosted exact-head CI for the split code head is polled before merge; no candidate promoted, published, or activated; `can_execute=false`, `V17_TERMINAL_REDUCER`, and `DRY_RUN_ONLY_NO_LIVE_TRADING_NO_MARKET_ORDERS=true` are preserved.'
+          assert old_ci in body
+          body = body.replace(old_ci, new_ci)
+          api('PATCH', '/pulls/3258', {'body': body})
+          print('updated PR 3258 body')
+          PY
+          git rm -f .github/workflows/update-pr-3258-body.yml
+          git config user.name 'github-actions'
+          git config user.email 'github-actions@github.com'
+          git commit -m 'chore: remove temporary PR body update workflow'
+          git push
