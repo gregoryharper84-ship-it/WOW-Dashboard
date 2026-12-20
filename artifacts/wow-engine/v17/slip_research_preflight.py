@@ -576,6 +576,8 @@ def _nfl_first_half_blockers(
             reasons.append("NFL_FIRST_HALF_RECEIVING_YARD_TAIL_UNVERIFIED")
 
     if passing:
+        if _text(first.get("player_role")).upper() != "QB" or not _text(first.get("role_source_id")):
+            reasons.append("NFL_FIRST_HALF_PASSING_ROLE_UNVERIFIED")
         if not valid_quantiles(first.get("pass_attempt_distribution")) or not _text(first.get("pass_attempt_distribution_source_id")):
             reasons.append("NFL_FIRST_HALF_PASS_ATTEMPT_DISTRIBUTION_UNVERIFIED")
         if not valid_quantiles(first.get("pass_yards_per_attempt_distribution")) or not _text(first.get("pass_efficiency_source_id")):
