@@ -92,7 +92,11 @@ def derive_nfl_stat(
                 rushes.append(yards)
         if not rushes:
             raise ValueError("OFFICIAL_PLAYER_RUSH_ATTEMPTS_REQUIRED")
-        return max(rushes), {"rush_attempt_count": float(len(rushes))}
+        longest = max(rushes)
+        return longest, {
+            "rush_attempt_count": float(len(rushes)),
+            "longest_rush_yards": longest,
+        }
 
     raise ValueError("NFL_STAT_COMPONENT_ADAPTER_UNSUPPORTED")
 
