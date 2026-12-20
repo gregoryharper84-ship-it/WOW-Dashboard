@@ -191,6 +191,7 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
             "calibrated_lower_bound": candidate["calibrated_lower_bound"],
             "model_timestamp": prediction.get("model_timestamp"),
             "model_artifact_version": prediction.get("model_artifact_version"),
+            "model_artifact_lifecycle_state": prediction.get("model_artifact_lifecycle_state"),
             "model_artifact_checksum": prediction.get("model_artifact_checksum"),
             "model_bundle_fingerprint": prediction.get("model_bundle_fingerprint"),
             "training_dataset_hash": prediction.get("training_dataset_hash"),

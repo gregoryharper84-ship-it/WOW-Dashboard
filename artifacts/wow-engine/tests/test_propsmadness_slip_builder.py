@@ -11,6 +11,19 @@ def candidate(i, event=None, lower=0.62):
         "immutable_pregame_receipt": True, "model_certified": True,
         "rank_eligible": True, "display_authorized": True, "can_execute": False,
         "model_timestamp": "2026-12-20T12:00:00Z",
+        "event_start_time": "2030-01-01T00:00:00Z",
+        "model_provider_identity": "WOW_PROP_FITTED_MODEL_V1",
+        "model_artifact_version": "v1",
+        "model_artifact_lifecycle_state": "PROSPECTIVE_CERTIFIED",
+        "model_artifact_checksum": "a" * 64,
+        "model_bundle_fingerprint": "b" * 64,
+        "training_dataset_hash": "c" * 64,
+        "training_code_sha": "d" * 40,
+        "feature_schema_version": "v1",
+        "feature_transform_version": "v1",
+        "feature_snapshot_hash": "e" * 64,
+        "specialist_version": "specialist-v1",
+        "certification_id": "cert-1",
     }
 
 
