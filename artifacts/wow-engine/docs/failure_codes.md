@@ -48,6 +48,20 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_QB_CONDITIONED_RECEIVING_UNVERIFIED` | NFL player-prop research preflight | Starting-quarterback identity/availability or QB-conditioned target/catch distribution source evidence is missing. | No |
 | `NFL_RECEIVING_YARD_TAIL_UNVERIFIED` | NFL player-prop research preflight | Receiving-yard candidate lacks source evidence for yards-per-catch distribution or explosive-play tail scenarios. | No |
 | `NFL_RUSHING_ROLE_UNVERIFIED` | NFL player-prop research preflight | Rushing role or role source is missing, invalid, or inconsistent with the QB rushing market. | No |
+| `NFL_FIRST_HALF_OPPORTUNITY_EVIDENCE_MISSING` | NFL first-half research preflight | No nested first-half evidence envelope exists for an NFL 1H player prop. | No |
+| `NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED` | NFL first-half research preflight | First-half evidence does not bind exact event/player/stat/side/period/settlement/line or is not strictly pregame. | No |
+| `NFL_FIRST_HALF_EXPOSURE_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | Ordered p10/p50/p90 first-half exposure distribution or source ID is missing. | No |
+| `NFL_FIRST_HALF_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | Ordered p10/p50/p90 first-half opportunity distribution or source ID is missing. | No |
+| `NFL_FIRST_HALF_GAME_SCRIPT_SCENARIOS_UNVERIFIED` | NFL first-half research preflight | Leading/neutral/trailing scenario probabilities or source are missing or do not normalize. | No |
+| `NFL_FIRST_HALF_STARTING_QB_UNVERIFIED` | NFL first-half research preflight | Confirmed starting QB identity/status/source is missing for a receiving or passing candidate. | No |
+| `NFL_FIRST_HALF_QB_CHANGE_CONDITIONING_MISSING` | NFL first-half research preflight | A material QB change lacks a conditioned first-half distribution. | No |
+| `NFL_FIRST_HALF_ROLE_CHANGE_CONDITIONING_MISSING` | NFL first-half research preflight | A role change lacks a conditioned first-half distribution. | No |
+| `NFL_FIRST_HALF_INACTIVE_REALLOCATION_MISSING` | NFL first-half research preflight | A material inactive lacks workload reallocation evidence. | No |
+| `NFL_FIRST_HALF_RECEIVING_ROUTE_PARTICIPATION_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half route participation distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_PASS_ATTEMPT_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half pass-attempt distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half carry distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_TD_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half red-zone opportunity distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED` | NFL first-half research preflight | The first-half stat family has no supported market-specific evidence contract. | No |
 | `NFL_QB_RUSHING_COMPONENTS_UNVERIFIED` | NFL player-prop research preflight | Quarterback rushing evidence lacks designed-run, scramble, pressure-to-scramble, kneel-down settlement or weather scenario sources. | No |
 | `NFL_DOWNSIDE_CONTEXT_RESCENARIO_REQUIRED` | NFL player-prop research preflight | Material news was observed after the supplied downside scenario; new versioned pregame scenario evidence is required. | No |
 | `D1_CANDIDATE_SOURCE_REVIEW_SELF_APPROVAL_FORBIDDEN` | D1 research candidate creation and team-state runner persistence | Model/runner-authored candidate payload attempted to assert independent source-review PASS. Persist REQUIRED/provenance-ready state and obtain governed source-rights acceptance separately; self-attested PASS is forbidden. | No |
