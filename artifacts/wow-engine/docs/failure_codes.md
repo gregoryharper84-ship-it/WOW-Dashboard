@@ -55,6 +55,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_FIRST_HALF_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | Ordered p10/p50/p90 first-half opportunity distribution or source ID is missing. | No |
 | `NFL_FIRST_HALF_GAME_SCRIPT_SCENARIOS_UNVERIFIED` | NFL first-half research preflight | Leading/neutral/trailing scenario probabilities or source are missing or do not normalize. | No |
 | `NFL_FIRST_HALF_STARTING_QB_UNVERIFIED` | NFL first-half research preflight | Confirmed starting QB identity/status/source is missing for a receiving or passing candidate. | No |
+| `NFL_FIRST_HALF_PLAYER_ROLE_UNVERIFIED` | NFL first-half research preflight | Current first-half player role or role source is missing for the selected stat family. | No |
 | `NFL_FIRST_HALF_QB_CHANGE_CONDITIONING_MISSING` | NFL first-half research preflight | A material QB change lacks a conditioned first-half distribution. | No |
 | `NFL_FIRST_HALF_ROLE_CHANGE_CONDITIONING_MISSING` | NFL first-half research preflight | A role change lacks a conditioned first-half distribution. | No |
 | `NFL_FIRST_HALF_INACTIVE_REALLOCATION_MISSING` | NFL first-half research preflight | A material inactive lacks workload reallocation evidence. | No |
