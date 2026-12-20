@@ -215,6 +215,10 @@ def build_model_slip_proposals(
         slips.append({
             "slip_id": card["slip_id"],
             "card_id": card["card_id"],
+            "rank": len(slips) + 1,
+            "candidate_ids": [leg["candidate_id"] for leg in legs],
+            "rank_eligible": qualified,
+            "display_authorized": qualified,
             "structure": card["structure"],
             "legs": legs,
             "portfolio_qualified": qualified,

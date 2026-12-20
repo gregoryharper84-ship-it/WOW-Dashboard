@@ -105,6 +105,9 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
         rows = page.get("rows")
         if not isinstance(rows, list):
             return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_PAGE_INVALID"}], "can_execute": False}
+        for local_index, item in enumerate(rows):
+            if item.get("run_id") != run_id or item.get("row_index") != len(details) + local_index:
+                return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_IDENTITY_OR_GAP"}], "can_execute": False}
         details.extend(rows)
         next_offset = page.get("next_offset")
         if next_offset is None:
@@ -186,7 +189,7 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
             "direction": candidate["direction"],
             "period": candidate["period"],
             "event_start_time": candidate["event_start_time"],
-            "model_probability": candidate["model_probability"],
+            "model_probability": prediction.get("raw_model_probability", candidate["model_probability"]),
             "calibrated_probability": candidate["calibrated_probability"],
             "calibrated_lower_bound": candidate["calibrated_lower_bound"],
             "model_timestamp": prediction.get("model_timestamp"),
