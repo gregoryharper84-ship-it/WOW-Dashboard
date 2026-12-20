@@ -182,11 +182,7 @@ def test_sql_lease_renewal_is_fenced_and_only_renews_live_owners():
 
 
 def test_runtime_renews_lease_during_existing_scorer_and_skips_stale_completion():
-    source = (
-        Path(__file__).parents[1]
-        / "v17"
-        / "daily_async_runtime.py"
-    ).read_text()
+    source = Path(daily_async_runtime.__file__).read_text()
     assert '"wow_renew_v17_daily_async_run"' in source
     assert "_lease_heartbeat_loop(" in source
     assert '"WOW_V17_DAILY_ASYNC_COMPLETION_SKIPPED_STALE_LEASE"' in source
@@ -229,10 +225,6 @@ def test_renew_rpc_passes_exact_fencing_identity_and_lease():
 
 
 def test_worker_always_cancels_lease_heartbeat_on_exit():
-    source = (
-        Path(__file__).parents[1]
-        / "v17"
-        / "daily_async_runtime.py"
-    ).read_text()
-    assert "finally:\\n                if not heartbeat_task.done():" in source
+    source = Path(daily_async_runtime.__file__).read_text()
+    assert "finally:\n                if not heartbeat_task.done():" in source
     assert "heartbeat_task.cancel()" in source
