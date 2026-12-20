@@ -74,6 +74,11 @@ TRAINING_FIELDS = (
     "game_id,season,game_date,status,home_team_id,away_team_id,home_score,away_score,home_win,"
     "source_provider,source_endpoint,source_retrieved_at,source_payload_sha256,settled,scheduled_start_utc"
 )
+# Owner decision 2026-12-20 (#1950): present, consistent data is enough. Source
+# proof stays visible in every receipt but is not a readiness requirement.
+SOURCE_PROOF_REQUIRED = False
+SOURCE_PROOF_POLICY = "OWNER_DATA_PRESENT_V1"
+
 # Independent tipoff/settlement proofs. Dedicated receipt table is optional;
 # self-asserted training-row columns are never attestation. Existing trusted
 # capture attestations may supply EVENT_START only when genuinely matched.
@@ -657,6 +662,23 @@ def ordered_corpus_manifest_sha256(
     return digest.hexdigest()
 
 
+def _pregame_corpus_ready(
+    corpus_integrity_valid: bool, corpus_summary: Mapping[str, Any]
+) -> bool:
+    """True when the stored corpus is complete, consistent and the model's own.
+
+    Owner decision 2026-12-20 (#1950): source proof is not required when the data
+    is present. Archived raw bytes, tip-time attestations and settlement
+    attestations are still measured and reported, but they no longer hold the
+    corpus. Missing or inconsistent data still does.
+    """
+    return bool(
+        corpus_integrity_valid
+        and corpus_summary.get("artifact_corpus_hash_bound")
+        and corpus_summary.get("event_start_timestamp_persisted")
+    )
+
+
 def _artifact_corpus_hash_bound(
     training_dataset_hash: Any,
     ordered_corpus_manifest_matches: bool,
@@ -1172,10 +1194,12 @@ def _corpus_replay(
         "official_settlement_attestation_persisted": official_settlement_attested,
         "attestation_inventory": dict(attestation_inventory or {}),
         "source_capture_event_start_adapted_rows": len(adapted_capture),
+        "source_proof_required": SOURCE_PROOF_REQUIRED,
+        "source_proof_policy": SOURCE_PROOF_POLICY,
         "pregame_corpus_ready": False,
         "can_execute": False,
     }
-    if not event_start_present or not event_start_independently_attested or not official_settlement_attested:
+    if not event_start_present:
         blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
     return replay_rows, summary, corpus_integrity_valid
 
@@ -1752,7 +1776,7 @@ def run_nba_team_event_certification_replay(
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
-    if not corpus_integrity_valid or not corpus_summary.get("pregame_corpus_ready"):
+    if not corpus_integrity_valid:
         blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     split_valid = False
@@ -1940,27 +1964,15 @@ def run_nba_team_event_certification_replay(
             for code in persisted_manifest_blockers:
                 if code not in blockers:
                     blockers.append(code)
-    pregame_corpus_ready = bool(
-        corpus_integrity_valid
-        and corpus_summary.get("artifact_corpus_hash_bound")
-        and corpus_summary.get("source_payload_hash_independently_recomputable")
-        and corpus_summary.get("event_start_timestamp_persisted")
-        and corpus_summary.get("event_start_independently_attested")
-        and corpus_summary.get("official_settlement_attestation_persisted")
-    )
+    pregame_corpus_ready = _pregame_corpus_ready(corpus_integrity_valid, corpus_summary)
     corpus_summary["pregame_corpus_ready"] = pregame_corpus_ready
     exact_bundle_match = bool(artifact_ready and calibrator_ready and pregame_corpus_ready and certification_binding_valid)
 
     if not corpus_summary["artifact_corpus_hash_bound"] or not corpus_summary["artifact_training_code_sha_present"]:
         if "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" not in blockers:
             blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
-    if (
-        not corpus_summary["event_start_timestamp_persisted"]
-        or not corpus_summary.get("event_start_independently_attested")
-        or not corpus_summary["official_settlement_attestation_persisted"]
-    ):
-        if "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
+    if not pregame_corpus_ready and "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
+        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     status = (
         "REPLAY_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW"
@@ -1989,6 +2001,7 @@ def run_nba_team_event_certification_replay(
         "artifact_ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
         "artifact_ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
         "feature_reconstruction_status": corpus_summary.get("feature_reconstruction_status"),
+        "source_proof_policy": SOURCE_PROOF_POLICY,
         "artifact_ready": artifact_ready,
         "calibrator_ready": calibrator_ready,
         "pregame_corpus_ready": pregame_corpus_ready,
@@ -2059,7 +2072,7 @@ def run_nba_team_event_certification_replay(
         "next_gate": (
             "PERSIST_ARTIFACT_CORPUS_AND_TRAINING_CODE_BINDING; "
             "PERSIST_CALIBRATOR_CHECKSUM_AND_WALK_FORWARD_FIT_EVIDENCE; "
-            "ADD_EVENT_START_AND_OFFICIAL_SETTLEMENT_ATTESTATION; "
+            "FILL_MISSING_EVENT_START_TIMES; "
             "THEN_INDEPENDENT_SIRT_REVIEW"
         ),
     }
@@ -2075,6 +2088,8 @@ __all__ = [
     "CORPUS_MANIFEST_SCHEMA_VERSION",
     "REQUIRED_CANDIDATE_BINDING_KEYS",
     "SOURCE_CAPTURE_ATTESTATION_TABLE",
+    "SOURCE_PROOF_POLICY",
+    "SOURCE_PROOF_REQUIRED",
     "TRUSTED_EVENT_START_PRODUCERS",
     "TRUSTED_SETTLEMENT_PRODUCERS",
     "_adapt_source_capture_receipt_to_row",
