@@ -516,15 +516,18 @@ def _nfl_first_half_blockers(
     roster_team = _text(roster.get("player_team_id")) if isinstance(roster, Mapping) else ""
     parent_team = _text(context.get("player_team_id"))
     first_team = _text(first.get("player_team_id"))
-    if (seen is None or seen > as_of or seen >= start
-            or (parent_seen is not None and seen < parent_seen)
+    if (seen is None or seen > as_of or seen >= start or parent_seen is None
+            or seen < parent_seen or not _text(context.get("source_receipt_id"))
             or not roster_team or not parent_team or not first_team
             or roster_team != parent_team or first_team != parent_team
-            or any(not _text(leg.get(k)) or not _text(first.get(k)) for k in identity_fields)
+            or any(not _text(leg.get(k)) or not _text(first.get(k))
+                   or not _text(context.get(k)) for k in identity_fields)
             or any(_text(first.get(k)).upper() != _text(leg.get(k)).upper()
+                   or _text(context.get(k)).upper() != _text(leg.get(k)).upper()
                    for k in identity_fields)
             or _number(first.get("exact_line")) is None
             or _line_key(first.get("exact_line")) != _line_key(leg.get("exact_line"))
+            or _line_key(context.get("exact_line")) != _line_key(leg.get("exact_line"))
             or not _text(first.get("source_receipt_id"))):
         return ["NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
     reasons: list[str] = []
