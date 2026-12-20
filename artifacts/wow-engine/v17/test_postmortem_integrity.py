@@ -217,3 +217,29 @@ def test_postmortem_fantasy_score_profile_calculation_is_exact():
         stat_components={"receptions":5,"receiving_yards":65,"receiving_tds":1},
     )
     assert leg.scoring_profile_id == "TEST_PPR_V1"
+
+
+def test_tackle_market_name_with_symbol_normalizes_to_component_guard():
+    from pydantic import ValidationError
+    from v17.postmortem_engine import PostmortemLegInput
+
+    with pytest.raises(ValidationError, match="OFFICIAL_TACKLE_COMPONENTS_REQUIRED"):
+        PostmortemLegInput(
+            row_key="tackles-symbol", position_reference="p", sport="NFL",
+            participant="Linebacker", market="TACKLES + ASSISTS", side="MORE",
+            selection="Linebacker MORE 4.5 TACKLES + ASSISTS", exact_line=4.5,
+            actual_stat=5, settled_result="WIN", settlement_source="official",
+        )
+
+
+def test_tackle_market_requires_components_for_every_nonvoid_grade():
+    from pydantic import ValidationError
+    from v17.postmortem_engine import PostmortemLegInput
+
+    with pytest.raises(ValidationError, match="OFFICIAL_TACKLE_COMPONENTS_REQUIRED"):
+        PostmortemLegInput(
+            row_key="tackles-no-actual", position_reference="p", sport="NFL",
+            participant="Linebacker", market="TACKLES_PLUS_ASSISTS", side="MORE",
+            selection="Linebacker MORE 4.5 TACKLES_PLUS_ASSISTS", exact_line=4.5,
+            actual_stat=None, settled_result="LOSS", settlement_source="official",
+        )
