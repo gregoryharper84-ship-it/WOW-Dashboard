@@ -57,9 +57,33 @@ class Test24x7(unittest.TestCase):
 
     def test_canonical_and_plain_incident_markers_still_match(self):
         for body in ("Incident: #2285", "Incident: 2285", "Fixes #2285",
-                     "Incident: #2285 - additional context"):
+                     "Incident: #2285 - additional context", "- Fixes #2285",
+                     "* Closes #2285", "1. Resolves #2285"):
             with self.subTest(body=body):
                 self.assertEqual(mod.related_incidents({"body": body}), {2285})
+
+    def test_manifest_allowlist_prevents_out_of_board_p0_dispatch(self):
+        result = mod.plan(
+            [issue(3061, "P0"), issue(1021, "P0")], [],
+            allowed_incidents={1021},
+        )
+        self.assertEqual((result["action"], result["incident"]), ("BUILD", 1021))
+        out_of_manifest = mod.plan(
+            [issue(3061, "P0")], [], allowed_incidents={1021},
+        )
+        self.assertEqual(out_of_manifest["action"], "IDLE")
+        self.assertFalse(out_of_manifest["can_execute"])
+
+    def test_manifest_allowlist_rejects_invalid_governance_or_duplicate_ids(self):
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            mod.manifest_issue_allowlist({"can_execute": True,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "restoration": [{"issue_number": 1021}], "acceleration": []})
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            mod.manifest_issue_allowlist({"can_execute": False,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "restoration": [{"issue_number": 1021}],
+                "acceleration": [{"issue_number": 1021}]})
 
     def test_malformed_worker_marker_must_not_claim_other_incident(self):
         for body in ("Incident: `2285", "Incident: `2285x`", "Incident: #2285x",
@@ -225,6 +249,7 @@ class Test24x7(unittest.TestCase):
         self.assertNotIn("contains($tag)", wf)
         self.assertIn("DISPATCH_NOT_OBSERVED", wf)
         self.assertIn("DUPLICATE_DISPATCH_OBSERVED", wf)
+        self.assertIn("--manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json", wf)
 
     def test_run_for_different_issue_does_not_block(self):
         runs = [{"displayTitle": "wow-v17-chatgpt-engineering-worker lease=GLOBAL incident=10",
