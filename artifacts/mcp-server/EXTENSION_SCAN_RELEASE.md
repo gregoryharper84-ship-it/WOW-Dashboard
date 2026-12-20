@@ -1,0 +1,22 @@
+# WOW Chrome extension dedicated owner scan — source proposal
+
+Status: DRAFT / no runtime changes. Baseline 9fc603d5d0976cf7efcaf4b824b1486606b255fe.
+The previous 3.2.0 client read a session token that could never be created by the extension; Stage 3 exact grants cannot authorize Daily. This proposal provides a distinct public OAuth PKCE client, audience and exact grant. It does not add tools to the ChatGPT MCP surface or widen existing Stage 2/3 scopes.
+
+## Source locations
+- Gateway: extension_session.js, extension_http.js, extension_scan.mjs, v17_http.js, v17_consent.js.
+- Extension: artifacts/mcp-server/extension (load unpacked only after release approval).
+- Hook: artifacts/wow-engine/v17/sql/20261220_v17_extension_owner_session.sql; review only. Delegates all preexisting token handling to existing Stage 3 hook.
+
+## Exact-head production activation checklist (not yet authorized)
+1. Require all protected checks, independent security review, exact-head merge and Render candidate deployment review; no automatic merge. Run isolated PostgreSQL hook tests; local environment lacks PostgreSQL. Run full MCP SDK HTTP/integration tests in hosted CI.
+2. Verify existing free candidate service, health-only mode, owner config and current existing Action credential availability (names only; never copy secrets into source). Current Render key inventory did not show WOW_ACTION_API_KEY. Restore approved existing key via owner-controlled secret handling; inspect health without disclosing values.
+3. Load the reviewed extension directory into Chrome once and obtain its actual extension ID from chrome://extensions. Keep the same directory/ID. Register a dedicated Supabase OAuth **public** application, exact redirect https://<actual-extension-id>.chromiumapp.org/wow; no client secret, no dynamic registration, no extra provider purchase. Do not reuse ChatGPT client ID.
+4. Apply the new reviewed hook function in a protected migration and separately register a single enabled owner/client row in existing wow_private.wow_mcp_oauth_client_permissions with resource audience https://wow-v17-mcp-candidate-0979556.onrender.com/v1/extension and *exact* permissions wow.runtime.read, wow.daily.run, wow.predictions.read. Owner subject must equal existing authorized owner. Select new hook only after confirming old hook exists and current Stage 2/3 positive/negative JWT canaries; retain previous hook as rollback. No broadening non-owner grants.
+5. On existing candidate only, configure WOW_MCP_EXTENSION_CLIENT_ID and WOW_MCP_EXTENSION_ID to the registered IDs and set WOW_MCP_EXTENSION_SCAN_ENABLED=1 after preflight. Preserve WOW_MCP_AUTH_MODE=oauth, WOW_MCP_HEALTH_ONLY=1 and current owner-scoring settings. Deploy only after exact-head approval. Disable extension flag, restore previous hook, revoke dedicated allowlist row if rollback needed.
+6. On Chrome click Scan All Sports; first click opens owner consent, verifies state and PKCE and obtains a signed audience-restricted token. Test foreign owner/client, MCP token replay, anonymous role and expiry rejection. One scan submission + resume must return same native scan ID. A completed native run with acquisition blockers is not full coverage.
+7. Inspect manifest, native terminal and immutable receipt parity, candidate accounting and fresh slate. Current Daily prop rows deny exact market-card eligibility; immutable receipt lookup omits model/version and feature consumption evidence. Team-event receipts use a separate contract. This proposal reports verified IDs and typed holds only; no model probabilities are published yet. Complete final publication/optimizer integration through existing native model pipeline, not client logic.
+8. PropsMadness #2018 still records automated capture/retention rights unverified. Require documented authorized capture method before automated verification; no scraping, paywall bypass or provider spending. Existing UI-only research remains separate. WNBA/MLB live adapters not accepted. Do not mark full E2E complete until all eligible sports/markets, PM evidence and final signed reconciliation are proven.
+
+## Tests
+Node extension and gateway fixture tests; existing Stage 2/3 OAuth/consent tests retained. Candidate compilation and local synthetic tests are not production acceptance. No model edits; can_execute=false; V17_TERMINAL_REDUCER. No live settings, credentials, DB mutation or release was executed by this source proposal.

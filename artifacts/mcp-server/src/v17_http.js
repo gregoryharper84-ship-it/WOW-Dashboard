@@ -1,5 +1,7 @@
 import { consent, ownerConfig, assertVerifiedOwner } from "./v17_consent.js";
 import http from "node:http";
+import {extensionConfig} from "./extension_session.js";
+import {extensionRequest} from "./extension_http.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -34,6 +36,8 @@ const MAX_BODY_BYTES = Number(process.env.WOW_MCP_MAX_BODY_BYTES || String(2 * 1
 const OAUTH_CONFIG = oauthConfig();
 const owner = AUTH_MODE === "oauth" ? ownerConfig(OAUTH_CONFIG) : null;
 
+let extension = null;
+try { extension = extensionConfig(owner); } catch { console.warn("WOW extension configuration rejected; existing MCP surface unchanged"); }
 const sessions = new Map();
 
 function json(res, status, payload, extraHeaders = {}) {
@@ -300,7 +304,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-    if (owner && url.pathname === "/oauth/consent") return consent(req, res, url, owner);
+    if (owner && url.pathname === "/oauth/consent") return consent(req, res, url, owner, extension);
     const origin = owner ? new URL(OAUTH_CONFIG.resourceUrl).origin : forwardedProto ? `${forwardedProto}://${url.host}` : url.origin;
 
     if (
@@ -332,6 +336,11 @@ const server = http.createServer(async (req, res) => {
         backend_key_present: backendKeyPresent,
       });
     }
+    if (url.pathname.startsWith("/v1/extension/")) {
+      const result = await extensionRequest({method:req.method,path:url.pathname,origin:req.headers.origin,
+        bearer:bearerToken(req),readBody:()=>readJsonBody(req)},extension);
+      return json(res,result.status,result.body);
+    }
     if (url.pathname === "/mcp") return await handleMcp(req, res, origin);
     return json(res, 404, { error: "NOT_FOUND" });
   } catch (error) {
@@ -346,3 +355,4 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, LISTEN_HOST, () => {
   console.log(`wow-v17-mcp listening on ${LISTEN_HOST}:${PORT}; can_execute=false; terminal_authority=${TERMINAL_AUTHORITY}`);
 });
+
