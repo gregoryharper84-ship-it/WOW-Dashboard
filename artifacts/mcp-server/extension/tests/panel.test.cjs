@@ -115,3 +115,9 @@ test('PropsMadness navigation and DOM parser cover NFL NBA WNBA MLB only',()=>{
 test('Auto-Verify queue is isolated by selected league to prevent cross-sport navigation',()=>{
  assert.match(source,/candidateQueue\\.filter\\(x=>!x\\.processed&&x\\.league===league\\)/);
 });
+
+test('automatic league verification fails closed on a stalled queue instead of looping forever',()=>{
+ assert.match(source,/PROPSMADNESS_VERIFICATION_NO_PROGRESS_/);
+ assert.match(source,/const before=candidateQueue\.filter/);
+ assert.match(source,/const after=candidateQueue\.filter/);
+});
