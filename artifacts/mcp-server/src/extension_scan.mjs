@@ -123,7 +123,7 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
     let dailyResult=r.result;
     if(dailyResult.response_mode==='COMPACT'){
       const retrieval=dailyResult.row_detail_retrieval;
-      if(retrieval?.mode!=='PAGED'||retrieval.detail_available!==true||!Number.isSafeInteger(retrieval.rows_available)||retrieval.rows_available<0)throw Error('NATIVE_DAILY_ROW_DETAIL_UNAVAILABLE');
+      if(retrieval?.mode!=='PAGED'||(retrieval.detail_available!==true&&retrieval.rows_available!==0)||!Number.isSafeInteger(retrieval.rows_available)||retrieval.rows_available<0)throw Error('NATIVE_DAILY_ROW_DETAIL_UNAVAILABLE');
       const detailedRows=[];let offset=0,pages=0;
       while(detailedRows.length<retrieval.rows_available){
         if(++pages>20)throw Error('NATIVE_DAILY_ROW_DETAIL_PAGE_LIMIT');
