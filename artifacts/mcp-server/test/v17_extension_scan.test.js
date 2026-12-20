@@ -62,12 +62,12 @@ test('uncertified nested Daily outcome remains held even if outer row is complet
 
 test('transport allows only bounded authenticated Daily row-detail pagination',async()=>{
  const env={WOW_V17_BACKEND_URL:'https://backend.example',WOW_ACTION_API_KEY:'synthetic'};
- await transport('/v17/daily-snapshot-run/result-1/rows?offset=100&limit=100',{env,fetchImpl:async(url,opts)=>{
-  assert.equal(url.href,'https://backend.example/v17/daily-snapshot-run/result-1/rows?offset=100&limit=100');
+ await transport('/v17/daily-snapshot-run/result-1/rows?offset=100&limit=25',{env,fetchImpl:async(url,opts)=>{
+  assert.equal(url.href,'https://backend.example/v17/daily-snapshot-run/result-1/rows?offset=100&limit=25');
   assert.equal(opts.redirect,'error');assert.equal(opts.headers.Authorization,'Bearer synthetic');
   return {ok:true,json:async()=>({can_execute:false})};
  }});
- for(const path of ['/v17/daily-snapshot-run/result-1/rows?offset=-1&limit=100','/v17/daily-snapshot-run/result-1/rows?offset=0&limit=1000','/v17/daily-snapshot-run/result-1/rows?limit=100','/v17/daily-snapshot-run/result-1/rows?offset=0&limit=100&extra=1']){
+ for(const path of ['/v17/daily-snapshot-run/result-1/rows?offset=-1&limit=25','/v17/daily-snapshot-run/result-1/rows?offset=0&limit=250','/v17/daily-snapshot-run/result-1/rows?limit=25','/v17/daily-snapshot-run/result-1/rows?offset=0&limit=25&extra=1']){
   await assert.rejects(transport(path,{env,fetchImpl:async()=>assert.fail('unapproved detail route reached fetch')}),/NATIVE_ROUTE_NOT_ALLOWED/);
  }
 });
@@ -81,7 +81,7 @@ test('compact Daily scan retrieves and identity-checks full row detail before sc
  };
  const r=await scanOperation('GET','/v1/extension/scans/scan-1',null,{native,now});
  assert.equal(r.candidates.length,2);
- assert.ok(calls.some(([path])=>path==='/v17/daily-snapshot-run/result1/rows?offset=0&limit=100'));
+ assert.ok(calls.some(([path])=>path==='/v17/daily-snapshot-run/result1/rows?offset=0&limit=25'));
 });
 test('compact Daily scan refuses candidate extraction when row detail is unavailable',async()=>{
  const unavailable={...compactResult,row_detail_retrieval:{mode:'PAGED',detail_available:false,rows_available:1}};
