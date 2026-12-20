@@ -340,6 +340,19 @@ def normalize_leg(
         "pregame_bf_ge_6_probability": None,
     }
 
+    market_key = _norm(leg.market).replace(" ", "_").replace("+", "_PLUS_")
+    integrity_status = "NOT_APPLICABLE"
+    if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"}:
+        integrity_status = "OFFICIAL_COMPONENTS_VERIFIED"
+    elif market_key == "LONGEST_RUSH":
+        integrity_status = "OFFICIAL_LONGEST_RUSH_BASIS_VERIFIED"
+    elif market_key == "FANTASY_SCORE":
+        integrity_status = (
+            "SCORING_PROFILE_VERIFIED" if leg.scoring_profile_id and leg.scoring_profile
+            else "SCORING_PROFILE_UNVERIFIED"
+        )
+    opportunity = opportunity_diagnostics(leg.opportunity_context) if leg.opportunity_context else None
+
     if recommendation is None:
         record_status = "NO_MATCHED_IMMUTABLE_PREGAME_RECORD_FOUND"
         process = "PROCESS_UNVERIFIED_NO_IMMUTABLE_PREGAME_RECORD"
@@ -388,19 +401,6 @@ def normalize_leg(
                         ),
                     }
                 )
-
-    market_key = _norm(leg.market).replace(" ", "_").replace("+", "_PLUS_")
-    integrity_status = "NOT_APPLICABLE"
-    if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"}:
-        integrity_status = "OFFICIAL_COMPONENTS_VERIFIED"
-    elif market_key == "LONGEST_RUSH":
-        integrity_status = "OFFICIAL_LONGEST_RUSH_BASIS_VERIFIED"
-    elif market_key == "FANTASY_SCORE":
-        integrity_status = (
-            "SCORING_PROFILE_VERIFIED" if leg.scoring_profile_id and leg.scoring_profile
-            else "SCORING_PROFILE_UNVERIFIED"
-        )
-    opportunity = opportunity_diagnostics(leg.opportunity_context) if leg.opportunity_context else None
 
     observed_bf = leg.observed_bf
     bf_ge_5 = None if observed_bf is None else observed_bf >= 5
