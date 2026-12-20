@@ -175,6 +175,9 @@ def build_model_slip_proposals(
         if not remaining:
             break
 
+    # Anything outside the bounded card budget remains explicitly accounted.
+    held.extend({"candidate_id": row["candidate_id"], "reasons": ["NOT_SELECTED_WITHIN_BOUNDED_CARD_BUDGET"]} for row in remaining)
+
     # Preserve probability values byte-for-byte across optimizer construction.
     before = {
         (card["card_id"], leg["candidate_id"]): (
@@ -236,7 +239,7 @@ def build_model_slip_proposals(
         })
 
     return {
-        "status": "COMPLETE" if slips and probability_unchanged else "HELD",
+        "status": "COMPLETE" if any(slip["status"] == "MODEL_PROPOSED_PM_PENDING" for slip in slips) and probability_unchanged else "HELD",
         "run_id": run_id,
         "slips": slips,
         "held": held,

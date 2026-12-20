@@ -137,13 +137,20 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
         )
         for row in candidates
     ]
-    lookup = lookup_prediction_receipts(db, PredictionReceiptLookupBatch(rows=requests))
-    if lookup.get("reconciliation_pass") is not True or len(lookup.get("rows") or []) != len(candidates):
+    lookup_rows: list[dict[str, Any]] = []
+    for offset in range(0, len(requests), 50):
+        batch = PredictionReceiptLookupBatch(rows=requests[offset:offset + 50])
+        lookup = lookup_prediction_receipts(db, batch)
+        batch_rows = lookup.get("rows") or []
+        if lookup.get("reconciliation_pass") is not True or len(batch_rows) != len(batch.rows):
+            return {"status": "HELD", "run_id": run_id, "slips": [], "held": [{"reason": "PREDICTION_RECEIPT_RECONCILIATION_FAILED"}], "can_execute": False}
+        lookup_rows.extend(batch_rows)
+    if len(lookup_rows) != len(candidates):
         return {"status": "HELD", "run_id": run_id, "slips": [], "held": [{"reason": "PREDICTION_RECEIPT_RECONCILIATION_FAILED"}], "can_execute": False}
 
     verified: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
-    for candidate, receipt in zip(candidates, lookup["rows"], strict=True):
+    for candidate, receipt in zip(candidates, lookup_rows, strict=True):
         matches = receipt.get("matches") or []
         if receipt.get("status") != "MATCHED" or receipt.get("match_count") != 1 or len(matches) != 1:
             held.append({"candidate_id": candidate["prediction_id"], "reasons": [receipt.get("code") or "RECEIPT_NOT_MATCHED"]})
