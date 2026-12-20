@@ -1,0 +1,38 @@
+name: split-code-trim
+on:
+  push:
+    branches: [feat/v17-six-sport-specialist-restoration-20261219]
+    paths: ['.github/workflows/split-code-trim.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  trim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/v17-six-sport-specialist-restoration-20261219
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: restore governance files to main and commit
+        run: |
+          git fetch origin main
+          git checkout origin/main -- \
+            artifacts/wow-engine/v17/incident-ledger.json \
+            artifacts/wow-engine/v17/nightly_incident_records.py \
+            artifacts/wow-engine/test_nightly_incident_records.py \
+            artifacts/wow-engine/v17/test_nightly_incident_records.py
+          rm -f \
+            artifacts/wow-engine/v17/postmortems/PM-2026-12-20-001__pr-3258-nba-forward-feature-default-loader-regression.md \
+            artifacts/wow-engine/v17/postmortems/PM-2026-12-20-002__ncaab-canonical-replay-contract-unsupported-for-exact-team-box-candidate.md \
+            artifacts/wow-engine/v17/postmortems/PM-2026-12-20-003__ncaaf-and-tennis-replay-contracts-admitted-family-without-exact-source-p.md \
+            artifacts/wow-engine/v17/engineering-fixes/FIX-2026-12-20-001__remove-nba-delta-from-pr-3258-and-keep-nba-ownership-separate.md \
+            artifacts/wow-engine/v17/engineering-fixes/FIX-2026-12-20-002__dispatch-exact-ncaab-family-and-source-policy-to-canonical-replay-verifi.md \
+            artifacts/wow-engine/v17/engineering-fixes/FIX-2026-12-20-003__require-exact-ncaaf-and-tennis-source-policies-and-row-manifests.md
+          git rm -f .github/workflows/split-code-trim.yml
+          git config user.name 'github-actions'
+          git config user.email 'github-actions@github.com'
+          git add -A artifacts/wow-engine
+          git commit -m 'chore(v17): move governance records and pretty-JSON check to separate PR'
+          git push
