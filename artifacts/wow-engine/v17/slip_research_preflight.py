@@ -502,8 +502,14 @@ def _nfl_first_half_blockers(
     identity_fields = ("sport", "official_event_id", "official_player_id",
                        "stat_type", "side", "market_period", "settlement_basis")
     parent_seen = _time(context.get("observed_at_utc"))
+    roster = leg.get("player_roster_evidence")
+    roster_team = _text(roster.get("player_team_id")) if isinstance(roster, Mapping) else ""
+    parent_team = _text(context.get("player_team_id"))
+    first_team = _text(first.get("player_team_id"))
     if (seen is None or seen > as_of or seen >= start
             or (parent_seen is not None and seen < parent_seen)
+            or not roster_team or not parent_team or not first_team
+            or roster_team != parent_team or first_team != parent_team
             or any(not _text(leg.get(k)) or not _text(first.get(k)) for k in identity_fields)
             or any(_text(first.get(k)).upper() != _text(leg.get(k)).upper()
                    for k in identity_fields)
