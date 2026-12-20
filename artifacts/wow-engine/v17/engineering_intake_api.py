@@ -10,6 +10,7 @@ from datetime import datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -70,7 +71,10 @@ def _rows(payload, kind):
                 value = item.get(field)
                 if not isinstance(value, str):
                     raise ValueError(f'row={ident} missing worker timestamp')
-                stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                try:
+                    stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                except ValueError:
+                    raise ValueError(f'row={ident} invalid worker timestamp {field}') from None
                 if stamp.tzinfo is None or stamp.utcoffset() is None:
                     raise ValueError(f'row={ident} worker timestamp must include timezone')
                 stamps.append(stamp)
@@ -99,10 +103,31 @@ def _rows(payload, kind):
 
 
 def _reason(exc):
-    """Return the bounded underlying cause, never the raw page body."""
+    """Return only allowlisted validation details; never echo parser/provider text."""
     cause = exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc
-    text = ' '.join(str(cause).split()).replace('%', '%25').replace('::', ':')
-    return text[:100] or 'unspecified'
+    detail = str(cause)
+    fixed = {
+        'invalid or incomplete GitHub page',
+        'invalid UTF-8 GitHub page',
+        'nonzero GitHub CLI exit',
+        'missing workflow_runs array',
+        'missing valid total_count',
+        'missing collection array',
+    }
+    if detail in fixed:
+        return detail
+    row_reason = (
+        r'row=\\d+ (?:missing row identity|incomplete row ownership fields|'
+        r'invalid row ownership body|missing worker ownership title|'
+        r'missing or unknown worker status|missing worker timestamp|'
+        r'invalid worker timestamp (?:created_at|updated_at)|'
+        r'worker timestamp must include timezone|worker completion precedes creation|'
+        r'missing worker conclusion|missing or unknown completed worker conclusion|'
+        r'active worker cannot have a conclusion)'
+    )
+    if re.fullmatch(row_reason, detail):
+        return detail
+    return 'rejected response validation error'
 
 
 def _page_diagnostic(text):
@@ -147,8 +172,13 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
             code = 'ENGINEERING_INTAKE_API_FAILURE'
             stdout = None
             try:
-                call = runner(['gh', 'api', url], capture_output=True,
-                              encoding='utf-8', errors='replace', check=False)
+                try:
+                    call = runner(['gh', 'api', url], capture_output=True,
+                                  encoding='utf-8', check=False)
+                except UnicodeDecodeError:
+                    code = 'ENGINEERING_INTAKE_JSON_INVALID'
+                    limit = max(limit, INVALID_ATTEMPTS)
+                    raise ValueError('invalid UTF-8 GitHub page') from None
                 stdout = call.stdout
                 if call.returncode != 0:
                     raise ValueError('nonzero GitHub CLI exit')
