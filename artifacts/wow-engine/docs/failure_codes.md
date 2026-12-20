@@ -50,6 +50,7 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_RUSHING_ROLE_UNVERIFIED` | NFL player-prop research preflight | Rushing role or role source is missing, invalid, or inconsistent with the QB rushing market. | No |
 | `NFL_FIRST_HALF_OPPORTUNITY_EVIDENCE_MISSING` | NFL first-half research preflight | No nested first-half evidence envelope exists for an NFL 1H player prop. | No |
 | `NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED` | NFL first-half research preflight | First-half evidence does not bind exact event/player/stat/side/period/settlement/line or is not strictly pregame. | No |
+| `NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH` | NFL first-half research preflight | First-half role or starting-QB identity conflicts with the parent NFL opportunity/downside envelope. | No |
 | `NFL_FIRST_HALF_EXPOSURE_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | Ordered p10/p50/p90 first-half exposure distribution or source ID is missing. | No |
 | `NFL_FIRST_HALF_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | Ordered p10/p50/p90 first-half opportunity distribution or source ID is missing. | No |
 | `NFL_FIRST_HALF_GAME_SCRIPT_SCENARIOS_UNVERIFIED` | NFL first-half research preflight | Leading/neutral/trailing scenario probabilities or source are missing or do not normalize. | No |
