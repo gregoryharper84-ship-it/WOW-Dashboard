@@ -711,9 +711,12 @@ async function verifyLeagueQueue(league){
  $('dLeague').value=league;
  while(candidateQueue.some(x=>!x.processed&&x.league===league)){
   if(stopRequested)break;
+  const before=candidateQueue.filter(x=>!x.processed&&x.league===league).length;
   $('btnAutoVerify').click();
   for(let n=0;n<1800&&busy;n++)await sleep(250);
   if(busy)throw Error('PROPSMADNESS_VERIFICATION_TIMEOUT_'+league);
+  const after=candidateQueue.filter(x=>!x.processed&&x.league===league).length;
+  if(after>=before)throw Error('PROPSMADNESS_VERIFICATION_NO_PROGRESS_'+league);
  }
 }
 function renderNativeScan(scan){
