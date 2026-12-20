@@ -89,3 +89,14 @@ test('page budget fails closed without unbounded submissions or a full-board cla
  assert.equal(r.scope_coverage.optimizer_allowed,false);
  assert.equal(r.scope_coverage.canonical_eligible_rows_reconciled,false);
 });
+
+
+test('optimizer admission exposes missing acquisition, WNBA source, and external board receipts',async()=>{
+ const r=await finish(fixture());
+ assert.equal(r.scope_coverage.optimizer_allowed,false);
+ assert.ok(r.scope_coverage.admission_blockers.includes('CURRENT_PROP_ACQUISITION_RECEIPT_MISSING_OR_INCOMPLETE'));
+ assert.ok(r.scope_coverage.admission_blockers.includes('PROPSMADNESS_SOURCE_ACQUISITION_UNAVAILABLE:WNBA'));
+ assert.ok(r.scope_coverage.admission_blockers.includes('EXTERNAL_BOARD_COVERAGE_RECEIPT_REQUIRED'));
+ assert.equal(r.scope_coverage.current_acquisition.complete,false);
+ assert.deepEqual(r.scope_coverage.current_acquisition.missing_pm_sports,['WNBA']);
+});
