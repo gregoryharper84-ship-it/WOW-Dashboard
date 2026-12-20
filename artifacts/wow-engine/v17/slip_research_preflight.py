@@ -567,7 +567,10 @@ def _nfl_first_half_blockers(
         for field in ("route_participation_distribution", "target_distribution", "catch_distribution"):
             if not valid_quantiles(first.get(field)):
                 reasons.append("NFL_FIRST_HALF_RECEIVING_" + field.upper() + "_UNVERIFIED")
-        for field in ("route_participation_source_id", "target_distribution_source_id", "catch_distribution_source_id"):
+        for field in (
+            "route_participation_source_id", "target_distribution_source_id",
+            "catch_distribution_source_id",
+        ):
             if not _text(first.get(field)):
                 reasons.append("NFL_FIRST_HALF_RECEIVING_SOURCE_MISSING")
         if stat in {"RECEIVING_YARDS", "REC_YDS"} and (
@@ -580,9 +583,11 @@ def _nfl_first_half_blockers(
     if passing:
         if _text(first.get("player_role")).upper() != "QB" or not _text(first.get("role_source_id")):
             reasons.append("NFL_FIRST_HALF_PASSING_ROLE_UNVERIFIED")
-        if not valid_quantiles(first.get("pass_attempt_distribution")) or not _text(first.get("pass_attempt_distribution_source_id")):
+        if (not valid_quantiles(first.get("pass_attempt_distribution"))
+                or not _text(first.get("pass_attempt_distribution_source_id"))):
             reasons.append("NFL_FIRST_HALF_PASS_ATTEMPT_DISTRIBUTION_UNVERIFIED")
-        if not valid_quantiles(first.get("pass_yards_per_attempt_distribution")) or not _text(first.get("pass_efficiency_source_id")):
+        if (not valid_quantiles(first.get("pass_yards_per_attempt_distribution"))
+                or not _text(first.get("pass_efficiency_source_id"))):
             reasons.append("NFL_FIRST_HALF_PASS_EFFICIENCY_DISTRIBUTION_UNVERIFIED")
         if not _text(first.get("protection_pressure_scenario_source_id")):
             reasons.append("NFL_FIRST_HALF_PASS_PROTECTION_SCENARIO_UNVERIFIED")
@@ -590,7 +595,8 @@ def _nfl_first_half_blockers(
     if rushing:
         if not _text(first.get("player_role")) or not _text(first.get("role_source_id")):
             reasons.append("NFL_FIRST_HALF_RUSHING_ROLE_UNVERIFIED")
-        if not valid_quantiles(first.get("carry_distribution")) or not _text(first.get("carry_distribution_source_id")):
+        if (not valid_quantiles(first.get("carry_distribution"))
+                or not _text(first.get("carry_distribution_source_id"))):
             reasons.append("NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED")
         if _text(first.get("player_role")).upper() == "QB":
             for field in ("designed_run_distribution_source_id", "scramble_distribution_source_id",
@@ -602,7 +608,8 @@ def _nfl_first_half_blockers(
     if touchdown:
         if not _text(first.get("player_role")) or not _text(first.get("role_source_id")):
             reasons.append("NFL_FIRST_HALF_TD_ROLE_UNVERIFIED")
-        if not valid_quantiles(first.get("red_zone_opportunity_distribution")) or not _text(first.get("red_zone_opportunity_source_id")):
+        if (not valid_quantiles(first.get("red_zone_opportunity_distribution"))
+                or not _text(first.get("red_zone_opportunity_source_id"))):
             reasons.append("NFL_FIRST_HALF_TD_OPPORTUNITY_DISTRIBUTION_UNVERIFIED")
     return list(dict.fromkeys(reasons))
 
