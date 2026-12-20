@@ -62,6 +62,14 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half carry distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_TD_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half red-zone opportunity distribution is missing or malformed. | No |
 | `NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED` | NFL first-half research preflight | The first-half stat family has no supported market-specific evidence contract. | No |
+| `NFL_FIRST_HALF_RECEIVING_TARGET_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half target distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_RECEIVING_CATCH_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half catch distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_RECEIVING_SOURCE_MISSING` | NFL first-half research preflight | A source receipt for route, target or catch distribution is missing. | No |
+| `NFL_FIRST_HALF_RECEIVING_YARD_TAIL_UNVERIFIED` | NFL first-half research preflight | Yards-per-catch distribution or explosive-tail source is missing. | No |
+| `NFL_FIRST_HALF_PASS_EFFICIENCY_DISTRIBUTION_UNVERIFIED` | NFL first-half research preflight | First-half passing-efficiency distribution is missing or malformed. | No |
+| `NFL_FIRST_HALF_PASS_PROTECTION_SCENARIO_UNVERIFIED` | NFL first-half research preflight | First-half pass protection/pressure scenario evidence is missing. | No |
+| `NFL_FIRST_HALF_RUSHING_ROLE_UNVERIFIED` | NFL first-half research preflight | First-half rushing role or role provenance is missing. | No |
+| `NFL_FIRST_HALF_QB_RUSH_COMPONENTS_UNVERIFIED` | NFL first-half research preflight | Designed-run, scramble, pressure-to-scramble or kneel settlement evidence is missing for QB rushing. | No |
 | `NFL_QB_RUSHING_COMPONENTS_UNVERIFIED` | NFL player-prop research preflight | Quarterback rushing evidence lacks designed-run, scramble, pressure-to-scramble, kneel-down settlement or weather scenario sources. | No |
 | `NFL_DOWNSIDE_CONTEXT_RESCENARIO_REQUIRED` | NFL player-prop research preflight | Material news was observed after the supplied downside scenario; new versioned pregame scenario evidence is required. | No |
 | `D1_CANDIDATE_SOURCE_REVIEW_SELF_APPROVAL_FORBIDDEN` | D1 research candidate creation and team-state runner persistence | Model/runner-authored candidate payload attempted to assert independent source-review PASS. Persist REQUIRED/provenance-ready state and obtain governed source-rights acceptance separately; self-attested PASS is forbidden. | No |
