@@ -38,6 +38,11 @@ def _norm(value: Any) -> str:
     return " ".join(str(value or "").strip().casefold().split())
 
 
+def _market_key(value: Any) -> str:
+    normalized = _norm(value).replace("+", " plus ").replace("&", " and ")
+    return "_".join(normalized.split()).upper()
+
+
 def _finite(value: Any) -> Optional[float]:
     if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -156,19 +161,19 @@ class PostmortemLegInput(BaseModel):
             raise ValueError("outs_after_top3 must be 0..3")
         if self.top_order_reach_events is not None and self.top_order_reach_events < 0:
             raise ValueError("top_order_reach_events cannot be negative")
-        market_key = _norm(self.market).replace(" ", "_").replace("+", "_PLUS_")
-        if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"} and self.actual_stat is not None:
+        market_key = _market_key(self.market)
+        if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"} and self.settled_result != "VOID":
             components = self.stat_components or {}
             solo = _finite(components.get("tackles_solo"))
             assisted = _finite(components.get("tackles_assists"))
-            if solo is None or assisted is None or solo < 0 or assisted < 0:
+            if self.actual_stat is None or solo is None or assisted is None or solo < 0 or assisted < 0:
                 raise ValueError("OFFICIAL_TACKLE_COMPONENTS_REQUIRED")
             if not math.isclose(float(self.actual_stat), solo + assisted, abs_tol=1e-9):
                 raise ValueError("TACKLE_COMPONENT_TOTAL_MISMATCH")
-        if market_key == "LONGEST_RUSH" and self.actual_stat is not None:
+        if market_key == "LONGEST_RUSH" and self.settled_result != "VOID":
             components = self.stat_components or {}
             attempts = _finite(components.get("rush_attempt_count"))
-            if self.stat_basis != "LONGEST_RUSH" or attempts is None or attempts < 1:
+            if self.actual_stat is None or self.stat_basis != "LONGEST_RUSH" or attempts is None or attempts < 1:
                 raise ValueError("OFFICIAL_LONGEST_RUSH_BASIS_REQUIRED")
         if market_key == "FANTASY_SCORE" and self.scoring_profile is not None:
             profile_id = str(self.scoring_profile.get("profile_id") or "").strip()
@@ -340,7 +345,7 @@ def normalize_leg(
         "pregame_bf_ge_6_probability": None,
     }
 
-    market_key = _norm(leg.market).replace(" ", "_").replace("+", "_PLUS_")
+    market_key = _market_key(leg.market)
     integrity_status = "NOT_APPLICABLE"
     if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"}:
         integrity_status = "OFFICIAL_COMPONENTS_VERIFIED"
