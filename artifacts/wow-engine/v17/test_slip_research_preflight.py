@@ -1529,3 +1529,13 @@ def test_nfl_first_half_passing_market_requires_qb_player_role():
     row["nfl_opportunity_downside_evidence"]["first_half"]["player_role"] = "WR"
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_PASSING_ROLE_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nfl_first_half_all_prop_markets_require_current_role_evidence():
+    row = _nov29_nfl_first_half_context()
+    row["confidence_label"] = "STRONG"
+    first = row["nfl_opportunity_downside_evidence"]["first_half"]
+    first.pop("player_role")
+    first.pop("role_source_id")
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_PLAYER_ROLE_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
