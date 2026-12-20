@@ -1578,3 +1578,11 @@ def test_nfl_first_half_route_participation_is_bounded_to_zero_through_one():
     row["nfl_opportunity_downside_evidence"]["first_half"]["route_participation_distribution"]["p90"] = 1.2
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_RECEIVING_ROUTE_PARTICIPATION_DISTRIBUTION_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nfl_first_half_parent_envelope_must_bind_exact_player_and_market():
+    row = _nov29_nfl_first_half_context("PASSING_YARDS")
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"]["official_player_id"] = "WRONG-PLAYER"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
