@@ -1342,7 +1342,12 @@ def _nov29_nfl_first_half_context(stat="RECEIVING_YARDS", side="OVER"):
             evidence["market_period"] = "1H"
     context = row["nfl_opportunity_downside_evidence"]
     context["market_period"] = "1H"
-    role = "QB" if stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TDS"} else ("QB" if stat == "QB_RUSHING_YARDS" else ("RB" if stat in {"RUSHING_YARDS", "RUSH_YDS", "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TDS"} else "WR"))
+    if stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TDS", "QB_RUSHING_YARDS"}:
+        role = "QB"
+    elif stat in {"RUSHING_YARDS", "RUSH_YDS", "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TDS"}:
+        role = "RB"
+    else:
+        role = "WR"
     context["player_role"] = role
     context["first_half"] = dict(
         sport="NFL", official_event_id="nfl-game", official_player_id="NFL-PLAYER",
