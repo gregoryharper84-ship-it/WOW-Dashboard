@@ -1544,3 +1544,29 @@ def test_nfl_first_half_all_prop_markets_require_current_role_evidence():
     first.pop("role_source_id")
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_PLAYER_ROLE_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+@pytest.mark.parametrize("stat,field,blocker", [
+    ("RUSHING_TDS", "carry_distribution", "NFL_FIRST_HALF_CARRY_DISTRIBUTION_UNVERIFIED"),
+    ("RECEIVING_TDS", "route_participation_distribution", "NFL_FIRST_HALF_RECEIVING_ROUTE_PARTICIPATION_DISTRIBUTION_UNVERIFIED"),
+    ("PASSING_TDS", "pass_attempt_distribution", "NFL_FIRST_HALF_PASS_ATTEMPT_DISTRIBUTION_UNVERIFIED"),
+])
+def test_nfl_first_half_td_variants_keep_their_stat_specific_opportunity_gate(stat, field, blocker):
+    row = _nov29_nfl_first_half_context(stat)
+    row["confidence_label"] = "STRONG"
+    first = row["nfl_opportunity_downside_evidence"]["first_half"]
+    first.update(
+        red_zone_opportunity_distribution={"p10": 0, "p50": 1, "p90": 3},
+        red_zone_opportunity_source_id="synthetic-red-zone",
+    )
+    first.pop(field)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert blocker in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nfl_first_half_route_participation_is_bounded_to_zero_through_one():
+    row = _nov29_nfl_first_half_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"]["first_half"]["route_participation_distribution"]["p90"] = 1.2
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_RECEIVING_ROUTE_PARTICIPATION_DISTRIBUTION_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
