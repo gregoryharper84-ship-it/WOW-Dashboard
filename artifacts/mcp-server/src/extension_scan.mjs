@@ -39,9 +39,19 @@ export function receiptMatches(c,r,now=Date.now()){
    Number.isFinite(Date.parse(p.model_timestamp))&&Date.parse(p.model_timestamp)<=now;
 }
 export async function transport(path,{method='GET',body,fetchImpl=fetch,env=process.env}={}){
-  const base=env.WOW_V17_BACKEND_URL||BACKEND_DEFAULT;
-  const url=new URL(path,base);
-  if(url.protocol!=='https:'||url.origin!==new URL(base).origin||!env.WOW_ACTION_API_KEY)throw Error('BACKEND_AUTH_NOT_CONFIGURED');
+  // Construct the destination from trusted configuration only. Never resolve a
+  // caller-controlled string as a URL; permit only the four native routes.
+  const url=new URL(env.WOW_V17_BACKEND_URL||BACKEND_DEFAULT);
+  if(url.protocol!=='https:'||url.username||url.password||!env.WOW_ACTION_API_KEY)throw Error('BACKEND_AUTH_NOT_CONFIGURED');
+  url.search='';url.hash='';
+  if(method==='GET'&&path==='/health')url.pathname='/health';
+  else if(method==='POST'&&path==='/v17/daily-snapshot-submit')url.pathname='/v17/daily-snapshot-submit';
+  else if(method==='POST'&&path==='/v17/prediction-receipts/lookup')url.pathname='/v17/prediction-receipts/lookup';
+  else {
+    const poll=typeof path==='string'&&path.match(/^\/v17\/daily-snapshot-run\/([A-Za-z0-9_-]{1,128})$/);
+    if(method!=='GET'||!poll)throw Error('NATIVE_ROUTE_NOT_ALLOWED');
+    url.pathname='/v17/daily-snapshot-run/'+poll[1];
+  }
   const response=await fetchImpl(url,{method,redirect:'error',headers:{Authorization:'Bearer '+env.WOW_ACTION_API_KEY,Accept:'application/json','Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(30000)});
   if(!response.ok)throw Error('BACKEND_HTTP_'+response.status);
   const data=await response.json();assertNoExecutionAuthority(data);if(data.can_execute!==false)throw Error('BACKEND_GOVERNANCE_MISSING');return data;

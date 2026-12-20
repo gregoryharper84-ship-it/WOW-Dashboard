@@ -20,3 +20,6 @@ The previous 3.2.0 client read a session token that could never be created by th
 
 ## Tests
 Node extension and gateway fixture tests; existing Stage 2/3 OAuth/consent tests retained. Candidate compilation and local synthetic tests are not production acceptance. No model edits; can_execute=false; V17_TERMINAL_REDUCER. No live settings, credentials, DB mutation or release was executed by this source proposal.
+
+## Security regression — CodeQL finding #646
+The previous transport resolved a caller-controlled string as a URL. Although its origin was compared and redirects denied, it accepted arbitrary same-origin routes (reproduced with a credential-bearing /admin request in a synthetic fetch). The transport now constructs its URL solely from configured HTTPS origin, sets only allowlisted native methods/paths and validates the poll ID separately. Tests reject arbitrary paths, absolute and scheme-relative URLs, traversal, percent-encoded separators, query injection, wrong methods and insecure configuration before fetch. Await new exact-head CodeQL and independent security review; do not dismiss the previous finding as a false positive.
