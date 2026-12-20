@@ -1345,7 +1345,7 @@ def _nov29_nfl_first_half_context(stat="RECEIVING_YARDS", side="OVER"):
     context["player_role"] = "WR"
     context["first_half"] = dict(
         sport="NFL", official_event_id="nfl-game", official_player_id="NFL-PLAYER",
-        stat_type=stat, side=side, market_period="1H", settlement_basis="INCL_OT",
+        player_team_id="HOME", stat_type=stat, side=side, market_period="1H", settlement_basis="INCL_OT",
         exact_line=29.5, observed_at_utc="2026-11-19T23:56:00Z",
         source_receipt_id="synthetic-first-half-envelope",
         expected_exposure_distribution={"p10": 20, "p50": 30, "p90": 38},
@@ -1512,3 +1512,11 @@ def test_nfl_first_half_role_must_match_parent_opportunity_envelope():
     row["nfl_opportunity_downside_evidence"]["first_half"]["player_role"] = "RB"
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nfl_first_half_evidence_must_bind_to_current_player_team():
+    row = _nov29_nfl_first_half_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"]["first_half"]["player_team_id"] = "AWAY"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
