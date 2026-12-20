@@ -348,9 +348,9 @@ def normalize_leg(
     market_key = _market_key(leg.market)
     integrity_status = "NOT_APPLICABLE"
     if market_key in {"TACKLES_PLUS_ASSISTS", "TACKLES_AND_ASSISTS"}:
-        integrity_status = "OFFICIAL_COMPONENTS_VERIFIED"
+        integrity_status = "COMPONENT_TOTAL_RECONCILED"
     elif market_key == "LONGEST_RUSH":
-        integrity_status = "OFFICIAL_LONGEST_RUSH_BASIS_VERIFIED"
+        integrity_status = "LONGEST_RUSH_BASIS_DECLARED"
     elif market_key == "FANTASY_SCORE":
         integrity_status = (
             "SCORING_PROFILE_VERIFIED" if leg.scoring_profile_id and leg.scoring_profile
@@ -421,6 +421,19 @@ def normalize_leg(
             if probability_fields["pregame_bf_ge_6_probability"] is not None
             else "NOT_AVAILABLE_DO_NOT_BACKFILL"
         ),
+        # Persist new diagnostics in the existing immutable JSONB column.
+        "postmortem_integrity": {
+            "player_id": leg.player_id,
+            "team": leg.team,
+            "period": leg.period,
+            "stat_type": leg.stat_type,
+            "platform": leg.platform,
+            "scoring_profile_id": leg.scoring_profile_id,
+            "stat_components": leg.stat_components,
+            "stat_basis": leg.stat_basis,
+            "opportunity_diagnostics": opportunity,
+            "settlement_integrity_status": integrity_status,
+        },
     }
 
     return {
