@@ -1,2 +1,7 @@
-# 3.3.0 protected source candidate
-Not a released or production-ready extension. First scan opens dedicated owner sign-in once configured; subsequent clicks use the short-lived session token from chrome.storage.session and resume native scan ID. No manual JSON or token paste needed for this path after activation. The gateway still returns receipt-verified holds, not picks. Do not deploy or enable provider capture until documented access and protected acceptance. See EXTENSION_SCAN_RELEASE.md in gateway.
+# Release status — 3.3.2
+
+Status: ENGINEERING CANDIDATE — NOT RELEASED.
+
+Local automated tests and syntax checks must pass. Protected PR review, exact-head CI, authenticated owner-session integration, and live PropsMadness DOM validation for all four supported sports remain required. No production deployment or betting execution is authorized.
+
+Governance: can_execute=false; V17_TERMINAL_REDUCER.

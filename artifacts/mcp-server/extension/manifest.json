@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "WOW V17 \u00d7 PropsMadness \u2014 One-Click Research",
-  "version": "3.3.0",
+  "name": "WOW V17 × PropsMadness — One-Click Research",
+  "version": "3.3.2",
   "description": "Simplified one-click WOW-first multi-sport research interface. Requires authenticated WOW candidate handoff; PM coverage: NFL, NBA, WNBA, MLB.",
   "permissions": [
     "sidePanel",
@@ -28,4 +28,4 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   }
-}
+}\n
