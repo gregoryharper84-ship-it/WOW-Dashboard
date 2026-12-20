@@ -488,10 +488,10 @@ def _nfl_first_half_blockers(
     if period not in {"1H", "FIRST_HALF", "1ST_HALF"}:
         return []
     stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
-    receiving = stat in {"RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS"}
-    rushing = stat in {"RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS", "RUSH_ATTEMPTS", "RUSH_ATT"}
-    passing = stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TDS"}
-    touchdown = stat in {"ANYTIME_TD", "TOUCHDOWNS", "RUSHING_TDS", "RECEIVING_TDS"}
+    receiving = stat in {"RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS", "RECEIVING_TD", "RECEIVING_TDS"}
+    rushing = stat in {"RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS", "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TD", "RUSHING_TDS"}
+    passing = stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TD", "PASSING_TDS"}
+    touchdown = stat in {"ANYTIME_TD", "TOUCHDOWNS", "TD", "RUSHING_TD", "RUSHING_TDS", "RECEIVING_TD", "RECEIVING_TDS", "PASSING_TD", "PASSING_TDS"}
     if not (receiving or rushing or passing or touchdown):
         return ["NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED"]
     context = leg.get("nfl_opportunity_downside_evidence")
@@ -518,12 +518,17 @@ def _nfl_first_half_blockers(
             or not _text(first.get("source_receipt_id"))):
         return ["NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
     reasons: list[str] = []
-    if (_text(first.get("player_role")) and _text(context.get("player_role"))
-            and _text(first.get("player_role")).upper() != _text(context.get("player_role")).upper()):
+    first_role = _text(first.get("player_role")).upper()
+    parent_role = _text(context.get("player_role")).upper()
+    if not first_role or not parent_role:
+        reasons.append("NFL_FIRST_HALF_PLAYER_ROLE_UNVERIFIED")
+    elif first_role != parent_role:
         reasons.append("NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH")
-    if (_text(first.get("starting_qb_id")) and _text(context.get("starting_qb_id"))
-            and _text(first.get("starting_qb_id")) != _text(context.get("starting_qb_id"))):
-        reasons.append("NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH")
+    if receiving or passing:
+        first_qb = _text(first.get("starting_qb_id"))
+        parent_qb = _text(context.get("starting_qb_id"))
+        if not first_qb or not parent_qb or first_qb != parent_qb:
+            reasons.append("NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH")
     news = leg.get("news_evidence")
     if isinstance(news, Mapping) and news.get("material_change") is True:
         reviewed = _time(news.get("last_reviewed_at_utc"))
@@ -565,7 +570,12 @@ def _nfl_first_half_blockers(
 
     if receiving:
         for field in ("route_participation_distribution", "target_distribution", "catch_distribution"):
-            if not valid_quantiles(first.get(field)):
+            distribution = first.get(field)
+            invalid = not valid_quantiles(distribution)
+            if field == "route_participation_distribution" and isinstance(distribution, Mapping):
+                upper = _number(distribution.get("p90"), minimum=0)
+                invalid = invalid or upper is None or upper > 1
+            if invalid:
                 reasons.append("NFL_FIRST_HALF_RECEIVING_" + field.upper() + "_UNVERIFIED")
         for field in (
             "route_participation_source_id", "target_distribution_source_id",
