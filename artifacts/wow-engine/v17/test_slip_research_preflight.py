@@ -1342,6 +1342,7 @@ def _nov29_nfl_first_half_context(stat="RECEIVING_YARDS", side="OVER"):
             evidence["market_period"] = "1H"
     context = row["nfl_opportunity_downside_evidence"]
     context["market_period"] = "1H"
+    context["player_role"] = "WR"
     context["first_half"] = dict(
         sport="NFL", official_event_id="nfl-game", official_player_id="NFL-PLAYER",
         stat_type=stat, side=side, market_period="1H", settlement_basis="INCL_OT",
@@ -1503,3 +1504,11 @@ def test_nfl_first_half_material_news_requires_newer_first_half_scenario():
     row["news_evidence"].update(material_change=True, last_reviewed_at_utc="2026-11-19T23:57:00Z")
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_RESCENARIO_REQUIRED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nfl_first_half_role_must_match_parent_opportunity_envelope():
+    row = _nov29_nfl_first_half_context("RUSHING_YARDS")
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"]["first_half"]["player_role"] = "RB"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH" in out["cards"][0]["legs"][0]["blockers"]
