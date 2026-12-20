@@ -241,12 +241,6 @@ def test_fix_ids_increment_across_incidents(monkeypatch, tmp_path: Path) -> None
     assert second_fix.engineering_fix.name.startswith("FIX-2026-09-03-002__")
 
 
-def test_checked_in_incident_ledger_is_pretty_json() -> None:
-    raw = nir.LEDGER.read_text(encoding="utf-8")
-    data = json.loads(raw)
-    assert raw == json.dumps(data, indent=2) + "\n"
-
-
 def test_validate_rejects_execution_enablement(monkeypatch, tmp_path: Path) -> None:
     _configure_tmp(monkeypatch, tmp_path)
     ledger = json.loads(nir.LEDGER.read_text())

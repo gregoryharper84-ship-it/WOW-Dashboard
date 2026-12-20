@@ -87,8 +87,8 @@ def _relative(path: Path) -> str:
     return str(path.relative_to(ROOT.parent.parent.parent))
 
 
-def _load_ledger() -> dict[str, Any]:
-    data = json.loads(LEDGER.read_text())
+def _load_ledger(raw: str | None = None) -> dict[str, Any]:
+    data = json.loads(raw if raw is not None else LEDGER.read_text())
     if data.get("runtime_generation") != "V17_ACTIVE":
         raise ValueError("incident ledger must remain V17_ACTIVE")
     if data.get("terminal_authority") != "V17_TERMINAL_REDUCER":
@@ -516,14 +516,9 @@ def close_verified(*, postmortem_id: str, evidence: str, preventive_control: str
 
 def validate() -> None:
     raw_ledger = LEDGER.read_text()
-    try:
-        parsed_ledger = json.loads(raw_ledger)
-    except (json.JSONDecodeError, TypeError) as exc:
-        raise ValueError(f"incident ledger is not valid JSON: {exc}") from exc
-    canonical_ledger = json.dumps(parsed_ledger, indent=2) + "\n"
-    if raw_ledger != canonical_ledger:
+    ledger = _load_ledger(raw_ledger)
+    if raw_ledger != json.dumps(ledger, indent=2) + "\n":
         raise ValueError("incident ledger is not pretty JSON (expected json.dumps(..., indent=2) + newline)")
-    ledger = _load_ledger()
     seen_pm: set[str] = set()
     seen_fix: set[str] = set()
     team_records = 0
