@@ -13,18 +13,41 @@ export function extractScoredRows(result, now=Date.now()){
   for (const row of result.rows) {
     if(row.lane!=='PROPS'){held.push({sport:row.identity?.sport,reason:'TEAM_EVENT_RECEIPT_ADAPTER_REQUIRED'});continue;}
     const i=row.identity||{};
-    for(const d of row.directions||[]){
+    // Canonical DailySnapshot rows store each scored direction under
+    // row.result.outcomes[].payload. Keep the older directions[] shape as a
+    // compatibility fallback, but never treat row.result as a direction.
+    const outcomes=Array.isArray(row.result?.outcomes)?row.result.outcomes:
+      (Array.isArray(row.directions)?row.directions:[]);
+    for(const outcome of outcomes){
+      const payload=outcome?.payload&&typeof outcome.payload==='object'?outcome.payload:outcome;
+      const model=payload?.model_evidence&&typeof payload.model_evidence==='object'?payload.model_evidence:payload;
+      const qualification=payload?.probability_qualification&&typeof payload.probability_qualification==='object'?payload.probability_qualification:{};
+      const traversal=payload?.backend_traversal&&typeof payload.backend_traversal==='object'?payload.backend_traversal:{};
+      const evidence=payload?.evidence&&typeof payload.evidence==='object'?payload.evidence:{};
+      const prediction=payload?.prediction&&typeof payload.prediction==='object'?payload.prediction:{};
+      const direction=outcome?.direction||payload?.direction;
+      const predictionId=prediction.prediction_id||outcome?.prediction_id;
+      const probabilityValue=model.calibrated_probability??payload.calibrated_probability;
+      const lowerBound=model.calibrated_probability_lower_bound??payload.calibrated_probability_lower_bound??payload.calibrated_lower_bound;
+      const rankEligible=qualification.rank_eligible===true||payload.rank_eligible===true||payload.probability_rank_eligible===true;
+      const certifiedPath=payload.can_execute===false&&
+        payload.probability_publishable===true&&payload.pick_rejected===false&&
+        qualification.model_evaluated===true&&qualification.rank_eligible===true&&qualification.pick_rejected===false&&
+        traversal.supabase_evidence==='PASS'&&traversal.governed_model==='PASS'&&
+        traversal.controlling_specialist==='PASS'&&traversal.exact_route_artifact==='PASS'&&
+        traversal.prediction_ledger_write==='PASS'&&
+        evidence.ok===true&&evidence.hydration_status==='PASS';
       const reason = row.row_status!=='COMPLETED' || row.probability_publishable!==true ||
-        d.stage_status!=='COMPLETED'||d.probability_publishable!==true||d.probability_rank_eligible!==true
-        ? 'NATIVE_TERMINAL_HOLD' :
-        !validId(d.prediction_id)||!probability(d.calibrated_probability)||!probability(d.calibrated_probability_lower_bound)||
-        d.calibrated_probability_lower_bound>d.calibrated_probability||!i.event_id||!i.player||!i.sport||!i.stat_type||
-        typeof i.line!=='number'||!Number.isFinite(i.line)||!['MORE','LESS'].includes(d.direction)||!fresh(i.event_start_time,now)
+        (outcome?.status||outcome?.stage_status)!=='COMPLETED'||!rankEligible||!certifiedPath
+        ? 'NATIVE_TERMINAL_OR_CERTIFICATION_HOLD' :
+        !validId(predictionId)||!probability(probabilityValue)||!probability(lowerBound)||
+        lowerBound>probabilityValue||!i.event_id||!i.player||!i.sport||!i.stat_type||
+        typeof i.line!=='number'||!Number.isFinite(i.line)||!['MORE','LESS'].includes(direction)||!fresh(i.event_start_time,now)
         ? 'SCORE_IDENTITY_OR_FRESHNESS_UNRESOLVED' : null;
       if(reason){held.push({sport:i.sport,reason});continue;}
-      candidates.push({candidate_id:d.prediction_id,receipt_id:d.prediction_id,sport:i.sport,player:i.player,event_id:i.event_id,event_start_time:i.event_start_time,market:i.stat_type,line:i.line,direction:d.direction,probability:d.calibrated_probability,calibrated_lower_bound:d.calibrated_probability_lower_bound,market_card_eligible:row.market_card_eligible===true,market_offer_verified:row.market_offer_verification?.exact_offer_verified===true,propsmadness_required:pm.has(i.sport),can_execute:false});
+      candidates.push({candidate_id:predictionId,receipt_id:predictionId,sport:i.sport,player:i.player,event_id:i.event_id,event_start_time:i.event_start_time,market:i.stat_type,line:i.line,direction,probability:probabilityValue,calibrated_lower_bound:lowerBound,market_card_eligible:row.market_card_eligible===true,market_offer_verified:row.market_offer_verification?.exact_offer_verified===true,propsmadness_required:pm.has(i.sport),can_execute:false});
     }
-    if(!row.directions?.length)held.push({sport:i.sport,reason:'NO_DIRECTION_RESULT'});
+    if(!outcomes.length)held.push({sport:i.sport,reason:'NO_DIRECTION_RESULT'});
   }
   const counts=new Map();for(const c of candidates)counts.set(c.candidate_id,(counts.get(c.candidate_id)||0)+1);
   return {candidates:candidates.filter(c=>{if(counts.get(c.candidate_id)===1)return true;held.push({sport:c.sport,reason:'DUPLICATE_NATIVE_PREDICTION_ID'});return false;}),held};
