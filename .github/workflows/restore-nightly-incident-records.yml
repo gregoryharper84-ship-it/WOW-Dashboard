@@ -1,0 +1,45 @@
+name: restore-nightly-incident-records
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/v17-six-sport-specialist-restoration-20261219
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: restore file and add pretty JSON check
+        run: |
+          git show 0d41fa5328b7723988a5cf670e8cc19f37a8c707:artifacts/wow-engine/v17/nightly_incident_records.py > artifacts/wow-engine/v17/nightly_incident_records.py
+          python3 - <<'PY'
+          p = "artifacts/wow-engine/v17/nightly_incident_records.py"
+          s = open(p).read()
+          old = "def validate() -> None:\n    ledger = _load_ledger()\n"
+          new = ("def validate() -> None:\n"
+                 "    raw_ledger = LEDGER.read_text()\n"
+                 "    try:\n"
+                 "        parsed_ledger = json.loads(raw_ledger)\n"
+                 "    except (json.JSONDecodeError, TypeError) as exc:\n"
+                 "        raise ValueError(f\"incident ledger is not valid JSON: {exc}\") from exc\n"
+                 "    canonical_ledger = json.dumps(parsed_ledger, indent=2) + \"\\n\"\n"
+                 "    if raw_ledger != canonical_ledger:\n"
+                 "        raise ValueError(\"incident ledger is not pretty JSON (expected json.dumps(..., indent=2) + newline)\")\n"
+                 "    ledger = _load_ledger()\n")
+          assert old in s, "validate pattern not found"
+          s = s.replace(old, new, 1)
+          open(p, "w").write(s)
+          PY
+      - name: commit and push
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add artifacts/wow-engine/v17/nightly_incident_records.py
+          git commit -m "fix(v17): restore nightly_incident_records.py with pretty JSON check" || echo "no changes"
+          git push
