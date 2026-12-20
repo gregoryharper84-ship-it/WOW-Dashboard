@@ -19,9 +19,10 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from v17 import memory_admission
+from v17.daily_prop_scope import DailyPropScope, validate_scope_request
 
 
 def _render_deployed_sha() -> str | None:
@@ -38,6 +39,7 @@ DEFAULT_IDLE_POLL_SECONDS = 30
 DEFAULT_DB_FAILURE_BACKOFF_MAX_SECONDS = 120
 
 
+
 class AsyncDailySubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     requested_slate_date: str
@@ -47,6 +49,13 @@ class AsyncDailySubmitRequest(BaseModel):
     max_team_events: int = Field(default=6, ge=0, le=12)
     response_mode: Literal["COMPACT", "FULL"] = "COMPACT"
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
+    prop_scope: DailyPropScope | None = None
+
+    @model_validator(mode="after")
+    def validate_prop_page(self):
+        validate_scope_request(self)
+        return self
+
 
 
 def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -66,6 +75,9 @@ def _idle_wait_seconds(poll_seconds: int, failure_streak: int, max_backoff_secon
 
 def _submit(db: Any, req: AsyncDailySubmitRequest) -> str:
     payload = req.model_dump(mode="json", exclude={"idempotency_key"})
+    # Keep legacy idempotency hashes stable for unscoped callers and queued runs.
+    if payload.get("prop_scope") is None:
+        payload.pop("prop_scope", None)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     idempotency_key = req.idempotency_key
