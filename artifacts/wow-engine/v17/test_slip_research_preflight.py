@@ -1342,7 +1342,8 @@ def _nov29_nfl_first_half_context(stat="RECEIVING_YARDS", side="OVER"):
             evidence["market_period"] = "1H"
     context = row["nfl_opportunity_downside_evidence"]
     context["market_period"] = "1H"
-    context["player_role"] = "WR"
+    role = "QB" if stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TDS"} else ("QB" if stat == "QB_RUSHING_YARDS" else ("RB" if stat in {"RUSHING_YARDS", "RUSH_YDS", "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TDS"} else "WR"))
+    context["player_role"] = role
     context["first_half"] = dict(
         sport="NFL", official_event_id="nfl-game", official_player_id="NFL-PLAYER",
         player_team_id="HOME", stat_type=stat, side=side, market_period="1H", settlement_basis="INCL_OT",
@@ -1364,7 +1365,7 @@ def _nov29_nfl_first_half_context(stat="RECEIVING_YARDS", side="OVER"):
         yards_per_catch_distribution={"p10": 7, "p50": 11, "p90": 18},
         yards_per_catch_source_id="synthetic-yards",
         explosive_tail_scenario_source_id="synthetic-explosives",
-        player_role="WR", role_source_id="synthetic-role",
+        player_role=role, role_source_id="synthetic-role",
         carry_distribution={"p10": 2, "p50": 6, "p90": 12},
         carry_distribution_source_id="synthetic-carries",
     )
@@ -1509,7 +1510,7 @@ def test_nfl_first_half_material_news_requires_newer_first_half_scenario():
 def test_nfl_first_half_role_must_match_parent_opportunity_envelope():
     row = _nov29_nfl_first_half_context("RUSHING_YARDS")
     row["confidence_label"] = "STRONG"
-    row["nfl_opportunity_downside_evidence"]["first_half"]["player_role"] = "RB"
+    row["nfl_opportunity_downside_evidence"]["first_half"]["player_role"] = "WR"
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH" in out["cards"][0]["legs"][0]["blockers"]
 
@@ -1520,3 +1521,11 @@ def test_nfl_first_half_evidence_must_bind_to_current_player_team():
     row["nfl_opportunity_downside_evidence"]["first_half"]["player_team_id"] = "AWAY"
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_nfl_first_half_passing_market_requires_qb_player_role():
+    row = _nov29_nfl_first_half_context("PASSING_YARDS")
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_downside_evidence"]["first_half"]["player_role"] = "WR"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_FIRST_HALF_PASSING_ROLE_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
