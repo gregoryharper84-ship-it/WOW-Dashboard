@@ -173,8 +173,11 @@ class PostmortemLegInput(BaseModel):
         if market_key == "LONGEST_RUSH" and self.settled_result != "VOID":
             components = self.stat_components or {}
             attempts = _finite(components.get("rush_attempt_count"))
-            if self.actual_stat is None or self.stat_basis != "LONGEST_RUSH" or attempts is None or attempts < 1:
+            longest = _finite(components.get("longest_rush_yards"))
+            if self.actual_stat is None or self.stat_basis != "LONGEST_RUSH" or attempts is None or attempts < 1 or longest is None:
                 raise ValueError("OFFICIAL_LONGEST_RUSH_BASIS_REQUIRED")
+            if not math.isclose(float(self.actual_stat), longest, abs_tol=1e-9):
+                raise ValueError("LONGEST_RUSH_COMPONENT_TOTAL_MISMATCH")
         if market_key == "FANTASY_SCORE" and self.scoring_profile is not None:
             profile_id = str(self.scoring_profile.get("profile_id") or "").strip()
             if not self.scoring_profile_id or profile_id != self.scoring_profile_id:
