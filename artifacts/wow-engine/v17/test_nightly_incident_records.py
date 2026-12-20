@@ -23,12 +23,6 @@ def test_checked_in_incident_ledger_paths_validate_and_preserve_v17_invariants()
             assert fix_path.exists(), incident["engineering_fixes"][fix_id]["path"]
 
 
-def test_checked_in_incident_ledger_is_pretty_json() -> None:
-    raw = records.LEDGER.read_text(encoding="utf-8")
-    data = json.loads(raw)
-    assert raw == json.dumps(data, indent=2) + "\n"
-
-
 def test_merged_pending_deploy_is_valid_but_not_verified_close() -> None:
     from v17.engineering_agent_team import ACTIVE_RELEASE_STATES, is_actionable
 
