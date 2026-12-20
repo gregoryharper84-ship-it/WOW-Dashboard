@@ -182,11 +182,12 @@ class PostmortemLegInput(BaseModel):
             profile_id = str(self.scoring_profile.get("profile_id") or "").strip()
             if not self.scoring_profile_id or profile_id != self.scoring_profile_id:
                 raise ValueError("FANTASY_SCORING_PROFILE_ID_MISMATCH")
-            if self.stat_components is None or self.actual_stat is None:
-                raise ValueError("FANTASY_SCORE_COMPONENTS_REQUIRED")
-            calculated = calculate_fantasy_score(self.stat_components, self.scoring_profile)
-            if not math.isclose(float(self.actual_stat), calculated, abs_tol=1e-6):
-                raise ValueError("FANTASY_SCORE_COMPONENT_TOTAL_MISMATCH")
+            if self.settled_result != "VOID":
+                if self.stat_components is None or self.actual_stat is None:
+                    raise ValueError("FANTASY_SCORE_COMPONENTS_REQUIRED")
+                calculated = calculate_fantasy_score(self.stat_components, self.scoring_profile)
+                if not math.isclose(float(self.actual_stat), calculated, abs_tol=1e-6):
+                    raise ValueError("FANTASY_SCORE_COMPONENT_TOTAL_MISMATCH")
         return self
 
 
@@ -774,7 +775,7 @@ def _load_recommendation_records(client: Any, ids: list[str]) -> dict[str, dict[
         client.table("wow_recommendation_records")
         .select(
             "recommendation_record_id,row_key,sport,event_id,participant,market_family,"
-            "selection,capture_timing,calibration_eligible,probability_publishable,"
+            "selection,opponent,capture_timing,calibration_eligible,probability_publishable,"
             "model_probability,calibrated_probability,calibrated_probability_lower_bound,"
             "governed_prediction_table,governed_prediction_id,display_payload"
         )
