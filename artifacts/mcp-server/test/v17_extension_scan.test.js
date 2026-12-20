@@ -89,3 +89,30 @@ test('compact Daily scan refuses candidate extraction when row detail is unavail
  const native=async(path)=>path.endsWith('scan-1')?{run_id:'scan-1',run_status:'COMPLETED',result_run_id:'result1',result:unavailable}:assert.fail('must not call receipt lookup without full row detail');
  await assert.rejects(scanOperation('GET','/v1/extension/scans/scan-1',null,{native,now}),/NATIVE_DAILY_ROW_DETAIL_UNAVAILABLE/);
 });
+
+
+test('verified scoped candidates are emitted unchanged only after native scope reconciliation',async()=>{
+ const day='2026-12-20',zone='America/Chicago',manifestHash='a'.repeat(64);
+ const scopedRow={...row,identity:{...row.identity,source_snapshot_id:'snapshot:nba:1'}};
+ const root={...result,run_id:'root-result',requested_slate_date:day,requested_timezone:zone,rows:[],reconciliation:{balanced:true,rows_in:0},lane_reconciliation:{PROPS:{canonical_sport_coverage:{balanced:true,eligible_rows:1,by_sport:{NBA:{eligible_rows:1}}}}}};
+ const child={...compactResult,run_id:'child-result',requested_slate_date:day,requested_timezone:zone,
+  prop_scope_receipt:{status:'PAGE_RECONCILED',page_reconciled:true,sport:'NBA',requested_slate_date:day,requested_timezone:zone,manifest_hash:manifestHash,scope_eligible_rows:1,offset:0,limit:12,selected_rows:1,selected_snapshot_ids:['snapshot:nba:1'],next_offset:null,full_board_claim_allowed:false,can_execute:false},
+  row_detail_persistence:{detail_available:true,rows_persisted:1}};
+ const native=async(path,opts)=>{
+  if(path.endsWith('/root'))return {run_id:'root',run_status:'COMPLETED',result_run_id:root.run_id,result:root};
+  if(path.endsWith('-submit')){assert.deepEqual(opts.body.prop_scope,{sport:'NBA',offset:0});return {run_id:'child',run_status:'QUEUED'};}
+  if(path.endsWith('/child'))return {run_id:'child',run_status:'COMPLETED',result_run_id:child.run_id,result:child};
+  if(path.includes('/rows?'))return {run_id:child.run_id,status:'OK',rows:[{run_id:child.run_id,row_index:0,lane:'PROPS',row_status:'COMPLETED',detail:scopedRow}],next_offset:null};
+  if(path.endsWith('/lookup'))return {reconciliation_pass:true,rows:receipts};
+  assert.fail(path);
+ };
+ const scan=await scanOperation('GET','/v1/extension/scans/root',null,{native,now,scopeState:new Map()});
+ assert.equal(scan.run_status,'COMPLETED');
+ assert.equal(scan.candidates.length,2);
+ assert.equal(scan.candidates[0].probability,.71);
+ assert.equal(scan.candidates[0].calibrated_lower_bound,.62);
+ assert.equal(scan.candidates[0].receipt_verified,true);
+ assert.equal(scan.candidates[0].market_offer_verified,false);
+ assert.equal(scan.scope_coverage.full_board_claim_allowed,false);
+ assert.deepEqual(scan.slips,[]);
+});

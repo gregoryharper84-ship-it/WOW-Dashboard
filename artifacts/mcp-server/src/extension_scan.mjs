@@ -1,5 +1,6 @@
 // Source-only transport adapter. No scoring, model promotion, or wager execution.
 import {assertNoExecutionAuthority} from './v17_backend.js';
+import {aggregateScope,defaultScopeState} from './extension_scope.mjs';
 import {BACKEND_DEFAULT, TERMINAL_AUTHORITY} from './v17_contract.js';
 const pm = new Set(['NFL','NBA','WNBA','MLB']);
 const validId = v => typeof v==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
@@ -99,27 +100,7 @@ export async function transport(path,{method='GET',body,fetchImpl=fetch,env=proc
   if(!response.ok)throw Error('BACKEND_HTTP_'+response.status);
   const data=await response.json();assertNoExecutionAuthority(data);if(data.can_execute!==false)throw Error('BACKEND_GOVERNANCE_MISSING');return data;
 }
-// The caller MUST authenticate an exact, explicitly admitted owner grant first.
-// Daily submit persists native scan bookkeeping; it is not a wager operation.
-export async function scanOperation(method,path,body,{native=transport,now=Date.now()}={}){
-  if(method==='GET'&&path==='/v1/extension/capabilities'){
-    const health=await native('/health');return {schema:'wow.extension.capabilities.v1',governance,health,scope:'NATIVE_DAILY_BOUNDED',can_execute:false};
-  }
-  if(method==='POST'&&path==='/v1/extension/scans'){
-    if(!validId(body?.idempotency_key)||!/^\d{4}-\d\d-\d\d$/.test(body?.requested_slate_date)||body.requested_timezone!=='America/Chicago')throw Error('INVALID_SCAN_REQUEST');
-    const r=await native('/v17/daily-snapshot-submit',{method:'POST',body:{requested_slate_date:body.requested_slate_date,requested_timezone:body.requested_timezone,lanes:['PROPS','MONEYLINE'],max_props:12,max_team_events:12,response_mode:'COMPACT',idempotency_key:body.idempotency_key}});
-    if(!validId(r.run_id))throw Error('MISSING_NATIVE_SCAN_ID');
-    return {schema:'wow.extension.scan.v1',scan_id:r.run_id,run_status:r.run_status,governance,can_execute:false};
-  }
-  const m=path.match(/^\/v1\/extension\/scans\/([A-Za-z0-9_-]{1,128})$/);
-  if(method==='GET'&&m){
-    const r=await native('/v17/daily-snapshot-run/'+m[1]);
-    if(r.run_id!==m[1])throw Error('SCAN_ID_MISMATCH');
-    const base={schema:'wow.extension.scan.v1',scan_id:r.run_id,run_status:r.run_status,governance,can_execute:false};
-    if(r.run_status!=='COMPLETED')return {...base,last_error_code:r.last_error_code||null};
-    if(!validId(r.result_run_id)||r.result?.run_id!==r.result_run_id)throw Error('NATIVE_RESULT_RUN_ID_MISMATCH');
-    const nativeStatus=r.result?.run_status;
-    if(!['COMPLETED','COMPLETED_WITH_ACQUISITION_BLOCKERS'].includes(nativeStatus))throw Error('NATIVE_DAILY_RUN_NOT_COMPLETED');
+async function readDailyRows(r,native){
     let dailyResult=r.result;
     if(dailyResult.response_mode==='COMPACT'){
       const retrieval=dailyResult.row_detail_retrieval;
@@ -140,9 +121,17 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
       if(detailedRows.length!==retrieval.rows_available)throw Error('NATIVE_DAILY_ROW_DETAIL_COUNT_MISMATCH');
       dailyResult={...dailyResult,rows:detailedRows};
     }
+    return dailyResult;
+}
+async function publishRows(dailyResult,native,now){
     const {candidates,held}=extractScoredRows(dailyResult,now);
-    const lookup=candidates.length?await native('/v17/prediction-receipts/lookup',{method:'POST',body:{rows:candidates.map(c=>({row_key:c.candidate_id,prediction_id:c.receipt_id,event_id:c.event_id,sport:c.sport,player:c.player,stat_type:c.market,line:c.line,direction:c.direction}))}}):{rows:[],reconciliation_pass:true};
-    if(lookup.reconciliation_pass!==true||!Array.isArray(lookup.rows)||lookup.rows.length!==candidates.length)throw Error('RECEIPT_LOOKUP_RECONCILIATION_FAILED');
+    const lookup={rows:[]};
+    for(let offset=0;offset<candidates.length;offset+=50){
+      const batch=candidates.slice(offset,offset+50);
+      const page=await native('/v17/prediction-receipts/lookup',{method:'POST',body:{rows:batch.map(c=>({row_key:c.candidate_id,prediction_id:c.receipt_id,event_id:c.event_id,sport:c.sport,player:c.player,stat_type:c.market,line:c.line,direction:c.direction}))}});
+      if(page.reconciliation_pass!==true||!Array.isArray(page.rows)||page.rows.length!==batch.length)throw Error('RECEIPT_LOOKUP_RECONCILIATION_FAILED');
+      lookup.rows.push(...page.rows);
+    }
     const verified=[];
     const publishedCandidates=[];
     for(const c of candidates){
@@ -170,7 +159,39 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
       verified.push({candidate_id:c.candidate_id,sport:c.sport,receipt_id:c.receipt_id,receipt_verified:true,publication_status:'WOW_MODEL_CANDIDATE'});
       publishedCandidates.push(candidate);
     }
-    return {...base,native_run_status:nativeStatus,native_blockers:r.result.blockers||[],coverage:r.result?.lane_reconciliation||null,verified_receipts:verified,candidates:publishedCandidates,slips:[],held};
+    return {verified_receipts:verified,candidates:publishedCandidates,held};
+}
+// The caller MUST authenticate an exact, explicitly admitted owner grant first.
+// Daily submit persists native scan bookkeeping; it is not a wager operation.
+export async function scanOperation(method,path,body,{native=transport,now=Date.now(),scopeState=defaultScopeState}={}){
+  if(method==='GET'&&path==='/v1/extension/capabilities'){
+    const health=await native('/health');return {schema:'wow.extension.capabilities.v1',governance,health,scope:'NATIVE_DAILY_BOUNDED',can_execute:false};
+  }
+  if(method==='POST'&&path==='/v1/extension/scans'){
+    if(!validId(body?.idempotency_key)||!/^\d{4}-\d\d-\d\d$/.test(body?.requested_slate_date)||body.requested_timezone!=='America/Chicago')throw Error('INVALID_SCAN_REQUEST');
+    const r=await native('/v17/daily-snapshot-submit',{method:'POST',body:{requested_slate_date:body.requested_slate_date,requested_timezone:body.requested_timezone,lanes:['PROPS','MONEYLINE'],max_props:12,max_team_events:12,response_mode:'COMPACT',idempotency_key:body.idempotency_key}});
+    if(!validId(r.run_id))throw Error('MISSING_NATIVE_SCAN_ID');
+    return {schema:'wow.extension.scan.v1',scan_id:r.run_id,run_status:r.run_status,governance,can_execute:false};
+  }
+  const m=path.match(/^\/v1\/extension\/scans\/([A-Za-z0-9_-]{1,128})$/);
+  if(method==='GET'&&m){
+    const r=await native('/v17/daily-snapshot-run/'+m[1]);
+    if(r.run_id!==m[1])throw Error('SCAN_ID_MISMATCH');
+    const base={schema:'wow.extension.scan.v1',scan_id:r.run_id,run_status:r.run_status,governance,can_execute:false};
+    if(r.run_status!=='COMPLETED')return {...base,last_error_code:r.last_error_code||null};
+    if(!validId(r.result_run_id)||r.result?.run_id!==r.result_run_id)throw Error('NATIVE_RESULT_RUN_ID_MISMATCH');
+    const nativeStatus=r.result?.run_status;
+    if(!['COMPLETED','COMPLETED_WITH_ACQUISITION_BLOCKERS'].includes(nativeStatus))throw Error('NATIVE_DAILY_RUN_NOT_COMPLETED');
+    if(r.result?.prop_scope_receipt)throw Error('SCOPE_CHILD_NOT_ROOT');
+    // New native root coverage drives separate canonical sport/page scans.
+    if(r.result?.lane_reconciliation?.PROPS?.canonical_sport_coverage){
+      const scoped=await aggregateScope(r,{native,readDaily:readDailyRows,publish:publishRows,now,scopeState});
+      return {...base,native_run_status:nativeStatus,native_blockers:r.result.blockers||[],coverage:r.result.lane_reconciliation,...scoped};
+    }
+    // Compatibility with an old deployed backend; never imply full-board coverage.
+    const dailyResult=await readDailyRows(r,native);
+    const published=await publishRows(dailyResult,native,now);
+    return {...base,native_run_status:nativeStatus,native_blockers:r.result.blockers||[],coverage:r.result?.lane_reconciliation||null,scope_coverage:{scope:'LEGACY_BOUNDED_ONLY',full_board_claim_allowed:false,optimizer_allowed:false,promising_count_claim_allowed:false,optimizer_admission:'HELD_NATIVE_SCOPE_RECEIPT_REQUIRED',can_execute:false},...published,slips:[]};
   }
   throw Error('EXTENSION_ROUTE_NOT_FOUND');
 }
