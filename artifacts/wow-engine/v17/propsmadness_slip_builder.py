@@ -130,14 +130,18 @@ def build_model_slip_proposals(
     valid: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for source in candidates:
+        raw_candidate_id = str(source.get("candidate_id") or "").strip()
+        if raw_candidate_id and raw_candidate_id in seen_ids:
+            held.append({"candidate_id": raw_candidate_id, "reasons": ["DUPLICATE_CANDIDATE_ID"]})
+            continue
+        if raw_candidate_id:
+            # Reserve identity before validating the row so a malformed duplicate
+            # cannot evade duplicate suppression by failing another field first.
+            seen_ids.add(raw_candidate_id)
         leg, reasons = _candidate_leg(source)
         if leg is None:
-            held.append({"candidate_id": source.get("candidate_id"), "reasons": reasons})
+            held.append({"candidate_id": raw_candidate_id or source.get("candidate_id"), "reasons": reasons})
             continue
-        if leg["candidate_id"] in seen_ids:
-            held.append({"candidate_id": leg["candidate_id"], "reasons": ["DUPLICATE_CANDIDATE_ID"]})
-            continue
-        seen_ids.add(leg["candidate_id"])
         valid.append(leg)
 
     # Best governed lower bound first; stable ID tie-break avoids run-to-run drift.
