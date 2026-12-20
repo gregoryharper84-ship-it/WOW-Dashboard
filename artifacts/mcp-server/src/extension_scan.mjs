@@ -84,9 +84,16 @@ export async function transport(path,{method='GET',body,fetchImpl=fetch,env=proc
   else if(method==='POST'&&path==='/v17/daily-snapshot-submit')url.pathname='/v17/daily-snapshot-submit';
   else if(method==='POST'&&path==='/v17/prediction-receipts/lookup')url.pathname='/v17/prediction-receipts/lookup';
   else {
-    const poll=typeof path==='string'&&path.match(/^\/v17\/daily-snapshot-run\/([A-Za-z0-9_-]{1,128})$/);
-    if(method!=='GET'||!poll)throw Error('NATIVE_ROUTE_NOT_ALLOWED');
-    url.pathname='/v17/daily-snapshot-run/'+poll[1];
+    const poll=typeof path==='string'&&path.match(/^\\/v17\\/daily-snapshot-run\\/([A-Za-z0-9_-]{1,128})$/);
+    const detail=typeof path==='string'&&path.match(/^\\/v17\\/daily-snapshot-run\\/([A-Za-z0-9_-]{1,128})\\/rows\\?offset=(0|[1-9]\\d*)&limit=([1-9]\\d*)$/);
+    if(method!=='GET'||(!poll&&!detail))throw Error('NATIVE_ROUTE_NOT_ALLOWED');
+    if(poll)url.pathname='/v17/daily-snapshot-run/'+poll[1];
+    else{
+      const offset=Number(detail[2]),limit=Number(detail[3]);
+      if(!Number.isSafeInteger(offset)||offset>10000||!Number.isSafeInteger(limit)||limit>100)throw Error('NATIVE_ROUTE_NOT_ALLOWED');
+      url.pathname='/v17/daily-snapshot-run/'+detail[1]+'/rows';
+      url.searchParams.set('offset',String(offset));url.searchParams.set('limit',String(limit));
+    }
   }
   const response=await fetchImpl(url,{method,redirect:'error',headers:{Authorization:'Bearer '+env.WOW_ACTION_API_KEY,Accept:'application/json','Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(30000)});
   if(!response.ok)throw Error('BACKEND_HTTP_'+response.status);
@@ -113,7 +120,27 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
     if(!validId(r.result_run_id)||r.result?.run_id!==r.result_run_id)throw Error('NATIVE_RESULT_RUN_ID_MISMATCH');
     const nativeStatus=r.result?.run_status;
     if(!['COMPLETED','COMPLETED_WITH_ACQUISITION_BLOCKERS'].includes(nativeStatus))throw Error('NATIVE_DAILY_RUN_NOT_COMPLETED');
-    const {candidates,held}=extractScoredRows(r.result,now);
+    let dailyResult=r.result;
+    if(dailyResult.response_mode==='COMPACT'){
+      const retrieval=dailyResult.row_detail_retrieval;
+      if(retrieval?.mode!=='PAGED'||retrieval.detail_available!==true||!Number.isSafeInteger(retrieval.rows_available)||retrieval.rows_available<0)throw Error('NATIVE_DAILY_ROW_DETAIL_UNAVAILABLE');
+      const detailedRows=[];let offset=0,pages=0;
+      while(detailedRows.length<retrieval.rows_available){
+        if(++pages>20)throw Error('NATIVE_DAILY_ROW_DETAIL_PAGE_LIMIT');
+        const page=await native('/v17/daily-snapshot-run/'+r.result_run_id+'/rows?offset='+offset+'&limit=100');
+        if(page.run_id!==r.result_run_id||page.status!=='OK'||!Array.isArray(page.rows)||page.rows.length===0)throw Error('NATIVE_DAILY_ROW_DETAIL_RETRIEVAL_FAILED');
+        for(const item of page.rows){
+          if(item.run_id!==r.result_run_id||item.row_index!==detailedRows.length||!item.detail||typeof item.detail!=='object'||item.detail.lane!==item.lane||item.detail.row_status!==item.row_status)throw Error('NATIVE_DAILY_ROW_DETAIL_IDENTITY_MISMATCH');
+          detailedRows.push(item.detail);
+        }
+        if(page.next_offset===null||page.next_offset===undefined)break;
+        if(!Number.isSafeInteger(page.next_offset)||page.next_offset<=offset)throw Error('NATIVE_DAILY_ROW_DETAIL_PAGINATION_INVALID');
+        offset=page.next_offset;
+      }
+      if(detailedRows.length!==retrieval.rows_available)throw Error('NATIVE_DAILY_ROW_DETAIL_COUNT_MISMATCH');
+      dailyResult={...dailyResult,rows:detailedRows};
+    }
+    const {candidates,held}=extractScoredRows(dailyResult,now);
     const lookup=candidates.length?await native('/v17/prediction-receipts/lookup',{method:'POST',body:{rows:candidates.map(c=>({row_key:c.candidate_id,prediction_id:c.receipt_id,event_id:c.event_id,sport:c.sport,player:c.player,stat_type:c.market,line:c.line,direction:c.direction}))}}):{rows:[],reconciliation_pass:true};
     if(lookup.reconciliation_pass!==true||!Array.isArray(lookup.rows)||lookup.rows.length!==candidates.length)throw Error('RECEIPT_LOOKUP_RECONCILIATION_FAILED');
     const verified=[];
