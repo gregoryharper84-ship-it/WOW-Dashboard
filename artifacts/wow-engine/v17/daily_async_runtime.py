@@ -275,6 +275,8 @@ async def _worker_loop(
     poll_seconds = _int_env("WOW_V17_DAILY_ASYNC_POLL_SECONDS", DEFAULT_IDLE_POLL_SECONDS, minimum=5, maximum=300)
     lease_seconds = _int_env("WOW_V17_DAILY_ASYNC_LEASE_SECONDS", 900, minimum=60, maximum=3600)
     max_attempts = _int_env("WOW_V17_DAILY_ASYNC_MAX_ATTEMPTS", 3, minimum=1, maximum=10)
+    heartbeat_seconds = _int_env("WOW_V17_DAILY_ASYNC_HEARTBEAT_SECONDS", 60, minimum=5, maximum=300)
+    heartbeat_seconds = min(heartbeat_seconds, max(5, lease_seconds // 3))
     max_backoff_seconds = _int_env("WOW_V17_DAILY_ASYNC_DB_FAILURE_BACKOFF_MAX_SECONDS", DEFAULT_DB_FAILURE_BACKOFF_MAX_SECONDS, minimum=30, maximum=600)
     initial_delay_seconds = _int_env(
         "WOW_V17_DAILY_ASYNC_INITIAL_DELAY_SECONDS", 10, minimum=0, maximum=300
