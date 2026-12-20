@@ -327,7 +327,10 @@ def _run_candidate_bound_replay(
         }
 
     candidate = dict(candidate)
-    if candidate.get("can_execute") is not False:
+    # The producer's execution guard belongs to the binding receipt, not the
+    # nested candidate identity. The candidate intentionally contains only
+    # immutable artifact/calibrator/corpus identity fields.
+    if binding_receipt.get("can_execute") is not False:
         return {
             "status": "HOLD",
             "code": "CANDIDATE_BINDING_EXECUTION_FLAG_INVALID",
