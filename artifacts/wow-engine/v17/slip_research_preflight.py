@@ -392,12 +392,10 @@ def _nfl_opportunity_downside_blockers(
     if _text(leg.get("sport")).upper() != "NFL":
         return []
     stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
-    receiving = stat in {"RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS", "RECEIVING_TDS"}
-    rushing = stat in {"RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS", "RUSH_ATTEMPTS", "RUSH_ATT", "RUSHING_TDS"}
-    passing = stat in {"PASSING_YARDS", "PASS_YDS", "PASS_ATTEMPTS", "PASS_ATT", "PASSING_TDS"}
-    touchdown = stat in {"ANYTIME_TD", "TOUCHDOWNS", "RUSHING_TDS", "RECEIVING_TDS", "PASSING_TDS"}
-    if not (receiving or rushing or passing or touchdown):
-        return ["NFL_FIRST_HALF_STAT_SPECIALIST_CONTEXT_UNSUPPORTED"]
+    receiving = stat in {"RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS"}
+    rushing = stat in {"RUSHING_YARDS", "RUSH_YDS", "QB_RUSHING_YARDS", "RUSH_ATTEMPTS", "RUSH_ATT"}
+    if not (receiving or rushing):
+        return []
     context = leg.get("nfl_opportunity_downside_evidence")
     if not isinstance(context, Mapping):
         return ["NFL_OPPORTUNITY_DOWNSIDE_CONTEXT_MISSING"]
