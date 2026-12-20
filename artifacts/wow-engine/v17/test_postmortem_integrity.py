@@ -279,3 +279,20 @@ def test_longest_rush_postmortem_requires_component_to_match_actual():
             stat_components={"rush_attempt_count":1,"longest_rush_yards":7},
             stat_basis="LONGEST_RUSH",
         )
+
+
+def test_void_fantasy_leg_with_profile_does_not_require_missing_stat_components():
+    from v17.postmortem_engine import PostmortemLegInput
+
+    leg = PostmortemLegInput(
+        row_key="fantasy-void", position_reference="p", sport="NFL",
+        participant="Receiver", market="FANTASY_SCORE", side="MORE",
+        selection="Receiver MORE 20.5 FANTASY_SCORE", exact_line=20.5,
+        actual_stat=None, settled_result="VOID", settlement_source="official",
+        scoring_profile_id="TEST_PPR_V1",
+        scoring_profile={"profile_id":"TEST_PPR_V1","components":{
+            "receptions":1,"receiving_yards":0.1,"receiving_tds":6,
+        }},
+        stat_components=None,
+    )
+    assert leg.settled_result == "VOID"
