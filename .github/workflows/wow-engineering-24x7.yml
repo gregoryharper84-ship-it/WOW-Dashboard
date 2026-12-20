@@ -75,6 +75,7 @@ jobs:
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json"
           python artifacts/wow-engine/v17/engineering_24x7_selector.py \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/engineering-issues.json" \
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json" \
@@ -160,6 +161,7 @@ jobs:
             args+=(--retry-after-run-id "$RETRY_AFTER_RUN_ID")
           fi
           python artifacts/wow-engine/v17/engineering_24x7_selector.py \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/engineering-issues.json" \
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json" \
@@ -327,6 +329,7 @@ jobs:
             retry_args+=(--retry-after-run-id "$RETRY_AFTER_RUN_ID")
           fi
           python artifacts/wow-engine/v17/engineering_24x7_selector.py \
+            --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/issues.json" --prs "$RUNNER_TEMP/prs.json" \
             --runs "$RUNNER_TEMP/runs.json" --target "$INCIDENT" \
             --output "$RUNNER_TEMP/current-plan.json" "${retry_args[@]}"
