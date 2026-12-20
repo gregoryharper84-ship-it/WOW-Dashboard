@@ -23,7 +23,7 @@ def test_builds_stable_optimizer_qualified_cards_without_probability_mutation():
     assert first["qualified_slip_count"] > 0
     assert first["probability_fields_unchanged"] is True
     assert first["optimizer_probability_fields_mutated"] is False
-    assert all(s["status"] == "PROPOSED" for s in first["slips"])
+    assert all(s["status"] == "MODEL_PROPOSED_PM_PENDING" and s["market_verification_status"] == "PENDING" and s["publication_status"] == "HELD_UNTIL_EVERY_LEG_PM_VERIFIED" for s in first["slips"])
 
 
 def test_missing_receipt_or_certification_is_held_not_published():
