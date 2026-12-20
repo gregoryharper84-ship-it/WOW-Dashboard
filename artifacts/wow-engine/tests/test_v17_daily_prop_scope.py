@@ -164,14 +164,27 @@ def test_incomplete_read_does_not_score_and_compact_preserves_receipt(monkeypatc
     assert result["prop_scope_receipt"]["selected_rows"] == 12
 
 
-def test_legacy_internal_contract_without_scope_remains_accepted(monkeypatch):
+@pytest.mark.parametrize("lanes,max_props", [(["MONEYLINE"], 0), (["PROPS"], 0), (["PROPS"], 1)])
+def test_legacy_internal_contract_without_scope_remains_accepted(monkeypatch, lanes, max_props):
     from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
-    monkeypatch.setattr(daily, "_prop_manifest_rows", lambda *a, stats, **k:
-                        (stats.update(read_complete=True, raw_rows_read=0, canonical_merged_rows=0) or []))
-    monkeypatch.setattr(daily, "_run_nba_pra_offer_intake", lambda *a: None)
+    legacy_rows = manifest()[:1]
+    def read(*args, stats, **kwargs):
+        stats.update(read_complete=True, raw_rows_read=len(legacy_rows), canonical_merged_rows=0)
+        return deepcopy(legacy_rows)
+    monkeypatch.setattr(daily, "_prop_manifest_rows", read)
+    monkeypatch.setattr(daily, "force_daily_prop_acquisition", lambda: False)
+    monkeypatch.setattr(daily, "acquire_daily_prop_snapshots", lambda **k: pytest.fail("unexpected acquisition"))
+    monkeypatch.setattr(daily, "_team_rows", lambda *a: [])
+    monkeypatch.setattr(daily, "_cross_sport_moneyline_rows", lambda *a, **k: None)
+    monkeypatch.setattr(daily, "persist_row_detail", lambda db, run_id, rows, request_context:
+                        {"detail_available": bool(rows), "rows_persisted": len(rows), "blockers": []})
+    intake_calls = []
+    monkeypatch.setattr(daily, "_run_nba_pra_offer_intake", lambda *a: intake_calls.append(a))
+    db, market = object(), Market()
     result = daily._run_daily_snapshot_impl(
-        InternalDailySnapshotRequest(**{**BASE, "max_props": 0}),
-        db=object(), market_api=Market(), event_api=object(),
+        InternalDailySnapshotRequest(**{**BASE, "lanes": lanes, "max_props": max_props}),
+        db=db, market_api=market, event_api=object(),
     )
     assert result["can_execute"] is False
     assert "prop_scope_receipt" not in result
+    assert intake_calls == [(db, market)]
