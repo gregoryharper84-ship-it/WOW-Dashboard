@@ -1,0 +1,211 @@
+"""Read-only, receipt-backed model slip proposal route for a completed Daily run."""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import HTTPException
+
+from .daily_response_contract import DETAIL_PAGE_MAX_LIMIT, read_row_detail_page
+from .prediction_receipt_lookup_runtime import (
+    PredictionReceiptLookupBatch,
+    PredictionReceiptLookupRow,
+    lookup_prediction_receipts,
+)
+from .propsmadness_slip_builder import build_model_slip_proposals
+
+CAN_EXECUTE = False
+TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
+MAX_DETAIL_PAGES = 20
+
+
+def _scored_directions(detail_row: dict[str, Any]) -> list[dict[str, Any]]:
+    if detail_row.get("lane") != "PROPS" or detail_row.get("row_status") != "COMPLETED":
+        return []
+    detail = detail_row.get("detail")
+    if not isinstance(detail, dict):
+        return []
+    identity = detail.get("identity") or {}
+    result = detail.get("result") or {}
+    outcomes = result.get("outcomes")
+    if not isinstance(outcomes, list):
+        return []
+    out = []
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) or (outcome.get("status") or outcome.get("stage_status")) != "COMPLETED":
+            continue
+        payload = outcome.get("payload") if isinstance(outcome.get("payload"), dict) else outcome
+        model = payload.get("model_evidence") if isinstance(payload.get("model_evidence"), dict) else payload
+        qualification = payload.get("probability_qualification") if isinstance(payload.get("probability_qualification"), dict) else {}
+        traversal = payload.get("backend_traversal") if isinstance(payload.get("backend_traversal"), dict) else {}
+        evidence = payload.get("evidence") if isinstance(payload.get("evidence"), dict) else {}
+        prediction = payload.get("prediction") if isinstance(payload.get("prediction"), dict) else {}
+        prediction_id = prediction.get("prediction_id") or outcome.get("prediction_id")
+        direction = outcome.get("direction") or payload.get("direction")
+        if not (
+            payload.get("can_execute") is False
+            and payload.get("probability_publishable") is True
+            and payload.get("pick_rejected") is False
+            and qualification.get("model_evaluated") is True
+            and qualification.get("rank_eligible") is True
+            and qualification.get("pick_rejected") is False
+            and traversal.get("supabase_evidence") == "PASS"
+            and traversal.get("governed_model") == "PASS"
+            and traversal.get("controlling_specialist") == "PASS"
+            and traversal.get("exact_route_artifact") == "PASS"
+            and traversal.get("prediction_ledger_write") == "PASS"
+            and evidence.get("ok") is True
+            and evidence.get("hydration_status") == "PASS"
+            and isinstance(prediction_id, str)
+            and prediction_id.strip()
+            and direction in {"MORE", "LESS"}
+            and isinstance(identity.get("line"), (int, float))
+            and identity.get("event_id")
+            and identity.get("player")
+            and identity.get("sport")
+            and identity.get("stat_type")
+        ):
+            continue
+        out.append({
+            "prediction_id": prediction_id,
+            "event_id": identity["event_id"],
+            "sport": identity["sport"],
+            "player": identity["player"],
+            "stat_type": identity["stat_type"],
+            "line": identity["line"],
+            "direction": direction,
+            "model_probability": model.get("calibrated_probability", payload.get("calibrated_probability")),
+            "calibrated_probability": model.get("calibrated_probability", payload.get("calibrated_probability")),
+            "calibrated_lower_bound": model.get("calibrated_probability_lower_bound", payload.get("calibrated_probability_lower_bound", payload.get("calibrated_lower_bound"))),
+            "model_timestamp": prediction.get("model_timestamp") or payload.get("model_timestamp"),
+            "period": identity.get("period") or "FULL_GAME",
+        })
+    return out
+
+
+def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
+    """Read one completed run, resolve immutable receipts, and optimize proposals."""
+    if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 128:
+        return {"status": "HELD", "slips": [], "held": [{"reason": "RUN_ID_INVALID"}], "can_execute": False}
+    details: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(MAX_DETAIL_PAGES):
+        page = read_row_detail_page(db, run_id=run_id, offset=offset, limit=DETAIL_PAGE_MAX_LIMIT)
+        if page.get("run_id") != run_id or page.get("status") not in {"OK", "NO_ROWS_FOR_PAGE"}:
+            return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_READBACK_UNAVAILABLE"}], "can_execute": False}
+        rows = page.get("rows")
+        if not isinstance(rows, list):
+            return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_PAGE_INVALID"}], "can_execute": False}
+        details.extend(rows)
+        next_offset = page.get("next_offset")
+        if next_offset is None:
+            break
+        if not isinstance(next_offset, int) or next_offset <= offset:
+            return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_PAGINATION_INVALID"}], "can_execute": False}
+        offset = next_offset
+    else:
+        return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_PAGE_LIMIT"}], "can_execute": False}
+
+    candidates = [candidate for row in details for candidate in _scored_directions(row)]
+    if not candidates:
+        return {"status": "HELD", "run_id": run_id, "slips": [], "held": [{"reason": "NO_CERTIFIED_PROP_CANDIDATES"}], "can_execute": False}
+
+    requests = [
+        PredictionReceiptLookupRow(
+            row_key=row["prediction_id"],
+            prediction_id=row["prediction_id"],
+            event_id=row["event_id"],
+            sport=row["sport"],
+            player=row["player"],
+            stat_type=row["stat_type"],
+            line=row["line"],
+            direction=row["direction"],
+        )
+        for row in candidates
+    ]
+    lookup = lookup_prediction_receipts(db, PredictionReceiptLookupBatch(rows=requests))
+    if lookup.get("reconciliation_pass") is not True or len(lookup.get("rows") or []) != len(candidates):
+        return {"status": "HELD", "run_id": run_id, "slips": [], "held": [{"reason": "PREDICTION_RECEIPT_RECONCILIATION_FAILED"}], "can_execute": False}
+
+    verified: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for candidate, receipt in zip(candidates, lookup["rows"], strict=True):
+        matches = receipt.get("matches") or []
+        if receipt.get("status") != "MATCHED" or receipt.get("match_count") != 1 or len(matches) != 1:
+            held.append({"candidate_id": candidate["prediction_id"], "reasons": [receipt.get("code") or "RECEIPT_NOT_MATCHED"]})
+            continue
+        match = matches[0]
+        prediction = match.get("prediction") or {}
+        hash_fields = ("model_artifact_checksum", "model_bundle_fingerprint", "feature_snapshot_hash", "training_dataset_hash")
+        provenance_ok = (
+            prediction.get("model_provider_identity") == "WOW_PROP_FITTED_MODEL_V1"
+            and bool(prediction.get("model_family"))
+            and bool(prediction.get("model_artifact_version"))
+            and all(isinstance(prediction.get(key), str) and len(prediction[key]) == 64 for key in hash_fields)
+            and isinstance(prediction.get("training_code_sha"), str)
+            and len(prediction["training_code_sha"]) == 40
+            and bool(prediction.get("feature_schema_version"))
+            and bool(prediction.get("feature_transform_version"))
+            and bool(prediction.get("specialist_version"))
+            and prediction.get("controlling_specialist") == prediction.get("specialist_version")
+            and bool(prediction.get("certification_id"))
+            and prediction.get("model_artifact_lifecycle_state") in {"PROSPECTIVE_CERTIFIED", "CERTIFIED"}
+        )
+        if not match.get("is_immutable_pregame") or not match.get("probability_publishable") or not provenance_ok:
+            held.append({"candidate_id": candidate["prediction_id"], "reasons": ["IMMUTABLE_CERTIFIED_MODEL_RECEIPT_REQUIRED"]})
+            continue
+        if (
+            prediction.get("event_id") != candidate["event_id"]
+            or prediction.get("sport") != candidate["sport"]
+            or prediction.get("player") != candidate["player"]
+            or prediction.get("stat_type") != candidate["stat_type"]
+            or prediction.get("line") != candidate["line"]
+            or prediction.get("direction") != candidate["direction"]
+            or prediction.get("calibrated_probability") != candidate["calibrated_probability"]
+            or prediction.get("calibrated_probability_lower_bound") != candidate["calibrated_lower_bound"]
+        ):
+            held.append({"candidate_id": candidate["prediction_id"], "reasons": ["DAILY_AND_IMMUTABLE_RECEIPT_CONFLICT"]})
+            continue
+        verified.append({
+            "candidate_id": candidate["prediction_id"],
+            "receipt_id": candidate["prediction_id"],
+            "event_id": candidate["event_id"],
+            "sport": candidate["sport"],
+            "player": candidate["player"],
+            "market": candidate["stat_type"],
+            "line": candidate["line"],
+            "direction": candidate["direction"],
+            "period": candidate["period"],
+            "model_probability": candidate["model_probability"],
+            "calibrated_probability": candidate["calibrated_probability"],
+            "calibrated_lower_bound": candidate["calibrated_lower_bound"],
+            "model_timestamp": prediction.get("model_timestamp"),
+            "model_artifact_version": prediction.get("model_artifact_version"),
+            "model_artifact_checksum": prediction.get("model_artifact_checksum"),
+            "feature_snapshot_hash": prediction.get("feature_snapshot_hash"),
+            "certification_id": prediction.get("certification_id"),
+            "immutable_pregame_receipt": True,
+            "model_certified": True,
+            "rank_eligible": True,
+            "display_authorized": True,
+            "can_execute": False,
+        })
+    result = build_model_slip_proposals(verified, run_id=run_id)
+    result["held"].extend(held)
+    result["receipt_verified_candidate_count"] = len(verified)
+    result["can_execute"] = False
+    result["terminal_authority"] = TERMINAL_AUTHORITY
+    return result
+
+
+def install_slip_proposal_route(app: Any, *, auth_dependency: Any, db_client_fn: Any) -> None:
+    path = "/v17/daily-snapshot-run/{run_id}/slip-proposals"
+    if any(getattr(route, "path", None) == path for route in app.router.routes):
+        return
+
+    @app.get(path, dependencies=[auth_dependency], operation_id="readWowV17DailySlipProposals")
+    def daily_slip_proposals(run_id: str) -> dict[str, Any]:
+        try:
+            db = db_client_fn()
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail={"code": "SLIP_PROPOSAL_READBACK_UNAVAILABLE", "can_execute": False}) from exc
+        return build_proposals_from_daily_run(db, run_id=run_id)
