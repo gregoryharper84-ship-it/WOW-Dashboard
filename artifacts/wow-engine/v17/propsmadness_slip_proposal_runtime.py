@@ -226,12 +226,12 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
 
 class SlipProposalBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    run_ids: list[str] = Field(min_length=1, max_length=13)
+    run_ids: list[str] = Field(min_length=1, max_length=32)
 
 
 def build_proposals_from_daily_runs(db: Any, *, run_ids: list[str]) -> dict[str, Any]:
     """Aggregate receipt-verified candidates from completed per-sport Daily pages."""
-    if not run_ids or len(run_ids) > 13 or len(set(run_ids)) != len(run_ids):
+    if not run_ids or len(run_ids) > 32 or len(set(run_ids)) != len(run_ids):
         return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_RUN_SET_INVALID"}], "can_execute": False}
     candidates: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
