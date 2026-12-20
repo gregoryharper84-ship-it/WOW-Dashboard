@@ -68,7 +68,7 @@ def _candidate_leg(row: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
         "period": str(row.get("period") or "FULL_GAME").upper(),
         "line": row["line"],
         "direction": str(row["direction"]).upper(),
-        "platform": str(row.get("target_platform") or "PrizePicks"),
+        "platform": "WOW_MODEL_PROPOSAL",
         "model_probability": row.get("model_probability", probability),
         "calibrated_probability": probability,
         "calibrated_lower_bound": lower,
