@@ -510,6 +510,11 @@ def _nfl_first_half_blockers(
             or not _text(first.get("source_receipt_id"))):
         return ["NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
     reasons: list[str] = []
+    news = leg.get("news_evidence")
+    if isinstance(news, Mapping) and news.get("material_change") is True:
+        reviewed = _time(news.get("last_reviewed_at_utc"))
+        if reviewed is None or seen < reviewed:
+            reasons.append("NFL_FIRST_HALF_RESCENARIO_REQUIRED")
     exposure = first.get("expected_exposure_distribution")
     opportunity = first.get("opportunity_distribution")
     scripts = first.get("game_script_scenarios")
@@ -517,7 +522,7 @@ def _nfl_first_half_blockers(
     def valid_quantiles(value: Any) -> bool:
         if not isinstance(value, Mapping):
             return False
-        q10, q50, q90 = (_number(value.get(k)) for k in ("p10", "p50", "p90"))
+        q10, q50, q90 = (_number(value.get(k), minimum=0) for k in ("p10", "p50", "p90"))
         return q10 is not None and q50 is not None and q90 is not None and q10 <= q50 <= q90
 
     if not valid_quantiles(exposure) or not _text(first.get("exposure_source_id")):
