@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WOW V17 × PropsMadness — One-Click Research",
-  "version": "3.3.2",
-  "description": "Simplified one-click WOW-first multi-sport research interface. Requires authenticated WOW candidate handoff; PM coverage: NFL, NBA, WNBA, MLB.",
+  "version": "3.3.3",
+  "description": "WOW-first model slip proposals with fail-closed current PropsMadness evidence verification. PM coverage: NFL, NBA, WNBA, MLB.",
   "permissions": [
     "sidePanel",
     "activeTab",
@@ -28,4 +28,4 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   }
-}\n
+}

@@ -1,1 +1,9 @@
-# 3.3.2 — WOW-first end-to-end candidate intake\n\n- One-click scan consumes only native, receipt-verified WOW candidates.\n- Candidate rows enter the extension queue directly; no manual JSON import is required.\n- PropsMadness verification runs separately for NFL, NBA, WNBA and MLB, isolated by league.\n- Other WOW-supported sports remain visible as WOW-only candidates.\n- Exact player, market, line, direction, provider, chart and evidence checks remain fail-closed.\n- No client-side probability generation, slip synthesis, or execution authority added.\n
+# 3.3.3 — WOW-first model slip proposal and PM evidence handoff
+
+- Displays stable model-generated slip IDs and ordered candidate IDs from the trusted backend.
+- Shows structural proposal status separately from PropsMadness exact-offer evidence.
+- Displays all-leg PM evidence-backed versus incomplete status; no partial slip is labeled verified.
+- Adds explicit proposal hold visibility when current acquisition/full-board confidence is not admitted.
+- Cross-sport proposal route is called only after canonical scope reconciliation and explicit optimizer admission.
+- Exact player, event, market, period, line, direction, platform, chart and freshness checks remain fail-closed.
+- No client-side probability generation, slip construction, filler, joint-probability synthesis, or execution authority added.

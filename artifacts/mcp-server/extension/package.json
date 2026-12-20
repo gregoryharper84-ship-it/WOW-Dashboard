@@ -1,9 +1,9 @@
 {
   "name": "wow-v17-propsmadness-extension",
-  "version": "3.3.2",
+  "version": "3.3.3",
   "private": true,
   "type": "commonjs",
   "scripts": {
     "test": "node --test tests/*.cjs"
   }
-}\n
+}
