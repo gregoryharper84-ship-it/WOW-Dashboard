@@ -84,8 +84,8 @@ export async function transport(path,{method='GET',body,fetchImpl=fetch,env=proc
   else if(method==='POST'&&path==='/v17/daily-snapshot-submit')url.pathname='/v17/daily-snapshot-submit';
   else if(method==='POST'&&path==='/v17/prediction-receipts/lookup')url.pathname='/v17/prediction-receipts/lookup';
   else {
-    const poll=typeof path==='string'&&path.match(/^\\/v17\\/daily-snapshot-run\\/([A-Za-z0-9_-]{1,128})$/);
-    const detail=typeof path==='string'&&path.match(/^\\/v17\\/daily-snapshot-run\\/([A-Za-z0-9_-]{1,128})\\/rows\\?offset=(0|[1-9]\\d*)&limit=([1-9]\\d*)$/);
+    const poll=typeof path==='string'&&path.match(/^\/v17\/daily-snapshot-run\/([A-Za-z0-9_-]{1,128})$/);
+    const detail=typeof path==='string'&&path.match(/^\/v17\/daily-snapshot-run\/([A-Za-z0-9_-]{1,128})\/rows\?offset=(0|[1-9]\d*)&limit=([1-9]\d*)$/);
     if(method!=='GET'||(!poll&&!detail))throw Error('NATIVE_ROUTE_NOT_ALLOWED');
     if(poll)url.pathname='/v17/daily-snapshot-run/'+poll[1];
     else{
