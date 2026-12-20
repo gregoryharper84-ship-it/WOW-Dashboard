@@ -27,3 +27,10 @@ def test_only_completed_certified_direction_rows_are_considered():
 def test_wrong_lane_and_nonterminal_rows_are_held():
     assert _scored_directions({"lane":"MONEYLINE","row_status":"COMPLETED","detail":{}}) == []
     assert _scored_directions({"lane":"PROPS","row_status":"HELD","detail":{}}) == []
+
+
+def test_invalid_daily_run_identity_is_rejected_before_database_access():
+    from v17.propsmadness_slip_proposal_runtime import build_proposals_from_daily_run
+    result = build_proposals_from_daily_run(None, run_id="../unsafe")
+    assert result["status"] == "HELD"
+    assert result["held"][0]["reason"] == "RUN_ID_INVALID"

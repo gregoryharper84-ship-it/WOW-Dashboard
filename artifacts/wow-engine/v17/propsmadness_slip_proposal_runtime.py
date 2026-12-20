@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -96,19 +97,23 @@ def _scored_directions(detail_row: dict[str, Any]) -> list[dict[str, Any]]:
 
 def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
     """Read one completed run, resolve immutable receipts, and optimize proposals."""
-    if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 128:
+    if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id):
         return {"status": "HELD", "slips": [], "held": [{"reason": "RUN_ID_INVALID"}], "can_execute": False}
     details: list[dict[str, Any]] = []
     offset = 0
     for _ in range(MAX_DETAIL_PAGES):
         page = read_row_detail_page(db, run_id=run_id, offset=offset, limit=DETAIL_PAGE_MAX_LIMIT)
-        if page.get("run_id") != run_id or page.get("status") not in {"OK", "NO_ROWS_FOR_PAGE"}:
+        if page.get("run_id") != run_id or page.get("status") not in {"OK", "NO_ROWS_FOR_PAGE"} or page.get("terminal") is not True or page.get("can_execute") is not False:
             return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_READBACK_UNAVAILABLE"}], "can_execute": False}
         rows = page.get("rows")
         if not isinstance(rows, list):
             return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_PAGE_INVALID"}], "can_execute": False}
         for local_index, item in enumerate(rows):
-            if item.get("run_id") != run_id or item.get("row_index") != len(details) + local_index:
+            if (item.get("run_id") != run_id or item.get("row_index") != len(details) + local_index
+                or not isinstance(item.get("detail"), dict)
+                or item["detail"].get("identity") != item.get("identity")
+                or item["detail"].get("lane") != item.get("lane")
+                or item["detail"].get("row_status") != item.get("row_status")):
                 return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_IDENTITY_OR_GAP"}], "can_execute": False}
         details.extend(rows)
         next_offset = page.get("next_offset")
@@ -243,7 +248,7 @@ def build_proposals_from_daily_runs(db: Any, *, run_ids: list[str]) -> dict[str,
     candidates: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
     for run_id in run_ids:
-        if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 128:
+        if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id):
             held.append({"run_id": str(run_id)[:128], "reasons": ["DAILY_RUN_ID_INVALID"]})
             continue
         result = build_proposals_from_daily_run(db, run_id=run_id)
