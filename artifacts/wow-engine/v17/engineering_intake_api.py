@@ -117,7 +117,7 @@ def _reason(exc):
     if detail in fixed:
         return detail
     row_reason = (
-        r'row=\\d+ (?:missing row identity|incomplete row ownership fields|'
+        r'row=\d+ (?:missing row identity|incomplete row ownership fields|'
         r'invalid row ownership body|missing worker ownership title|'
         r'missing or unknown worker status|missing worker timestamp|'
         r'invalid worker timestamp (?:created_at|updated_at)|'
