@@ -243,3 +243,24 @@ def test_tackle_market_requires_components_for_every_nonvoid_grade():
             selection="Linebacker MORE 4.5 TACKLES_PLUS_ASSISTS", exact_line=4.5,
             actual_stat=None, settled_result="LOSS", settlement_source="official",
         )
+
+
+def test_new_integrity_evidence_is_embedded_in_existing_persisted_jsonb_field():
+    from uuid import uuid4
+    from v17.postmortem_engine import PostmortemLegInput, normalize_leg
+
+    leg = PostmortemLegInput(
+        row_key="persisted-opportunity", position_reference="p", sport="NBA",
+        participant="Player One", market="ASSISTS", side="MORE",
+        selection="Player One MORE 5.5 ASSISTS", exact_line=5.5,
+        actual_stat=3, settled_result="LOSS", settlement_source="official",
+        player_id="nba-player-1", team="HOME", period="FULL_GAME",
+        stat_type="ASSISTS", platform="PrizePicks",
+        opportunity_context={"potential_assists":8,"assists":3},
+    )
+    result = normalize_leg(leg, run_id=uuid4())
+    persisted = result["tail_diagnostics"]["postmortem_integrity"]
+    assert persisted["player_id"] == "nba-player-1"
+    assert persisted["platform"] == "PrizePicks"
+    assert persisted["opportunity_diagnostics"]["potential_assist_conversion"] == 3/8
+    assert persisted["opportunity_diagnostics"]["probability"] is None
