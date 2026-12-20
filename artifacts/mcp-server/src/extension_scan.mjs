@@ -31,10 +31,23 @@ export function extractScoredRows(result, now=Date.now()){
 }
 export function receiptMatches(c,r,now=Date.now()){
   const x=r?.matches?.[0],p=x?.prediction;
+  const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/i.test(v);
+  const modelIdentity= p?.model_provider_identity==='WOW_PROP_FITTED_MODEL_V1' &&
+    typeof p.model_family==='string'&&p.model_family.length>0 &&
+    typeof p.model_artifact_version==='string'&&p.model_artifact_version.length>0 &&
+    hash(p.model_artifact_checksum)&&hash(p.model_bundle_fingerprint) &&
+    ['PROSPECTIVE_CERTIFIED','CERTIFIED'].includes(p.model_artifact_lifecycle_state) &&
+    typeof p.feature_schema_version==='string'&&p.feature_schema_version.length>0 &&
+    typeof p.feature_transform_version==='string'&&p.feature_transform_version.length>0 &&
+    hash(p.feature_snapshot_hash)&&hash(p.training_dataset_hash)&&
+    typeof p.training_code_sha==='string'&&/^[a-f0-9]{40}$/i.test(p.training_code_sha) &&
+    typeof p.specialist_version==='string'&&p.specialist_version.length>0 &&
+    p.controlling_specialist===p.specialist_version &&
+    typeof p.certification_id==='string'&&p.certification_id.length>0;
   return r?.status==='MATCHED'&&r.match_count===1&&x.is_immutable_pregame===true&&x.probability_publishable===true&&
    x.governed_prediction_id===c.receipt_id&&p?.prediction_id===c.receipt_id&&p.event_id===c.event_id&&p.sport===c.sport&&
    p.player===c.player&&p.stat_type===c.market&&p.line===c.line&&p.direction===c.direction&&
-   x.calibrated_probability===c.probability&&x.calibrated_lower_bound===c.calibrated_lower_bound&&
+   x.calibrated_probability===c.probability&&x.calibrated_lower_bound===c.calibrated_lower_bound&&modelIdentity&&
    fresh(p.event_start_time,now)&&Date.parse(p.event_start_time)===Date.parse(c.event_start_time)&&
    Number.isFinite(Date.parse(p.model_timestamp))&&Date.parse(p.model_timestamp)<=now;
 }
@@ -81,15 +94,33 @@ export async function scanOperation(method,path,body,{native=transport,now=Date.
     const lookup=candidates.length?await native('/v17/prediction-receipts/lookup',{method:'POST',body:{rows:candidates.map(c=>({row_key:c.candidate_id,prediction_id:c.receipt_id,event_id:c.event_id,sport:c.sport,player:c.player,stat_type:c.market,line:c.line,direction:c.direction}))}}):{rows:[],reconciliation_pass:true};
     if(lookup.reconciliation_pass!==true||!Array.isArray(lookup.rows)||lookup.rows.length!==candidates.length)throw Error('RECEIPT_LOOKUP_RECONCILIATION_FAILED');
     const verified=[];
+    const publishedCandidates=[];
     for(const c of candidates){
       const matches=lookup.rows.filter(x=>x.row_key===c.candidate_id);
       if(matches.length!==1||!receiptMatches(c,matches[0],now)){held.push({sport:c.sport,reason:'IMMUTABLE_RECEIPT_MISMATCH'});continue;}
-      // Native receipt proves the calibrated value, but does not currently expose
-      // specialist/version, feature consumption or market-card authority. Do not upgrade.
-      held.push({sport:c.sport,reason:'MODEL_ID_FEATURE_AND_CARD_PUBLICATION_RECEIPT_REQUIRED'});
-      verified.push({candidate_id:c.candidate_id,sport:c.sport,receipt_id:c.receipt_id,receipt_verified:true,publication_status:'HOLD'});
+      const p=matches[0].matches[0].prediction;
+      const candidate={
+        candidate_id:c.candidate_id,score_receipt_id:c.receipt_id,receipt_id:c.receipt_id,
+        prediction_id:c.receipt_id,player:c.player,league:c.sport,market:c.market,
+        stat_type:c.market,exact_line:String(c.line),raw_line:String(c.line),direction:c.direction,
+        event_id:c.event_id,event_start_time:c.event_start_time,
+        model_id:p.specialist_version,specialist_version:p.specialist_version,
+        model_provider_identity:p.model_provider_identity,model_family:p.model_family,
+        model_artifact_version:p.model_artifact_version,model_artifact_checksum:p.model_artifact_checksum,
+        model_bundle_fingerprint:p.model_bundle_fingerprint,model_artifact_lifecycle_state:p.model_artifact_lifecycle_state,
+        feature_schema_version:p.feature_schema_version,feature_transform_version:p.feature_transform_version,
+        feature_snapshot_hash:p.feature_snapshot_hash,training_dataset_hash:p.training_dataset_hash,
+        training_code_sha:p.training_code_sha,certification_id:p.certification_id,
+        controlling_specialist:p.controlling_specialist,calibration_status:p.calibration_status,
+        probability:c.probability,calibrated_lower_bound:c.calibrated_lower_bound,
+        rank_eligible:true,display_authorized:true,receipt_verified:true,
+        market_offer_verified:false,market_card_eligible:false,
+        propsmadness_required:pm.has(c.sport),can_execute:false
+      };
+      verified.push({candidate_id:c.candidate_id,sport:c.sport,receipt_id:c.receipt_id,receipt_verified:true,publication_status:'WOW_MODEL_CANDIDATE'});
+      publishedCandidates.push(candidate);
     }
-    return {...base,native_run_status:nativeStatus,native_blockers:r.result.blockers||[],coverage:r.result?.lane_reconciliation||null,verified_receipts:verified,candidates:[],slips:[],held};
+    return {...base,native_run_status:nativeStatus,native_blockers:r.result.blockers||[],coverage:r.result?.lane_reconciliation||null,verified_receipts:verified,candidates:publishedCandidates,slips:[],held};
   }
   throw Error('EXTENSION_ROUTE_NOT_FOUND');
 }
