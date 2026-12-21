@@ -381,6 +381,7 @@ def validate_joint_scenario_receipt(
         "certification_id": receipt["certification_id"], "holdout_id": receipt["holdout_id"],
         "calibration_id": receipt["calibration_id"],
         "model_artifact_checksum": receipt["model_artifact_checksum"],
+        "training_dataset_hash": receipt["training_dataset_hash"],
         "source_snapshot_hash": receipt["source_snapshot_hash"],
         "as_of_utc": receipt["as_of_utc"],
         "probability_authority": "CERTIFIED_JOINT_SPECIALIST_RECEIPT",
