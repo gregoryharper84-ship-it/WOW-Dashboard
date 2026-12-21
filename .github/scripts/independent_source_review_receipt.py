@@ -1830,7 +1830,8 @@ def _exact_name_artifacts(
         if record["expired"]:
             continue
         created = _timestamp(record.get("created_at"), "SOURCE_REVIEW_ARTIFACT_CREATED_AT")
-        if created <= now < created + max_age:
+        _require(created <= now, "SOURCE_REVIEW_ARTIFACT_TIME_INVALID")
+        if now < created + max_age:
             live.append(record)
     return live
 
