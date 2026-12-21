@@ -201,6 +201,160 @@ def exact_line_sensitivity(
     }
 
 
+def summarize_empirical_pair_dependence(
+    candidate_a: Mapping[str, Any], candidate_b: Mapping[str, Any],
+    history_rows: Iterable[Mapping[str, Any]], *, minimum_pairs: int = 30,
+) -> dict[str, Any]:
+    """Describe paired same-game outcomes; never promote co-hit rate to future P(joint)."""
+    identity_fields = ("candidate_id", "player_id", "league", "market", "period", "settlement_rule")
+    for candidate in (candidate_a, candidate_b):
+        if any(not str(candidate.get(key) or "").strip() for key in identity_fields):
+            return {"state": "HELD", "reason": "PAIR_CANDIDATE_IDENTITY_INCOMPLETE", "can_execute": False}
+    if candidate_a["candidate_id"] == candidate_b["candidate_id"] or not candidate_a.get("event_id") or candidate_a.get("event_id") != candidate_b.get("event_id"):
+        return {"state": "HELD", "reason": "PAIR_EVENT_OR_CANDIDATE_IDENTITY_MISMATCH", "can_execute": False}
+    if minimum_pairs < 2:
+        return {"state": "HELD", "reason": "PAIR_MINIMUM_SAMPLE_INVALID", "can_execute": False}
+
+    by_candidate: dict[str, dict[str, list[float]]] = {
+        str(candidate_a["candidate_id"]): {}, str(candidate_b["candidate_id"]): {},
+    }
+    for row in history_rows:
+        if not isinstance(row, Mapping) or row.get("completed") is not True or row.get("official_result_verified") is not True:
+            continue
+        candidate_id = str(row.get("candidate_id") or "")
+        candidate = candidate_a if candidate_id == str(candidate_a["candidate_id"]) else (
+            candidate_b if candidate_id == str(candidate_b["candidate_id"]) else None
+        )
+        if candidate is None:
+            continue
+        if any(str(row.get(key) or "").strip().casefold() != str(candidate[key]).strip().casefold()
+               for key in ("player_id", "league", "market", "period", "settlement_rule")):
+            continue
+        game_id = str(row.get("game_id") or "").strip()
+        value = _finite_number(row.get("value"))
+        if not game_id or value is None:
+            continue
+        by_candidate[candidate_id].setdefault(game_id, []).append(value)
+
+    def won(value: float, candidate: Mapping[str, Any]) -> bool | None:
+        line = _finite_number(candidate.get("line"))
+        direction = str(candidate.get("direction") or "").strip().upper()
+        if line is None or direction not in {"MORE", "LESS"}:
+            return None
+        if value == line:
+            tie_rule = str(candidate.get("tie_rule") or "UNKNOWN").strip().upper()
+            if tie_rule == "WIN":
+                return True
+            if tie_rule in {"LOSS", "PUSH"}:
+                return False if tie_rule == "LOSS" else None
+            return None
+        return value > line if direction == "MORE" else value < line
+
+    a_id, b_id = str(candidate_a["candidate_id"]), str(candidate_b["candidate_id"])
+    paired: list[tuple[bool, bool]] = []
+    duplicate_game_ids = 0
+    for game_id in set(by_candidate[a_id]).intersection(by_candidate[b_id]):
+        a_values, b_values = by_candidate[a_id][game_id], by_candidate[b_id][game_id]
+        if len(a_values) != 1 or len(b_values) != 1:
+            duplicate_game_ids += 1
+            continue
+        a_win, b_win = won(a_values[0], candidate_a), won(b_values[0], candidate_b)
+        if a_win is None or b_win is None:
+            continue
+        paired.append((a_win, b_win))
+
+    n = len(paired)
+    both = sum(a and b for a, b in paired)
+    a_only = sum(a and not b for a, b in paired)
+    b_only = sum(not a and b for a, b in paired)
+    neither = sum(not a and not b for a, b in paired)
+    a_rate = (both + a_only) / n if n else None
+    b_rate = (both + b_only) / n if n else None
+    joint_rate = both / n if n else None
+    denominator = sqrt(a_rate * (1 - a_rate) * b_rate * (1 - b_rate)) if n and 0 < a_rate < 1 and 0 < b_rate < 1 else 0
+    phi = ((both / n) - (a_rate * b_rate)) / denominator if denominator else None
+    interval = _wilson_interval(both, n)
+    return {
+        "state": "DESCRIPTIVE_DEPENDENCE" if n >= minimum_pairs else "HELD",
+        "reason": None if n >= minimum_pairs else "PAIRED_DEPENDENCE_SAMPLE_INSUFFICIENT",
+        "candidate_ids": [a_id, b_id], "event_id": candidate_a["event_id"],
+        "paired_games": n, "minimum_pairs": minimum_pairs,
+        "both_win": both, "a_win_b_loss": a_only, "a_loss_b_win": b_only, "both_loss": neither,
+        "a_descriptive_hit_rate": a_rate, "b_descriptive_hit_rate": b_rate,
+        "descriptive_joint_hit_rate": joint_rate,
+        "descriptive_joint_hit_rate_wilson_95": list(interval) if interval else None,
+        "phi_correlation": phi,
+        "duplicate_game_ids_excluded": duplicate_game_ids,
+        "future_joint_probability": None,
+        "future_joint_probability_status": "NOT_COMPUTED",
+        "evidence_only": True, "can_execute": False,
+    }
+
+
+def validate_joint_scenario_receipt(
+    *, candidate_ids: Sequence[str], event_id: str,
+    receipt: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Accept a joint probability only from a certified, exact-card specialist receipt."""
+    expected_ids = sorted(str(value) for value in candidate_ids)
+    required = ("certification_id", "holdout_id", "calibration_id", "model_artifact_checksum",
+                "training_dataset_hash", "source_snapshot_hash", "as_of_utc")
+    reasons: list[str] = []
+    if receipt.get("joint_model_certified") is not True:
+        reasons.append("JOINT_MODEL_NOT_CERTIFIED")
+    if not event_id or str(receipt.get("event_id") or "") != event_id:
+        reasons.append("JOINT_EVENT_IDENTITY_MISMATCH")
+    if sorted(str(value) for value in receipt.get("candidate_ids", [])) != expected_ids or len(expected_ids) < 2:
+        reasons.append("JOINT_CANDIDATE_SET_MISMATCH")
+    for key in required:
+        value = str(receipt.get(key) or "").strip()
+        if not value:
+            reasons.append(f"JOINT_{key.upper()}_MISSING")
+    for key in ("model_artifact_checksum", "training_dataset_hash", "source_snapshot_hash"):
+        value = str(receipt.get(key) or "")
+        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value.lower()):
+            reasons.append(f"JOINT_{key.upper()}_INVALID")
+    scenarios = receipt.get("scenarios")
+    if not isinstance(scenarios, list) or not scenarios:
+        reasons.append("JOINT_SCENARIOS_MISSING")
+        scenarios = []
+    normalized: list[tuple[float, float]] = []
+    for scenario in scenarios:
+        if not isinstance(scenario, Mapping) or scenario.get("source_verified") is not True:
+            reasons.append("JOINT_SCENARIO_SOURCE_UNVERIFIED")
+            continue
+        if str(scenario.get("event_id") or "") != event_id or sorted(str(value) for value in scenario.get("candidate_ids", [])) != expected_ids:
+            reasons.append("JOINT_SCENARIO_IDENTITY_MISMATCH")
+            continue
+        if str(scenario.get("model_artifact_checksum") or "") != str(receipt.get("model_artifact_checksum") or ""):
+            reasons.append("JOINT_SCENARIO_ARTIFACT_MISMATCH")
+            continue
+        weight = _finite_number(scenario.get("weight"))
+        probability = _finite_number(scenario.get("conditional_joint_probability"))
+        if weight is None or weight <= 0 or probability is None or not 0 <= probability <= 1:
+            reasons.append("JOINT_SCENARIO_VALUE_INVALID")
+            continue
+        normalized.append((weight, probability))
+    total_weight = sum(weight for weight, _ in normalized)
+    if len(normalized) != len(scenarios) or abs(total_weight - 1.0) > 1e-6:
+        reasons.append("JOINT_SCENARIO_WEIGHTS_NOT_NORMALIZED")
+    if reasons:
+        return {"state": "HELD", "reasons": sorted(set(reasons)), "joint_probability": None, "can_execute": False}
+    joint = sum(weight * probability for weight, probability in normalized)
+    return {
+        "state": "JOINT_MODEL_PASS", "event_id": event_id,
+        "candidate_ids": expected_ids, "joint_probability": joint,
+        "scenario_count": len(normalized), "scenario_weight_sum": total_weight,
+        "certification_id": receipt["certification_id"], "holdout_id": receipt["holdout_id"],
+        "calibration_id": receipt["calibration_id"],
+        "model_artifact_checksum": receipt["model_artifact_checksum"],
+        "source_snapshot_hash": receipt["source_snapshot_hash"],
+        "as_of_utc": receipt["as_of_utc"],
+        "probability_authority": "CERTIFIED_JOINT_SPECIALIST_RECEIPT",
+        "can_execute": False,
+    }
+
+
 def compare_line_snapshots(
     snapshots: Iterable[Mapping[str, Any]], *, identity: Mapping[str, Any],
 ) -> dict[str, Any]:
