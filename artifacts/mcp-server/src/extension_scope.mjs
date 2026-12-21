@@ -27,7 +27,7 @@ function init(root){
  const externalBoardVerified=externalBoard.status==='VERIFIED'&&externalBoard.complete===true&&externalBoard.fresh===true&&externalBoard.source==='PropsMadness';
  const bySport=Object.fromEntries(SPORTS.map(s=>{
    const n=sports[s]?.eligible_rows||0;
-   return [s,{eligible_rows:n,scored_rows:0,status:n?'PENDING':'NOT_DISCOVERED_IN_CANONICAL_MANIFEST',offset:0,manifest_hash:null,pages:[],ids:new Set()}];
+   return [s,{eligible_rows:n,scored_rows:0,status:n?'PENDING':'NOT_DISCOVERED_IN_CANONICAL_MANIFEST',offset:0,manifest_hash:null,pages:[],ids:new Set(),replacementAttempts:0,replacementGeneration:0}];
  }));
  return {resultId:root.result_run_id,date:r.requested_slate_date,tz:r.requested_timezone,bySport,
    currentAcquisition:{status:acquisition.status||'NOT_AVAILABLE',attempted,persisted,complete:currentAcquisitionComplete,configured_sports:configuredAcquisitionSports,required_pm_sports:pmSupportedSports,missing_pm_sports:missingPmAcquisitionSports},
@@ -89,7 +89,7 @@ async function step(state,root,{native,readDaily,publish,now}){
  // a restarted gateway resumes by replaying the same native run identities.
  if(!s.child){
   const prop_scope={sport,offset,...(s.manifest_hash?{manifest_hash:s.manifest_hash}:{})};
-  const idempotency_key=createHash('sha256').update(JSON.stringify([root.run_id,state.resultId,sport,offset,s.manifest_hash])).digest('hex');
+  const idempotency_key=createHash('sha256').update(JSON.stringify([root.run_id,state.resultId,sport,offset,s.manifest_hash,s.replacementGeneration||0])).digest('hex');
   const sub=await native('/v17/daily-snapshot-submit',{method:'POST',body:{requested_slate_date:state.date,
    requested_timezone:state.tz,lanes:['PROPS'],max_props:PAGE,max_team_events:0,response_mode:'COMPACT',idempotency_key,prop_scope}});
   if(!id(sub.run_id)||sub.run_id===root.run_id||state.seenRunIds.has(sub.run_id))throw Error('SCOPE_CHILD_ID_INVALID');
@@ -98,6 +98,14 @@ async function step(state,root,{native,readDaily,publish,now}){
  const child=await native('/v17/daily-snapshot-run/'+s.child);
  if(child.run_id!==s.child)throw Error('SCOPE_CHILD_ID_INVALID');
  if(['QUEUED','RUNNING'].includes(child.run_status))return result(state,root,now);
+ if(child.run_status==='FAILED'&&child.last_error_code==='ASYNC_DAILY_WORKER_EXCEPTION:ValidationError'&&s.replacementAttempts<1){
+   // A pre-contract worker may have claimed a scoped payload before the
+   // compatibility migration was applied. Never mutate/requeue its immutable
+   // terminal row: submit one fresh child identity after the submit preflight
+   // confirms that legacy workers are now excluded from scoped work.
+   s.replacementAttempts++;s.replacementGeneration++;state.seenRunIds.add(s.child);s.child=null;
+   return step(state,root,{native,readDaily,publish,now});
+ }
  if(child.run_status!=='COMPLETED'){
    fail(state,sport,'SCOPE_CHILD_FAILED');return result(state,root,now);
  }
