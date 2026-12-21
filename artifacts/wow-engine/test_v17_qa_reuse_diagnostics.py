@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 from io import BytesIO
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from textwrap import dedent
 from urllib.error import HTTPError, URLError
@@ -449,3 +450,135 @@ def test_github_download_artifact_does_not_retry_non_transient_404():
         )
     assert calls == 1
     assert sleeps == []
+
+
+def _trusted_index_run(run_id: int, attempt: int = 1):
+    return {
+        "id": run_id,
+        "run_attempt": attempt,
+        "workflow_id": review.WORKFLOW_ID,
+        "path": review.WORKFLOW_PATH,
+        "event": "workflow_run",
+        "head_branch": "main",
+        "repository": {"full_name": REPO},
+        "head_repository": {"full_name": REPO},
+        "status": "completed",
+        "conclusion": "success",
+    }
+
+
+def test_exact_head_index_loads_semantic_producer_without_global_run_scan(monkeypatch):
+    now = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)
+    identity = review.exact_evidence_identity(
+        repository=REPO,
+        pr_number=77,
+        head_sha=HEAD,
+        head_ref="fix/shared-qa",
+        base_sha="b" * 40,
+        diff_sha256="d" * 64,
+        policy_mode="provider_advisory",
+    )
+    index_name = f"{review.SOURCE_REVIEW_INDEX_PREFIX}-77-{HEAD}"
+    metadata = {
+        "id": 700,
+        "name": index_name,
+        "expired": False,
+        "created_at": (now - timedelta(minutes=5)).isoformat(),
+        "workflow_run": {"id": 900},
+    }
+    manifest = {
+        "schema_version": 1,
+        "repository": REPO,
+        "pr_number": 77,
+        "head_sha": HEAD,
+        "evidence_identity": identity,
+        "index_run_id": 900,
+        "index_run_attempt": 1,
+        "source_review_artifact_id": 701,
+        "source_review_run_id": 899,
+        "source_review_run_attempt": 1,
+    }
+    calls = []
+    monkeypatch.setattr(review, "_exact_name_artifacts", lambda **kwargs: [metadata])
+    monkeypatch.setattr(
+        review, "_download_named_json_artifact",
+        lambda **kwargs: (manifest, metadata),
+    )
+
+    def get_json(path):
+        calls.append(path)
+        if path == "/actions/runs/900/attempts/1":
+            return _trusted_index_run(900)
+        if path == "/actions/runs/899/attempts/1":
+            return _trusted_index_run(899)
+        raise AssertionError(f"unexpected API lookup: {path}")
+
+    runs, cutover = review._load_indexed_source_review_runs(
+        repository=REPO,
+        pr_number=77,
+        head_sha=HEAD,
+        identity=identity,
+        json_fetch=get_json,
+        artifact_fetch=lambda _: b"",
+        now=now,
+    )
+    assert cutover is False
+    assert len(runs) == 1
+    assert runs[0]["id"] == 899
+    assert runs[0]["_indexed_source_artifact_id"] == 701
+    assert calls == ["/actions/runs/900/attempts/1", "/actions/runs/899/attempts/1"]
+    assert all("/actions/workflows/" not in path for path in calls)
+
+
+def test_old_verified_index_marker_completes_legacy_scan_cutover(monkeypatch):
+    now = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)
+    index_name = f"{review.SOURCE_REVIEW_INDEX_PREFIX}-77-{HEAD}"
+    metadata = {
+        "id": 700,
+        "name": index_name,
+        "expired": False,
+        "created_at": (now - timedelta(hours=7)).isoformat(),
+        "workflow_run": {"id": 900},
+    }
+    manifest = {
+        "schema_version": 1,
+        "repository": REPO,
+        "pr_number": 77,
+        "head_sha": HEAD,
+        "evidence_identity": None,
+        "index_run_id": 900,
+        "index_run_attempt": 1,
+        "source_review_artifact_id": None,
+        "source_review_run_id": None,
+        "source_review_run_attempt": None,
+    }
+    monkeypatch.setattr(review, "_exact_name_artifacts", lambda **kwargs: [metadata])
+    monkeypatch.setattr(
+        review, "_download_named_json_artifact",
+        lambda **kwargs: (manifest, metadata),
+    )
+    runs, cutover = review._load_indexed_source_review_runs(
+        repository=REPO,
+        pr_number=77,
+        head_sha=HEAD,
+        identity={},
+        json_fetch=lambda path: _trusted_index_run(900),
+        artifact_fetch=lambda _: b"",
+        now=now,
+    )
+    assert runs == []
+    assert cutover is True
+
+
+def test_qa_workflow_publishes_exact_head_index_before_reviewer_and_caps_legacy_bootstrap():
+    workflow = QA_WF.read_text()
+    names = [line.strip() for line in workflow.splitlines() if line.strip().startswith("- name:")]
+    index_position = names.index("- name: Build exact-head source-review discovery index")
+    upload_position = names.index("- name: Upload exact-head source-review discovery index")
+    reviewer_position = names.index("- name: Mint dedicated semantic reviewer App token")
+    assert index_position < upload_position < reviewer_position
+    assert "wow-v17-independent-source-review-index-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}" in workflow
+    assert "retention-days: 1" in workflow[index_position * 1:]  # bounded short-lived index
+    source = RECEIPT.read_text()
+    assert "MAX_PRIOR_QA_RUNS_SCANNED = 2000" in source
+    assert "SOURCE_REVIEW_INDEX_CUTOVER_GRACE = timedelta(hours=6)" in source
