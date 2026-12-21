@@ -221,7 +221,7 @@ def test_certified_joint_scenario_receipt_aggregates_only_exact_valid_scenarios(
         "as_of_utc":datetime.now(timezone.utc).isoformat(),
         "scenarios":[
             {"scenario_id":"s1","source_verified":True,"event_id":"e1","candidate_ids":ids,"model_artifact_checksum":checksum,"training_dataset_hash":"b"*64,"source_snapshot_hash":"c"*64,"calibration_id":"cal-1","holdout_id":"holdout-1","certification_id":"cert-1","model_provider_identity":"WOW_V17_JOINT_SPECIALIST","model_family":"MULTI_PROP_JOINT","model_artifact_version":"v1","training_code_sha":"d"*40,"feature_schema_version":"schema-v1","feature_transform_version":"transform-v1","controlling_specialist":"joint-v1","weight":0.6,"conditional_joint_probability":0.8},
-            {"scenario_id":"s2","source_verified":True,"event_id":"e1","candidate_ids":ids,"model_artifact_checksum":checksum,"training_dataset_hash":"b"*64,"source_snapshot_hash":"c"*64,"calibration_id":"cal-1","holdout_id":"holdout-1","certification_id":"cert-1","weight":0.4,"conditional_joint_probability":0.5},
+            {"scenario_id":"s2","source_verified":True,"event_id":"e1","candidate_ids":ids,"model_artifact_checksum":checksum,"training_dataset_hash":"b"*64,"source_snapshot_hash":"c"*64,"calibration_id":"cal-1","holdout_id":"holdout-1","certification_id":"cert-1","model_provider_identity":"WOW_V17_JOINT_SPECIALIST","model_family":"MULTI_PROP_JOINT","model_artifact_version":"v1","training_code_sha":"d"*40,"feature_schema_version":"schema-v1","feature_transform_version":"transform-v1","controlling_specialist":"joint-v1","weight":0.4,"conditional_joint_probability":0.5},
         ],
     }
     result = validate_joint_scenario_receipt(candidate_ids=ids,event_id="e1",receipt=receipt)
