@@ -759,7 +759,7 @@ $('btnOneClickScan').addEventListener('click',async()=>{
   st.textContent='WOW completed. Checking exact PropsMadness offers for NFL, NBA, WNBA and MLB…';
   for(const league of ['NFL','NBA','WNBA','MLB'])if(candidateQueue.some(x=>!x.processed&&x.league===league))await verifyLeagueQueue(league);
   out.textContent=renderNativeScan(scan);
-  st.textContent='Scan complete. WOW selected candidates; PropsMadness independently checked supported offers. Research only.';
+  st.textContent='Scan complete. WOW selected candidates; PropsMadness captured visible offers where available. Official event/player/settlement reconciliation is still required before PM evidence is marked backed. Research only.';
  }catch(e){st.textContent='HOLD — '+String(e?.message||e);out.textContent=renderNativeScan({run_status:'HELD',held:[],native_blockers:[String(e?.message||e)]});}
  finally{button.disabled=false;}
 });
