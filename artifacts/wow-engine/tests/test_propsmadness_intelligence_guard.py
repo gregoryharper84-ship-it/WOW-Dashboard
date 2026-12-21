@@ -131,3 +131,10 @@ if __name__ == "__main__":
         result=classify_material_status_change(before,after,"2026-12-20T17:01:00Z")
         self.assertEqual(result["state"],"HELD")
         self.assertIn("MINUTES_ROLE_MISSING",result["reasons"])
+
+
+    def test_complete_matching_status_snapshots_can_be_current(self):
+        snapshot={"availability":"ACTIVE","lineup_status":"CONFIRMED","minutes_role":"STARTER","role":"PRIMARY","expected_minutes_band":"34-38","status_source":"official","source_verified":True,"athlete_id":"p1","event_id":"e1","observed_at":"2026-12-20T17:00:00Z"}
+        result=classify_material_status_change(snapshot,dict(snapshot),"2026-12-20T17:01:00Z")
+        self.assertEqual(result["state"],"CURRENT")
+        self.assertEqual(result["reasons"],[])
