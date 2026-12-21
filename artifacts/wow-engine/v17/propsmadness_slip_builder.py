@@ -13,6 +13,7 @@ import json
 from typing import Any, Iterable, Mapping
 
 from .slip_portfolio_optimizer import optimize_portfolio
+from .candidate_intelligence_v2 import validate_joint_scenario_receipt
 
 CAN_EXECUTE = False
 TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
@@ -113,12 +114,32 @@ def _candidate_leg(row: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
     return leg, []
 
 
+def _joint_receipt_for_card(
+    legs: list[dict[str, Any]],
+    receipts: Iterable[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    candidate_ids = sorted(str(leg["candidate_id"]) for leg in legs)
+    event_ids = sorted({str(leg["event_id"]) for leg in legs})
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            continue
+        validated = validate_joint_scenario_receipt(
+            candidate_ids=candidate_ids,
+            event_ids=event_ids,
+            receipt=receipt,
+        )
+        if validated.get("state") == "JOINT_MODEL_PASS":
+            return validated
+    return None
+
+
 def build_model_slip_proposals(
     candidates: Iterable[Mapping[str, Any]],
     *,
     run_id: str,
     max_cards: int = MAX_CARDS,
     max_legs: int = MAX_CARD_LEGS,
+    joint_scenario_receipts: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Build deterministic, optimizer-qualified, disjoint model card proposals."""
     if not str(run_id or "").strip():
@@ -152,19 +173,28 @@ def build_model_slip_proposals(
     # Allocate candidates once, across disjoint cards. Within a card, at most one
     # leg per event; this avoids silently assuming same-event independence.
     remaining = list(valid)
+    joint_receipts = list(joint_scenario_receipts or [])
     proposed: list[dict[str, Any]] = []
     for card_index in range(int(max_cards)):
-        chosen: list[dict[str, Any]] = []
-        used_events: set[str] = set()
-        next_remaining: list[dict[str, Any]] = []
-        for leg in remaining:
-            event = leg["event_id"]
-            if len(chosen) < int(max_legs) and event not in used_events:
-                chosen.append(deepcopy(leg))
-                used_events.add(event)
-            else:
-                next_remaining.append(leg)
-        remaining = next_remaining
+        provisional = [deepcopy(leg) for leg in remaining[:int(max_legs)]]
+        joint_receipt = _joint_receipt_for_card(provisional, joint_receipts) if provisional else None
+        if joint_receipt is not None:
+            chosen = provisional
+            remaining = remaining[len(provisional):]
+        else:
+            # Same-event combinations remain blocked unless a certified joint
+            # scenario receipt exactly covers the complete proposed card.
+            chosen = []
+            used_events: set[str] = set()
+            next_remaining: list[dict[str, Any]] = []
+            for leg in remaining:
+                event = leg["event_id"]
+                if len(chosen) < int(max_legs) and event not in used_events:
+                    chosen.append(deepcopy(leg))
+                    used_events.add(event)
+                else:
+                    next_remaining.append(leg)
+            remaining = next_remaining
         if len(chosen) < MIN_CARD_LEGS:
             held.extend({"candidate_id": row["candidate_id"], "reasons": ["INSUFFICIENT_INDEPENDENT_CARD_CANDIDATES"]} for row in chosen)
             break
@@ -175,7 +205,10 @@ def build_model_slip_proposals(
             "structure": "FLEX",
             "requested_structure": "FLEX",
             "run_id": run_id,
-            "joint_probability_status": "NOT_COMPUTED",
+            "joint_probability_status": "PASS" if joint_receipt is not None else "NOT_COMPUTED",
+            "correlation_treatment_status": "PASS" if joint_receipt is not None else "UNRESOLVED",
+            "joint_probability": joint_receipt.get("joint_probability") if joint_receipt is not None else None,
+            "joint_probability_receipt": joint_receipt if joint_receipt is not None else None,
             "legs": chosen,
             "can_execute": False,
         })
@@ -243,7 +276,10 @@ def build_model_slip_proposals(
             "status": "MODEL_PROPOSED_PM_PENDING" if qualified else "HELD",
             "market_verification_status": "PENDING",
             "publication_status": "HELD_UNTIL_EVERY_LEG_PM_VERIFIED",
-            "joint_probability_status": governance.get("joint_probability_status") or "NOT_COMPUTED",
+            "joint_probability_status": governance.get("joint_probability_status") or card.get("joint_probability_status") or "NOT_COMPUTED",
+            "joint_probability": card.get("joint_probability") if card.get("joint_probability_status") == "PASS" else None,
+            "correlation_treatment_status": card.get("correlation_treatment_status") or "UNRESOLVED",
+            "joint_probability_receipt": card.get("joint_probability_receipt"),
             "optimizer_removals": [item for item in optimized.removals if item.get("card_id") == card["card_id"]],
             "optimizer_replacements": [item for item in optimized.replacements if item.get("card_id") == card["card_id"]],
             "blockers": blockers,
