@@ -93,6 +93,66 @@ begin
 end;
 $function$;
 
+create or replace function public.wow_v17_daily_scope_legacy_compatibility_canary()
+returns jsonb
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+    canary_id text := 'owner-legacy-continuity-' || gen_random_uuid()::text;
+    payload jsonb := jsonb_build_object(
+        'requested_slate_date', current_date::text,
+        'requested_timezone', 'America/Chicago',
+        'lanes', '[]'::jsonb,
+        'max_props', 0,
+        'max_team_events', 0,
+        'response_mode', 'COMPACT'
+    );
+    claim_receipt jsonb;
+    fail_receipt jsonb;
+    claim_token uuid;
+begin
+    if exists (
+        select 1 from public.wow_v17_daily_async_runs
+        where run_status = 'QUEUED' and submitted_at <= '1970-01-01'::timestamptz
+    ) then
+        raise exception 'DAILY_SCOPE_LEGACY_CANARY_QUEUE_ORDER_CONFLICT';
+    end if;
+
+    insert into public.wow_v17_daily_async_runs
+        (run_id, idempotency_key, request_hash, request_payload, run_status, submitted_at, can_execute)
+    values
+        (canary_id, null, repeat('0',64), payload, 'QUEUED', '1970-01-01'::timestamptz, false);
+
+    -- Deliberately call the one-argument legacy signature. Defaults must resolve
+    -- to LEGACY_V1 and NULL worker SHA, and the claim predicate must remain unscoped.
+    claim_receipt := public.wow_claim_v17_daily_async_run(900);
+    if claim_receipt->>'status' <> 'CLAIMED'
+       or claim_receipt->>'run_id' <> canary_id
+       or claim_receipt->>'worker_contract' <> 'LEGACY_V1'
+       or claim_receipt->'worker_sha' is distinct from 'null'::jsonb then
+        raise exception 'DAILY_SCOPE_LEGACY_CANARY_CLAIM_FAILED';
+    end if;
+
+    claim_token := (claim_receipt->>'lease_token')::uuid;
+    fail_receipt := public.wow_fail_v17_daily_async_run(
+        canary_id, claim_token, 'OWNER_LEGACY_CONTINUITY_CANARY', 1
+    );
+    if fail_receipt->>'status' <> 'FAILED' then
+        raise exception 'DAILY_SCOPE_LEGACY_CANARY_TERMINALIZE_FAILED';
+    end if;
+
+    return jsonb_build_object(
+        'status','PASS',
+        'run_id',canary_id,
+        'worker_contract','LEGACY_V1',
+        'worker_sha',null,
+        'can_execute',false
+    );
+end;
+$function$;
+
 create or replace function public.wow_v17_daily_scope_worker_contract_ready()
 returns jsonb
 language sql
@@ -112,8 +172,13 @@ as $function$
 
 revoke all on function public.wow_claim_v17_daily_async_run(integer,text,text) from public, anon, authenticated;
 revoke all on function public.wow_v17_daily_scope_worker_contract_ready() from public, anon, authenticated;
+revoke all on function public.wow_v17_daily_scope_legacy_compatibility_canary() from public, anon, authenticated;
 grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role;
 grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
+grant execute on function public.wow_v17_daily_scope_legacy_compatibility_canary() to service_role;
+
+comment on function public.wow_v17_daily_scope_legacy_compatibility_canary() is
+'Owner-invoked bounded canary. Inserts one unscoped terminal audit row and calls the legacy one-argument claim RPC with its defaults. No model execution or market action. can_execute=false.';
 
 comment on function public.wow_v17_daily_scope_worker_contract_ready() is
 'Requires completed scoped PROP_SCOPE_V1 child and explicit LEGACY_V1 unscoped continuity canary. Caller must additionally verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
