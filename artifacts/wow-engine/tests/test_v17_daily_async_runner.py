@@ -217,7 +217,7 @@ def test_scoped_worker_preflight_fails_closed_when_migration_is_missing(monkeypa
         daily_async_runtime._require_scope_worker_contract(MissingContractDb(), _live_scope_worker_app(monkeypatch))
 
 
-def test_scoped_worker_preflight_requires_exact_contract_receipt():
+def test_scoped_worker_preflight_requires_exact_contract_receipt(monkeypatch):
     class ContractDb:
         def __init__(self, receipt):
             self.receipt = receipt
