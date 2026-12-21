@@ -162,7 +162,14 @@ def test_valid_daily_run_reconciles_exact_immutable_receipt(monkeypatch):
     }
     lookup_row = _valid_receipt(candidate)
     runtime, candidate = _install_valid_proposal_boundaries(monkeypatch, lookup_row)
+    monkeypatch.setattr(runtime, "build_model_slip_proposals", lambda *a, **k: {
+        "status": "COMPLETE", "slips": [{"slip_id":"s1"}], "held": [], "can_execute": False,
+    })
     result = runtime.build_proposals_from_daily_run(object(), run_id="run-valid")
+    assert result["status"] == "SUBSET_RESEARCH_ONLY"
+    assert result["proposal_scope"] == "SUBSET_RESEARCH_ONLY"
+    assert result["full_board_claim_allowed"] is False
+    assert result["optimizer_admission"] == "HELD_CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED"
     assert result["receipt_verified_candidate_count"] == 1
     assert result["receipt_verified_candidates"][0]["candidate_id"] == "pred-valid"
     assert result["can_execute"] is False
@@ -230,3 +237,21 @@ def test_stale_event_candidate_is_not_proposed():
         },
     }
     assert _scored_directions(row) == []
+
+
+def test_batch_with_any_held_run_never_reports_complete(monkeypatch):
+    import v17.propsmadness_slip_proposal_runtime as runtime
+    candidate = {"candidate_id":"pred-1"}
+    def build_one(_db, *, run_id):
+        if run_id == "run-held":
+            return {"status":"HELD","receipt_verified_candidates":[],"held":[{"reason":"RUN_READBACK_HELD"}]}
+        return {"status":"SUBSET_RESEARCH_ONLY","receipt_verified_candidates":[candidate],"held":[]}
+    monkeypatch.setattr(runtime, "build_proposals_from_daily_run", build_one)
+    monkeypatch.setattr(runtime, "build_model_slip_proposals", lambda *a, **k: {
+        "status":"COMPLETE","slips":[{"slip_id":"s1"}],"held":[],"can_execute":False,
+    })
+    result = runtime.build_proposals_from_daily_runs(object(), run_ids=["run-good","run-held"])
+    assert result["status"] == "PARTIAL_SUBSET_RESEARCH_ONLY"
+    assert result["proposal_scope"] == "SUBSET_RESEARCH_ONLY"
+    assert result["full_board_claim_allowed"] is False
+    assert result["can_execute"] is False
