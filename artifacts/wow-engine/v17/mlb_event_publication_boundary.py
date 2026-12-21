@@ -36,11 +36,13 @@ def classify_mlb_event_publication_boundary(artifact: Mapping[str, Any] | None) 
     metrics = _mapping(row.get("validation_metrics"))
     scope = _text(metrics.get("certification_scope") or row.get("certification_scope"))
     identity_present = bool(identity) and bool(_text(identity.get("calibration_id")))
-    prospective = (
-        lifecycle == "PROSPECTIVE_CERTIFIED"
+    certified_lifecycle = lifecycle in {"PROSPECTIVE_CERTIFIED", "CHAMPION"}
+    model_probability_eligible = (
+        certified_lifecycle
         and bool(_text(row.get("certification_id")))
         and (calibrator_id is not None or identity_present)
     )
+    prospective = lifecycle == "PROSPECTIVE_CERTIFIED" and model_probability_eligible
     governed_calibrator_bound = calibrator_id is not None
     # Registry CHECK currently forces this false. A true stored flag is not
     # accepted as publication proof by this classifier.
@@ -48,6 +50,8 @@ def classify_mlb_event_publication_boundary(artifact: Mapping[str, Any] | None) 
     blockers = [REGISTRY_NONPUBLISHING]
     if prospective and not governed_calibrator_bound:
         blockers.append(PROSPECTIVE_NOT_PUBLICATION)
+        blockers.append(CALIBRATOR_ID_UNBOUND)
+    if lifecycle == "CHAMPION" and not governed_calibrator_bound:
         blockers.append(CALIBRATOR_ID_UNBOUND)
     if stored_publishable:
         blockers.append("MLB_STORED_PUBLISHABLE_FLAG_IS_NOT_PUBLICATION_PROOF")
@@ -77,7 +81,7 @@ def classify_mlb_event_publication_boundary(artifact: Mapping[str, Any] | None) 
         ),
         "calibrator_id": calibrator_id,
         "specialist_calibration_id": identity.get("calibration_id"),
-        "model_probability_publishable": prospective,
+        "model_probability_publishable": model_probability_eligible,
         "probability_publishable": False,
         "terminal_ceiling": "MODEL_QUALIFIED_HOLD",
         "artifact_mutated": False,

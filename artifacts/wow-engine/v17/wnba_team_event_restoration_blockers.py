@@ -187,7 +187,8 @@ def evaluate_wnba_low_history_outcomes(
         if isinstance(payload, Mapping) and payload.get("fabricated") is True:
             fabricated.append(_text(row.get("game_id")))
     blockers: list[str] = []
-    if below_min_prior or fabricated:
+    fabricated_ids = set(fabricated) | set(below_min_prior)
+    if fabricated_ids:
         blockers.append(LOW_HISTORY_FEATURES_FABRICATED)
     return _hold(
         blockers,
@@ -196,7 +197,7 @@ def evaluate_wnba_low_history_outcomes(
         games_without_features=len(without_features),
         low_history_game_ids=without_features,
         min_prior_games=MIN_PRIOR_GAMES,
-        fabricated_feature_rows=len(fabricated) + len(below_min_prior),
+        fabricated_feature_rows=len(fabricated_ids),
     )
 
 
@@ -207,17 +208,17 @@ def evaluate_wnba_team_event_restoration(
     artifacts: Iterable[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Aggregate typed WNBA HOLDs. Binding is never attempted here."""
+    game_rows = [dict(row) for row in (games or []) if isinstance(row, Mapping)]
+    feature_rows = [dict(row) for row in (features or []) if isinstance(row, Mapping)]
     artifact_reports = [evaluate_wnba_artifact_binding(row) for row in (artifacts or [])]
-    pretip = evaluate_wnba_pretip_proof(games, features)
-    low_history = evaluate_wnba_low_history_outcomes(games, features)
+    pretip = evaluate_wnba_pretip_proof(game_rows, feature_rows)
+    low_history = evaluate_wnba_low_history_outcomes(game_rows, feature_rows)
     blockers = [BINDING_LEFT_TO_SHARED_INFRASTRUCTURE]
     if artifact_reports:
-        if any(CALIBRATOR_UNBOUND in report["blockers"] for report in artifact_reports):
-            blockers.append(CALIBRATOR_UNBOUND)
-        if any(CORPUS_MANIFEST_NOT_PERSISTED in report["blockers"] for report in artifact_reports):
-            blockers.append(CORPUS_MANIFEST_NOT_PERSISTED)
-        if any(NBA_COEFFICIENTS_REUSED in report["blockers"] for report in artifact_reports):
-            blockers.append(NBA_COEFFICIENTS_REUSED)
+        for report in artifact_reports:
+            for code in report["blockers"]:
+                if code not in blockers:
+                    blockers.append(code)
     else:
         blockers.append(CALIBRATOR_UNBOUND)
         blockers.append(CORPUS_MANIFEST_NOT_PERSISTED)

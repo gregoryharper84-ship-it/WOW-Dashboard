@@ -156,6 +156,7 @@ def test_fabricated_low_history_features_are_a_typed_hold():
         [{"game_id": "early", "home_games_prior": 1, "away_games_prior": 1, "feature_payload": {"fabricated": True}}],
     )
     assert LOW_HISTORY_FEATURES_FABRICATED in report["blockers"]
+    assert report["fabricated_feature_rows"] == 1
     assert report["status"] == "HOLD"
 
 
@@ -179,6 +180,34 @@ def test_restoration_aggregate_keeps_binding_and_publication_closed():
     assert report["low_history"]["games_without_features"] == 2
     assert report["binding_persisted"] is False
     assert report["probability_publishable"] is False
+    assert report["can_execute"] is False
+
+
+def test_restoration_aggregate_materializes_iterators_and_keeps_artifact_blockers():
+    games = [_game("g1", "2024-06-01", "H", "A")]
+    features = [{
+        "game_id": "g1",
+        "game_date": "2024-06-01",
+        "as_of": midnight_utc_as_of("2024-06-01").isoformat(),
+        "home_games_prior": 1,
+        "away_games_prior": 1,
+        "feature_payload": {"fabricated": True},
+    }]
+    artifacts = [{
+        **_unbound_artifact(),
+        "sport": "NBA",
+        "ordered_corpus_manifest_sha256": "not-a-digest",
+    }]
+    report = evaluate_wnba_team_event_restoration(
+        games=(row for row in games),
+        features=(row for row in features),
+        artifacts=artifacts,
+    )
+    assert report["status"] == "HOLD"
+    assert LOW_HISTORY_FEATURES_FABRICATED in report["blockers"]
+    assert "CANDIDATE_BINDING_SPORT_UNSUPPORTED" in report["blockers"]
+    assert "ARTIFACT_ORDERED_CORPUS_MANIFEST_MALFORMED" in report["blockers"]
+    assert report["low_history"]["fabricated_feature_rows"] == 1
     assert report["can_execute"] is False
 
 

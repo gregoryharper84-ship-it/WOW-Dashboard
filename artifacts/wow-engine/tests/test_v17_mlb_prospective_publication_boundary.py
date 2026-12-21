@@ -68,6 +68,7 @@ def test_incumbent_prospective_artifact_is_not_full_publication():
     assert report["calibration_binding_path"] == PROSPECTIVE_CALIBRATION_IDENTITY
     assert report["calibrator_id"] is None
     assert report["specialist_calibration_id"] == "0756545d-4ef5-47b7-950a-53567f0bf9fe"
+    assert report["model_probability_publishable"] is True
     assert report["probability_publishable"] is False
     assert report["terminal_ceiling"] == "MODEL_QUALIFIED_HOLD"
     assert report["artifact_mutated"] is False
@@ -86,6 +87,7 @@ def test_governed_calibrator_id_still_does_not_flip_publication_here():
     }
     report = classify_mlb_event_publication_boundary(champion)
     assert report["calibration_binding_path"] == GOVERNED_CALIBRATOR_BINDING
+    assert report["model_probability_publishable"] is True
     assert report["full_publication_certified"] is False
     assert report["probability_publishable"] is False
     assert report["artifact_mutated"] is False
