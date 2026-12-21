@@ -1866,8 +1866,8 @@ def _load_indexed_source_review_runs(
     json_fetch: Any,
     artifact_fetch: Any,
     now: datetime,
-) -> tuple[list[Mapping[str, Any]], bool]:
-    """Read exact PR/head index artifacts; return semantic producers and cutover state.
+) -> tuple[list[Mapping[str, Any]], bool, bool]:
+    """Read exact PR/head index artifacts; return semantic producers, cutover and presence.
 
     The index is an immutable, checksummed artifact emitted by the protected QA
     workflow. It points to the original semantic producer, even when a later QA
