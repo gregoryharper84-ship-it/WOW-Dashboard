@@ -25,12 +25,20 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
-    FEATURE_SCHEMA_VERSION,
     MODEL_FAMILY,
     LogisticArtifact,
     TrainingGame,
+    build_pregame_features,
 )
 from v17.nba_forward_shadow_features import current_feature_values
+from nba_fit_corpus_window import (
+    NbaFitCorpusError,
+    apply_fit_corpus_regime,
+    build_fit_features,
+    fit_feature_schema_version,
+    fit_regime_for_version,
+    is_season_reset,
+)
 
 CAN_EXECUTE = False
 SCHEMA_VERSION = "NBA_CANDIDATE_FORWARD_SHADOW_V1"
@@ -83,6 +91,68 @@ def _finite(value: Any, code: str) -> float:
     return parsed
 
 
+def _event_feature_values(
+    known: Sequence[TrainingGame], event: Mapping[str, Any], regime: Any | None,
+) -> tuple[float, ...] | None:
+    """The candidate's own training features for one unplayed game."""
+    home, away, day = event["home_team_id"], event["away_team_id"], event["event_game_date"]
+    if not is_season_reset(regime):
+        return current_feature_values(known, home, away, day)
+    from v17.nba_event_identity import schedule_season_year
+
+    # The builder never reads a game's own score into its row, so running it on
+    # an unplayed placeholder gives exactly the training arithmetic.
+    target = TrainingGame(
+        game_id=event["official_event_id"], sport="NBA",
+        season=schedule_season_year(event["event_start_time_utc"]), game_date=day,
+        home_team_id=home, away_team_id=away, home_score=1, away_score=0,
+    )
+    history = [game for game in known if game.game_date < day]
+    rows = build_fit_features([*history, target], "NBA", regime, build_pregame_features)
+    return next((row.values for row in rows if row.game_id == target.game_id), None)
+
+
+def _require_candidate_binding(db: Any, model_artifact_version: str) -> Mapping[str, Any] | None:
+    """A windowed candidate must have its immutable corpus/calibrator binding first."""
+    if fit_regime_for_version(model_artifact_version) is None:
+        return None
+    from v17.nba_candidate_binding_producer import build_candidate_binding_payload
+
+    receipt = build_candidate_binding_payload(db, model_artifact_version)
+    if not isinstance(receipt, Mapping) or receipt.get("bindings_complete") is not True:
+        code = (
+            str(receipt.get("code") or "").strip()
+            if isinstance(receipt, Mapping)
+            else ""
+        ) or "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE"
+        # The model exists; the evidence tying it to its training data does not.
+        raise NBACandidateForwardShadowError(code, "MODEL_INPUTS_INSUFFICIENT")
+    return receipt
+
+
+def _candidate_history_for_fit_regime(
+    candidate: Mapping[str, Any],
+    known: Sequence[TrainingGame],
+) -> list[TrainingGame]:
+    """History for pregame features, matching the candidate's fit.
+
+    A windowed candidate starts at its first fitted season and then adds every
+    later final, which is how its locked replay was scored. Dropping the current
+    season would freeze team form and rest days at last April. Other candidates
+    keep the full history.
+    """
+    regime = fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        return list(known)
+    try:
+        window = apply_fit_corpus_regime(known, regime)
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(
+            exc.code, "MODEL_INPUTS_INSUFFICIENT"
+        ) from exc
+    return window + [game for game in known if game.season > max(regime.seasons)]
+
+
 def load_candidate(db: Any) -> dict[str, Any]:
     """Resolve the exact registered candidate; verify artifact and calibrator."""
     cert = _one(
@@ -108,7 +178,8 @@ def load_candidate(db: Any) -> dict[str, Any]:
     if (
         not isinstance(payload, Mapping)
         or art.get("model_family") != MODEL_FAMILY
-        or art.get("feature_schema_version") != FEATURE_SCHEMA_VERSION
+        or art.get("feature_schema_version") != fit_feature_schema_version(fit_regime_for_version(version))
+        or payload.get("feature_schema_version") != art.get("feature_schema_version")
         or payload.get("model_artifact_version") != version
         or tuple(payload.get("feature_names") or ()) != tuple(FEATURE_NAMES)
         or any(key not in payload for key in _CHECKSUM_KEYS)
@@ -133,6 +204,7 @@ def load_candidate(db: Any) -> dict[str, Any]:
     coefficients = cal.get("coefficients")
     if cal.get("calibration_method") != CALIBRATION_METHOD or not isinstance(coefficients, Mapping):
         raise NBACandidateForwardShadowError("NBA_CANDIDATE_CALIBRATOR_INVALID", "MODEL_SCORER_FAILED")
+    _require_candidate_binding(db, version)
     return {
         "capability_status": status,
         "artifact": artifact,
@@ -142,7 +214,63 @@ def load_candidate(db: Any) -> dict[str, Any]:
         "calibration_method": CALIBRATION_METHOD,
         "platt_a": _finite(coefficients.get("a"), "NBA_CANDIDATE_CALIBRATOR_INVALID"),
         "platt_b": _finite(coefficients.get("b"), "NBA_CANDIDATE_CALIBRATOR_INVALID"),
+        "training_dataset_hash": str(payload.get("training_dataset_hash") or "").strip().lower(),
     }
+
+
+def _verified_window_for_capture(
+    db: Any,
+    candidate: Mapping[str, Any],
+    settled: Sequence[tuple[TrainingGame, datetime]],
+    knowledge_cutoff: datetime,
+) -> list[TrainingGame] | None:
+    """Re-read the fitted window and require the capture history to be that cohort.
+
+    Binding is checked before the schedule read. A standings game written after
+    that check must not enter a windowed capture. Later-season finals stay outside
+    this check and are still admitted by the history filter.
+    """
+    regime = fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        return None
+    from v17.nba_team_event_certification_replay import (
+        _training_game,
+        fit_window_dataset_sha256,
+        load_governed_corpus,
+    )
+
+    try:
+        games, _features = load_governed_corpus(db, fit_regime=regime)
+        window = [_training_game(row) for row in games]
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(exc.code, "MODEL_INPUTS_INSUFFICIENT") from exc
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NBACandidateForwardShadowError(
+            "CANDIDATE_CORPUS_GAME_ROW_INVALID", "MODEL_INPUTS_INSUFFICIENT"
+        ) from exc
+    expected = str(candidate.get("training_dataset_hash") or "").strip().lower()
+    if not expected or fit_window_dataset_sha256(games, regime) != expected:
+        raise NBACandidateForwardShadowError(
+            "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
+        )
+    known = [game for game, stored in settled if stored <= knowledge_cutoff]
+    try:
+        settled_window = apply_fit_corpus_regime(known, regime)
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(exc.code, "MODEL_INPUTS_INSUFFICIENT") from exc
+    verified = {
+        (game.game_id, game.game_date, game.home_team_id, game.away_team_id, game.home_score, game.away_score)
+        for game in window
+    }
+    observed = {
+        (game.game_id, game.game_date, game.home_team_id, game.away_team_id, game.home_score, game.away_score)
+        for game in settled_window
+    }
+    if observed != verified:
+        raise NBACandidateForwardShadowError(
+            "CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
+        )
+    return window
 
 
 def score(candidate: Mapping[str, Any], values: Sequence[float]) -> tuple[float, float]:
@@ -263,13 +391,34 @@ def build_capture_rows(
     settled: Sequence[tuple[TrainingGame, datetime]],
     *,
     knowledge_cutoff: datetime,
+    verified_window: Sequence[TrainingGame] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Feature + score each event from finals stored at or before the cutoff.
 
     Features use the provider's local game date, exactly as training does, so
     same-night games and rest days match the fitted definition.
     """
+    # No upcoming game means capture has nothing to score. Validating an empty
+    # history here would turn that no-op into NBA_FIT_CORPUS_SEASON_ABSENT.
+    if not events:
+        return [], {}
     known = [game for game, stored in settled if stored <= knowledge_cutoff]
+    regime = fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        known = list(known)
+    else:
+        if verified_window is None:
+            raise NBACandidateForwardShadowError(
+                "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE", "MODEL_INPUTS_INSUFFICIENT"
+            )
+        known = _candidate_history_for_fit_regime(candidate, known)
+        window_ids = {game.game_id for game in known if game.season in set(regime.seasons)}
+        if window_ids != {game.game_id for game in verified_window}:
+            raise NBACandidateForwardShadowError(
+                "CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
+            )
+        later = [game for game in known if game.season > max(regime.seasons)]
+        known = list(verified_window) + later
     rows: list[dict[str, Any]] = []
     holds: dict[str, int] = {}
     for event in events:
@@ -282,7 +431,7 @@ def build_capture_rows(
             for g in known if g.game_date < event["event_game_date"] and teams & {g.home_team_id, g.away_team_id}
         )
         try:
-            values = current_feature_values(known, event["home_team_id"], event["away_team_id"], event["event_game_date"])
+            values = _event_feature_values(known, event, regime)
         except Exception:  # noqa: BLE001 - tied/invalid settled history
             values = None
         if values is None:
@@ -304,7 +453,7 @@ def build_capture_rows(
             "candidate_capability_status": candidate["capability_status"],
             "raw_home_win_probability": raw,
             "home_win_probability": p,
-            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_version": fit_feature_schema_version(regime),
             "features": features,
             "feature_payload_sha256": _sha256({
                 "id": event["official_event_id"], "home": event["home_team_id"],
@@ -356,7 +505,12 @@ def capture(
     # The knowledge cutoff is taken after history is read, so every included
     # final was stored before it and nothing stored later can be used.
     cutoff = now_fn()
-    rows, feature_holds = build_capture_rows(candidate, events, settled, knowledge_cutoff=cutoff)
+    verified_window = (
+        _verified_window_for_capture(db, candidate, settled, cutoff) if events else None
+    )
+    rows, feature_holds = build_capture_rows(
+        candidate, events, settled, knowledge_cutoff=cutoff, verified_window=verified_window
+    )
     for code, n in feature_holds.items():
         holds[code] = holds.get(code, 0) + n
     existing = _existing_keys(db, [r["official_event_id"] for r in rows])
@@ -380,13 +534,37 @@ def capture(
     }
 
 
+def _score(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    ps = [float(r["home_win_probability"]) for r in rows]
+    ys = [int(r["outcome"]) for r in rows]
+    n = len(rows)
+    ece = 0.0
+    for b in range(10):
+        bucket = [(p, y) for p, y in zip(ps, ys) if b / 10 <= p < (b + 1) / 10]
+        if bucket:
+            ece += len(bucket) / n * abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
+    return {
+        "graded_n": n,
+        "brier": sum((p - y) ** 2 for p, y in zip(ps, ys)) / n,
+        "log_loss": sum(-math.log(p if y else 1 - p) for p, y in zip(ps, ys)) / n,
+        "mean_home_win_probability": sum(ps) / n,
+        "observed_home_win_rate": sum(ys) / n,
+        "ece_10_bin": ece,
+    }
+
+
 def scorecard(db: Any) -> dict[str, Any]:
-    """Unique-event scorecard over the fresh-join verified view (diagnostic)."""
+    """Unique-event scorecard over the fresh-join verified view (diagnostic).
+
+    The top-level figures pool every version that was registered. ``by_version``
+    scores each immutable model and calibrator pair on its own games, so an old
+    version cannot flatter or hide the current one.
+    """
     rows: list[Mapping[str, Any]] = []
     for page in range(_MAX_PAGES):
         batch = list(
             db.table(VERIFIED_VIEW)
-            .select("official_event_id,home_win_probability,outcome")
+            .select("official_event_id,model_artifact_version,calibrator_version,home_win_probability,outcome")
             .order("official_event_id")
             .range(page * _PAGE, page * _PAGE + _PAGE - 1).execute().data or []
         )
@@ -396,24 +574,21 @@ def scorecard(db: Any) -> dict[str, Any]:
     ids = [r.get("official_event_id") for r in rows]
     if len(ids) != len(set(ids)):
         raise NBACandidateForwardShadowError("NBA_CANDIDATE_GRADE_EVENT_DUPLICATED", "MODEL_OUTPUT_INVALID")
-    n = len(rows)
-    if n == 0:
+    if not rows:
         return {"selection_policy": SELECTION_POLICY, "graded_n": 0}
-    ps = [float(r["home_win_probability"]) for r in rows]
-    ys = [int(r["outcome"]) for r in rows]
-    ece = 0.0
-    for b in range(10):
-        bucket = [(p, y) for p, y in zip(ps, ys) if b / 10 <= p < (b + 1) / 10]
-        if bucket:
-            ece += len(bucket) / n * abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
+    cohorts: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        key = (str(r.get("model_artifact_version") or ""), str(r.get("calibrator_version") or ""))
+        if not all(key):
+            raise NBACandidateForwardShadowError("NBA_CANDIDATE_GRADE_VERSION_MISSING", "MODEL_OUTPUT_INVALID")
+        cohorts.setdefault(key, []).append(r)
     return {
         "selection_policy": SELECTION_POLICY,
-        "graded_n": n,
-        "brier": sum((p - y) ** 2 for p, y in zip(ps, ys)) / n,
-        "log_loss": sum(-math.log(p if y else 1 - p) for p, y in zip(ps, ys)) / n,
-        "mean_home_win_probability": sum(ps) / n,
-        "observed_home_win_rate": sum(ys) / n,
-        "ece_10_bin": ece,
+        **_score(rows),
+        "by_version": [
+            {"model_artifact_version": model, "calibrator_version": calibrator, **_score(part)}
+            for (model, calibrator), part in sorted(cohorts.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ],
     }
 
 

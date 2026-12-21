@@ -233,8 +233,7 @@ def _db_client():
 
 install_raw_availability_routes(app, auth_dependency=_auth, db_client_fn=_db_client)
 install_runtime_binding_identity_route(
-    app,
-    auth_dependency=_auth,
+    app, auth_dependency=_auth,
     service=os.getenv("WOW_RUNTIME_SERVICE_NAME", "wow-governed-probability-engine"),
     db_client_fn=_db_client,
 )
@@ -634,18 +633,19 @@ async def schedule_web_intelligence_live_acceptance() -> None:
 
 
 @app.on_event("startup")
-async def log_v17_activation():
-    _v17_logger.warning(
-        "WOW_V17_RUNTIME status=%s global_terminal_authority=V17_TERMINAL_REDUCER can_execute=false",
-        "ACTIVE" if V17_ACTIVE else "INACTIVE",
+async def log_runtime_database_binding_identity():
+    """Publish a sanitized runtime identity with one bounded governed read."""
+    log_runtime_binding_identity(
+        service=os.getenv("WOW_RUNTIME_SERVICE_NAME", "wow-governed-probability-engine"),
+        db_client_fn=_db_client,
     )
 
 
 @app.on_event("startup")
-async def log_runtime_database_binding_identity():
-    """Publish a sanitized binding receipt so web/worker identity is comparable."""
-    log_runtime_binding_identity(
-        service=os.getenv("WOW_RUNTIME_SERVICE_NAME", "wow-governed-probability-engine"),
+async def log_v17_activation():
+    _v17_logger.warning(
+        "WOW_V17_RUNTIME status=%s global_terminal_authority=V17_TERMINAL_REDUCER can_execute=false",
+        "ACTIVE" if V17_ACTIVE else "INACTIVE",
     )
 
 

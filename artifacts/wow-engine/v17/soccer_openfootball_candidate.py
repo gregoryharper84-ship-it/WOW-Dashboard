@@ -17,6 +17,13 @@ from typing import Any
 
 import requests
 
+from v17.d1_candidate_dedupe import register_candidate_row
+from v17.d1_identical_refresh import (
+    IdenticalRefreshError,
+    canonicalize_fit_rows_to_persisted_ledger,
+    payloads_excluding_identical_refreshes,
+    require_aligned_fit_inputs,
+)
 from v17.multiclass_candidate_lifecycle import (
     MulticlassCandidateError,
     MulticlassTrainingRow,
@@ -182,6 +189,10 @@ def build_training_rows(matches: list[dict[str, Any]], *, competition: str) -> t
 
 
 def _persist_rows(client: Any, competition: str, rows: list[MulticlassTrainingRow], metadata: list[dict[str, Any]]) -> None:
+    try:
+        require_aligned_fit_inputs(rows, metadata)
+    except IdenticalRefreshError as exc:
+        raise SoccerCandidateUnavailable(exc.code, str(exc)) from exc
     payloads = [{
         "sport": SPORT, "league": competition, "official_event_id": row.event_id,
         "event_start_time": row.event_start_time, "feature_as_of": row.feature_as_of,
@@ -191,6 +202,12 @@ def _persist_rows(client: Any, competition: str, rows: list[MulticlassTrainingRo
         "historical_reconstruction": True, "archived_pregame_snapshot": False,
         "market_features_used": False, "can_execute": False,
     } for row, meta in zip(rows, metadata)]
+    try:
+        payloads = payloads_excluding_identical_refreshes(
+            client, payloads, outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    except IdenticalRefreshError as exc:
+        raise SoccerCandidateUnavailable(exc.code, str(exc)) from exc
     for offset in range(0, len(payloads), 250):
         client.table("wow_d1_training_rows").upsert(
             payloads[offset:offset + 250],
@@ -203,6 +220,15 @@ def train_and_persist_competition(client: Any, *, competition: str, code: str, t
     matches, sources = fetch_competition(code)
     rows, metadata = build_training_rows(matches, competition=competition)
     family = f"{MODEL_FAMILY}_{competition}"
+    try:
+        rows, metadata = canonicalize_fit_rows_to_persisted_ledger(
+            client, rows, metadata, sport=SPORT, league=competition,
+            schema=FEATURE_SCHEMA_VERSION, model_family=family,
+            outcome_json_for_row=lambda row: {"outcome": row.outcome},
+            outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    except IdenticalRefreshError as exc:
+        raise SoccerCandidateUnavailable(exc.code, str(exc)) from exc
     try:
         candidate = train_multiclass_candidate(
             rows, model_family=family, feature_names=FEATURE_NAMES,
@@ -219,7 +245,7 @@ def train_and_persist_competition(client: Any, *, competition: str, code: str, t
         "source_license": SOURCE_LICENSE, "market_features_used": False,
         "outcome_space": ["HOME", "DRAW", "AWAY"],
     }
-    client.table("wow_d1_candidate_artifacts").upsert({
+    version = register_candidate_row(client, {
         "sport": SPORT, "league": competition, "market_family": MARKET_FAMILY,
         "model_family": family, "model_artifact_version": version,
         "feature_schema_version": FEATURE_SCHEMA_VERSION, "source_policy_id": SOURCE_POLICY_ID,
@@ -231,7 +257,7 @@ def train_and_persist_competition(client: Any, *, competition: str, code: str, t
         "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY", "lifecycle_state": "CANDIDATE",
         "promoted": False, "active": False, "automatic_certification": False,
         "automatic_promotion": False, "probability_publishable": False, "can_execute": False,
-    }, on_conflict="model_artifact_version", ignore_duplicates=True).execute()
+    })
     return {
         "competition": competition, "model_artifact_version": version,
         "eligible_rows": len(rows), "source_assets": len(sources), "metrics": metrics,

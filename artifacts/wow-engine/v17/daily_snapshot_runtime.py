@@ -678,12 +678,21 @@ def _prop_manifest_rows(
                 "can_execute": False,
             })
 
+    # Event start belongs to the identity. Bound the slate before paging,
+    # but retain every version within it, including failed evidence.
+    zone = ZoneInfo(requested_timezone)
+    midnight = datetime.combine(date.fromisoformat(requested_date), datetime.min.time(), tzinfo=zone)
+    lower = midnight.astimezone(timezone.utc).isoformat()
+    upper = (midnight + timedelta(days=1)).astimezone(timezone.utc).isoformat()
+
     while True:
         # Intentionally no hydration_status=PASS SQL prefilter: newer FAILED or
         # blocked evidence must participate in canonical newest-wins selection.
         query = (
             db.table("wow_prop_evidence_snapshots")
             .select(selected)
+            .gte("event_start_time", lower)
+            .lt("event_start_time", upper)
             .order("event_start_time")
             .order("source_snapshot_id")
         )
@@ -771,6 +780,55 @@ def _acquisition_counts(acquisition: dict[str, Any] | None) -> dict[str, int]:
         "explicit_prewrite_exclusions": int(acquisition.get("explicit_prewrite_exclusions", acquisition.get("held", 0)) or 0),
         "persisted_candidates": int(acquisition.get("persisted") or 0),
     }
+
+
+def _score_just_confirmed_pra(db: Any, market_api: Any, receipt: Any) -> dict[str, Any]:
+    """Attempt only the newly read-back, confirmed offer; never backfill a past event."""
+    if not isinstance(receipt, dict) or receipt.get("status") != "READBACK_VERIFIED" or receipt.get("can_execute") is not False:
+        return {"status": "NO_VERIFIED_CAPTURE", "can_execute": False}
+    capture = receipt.get("capture")
+    if (not isinstance(capture, dict) or capture.get("status") != "READBACK_VERIFIED"
+            or capture.get("lineup_status") != "confirmed" or capture.get("availability_basis") != "CONFIRMED_STARTER"
+            or capture.get("snapshot_blockers") != [] or not isinstance(capture.get("source_snapshot_id"), str)
+            or not capture["source_snapshot_id"] or market_api is None):
+        return {"status": "NO_CONFIRMED_CAPTURE", "can_execute": False}
+    from v17.prop_forward_cohort_market_adapter import ForwardCohortMarketAdapter
+    from v17.prop_universal_forward_evidence import run_generic_forward_route
+
+    out = run_generic_forward_route(sport="NBA", stat_type="PRA", max_snapshots=1, db=db,
+                                    market_api=ForwardCohortMarketAdapter(market_api),
+                                    now=datetime.now(timezone.utc), source_snapshot_id=capture["source_snapshot_id"])
+    status = "HELD_EXACT_SNAPSHOT_INELIGIBLE" if out.get("snapshots_considered") == 0 else out.get("status")
+    return {"status": status, "source_snapshot_id": capture["source_snapshot_id"],
+            "snapshots_considered": out.get("snapshots_considered"),
+            "captured_forward_predictions": out.get("captured_forward_predictions"),
+            "held": out.get("held"), "row_reconciliation": out.get("row_reconciliation"),
+            "can_execute": False}
+
+
+def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
+    """#1988: select at most one confirmed pregame NBA PRA offer per Daily pass.
+
+    Runs after this pass has selected and scored its rows, so it never changes
+    the current run's rows, blockers or status. It is not prop-row acquisition,
+    so it also runs on team-event-only passes (``max_props=0``), which is the
+    hourly internal Daily caller's default. Default-deny source use and
+    every provider/write gap are typed and logged inside the intake.
+    """
+    try:
+        from v17.nba_propline_pra_offer_intake import capture_nba_pra_offer
+
+        receipt = capture_nba_pra_offer(db)
+        try:
+            scored = _score_just_confirmed_pra(db, market_api, receipt)
+            _ACQUISITION_LOGGER.warning("WOW_NBA_PRA_SAME_PASS_FORWARD %s", scored)
+        except Exception as exc:
+            _ACQUISITION_LOGGER.warning("WOW_NBA_PRA_SAME_PASS_FORWARD status=SCORING_FAILED error_type=%s can_execute=false", type(exc).__name__)
+    except Exception as exc:  # the intake never raises; an import failure must not break Daily
+        _ACQUISITION_LOGGER.warning(
+            "WOW_NBA_PRA_OFFER_INTAKE status=INTAKE_UNAVAILABLE error_type=%s can_execute=false",
+            type(exc).__name__,
+        )
 
 
 def _receipt_snapshot_ids(acquisition: dict[str, Any] | None) -> set[str]:
@@ -968,6 +1026,12 @@ def _build_cross_sport_terminal_rows(
         if str(row.get("official_event_id") or "") in covered_event_ids:
             continue
         payload = _promote_cross_sport_scorer_result(row)
+        stage_status = _cross_sport_stage_status(row)
+        if stage_status == "COMPLETED":
+            # Same official-publication proof as the MLB canonical loop. It can
+            # only depublish/hold; hard terminals and typed failures never
+            # reach this branch, so they pass through unchanged.
+            payload, stage_status = _guard_moneyline_result(payload)
         rows.append(
             _terminal_row(
                 "MONEYLINE",
@@ -982,9 +1046,7 @@ def _build_cross_sport_terminal_rows(
                     )
                 },
                 payload,
-                assert_no_terminal_upgrade(
-                    reduce_row_terminal([_cross_sport_stage_status(row)])
-                ),
+                assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
             )
         )
     return rows
@@ -1424,6 +1486,10 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         run_status = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
     elif blockers:
         run_status = "COMPLETED_WITH_ACQUISITION_BLOCKERS"
+
+    # Independent evidence lane: runs on every pass, including the hourly
+    # team-event pass (max_props=0), because it never adds Daily rows.
+    _run_nba_pra_offer_intake(db, market_api)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]

@@ -1,4 +1,7 @@
+from dataclasses import replace
 from types import SimpleNamespace
+
+import pytest
 
 from v17.mlb_team_event_hydration import _same_mlb_team, _team_match_strength
 from v17.sep16_evidence_handoff_rank_fix import (
@@ -662,3 +665,101 @@ def test_nba_daily_discovery_alias_stays_unresolved_without_schedule_match(monke
     assert out.official_event_id is None
     assert out.raw["canonical_identity_status"] == "ALIAS_ONLY_UNRESOLVED"
     assert out.raw["canonical_identity_blocker"] == "NBA_CANONICAL_EVENT_NOT_FOUND"
+
+
+def test_installed_nba_discovery_passes_verified_aliases_to_hydration(monkeypatch):
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+    from v17 import daily_snapshot_runtime as daily, nba_event_identity as identity
+    from v17 import nba_current_pregame_scorer as scorer, team_event_request_runtime as runtime
+    from v17 import basketball_team_event_forward_features as forward
+    from v17.nba_server_hydration import hydrate_nba_features
+    from v17.team_event_sport_parity import install_cross_sport_discovery_evidence_handoff
+
+    source_event = _nba_alias_event()
+    event = replace(source_event, raw={**source_event.raw, "_wow_verified_nba_team_aliases": ("espn-2", "espn-6")})
+    resolve = identity.resolve_nba_current_event_identity
+
+    def resolve_offline(**kwargs):
+        return resolve(**kwargs, fetcher=lambda *_args: [{
+            "game_id": "401950001", "game_date": "2026-10-07", "home_id": "13", "away_id": "24",
+        }])
+
+    monkeypatch.setattr(identity, "resolve_nba_current_event_identity", resolve_offline)
+    seen = {}
+
+    def feature_fixture(_db, *, sport, event_start_time, home_team_alias, away_team_alias, event_id):
+        seen["feature_identity"] = resolve_offline(
+            event_start_time=event_start_time,
+            home_team_alias=home_team_alias,
+            away_team_alias=away_team_alias,
+        )
+        return {"official_event_id": event_id, "event_start_time_utc": event_start_time}
+
+    monkeypatch.setattr(forward, "hydrate_current_basketball_features", feature_fixture)
+    monkeypatch.setattr(scorer, "_validated_server_hydration", lambda *_: ({}, {}, "test-only"))
+    monkeypatch.setattr(runtime, "_run_mandatory_scout_research", lambda *_: {})
+    monkeypatch.setattr(runtime, "_base_errors", lambda *_: [])
+
+    def prepare(**kwargs):
+        seen["receipt_identity"] = resolve_offline(
+            event_start_time=kwargs["event_start_time"],
+            home_team_alias=kwargs["home_team_alias"],
+            away_team_alias=kwargs["away_team_alias"],
+        )
+        return {"status": "HOLD", "code": "MODEL_INPUTS_INSUFFICIENT",
+                "blockers": ["NBA_LINEUP_EVIDENCE_MISSING"]}
+
+    monkeypatch.setattr(scorer, "prepare_nba_current_pregame_scorer_receipt", prepare)
+
+    def score(req, **kwargs):
+        assert kwargs["canonical_hydration_required"] is True
+        seen["labels"] = (req.home_team, req.away_team)
+        seen["serializable"] = req.model_dump()
+        with pytest.raises(ValidationError):
+            runtime.TeamEventRequest.model_validate({
+                **seen["serializable"], "_canonical_nba_team_aliases": ("espn-2", "espn-6"),
+            })
+        # End just after feature construction; no raw-source or database call.
+        assert hydrate_nba_features(object(), req, source_authorized=True, load_capture=lambda _: None) is None
+        with pytest.raises(HTTPException) as exc:
+            scorer.score_nba_team_event_request(req, event_api=SimpleNamespace(hydrate_nba_features=lambda _: {}))
+        assert exc.value.detail["blockers"] == ["NBA_LINEUP_EVIDENCE_MISSING"]
+        assert exc.value.detail["can_execute"] is False
+        return exc.value.detail
+
+    def scan(**kwargs):
+        row = kwargs["canonicalize_identity"](event)
+        assert (row.home_team, row.away_team) == (event.home_team, event.away_team)
+        kwargs["score_row"](row, None)
+        return {"rows": [], "can_execute": False}
+
+    monkeypatch.setattr(daily, "_v17_cross_sport_discovery_evidence_handoff_installed", False, raising=False)
+    monkeypatch.setattr(daily, "_cross_sport_moneyline_rows", daily._cross_sport_moneyline_rows)
+    monkeypatch.setattr(daily.discovery_feed, "enabled", lambda: True)
+    monkeypatch.setattr(daily.discovery, "run_cross_sport_winner_scan", scan)
+    monkeypatch.setattr(daily, "score_team_event_request", score)
+    assert install_cross_sport_discovery_evidence_handoff()
+    req = SimpleNamespace(requested_slate_date="2026-10-07", requested_timezone="America/Chicago")
+    daily._cross_sport_moneyline_rows(req, run_id="nba-alias-regression", event_api=object(),
+                                    covered_event_ids=set(), fetch_sport_events=lambda *_: [])
+
+    assert seen["feature_identity"]["event_id"] == "espn-401950001"
+    assert seen["receipt_identity"]["event_id"] == "espn-401950001"
+    assert seen["labels"] == ("Los Angeles Lakers", "Oklahoma City Thunder")
+    assert "_canonical_nba_team_aliases" not in seen["serializable"]
+
+
+def test_nba_canonical_discovery_clears_forged_aliases_on_failed_resolution(monkeypatch):
+    from v17 import nba_event_identity as identity
+
+    event = _nba_alias_event()
+    event = replace(event, raw={**event.raw, "_wow_verified_nba_team_aliases": ("espn-13", "espn-24")})
+
+    def fail(**_kwargs):
+        raise identity.NBAEventIdentityError("NBA_CANONICAL_EVENT_NOT_FOUND")
+
+    monkeypatch.setattr(identity, "resolve_nba_current_event_identity", fail)
+    out = canonicalize_nba_discovery_identity(event)
+    assert out.official_event_id is None
+    assert "_wow_verified_nba_team_aliases" not in out.raw

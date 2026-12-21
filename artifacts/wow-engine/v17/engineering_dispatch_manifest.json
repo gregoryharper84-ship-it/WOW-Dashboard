@@ -237,6 +237,23 @@
       "amrt_accountable_owner": "gregoryharper84-ship-it"
     },
     {
+      "issue_number": 1988,
+      "severity": "P0",
+      "priority_rank": 8,
+      "execution_lane": "RAPID",
+      "rapid_stream": "NBA_PROPS_RESTORE",
+      "lease_group": "P0_NBA_RESTORE",
+      "conflict_keys": [
+        "NBA_PROPS",
+        "NBA_POINT_SPECIALIST",
+        "ALL_SPORTS_PROPS"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
       "issue_number": 1952,
       "severity": "P0",
       "priority_rank": 8,
@@ -264,6 +281,27 @@
         "NCAAF_TEAM_STATE",
         "NCAAF_GAME_WIN",
         "NCAAF_MODEL_CALIBRATION"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 2749,
+      "severity": "P0",
+      "priority_rank": 9,
+      "execution_lane": "RAPID",
+      "rapid_stream": "NEWS_RESTORE",
+      "lease_group": "P0_NEWS_RESTORE",
+      "conflict_keys": [
+        "SPORT_DISCOVERY",
+        "ACQUISITION",
+        "NEWS_RESEARCH",
+        "NEWS_TO_MODEL",
+        "NBA_PREGAME_FEATURES",
+        "NHL_PREGAME_FEATURES",
+        "NCAAF_TEAM_STATE"
       ],
       "amrt_owned": true,
       "change_class": "B",

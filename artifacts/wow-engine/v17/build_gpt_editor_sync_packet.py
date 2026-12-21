@@ -3,8 +3,8 @@
 The Custom GPT Instructions field is documented as an 8,000-character surface,
 but the live editor can reject text at the boundary after UTF-8/normalization.
 The canonical host instructions are therefore required to stay below a 7,500-byte
-safety ceiling, leaving margin under the product limit. The PrizePicks live-host
-addendum is packaged separately as a Knowledge file.
+safety ceiling, leaving margin under the product limit. The governance guidance
+and PrizePicks addendum are packaged separately as Knowledge files.
 
 The Custom GPT editor permits only one custom Action set per domain. Therefore
 all production WOW operations, including durable run-control orchestration and
@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / "artifacts" / "wow-engine"
 INSTRUCTIONS = ENGINE / "WOW_V17_CUSTOM_GPT_INSTRUCTIONS.txt"
+GOVERNANCE_KNOWLEDGE = ENGINE / "WOW_V17_GOVERNANCE_KNOWLEDGE.txt"
 PRIZEPICKS_ADDENDUM = ENGINE / "WOW_V17_CUSTOM_GPT_PRIZEPICKS_SKILL_ADDENDUM.txt"
 ACTION_SCHEMA = ENGINE / "v17" / "openapi.wow-betting-engine.v17.yaml"
 
@@ -77,6 +78,9 @@ REQUIRED_EDITOR_TOKENS = (
     "can_execute=false",
     "WOW_V17_GOVERNANCE_KNOWLEDGE.txt",
     "Run-control operations are merged into the canonical Action schema",
+    "MODEL_QUALIFIED:",
+    "INTELLIGENCE_QUALIFIED:",
+    "PROVISIONAL:",
 )
 
 
@@ -98,6 +102,7 @@ def _repository_sha() -> str:
 
 def build_packet() -> tuple[bytes, dict]:
     instructions = INSTRUCTIONS.read_bytes()
+    governance_knowledge = GOVERNANCE_KNOWLEDGE.read_bytes()
     addendum = PRIZEPICKS_ADDENDUM.read_bytes()
     schema = ACTION_SCHEMA.read_bytes()
 
@@ -143,6 +148,8 @@ def build_packet() -> tuple[bytes, dict]:
         "editor_instruction_byte_count": len(instructions),
         "editor_instruction_byte_safety_limit": EDITOR_INSTRUCTION_BYTE_SAFETY_LIMIT,
         "prizepicks_addendum_path": str(PRIZEPICKS_ADDENDUM.relative_to(ROOT)),
+        "governance_knowledge_sha256": _sha256(governance_knowledge),
+        "governance_knowledge_output_file": GOVERNANCE_KNOWLEDGE.name,
         "prizepicks_addendum_sha256": _sha256(addendum),
         "prizepicks_addendum_installation_surface": "KNOWLEDGE_FILE",
         "prizepicks_knowledge_output_file": PRIZEPICKS_KNOWLEDGE_FILENAME,
@@ -162,6 +169,7 @@ def build_packet() -> tuple[bytes, dict]:
         "acceptance_required": [
             "PASTE_CANONICAL_INSTRUCTIONS_INTO_INSTRUCTIONS_FIELD",
             "ATTACH_PRIZEPICKS_ADDENDUM_AS_KNOWLEDGE_FILE",
+            "ATTACH_CANONICAL_GOVERNANCE_KNOWLEDGE_FILE",
             "IMPORT_SINGLE_CANONICAL_ACTION_SCHEMA_WITH_31_OPERATIONS",
             "PRESERVE_EXISTING_WOW_ACTION_API_KEY_BEARER_AUTH",
             "SAVE_AND_RELOAD_PRODUCTION_WOW_BETTING_ENGINE_EDITOR",
@@ -171,6 +179,7 @@ def build_packet() -> tuple[bytes, dict]:
             "FRESH_CHAT_SCORE_WOW_TEAM_EVENT_BATCH",
             "FRESH_CHAT_WEB_INTELLIGENCE_RESEARCH_ONLY_NO_MODEL_PROBABILITIES",
             "FRESH_CHAT_SCOUT_RESEARCH_FALLBACK_FAIL_CLOSED",
+            "FRESH_CHAT_VERIFY_THREE_SELECTION_EVIDENCE_TIERS_AND_NO_RESEARCH_SLIPS",
             "FRESH_CHAT_LOOKUP_WOW_V17_PREDICTION_RECEIPTS",
             "FRESH_CHAT_VERIFY_RUN_CONTROL_OPERATIONS_VISIBLE",
             "FRESH_CHAT_SCORE_WOW_V17_SPREAD_FORWARD_SHADOW",
@@ -196,6 +205,7 @@ def main() -> None:
     manifest_path = args.output_dir / "WOW_V17_GPT_EDITOR_SYNC_MANIFEST.json"
     packet_path.write_bytes(packet)
     knowledge_path.write_bytes(PRIZEPICKS_ADDENDUM.read_bytes())
+    (args.output_dir / GOVERNANCE_KNOWLEDGE.name).write_bytes(GOVERNANCE_KNOWLEDGE.read_bytes())
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(manifest, sort_keys=True))
 

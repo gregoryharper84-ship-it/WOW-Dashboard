@@ -361,6 +361,11 @@ def normalize_sportsdataverse_game(
         season_type = raw["season_type"]
         if isinstance(season_type, bool) or str(season_type).strip() not in {"2", "2.0"}:
             return None
+    # ESPN also tags All-Star games and in-season cup championships (NBA Cup,
+    # WNBA Commissioner's Cup) season_type=2. Only event type STD is a
+    # regular-season standings game. Preserve older snapshots without it.
+    if "type_abbreviation" in raw and str(raw["type_abbreviation"] or "").strip().upper() != "STD":
+        return None
     event_id = str(raw.get("game_id") or raw.get("id") or "").strip()
     date_text = str(raw.get("game_date") or raw.get("date") or "")[:10]
     home_id = str(raw.get("home_id") or "").strip()
@@ -430,11 +435,20 @@ def normalize_sportsdataverse_game(
             return None
     except (ValueError, TypeError, OverflowError, InvalidOperation):
         return None
+    # Local helpers only: the persisted training-row dict below uses the
+    # archive contract keys (source_provider / source_endpoint /
+    # source_retrieved_at / source_payload_sha256), not these local names.
     source_url = SPORTSDATAVERSE_RELEASE_URLS[normalized].format(year=release_year)
-    payload_sha = hashlib.sha256(
-        json.dumps({k: v for k, v in raw.items() if k != "_wow_source_observed_at"}, sort_keys=True, separators=(",", ":"), default=str).encode()
-    ).hexdigest()
-    return {
+    # Exact preimage bytes for prospective immutable archive capture (#1950).
+    # Transient; stripped before training-table upsert. Never invents history.
+    preimage = json.dumps(
+        {k: v for k, v in raw.items() if k != "_wow_source_observed_at"},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    payload_sha = hashlib.sha256(preimage.encode("utf-8")).hexdigest()
+    row = {
         "game_id": f"espn-{event_id}",
         "season": season,
         "game_date": date_text,
@@ -454,6 +468,9 @@ def normalize_sportsdataverse_game(
         "settled": True,
         "updated_at": observed_text,
     }
+    if normalized == "NBA":
+        row["_wow_source_payload_preimage"] = preimage
+    return row
 
 
 def _espn_competitors(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -487,6 +504,14 @@ def normalize_espn_game(raw: dict[str, Any], sport: str, retrieved_at: str) -> d
     season = raw.get("season") if isinstance(raw.get("season"), dict) else {}
     if str(season.get("type") or "") != "2" or season.get("slug") != "regular-season":
         return None
+    # season.type=2 also covers All-Star and cup championship events; the
+    # competition type identifies a standings game (STD) when present.
+    competitions = raw.get("competitions")
+    competition = competitions[0] if isinstance(competitions, list) and competitions and isinstance(competitions[0], dict) else {}
+    if "type" in competition:
+        competition_type = competition["type"] if isinstance(competition["type"], dict) else {}
+        if str(competition_type.get("abbreviation") or "").strip().upper() != "STD":
+            return None
 
     home, away = _espn_competitors(raw)
     if not isinstance(home, dict) or not isinstance(away, dict):
@@ -575,6 +600,32 @@ def _backfill_scheduled_start(
 
 def _persist_rows(client: Any, sport: str, rows: list[dict[str, Any]]) -> int:
     """Count genuinely new IDs; refuse duplicates and uncertain partial writes."""
+    # Keep archive preimages for NBA SDV prospective capture; strip before DB.
+    archive_source_rows = [
+        dict(row)
+        for row in rows
+        if isinstance(row, dict) and "_wow_source_payload_preimage" in row
+    ]
+    # Fail closed before any training-table write when archive identity wiring
+    # is incomplete. Local variable names must never be confused with these
+    # persisted keys; silent skip after a successful upsert is forbidden.
+    for archive_row in archive_source_rows:
+        if (
+            str(archive_row.get("source_provider") or "").strip().upper()
+            != "SPORTSDATAVERSE_ESPN"
+            or not str(archive_row.get("source_endpoint") or "").strip()
+            or not str(archive_row.get("source_retrieved_at") or "").strip()
+            or not str(archive_row.get("source_payload_sha256") or "").strip()
+            or not str(archive_row.get("_wow_source_payload_preimage") or "")
+        ):
+            raise BasketballHydrationError(
+                "BASKETBALL_SOURCE_PAYLOAD_ARCHIVE_IDENTITY_INVALID"
+            )
+    rows = [
+        {k: v for k, v in row.items() if k != "_wow_source_payload_preimage"}
+        if isinstance(row, dict) else row
+        for row in rows
+    ]
     all_ids = [str(row.get("game_id") or "") for row in rows]
     # Validate the *whole invocation* before the first database write; two
     # repeated IDs in different 100-row batches are still duplicates.
@@ -664,6 +715,24 @@ def _persist_rows(client: Any, sport: str, rows: list[dict[str, Any]]) -> int:
                 "BASKETBALL_HYDRATION_PARTIAL_WRITE_REPLAY_FORBIDDEN"
             ) from exc
         raise
+    # Prospective archive capture: best-effort when table exists. Missing table
+    # must not fail hydration; flags stay False until authentic archives exist.
+    if sport == "NBA" and archive_source_rows:
+        try:
+            from v17.nba_team_event_source_payload_archive import (
+                persist_source_payload_archives,
+            )
+
+            persist_source_payload_archives(
+                client,
+                archive_source_rows,
+                only_game_ids=None,
+            )
+        except Exception:
+            # Archive capture is additive evidence plumbing only. Training-row
+            # persistence already succeeded; never convert archive gaps into
+            # hydration partial-write failure or invented certification.
+            pass
     return len(new_ids)
 
 

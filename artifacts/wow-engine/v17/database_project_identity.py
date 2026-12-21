@@ -1,17 +1,18 @@
-"""Canonical Supabase project identity constants.
-
-The connected application project is validation, not production. This module is
-the single owner of that fact so release admission and runtime binding
-attestation cannot invert each other when a production ref is later introduced.
-
-It performs no I/O and grants no authority. ``can_execute`` is unrelated here.
-"""
+"""Owner-designated canonical Supabase application database identity."""
 from __future__ import annotations
 
-VALIDATION_DATABASE_PROJECT_REF = "iczfhsmjrrafhvcpmqhr"
-VALIDATION_DATABASE_PROJECT_NAME = "wow-engine-validation"
+# Owner-confirmed canonical production application database. Its legacy display
+# name is informational and never determines environment role or authority.
+CANONICAL_APPLICATION_DATABASE_PROJECT_REF = "iczfhsmjrrafhvcpmqhr"
+CANONICAL_APPLICATION_DATABASE_PROJECT_NAME = "wow-engine-validation"
+
+# Backward-compatible aliases. These do not certify release-control schema.
+VALIDATION_DATABASE_PROJECT_REF = CANONICAL_APPLICATION_DATABASE_PROJECT_REF
+VALIDATION_DATABASE_PROJECT_NAME = CANONICAL_APPLICATION_DATABASE_PROJECT_NAME
 
 __all__ = [
+    "CANONICAL_APPLICATION_DATABASE_PROJECT_NAME",
+    "CANONICAL_APPLICATION_DATABASE_PROJECT_REF",
     "VALIDATION_DATABASE_PROJECT_NAME",
     "VALIDATION_DATABASE_PROJECT_REF",
 ]

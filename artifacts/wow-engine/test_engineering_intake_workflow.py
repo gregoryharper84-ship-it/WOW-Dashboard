@@ -19,13 +19,22 @@ class WorkflowIntakeTests(unittest.TestCase):
         self.assertIn('cron: "*/5 * * * *"', triggers)
         self.assertNotIn('\n  workflow_run:', triggers)
         self.assertIn('\n  issues:', triggers)
-        self.assertIn('\n  pull_request_target:', triggers)
+        self.assertIn('\n  push:', triggers)
         self.assertIn('\n  workflow_dispatch:', triggers)
         self.assertIn('\n  pull_request:', triggers)
         # The exact selector must still run for scheduled and owner-targeted
         # paths; disabling the fan-out is not disabling all autonomous work.
         self.assertIn("github.event_name != 'pull_request'", wf)
         self.assertIn('python artifacts/wow-engine/v17/engineering_intake_api.py', wf)
+
+    def test_blocked_pull_request_target_is_replaced_with_main_push(self):
+        wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
+        triggers = wf.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+        self.assertNotIn('pull_request_target', wf)
+        push = triggers.split('\n  push:\n', 1)[1].split('\n  workflow_dispatch:', 1)[0]
+        self.assertIn('branches: [main]', push)
+        self.assertIn("github.event_name != 'pull_request'", wf)
+        self.assertIn("github.ref == 'refs/heads/main'", wf)
 
     def test_every_intake_stage_uses_verified_pager(self):
         wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
@@ -44,6 +53,22 @@ class WorkflowIntakeTests(unittest.TestCase):
         self.assertIn('ENGINEERING_INTAKE_DUPLICATE_ID', helper)
         self.assertIn('ENGINEERING_INTAKE_TOTAL_MISMATCH', helper)
         self.assertIn('ENGINEERING_INTAKE_REPOSITORY_UNTRUSTED', helper)
+
+    def test_unsupported_24x7_provider_reconciles_through_authorized_dispatcher(self):
+        wf = (ROOT / '.github/workflows/wow-engineering-24x7.yml').read_text()
+        self.assertNotIn('CODING_PROVIDER_UNAVAILABLE', wf)
+        self.assertIn('provider_kind=delegated', wf)
+        self.assertIn('wow-v17-engineering-provider-dispatcher.yml', wf)
+        self.assertIn('force_provider=auto', wf)
+        self.assertIn('WOW_24X7_PROVIDER_RECONCILE', wf)
+        self.assertIn('NO_WORKER_ADMITTED', wf)
+        self.assertIn('PROVIDER_DISPATCHER_ALREADY_ACTIVE', wf)
+        self.assertIn('RECENT_PROVIDER_RECONCILE', wf)
+        self.assertIn('WOW V17 engineering provider control plane', wf)
+        self.assertIn('24x7-dispatch-receipt', wf)
+        self.assertIn('terminal_authority: "V17_TERMINAL_REDUCER"', wf)
+        self.assertIn('can_execute: false', wf)
+        self.assertIn('PROVIDER_ROUTE_RECEIPT_INVALID', wf)
 
 
 if __name__ == '__main__':

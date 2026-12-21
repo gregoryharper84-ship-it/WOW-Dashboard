@@ -1,6 +1,8 @@
 """Pin required PostgreSQL CI services to a working official image source.
 
 Incidents: #1388 and #1688. Public ECR returned toomanyrequests/Data limit exceeded.
+#1693: Docker Hub token 429; use an authenticated private GHCR mirror of the
+verified official PostgreSQL 16 OCI index (bootstrap run 49901486035).
 Only the distribution registry changes, not PostgreSQL major version,
 job matrices, test selection, authorization checks, or protected summaries.
 """
@@ -10,13 +12,20 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-OFFICIAL_IMAGE = "postgres:16"
+OFFICIAL_IMAGE = (
+    "ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@"
+    "sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811"
+)
+MIRROR_CREDENTIALS = {
+    "username": "${{ github.actor }}",
+    "password": "${{ secrets.GITHUB_TOKEN }}",
+}
 
 
 def test_all_required_postgres_services_use_verified_official_image():
     expected = {
         ".github/workflows/wow-verify.yml": 3,
-        ".github/workflows/wow-engine-verify.yml": 4,
+        ".github/workflows/wow-engine-verify.yml": 5,
     }
     for relative, required in expected.items():
         workflow = yaml.safe_load((ROOT / relative).read_text(encoding="utf-8"))
@@ -31,7 +40,8 @@ def test_all_required_postgres_services_use_verified_official_image():
             # proof, never a replacement for Agent Runtime or backend shards.
             assert {"regression-shards", "agent-runtime-integration",
                     "nba-calibrator-db-contract",
-                    "nba-shadow-receipt-db-contract"}.issubset(jobs)
+                    "nba-shadow-receipt-db-contract",
+                    "scoped-probability-lane-db-contract"}.issubset(jobs)
             nba = jobs["nba-calibrator-db-contract"]
             assert nba["services"]["postgres"]["image"] == OFFICIAL_IMAGE
             assert "nba-calibrator-db-contract" in jobs["governed-probability-backend"]["needs"]
@@ -50,9 +60,22 @@ def test_all_required_postgres_services_use_verified_official_image():
             assert any("NBA_SHADOW_DB_CONTRACT_VERIFIED" in step for step in shadow_steps)
             assert any("if total < 9 or skipped or failures or errors" in step
                        for step in shadow_steps)
+            # The scoped probability lane contract is the fifth mandatory
+            # real PostgreSQL proof. Keep its zero-skip proof and aggregate
+            # dependency alongside the existing contracts.
+            scoped = jobs["scoped-probability-lane-db-contract"]
+            assert scoped["services"]["postgres"]["image"] == OFFICIAL_IMAGE
+            assert "scoped-probability-lane-db-contract" in jobs["governed-probability-backend"]["needs"]
+            scoped_steps = [str(step.get("run") or "") for step in scoped["steps"]
+                            if isinstance(step, dict)]
+            assert any("PROBABILITY_LANE_RECEIPT" in step for step in scoped_steps)
+            assert any("if total < 3 or skipped or failures or errors" in step
+                       for step in scoped_steps)
         for job in service_jobs:
             service = job["services"]["postgres"]
             assert service["image"] == OFFICIAL_IMAGE
+            assert service["credentials"] == MIRROR_CREDENTIALS
+            assert workflow["permissions"]["packages"] == "read"
             assert service["env"]["POSTGRES_USER"]
             assert service["env"]["POSTGRES_DB"]
             assert service["env"]["POSTGRES_PASSWORD"]
