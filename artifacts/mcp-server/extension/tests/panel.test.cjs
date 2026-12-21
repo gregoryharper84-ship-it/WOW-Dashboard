@@ -130,10 +130,11 @@ test('native scan renderer exposes model slip status and all-leg PM evidence sta
 
 
 test('all-leg PM backing requires a fresh exact event/player/market/period crosswalk',()=>{
+ const evidenceSource=fs.readFileSync(path.join(__dirname,'../evidence_engine.js'),'utf8');
  assert.match(source,/function pmEvidenceBacked/);
- assert.match(source,/source_capture_at_utc/);
- assert.match(source,/official_identity_verified===true/);
- assert.match(source,/settlement_verified===true/);
+ assert.match(evidenceSource,/source_capture_at_utc/);
+ assert.match(evidenceSource,/official_identity_verified===true/);
+ assert.match(evidenceSource,/settlement_verified===true/);
  assert.match(source,/EXACT_OFFER_CAPTURED_UNRECONCILED/);
 });
 
