@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timezone
 
 from v17.candidate_intelligence_v2 import (
@@ -122,7 +124,7 @@ def test_weighted_candidate_score_is_research_only_and_requires_all_components()
     assert result["score_is_probability"] is False
     assert result["component_evidence"]["matchup"]["source_verified"] is True
     assert result["may_override_governed_rank"] is False
-    assert result["probability_uncertainty_width"] == 0.10
+    assert result["probability_uncertainty_width"] == pytest.approx(0.10)
     assert result["can_execute"] is False
     assert score_candidate_research_priority(
         calibrated_probability=0.75, calibrated_lower_bound=0.65,
