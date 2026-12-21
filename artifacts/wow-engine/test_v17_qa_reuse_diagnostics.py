@@ -67,6 +67,17 @@ if "--discover-reuse" in args:
         print(json.dumps(summary, sort_keys=True))
     if mode == "crash":
         sys.exit(2)
+    if mode == "reuse":
+        summary = {"disposition": "reuse", "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+                   "artifact_id": 77, "index_discovery_used": True,
+                   "source_indexed": True, "can_execute": False}
+        write(summary)
+        (out / "wow-v17-independent-source-review.json").write_text("{}")
+        (out / "wow-v17-independent-source-review.json.sha256").write_text("d" * 64)
+        (out / "source-review-run.json").write_text("{}")
+        emit({"disposition": "reuse", "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+              "index_discovery_used": True, "source_indexed": True})
+        sys.exit(0)
     if mode == "hold":
         summary = {"disposition": "hold", "reason": "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
                    "artifact_id": None, "matches": [], "can_execute": False}
@@ -131,6 +142,15 @@ def test_reuse_step_logs_typed_hold_reason_instead_of_set_e_abort(tmp_path):
     assert "unspecified" not in proc.stdout
     assert "disposition=hold" in outputs.splitlines()
     assert "reason=SOURCE_REVIEW_GITHUB_API_UNAVAILABLE" in outputs.splitlines()
+
+
+def test_reuse_step_reads_artifact_id_from_private_summary_file(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "reuse")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "artifact_id=77" in outputs.splitlines()
+    assert "disposition=reuse" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_RECEIPT_REUSED" in outputs.splitlines()
+    assert "artifact_id" not in proc.stdout
 
 
 def test_reuse_step_absent_disposition_still_succeeds(tmp_path):
