@@ -240,13 +240,23 @@ def test_scoped_worker_preflight_requires_exact_contract_receipt(monkeypatch):
 
     app = _live_scope_worker_app(monkeypatch)
     result = daily_async_runtime._require_scope_worker_contract(
-        ContractDb({"contract": "PROP_SCOPE_V1", "can_execute": False}), app
+        ContractDb({
+            "contract": "PROP_SCOPE_V1", "can_execute": False,
+            "scoped_child_claim_verified": True,
+            "legacy_unscoped_continuity_verified": True,
+            "scoped_worker_sha": "a" * 40,
+        }), app
     )
     assert result["worker"]["worker_live"] is True
     assert result["worker"]["worker_deployed_sha"] == "a" * 40
     with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"):
         daily_async_runtime._require_scope_worker_contract(
-            ContractDb({"contract": "LEGACY_V1", "can_execute": False}), app
+            ContractDb({
+                "contract": "LEGACY_V1", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": True,
+                "scoped_worker_sha": "a" * 40,
+            }), app
         )
 
 
@@ -278,7 +288,12 @@ def test_scoped_worker_preflight_requires_live_exact_sha_and_recent_successful_c
     class ContractDb:
         def rpc(self, name, args):
             assert name == "wow_v17_daily_scope_worker_contract_ready"
-            return _Rpc({"contract": "PROP_SCOPE_V1", "can_execute": False})
+            return _Rpc({
+                "contract": "PROP_SCOPE_V1", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": True,
+                "scoped_worker_sha": "a" * 40,
+            })
 
     cases = [
         (FastAPI(), "DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"),
@@ -319,3 +334,33 @@ def test_worker_claim_rejects_missing_or_mismatched_deployed_sha(monkeypatch):
             })
     with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CLAIM_RECEIPT_MISMATCH"):
         daily_async_runtime._claim(MismatchedReceiptDb(), 900)
+
+
+def test_scoped_submission_waits_for_both_real_queue_canaries(monkeypatch):
+    class PendingCanaryDb:
+        def rpc(self, name, args):
+            return _Rpc({
+                "contract": "SCOPE_CANARY_PENDING", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": False,
+                "scoped_worker_sha": "a" * 40,
+            })
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CANARY_PENDING"):
+        daily_async_runtime._require_scope_worker_contract(
+            PendingCanaryDb(), _live_scope_worker_app(monkeypatch)
+        )
+
+
+def test_scoped_submission_requires_canary_sha_to_match_live_worker(monkeypatch):
+    class WrongCanaryShaDb:
+        def rpc(self, name, args):
+            return _Rpc({
+                "contract": "PROP_SCOPE_V1", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": True,
+                "scoped_worker_sha": "f" * 40,
+            })
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_SHA_UNVERIFIED"):
+        daily_async_runtime._require_scope_worker_contract(
+            WrongCanaryShaDb(), _live_scope_worker_app(monkeypatch)
+        )
