@@ -189,3 +189,17 @@ def test_push_or_void_is_recorded_without_brier_training_label():
     assert result["state"] == "GRADED_NON_DECISION"
     assert result["brier_score"] is None
     assert result["training_eligible"] is False
+
+
+def test_missing_h2h_is_not_a_blocker_and_remaining_weights_are_renormalized():
+    result = score_candidate_research_priority(
+        calibrated_probability=0.75, calibrated_lower_bound=0.65,
+        component_scores={
+            "opportunity_stability": 90, "distribution_line_value": 80,
+            "matchup": 70, "availability_personnel": 95,
+            "historical_consistency": 60,
+        },
+    )
+    assert result["state"] == "RESEARCH_PRIORITY_ONLY"
+    assert result["head_to_head_status"] == "UNAVAILABLE_WEIGHT_RENORMALIZED"
+    assert abs(sum(result["weights"].values()) - 1.0) < 1e-9
