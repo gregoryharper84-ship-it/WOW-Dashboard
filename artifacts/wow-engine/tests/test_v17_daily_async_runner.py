@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,11 +17,21 @@ from v17.daily_async_runtime import (
 MIGRATION = (
     Path(__file__).parents[1] / "migrations" / "20260921_v17_daily_async_runs.sql"
 ).read_text()
+SCOPE_MIGRATION = (
+    Path(__file__).parents[1] / "migrations" / "20261220_v17_daily_async_scope_worker_contract.sql"
+).read_text()
 
 
 class _Result:
     def __init__(self, data):
         self.data = data
+
+
+class _Rpc:
+    def __init__(self, data):
+        self.data = data
+    def execute(self):
+        return _Result(self.data)
 
 
 class _Table:
@@ -164,3 +175,200 @@ def test_idle_worker_uses_slow_poll_and_bounded_db_failure_backoff():
     assert daily_async_runtime._idle_wait_seconds(30, 1, 120) == 60.0
     assert daily_async_runtime._idle_wait_seconds(30, 2, 120) == 120.0
     assert daily_async_runtime._idle_wait_seconds(30, 5, 120) == 120.0
+
+
+def test_scoped_worker_migration_routes_legacy_workers_away_from_scoped_rows():
+    normalized = " ".join(SCOPE_MIGRATION.split()).lower()
+    assert "p_worker_contract text default 'legacy_v1'" in normalized
+    assert "p_worker_sha text default null" in normalized
+    assert "worker_sha !~ '^[0-9a-f]{40}$'" in normalized
+    assert "coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb" in normalized
+    assert "worker_contract = 'prop_scope_v1'" in normalized
+    assert "claimed_worker_contract = worker_contract" in normalized
+    assert "claimed_worker_sha = worker_sha" in normalized
+    assert "scoped_child_claim_verified" in normalized
+    assert "legacy_unscoped_continuity_verified" in normalized
+    assert "claimed_worker_sha is null" in normalized
+    assert "last_error_code = 'owner_legacy_continuity_canary'" in normalized
+    assert "run_status = 'completed'" in normalized
+    assert "wow_v17_daily_scope_worker_contract_ready" in normalized
+    assert "wow_v17_daily_scope_legacy_compatibility_canary" in normalized
+    assert "public.wow_claim_v17_daily_async_run(900)" in normalized
+    assert "worker_sha" in normalized
+    assert "drop function if exists public.wow_claim_v17_daily_async_run(integer)" in normalized
+    assert "drop function if exists public.wow_claim_v17_daily_async_run(integer,text)" in normalized
+    assert "grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role" in normalized
+    assert "notify pgrst, 'reload schema'" in normalized
+    # Existing one-argument callers resolve defaults LEGACY_V1 and NULL worker SHA.
+    assert "p_lease_seconds integer default 900" in normalized
+
+    
+def _live_scope_worker_app(monkeypatch, *, status="EMPTY", age_seconds=0, done=False):
+    app = FastAPI()
+    sha = "a" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", sha)
+
+    class Task:
+        def done(self):
+            return done
+
+    app.state.wow_v17_daily_async_worker_receipt = {
+        "contract": "PROP_SCOPE_V1",
+        "deployed_sha": sha,
+        "last_claim_probe_at": (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat(),
+        "last_claim_probe_status": status,
+        "last_claim_worker_sha": sha if status in {"EMPTY", "CLAIMED"} else None,
+        "task": Task(),
+    }
+    return app
+
+
+def test_scoped_worker_preflight_fails_closed_when_migration_is_missing(monkeypatch):
+    class MissingContractDb:
+        def rpc(self, name, args):
+            assert name == "wow_v17_daily_scope_worker_contract_ready"
+            assert args == {}
+            raise RuntimeError("function not found")
+
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"):
+        daily_async_runtime._require_scope_worker_contract(
+            MissingContractDb(), _live_scope_worker_app(monkeypatch)
+        )
+
+
+def test_scoped_worker_preflight_requires_exact_contract_receipt(monkeypatch):
+    class ContractDb:
+        def __init__(self, receipt):
+            self.receipt = receipt
+
+        def rpc(self, name, args):
+            assert name == "wow_v17_daily_scope_worker_contract_ready"
+            assert args == {}
+            return _Rpc(self.receipt)
+
+    app = _live_scope_worker_app(monkeypatch)
+    result = daily_async_runtime._require_scope_worker_contract(
+        ContractDb({
+            "contract": "PROP_SCOPE_V1", "can_execute": False,
+            "scoped_child_claim_verified": True,
+            "legacy_unscoped_continuity_verified": True,
+            "scoped_worker_sha": "a" * 40,
+        }), app
+    )
+    assert result["worker"]["worker_live"] is True
+    assert result["worker"]["worker_deployed_sha"] == "a" * 40
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"):
+        daily_async_runtime._require_scope_worker_contract(
+            ContractDb({
+                "contract": "LEGACY_V1", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": True,
+                "scoped_worker_sha": "a" * 40,
+            }), app
+        )
+
+
+def test_new_worker_declares_scope_contract_and_exact_sha_when_claiming(monkeypatch):
+    sha = "b" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", sha)
+
+    class ClaimDb:
+        def __init__(self):
+            self.calls = []
+
+        def rpc(self, name, args):
+            self.calls.append((name, args))
+            return _Rpc({
+                "status": "EMPTY", "worker_contract": "PROP_SCOPE_V1",
+                "worker_sha": sha, "can_execute": False,
+            })
+
+    db = ClaimDb()
+    assert daily_async_runtime._claim(db, 900) is None
+    assert db.calls == [("wow_claim_v17_daily_async_run", {
+        "p_lease_seconds": 900,
+        "p_worker_contract": "PROP_SCOPE_V1",
+        "p_worker_sha": sha,
+    })]
+
+
+def test_scoped_worker_preflight_requires_live_exact_sha_and_recent_successful_claim_probe(monkeypatch):
+    class ContractDb:
+        def rpc(self, name, args):
+            assert name == "wow_v17_daily_scope_worker_contract_ready"
+            return _Rpc({
+                "contract": "PROP_SCOPE_V1", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": True,
+                "scoped_worker_sha": "a" * 40,
+            })
+
+    cases = [
+        (FastAPI(), "DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"),
+        (_live_scope_worker_app(monkeypatch, status="CLAIM_ERROR"), "DAILY_SCOPE_WORKER_CLAIM_PROBE_STALE_OR_FAILED"),
+        (_live_scope_worker_app(monkeypatch, age_seconds=3601), "DAILY_SCOPE_WORKER_CLAIM_PROBE_STALE_OR_FAILED"),
+        (_live_scope_worker_app(monkeypatch, done=True), "DAILY_SCOPE_WORKER_NOT_LIVE"),
+    ]
+    for app, expected in cases:
+        with pytest.raises(RuntimeError, match=expected):
+            daily_async_runtime._require_scope_worker_contract(ContractDb(), app)
+
+
+def test_scope_submission_receipt_contains_live_worker_sha_and_claim_probe(monkeypatch):
+    app = _live_scope_worker_app(monkeypatch, status="CLAIMED")
+    receipt = daily_async_runtime._worker_contract_readiness(app)
+    assert receipt["contract"] == "PROP_SCOPE_V1"
+    assert receipt["worker_deployed_sha"] == "a" * 40
+    assert receipt["worker_claim_probe_status"] == "CLAIMED"
+    assert receipt["worker_live"] is True
+    assert receipt["can_execute"] is False
+
+
+def test_worker_claim_rejects_missing_or_mismatched_deployed_sha(monkeypatch):
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
+    class MissingShaDb:
+        def rpc(self, name, args):
+            raise AssertionError("claim must not be attempted without a deployed SHA")
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_SHA_UNVERIFIED"):
+        daily_async_runtime._claim(MissingShaDb(), 900)
+
+    sha = "c" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", sha)
+    class MismatchedReceiptDb:
+        def rpc(self, name, args):
+            return _Rpc({
+                "status":"EMPTY", "worker_contract":"PROP_SCOPE_V1",
+                "worker_sha":"d" * 40, "can_execute":False,
+            })
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CLAIM_RECEIPT_MISMATCH"):
+        daily_async_runtime._claim(MismatchedReceiptDb(), 900)
+
+
+def test_scoped_submission_waits_for_both_real_queue_canaries(monkeypatch):
+    class PendingCanaryDb:
+        def rpc(self, name, args):
+            return _Rpc({
+                "contract": "SCOPE_CANARY_PENDING", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": False,
+                "scoped_worker_sha": "a" * 40,
+            })
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CANARY_PENDING"):
+        daily_async_runtime._require_scope_worker_contract(
+            PendingCanaryDb(), _live_scope_worker_app(monkeypatch)
+        )
+
+
+def test_scoped_submission_requires_canary_sha_to_match_live_worker(monkeypatch):
+    class WrongCanaryShaDb:
+        def rpc(self, name, args):
+            return _Rpc({
+                "contract": "PROP_SCOPE_V1", "can_execute": False,
+                "scoped_child_claim_verified": True,
+                "legacy_unscoped_continuity_verified": True,
+                "scoped_worker_sha": "f" * 40,
+            })
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_SHA_UNVERIFIED"):
+        daily_async_runtime._require_scope_worker_contract(
+            WrongCanaryShaDb(), _live_scope_worker_app(monkeypatch)
+        )

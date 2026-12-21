@@ -54,7 +54,7 @@ test('queue preserves different lines/events and records duplicate occurrences',
 test('unknown kickoff not interpreted as pregame',()=>{const {f}=fixture();assert.equal(f.gameStatus('BOS maybe tonight'), 'UNKNOWN')});
 test('all actual panel DOM references exist and scripts local',()=>{for(const m of source.matchAll(/\$\(["']([^"']+)["']\)/g))assert.ok(ids.has(m[1]),m[1]);for(const m of html.matchAll(/<script src="([^"]+)"/g))assert.ok(fs.existsSync(path.join(__dirname,'..',m[1])));assert.doesNotMatch(html,/https?:\/\/.*<\/script>/)});
 test('decorative More Odds copy is not an offered direction',()=>{const p=scan({directions:'More Odds'}).player_breakdown;assert.equal(p.offer_verified,false)});
-test('manifest remains MV3 and least-scoped; no new privileges or remote scripts',()=>{const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../manifest.json')));assert.equal(m.manifest_version,3);assert.equal(m.version,'3.3.0');assert.deepEqual(m.permissions,['sidePanel','activeTab','scripting','storage','identity']);assert.deepEqual(m.host_permissions,['https://propsmadness.com/*','https://www.propsmadness.com/*','https://site.api.espn.com/*','https://wow-v17-mcp-candidate-0979556.onrender.com/*']);assert.ok(!m.content_security_policy.extension_pages.includes('unsafe-eval'));for(const f of [m.background.service_worker,m.side_panel.default_path])assert.ok(fs.existsSync(path.join(__dirname,'..',f)))});
+test('manifest remains MV3 and least-scoped; no new privileges or remote scripts',()=>{const m=JSON.parse(fs.readFileSync(path.join(__dirname,'../manifest.json')));assert.equal(m.manifest_version,3);assert.equal(m.version,'3.3.3');assert.deepEqual(m.permissions,['sidePanel','activeTab','scripting','storage','identity']);assert.deepEqual(m.host_permissions,['https://propsmadness.com/*','https://www.propsmadness.com/*','https://site.api.espn.com/*','https://wow-v17-mcp-candidate-0979556.onrender.com/*']);assert.ok(!m.content_security_policy.extension_pages.includes('unsafe-eval'));for(const f of [m.background.service_worker,m.side_panel.default_path])assert.ok(fs.existsSync(path.join(__dirname,'..',f)))});
 
 
 test('WOW-first intake validates receipt, model identity, probability and slip membership',()=>{
@@ -97,4 +97,56 @@ test('v3.1 exposes one-click all-sports workflow and PM four-sport boundary',()=
  assert.match(html,/Every other model-supported sport/);
  assert.doesNotMatch(source,/wow_v17_daily_candidate_package/);
  assert.match(source,/WowScanClient.run/);
+});
+
+test('one-click WOW scan transfers native candidates into the PM queue and verifies all four PM sports',()=>{
+ assert.match(source,/function wowCandidateToQueue\(c,index\)/);
+ assert.match(source,/receipt_verified!==true/);
+ assert.match(source,/for\(const league of \['NFL','NBA','WNBA','MLB'\]\)/);
+ assert.match(source,/verifyLeagueQueue\(league\)/);
+ assert.match(source,/WOW_ONLY_PM_UNSUPPORTED/);
+ assert.match(source,/candidateQueue=scan\.candidates\.map\(wowCandidateToQueue\)/);
+});
+test('PropsMadness navigation and DOM parser cover NFL NBA WNBA MLB only',()=>{
+ assert.ok(source.includes('nba|nfl|wnba|mlb'));
+ assert.match(source,/WNBA:/);
+ assert.match(source,/MLB:/);
+});
+test('Auto-Verify queue is isolated by selected league to prevent cross-sport navigation',()=>{
+ assert.match(source,/candidateQueue\.filter\(x=>!x\.processed&&x\.league===league\)/);
+});
+
+test('automatic league verification fails closed on a stalled queue instead of looping forever',()=>{
+ assert.match(source,/PROPSMADNESS_VERIFICATION_NO_PROGRESS_/);
+ assert.match(source,/const before=candidateQueue\.filter/);
+ assert.match(source,/const after=candidateQueue\.filter/);
+});
+
+test('native scan renderer exposes model slip status and all-leg PM evidence state',()=>{
+  assert.match(source,/Model slip proposals:/);
+  assert.match(source,/PM_EVIDENCE_BACKED/);
+  assert.match(source,/SLIP PROPOSAL HOLDS/);
+});
+
+
+test('all-leg PM backing requires a fresh exact event/player/market/period crosswalk',()=>{
+ const evidenceSource=fs.readFileSync(path.join(__dirname,'../evidence_engine.js'),'utf8');
+ assert.match(source,/function pmEvidenceBacked/);
+ assert.match(evidenceSource,/source_capture_at_utc/);
+ assert.match(evidenceSource,/official_identity_verified===true/);
+ assert.match(evidenceSource,/settlement_verified===true/);
+ assert.match(source,/EXACT_OFFER_CAPTURED_UNRECONCILED/);
+});
+
+test('one-click progress consumes the scan client status string and native summary uses real newlines',()=>{
+ assert.match(source,/progress:status=>\{st\.textContent='WOW scan: '\+String\(status\|\|'RUNNING'\)/);
+ assert.match(source,/lines\.join\('\\n'\)/);
+});
+
+test('a new one-click scan clears a prior Stop request before league verification',()=>{
+ assert.match(source,/if\(button\.disabled\)return;stopRequested=false;button\.disabled=true;/);
+});
+test('extension header identifies the shipped manifest version',()=>{
+ assert.match(html,/PropsMadness Research V3\.3\.3 WOW-First/);
+ assert.doesNotMatch(html,/V3\.3\.2/);
 });

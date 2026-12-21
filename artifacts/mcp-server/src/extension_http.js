@@ -2,7 +2,7 @@
 import {V17OAuthError} from './v17_oauth.js';
 import {metadata,verifyExtension,exchangeCode} from './extension_session.js';
 import {scanOperation} from './extension_scan.mjs';
-const safeError = new Set(['BACKEND_AUTH_NOT_CONFIGURED','INVALID_SCAN_REQUEST','INVALID_DAILY_RESULT','NATIVE_RESULT_RUN_ID_MISMATCH','NATIVE_DAILY_RUN_NOT_COMPLETED','RECEIPT_LOOKUP_RECONCILIATION_FAILED','SCAN_ID_MISMATCH','EXTENSION_ROUTE_NOT_FOUND']);
+const safeError = new Set(['BACKEND_AUTH_NOT_CONFIGURED','INVALID_SCAN_REQUEST','INVALID_DAILY_RESULT','NATIVE_RESULT_RUN_ID_MISMATCH','NATIVE_DAILY_RUN_NOT_COMPLETED','RECEIPT_LOOKUP_RECONCILIATION_FAILED','SCAN_ID_MISMATCH','EXTENSION_ROUTE_NOT_FOUND','SCOPE_ROOT_COVERAGE_INVALID','SCOPE_ROOT_IDENTITY_CHANGED','SCOPE_CHILD_NOT_ROOT','SCOPE_CHILD_ID_INVALID','SCOPE_RUN_CACHE_BUSY']);
 export async function extensionRequest({method,path,origin,bearer,readBody},config,{verify,exchange=exchangeCode,scan=scanOperation}={}){
  const response=(status,body)=>({status,body});
  if(!config)return response(503,{error:'EXTENSION_SCAN_NOT_ADMITTED',can_execute:false});
