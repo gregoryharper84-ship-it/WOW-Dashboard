@@ -130,6 +130,9 @@ def build_model_slip_proposals(
     valid: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for source in candidates:
+        if not isinstance(source, Mapping):
+            held.append({"candidate_id": None, "reasons": ["CANDIDATE_ROW_INVALID"]})
+            continue
         raw_candidate_id = str(source.get("candidate_id") or "").strip()
         if raw_candidate_id and raw_candidate_id in seen_ids:
             held.append({"candidate_id": raw_candidate_id, "reasons": ["DUPLICATE_CANDIDATE_ID"]})
