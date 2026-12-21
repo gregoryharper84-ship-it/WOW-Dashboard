@@ -29,6 +29,19 @@ CANDIDATE_REGISTRY = CANDIDATE_TABLE
 IDENTITY_RECEIPT_VERSION = "NHL_D1_CANDIDATE_IDENTITY_RECEIPT_V1"
 IDENTITY_RECEIPT_LOG_PREFIX = "WOW_NHL_CANDIDATE_IDENTITY"
 _SHA256_HEX = frozenset("0123456789abcdef")
+_REGISTRATION_STATUSES = frozenset({
+    "CANDIDATE_REGISTERED",
+    "ALREADY_REGISTERED_IDENTICAL",
+    "ALREADY_REGISTERED_EQUIVALENT",
+})
+_PACKAGE_PERSISTED_STATUS = "D1_CANDIDATE_PACKAGE_PERSISTED"
+_TEXT_LIMIT = 64
+_HASH_LIMIT = 64
+_STORED_IDENTITY_COLUMNS = (
+    "candidate_id,model_artifact_version,sport,league,market_family,model_family,"
+    "training_dataset_hash,artifact_checksum,training_code_sha,source_policy_id,"
+    "source_review_status,lifecycle_state"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -71,86 +84,198 @@ def _sha256_text(value: Any) -> str:
     ).hexdigest()
 
 
-def _candidate_identity_fields(candidate: Mapping[str, Any]) -> dict[str, str]:
-    """Extract the exact non-secret fit identity needed for the D1 receipt."""
-    def text(key: str) -> str:
-        return str(candidate.get(key) or "").strip()
+def _receipt_fail(detail: str) -> D1RegistryError:
+    return D1RegistryError("NHL_CANDIDATE_PERSISTENCE_FAILED", detail)
 
-    def sha256_field(key: str) -> str:
-        value = text(key).lower()
-        if len(value) != 64 or any(char not in _SHA256_HEX for char in value):
-            raise D1RegistryError("NHL_CANDIDATE_IDENTITY_INVALID", key)
-        return value
 
-    sport = text("sport").upper()
-    model_family = text("model_family")
-    fitted_version = text("model_artifact_version")
-    if not sport or not model_family or not fitted_version:
-        raise D1RegistryError(
-            "NHL_CANDIDATE_IDENTITY_INVALID",
-            "sport/model_family/model_artifact_version",
-        )
+def _bounded_text(
+    value: Any,
+    field: str,
+    *,
+    limit: int = _TEXT_LIMIT,
+    allow_empty: bool = False,
+) -> str:
+    if not isinstance(value, str):
+        raise _receipt_fail(f"{field} type invalid")
+    text = value.strip()
+    if len(text) > limit or (not text and not allow_empty):
+        raise _receipt_fail(f"{field} missing or overlong")
+    return text
+
+
+def _sha256_field(value: Any, field: str) -> str:
+    text = _bounded_text(value, field, limit=_HASH_LIMIT).lower()
+    if len(text) != 64 or any(char not in _SHA256_HEX for char in text):
+        raise _receipt_fail(f"{field} must be sha256 hex")
+    return text
+
+
+def _submitted_identity(candidate: Any) -> dict[str, str]:
+    """Extract the bounded non-secret identity of the freshly fitted candidate."""
+    if not isinstance(candidate, Mapping):
+        raise _receipt_fail("candidate missing")
+    sport = _bounded_text(candidate.get("sport"), "sport").upper()
+    league = candidate.get("league")
+    market_family = candidate.get("market_family")
+    source_review = candidate.get("source_review_status")
+    resolved_review = (
+        "REQUIRED"
+        if source_review in (None, "")
+        else _bounded_text(source_review, "source_review_status").upper()
+    )
+    if resolved_review == "PASS":
+        raise _receipt_fail("candidate ingestion cannot grant source review PASS")
     return {
         "sport": sport,
-        "league": (text("league") or sport).upper(),
-        "market_family": (text("market_family") or "OUTRIGHT_WINNER").upper(),
-        "model_family": model_family,
-        "fitted_model_artifact_version": fitted_version,
-        "training_dataset_hash": sha256_field("training_dataset_hash"),
-        "artifact_checksum": sha256_field("artifact_checksum"),
-        "training_code_sha": text("training_code_sha").lower(),
-        "source_policy_id": text("source_policy_id"),
-        "source_review_status": (text("source_review_status") or "REQUIRED").upper(),
+        "league": sport if league in (None, "") else _bounded_text(league, "league").upper(),
+        "market_family": (
+            "OUTRIGHT_WINNER"
+            if market_family in (None, "")
+            else _bounded_text(market_family, "market_family").upper()
+        ),
+        "model_family": _bounded_text(candidate.get("model_family"), "model_family"),
+        "submitted_model_artifact_version": _bounded_text(
+            candidate.get("model_artifact_version"), "model_artifact_version"
+        ),
+        "training_dataset_hash": _sha256_field(
+            candidate.get("training_dataset_hash"), "training_dataset_hash"
+        ),
+        "submitted_artifact_checksum": _sha256_field(
+            candidate.get("artifact_checksum"), "artifact_checksum"
+        ),
+        "submitted_training_code_sha": _bounded_text(
+            candidate.get("training_code_sha"), "training_code_sha", allow_empty=True
+        ).lower(),
+        "source_policy_id": _bounded_text(candidate.get("source_policy_id"), "source_policy_id"),
+        "source_review_status": resolved_review,
     }
 
 
+def _stored_identity(db: Any, candidate_id: str) -> dict[str, str]:
+    """Read back the exact registered D1 row that the receipt must bind."""
+    try:
+        rows = (
+            db.table(CANDIDATE_REGISTRY)
+            .select(_STORED_IDENTITY_COLUMNS)
+            .eq("candidate_id", candidate_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as exc:  # noqa: BLE001 - external DB boundary
+        raise _receipt_fail(f"registry readback failed: {type(exc).__name__}") from exc
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
+        raise _receipt_fail("registered candidate row unavailable")
+    row = rows[0]
+    if row.get("candidate_id") != candidate_id:
+        raise _receipt_fail("registered candidate id mismatch")
+    stored = {
+        "sport": _bounded_text(row.get("sport"), "stored sport").upper(),
+        "league": _bounded_text(row.get("league"), "stored league").upper(),
+        "market_family": _bounded_text(
+            row.get("market_family"), "stored market_family"
+        ).upper(),
+        "model_family": _bounded_text(row.get("model_family"), "stored model_family"),
+        "model_artifact_version": _bounded_text(
+            row.get("model_artifact_version"), "stored model_artifact_version"
+        ),
+        "training_dataset_hash": _sha256_field(
+            row.get("training_dataset_hash"), "stored training_dataset_hash"
+        ),
+        "artifact_checksum": _sha256_field(
+            row.get("artifact_checksum"), "stored artifact_checksum"
+        ),
+        "training_code_sha": _bounded_text(
+            row.get("training_code_sha"), "stored training_code_sha", allow_empty=True
+        ).lower(),
+        "source_policy_id": _bounded_text(
+            row.get("source_policy_id"), "stored source_policy_id"
+        ),
+        "source_review_status": _bounded_text(
+            row.get("source_review_status"), "stored source_review_status"
+        ).upper(),
+        "lifecycle_state": _bounded_text(
+            row.get("lifecycle_state"), "stored lifecycle_state"
+        ).upper(),
+    }
+    if stored["lifecycle_state"] != "CANDIDATE":
+        raise _receipt_fail("stored candidate lifecycle must remain CANDIDATE")
+    return stored
+
+
 def _bind_persistence_candidate(
-    persisted: Mapping[str, Any],
-    candidate: Mapping[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Bind persistence.candidate and emit one bounded identity/status receipt.
+    db: Any,
+    persisted: Any,
+    submitted: Mapping[str, str],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Bind persistence.candidate and emit one bounded stored-identity receipt.
 
     The receipt carries no feature rows, coefficients, calibrator bins, or
-    probabilities. For equivalent reuse it keeps the stored candidate ID and
-    stored model version while recording the refitted version separately.
+    probabilities. Stored-row fields come from the registered D1 row readback;
+    refit-only provenance is reported separately with the ``submitted_`` prefix.
     """
-    identity = _candidate_identity_fields(candidate)
+    if not isinstance(persisted, Mapping):
+        raise _receipt_fail("persistence result missing")
+    if persisted.get("status") != _PACKAGE_PERSISTED_STATUS:
+        raise _receipt_fail("persistence package status invalid")
     candidate_result = persisted.get("candidate")
     if not isinstance(candidate_result, Mapping):
-        raise D1RegistryError(
-            "NHL_CANDIDATE_IDENTITY_RECEIPT_INVALID",
-            "persistence.candidate missing",
-        )
-    candidate_id = str(candidate_result.get("candidate_id") or "").strip()
-    stored_version = str(candidate_result.get("model_artifact_version") or "").strip()
-    status = str(candidate_result.get("status") or "").strip()
-    if not candidate_id or not stored_version or not status:
-        raise D1RegistryError(
-            "NHL_CANDIDATE_IDENTITY_RECEIPT_INVALID",
-            "candidate_id/model_artifact_version/status required",
-        )
-    lifecycle_state = str(candidate_result.get("lifecycle_state") or "CANDIDATE").strip().upper()
+        raise _receipt_fail("persistence.candidate missing")
+    status = candidate_result.get("status")
+    if status not in _REGISTRATION_STATUSES:
+        raise _receipt_fail("candidate registration status invalid")
+    candidate_id = _bounded_text(candidate_result.get("candidate_id"), "candidate_id")
+    stored_version = _bounded_text(
+        candidate_result.get("model_artifact_version"), "model_artifact_version"
+    )
+    lifecycle_state = _bounded_text(
+        candidate_result.get("lifecycle_state"), "lifecycle_state"
+    ).upper()
     if lifecycle_state != "CANDIDATE":
-        raise D1RegistryError(
-            "NHL_CANDIDATE_IDENTITY_RECEIPT_INVALID",
-            "candidate lifecycle must remain CANDIDATE",
-        )
+        raise _receipt_fail("candidate lifecycle must remain CANDIDATE")
+    if (
+        status != "ALREADY_REGISTERED_EQUIVALENT"
+        and stored_version != submitted["submitted_model_artifact_version"]
+    ):
+        raise _receipt_fail("stored and submitted model versions differ")
+
+    stored = _stored_identity(db, candidate_id)
+    if stored["model_artifact_version"] != stored_version:
+        raise _receipt_fail("stored model version mismatch")
+    for field in (
+        "sport", "league", "market_family", "model_family",
+        "training_dataset_hash", "source_policy_id",
+    ):
+        if stored[field] != submitted[field]:
+            raise _receipt_fail(f"stored identity mismatch: {field}")
+    if (
+        status != "ALREADY_REGISTERED_EQUIVALENT"
+        and stored["artifact_checksum"] != submitted["submitted_artifact_checksum"]
+    ):
+        raise _receipt_fail("stored artifact checksum mismatch")
+
+    reused = status != "CANDIDATE_REGISTERED"
     receipt: dict[str, Any] = {
         "receipt_version": IDENTITY_RECEIPT_VERSION,
         "status": status,
+        "package_status": _PACKAGE_PERSISTED_STATUS,
+        "candidate_registration_reused": reused,
         "candidate_id": candidate_id,
-        "sport": identity["sport"],
-        "league": identity["league"],
-        "market_family": identity["market_family"],
-        "model_family": identity["model_family"],
-        "model_artifact_version": stored_version,
-        "fitted_model_artifact_version": identity["fitted_model_artifact_version"],
-        "training_dataset_hash": identity["training_dataset_hash"],
-        "artifact_checksum": identity["artifact_checksum"],
-        "training_code_sha": identity["training_code_sha"],
-        "source_policy_id": identity["source_policy_id"],
-        "source_review_status": identity["source_review_status"],
-        "lifecycle_state": lifecycle_state,
+        "sport": stored["sport"],
+        "league": stored["league"],
+        "market_family": stored["market_family"],
+        "model_family": stored["model_family"],
+        "model_artifact_version": stored["model_artifact_version"],
+        "submitted_model_artifact_version": submitted["submitted_model_artifact_version"],
+        "training_dataset_hash": stored["training_dataset_hash"],
+        "artifact_checksum": stored["artifact_checksum"],
+        "submitted_artifact_checksum": submitted["submitted_artifact_checksum"],
+        "training_code_sha": stored["training_code_sha"],
+        "submitted_training_code_sha": submitted["submitted_training_code_sha"],
+        "source_policy_id": stored["source_policy_id"],
+        "source_review_status": stored["source_review_status"],
+        "lifecycle_state": stored["lifecycle_state"],
         "intended_registry": CANDIDATE_REGISTRY,
         "probability_publishable": False,
         "can_execute": False,
@@ -163,18 +288,26 @@ def _bind_persistence_candidate(
         "league": receipt["league"],
         "market_family": receipt["market_family"],
         "model_family": receipt["model_family"],
-        "model_artifact_version": stored_version,
-        "fitted_model_artifact_version": identity["fitted_model_artifact_version"],
+        "model_artifact_version": receipt["model_artifact_version"],
+        "submitted_model_artifact_version": receipt["submitted_model_artifact_version"],
         "training_dataset_hash": receipt["training_dataset_hash"],
         "artifact_checksum": receipt["artifact_checksum"],
         "training_code_sha": receipt["training_code_sha"],
         "source_policy_id": receipt["source_policy_id"],
-        "lifecycle_state": lifecycle_state,
-        "intended_registry": CANDIDATE_REGISTRY,
+        "source_review_status": receipt["source_review_status"],
+        "lifecycle_state": receipt["lifecycle_state"],
+        "intended_registry": receipt["intended_registry"],
         "probability_publishable": False,
         "can_execute": False,
     }
-    return {**dict(persisted), "candidate": bound_candidate}, receipt
+    registration = {
+        "candidate_id": candidate_id,
+        "model_artifact_version": receipt["model_artifact_version"],
+        "submitted_model_artifact_version": receipt["submitted_model_artifact_version"],
+        "candidate_registration_status": status,
+        "candidate_registration_reused": reused,
+    }
+    return {**dict(persisted), "candidate": bound_candidate}, receipt, registration
 
 
 def _attach_training_outcomes(package: dict[str, Any]) -> None:
@@ -238,13 +371,15 @@ def run_nhl_model_maintenance(
 
     candidate = package.get("candidate") or {}
     try:
-        _candidate_identity_fields(candidate)
+        submitted = _submitted_identity(candidate)
     except D1RegistryError as exc:
         return _blocked(exc.code, stage="CANDIDATE_PERSISTENCE", detail=str(exc))
 
     try:
         persisted = persist_candidate_package_bulk(db, package)
-        persisted, identity_receipt = _bind_persistence_candidate(persisted, candidate)
+        persisted, identity_receipt, registration = _bind_persistence_candidate(
+            db, persisted, submitted
+        )
     except D1RegistryError as exc:
         return _blocked(exc.code, stage="CANDIDATE_PERSISTENCE", detail=str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -269,10 +404,10 @@ def run_nhl_model_maintenance(
         "source_event_n": len(package.get("games") or []),
         "training_feature_n": len(package.get("feature_rows") or []),
         "candidate_preflight": candidate_preflight,
-        "model_family": candidate.get("model_family"),
-        "model_artifact_version": candidate.get("model_artifact_version"),
+        "model_family": identity_receipt["model_family"],
+        **registration,
         "research_screen_pass": bool(candidate.get("research_screen_pass")),
-        "source_review_status": candidate.get("source_review_status"),
+        "source_review_status": identity_receipt["source_review_status"],
         "candidate_identity_receipt": identity_receipt,
         "persistence": persisted,
         "automatic_certification": False,
