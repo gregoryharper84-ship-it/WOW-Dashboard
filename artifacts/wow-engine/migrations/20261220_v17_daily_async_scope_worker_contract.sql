@@ -3,8 +3,19 @@
 -- the default LEGACY_V1 contract keeps them on unscoped jobs. New workers pass
 -- PROP_SCOPE_V1 and can claim both scoped and unscoped rows.
 --
--- The readiness RPC lets the submit route fail closed until this migration is
--- applied. No environment toggle or production setting is required.
+-- The readiness RPC below is a DATABASE-SCHEMA marker only. The serving
+-- application must additionally prove a live PROP_SCOPE_V1 worker task, a
+-- successful recent claim probe, and its deployed Render SHA before scoped
+-- submissions are accepted.
+--
+-- One-argument legacy callers remain compatible: PostgreSQL resolves calls
+-- supplying only p_lease_seconds through the default LEGACY_V1 contract.
+--
+-- Rollback order: first fail closed/disable scoped submissions; keep this
+-- worker-aware claim function installed while any scoped row exists; drain or
+-- leave scoped rows held; roll back application code only after scoped work is
+-- absent; restore a legacy-only claim function last. Never restore the old
+-- unfiltered claim RPC while scoped queue rows exist.
 
 drop function if exists public.wow_claim_v17_daily_async_run(integer);
 
@@ -77,6 +88,9 @@ revoke all on function public.wow_claim_v17_daily_async_run(integer,text) from p
 revoke all on function public.wow_v17_daily_scope_worker_contract_ready() from public, anon, authenticated;
 grant execute on function public.wow_claim_v17_daily_async_run(integer,text) to service_role;
 grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
+
+comment on function public.wow_v17_daily_scope_worker_contract_ready() is
+'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and deployed SHA. can_execute=false.';
 
 comment on function public.wow_claim_v17_daily_async_run(integer,text) is
 'Worker-contract-aware claim. Legacy V1 workers cannot claim scoped Daily jobs; PROP_SCOPE_V1 workers may claim scoped and unscoped jobs. can_execute=false.';
