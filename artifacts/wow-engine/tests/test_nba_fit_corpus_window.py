@@ -21,6 +21,7 @@ import basketball_specialist_pipeline as pipeline
 from basketball_specialist_pipeline import load_games
 from basketball_team_event_specialist import TrainingGame
 from nba_fit_corpus_window import (
+    NBA_SEASON_RESET_LAST3_SEASONS,
     NBA_STD_LAST3_SEASONS,
     NbaFitCorpusError,
     apply_fit_corpus_regime,
@@ -249,7 +250,7 @@ def test_load_games_wnba_default_is_unchanged_and_rejects_nba_regime():
 
 # ---- fit_and_persist wiring ---------------------------------------------------
 
-def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
+def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False, regime=None):
     writes, upserts, load_calls = {}, [], []
     decision_kwargs = []
 
@@ -348,14 +349,16 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
 
     if clear_fit_regimes:
         monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {})
+    if regime is not None:
+        monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {"NBA": regime})
 
     monkeypatch.setattr(pipeline, "load_games", fake_load)
-    monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_a: [object()])
+    monkeypatch.setattr(pipeline, "build_fit_features", lambda *_a: [object()])
     monkeypatch.setattr(pipeline, "train_specialist", fake_train)
     monkeypatch.setattr(
         pipeline,
         "_training_dataset_identity",
-        lambda sport_name, games, features, *, provenance_complete: {
+        lambda sport_name, games, features, *, provenance_complete, fit_regime: {
             "training_dataset_hash": "7" * 64 if provenance_complete else None,
             "training_dataset_hash_scope": pipeline.TRAINING_DATASET_HASH_SCOPE,
             "training_event_ids_sha256": "6" * 64,
@@ -367,7 +370,7 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     monkeypatch.setattr(
         pipeline,
         "_training_code_identity",
-        lambda: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
+        lambda _regime: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
     )
     monkeypatch.setattr(pipeline, "disjoint_calibration_and_holdout", lambda *_a: ([object()], [object()]))
     monkeypatch.setattr(pipeline, "_walk_forward_raw",
@@ -383,19 +386,24 @@ def _run_fit(monkeypatch, sport, *, registered=None, clear_fit_regimes=False):
     return result, writes, upserts, load_calls, trained_versions, decision_kwargs
 
 
-def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch):
-    result, writes, upserts, load_calls, trained, decision_kwargs = _run_fit(monkeypatch, "NBA")
+@pytest.mark.parametrize("override, regime_used, design", [
+    (None, NBA_SEASON_RESET_LAST3_SEASONS, {"feature_design": "SEASON_RESET_FORM"}),  # the daily default
+    (NBA_STD_LAST3_SEASONS, NBA_STD_LAST3_SEASONS, {}),
+])
+def test_nba_fit_uses_the_regime_and_tags_every_version(monkeypatch, override, regime_used, design):
+    tag = regime_used.tag
+    result, writes, upserts, load_calls, trained, decision_kwargs = _run_fit(monkeypatch, "NBA", regime=override)
     assert len(load_calls) == 1
-    assert load_calls[0][1:] == ("NBA", NBA_STD_LAST3_SEASONS)
+    assert load_calls[0][1:] == ("NBA", regime_used)
     model = writes["wow_basketball_team_event_model_artifacts"]
     calibrator = writes["wow_basketball_team_event_calibrators"]
-    assert re.fullmatch(r"NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_\d{8}T\d{6}Z", model["model_artifact_version"])
+    assert re.fullmatch(rf"NBA_TEAM_EVENT_LOGISTIC_V1_{tag}_\d{{8}}T\d{{6}}Z", model["model_artifact_version"])
     assert trained == [model["model_artifact_version"]]
-    assert re.fullmatch(r"NBA_TEAM_EVENT_PLATT_V1_W3STD_2024_2026_\d{8}T\d{6}Z", calibrator["calibrator_version"])
+    assert re.fullmatch(rf"NBA_TEAM_EVENT_PLATT_V1_{tag}_\d{{8}}T\d{{6}}Z", calibrator["calibrator_version"])
     assert calibrator["model_artifact_version"] == model["model_artifact_version"]
     regime = result["fit_corpus_regime"]
     assert regime == {
-        "tag": "W3STD_2024_2026", "seasons": [2024, 2025, 2026], "max_games_per_season": 1230,
+        "tag": tag, **design, "seasons": [2024, 2025, 2026], "max_games_per_season": 1230,
         "nonstandings_manifest": "data/nba_nonstandings_event_ids_2024_2026.json",
         "nonstandings_manifest_sha256": NBA_STD_LAST3_SEASONS.manifest_sha256,
         "forward_features_regime_matched": False,
