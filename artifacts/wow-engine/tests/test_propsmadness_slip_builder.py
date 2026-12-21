@@ -123,3 +123,57 @@ def test_optimizer_removal_is_not_probability_mutation(monkeypatch):
     assert result["slips"][0]["status"] == "MODEL_PROPOSED_PM_PENDING"
     assert len(result["slips"][0]["legs"]) == 2
     assert result["slips"][0]["optimizer_removals"][0]["reason"] == "EXPOSURE_FAMILY_LIMIT"
+
+
+def test_same_event_legs_are_allowed_only_with_exact_certified_full_card_joint_receipt():
+    rows = [candidate(1, "same"), candidate(2, "same"), candidate(3, "other")]
+    ids = ["c1", "c2", "c3"]
+    event_ids = ["other", "same"]
+    checksum = "f" * 64
+    receipt = {
+        "joint_model_certified": True,
+        "candidate_ids": ids,
+        "event_ids": event_ids,
+        "certification_id": "joint-cert-1",
+        "holdout_id": "joint-holdout-1",
+        "calibration_id": "joint-cal-1",
+        "model_artifact_checksum": checksum,
+        "training_dataset_hash": "a" * 64,
+        "source_snapshot_hash": "b" * 64,
+        "as_of_utc": "2026-12-20T12:00:00Z",
+        "scenarios": [{
+            "scenario_id": "scenario-1", "source_verified": True,
+            "candidate_ids": ids, "event_ids": event_ids,
+            "model_artifact_checksum": checksum,
+            "training_dataset_hash": "a" * 64,
+            "source_snapshot_hash": "b" * 64,
+            "calibration_id": "joint-cal-1",
+            "holdout_id": "joint-holdout-1",
+            "certification_id": "joint-cert-1",
+            "weight": 1.0, "conditional_joint_probability": 0.31,
+        }],
+    }
+    result = build_model_slip_proposals(
+        rows, run_id="run-joint", max_cards=1, max_legs=3,
+        joint_scenario_receipts=[receipt],
+    )
+    assert result["qualified_slip_count"] == 1
+    slip = result["slips"][0]
+    assert {leg["event_id"] for leg in slip["legs"]} == {"same", "other"}
+    assert len(slip["legs"]) == 3
+    assert slip["joint_probability_status"] == "PASS"
+    assert slip["joint_probability"] == 0.31
+    assert slip["correlation_treatment_status"] == "PASS"
+    assert slip["probability_fields_unchanged"] is True
+    assert slip["can_execute"] is False
+
+
+def test_invalid_joint_receipt_does_not_unlock_same_event_combination():
+    rows = [candidate(1, "same"), candidate(2, "same"), candidate(3, "other")]
+    result = build_model_slip_proposals(
+        rows, run_id="run-joint-invalid", max_cards=1, max_legs=3,
+        joint_scenario_receipts=[{"joint_model_certified": True, "candidate_ids": ["c1", "c2"]}],
+    )
+    assert result["slips"]
+    assert all(len({leg["event_id"] for leg in slip["legs"]}) == len(slip["legs"]) for slip in result["slips"])
+    assert all(slip["joint_probability_status"] == "NOT_COMPUTED" for slip in result["slips"])
