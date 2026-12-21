@@ -216,6 +216,7 @@ jobs:
               "training_feature_n": payload.get("training_feature_n"),
               "model_artifact_version": payload.get("model_artifact_version"),
               "source_review_status": payload.get("source_review_status"),
+              "candidate_identity_receipt": payload.get("candidate_identity_receipt"),
               "can_execute": False,
           }, sort_keys=True))
           PY
