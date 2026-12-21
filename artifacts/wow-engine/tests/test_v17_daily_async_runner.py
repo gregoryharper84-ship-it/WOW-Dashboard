@@ -16,6 +16,9 @@ from v17.daily_async_runtime import (
 MIGRATION = (
     Path(__file__).parents[1] / "migrations" / "20260921_v17_daily_async_runs.sql"
 ).read_text()
+SCOPE_MIGRATION = (
+    Path(__file__).parents[1] / "migrations" / "20261220_v17_daily_async_scope_worker_contract.sql"
+).read_text()
 
 
 class _Result:
@@ -164,3 +167,53 @@ def test_idle_worker_uses_slow_poll_and_bounded_db_failure_backoff():
     assert daily_async_runtime._idle_wait_seconds(30, 1, 120) == 60.0
     assert daily_async_runtime._idle_wait_seconds(30, 2, 120) == 120.0
     assert daily_async_runtime._idle_wait_seconds(30, 5, 120) == 120.0
+
+
+def test_scoped_worker_migration_routes_legacy_workers_away_from_scoped_rows():
+    normalized = " ".join(SCOPE_MIGRATION.split()).lower()
+    assert "p_worker_contract text default 'legacy_v1'" in normalized
+    assert "coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb" in normalized
+    assert "worker_contract = 'prop_scope_v1'" in normalized
+    assert "wow_v17_daily_scope_worker_contract_ready" in normalized
+    assert "drop function if exists public.wow_claim_v17_daily_async_run(integer)" in normalized
+
+
+def test_scoped_worker_preflight_fails_closed_when_migration_is_missing():
+    class MissingContractDb:
+        def rpc(self, name, args):
+            assert name == "wow_v17_daily_scope_worker_contract_ready"
+            assert args == {}
+            raise RuntimeError("function not found")
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"):
+        daily_async_runtime._require_scope_worker_contract(MissingContractDb())
+
+
+def test_scoped_worker_preflight_requires_exact_contract_receipt():
+    class ContractDb:
+        def __init__(self, receipt):
+            self.receipt = receipt
+        def rpc(self, name, args):
+            assert name == "wow_v17_daily_scope_worker_contract_ready"
+            assert args == {}
+            return _Result(self.receipt)
+    daily_async_runtime._require_scope_worker_contract(ContractDb({
+        "contract":"PROP_SCOPE_V1","can_execute":False,
+    }))
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"):
+        daily_async_runtime._require_scope_worker_contract(ContractDb({
+            "contract":"LEGACY_V1","can_execute":False,
+        }))
+
+
+def test_new_worker_declares_scope_contract_when_claiming():
+    class ClaimDb:
+        def __init__(self):
+            self.calls=[]
+        def rpc(self, name, args):
+            self.calls.append((name,args))
+            return _Result({"status":"EMPTY","can_execute":False})
+    db=ClaimDb()
+    assert daily_async_runtime._claim(db, 900) is None
+    assert db.calls == [("wow_claim_v17_daily_async_run", {
+        "p_lease_seconds":900,"p_worker_contract":"PROP_SCOPE_V1",
+    })]
