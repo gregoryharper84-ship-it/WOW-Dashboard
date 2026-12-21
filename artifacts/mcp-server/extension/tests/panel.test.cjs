@@ -127,3 +127,22 @@ test('native scan renderer exposes model slip status and all-leg PM evidence sta
   assert.match(source,/PM_EVIDENCE_BACKED/);
   assert.match(source,/SLIP PROPOSAL HOLDS/);
 });
+
+
+test('all-leg PM backing requires a fresh exact event/player/market/period crosswalk',()=>{
+ assert.match(source,/function pmEvidenceBacked/);
+ assert.match(source,/source_capture_at_utc/);
+ assert.match(source,/official_identity_verified===true/);
+ assert.match(source,/settlement_verified===true/);
+ assert.match(source,/EXACT_OFFER_CAPTURED_UNRECONCILED/);
+});
+
+test('one-click progress consumes the scan client status string and native summary uses real newlines',()=>{
+ assert.match(source,/progress:status=>\{st\.textContent='WOW scan: '\+String\(status\|\|'RUNNING'\)/);
+ assert.match(source,/lines\.join\('\\n'\)/);
+});
+
+test('extension header identifies the shipped manifest version',()=>{
+ assert.match(html,/WOW-First\)"/);
+ assert.match(html,/V3\.3\.3/);
+});
