@@ -96,7 +96,9 @@ def _worker_contract_readiness(app: FastAPI) -> dict[str, Any]:
         age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
     except (TypeError, ValueError):
         raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_PROBE_MISSING")
-    if age < 0 or age > SCOPE_WORKER_PROBE_MAX_AGE_SECONDS or probe_status not in {"EMPTY", "CLAIMED"}:
+    if (age < 0 or age > SCOPE_WORKER_PROBE_MAX_AGE_SECONDS
+            or probe_status not in {"EMPTY", "CLAIMED"}
+            or receipt.get("last_claim_worker_sha") != deployed_sha):
         raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_PROBE_STALE_OR_FAILED")
     return {
         "contract": WORKER_CONTRACT,
@@ -120,12 +122,13 @@ def _require_scope_worker_contract(db: Any, app: FastAPI) -> dict[str, Any]:
     return {"database_contract": database_receipt, "worker": worker_receipt, "can_execute": False}
 
 
-def _record_worker_claim_probe(app: FastAPI, *, status: str) -> None:
+def _record_worker_claim_probe(app: FastAPI, *, status: str, worker_sha: str | None) -> None:
     receipt = getattr(app.state, _WORKER_RECEIPT_KEY, None)
     if not isinstance(receipt, dict):
         return
     receipt["last_claim_probe_at"] = datetime.now(timezone.utc).isoformat()
     receipt["last_claim_probe_status"] = status
+    receipt["last_claim_worker_sha"] = worker_sha
 
 
 def _submit(db: Any, req: AsyncDailySubmitRequest) -> str:
@@ -180,12 +183,23 @@ def _read(db: Any, run_id: str) -> dict[str, Any] | None:
 
 
 def _claim(db: Any, lease_seconds: int) -> dict[str, Any] | None:
+    worker_sha = _render_deployed_sha()
+    if worker_sha is None:
+        raise RuntimeError("DAILY_SCOPE_WORKER_SHA_UNVERIFIED")
     result = db.rpc(
         "wow_claim_v17_daily_async_run",
-        {"p_lease_seconds": lease_seconds, "p_worker_contract": "PROP_SCOPE_V1"},
+        {
+            "p_lease_seconds": lease_seconds,
+            "p_worker_contract": WORKER_CONTRACT,
+            "p_worker_sha": worker_sha,
+        },
     ).execute().data
-    if not isinstance(result, dict) or result.get("status") != "CLAIMED":
+    if not isinstance(result, dict) or result.get("worker_contract") != WORKER_CONTRACT or result.get("worker_sha") != worker_sha:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_RECEIPT_MISMATCH")
+    if result.get("status") == "EMPTY":
         return None
+    if result.get("status") != "CLAIMED":
+        raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_RECEIPT_INVALID")
     return dict(result)
 
 
@@ -344,7 +358,11 @@ async def _worker_loop(
                     int(wait_seconds),
                 )
 
-            _record_worker_claim_probe(app, status=claim_probe_status)
+            _record_worker_claim_probe(
+                app,
+                status=claim_probe_status,
+                worker_sha=_render_deployed_sha() if claim_probe_status in {"EMPTY", "CLAIMED"} else None,
+            )
             if claim is None:
                 permit.release()
                 permit = None
@@ -548,6 +566,7 @@ def install_daily_async_routes(
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "last_claim_probe_at": None,
                 "last_claim_probe_status": "STARTING",
+                "last_claim_worker_sha": None,
                 "task": task,
             }
 
