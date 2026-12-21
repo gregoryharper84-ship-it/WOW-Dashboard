@@ -212,7 +212,6 @@ def test_discover_reuse_console_summary_redacts_semantic_producer_identifiers(
     discovered = {
         "disposition": "reuse",
         "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
-        "artifact_id": 778,
         "index_discovery_used": True,
         "source_indexed": True,
         "semantic_producer": {"run_id": 12345, "run_attempt": 2},
@@ -239,12 +238,12 @@ def test_discover_reuse_console_summary_redacts_semantic_producer_identifiers(
     assert payload == {
         "disposition": "reuse",
         "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
-        "artifact_id": 778,
         "index_discovery_used": True,
         "source_indexed": True,
     }
     assert "semantic_producer" not in console
     assert "run_id" not in console
+    assert "artifact_id" not in console
     local_summary = json.loads((output / "reuse-summary.json").read_text(encoding="utf-8"))
     assert local_summary["semantic_producer"]["run_id"] == 12345
 
