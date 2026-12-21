@@ -212,6 +212,7 @@ def test_discover_reuse_console_summary_redacts_semantic_producer_identifiers(
     discovered = {
         "disposition": "reuse",
         "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+        "artifact_id": 778,
         "index_discovery_used": True,
         "source_indexed": True,
         "semantic_producer": {"run_id": 12345, "run_attempt": 2},
@@ -246,6 +247,7 @@ def test_discover_reuse_console_summary_redacts_semantic_producer_identifiers(
     assert "artifact_id" not in console
     local_summary = json.loads((output / "reuse-summary.json").read_text(encoding="utf-8"))
     assert local_summary["semantic_producer"]["run_id"] == 12345
+    assert local_summary["artifact_id"] == 778
 
 
 def _github_api_failure(status, body, headers=None):
@@ -633,6 +635,7 @@ def test_qa_workflow_publishes_exact_head_index_before_reviewer_and_caps_legacy_
     assert "steps.reuse.outputs.source_indexed != 'true'" in workflow
     assert "steps.reuse.outputs.index_discovery_used != 'true'" in workflow
     assert 'echo "index_discovery_used=$index_discovery_used" >> "$GITHUB_OUTPUT"' in workflow
+    assert "artifact_id=$(jq -er '.artifact_id' \"$RUNNER_TEMP/reuse/reuse-summary.json\")" in workflow
     source = RECEIPT.read_text()
     assert "MAX_PRIOR_QA_RUNS_SCANNED = 2000" in source
     assert "SOURCE_REVIEW_INDEX_CUTOVER_GRACE = timedelta(hours=6)" in source
