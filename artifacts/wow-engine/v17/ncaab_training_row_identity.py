@@ -222,6 +222,11 @@ def canonicalize_fit_rows_to_persisted_ledger(
     """
     from dataclasses import replace
 
+    rows, metadata = list(rows), list(metadata)
+    if len(rows) != len(metadata):
+        raise NCAABTrainingRowIdentityError(
+            "NCAAB_TRAINING_ROW_INPUT_ALIGNMENT_INVALID", f"rows={len(rows)}:metadata={len(metadata)}",
+        )
     latest = _latest_by_event(existing_rows)
     canonical_rows: list[Any] = []
     canonical_metadata: list[dict[str, Any]] = []
