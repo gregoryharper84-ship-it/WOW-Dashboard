@@ -1879,7 +1879,23 @@ def _load_indexed_source_review_runs(
         max_age=SOURCE_REVIEW_INDEX_RETENTION,
     )
     if not records:
-        return [], False
+        return [], False, False
+
+    parsed_records = [
+        (record, _timestamp(record.get("created_at"), "SOURCE_REVIEW_INDEX_CREATED_AT"))
+        for record in records
+    ]
+    active_records = [
+        (record, created) for record, created in parsed_records
+        if created > now - MAX_REVIEW_AGE
+    ]
+    cutover_candidates = [
+        (record, created) for record, created in parsed_records
+        if created <= now - SOURCE_REVIEW_INDEX_CUTOVER_GRACE
+    ]
+    selected_records = list(active_records)
+    if cutover_candidates:
+        selected_records.append(max(cutover_candidates, key=lambda item: item[1]))
 
     expected_keys = {
         "schema_version", "repository", "pr_number", "head_sha",
@@ -1893,9 +1909,8 @@ def _load_indexed_source_review_runs(
     cutoff = now - SOURCE_REVIEW_INDEX_CUTOVER_GRACE
     live_cutoff = now - MAX_REVIEW_AGE
 
-    for metadata in records:
+    for metadata, created in selected_records:
         _require(isinstance(metadata, Mapping), "SOURCE_REVIEW_INDEX_INVENTORY_INVALID")
-        created = _timestamp(metadata.get("created_at"), "SOURCE_REVIEW_INDEX_CREATED_AT")
         workflow_metadata = metadata.get("workflow_run")
         _require(isinstance(workflow_metadata, Mapping),
                  "SOURCE_REVIEW_INDEX_PROVENANCE_INVALID")
@@ -1976,7 +1991,7 @@ def _load_indexed_source_review_runs(
         source_run["_indexed_source_artifact_id"] = source_artifact_id
         indexed.append(source_run)
 
-    return indexed, cutover_complete
+    return indexed, cutover_complete, True
 
 
 def discover_same_evidence_source_review(
@@ -2032,18 +2047,22 @@ def discover_same_evidence_source_review(
         ">=" + (clock - MAX_REVIEW_AGE - PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
         safe="",
     )
+    index_discovery_used = False
+
     def _hold(reason: str) -> dict[str, Any]:
         return {
             "disposition": "hold",
             "reason": reason,
             "evidence_identity": identity,
+            "index_discovery_used": index_discovery_used,
+            "source_indexed": False,
             "matches": [],
         }
 
     # Prefer exact PR/head discovery artifacts. The legacy global run scan is
     # retained only during the 6-hour rollout grace, then permanently bypassed.
     try:
-        indexed_runs, index_cutover_complete = _load_indexed_source_review_runs(
+        indexed_runs, index_cutover_complete, index_discovery_used = _load_indexed_source_review_runs(
             repository=repository,
             pr_number=pr_number,
             head_sha=head_sha,
@@ -2278,6 +2297,8 @@ def discover_same_evidence_source_review(
             "disposition": "absent",
             "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
             "evidence_identity": identity,
+            "index_discovery_used": index_discovery_used,
+            "source_indexed": False,
             "matches": [],
         }
     decisions = {item["decision"] for item in verified}
@@ -2286,6 +2307,8 @@ def discover_same_evidence_source_review(
             "disposition": "hold",
             "reason": "SOURCE_REVIEW_ARTIFACT_CONFLICT",
             "evidence_identity": identity,
+            "index_discovery_used": index_discovery_used,
+            "source_indexed": False,
             "matches": [
                 {
                     "artifact_id": item["artifact_id"],
@@ -2310,6 +2333,8 @@ def discover_same_evidence_source_review(
         "disposition": "reuse",
         "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
         "evidence_identity": identity,
+        "index_discovery_used": index_discovery_used,
+        "source_indexed": chosen["run"].get("_indexed_source_artifact_id") == chosen["artifact_id"],
         "artifact_id": chosen["artifact_id"],
         "artifact": chosen["artifact"],
         "run": chosen["run"],
