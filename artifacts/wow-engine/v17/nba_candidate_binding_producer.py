@@ -35,13 +35,13 @@ import json
 from typing import Any, Mapping
 
 from basketball_specialist_pipeline import (
-    TRAINING_CODE_FILES,
+    training_code_files,
     TRAINING_CODE_HASH_SCOPE,
     TRAINING_DATASET_HASH_SCOPE,
     TRAINING_EVENT_IDS_HASH_SCOPE,
     game_id_set_sha256,
 )
-from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
+from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError, fit_regime_for_version
 from v17.nba_team_event_certification_replay import (
     CALIBRATOR_FIELDS,
     CALIBRATOR_TABLE,
@@ -93,7 +93,8 @@ def _sha256_sorted(payload: Mapping[str, Any]) -> str:
 
 def _training_code_manifest_matches(payload: Mapping[str, Any]) -> bool:
     manifest = payload.get("training_code_manifest")
-    if not isinstance(manifest, list) or len(manifest) != len(TRAINING_CODE_FILES):
+    expected_paths = list(training_code_files(fit_regime_for_version(payload.get("model_artifact_version"))))
+    if not isinstance(manifest, list) or len(manifest) != len(expected_paths):
         return False
     normalized: list[dict[str, str]] = []
     for item in manifest:
@@ -104,7 +105,7 @@ def _training_code_manifest_matches(payload: Mapping[str, Any]) -> bool:
         if not path or not _is_sha256(digest):
             return False
         normalized.append({"path": path, "sha256": digest})
-    if [item["path"] for item in normalized] != list(TRAINING_CODE_FILES):
+    if [item["path"] for item in normalized] != expected_paths:
         return False
     expected = sha256(
         json.dumps(
@@ -317,9 +318,10 @@ def _resolve(
         resolved["calibrator_row"] = calibrators[0]
 
     try:
-        # Producer owns the approved-window binding fingerprint. Use the shared
-        # #3015 W3STD_2024_2026 regime so provenance/replay observe one corpus.
-        games, features = load_governed_corpus(db, fit_regime=NBA_STD_LAST3_SEASONS)
+        # Producer owns the approved-window binding fingerprint. Resolve the design
+        # from the version, as the replay does, so both observe one corpus.
+        fit_regime = fit_regime_for_version(version) or NBA_STD_LAST3_SEASONS
+        games, features = load_governed_corpus(db, fit_regime=fit_regime)
     except NbaFitCorpusError as exc:
         resolved["blockers"].append(exc.code)
         resolved["read_error"] = "NbaFitCorpusError"
@@ -339,7 +341,7 @@ def _resolve(
         return resolved
     resolved["games"] = games
     resolved["features"] = features
-    resolved["fit_corpus_regime"] = "W3STD_2024_2026"
+    resolved["fit_corpus_regime"] = fit_regime.tag
     resolved["blockers"].extend(_corpus_blockers(games, features))
     if resolved["blockers"]:
         return resolved
@@ -388,7 +390,7 @@ def _resolve(
         (resolved["calibrator_row"] or {}).get("calibrator_id")
     ):
         resolved["blockers"].append("CANDIDATE_CALIBRATOR_BINDING_IMMUTABLE_CONFLICT")
-    if fit_window_dataset_sha256(games) != training_dataset_sha:
+    if fit_window_dataset_sha256(games, fit_regime) != training_dataset_sha:
         # Same games and counts, but a score, source or feature value is not the
         # one this model was fitted on.
         resolved["blockers"].append("CANDIDATE_TRAINING_DATASET_HASH_MISMATCH")

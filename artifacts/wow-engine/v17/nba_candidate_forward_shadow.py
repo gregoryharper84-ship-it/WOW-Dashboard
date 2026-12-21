@@ -25,16 +25,19 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
-    FEATURE_SCHEMA_VERSION,
     MODEL_FAMILY,
     LogisticArtifact,
     TrainingGame,
+    build_pregame_features,
 )
 from v17.nba_forward_shadow_features import current_feature_values
 from nba_fit_corpus_window import (
-    NBA_STD_LAST3_SEASONS,
     NbaFitCorpusError,
     apply_fit_corpus_regime,
+    build_fit_features,
+    fit_feature_schema_version,
+    fit_regime_for_version,
+    is_season_reset,
 )
 
 CAN_EXECUTE = False
@@ -88,15 +91,30 @@ def _finite(value: Any, code: str) -> float:
     return parsed
 
 
-def _candidate_fit_regime_for_version(model_artifact_version: Any) -> Any | None:
-    """Return the approved fit regime only for explicitly tagged W3STD artifacts."""
-    version = str(model_artifact_version or "").strip()
-    return NBA_STD_LAST3_SEASONS if NBA_STD_LAST3_SEASONS.tag in version else None
+def _event_feature_values(
+    known: Sequence[TrainingGame], event: Mapping[str, Any], regime: Any | None,
+) -> tuple[float, ...] | None:
+    """The candidate's own training features for one unplayed game."""
+    home, away, day = event["home_team_id"], event["away_team_id"], event["event_game_date"]
+    if not is_season_reset(regime):
+        return current_feature_values(known, home, away, day)
+    from v17.nba_event_identity import schedule_season_year
+
+    # The builder never reads a game's own score into its row, so running it on
+    # an unplayed placeholder gives exactly the training arithmetic.
+    target = TrainingGame(
+        game_id=event["official_event_id"], sport="NBA",
+        season=schedule_season_year(event["event_start_time_utc"]), game_date=day,
+        home_team_id=home, away_team_id=away, home_score=1, away_score=0,
+    )
+    history = [game for game in known if game.game_date < day]
+    rows = build_fit_features([*history, target], "NBA", regime, build_pregame_features)
+    return next((row.values for row in rows if row.game_id == target.game_id), None)
 
 
 def _require_candidate_binding(db: Any, model_artifact_version: str) -> Mapping[str, Any] | None:
-    """A W3STD candidate must have its immutable corpus/calibrator binding first."""
-    if _candidate_fit_regime_for_version(model_artifact_version) is None:
+    """A windowed candidate must have its immutable corpus/calibrator binding first."""
+    if fit_regime_for_version(model_artifact_version) is None:
         return None
     from v17.nba_candidate_binding_producer import build_candidate_binding_payload
 
@@ -123,7 +141,7 @@ def _candidate_history_for_fit_regime(
     season would freeze team form and rest days at last April. Other candidates
     keep the full history.
     """
-    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    regime = fit_regime_for_version(candidate.get("model_artifact_version"))
     if regime is None:
         return list(known)
     try:
@@ -160,7 +178,8 @@ def load_candidate(db: Any) -> dict[str, Any]:
     if (
         not isinstance(payload, Mapping)
         or art.get("model_family") != MODEL_FAMILY
-        or art.get("feature_schema_version") != FEATURE_SCHEMA_VERSION
+        or art.get("feature_schema_version") != fit_feature_schema_version(fit_regime_for_version(version))
+        or payload.get("feature_schema_version") != art.get("feature_schema_version")
         or payload.get("model_artifact_version") != version
         or tuple(payload.get("feature_names") or ()) != tuple(FEATURE_NAMES)
         or any(key not in payload for key in _CHECKSUM_KEYS)
@@ -208,10 +227,10 @@ def _verified_window_for_capture(
     """Re-read the fitted window and require the capture history to be that cohort.
 
     Binding is checked before the schedule read. A standings game written after
-    that check must not enter a W3STD capture. Later-season finals stay outside
+    that check must not enter a windowed capture. Later-season finals stay outside
     this check and are still admitted by the history filter.
     """
-    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    regime = fit_regime_for_version(candidate.get("model_artifact_version"))
     if regime is None:
         return None
     from v17.nba_team_event_certification_replay import (
@@ -230,7 +249,7 @@ def _verified_window_for_capture(
             "CANDIDATE_CORPUS_GAME_ROW_INVALID", "MODEL_INPUTS_INSUFFICIENT"
         ) from exc
     expected = str(candidate.get("training_dataset_hash") or "").strip().lower()
-    if not expected or fit_window_dataset_sha256(games) != expected:
+    if not expected or fit_window_dataset_sha256(games, regime) != expected:
         raise NBACandidateForwardShadowError(
             "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
         )
@@ -384,7 +403,7 @@ def build_capture_rows(
     if not events:
         return [], {}
     known = [game for game, stored in settled if stored <= knowledge_cutoff]
-    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    regime = fit_regime_for_version(candidate.get("model_artifact_version"))
     if regime is None:
         known = list(known)
     else:
@@ -412,7 +431,7 @@ def build_capture_rows(
             for g in known if g.game_date < event["event_game_date"] and teams & {g.home_team_id, g.away_team_id}
         )
         try:
-            values = current_feature_values(known, event["home_team_id"], event["away_team_id"], event["event_game_date"])
+            values = _event_feature_values(known, event, regime)
         except Exception:  # noqa: BLE001 - tied/invalid settled history
             values = None
         if values is None:
@@ -434,7 +453,7 @@ def build_capture_rows(
             "candidate_capability_status": candidate["capability_status"],
             "raw_home_win_probability": raw,
             "home_win_probability": p,
-            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_version": fit_feature_schema_version(regime),
             "features": features,
             "feature_payload_sha256": _sha256({
                 "id": event["official_event_id"], "home": event["home_team_id"],

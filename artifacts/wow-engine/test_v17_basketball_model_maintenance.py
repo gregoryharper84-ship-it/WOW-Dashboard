@@ -65,7 +65,7 @@ def _patch_fake_training_identity(monkeypatch, pipeline):
     monkeypatch.setattr(
         pipeline,
         "_training_dataset_identity",
-        lambda sport, games, features, *, provenance_complete: {
+        lambda sport, games, features, *, provenance_complete, fit_regime: {
             "training_dataset_hash": "7" * 64 if provenance_complete else None,
             "training_dataset_hash_scope": pipeline.TRAINING_DATASET_HASH_SCOPE,
             "training_event_ids_sha256": "6" * 64,
@@ -77,7 +77,7 @@ def _patch_fake_training_identity(monkeypatch, pipeline):
     monkeypatch.setattr(
         pipeline,
         "_training_code_identity",
-        lambda: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
+        lambda _regime: ("8" * 64, [{"path": "test-fixture.py", "sha256": "9" * 64}]),
     )
 
 
@@ -688,11 +688,11 @@ def test_failed_calibration_builder_persists_typed_nonpromotable_shadow(monkeypa
             metrics=SimpleNamespace(brier=0.24, log_loss=0.65, ece=0.05, calibration_bias=0.01),
         )
         monkeypatch.setattr(pipeline, "load_games", lambda *_args: [object()])
-        monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_args: [object()])
+        monkeypatch.setattr(pipeline, "build_fit_features", lambda *_args: [object()])
         monkeypatch.setattr(
             pipeline,
             "train_specialist",
-            lambda _features, sport_name, *, model_artifact_version: _fake_basketball_artifact(
+            lambda _features, sport_name, *, model_artifact_version, feature_schema_version: _fake_basketball_artifact(
                 pipeline, sport_name, model_artifact_version
             ),
         )
@@ -1339,11 +1339,11 @@ def _run_fit_with_registration(monkeypatch, sport, registered, *, read_error=Fal
         metrics=SimpleNamespace(brier=0.24, log_loss=0.65, ece=0.05, calibration_bias=0.01),
     )
     monkeypatch.setattr(pipeline, "load_games", lambda *_args: [object()])
-    monkeypatch.setattr(pipeline, "build_pregame_features", lambda *_args: [object()])
+    monkeypatch.setattr(pipeline, "build_fit_features", lambda *_args: [object()])
     monkeypatch.setattr(
         pipeline,
         "train_specialist",
-        lambda _features, requested_sport, *, model_artifact_version: _fake_basketball_artifact(
+        lambda _features, requested_sport, *, model_artifact_version, feature_schema_version: _fake_basketball_artifact(
             pipeline, requested_sport, model_artifact_version
         ),
     )
