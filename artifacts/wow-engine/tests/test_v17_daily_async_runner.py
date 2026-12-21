@@ -186,6 +186,10 @@ def test_scoped_worker_migration_routes_legacy_workers_away_from_scoped_rows():
     assert "worker_contract = 'prop_scope_v1'" in normalized
     assert "claimed_worker_contract = worker_contract" in normalized
     assert "claimed_worker_sha = worker_sha" in normalized
+    assert "scoped_child_claim_verified" in normalized
+    assert "legacy_unscoped_continuity_verified" in normalized
+    assert "last_error_code = 'owner_legacy_continuity_canary'" in normalized
+    assert "run_status = 'completed'" in normalized
     assert "wow_v17_daily_scope_worker_contract_ready" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer)" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer,text)" in normalized
