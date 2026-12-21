@@ -84,3 +84,15 @@ def test_propsmadness_unsupported_sport_remains_held_outside_pm_slips():
     result = build_model_slip_proposals([unsupported, candidate(2)], run_id="run-unsupported")
     assert result["slips"] == []
     assert any("PROPSMADNESS_UNSUPPORTED_SPORT" in item["reasons"] for item in result["held"])
+
+
+def test_malformed_candidate_rows_and_invalid_first_duplicate_are_held():
+    invalid_first = candidate(77)
+    invalid_first["calibrated_lower_bound"] = None
+    valid_duplicate = candidate(77)
+    result = build_model_slip_proposals([None, invalid_first, valid_duplicate, candidate(78)], run_id="run-duplicate-order")
+    assert any("CANDIDATE_ROW_INVALID" in item["reasons"] for item in result["held"])
+    assert any("CALIBRATED_LOWER_BOUND_MISSING" in item["reasons"] for item in result["held"])
+    assert any("DUPLICATE_CANDIDATE_ID" in item["reasons"] for item in result["held"])
+    assert all(leg["candidate_id"] != "c77" for slip in result["slips"] for leg in slip["legs"])
+    assert result["can_execute"] is False
