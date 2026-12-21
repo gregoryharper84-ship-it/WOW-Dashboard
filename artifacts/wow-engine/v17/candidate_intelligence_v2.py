@@ -87,15 +87,17 @@ def summarize_distribution(
 
     def summarize(sample: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         values = [float(row["value"]) for row in sample]
-        wins = losses = pushes = 0
+        wins = losses = pushes = unresolved_ties = 0
         for value in values:
-            if value == threshold and tie_rule in {"PUSH", "WIN", "LOSS"}:
+            if value == threshold:
                 if tie_rule == "PUSH":
                     pushes += 1
                 elif tie_rule == "WIN":
                     wins += 1
-                else:
+                elif tie_rule == "LOSS":
                     losses += 1
+                else:
+                    unresolved_ties += 1
             elif (value > threshold if side == "MORE" else value < threshold):
                 wins += 1
             else:
@@ -104,7 +106,7 @@ def summarize_distribution(
         interval = _wilson_interval(wins, decided)
         ordered = sorted(values)
         return {
-            "games": len(values), "wins": wins, "losses": losses, "pushes": pushes,
+            "games": len(values), "wins": wins, "losses": losses, "pushes": pushes, "unresolved_ties": unresolved_ties,
             "decided": decided, "mean": mean(values), "median": median(values),
             "population_stddev": pstdev(values) if len(values) > 1 else 0.0,
             "minimum": min(values), "maximum": max(values),
@@ -132,21 +134,24 @@ def analyze_opportunity_stability(
     minimum_observations: int = 5,
 ) -> dict[str, Any]:
     """Describe workload consistency from verified pregame role observations."""
-    values: list[float] = []
-    role_changes = 0
-    previous_role: str | None = None
+    eligible: list[dict[str, Any]] = []
+    seen_games: set[str] = set()
     for row in observations:
         if not isinstance(row, Mapping) or row.get("source_verified") is not True or row.get("pregame_observed") is not True:
             continue
+        game_id = str(row.get("game_id") or "").strip()
+        observed_at = str(row.get("observed_at") or "").strip()
         value = _finite_number(row.get(workload_field))
-        if value is None or value < 0:
+        if not game_id or game_id in seen_games or not observed_at or value is None or value < 0:
             continue
-        role = str(row.get("role") or "").strip()
-        if previous_role is not None and role and role != previous_role:
-            role_changes += 1
-        if role:
-            previous_role = role
-        values.append(value)
+        seen_games.add(game_id)
+        eligible.append({"game_id": game_id, "observed_at": observed_at, "value": value, "role": str(row.get("role") or "").strip()})
+    eligible.sort(key=lambda row: row["observed_at"])
+    values = [row["value"] for row in eligible]
+    role_changes = sum(
+        1 for previous, current in zip(eligible, eligible[1:])
+        if previous["role"] and current["role"] and previous["role"] != current["role"]
+    )
     if len(values) < minimum_observations:
         return {"state": "HELD", "reason": "OPPORTUNITY_SAMPLE_INSUFFICIENT", "observations": len(values), "can_execute": False}
     avg = mean(values)
@@ -215,6 +220,7 @@ def compare_line_snapshots(
 def score_candidate_research_priority(
     *, calibrated_probability: Any, calibrated_lower_bound: Any,
     component_scores: Mapping[str, Any],
+    component_evidence: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Calculate a research-priority score, never a sporting probability."""
     probability = _finite_number(calibrated_probability)
@@ -226,8 +232,19 @@ def score_candidate_research_priority(
     invalid = [key for key in RESEARCH_WEIGHTS if key != "fitted_probability" and (
         _finite_number(component_scores.get(key)) is not None and not 0 <= float(component_scores[key]) <= 100
     )]
-    if missing or invalid:
-        return {"state": "HELD", "missing_components": missing, "invalid_components": invalid, "can_execute": False}
+    evidence_missing = [
+        key for key in RESEARCH_WEIGHTS if key != "fitted_probability"
+        and _finite_number(component_scores.get(key)) is not None
+        and (
+            not isinstance(component_evidence.get(key), Mapping)
+            or component_evidence[key].get("source_verified") is not True
+            or not str(component_evidence[key].get("source_ref") or "").strip()
+            or not str(component_evidence[key].get("observed_at") or "").strip()
+        )
+    ]
+    if missing or invalid or evidence_missing:
+        return {"state": "HELD", "missing_components": missing, "invalid_components": invalid,
+                "evidence_missing": evidence_missing, "can_execute": False}
     active_weights = dict(RESEARCH_WEIGHTS)
     if _finite_number(component_scores.get("head_to_head")) is None:
         active_weights.pop("head_to_head")
