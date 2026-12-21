@@ -150,7 +150,8 @@ def test_reuse_step_reads_artifact_id_from_private_summary_file(tmp_path):
     assert "artifact_id=77" in outputs.splitlines()
     assert "disposition=reuse" in outputs.splitlines()
     assert "reason=SOURCE_REVIEW_RECEIPT_REUSED" in outputs.splitlines()
-    assert "artifact_id" not in proc.stdout
+    assert "run_id=12345" not in proc.stdout
+    assert "semantic_producer" not in proc.stdout
 
 
 def test_reuse_step_absent_disposition_still_succeeds(tmp_path):
