@@ -1,0 +1,51 @@
+{
+ "base": {
+  "accuracy": 0.6628,
+  "bias_home": 0.0232,
+  "brier": 0.211,
+  "favorite_60_69": {
+   "confidence": 0.6484,
+   "n": 317,
+   "win_rate": 0.6656
+  },
+  "favorite_ece": 0.0163,
+  "log_loss": 0.60875,
+  "n": 937
+ },
+ "can_execute": false,
+ "chosen_families": [
+  "EFF",
+  "REC",
+  "ELO"
+ ],
+ "family_log_loss": {
+  "EFF": 0.60814,
+  "ELO": 0.60808,
+  "OPP": 0.61037,
+  "REC": 0.60821,
+  "SCHED": 0.61494,
+  "SPLIT": 0.60918
+ },
+ "inputs_sha256": {
+  "stored_games.csv": "154073328b2b53b48d6a4e9c25e288cea585670ea8245896b702d0833ab7a135",
+  "team_box_2024.csv": "cdfcb44c26db3cd0431764c051e5e2badd6d94b73569a37146edc15d2ed42845",
+  "team_box_2025.csv": "b743e0ec639e9312764c463798008e8b7b913cc2a356b02eb12af90435222119",
+  "team_box_2026.csv": "a4c79702a01a13d5755092a3167300259e48111ddce65a1e9c79e9b836eb138d",
+  "team_box_2027.csv": "2d0a1c5db7c36ed90c1bf8e7251c869c8f0c25f8f0bd68e31a6088adee616f8e"
+ },
+ "recency": [
+  "roll",
+  10
+ ],
+ "recency_grid_log_loss": {
+  "ew10": 0.6107,
+  "ew15": 0.6111,
+  "ew30": 0.61169,
+  "ew5": 0.61093,
+  "roll10": 0.60821,
+  "roll15": 0.62847,
+  "roll30": 0.61151,
+  "roll5": 0.61456
+ },
+ "season": 2025
+}
