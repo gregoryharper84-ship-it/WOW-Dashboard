@@ -275,6 +275,14 @@ def train_binary_challenger(client: Any, *, sport: str, league: str, events: Seq
 
     rows,metadata,names=build_dynamic_binary_rows(events,expected_season_games=expected_season_games)
     family=f"{sport}_DYNAMIC_TEAM_STATE_LOGIT_V2"; schema=f"{sport}_DYNAMIC_TEAM_STATE_FEATURES_V2"
+    # Hash-only NCAAB refreshes keep the persisted ledger row. Fit and register
+    # that same persisted provenance so replay dataset hashes still match.
+    if sport.upper() == "NCAAB" and family == "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2":
+        from v17.ncaab_training_row_identity import canonicalize_fit_rows_to_persisted_ledger
+        existing = _existing_family_rows(client, sport=sport, schema=schema, model_family=family)
+        rows, metadata = canonicalize_fit_rows_to_persisted_ledger(
+            existing, rows, metadata, sport=sport, league=league, schema=schema, model_family=family,
+        )
     # NCAAF spread serving consumes these prior-only rows independently of the
     # moneyline candidate fit. A failed candidate fit must not strand the
     # persisted spread feature ledger behind newly settled eligible games.

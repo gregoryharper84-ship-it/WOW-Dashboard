@@ -105,9 +105,19 @@ def classify_event_versions(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]
     for (_family, _event_id), versions in grouped.items():
         versions.sort(key=lambda row: _iso(row.get("created_at") or row.get("event_start_time")))
         identities = [fitted_identity(row) for row in versions]
-        if len({(item["home_prior_event_ids"], item["away_prior_event_ids"], tuple(sorted(item["features"]))) for item in identities}) > 1:
+        fitted_versions = {
+            (
+                item["home_prior_event_ids"],
+                item["away_prior_event_ids"],
+                tuple(sorted((str(name), item["features"][name]) for name in item["features"])),
+                tuple(sorted((str(name), item["outcome_json"][name]) for name in item["outcome_json"])),
+            )
+            for item in identities
+        }
+        if len(fitted_versions) > 1:
             # Distinct fitted identities on one event/family are a new version,
-            # not a home-row plus away-row split.
+            # not a home-row plus away-row split. Feature values and outcomes
+            # are part of that identity; matching names alone are not enough.
             feature_changing_versions += 1
         home_keys = [key for key in (versions[0].get("features") or {}) if str(key).startswith("home_")]
         away_keys = [key for key in (versions[0].get("features") or {}) if str(key).startswith("away_")]
@@ -153,10 +163,7 @@ def assert_prior_events_precede_target(
             raise NCAABTrainingRowIdentityError("NCAAB_PRIOR_EVENT_NOT_CHRONOLOGICAL", prior_id)
 
 
-def payloads_excluding_identical_refreshes(
-    existing_rows: Iterable[Mapping[str, Any]],
-    incoming_rows: Iterable[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+def _latest_by_event(existing_rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str, str], dict[str, Any]]:
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for raw in existing_rows:
         row = dict(raw)
@@ -170,6 +177,18 @@ def payloads_excluding_identical_refreshes(
             previous.get("created_at") or "1970-01-01T00:00:00+00:00"
         ):
             latest[key] = row
+    return latest
+
+
+def _same_fitted_identity(existing: Mapping[str, Any], incoming: Mapping[str, Any]) -> bool:
+    return fitted_identity(existing) == fitted_identity(incoming) or is_identical_source_refresh(existing, incoming)
+
+
+def payloads_excluding_identical_refreshes(
+    existing_rows: Iterable[Mapping[str, Any]],
+    incoming_rows: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    latest = _latest_by_event(existing_rows)
     kept: list[dict[str, Any]] = []
     for raw in incoming_rows:
         row = dict(raw)
@@ -179,12 +198,60 @@ def payloads_excluding_identical_refreshes(
             str(row.get("official_event_id") or ""),
         )
         previous = latest.get(key)
-        if previous is not None and (
-            fitted_identity(previous) == fitted_identity(row) or is_identical_source_refresh(previous, row)
-        ):
+        if previous is not None and _same_fitted_identity(previous, row):
             continue
         kept.append(row)
     return kept
+
+
+def canonicalize_fit_rows_to_persisted_ledger(
+    existing_rows: Iterable[Mapping[str, Any]],
+    rows: Iterable[Any],
+    metadata: Iterable[Mapping[str, Any]],
+    *,
+    sport: str,
+    league: str,
+    schema: str,
+    model_family: str,
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Bind fit provenance to the ledger version replay will read.
+
+    A hash-only SportsDataverse refresh must not change ``source_manifest_sha256``
+    on the in-memory rows used to fit a candidate when persistence keeps the
+    already-stored identical row. Replay hashes the persisted ledger.
+    """
+    from dataclasses import replace
+
+    latest = _latest_by_event(existing_rows)
+    canonical_rows: list[Any] = []
+    canonical_metadata: list[dict[str, Any]] = []
+    for row, meta in zip(rows, metadata):
+        payload = {
+            "sport": sport,
+            "league": league,
+            "model_family": model_family,
+            "feature_schema_version": schema,
+            "official_event_id": row.event_id,
+            "event_start_time": row.event_start_time,
+            "feature_as_of": row.feature_as_of,
+            "features": dict(row.features),
+            "outcome_json": {"home_win": bool(row.positive_outcome)},
+            "source_manifest": dict(meta.get("source_manifest") or {}),
+            "source_manifest_sha256": row.source_manifest_sha256,
+            "market_features_used": False,
+            "can_execute": False,
+        }
+        key = (model_family, schema, str(row.event_id))
+        previous = latest.get(key)
+        updated_meta = dict(meta)
+        if previous is not None and _same_fitted_identity(previous, payload):
+            persisted_hash = str(previous.get("source_manifest_sha256") or "").strip().lower()
+            row = replace(row, source_manifest_sha256=persisted_hash)
+            if isinstance(previous.get("source_manifest"), Mapping):
+                updated_meta["source_manifest"] = dict(previous["source_manifest"])
+        canonical_rows.append(row)
+        canonical_metadata.append(updated_meta)
+    return canonical_rows, canonical_metadata
 
 
 __all__ = [
@@ -196,6 +263,7 @@ __all__ = [
     "RESULT_FORM_FAMILY",
     "RESULT_FORM_SCHEMA",
     "assert_prior_events_precede_target",
+    "canonicalize_fit_rows_to_persisted_ledger",
     "classify_event_versions",
     "fitted_identity",
     "is_identical_source_refresh",

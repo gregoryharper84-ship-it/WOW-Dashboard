@@ -11,6 +11,7 @@ from v17.ncaab_training_row_identity import (
     RESULT_FORM_FAMILY,
     NCAABTrainingRowIdentityError,
     assert_prior_events_precede_target,
+    canonicalize_fit_rows_to_persisted_ledger,
     classify_event_versions,
     is_identical_source_refresh,
     payloads_excluding_identical_refreshes,
@@ -121,6 +122,21 @@ def test_dynamic_family_is_classified_separately_and_never_dropped():
     assert len(kept_changed) == 1
 
 
+def test_feature_value_change_is_classified_as_a_new_fitted_version():
+    first = _dynamic_row(created_at="2026-09-17T21:51:24+00:00", source_sha="a" * 64, manifest_sha="e" * 64)
+    first["features"] = dict(first["features"])
+    first["features"]["home_win_rate_l5"] = 0.8
+    second = deepcopy(first)
+    second["created_at"] = "2026-12-12T07:19:06+00:00"
+    second["features"] = dict(second["features"])
+    second["features"]["home_win_rate_l5"] = 0.4
+    second["source_manifest_sha256"] = "f" * 64
+    report = classify_event_versions([first, second])
+    assert report["feature_changing_version_groups"] == 1
+    assert report["identical_duplicate_pairs"] == 0
+    assert report["dynamic_family_preserved"] is True
+
+
 def test_result_form_prior_event_ids_must_precede_target_kickoff():
     row = _result_form_row(created_at="2026-10-09T21:35:47+00:00", source_sha="a" * 64, manifest_sha="b" * 64)
     starts = {
@@ -220,3 +236,189 @@ def test_ncaab_dynamic_persist_skips_identical_source_refresh_and_keeps_family()
     )
     assert db.upserts == []
     assert all(item["model_family"] == DYNAMIC_FAMILY for item in db.rows)
+
+
+class _TrainQuery:
+    def __init__(self, db, table):
+        self.db = db
+        self.table = table
+        self.filters = {}
+        self.payload = None
+        self.bounds = None
+
+    def select(self, *_a, **_k):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def order(self, *_a, **_k):
+        return self
+
+    def range(self, start, end):
+        self.bounds = (start, end)
+        return self
+
+    def limit(self, n):
+        self.bounds = (0, n - 1)
+        return self
+
+    def upsert(self, payload, **_k):
+        rows = payload if isinstance(payload, list) else [payload]
+        self.payload = [dict(row) for row in rows]
+        return self
+
+    def execute(self):
+        from types import SimpleNamespace
+        if self.payload is not None:
+            if self.table == "wow_d1_training_rows":
+                self.db.upserts.extend(self.payload)
+                self.db.rows.extend(self.payload)
+            else:
+                self.db.candidates.extend(self.payload)
+            return SimpleNamespace(data=self.payload)
+        source = self.db.rows if self.table == "wow_d1_training_rows" else self.db.candidates
+        rows = [row for row in source if all(row.get(k) == v for k, v in self.filters.items())]
+        if self.bounds:
+            rows = rows[self.bounds[0]: self.bounds[1] + 1]
+        return SimpleNamespace(data=rows)
+
+
+class _TrainDB:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.upserts = []
+        self.candidates = []
+
+    def table(self, name):
+        assert name in {"wow_d1_training_rows", "wow_d1_candidate_artifacts"}
+        return _TrainQuery(self, name)
+
+
+def _ncaab_events(source_tag: str, n: int = 90):
+    from datetime import datetime, timedelta, timezone
+    base = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    teams = [f"T{i}" for i in range(10)]
+    rows = []
+    for i in range(n):
+        home = teams[i % 10]
+        away = teams[(i * 3 + 1) % 10]
+        if home == away:
+            away = teams[(teams.index(home) + 1) % 10]
+        hs = 100 + (i % 11)
+        aws = 96 + ((i * 7) % 13)
+        rows.append({
+            "event_id": f"NCAAB:E{i}",
+            "event_start_time": (base + timedelta(days=i)).isoformat(),
+            "season": 2025 if i < 45 else 2026,
+            "home_team": home,
+            "away_team": away,
+            "home_score": hs,
+            "away_score": aws,
+            "home_process_margin": (hs - aws) * 0.7,
+            "away_process_margin": (aws - hs) * 0.7,
+            "source_manifest": {"source": "TEST_PRIOR_ONLY", "sha256": source_tag},
+        })
+    return rows
+
+
+def test_hash_only_ncaab_refresh_fits_the_persisted_ledger_identity(monkeypatch):
+    from types import SimpleNamespace
+    from v17 import binary_candidate_lifecycle as lifecycle
+
+    original_events = _ncaab_events("a" * 64)
+    persisted_rows, persisted_meta, names = training.build_dynamic_binary_rows(
+        original_events, expected_season_games=31,
+    )
+    ledger = []
+    for row, meta in zip(persisted_rows, persisted_meta):
+        ledger.append({
+            "created_at": "2026-09-17T21:51:24+00:00",
+            "sport": "NCAAB",
+            "league": "NCAAB",
+            "model_family": DYNAMIC_FAMILY,
+            "feature_schema_version": "NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V2",
+            "official_event_id": row.event_id,
+            "event_start_time": row.event_start_time,
+            "feature_as_of": row.feature_as_of,
+            "features": dict(row.features),
+            "outcome_json": {"home_win": bool(row.positive_outcome)},
+            "source_manifest": dict(meta["source_manifest"]),
+            "source_manifest_sha256": row.source_manifest_sha256,
+            "market_features_used": False,
+            "can_execute": False,
+        })
+    refreshed_events = _ncaab_events("c" * 64)
+    incoming_rows, incoming_meta, _ = training.build_dynamic_binary_rows(
+        refreshed_events, expected_season_games=31,
+    )
+    assert [row.source_manifest_sha256 for row in incoming_rows] != [
+        row.source_manifest_sha256 for row in persisted_rows
+    ]
+    canonical_rows, _ = canonicalize_fit_rows_to_persisted_ledger(
+        ledger,
+        incoming_rows,
+        incoming_meta,
+        sport="NCAAB",
+        league="NCAAB",
+        schema="NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V2",
+        model_family=DYNAMIC_FAMILY,
+    )
+    assert [row.source_manifest_sha256 for row in canonical_rows] == [
+        row.source_manifest_sha256 for row in persisted_rows
+    ]
+
+    captured = []
+
+    def fitted(rows, *, model_family, feature_names, min_rows):
+        captured.append(list(rows))
+        return SimpleNamespace(
+            artifact_payload={"candidate_only": True},
+            dataset_hash=lifecycle._dataset_hash(rows, tuple(feature_names), model_family),
+            calibrator_payload={"method": "TEST"},
+            metrics=lifecycle.BinaryCandidateMetrics(
+                train_n=len(rows),
+                calibration_n=1,
+                test_n=1,
+                raw_brier=0.21,
+                calibrated_brier=0.20,
+                baseline_brier=0.25,
+                raw_log_loss=0.61,
+                calibrated_log_loss=0.60,
+                baseline_log_loss=0.69,
+                ece=0.03,
+            ),
+            research_screen_pass=True,
+        )
+
+    monkeypatch.setattr(lifecycle, "train_binary_candidate", fitted)
+    db = _TrainDB(ledger)
+    training.train_binary_challenger(
+        db,
+        sport="NCAAB",
+        league="NCAAB",
+        events=refreshed_events,
+        expected_season_games=31,
+        training_code_sha="a" * 40,
+        min_rows=1,
+    )
+    assert captured
+    fit_hash = lifecycle._dataset_hash(captured[0], names, DYNAMIC_FAMILY)
+    replay_rows = [
+        BinaryTrainingRow(
+            row.event_id,
+            row.event_start_time,
+            row.feature_as_of,
+            row.positive_outcome,
+            dict(row.features),
+            row.source_manifest_sha256,
+        )
+        for row in persisted_rows
+    ]
+    replay_hash = lifecycle._dataset_hash(replay_rows, names, DYNAMIC_FAMILY)
+    assert fit_hash == replay_hash
+    assert db.upserts == []
+    assert db.candidates
+    assert db.candidates[0]["training_dataset_hash"] == replay_hash
+    assert db.candidates[0]["can_execute"] is False
