@@ -1182,6 +1182,28 @@ def _nov29_nfl_context(stat="RECEIVING_YARDS", side="OVER"):
         weather_scenario_source_id="synthetic-weather",
     )
     row["nfl_opportunity_downside_evidence"] = context
+    row["nfl_opportunity_intelligence"] = dict(
+        official_event_id="nfl-game", official_player_id="NFL-PLAYER",
+        stat_type=stat, side=side, market_period="FULL_GAME",
+        settlement_basis="INCL_OT", exact_line=29.5, player_team_id="HOME",
+        observed_at_utc="2026-11-19T23:56:00Z",
+        source_receipt_id="synthetic-opportunity-intelligence",
+        role_trend="EMERGING", role_trend_source_id="synthetic-role-trend",
+        opportunity_distribution={"p10": 3, "p50": 6, "p90": 10},
+        opportunity_distribution_source_id="synthetic-opportunity-distribution",
+        recent_opportunity_per_game=7.0, baseline_opportunity_per_game=5.0,
+        trend_comparison_source_id="synthetic-trend-comparison",
+        competing_workload_source_id="synthetic-competing-workload",
+        matchup_scheme_source_id="synthetic-matchup-scheme",
+        matchup_dimension="coverage-versus-slot-receiver",
+        current_market_line=29.5,
+        current_market_line_observed_at_utc="2026-11-19T23:57:00Z",
+        current_market_line_source_id="synthetic-current-line",
+        downside_distribution={"p10": 8, "p50": 24, "p90": 48},
+        downside_distribution_source_id="synthetic-downside",
+        independent_projection_median=34.0,
+        independent_projection_source_id="synthetic-projection",
+    )
     return row
 
 
@@ -1586,3 +1608,40 @@ def test_nfl_first_half_parent_envelope_must_bind_exact_player_and_market():
     row["nfl_opportunity_downside_evidence"]["official_player_id"] = "WRONG-PLAYER"
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+@pytest.mark.parametrize("field,blocker", [
+    ("role_trend_source_id", "NFL_ROLE_TREND_UNVERIFIED"),
+    ("opportunity_distribution_source_id", "NFL_OPPORTUNITY_DISTRIBUTION_UNVERIFIED"),
+    ("trend_comparison_source_id", "NFL_OPPORTUNITY_TREND_COMPARISON_UNVERIFIED"),
+    ("competing_workload_source_id", "NFL_COMPETING_WORKLOAD_UNVERIFIED"),
+    ("matchup_scheme_source_id", "NFL_MATCHUP_SCHEME_EVIDENCE_UNVERIFIED"),
+    ("current_market_line_source_id", "NFL_MARKET_LINE_SNAPSHOT_UNVERIFIED"),
+    ("downside_distribution_source_id", "NFL_DOWNSIDE_DISTRIBUTION_UNVERIFIED"),
+    ("independent_projection_source_id", "NFL_INDEPENDENT_PROJECTION_CONTEXT_UNVERIFIED"),
+])
+def test_strong_nfl_props_require_opportunity_first_evidence(field, blocker):
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_intelligence"].pop(field)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert blocker in out["cards"][0]["legs"][0]["blockers"]
+    assert out["can_execute"] is False
+
+
+def test_strong_nfl_opportunity_intelligence_binds_exact_line_and_identity():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_intelligence"]["exact_line"] = 30.5
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_OPPORTUNITY_INTELLIGENCE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_strong_nfl_opportunity_intelligence_rejects_unordered_downside_quantiles():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_intelligence"]["downside_distribution"] = {
+        "p10": 30, "p50": 20, "p90": 50,
+    }
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_DOWNSIDE_DISTRIBUTION_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
