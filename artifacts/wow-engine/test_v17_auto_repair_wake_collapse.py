@@ -79,3 +79,15 @@ def test_schedule_backstop_remains():
     assert set(on["workflow_run"]["workflows"]) == {
         "wow-v17-independent-qa-check", "wow-v17-release-authority-check",
     }
+
+
+def test_blocked_pull_request_target_is_replaced_with_main_push():
+    text, wf = _load()
+    on = wf.get("on") or wf.get(True)
+    assert "pull_request_target" not in text
+    assert on["push"] == {"branches": ["main"]}
+    discover_if = " ".join(wf["jobs"]["discover"]["if"].split())
+    preflight_if = " ".join(wf["jobs"]["adoption-readonly-preflight"]["if"].split())
+    assert "github.event_name != 'push'" in discover_if
+    assert "github.event_name != 'push'" not in preflight_if
+    assert wf["jobs"]["adoption-readonly-preflight"]["steps"][0]["with"]["ref"] == "main"

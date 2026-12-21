@@ -163,9 +163,12 @@ jobs:
           gh issue list \
             --repo "$GITHUB_REPOSITORY" \
             --state open \
-            --limit 200 \
-            --json number,title,body,state,updatedAt \
+            --limit 1000 \
+            --json number,title,body,state,updatedAt,labels \
             > "$RUNNER_TEMP/wow-open-issues.json"
+          jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-open-issues.json" > /dev/null || {
+            echo "::error::OPEN_ISSUE_INVENTORY_TRUNCATED"; exit 1;
+          }
           python artifacts/wow-engine/v17/engineering_dispatch_queue.py build \
             --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
             --issues "$RUNNER_TEMP/wow-open-issues.json" \
@@ -174,6 +177,13 @@ jobs:
           if [ -n "${TARGET_INCIDENT:-}" ]; then
             record=$(jq -c --arg id "$TARGET_INCIDENT" '[.records[] | select(.incident_id == $id)] | first // empty' "$RUNNER_TEMP/wow-dispatch-queue.json")
             [ -n "$record" ] || { echo "TARGET_INCIDENT_NOT_ACTIONABLE:$TARGET_INCIDENT" >&2; exit 1; }
+            python artifacts/wow-engine/v17/engineering_dispatch_queue.py check-hold \
+              --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
+              --queue "$RUNNER_TEMP/wow-dispatch-queue.json" \
+              --incident "$TARGET_INCIDENT" > /dev/null || {
+              echo "::error::TARGET_INCIDENT_AUTOMATION_HOLD:$TARGET_INCIDENT"
+              exit 1
+            }
             severity=$(jq -r '.severity' <<<"$record")
             lane=$(jq -r '.execution_lane' <<<"$record")
             lease_group=$(jq -r '.lease_group' <<<"$record")
@@ -1347,6 +1357,7 @@ jobs:
             ${{ runner.temp }}/wow-engineering-governance-receipt.sha256
 
       - name: Open governed engineering PR
+        id: pr_delivery
         if: steps.impl.outputs.changed == 'true' && steps.repair_target.outputs.bound != 'true'
         shell: bash
         env:
@@ -1432,6 +1443,7 @@ jobs:
           LEASE_EXPIRES_AT: ${{ steps.safety.outputs.expires_at }}
           WORKER_MODE: ${{ steps.safety.outputs.worker_mode }}
           JOB_STATUS: ${{ job.status }}
+          PR_OUTCOME: ${{ steps.pr_delivery.outcome }}
           LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
           INFERENCE_MODE: ${{ steps.provider_admission.outputs.mode }}
         run: |
@@ -1455,6 +1467,15 @@ jobs:
             WORKER_MODE=SAFE_HOLD
             LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             LEASE_STATE=RELEASED_ON_SURVIVAL
+          fi
+          # Lifecycle finalization: a delivered governed PR releases the source
+          # writer immediately instead of holding RUNNING until lease expiry.
+          if [ "$JOB_STATUS" = "success" ] \
+              && [ "${LEAD_ACTION:-}" = "REPAIR" ] \
+              && [ "${PR_OUTCOME:-}" = "success" ]; then
+            WORKER_MODE=SAFE_HOLD
+            LEASE_EXPIRES_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            LEASE_STATE=RELEASED_ON_DELIVERY
           fi
           receipt="$RUNNER_TEMP/wow-dual-stream-receipt.json"
           jq -n \

@@ -76,6 +76,7 @@ class CapabilityProbe:
     scorer_resolvable: bool
     model_artifact_loader: str | None
     notes: str
+    artifact_presence_policy: str = "STATIC_MODULE"
     can_execute: bool = False
 
     def as_dict(self) -> dict[str, Any]:
@@ -87,6 +88,7 @@ class CapabilityProbe:
             "adapter_importable": self.adapter_importable,
             "scorer_resolvable": self.scorer_resolvable,
             "model_artifact_loader": self.model_artifact_loader,
+            "artifact_presence_policy": self.artifact_presence_policy,
             "notes": self.notes,
             "can_execute": False,
         }
@@ -120,6 +122,31 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
             "Champion promotion remains a runtime/database condition."
         ),
     },
+    # NCAAF's fitted implementation is declared, but its serving artifact is
+    # resolved only through the governed registry RPC at runtime. A provider
+    # module is not a promoted artifact, so health keeps model_artifact_present
+    # false until that live resolver proves one.
+    "NCAAF": {
+        "fitted_module": "ncaaf_fitted_provider",
+        "adapter_module": "v17.team_event_bridge_runtime",
+        "scorer_symbol": "score_ncaaf_team_event_request",
+        "model_artifact_loader": "ncaaf_fitted_provider:resolve_certified_artifact",
+        "artifact_presence_policy": "RUNTIME_PROBE_REQUIRED",
+        "notes": (
+            "ncaaf_fitted_provider and ncaaf_logistic_adapter are present; the registered "
+            "bridge scores only a server-owned snapshot through the governed registry and "
+            "active static calibrator, failing closed when no certified artifact exists."
+        ),
+    },
+    "NCAAB": {
+        "adapter_module": "v17.team_event_bridge_runtime",
+        "scorer_symbol": "score_ncaab_team_event_request",
+        "notes": (
+            "Registered NCAAB scorer validates server-owned pregame hydration and returns "
+            "MODEL_RESEARCH_ONLY_HOLD. The fitted SportsDataverse candidate is not a "
+            "promoted serving artifact, so no fitted-module presence is claimed."
+        ),
+    },
     # These implementations remain useful research/shadow scorers, but they are
     # deliberately not advertised as fitted production artifacts. Their fitted
     # candidate pipelines and certification work are tracked separately below.
@@ -132,11 +159,14 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
         ),
     },
     "NHL": {
+        "fitted_module": "v17.nhl_fitted_specialist",
         "adapter_module": "v17.multisport_team_event_bridges",
         "scorer_symbol": "score_nhl_team_event_request",
+        "model_artifact_loader": "v17.nhl_fitted_specialist:load_nhl_fitted_candidate",
+        "artifact_presence_policy": "RUNTIME_PROBE_REQUIRED",
         "notes": (
-            "Numerical NHL Elo/goalie/special-teams bridge is importable; fitted candidate "
-            "artifacts exist separately and require replay/promotion before publication."
+            "Fitted NHL specialist resolves a governed research candidate and a certified "
+            "serving artifact separately; candidate availability is not production certification."
         ),
     },
     "SOCCER": {
@@ -166,19 +196,9 @@ _DECLARED_CHAINS: dict[str, dict[str, Any]] = {
 }
 
 _KNOWN_PARTIAL_WORK: dict[str, str] = {
-    "NCAAF": (
-        "Fitted-artifact provider (ncaaf_fitted_provider), logistic model-family adapter, live "
-        "feature snapshots and static calibrator registry exist, but the team/event publication "
-        "bridge still lacks the complete failure-path/dynamic-bound/governor chain."
-    ),
     "NBA": (
         "NBA has an independent fitted basketball candidate/training/calibration pipeline and a "
         "certified-artifact RPC, but no complete current-pregame feature hydration + publication bridge."
-    ),
-    "NCAAB": (
-        "NCAAB has a fitted SportsDataverse prior-form logistic candidate with chronological "
-        "calibration/test partitions, but it remains immutable CANDIDATE evidence pending replay, "
-        "promotion, current-event feature hydration and a governed publication bridge."
     ),
     "PGA": "No calibrated field-distribution or head-to-head fitted model, adapter or scorer.",
     "BOXING": "No fitted fight-winner specialist, adapter or scorer in the repository.",
@@ -206,6 +226,7 @@ def _probe_chain(sport: str, chain: dict[str, Any]) -> CapabilityProbe:
         scorer_resolvable=scorer_resolvable,
         model_artifact_loader=chain.get("model_artifact_loader"),
         notes=str(chain.get("notes") or ""),
+        artifact_presence_policy=str(chain.get("artifact_presence_policy") or "STATIC_MODULE"),
     )
 
 

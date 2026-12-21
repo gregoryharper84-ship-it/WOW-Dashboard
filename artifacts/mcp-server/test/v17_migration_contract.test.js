@@ -6,6 +6,7 @@ import {
   CAN_EXECUTE,
   TERMINAL_AUTHORITY,
   V17_OPERATIONS,
+  V17_OWNER_SCORING_TOOLS,
   V17_TOOLS,
   V17_TOOL_NAMES,
   assertV17Contract,
@@ -16,7 +17,7 @@ import {
   errorPayload,
   invokeV17Operation,
 } from "../src/v17_backend.js";
-import { createV17McpServer } from "../src/v17_server.js";
+import { createV17McpServer, getV17VisibleTools } from "../src/v17_server.js";
 
 const EXPECTED_TOOLS = [
   "getWowV17BackendHealth",
@@ -257,4 +258,31 @@ test("error payload remains typed and non-executable", () => {
 test("MCP server factory loads using the installed protocol SDK", () => {
   const server = createV17McpServer({ backend: { backendKey: "test-only" } });
   assert.ok(server);
+});
+
+
+test("health-only candidate exposes the safe single-tool surface; normal production registry stays unchanged", () => {
+  assert.deepEqual(getV17VisibleTools({ healthOnly: true }).map((entry) => entry.name), ["getWowV17BackendHealth"]);
+  assert.equal(getV17VisibleTools({ healthOnly: true })[0].annotations.readOnlyHint, true);
+  assert.deepEqual(getV17VisibleTools().map((entry) => entry.name), EXPECTED_TOOLS);
+  const server = createV17McpServer({ healthOnly: true, backend: { backendKey: "test-only" } });
+  assert.ok(server);
+});
+
+test("stage 3 owner scoring surface is exact and reuses the governed operation scopes", () => {
+  assert.deepEqual(V17_OWNER_SCORING_TOOLS, [
+    "getWowV17BackendHealth",
+    "scoreWowPickRequest",
+    "lookupWowV17PredictionReceipts",
+  ]);
+  assert.deepEqual(
+    getV17VisibleTools({ allowedTools: V17_OWNER_SCORING_TOOLS }).map((entry) => entry.name),
+    V17_OWNER_SCORING_TOOLS,
+  );
+  assert.deepEqual([...new Set(V17_OWNER_SCORING_TOOLS.map((name) => V17_OPERATIONS[name].scope))].sort(), [
+    "wow.predictions.read",
+    "wow.predictions.score",
+    "wow.runtime.read",
+  ]);
+  assert.throws(() => getV17VisibleTools({ allowedTools: ["placeBet"] }), /MCP_VISIBLE_TOOL_UNKNOWN/);
 });

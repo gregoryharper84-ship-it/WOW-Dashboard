@@ -34,13 +34,17 @@ class ProviderWorkflowIdentityTests(unittest.TestCase):
                 "if [ \"$1\" = run ] && [ \"$2\" = list ]; then\n"
                 "  printf '[{\"databaseId\":901,\"conclusion\":\"%s\"}]\\n' \"$FAKE_SECONDARY\"\n"
                 "elif [ \"$1\" = api ] && case \"$2\" in *claude-engineering-worker.yml/runs?created=*) true;; *) false;; esac; then\n"
-                "  printf '{\"total_count\":0}\\n'\n"
+                "  printf '{\"total_count\":0,\"workflow_runs\":[]}\\n'\n"
                 "else printf 'fixture failed worker log\\n'; fi\n"
             )
             gh.chmod(0o755)
             python = bin_dir / "python"
             classification = json.dumps({"code":code, "failover_eligible":eligible})
-            python.write_text("#!/bin/sh\nprintf '%s\\n' '" + classification + "'\n")
+            python.write_text(
+                "#!/bin/sh\n"
+                "case \"$*\" in *engineering_provider_routing.py*) exec /usr/bin/python3 \"$@\" ;; esac\n"
+                "printf '%s\\n' '" + classification + "'\n"
+            )
             python.chmod(0o755)
             output = root / "outputs"
             output.touch()
@@ -213,6 +217,7 @@ class GeminiWorkerCompletionRouteTests(unittest.TestCase):
                 "title": "NCAAF restoration",
                 "body": "Issue content does not authorize routing.",
                 "state": issue_state,
+                "labels": [],
             }]
             selection = {
                 "status": "SELECTED",
@@ -305,7 +310,7 @@ class GeminiWorkerCompletionRouteTests(unittest.TestCase):
                 "    *\"/actions/artifacts/12635928678/zip\") "
                 "[ \"$FIXTURE_MISSING_ARTIFACT\" != true ] && cat \"$FIXTURE_ROOT/artifact.zip\" ;;\n"
                 "    *\"/actions/runs/40292121097\") cat \"$FIXTURE_ROOT/run.json\" ;;\n"
-                "    *\"claude-engineering-worker.yml/runs?created=\"*) printf '{\"total_count\":0}\\n' ;;\n"
+                "    *\"claude-engineering-worker.yml/runs?created=\"*) printf '{\"total_count\":0,\"workflow_runs\":[]}\\n' ;;\n"
                 "    *) exit 70 ;;\n"
                 "  esac\n"
                 "elif [ \"$1\" = issue ] && [ \"$2\" = list ]; then\n"
@@ -492,6 +497,18 @@ class ProviderControlPlaneHandoffTests(unittest.TestCase):
             "lease_group": "P0_LLP_RESTORE",
             "cursor_status": "CURSOR_NOT_CONFIGURED",
             "independent_fallback_allowed": True,
+            "secondary_decision": "HELD:PROVIDER_FAILURE_POLICY",
+            "secondary_evidence": {
+                "run_id": 50420568744,
+                "run_attempt": 1,
+                "head_sha": "a" * 40,
+                "auth_step": "success",
+                "lead_step": "success",
+                "code": "ANTHROPIC_API_RATE_LIMITED",
+                "provider_signal": "ANTHROPIC_API_RATE_LIMITED",
+                "disposition": None,
+                "evidence": "PROVIDER_FAILURE_POLICY=CIRCUIT_BREAKER",
+            },
             "can_execute": False,
             "terminal_authority": "V17_TERMINAL_REDUCER",
         }

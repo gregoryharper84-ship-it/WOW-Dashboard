@@ -26,6 +26,16 @@ STOP_LABELS = {
     "needs-owner", "blocked", "security-hold", "do-not-automate",
     "no-autobuild", "no-auto-build", "duplicate", "wontfix",
 }
+# Independent-review intake tickets are work for reviewers, never BUILD
+# targets for code writers. Labels are the explicit contract; the title
+# prefixes also cover older SIRT intake tickets created without labels.
+REVIEW_ONLY_LABELS = {
+    "sirt-review-required", "independent-review-required",
+    "review-only", "security-review-required",
+}
+REVIEW_ONLY_TITLE_PREFIXES = (
+    "[sirt intake]", "[sirt / security review]",
+)
 PRIORITY = {
     "production-down": 0,
     "incident-p0": 0,
@@ -50,6 +60,17 @@ def labels(item: dict) -> set[str]:
         if isinstance(name, str):
             result.add(name.strip().lower())
     return result
+
+
+def review_only(issue: dict) -> bool:
+    """True when the queue record asks for independent review, not a repair."""
+    if labels(issue) & REVIEW_ONLY_LABELS:
+        return True
+    title = issue.get("title")
+    return (
+        isinstance(title, str)
+        and title.strip().lower().startswith(REVIEW_ONLY_TITLE_PREFIXES)
+    )
 
 
 def eligible(issue: dict) -> tuple[int, int] | None:
@@ -219,10 +240,14 @@ def plan(issues: list, prs: list, *, target: int | None = None,
         }
 
     ranked = []
+    review_only_ranked = []
     for issue in issues:
         priority = eligible(issue)
         if priority and (target is None or priority[1] == target):
             tier, number = priority
+            if review_only(issue):
+                review_only_ranked.append((tier, number))
+                continue
             ranked.append((tier, -_updated_timestamp(issue), number, issue))
     ranked.sort(key=lambda row: row[:3])
     # A held/open PR still owns its incident claim, but cannot consume every
@@ -267,6 +292,13 @@ def plan(issues: list, prs: list, *, target: int | None = None,
         }
     if resumable is not None:
         return resumable
+    if not ranked and review_only_ranked:
+        return {
+            "action": "IDLE", "incident": None, "pr": None,
+            "head_sha": None, "priority": None,
+            "reason": "REVIEW_ONLY_REQUIRES_INDEPENDENT_REVIEW",
+            "can_execute": False,
+        }
     return {
         "action": "IDLE", "incident": None, "pr": None,
         "head_sha": None, "priority": None,

@@ -17,6 +17,7 @@ from typing import Any
 
 import requests
 
+from v17.d1_candidate_dedupe import register_candidate_row
 from v17.multiclass_candidate_lifecycle import (
     MulticlassCandidateError,
     MulticlassTrainingRow,
@@ -219,7 +220,7 @@ def train_and_persist_competition(client: Any, *, competition: str, code: str, t
         "source_license": SOURCE_LICENSE, "market_features_used": False,
         "outcome_space": ["HOME", "DRAW", "AWAY"],
     }
-    client.table("wow_d1_candidate_artifacts").upsert({
+    version = register_candidate_row(client, {
         "sport": SPORT, "league": competition, "market_family": MARKET_FAMILY,
         "model_family": family, "model_artifact_version": version,
         "feature_schema_version": FEATURE_SCHEMA_VERSION, "source_policy_id": SOURCE_POLICY_ID,
@@ -231,7 +232,7 @@ def train_and_persist_competition(client: Any, *, competition: str, code: str, t
         "source_review_status": "CC0_PUBLIC_DOMAIN_PROVENANCE_READY", "lifecycle_state": "CANDIDATE",
         "promoted": False, "active": False, "automatic_certification": False,
         "automatic_promotion": False, "probability_publishable": False, "can_execute": False,
-    }, on_conflict="model_artifact_version", ignore_duplicates=True).execute()
+    })
     return {
         "competition": competition, "model_artifact_version": version,
         "eligible_rows": len(rows), "source_assets": len(sources), "metrics": metrics,

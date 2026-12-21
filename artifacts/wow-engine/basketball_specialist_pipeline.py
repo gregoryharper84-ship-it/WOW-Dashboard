@@ -11,9 +11,11 @@ but promoted/active remain false until an explicit certification replay promotes
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict
 import hashlib
 from datetime import date, datetime, timezone
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,7 @@ import numpy as np
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
+    MIN_PRIOR_GAMES,
     MODEL_FAMILY,
     TrainingGame,
     build_pregame_features,
@@ -92,6 +95,27 @@ def game_id_set_sha256(game_ids: Iterable[str], *, sport: str = "NBA") -> str:
     )
 
 
+def _game_ids_with_required_history(games: Iterable[TrainingGame]) -> set[str]:
+    """Games that must have a feature row: both teams have enough earlier games.
+
+    build_pregame_features skips a game until each team has MIN_PRIOR_GAMES on
+    earlier dates. This counts that rule separately from the builder, so a row
+    the builder drops for any other reason is still caught.
+    """
+    played: Counter[str] = Counter()
+    eligible: set[str] = set()
+    ordered = sorted(games, key=lambda row: (row.game_date, row.game_id))
+    for _, grouped in groupby(ordered, key=lambda row: row.game_date):
+        same_day = list(grouped)
+        eligible.update(
+            str(row.game_id) for row in same_day
+            if min(played[row.home_team_id], played[row.away_team_id]) >= MIN_PRIOR_GAMES
+        )
+        for row in same_day:
+            played.update((row.home_team_id, row.away_team_id))
+    return eligible
+
+
 def _training_dataset_identity(
     sport: str,
     games: list[TrainingGame],
@@ -104,7 +128,15 @@ def _training_dataset_identity(
     game_ids = [str(row.game_id) for row in ordered_games]
     event_ids_sha256 = game_id_set_sha256(game_ids, sport=sport)
     feature_ids = [str(row.game_id) for row in ordered_features]
-    if len(set(feature_ids)) != len(feature_ids) or set(feature_ids) != set(game_ids):
+    # Games without enough team history have no feature row by design. Every
+    # other corpus game must have exactly one, and no row may come from outside.
+    unexplained = set(game_ids) - set(feature_ids)
+    unexplained &= _game_ids_with_required_history(ordered_games)
+    if (
+        len(set(feature_ids)) != len(feature_ids)
+        or not set(feature_ids) <= set(game_ids)
+        or unexplained
+    ):
         raise ValueError("BASKETBALL_TRAINING_DATASET_FEATURE_IDENTITY_MISMATCH")
 
     feature_rows = []
@@ -500,6 +532,36 @@ def fit_and_persist(
             "training_code_manifest": training_code_manifest,
         }
     )
+    regime_evidence = {} if fit_regime is None else {"fit_corpus_regime": fit_regime.describe()}
+    certification_notes = {
+        "fit_decision": asdict(decision),
+        "calibration_status": calibration_status,
+        "calibration_artifact_block": calibration_artifact_block,
+        "calibration_training_cutoff": artifact.train_end_date,
+        "calibration_training_rows": len(calibration_train),
+        "calibration_holdout_overlap_rows": 0,
+        "untouched_holdout_evidence": holdout_evidence,
+        "provenance_complete": candidate_provenance,
+        "training_dataset_hash": dataset_identity["training_dataset_hash"],
+        "training_dataset_hash_scope": dataset_identity["training_dataset_hash_scope"],
+        "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
+        "training_code_sha": training_code_sha,
+        "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
+        "promotion_attempted": False, "can_execute": False,
+        **regime_evidence,
+    }
+    if fit_regime is not None:
+        # Fixed-regime artifacts are immutable after insert. Persist the
+        # candidate-scoped replay's holdout/calibration evidence in the
+        # artifact payload at insert time, bound to this exact version.
+        artifact_payload["certification_notes"] = {
+            "model_artifact_version": model_version,
+            **certification_notes,
+            "untouched_holdout_evidence": {
+                **holdout_evidence,
+                "model_artifact_version": model_version,
+            },
+        }
     client.table("wow_basketball_team_event_model_artifacts").insert({
         "sport": sport, "model_family": MODEL_FAMILY,
         "model_artifact_version": model_version,
@@ -537,7 +599,6 @@ def fit_and_persist(
     if calibration_artifact_block is not None:
         persisted_status = "SHADOW"
         persisted_reason = "BASKETBALL_CALIBRATION_ARTIFACT_BLOCKED"
-    regime_evidence = {} if fit_regime is None else {"fit_corpus_regime": fit_regime.describe()}
     if fit_regime is not None:
         persisted_status = "SHADOW"
         persisted_reason = "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
@@ -548,23 +609,7 @@ def fit_and_persist(
             "model_artifact_version": model_version,
             "calibrator_version": calibrator_version,
             "corpus_rows": len(games), "settled_rows": len(games),
-            "certification_notes": {
-                "fit_decision": asdict(decision),
-                "calibration_status": calibration_status,
-                "calibration_artifact_block": calibration_artifact_block,
-                "calibration_training_cutoff": artifact.train_end_date,
-                "calibration_training_rows": len(calibration_train),
-                "calibration_holdout_overlap_rows": 0,
-                "untouched_holdout_evidence": holdout_evidence,
-                "provenance_complete": candidate_provenance,
-                "training_dataset_hash": dataset_identity["training_dataset_hash"],
-                "training_dataset_hash_scope": dataset_identity["training_dataset_hash_scope"],
-                "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
-                "training_code_sha": training_code_sha,
-                "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
-                "promotion_attempted": False, "can_execute": False,
-                **regime_evidence,
-            },
+            "certification_notes": certification_notes,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }, on_conflict="sport").execute()
 

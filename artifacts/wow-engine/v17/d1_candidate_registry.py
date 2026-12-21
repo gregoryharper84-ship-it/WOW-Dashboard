@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from v17.d1_candidate_dedupe import log_registration, newest_equivalent_candidate
 from v17.nhl_provenance import SOURCE_PAYLOAD_HASH_SCOPE
 
 CAN_EXECUTE = False
@@ -205,8 +206,14 @@ def persist_training_rows(
     return {"inserted": inserted_n, "existing": existing_n}
 
 
-def persist_candidate(db: Any, raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Register an inert CANDIDATE artifact; identical checksums are idempotent."""
+def persist_candidate(
+    db: Any, raw: Mapping[str, Any], *, reuse_equivalent: bool = False
+) -> dict[str, Any]:
+    """Register an inert CANDIDATE artifact; an identical version is idempotent.
+
+    With ``reuse_equivalent`` a fit that repeats the newest registration in its
+    lane returns that registration instead of adding a copy under a new commit.
+    """
     _validate_governance(raw, prefix="D1_CANDIDATE")
     if raw.get("lifecycle_state") != "CANDIDATE":
         raise D1RegistryError("D1_CANDIDATE_LIFECYCLE_INVALID", str(raw.get("lifecycle_state")))
@@ -266,8 +273,14 @@ def persist_candidate(db: Any, raw: Mapping[str, Any]) -> dict[str, Any]:
         "probability_publishable": False,
         "can_execute": False,
     }
+    if reuse_equivalent:
+        equivalent = newest_equivalent_candidate(db, row)
+        if equivalent is not None:
+            log_registration(equivalent["status"], row, equivalent["model_artifact_version"])
+            return equivalent
     inserted = db.table(CANDIDATE_TABLE).insert(row).execute()
     persisted = _one(inserted) or {}
+    log_registration("CANDIDATE_REGISTERED", row, version)
     return {
         "status": "CANDIDATE_REGISTERED",
         "candidate_id": persisted.get("candidate_id"),

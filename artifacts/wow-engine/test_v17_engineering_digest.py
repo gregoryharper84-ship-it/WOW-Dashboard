@@ -26,7 +26,74 @@ def test_empty_sections_render_none():
     assert "## Merged in the last 24h\n- none" in body
     assert "## On HOLD\n- none" in body
     assert "## Independent handoff or CODEOWNER decision (release scoped; other lanes continue)\n- none" in body
+    assert "## Owner-held incidents (excluded from AUTO selection)\n- none" in body
     assert "## Stale or conflicted\n- none" in body
+
+
+def test_owner_held_incidents_include_reason_and_evidence_timestamp():
+    body = digest.render_digest(
+        **base_kwargs(
+            owner_held_incidents=[
+                {
+                    "number": 1021,
+                    "title": "Persistent closure controller",
+                    "reason": "needs-owner",
+                    "evidence_at": "2026-12-15T14:30:00Z",
+                }
+            ]
+        )
+    )
+    assert "## Owner-held incidents (excluded from AUTO selection)" in body
+    assert (
+        "- #1021 Persistent closure controller — `needs-owner` "
+        "(evidence: 2026-12-15T14:30:00Z)"
+    ) in body
+
+
+def test_owner_held_incident_defaults_reason_and_accepts_updated_at_alias():
+    body = digest.render_digest(
+        **base_kwargs(
+            owner_held_incidents=[
+                {"number": 7, "title": "Held repair", "updated_at": "2026-12-15T10:00:00Z"}
+            ]
+        )
+    )
+    assert "- #7 Held repair — `needs-owner` (evidence: 2026-12-15T10:00:00Z)" in body
+
+
+def test_digest_workflow_queries_all_owner_held_issue_pages_and_excludes_prs():
+    import json
+    import subprocess
+    from pathlib import Path
+
+    workflow = (Path(__file__).resolve().parents[2]
+                / ".github/workflows/wow-v17-engineering-digest.yml").read_text()
+    assert "/issues?state=open&labels=needs-owner&per_page=100" in workflow
+    assert "--paginate --slurp" in workflow
+    assert "select(.pull_request == null)" in workflow
+    assert "--argjson owner_held_incidents" in workflow
+    assert "owner_held_incidents:$owner_held_incidents" in workflow
+    expression = workflow.split("owner_held_incidents=$(jq -c '", 1)[1].split(
+        "' \"$owner_held_raw\")", 1
+    )[0]
+    pages = [
+        [
+            {"number": 1021, "title": "Held incident", "updated_at": "2026-12-15T14:30:00Z"},
+            {"number": 9, "title": "PR record", "updated_at": "2026-12-15T14:00:00Z",
+             "pull_request": {"url": "https://api.github.com/repos/x/y/pulls/9"}},
+        ],
+        [{"number": 12, "title": "Second page", "updated_at": "2026-12-15T13:00:00Z"}],
+    ]
+    proc = subprocess.run(
+        ["jq", "-c", expression], input=json.dumps(pages),
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(proc.stdout) == [
+        {"number": 1021, "title": "Held incident", "reason": "needs-owner",
+         "evidence_at": "2026-12-15T14:30:00Z"},
+        {"number": 12, "title": "Second page", "reason": "needs-owner",
+         "evidence_at": "2026-12-15T13:00:00Z"},
+    ]
 
 
 def test_merged_prs_are_listed_without_reason():

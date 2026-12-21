@@ -14,11 +14,16 @@ from v17.multisport_team_event_calibration import (
 import hashlib
 import json
 import math
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
-from basketball_specialist_pipeline import _walk_forward_raw, evaluate_untouched_calibrated_holdout
+from basketball_specialist_pipeline import (
+    _training_dataset_identity,
+    _walk_forward_raw,
+    evaluate_untouched_calibrated_holdout,
+)
 from calibration import phase_b_platt
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
@@ -31,6 +36,10 @@ from basketball_team_event_specialist import (
     build_pregame_features,
 )
 from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
+from v17.nba_team_event_source_payload_archive import (
+    evaluate_corpus_source_payload_provenance,
+    read_source_payload_archives,
+)
 
 CAN_EXECUTE = False
 SPORT = "NBA"
@@ -70,6 +79,11 @@ TRAINING_FIELDS = (
     "game_id,season,game_date,status,home_team_id,away_team_id,home_score,away_score,home_win,"
     "source_provider,source_endpoint,source_retrieved_at,source_payload_sha256,settled,scheduled_start_utc"
 )
+# Owner decision 2026-12-20 (#1950): present, consistent data is enough. Source
+# proof stays visible in every receipt but is not a readiness requirement.
+SOURCE_PROOF_REQUIRED = False
+SOURCE_PROOF_POLICY = "OWNER_DATA_PRESENT_V1"
+
 # Independent tipoff/settlement proofs. Dedicated receipt table is optional;
 # self-asserted training-row columns are never attestation. Existing trusted
 # capture attestations may supply EVENT_START only when genuinely matched.
@@ -507,6 +521,13 @@ def _read_attestation_inventory(
     )
 
 
+def _read_source_payload_archive_inventory(
+    db: Any,
+) -> tuple[list[dict[str, Any]], str]:
+    """Load prospective immutable source preimage archives (fail closed)."""
+    return read_source_payload_archives(db, read_all_fn=_read_all)
+
+
 def _read_training_games(db: Any) -> list[dict[str, Any]]:
     """Settled training corpus only; attestation proofs are not row metadata."""
     return _read_all(db, TRAINING_TABLE, TRAINING_FIELDS, settled_only=True)
@@ -545,6 +566,97 @@ def _filter_corpus_to_fit_regime(
     return filtered_games, filtered_features
 
 
+def _rebuild_fit_window_features(
+    games: list[dict[str, Any]],
+    stored_features: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Feature rows as the windowed fit computed them.
+
+    The stored table is written from every season, so its values differ from the
+    ones a windowed model was fitted on. Only ``as_of`` is taken from it. The
+    result proves nothing by itself: both callers must also match
+    ``fit_window_dataset_sha256`` to the hash the fit recorded.
+    """
+    as_of_by_id: dict[str, Any] = {}
+    for row in stored_features:
+        game_id = str(row.get("game_id") or "").strip()
+        if not game_id or game_id in as_of_by_id:
+            raise NbaFitCorpusError("CANDIDATE_CORPUS_DUPLICATE_FEATURE_IDS", game_id)
+        as_of_by_id[game_id] = row.get("as_of")
+    try:
+        generated = build_pregame_features([_training_game(row) for row in games], SPORT)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NbaFitCorpusError("CANDIDATE_CORPUS_GAME_ROW_INVALID", type(exc).__name__) from None
+
+    rebuilt = []
+    for feature in generated:
+        if feature.game_id not in as_of_by_id:
+            raise NbaFitCorpusError("CANDIDATE_CORPUS_FEATURE_METADATA_MISSING", feature.game_id)
+        payload = {
+            "sport": SPORT,
+            "game_id": feature.game_id,
+            "game_date": feature.game_date.isoformat(),
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "features": {name: float(value) for name, value in zip(FEATURE_NAMES, feature.values)},
+        }
+        rebuilt.append({
+            "game_id": feature.game_id,
+            "as_of": as_of_by_id[feature.game_id],
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "feature_payload": payload,
+            "feature_payload_sha256": _sha256_json(payload),
+        })
+    return rebuilt
+
+
+def fit_window_dataset_sha256(games: list[dict[str, Any]]) -> str:
+    """Recompute the fit's ``training_dataset_hash`` from stored games.
+
+    Covers every score, source field and feature value, so it changes if any
+    training row changed after the fit. Returns "" when it cannot be computed.
+    """
+    try:
+        rows = [
+            replace(
+                _training_game(raw),
+                source_provider=str(raw.get("source_provider") or "").strip().upper(),
+                source_endpoint=str(raw.get("source_endpoint") or "").strip(),
+                source_retrieved_at=str(raw.get("source_retrieved_at") or "").strip(),
+                source_payload_sha256=str(raw.get("source_payload_sha256") or "").strip().lower(),
+            )
+            for raw in games
+        ]
+        identity = _training_dataset_identity(
+            SPORT, rows, build_pregame_features(rows, SPORT), provenance_complete=True
+        )
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return str(identity["training_dataset_hash"] or "")
+
+
+def _load_governed_corpus_rows(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read all governed rows without applying the fit-window filter."""
+    games = _read_training_games(db)
+    features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
+    all_game_ids = {str(row.get("game_id") or "").strip() for row in games}
+    all_game_ids.discard("")
+    orphan_features = [
+        row
+        for row in features
+        if str(row.get("game_id") or "").strip() not in all_game_ids
+    ]
+    # Orphans are corpus defects; never silently drop them during window filter.
+    if orphan_features:
+        raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    return games, features
+
+
 def load_governed_corpus(
     db: Any,
     *,
@@ -559,23 +671,13 @@ def load_governed_corpus(
 
     When ``fit_regime`` is supplied (approved NBA W3STD window from #3015), the
     reader fails closed on regime violations and returns only in-window standings
-    games plus features that still have a matching game.
+    games, with their features rebuilt from those games alone, as the fit did.
     """
-    games = _read_training_games(db)
-    features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
-    all_game_ids = {str(row.get("game_id") or "").strip() for row in games}
-    all_game_ids.discard("")
-    orphan_features = [
-        row
-        for row in features
-        if str(row.get("game_id") or "").strip() not in all_game_ids
-    ]
-    # Orphans are corpus defects; never silently drop them during window filter.
-    if orphan_features:
-        raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    games, features = _load_governed_corpus_rows(db)
     if fit_regime is None:
         return games, features
-    return _filter_corpus_to_fit_regime(games, features, fit_regime)
+    games, features = _filter_corpus_to_fit_regime(games, features, fit_regime)
+    return games, _rebuild_fit_window_features(games, features)
 
 
 CORPUS_MANIFEST_SCHEMA_VERSION = "NBA_ORDERED_CORPUS_MANIFEST_V1"
@@ -644,6 +746,23 @@ def ordered_corpus_manifest_sha256(
             )) + "\n"
         ).encode("utf-8"))
     return digest.hexdigest()
+
+
+def _pregame_corpus_ready(
+    corpus_integrity_valid: bool, corpus_summary: Mapping[str, Any]
+) -> bool:
+    """True when the stored corpus is complete, consistent and the model's own.
+
+    Owner decision 2026-12-20 (#1950): source proof is not required when the data
+    is present. Archived raw bytes, tip-time attestations and settlement
+    attestations are still measured and reported, but they no longer hold the
+    corpus. Missing or inconsistent data still does.
+    """
+    return bool(
+        corpus_integrity_valid
+        and corpus_summary.get("artifact_corpus_hash_bound")
+        and corpus_summary.get("event_start_timestamp_persisted")
+    )
 
 
 def _artifact_corpus_hash_bound(
@@ -897,6 +1016,8 @@ def _corpus_replay(
     attestation_receipts: list[Mapping[str, Any]] | None = None,
     source_capture_receipts: list[Mapping[str, Any]] | None = None,
     attestation_inventory: Mapping[str, str] | None = None,
+    source_payload_archives: list[Mapping[str, Any]] | None = None,
+    source_payload_archive_inventory_status: str | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
     blockers: list[str] = []
     games_by_id: dict[str, dict[str, Any]] = {}
@@ -1109,6 +1230,12 @@ def _corpus_replay(
         and source_provenance_fields_valid
         and feature_hashes_valid
     )
+    # Flags stay False unless every training row has authentic archive bytes
+    # whose SHA-256 independently recomputes source_payload_sha256.
+    source_payload_provenance = evaluate_corpus_source_payload_provenance(
+        list(games_by_id.values()),
+        source_payload_archives,
+    )
     summary = {
         "settled_game_rows": len(games_raw),
         "distinct_settled_game_ids": len(games_by_id),
@@ -1120,8 +1247,27 @@ def _corpus_replay(
         "source_providers": sorted(providers),
         "source_endpoints": sorted(endpoints),
         "source_provenance_fields_valid": source_provenance_fields_valid,
-        "source_payload_raw_bytes_persisted": False,
-        "source_payload_hash_independently_recomputable": False,
+        "source_payload_raw_bytes_persisted": bool(
+            source_payload_provenance.get("source_payload_raw_bytes_persisted")
+        ),
+        "source_payload_hash_independently_recomputable": bool(
+            source_payload_provenance.get(
+                "source_payload_hash_independently_recomputable"
+            )
+        ),
+        "source_payload_archive_inventory_status": (
+            source_payload_archive_inventory_status
+            or "SOURCE_PAYLOAD_ARCHIVE_INVENTORY_UNSET"
+        ),
+        "source_payload_archive_rows_loaded": int(
+            source_payload_provenance.get("source_payload_archive_rows_loaded") or 0
+        ),
+        "source_payload_archive_rows_matched": int(
+            source_payload_provenance.get("source_payload_archive_rows_matched") or 0
+        ),
+        "source_payload_archive_rows_required": int(
+            source_payload_provenance.get("source_payload_archive_rows_required") or 0
+        ),
         "feature_payload_hashes_valid": feature_hashes_valid,
         "feature_reconstruction_status": "PASS" if corpus_integrity_valid else "BLOCKED",
         "observed_corpus_manifest_sha256": digest_hex,
@@ -1134,10 +1280,12 @@ def _corpus_replay(
         "official_settlement_attestation_persisted": official_settlement_attested,
         "attestation_inventory": dict(attestation_inventory or {}),
         "source_capture_event_start_adapted_rows": len(adapted_capture),
+        "source_proof_required": SOURCE_PROOF_REQUIRED,
+        "source_proof_policy": SOURCE_PROOF_POLICY,
         "pregame_corpus_ready": False,
         "can_execute": False,
     }
-    if not event_start_present or not event_start_independently_attested or not official_settlement_attested:
+    if not event_start_present:
         blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
     return replay_rows, summary, corpus_integrity_valid
 
@@ -1671,6 +1819,9 @@ def run_nba_team_event_certification_replay(
         return _read_failure("PREGAME_CORPUS", exc)
 
     dedicated_receipts, capture_receipts, attestation_inventory = _read_attestation_inventory(db)
+    source_payload_archives, source_payload_archive_status = (
+        _read_source_payload_archive_inventory(db)
+    )
 
     persisted_manifest_sha256, persisted_manifest_matches, persisted_manifest_blockers = (
         _persisted_corpus_manifest_binding(artifact_row, games, features)
@@ -1684,6 +1835,8 @@ def run_nba_team_event_certification_replay(
             attestation_receipts=dedicated_receipts,
             source_capture_receipts=capture_receipts,
             attestation_inventory=attestation_inventory,
+            source_payload_archives=source_payload_archives,
+            source_payload_archive_inventory_status=source_payload_archive_status,
         )
     except Exception as exc:  # noqa: BLE001 - isolate NBA replay failure from the D1 replay route
         return {
@@ -1705,11 +1858,20 @@ def run_nba_team_event_certification_replay(
             "can_execute": False,
         }
     blockers = list(artifact_blockers)
+    if apply_approved_window:
+        # Windowed features are rebuilt, so comparing them with themselves proves
+        # nothing. The hash recorded at fit time is the independent evidence.
+        recorded = str((artifact_row.get("artifact_payload") or {}).get("training_dataset_hash") or "").strip().lower()
+        dataset_matches = _is_sha256(recorded) and fit_window_dataset_sha256(games) == recorded
+        corpus_summary["training_dataset_hash_recomputed"] = dataset_matches
+        if not dataset_matches:
+            corpus_integrity_valid = False
+            blockers.append("CANDIDATE_TRAINING_DATASET_HASH_MISMATCH")
     if candidate_scoped and not candidate_evidence_bound:
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
-    if not corpus_integrity_valid or not corpus_summary.get("pregame_corpus_ready"):
+    if not corpus_integrity_valid:
         blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     split_valid = False
@@ -1897,27 +2059,15 @@ def run_nba_team_event_certification_replay(
             for code in persisted_manifest_blockers:
                 if code not in blockers:
                     blockers.append(code)
-    pregame_corpus_ready = bool(
-        corpus_integrity_valid
-        and corpus_summary.get("artifact_corpus_hash_bound")
-        and corpus_summary.get("source_payload_hash_independently_recomputable")
-        and corpus_summary.get("event_start_timestamp_persisted")
-        and corpus_summary.get("event_start_independently_attested")
-        and corpus_summary.get("official_settlement_attestation_persisted")
-    )
+    pregame_corpus_ready = _pregame_corpus_ready(corpus_integrity_valid, corpus_summary)
     corpus_summary["pregame_corpus_ready"] = pregame_corpus_ready
     exact_bundle_match = bool(artifact_ready and calibrator_ready and pregame_corpus_ready and certification_binding_valid)
 
     if not corpus_summary["artifact_corpus_hash_bound"] or not corpus_summary["artifact_training_code_sha_present"]:
         if "CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE" not in blockers:
             blockers.append("CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE")
-    if (
-        not corpus_summary["event_start_timestamp_persisted"]
-        or not corpus_summary.get("event_start_independently_attested")
-        or not corpus_summary["official_settlement_attestation_persisted"]
-    ):
-        if "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
-            blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
+    if not pregame_corpus_ready and "SOURCE_PROVENANCE_NOT_CERTIFIED" not in blockers:
+        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     status = (
         "REPLAY_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW"
@@ -1946,6 +2096,7 @@ def run_nba_team_event_certification_replay(
         "artifact_ordered_corpus_manifest_sha256": persisted_manifest_sha256 or None,
         "artifact_ordered_corpus_manifest_matches_observed": persisted_manifest_matches,
         "feature_reconstruction_status": corpus_summary.get("feature_reconstruction_status"),
+        "source_proof_policy": SOURCE_PROOF_POLICY,
         "artifact_ready": artifact_ready,
         "calibrator_ready": calibrator_ready,
         "pregame_corpus_ready": pregame_corpus_ready,
@@ -2016,7 +2167,7 @@ def run_nba_team_event_certification_replay(
         "next_gate": (
             "PERSIST_ARTIFACT_CORPUS_AND_TRAINING_CODE_BINDING; "
             "PERSIST_CALIBRATOR_CHECKSUM_AND_WALK_FORWARD_FIT_EVIDENCE; "
-            "ADD_EVENT_START_AND_OFFICIAL_SETTLEMENT_ATTESTATION; "
+            "FILL_MISSING_EVENT_START_TIMES; "
             "THEN_INDEPENDENT_SIRT_REVIEW"
         ),
     }
@@ -2032,6 +2183,8 @@ __all__ = [
     "CORPUS_MANIFEST_SCHEMA_VERSION",
     "REQUIRED_CANDIDATE_BINDING_KEYS",
     "SOURCE_CAPTURE_ATTESTATION_TABLE",
+    "SOURCE_PROOF_POLICY",
+    "SOURCE_PROOF_REQUIRED",
     "TRUSTED_EVENT_START_PRODUCERS",
     "TRUSTED_SETTLEMENT_PRODUCERS",
     "_adapt_source_capture_receipt_to_row",
@@ -2041,10 +2194,12 @@ __all__ = [
     "_event_start_independently_attested",
     "_official_settlement_attested",
     "_read_attestation_inventory",
+    "_read_source_payload_archive_inventory",
     "_resolve_candidate_replay_evidence",
     "_settlement_identity_payload",
     "candidate_binding_complete",
     "_artifact_corpus_hash_bound",
+    "fit_window_dataset_sha256",
     "load_governed_corpus",
     "ordered_corpus_manifest_sha256",
     "run_nba_team_event_certification_replay",

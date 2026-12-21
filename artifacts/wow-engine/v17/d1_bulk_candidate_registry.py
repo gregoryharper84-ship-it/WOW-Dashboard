@@ -190,7 +190,7 @@ def persist_candidate_package_bulk(db: Any, package: Mapping[str, Any]) -> dict[
         training,
         on_conflict="sport,official_event_id,feature_schema_version,source_manifest_sha256",
     )
-    candidate_result = persist_candidate(db, candidate)
+    candidate_result = persist_candidate(db, candidate, reuse_equivalent=True)
     return {
         "status": "D1_CANDIDATE_PACKAGE_PERSISTED",
         "source_events": {"attempted": len(sources), "written_or_existing": source_written},

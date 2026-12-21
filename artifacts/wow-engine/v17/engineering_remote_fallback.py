@@ -16,9 +16,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 try:
-    from .engineering_dispatch_queue import build_queue
+    from .engineering_dispatch_queue import automation_hold_labels, build_queue
 except ImportError:
-    from engineering_dispatch_queue import build_queue
+    from engineering_dispatch_queue import automation_hold_labels, build_queue
 
 
 REPOSITORY = "gregoryharper84-ship-it/WOW-Dashboard"
@@ -119,17 +119,87 @@ def assert_no_remote_writer(comments, get_run=None):
         raise ProviderUnavailable("REMOTE_WRITER_RECONCILIATION_REQUIRED")
 
 
-def assert_no_local_writer(comments):
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+LOCAL_HEARTBEAT_MARKER = "<!-- WOW_DUAL_STREAM_HEARTBEAT:"
+ABANDONED_RUN_CONCLUSIONS = frozenset({
+    "failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale",
+})
+
+
+def _parse_heartbeat_time(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _abandoned_workflow_run(run_id, get_run):
+    """True only when GitHub proves the heartbeat's owner run already ended."""
+    if type(run_id) is not int or run_id <= 0 or get_run is None:
+        return False
+    try:
+        run = get_run(run_id)
+    except Exception:
+        return False
+    if not isinstance(run, dict) or run.get("status") != "completed":
+        return False
+    if run.get("conclusion") not in ABANDONED_RUN_CONCLUSIONS:
+        return False
+    if run.get("id") is not None and run.get("id") != run_id:
+        return False
+    return True
+
+
+def local_heartbeat_state(comments, *, get_run=None, now=None):
+    """Classify RUNNING local heartbeat leases without mutating GitHub.
+
+    EXPIRED leases are already past lease_expires_at. ABANDONED executions have
+    a future expiry but GitHub proves the owning workflow run ended in a terminal
+    failure/cancellation, so it cannot still be writing. Everything unverifiable
+    stays ACTIVE (fail closed).
+    """
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    rows = []
     for comment in comments:
         if not isinstance(comment, dict) or not isinstance(comment.get("body", ""), str):
             raise ProviderUnavailable("REMOTE_HEARTBEAT_INVALID")
         body = comment.get("body") or ""
-        if "<!-- WOW_DUAL_STREAM_HEARTBEAT:" not in body or "- worker_mode: RUNNING" not in body:
+        if LOCAL_HEARTBEAT_MARKER not in body or "- worker_mode: RUNNING" not in body:
             continue
-        expiry = re.search(r"^- lease_expires_at: (.+)$", body, re.M)
-        if not expiry or expiry[1] > now:
-            raise ProviderUnavailable("CONCURRENT_WRITER")
+        marker = re.search(r"<!-- WOW_DUAL_STREAM_HEARTBEAT:([A-Za-z0-9_-]+) -->", body)
+        expiry_match = re.search(r"^- lease_expires_at: (.+)$", body, re.M)
+        run_match = re.search(r"^- workflow_run_id: ([1-9][0-9]*)$", body, re.M)
+        expiry = _parse_heartbeat_time(expiry_match[1] if expiry_match else None)
+        run_id = int(run_match[1]) if run_match else None
+        row = {
+            "lease_group": marker[1].upper() if marker else "UNVERIFIED",
+            "workflow_run_id": run_id,
+            "lease_expires_at": expiry_match[1].strip() if expiry_match else None,
+        }
+        if expiry is None:
+            rows.append({**row, "state": "ACTIVE", "reason": "HEARTBEAT_EXPIRY_UNVERIFIED"})
+            continue
+        if expiry <= current:
+            rows.append({**row, "state": "EXPIRED", "reason": "LOCAL_LEASE_EXPIRED"})
+            continue
+        if _abandoned_workflow_run(run_id, get_run):
+            rows.append({**row, "state": "ABANDONED", "reason": "ABANDONED_EXECUTION_VERIFIED"})
+            continue
+        rows.append({**row, "state": "ACTIVE", "reason": "CONCURRENT_WRITER"})
+    return rows
+
+
+def assert_no_local_writer(comments, *, get_run=None, now=None):
+    rows = local_heartbeat_state(comments, get_run=get_run, now=now)
+    if any(row["state"] not in {"EXPIRED", "ABANDONED"} for row in rows):
+        raise ProviderUnavailable("CONCURRENT_WRITER")
 
 
 def reserve_cursor(api, comments, *, incident, main_sha, pr_number, pr_sha,
@@ -141,7 +211,9 @@ def reserve_cursor(api, comments, *, incident, main_sha, pr_number, pr_sha,
     assert_no_remote_writer(
         comments, get_run=lambda run_id: api.request(
             f"/repos/{REPOSITORY}/actions/runs/{run_id}"))
-    assert_no_local_writer(comments)
+    assert_no_local_writer(
+        comments, get_run=lambda run_id: api.request(
+            f"/repos/{REPOSITORY}/actions/runs/{run_id}"))
     if any(row.get("provider") == "cursor"
            and str(row.get("pr_number")) == str(pr_number)
            and row.get("pr_sha") == pr_sha
@@ -319,6 +391,8 @@ def fallback(env, api, assignment_api, manifest, main_sha):
         selected = [r for r in queue["records"] if r["incident_id"] == issue]
         if len(selected) != 1:
             raise ProviderUnavailable("INCIDENT_NOT_IN_MANIFEST")
+        if automation_hold_labels(selected[0]):
+            raise ProviderUnavailable("INCIDENT_AUTOMATION_HOLD")
         domain = selected[0]["lease_group"] or "GLOBAL"
         if env.get("LEASE_GROUP") != domain:
             raise ProviderUnavailable("DOMAIN_LEASE_MISMATCH")
@@ -332,8 +406,11 @@ def fallback(env, api, assignment_api, manifest, main_sha):
         assert_no_remote_writer(
             comments, get_run=lambda run_id: api.request(
                 f"/repos/{REPOSITORY}/actions/runs/{run_id}"))
-        # Do not take over an existing local lease, even after its workflow ended.
-        assert_no_local_writer(comments)
+        # Do not take over an active local lease. Expired leases and GitHub-
+        # verified abandoned executions are recoverable (#1021).
+        assert_no_local_writer(
+            comments, get_run=lambda run_id: api.request(
+                f"/repos/{REPOSITORY}/actions/runs/{run_id}"))
         if target.get("assignees"):
             # Existing assignment is ownership, not permission to re-trigger.
             raise ProviderUnavailable("INCIDENT_ALREADY_ASSIGNED")

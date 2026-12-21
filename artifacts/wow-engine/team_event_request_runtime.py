@@ -597,7 +597,12 @@ def install_team_event_request_routes(app: Any, *, auth_dependency: Any, db_clie
         try:  # dormant unless the owner's source grant is set; never blocks startup
             from v17.nba_server_hydration_install import install_nba_server_hydration
             install_nba_server_hydration(event_api, db_client_fn=db_client_fn)
-        except Exception:
+        except Exception as exc:
+            try:
+                from v17.nba_server_hydration_install import record_nba_hydration_install_failure
+                record_nba_hydration_install_failure(exc)
+            except Exception:
+                pass
             logging.getLogger("wow.v17.nba_server_hydration").exception("NBA_HYDRATION_INSTALL_FAILED")
         install_basketball_model_maintenance_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn,
                                                    event_api=event_api)
