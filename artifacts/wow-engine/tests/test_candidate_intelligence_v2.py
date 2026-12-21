@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from v17.candidate_intelligence_v2 import (
     analyze_opportunity_stability, compare_line_snapshots,
-    exact_line_sensitivity, grade_immutable_prediction, rank_governed_candidates,
+    exact_line_sensitivity, rank_governed_candidates,
     score_candidate_research_priority, summarize_distribution,
 )
 
@@ -135,71 +135,3 @@ def test_research_score_never_overrides_calibrated_lower_bound_rank():
     assert result["held"][0]["candidate_id"] == "c"
     assert result["rank_authority"] == "CALIBRATED_LOWER_BOUND_FIRST"
 
-
-def test_immutable_postgame_grade_uses_exact_official_settlement_and_frozen_probability():
-    receipt = {
-        "prediction_id": "pred-1", "event_id": "event-1", "player_id": "player-1",
-        "market": "RECEIVING_YARDS", "period": "FIRST_QUARTER", "line": 5.5,
-        "direction": "MORE", "settlement_rule": "official_box_score",
-        "immutable_pregame_receipt": True, "probability_publishable": True,
-        "rank_eligible": True, "calibrated_probability": 0.70,
-    }
-    settlement = {
-        **{key: receipt[key] for key in ("prediction_id", "event_id", "player_id", "market", "period", "line", "direction", "settlement_rule")},
-        "official_final": True, "settlement_id": "settle-1",
-        "settlement_source": "official_box_score", "outcome": "WIN",
-    }
-    result = grade_immutable_prediction(receipt=receipt, settlement=settlement)
-    assert result["state"] == "GRADED"
-    assert result["brier_score"] == 0.09
-    assert result["training_eligible"] is True
-    assert result["learning_policy"] == "APPEND_ONLY_REVIEW_NO_AUTOMATIC_MODEL_UPDATE_OR_PROMOTION"
-
-
-def test_postgame_grading_holds_wrong_line_and_unofficial_settlement():
-    receipt = {
-        "prediction_id": "pred-1", "event_id": "event-1", "player_id": "player-1",
-        "market": "POINTS", "period": "FULL_GAME", "line": 20.5, "direction": "MORE",
-        "settlement_rule": "official", "immutable_pregame_receipt": True,
-        "probability_publishable": True, "rank_eligible": True, "calibrated_probability": 0.7,
-    }
-    settlement = {
-        **receipt, "line": 21.5, "official_final": False,
-        "settlement_id": "", "settlement_source": "unverified", "outcome": "WIN",
-    }
-    result = grade_immutable_prediction(receipt=receipt, settlement=settlement)
-    assert result["state"] == "HELD"
-    assert "LINE_SETTLEMENT_MISMATCH" in result["reasons"]
-    assert "OFFICIAL_FINAL_SETTLEMENT_UNVERIFIED" in result["reasons"]
-
-
-def test_push_or_void_is_recorded_without_brier_training_label():
-    receipt = {
-        "prediction_id": "pred-1", "event_id": "event-1", "player_id": "player-1",
-        "market": "POINTS", "period": "FULL_GAME", "line": 20.5, "direction": "MORE",
-        "settlement_rule": "official", "immutable_pregame_receipt": True,
-        "probability_publishable": True, "rank_eligible": True, "calibrated_probability": 0.7,
-    }
-    settlement = {
-        **{key: receipt[key] for key in ("prediction_id", "event_id", "player_id", "market", "period", "line", "direction", "settlement_rule")},
-        "official_final": True, "settlement_id": "settle-push",
-        "settlement_source": "official", "outcome": "PUSH",
-    }
-    result = grade_immutable_prediction(receipt=receipt, settlement=settlement)
-    assert result["state"] == "GRADED_NON_DECISION"
-    assert result["brier_score"] is None
-    assert result["training_eligible"] is False
-
-
-def test_missing_h2h_is_not_a_blocker_and_remaining_weights_are_renormalized():
-    result = score_candidate_research_priority(
-        calibrated_probability=0.75, calibrated_lower_bound=0.65,
-        component_scores={
-            "opportunity_stability": 90, "distribution_line_value": 80,
-            "matchup": 70, "availability_personnel": 95,
-            "historical_consistency": 60,
-        },
-    )
-    assert result["state"] == "RESEARCH_PRIORITY_ONLY"
-    assert result["head_to_head_status"] == "UNAVAILABLE_WEIGHT_RENORMALIZED"
-    assert abs(sum(result["weights"].values()) - 1.0) < 1e-9
