@@ -1201,7 +1201,8 @@ def _nov29_nfl_context(stat="RECEIVING_YARDS", side="OVER"):
         current_market_line_source_id="synthetic-current-line",
         downside_distribution={"p10": 8, "p50": 24, "p90": 48},
         downside_distribution_source_id="synthetic-downside",
-        independent_projection_median=34.0,
+        independent_projection_low=25.0, independent_projection_median=34.0,
+        independent_projection_high=42.0,
         independent_projection_source_id="synthetic-projection",
     )
     return row
@@ -1652,3 +1653,30 @@ def test_strong_nfl_opportunity_intelligence_rejects_unordered_downside_quantile
     }
     out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
     assert "NFL_DOWNSIDE_DISTRIBUTION_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_strong_nfl_opportunity_first_complete_evidence_is_reviewable_not_certified():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    blockers = out["cards"][0]["legs"][0]["blockers"]
+    assert not any(code.startswith("NFL_") for code in blockers)
+    assert out["certified_sporting_probability"] is None
+    assert out["can_execute"] is False
+
+
+def test_strong_nfl_market_snapshot_after_kickoff_is_held():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    row["nfl_opportunity_intelligence"]["current_market_line_observed_at_utc"] = START
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_OPPORTUNITY_INTELLIGENCE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
+
+
+def test_strong_nfl_projection_interval_must_be_ordered():
+    row = _nov29_nfl_context()
+    row["confidence_label"] = "STRONG"
+    evidence = row["nfl_opportunity_intelligence"]
+    evidence.update(independent_projection_low=40, independent_projection_median=34)
+    out = audit_research_slips(cards([row, leg("other", "other")]), as_of_utc=AS_OF)
+    assert "NFL_INDEPENDENT_PROJECTION_CONTEXT_UNVERIFIED" in out["cards"][0]["legs"][0]["blockers"]
