@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 from urllib.error import URLError
+from urllib.request import Request
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -2338,3 +2339,40 @@ def test_malformed_exact_name_artifact_inventory_holds(listing):
     discovered = _discover(routes, archives, digest)
     assert discovered["disposition"] == "hold"
     assert discovered["reason"] == "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID"
+
+
+def test_artifact_redirect_allows_trusted_https_host_without_forwarding_credentials():
+    handler = review._TrustedArtifactRedirect()
+    request = Request(
+        "https://api.github.com/repos/example/repo/actions/artifacts/1/zip",
+        headers={
+            "Authorization": "token secret",
+            "Cookie": "session=secret",
+            "User-Agent": "test-agent",
+        },
+    )
+    redirected = handler.redirect_request(
+        request, None, 302, "Found", {},
+        "https://storage.blob.core.windows.net/container/artifact?sig=opaque",
+    )
+    assert redirected is not None
+    assert redirected.full_url.startswith("https://storage.blob.core.windows.net/")
+    assert redirected.get_header("Authorization") is None
+    assert redirected.get_header("Cookie") is None
+    assert redirected.get_header("User-agent") == "wow-v17-source-review"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://storage.blob.core.windows.net/container/artifact",
+        "https://evil.example/container/artifact",
+        "https://user:password@storage.blob.core.windows.net/container/artifact",
+        "https://storage.blob.core.windows.net:8443/container/artifact",
+    ],
+)
+def test_artifact_redirect_rejects_untrusted_url_shapes(location):
+    handler = review._TrustedArtifactRedirect()
+    request = Request("https://api.github.com/repos/example/repo/actions/artifacts/1/zip")
+    with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED"):
+        handler.redirect_request(request, None, 302, "Found", {}, location)
