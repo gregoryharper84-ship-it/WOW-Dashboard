@@ -82,3 +82,35 @@ def test_cli_exact_standard_block_and_no_bypass(tmp_path):
     tool=ENGINE/"v17"/"engineering_dispatch_queue.py"
     cp=subprocess.run([sys.executable,str(tool),"check-standard","--manifest",str(ENGINE/"v17"/"engineering_dispatch_manifest.json"),"--queue",str(input_file),"--incident","1309"],capture_output=True,text=True)
     assert cp.returncode!=0 and "OPEN_P0_CONFLICT_KEYS" in cp.stderr
+
+
+def test_cli_check_standard_uses_validated_controller_eligible_p0_token(tmp_path):
+    manifest = str(ENGINE / "v17" / "engineering_dispatch_manifest.json")
+    tool = ENGINE / "v17" / "engineering_dispatch_queue.py"
+    input_file = tmp_path / "queue.json"
+
+    def run(queue_obj, token):
+        input_file.write_text(json.dumps(queue_obj))
+        return subprocess.run(
+            [sys.executable, str(tool), "check-standard", "--manifest", manifest,
+             "--queue", str(input_file), "--incident", "1309",
+             "--eligible-p0-incidents", token],
+            capture_output=True, text=True,
+        )
+
+    # A held P0 is not controller-eligible: NONE releases overlapping STANDARD.
+    held_queue = queue(row(823, ["ALL_SPORTS_MONEYLINE"], p0=True), row(1309, ["ALL_SPORTS_MONEYLINE"]))
+    held_queue["records"][0]["labels"] = ["needs-owner"]
+    assert run(held_queue, "NONE").returncode == 0
+    assert run(held_queue, "UNVERIFIED").returncode != 0
+    # A claimed eligible P0 that is owner-held or unknown fails closed in the worker.
+    held = run(held_queue, "823")
+    assert held.returncode != 0 and "ELIGIBLE_P0_INCIDENTS_HELD:823:needs-owner" in held.stderr
+    unknown = run(held_queue, "999")
+    assert unknown.returncode != 0 and "ELIGIBLE_P0_INCIDENTS_UNKNOWN:999" in unknown.stderr
+    invalid = run(held_queue, "823,abc")
+    assert invalid.returncode != 0 and "ELIGIBLE_P0_INCIDENTS_INVALID" in invalid.stderr
+    # An unheld eligible P0 still owns its conflict keys.
+    open_queue = queue(row(823, ["ALL_SPORTS_MONEYLINE"], p0=True), row(1309, ["ALL_SPORTS_MONEYLINE"]))
+    conflict = run(open_queue, "823")
+    assert conflict.returncode != 0 and "OPEN_P0_CONFLICT_KEYS:ALL_SPORTS_MONEYLINE" in conflict.stderr

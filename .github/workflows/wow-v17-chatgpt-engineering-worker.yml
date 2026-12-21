@@ -23,6 +23,11 @@ on:
         description: Exact expected 40-character PR head commit.
         required: false
         default: ""
+      eligible_p0_incidents:
+        description: "Controller eligibility token: NONE or comma-separated eligible P0 incident ids; UNVERIFIED keeps all open P0 conflict keys."
+        required: false
+        type: string
+        default: UNVERIFIED
 
 permissions:
   actions: read
@@ -127,28 +132,62 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REPAIR_PR: ${{ inputs.repair_pr || steps.amrt_target.outputs.repair_pr }}
-          REPAIR_SHA: ${{ inputs.repair_head_sha || steps.amrt_target.outputs.repair_head_sha }}
+          INPUT_REPAIR_PR: ${{ inputs.repair_pr }}
+          INPUT_REPAIR_SHA: ${{ inputs.repair_head_sha }}
+          RESOLVED_REPAIR_PR: ${{ steps.amrt_target.outputs.repair_pr }}
+          RESOLVED_REPAIR_SHA: ${{ steps.amrt_target.outputs.repair_head_sha }}
           TARGET_INCIDENT: ${{ inputs.target_incident }}
           REQUESTED_LEASE_GROUP: ${{ inputs.lease_group }}
         run: |
           set -euo pipefail
-          if [ -z "${REPAIR_PR:-}" ]; then
-            [ -z "${REPAIR_SHA:-}" ] || { echo "::error::REPAIR_TARGET_INCOMPLETE"; exit 1; }
+          # Explicit manual/controller inputs are authoritative as a pair. A
+          # partial explicit pair is invalid; never complete it from resolver
+          # output. Only a fully absent explicit pair uses the resolver pair.
+          repair_pr="${INPUT_REPAIR_PR:-}"
+          repair_sha="${INPUT_REPAIR_SHA:-}"
+          if [ -z "$repair_pr" ] && [ -z "$repair_sha" ]; then
+            repair_pr="${RESOLVED_REPAIR_PR:-}"
+            repair_sha="${RESOLVED_REPAIR_SHA:-}"
+          fi
+          if [ -z "$repair_pr" ]; then
+            [ -z "$repair_sha" ] || { echo "::error::REPAIR_TARGET_INCOMPLETE"; exit 1; }
             echo "bound=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          [ -n "$repair_sha" ] || { echo "::error::REPAIR_TARGET_INCOMPLETE"; exit 1; }
+          REPAIR_PR="$repair_pr"
+          REPAIR_SHA="$repair_sha"
           [[ "$REPAIR_PR" =~ ^[1-9][0-9]*$ ]] && [[ "$REPAIR_SHA" =~ ^[a-fA-F0-9]{40}$ ]] && [[ "$TARGET_INCIDENT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::REPAIR_TARGET_INVALID"; exit 1; }
           pr=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${REPAIR_PR}")
           jq -e --arg sha "$REPAIR_SHA" '.state == "open" and .draft == false and .base.ref == "main" and .head.sha == $sha and .user.login == "wow-engineering[bot]" and .head.repo.full_name == .base.repo.full_name' <<<"$pr" >/dev/null || { echo "::error::REPAIR_TARGET_STALE_OR_UNTRUSTED"; exit 1; }
           branch=$(jq -r '.head.ref' <<<"$pr")
           [[ "$branch" =~ ^[a-zA-Z0-9_./-]+$ ]] && [[ "$branch" != -* ]] && [[ "$branch" != *..* ]] || { echo "::error::REPAIR_BRANCH_INVALID"; exit 1; }
           body=$(jq -r '.body // ""' <<<"$pr")
-          grep -Eq "(^|[[:space:]])Incident:[[:space:]]*\x60?${TARGET_INCIDENT}\x60?([[:space:]]|$)" <<<"$body" || { echo "::error::REPAIR_INCIDENT_MISMATCH"; exit 1; }
+          incident=$(printf '%s\n' "$body" | python artifacts/wow-engine/v17/engineering_incident_identity.py) || {
+            echo "::error::REPAIR_INCIDENT_MISSING_OR_AMBIGUOUS"; exit 1;
+          }
+          [ "$incident" = "$TARGET_INCIDENT" ] || { echo "::error::REPAIR_INCIDENT_MISMATCH"; exit 1; }
           echo "bound=true" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "head_sha=$REPAIR_SHA" >> "$GITHUB_OUTPUT"
           echo "pr_number=$REPAIR_PR" >> "$GITHUB_OUTPUT"
+
+      - name: Require exact-head failed-check repair evidence
+        if: steps.repair_target.outputs.bound == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}
+          REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          # Re-read the bound PR head at worker time. The controller's earlier
+          # failed-check evidence is stale if this head moved or no check still
+          # fails, so refuse the resume before any worktree edit or agent call.
+          python artifacts/wow-engine/v17/amrt_repair_binding.py verify-evidence \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr "$REPAIR_PR" \
+            --head-sha "$REPAIR_SHA"
 
       - name: Build live dual-stream dispatch plan
         id: dispatch
@@ -157,6 +196,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_INCIDENT: ${{ inputs.target_incident }}
           REQUESTED_LEASE_GROUP: ${{ inputs.lease_group }}
+          ELIGIBLE_P0_INCIDENTS: ${{ inputs.eligible_p0_incidents }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/wow-engine/v17/.agent-handoff
@@ -197,7 +237,8 @@ jobs:
               python artifacts/wow-engine/v17/engineering_dispatch_queue.py check-standard \
                 --manifest artifacts/wow-engine/v17/engineering_dispatch_manifest.json \
                 --queue "$RUNNER_TEMP/wow-dispatch-queue.json" \
-                --incident "$TARGET_INCIDENT" > /dev/null || {
+                --incident "$TARGET_INCIDENT" \
+                --eligible-p0-incidents "${ELIGIBLE_P0_INCIDENTS:-UNVERIFIED}" > /dev/null || {
                 echo "::error::STANDARD_TARGET_CONFLICTS_WITH_OPEN_RAPID_P0:$TARGET_INCIDENT"
                 exit 1
               }
@@ -299,23 +340,44 @@ jobs:
           gh api --paginate "/repos/${GITHUB_REPOSITORY}/commits/${REPAIR_SHA}/check-runs?per_page=100" \
             -H 'Accept: application/vnd.github+json' | jq -s '[.[].check_runs[]]' > "$RUNNER_TEMP/repair-checks.json"
           mkdir -p artifacts/wow-engine/v17/.agent-handoff
+          rm -f artifacts/wow-engine/v17/.agent-handoff/repair-context.json
           python - "$RUNNER_TEMP/repair-checks.json" <<'PY'
           import json, os, re, sys
           from pathlib import Path
           rows = json.loads(Path(sys.argv[1]).read_text())
+          if not isinstance(rows, list) or any(not isinstance(v, dict) for v in rows):
+              raise SystemExit("REPAIR_CHECKS_INVALID")
           sha = os.environ["REPAIR_SHA"]
           roles = (("qa", int(os.environ["QA_APP_ID"]), "WOW Independent QA exact-head"),
                    ("release", int(os.environ["RELEASE_APP_ID"]), "WOW Release Authority exact-head"))
           checks = []
           for role, app_id, name in roles:
-              matched = [v for v in rows if isinstance(v, dict) and v.get("head_sha") == sha
+              matched = [v for v in rows if v.get("head_sha") == sha
                          and v.get("name") == name and (v.get("app") or {}).get("id") == app_id]
               if not matched:
                   continue
-              current = max(matched, key=lambda v: int(v.get("id") or 0))
-              if current.get("status") != "completed":
-                  raise SystemExit("REPAIR_LATEST_INDEPENDENT_CHECK_INCOMPLETE")
-              if current.get("conclusion") != "failure":
+              try:
+                  current = max(matched, key=lambda v: int(v.get("id") or 0))
+              except (TypeError, ValueError):
+                  raise SystemExit("REPAIR_CHECKS_INVALID")
+              check_id = current.get("id")
+              if type(check_id) is not int or check_id <= 0:
+                  raise SystemExit("REPAIR_CHECKS_INVALID")
+              status = current.get("status")
+              if not isinstance(status, str):
+                  raise SystemExit("REPAIR_INDEPENDENT_CHECK_STATUS_INVALID")
+              status = status.strip().lower()
+              if status in {"queued", "in_progress"}:
+                  if current.get("conclusion") is not None:
+                      raise SystemExit("REPAIR_INDEPENDENT_CHECK_STATUS_INVALID")
+                  print(f"::notice::REPAIR_INDEPENDENT_CHECK_NOT_COMPLETED:{role}")
+                  continue
+              if status != "completed":
+                  raise SystemExit("REPAIR_INDEPENDENT_CHECK_STATUS_INVALID")
+              conclusion = current.get("conclusion")
+              if not isinstance(conclusion, str) or not conclusion.strip():
+                  raise SystemExit("REPAIR_INDEPENDENT_CHECK_CONCLUSION_INVALID")
+              if conclusion.strip().lower() != "failure":
                   continue
               summary = (current.get("output") or {}).get("summary")
               if not isinstance(summary, str) or len(summary) > 12000 or "Typed findings:" not in summary or "can_execute=false" not in summary:
@@ -323,14 +385,16 @@ jobs:
               codes = re.findall(r"`([A-Z][A-Z0-9_]*(?::[^`\r\n]{1,160})?)`", summary)
               if not codes:
                   raise SystemExit("REPAIR_HOLD_CODES_MISSING")
-              checks.append({"role": role, "app_id": app_id, "check_id": current["id"], "codes": codes})
+              checks.append({"role": role, "app_id": app_id, "check_id": check_id, "codes": codes})
+          out = Path("artifacts/wow-engine/v17/.agent-handoff/repair-context.json")
           if not checks:
-              raise SystemExit("REPAIR_HOLD_SUPERSEDED_OR_UNAVAILABLE")
+              out.unlink(missing_ok=True)
+              print("::notice::REPAIR_HOLD_EVIDENCE_NOT_REQUIRED: no failed independent QA/Release check on exact head")
+              raise SystemExit(0)
           packet = {"schema": "WOW_REPAIR_TARGET_V1", "pr_number": int(os.environ["REPAIR_PR"]),
                     "head_sha": sha, "branch": os.environ["REPAIR_BRANCH"],
                     "incident_id": os.environ["TARGET_INCIDENT"], "lease_group": os.environ["TARGET_LEASE"],
                     "independent_failed_checks": checks, "can_execute": False}
-          out = Path("artifacts/wow-engine/v17/.agent-handoff/repair-context.json")
           out.write_text(json.dumps(packet, sort_keys=True, indent=2) + "\n")
           print("Exact-head repair context bound to PR", packet["pr_number"], "SHA", sha)
           PY
@@ -888,9 +952,10 @@ jobs:
             artifacts/wow-engine/v17/.agent-handoff/claude-peer-diagnosis.json.
             If artifacts/wow-engine/v17/.agent-handoff/amrt-cycle.json exists (read it from the
             trusted parent handoff path during a repair), it states the governed AMRT stage,
-            action and missing evidence for this incident. Proceed only when its action is
-            DISPATCH_IMPLEMENTATION; otherwise report its stated blocking reason and required
-            evidence instead of writing code.
+            action and missing evidence for this incident. Proceed when its action is
+            DISPATCH_IMPLEMENTATION, or ADOPT_EXISTING_SOURCE_PR when the bound repair target
+            names the existing authorized PR to resume; otherwise report its stated blocking
+            reason and required evidence instead of writing code.
             If this is a targeted PR repair, your working directory is .wow-repair-target,
             a separate untrusted PR worktree; protected workflow actions remain on main.
             Read skills and evidence ONLY from the trusted parent ../.agents/skills/
@@ -919,10 +984,12 @@ jobs:
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
           GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           EXPECTED_INCIDENT: ${{ steps.triage.outputs.incident }}
           EXPECTED_RISK: ${{ steps.triage.outputs.risk }}
           REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
           REPAIR_SHA: ${{ steps.repair_target.outputs.head_sha }}
+          REPAIR_PR: ${{ steps.repair_target.outputs.pr_number }}
         run: |
           set -euo pipefail
           changed=$(jq -r '.changed' <<<"$RESULT")
@@ -1009,6 +1076,12 @@ jobs:
               [ "$(git -C "$target" rev-parse HEAD^)" = "$REPAIR_SHA" ] || {
                 echo "::error::REPAIR_PARENT_SHA_MISMATCH"; exit 1;
               }
+              # Re-check immediately before the remote write: a long agent run
+              # must not push if the exact head no longer has a failed check.
+              python artifacts/wow-engine/v17/amrt_repair_binding.py verify-evidence \
+                --repo "$GITHUB_REPOSITORY" \
+                --pr "$REPAIR_PR" \
+                --head-sha "$REPAIR_SHA"
             fi
             # A ref fence plus ordinary push prevents non-fast-forward replacement.
             git -C "$target" remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
