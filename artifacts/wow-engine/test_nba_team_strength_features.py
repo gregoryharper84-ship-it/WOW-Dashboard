@@ -123,3 +123,35 @@ def test_only_the_offline_replay_imports_this_module():
         and "nba_team_strength_features" in p.read_text(encoding="utf-8", errors="ignore")
     }
     assert importers == {"scripts/nba_team_strength_ablation_replay.py"}
+
+
+def _replay():
+    import importlib.util
+    path = Path(strength.__file__).resolve().parent / "scripts" / "nba_team_strength_ablation_replay.py"
+    spec = importlib.util.spec_from_file_location("nba_team_strength_ablation_replay", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_isotonic_stays_monotone_after_smoothing():
+    replay = _replay()
+    p = np.linspace(0.1, 0.9, 6)
+    fitted = replay.isotonic(p, np.array([1, 1, 1, 1, 0, 1], float), p)
+    assert np.all(np.diff(fitted) >= 0) and np.all((fitted > 0) & (fitted < 1))
+    rng = np.random.default_rng(3)
+    p = np.sort(rng.random(400))
+    fitted = replay.isotonic(p, (rng.random(400) < p).astype(float), p)
+    assert np.all(np.diff(fitted) >= 0) and fitted[-1] - fitted[0] > 0.3
+
+
+def test_crosscheck_fit_never_reads_past_the_cutoff():
+    replay = _replay()
+    from basketball_team_event_specialist import build_pregame_features
+    rows = build_pregame_features(_games(), "NBA")
+    cutoff = sorted({r.game_date for r in rows})[40]
+    flipped = [replace(r, outcome=1 - r.outcome) if r.game_date > cutoff else r for r in rows]
+    n, before = replay.fit_through(rows, cutoff)
+    m, after = replay.fit_through(flipped, cutoff)
+    assert n == m == sum(r.game_date <= cutoff for r in rows)
+    assert before(rows[-1]) == after(rows[-1])

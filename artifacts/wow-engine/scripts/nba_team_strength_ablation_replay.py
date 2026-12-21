@@ -28,9 +28,11 @@ Check   2026-27 to date. NOT untouched: earlier work compared BASE with the
 
 ADDED AFTER THE TEST RUN (post hoc, not part of the protocol)
 -------------------------------------------------------------
-`--stage crosscheck` runs the exact production fit path (train_specialist and its
-untouched holdout) twice, swapping only the feature builder. The production arm
-must reproduce the holdout Brier stored with the live W3STD artifacts.
+`--stage crosscheck` first reproduces the holdout Brier stored with the live W3STD
+artifacts (train_specialist and its untouched holdout). It then fits both feature
+designs through that same training cutoff and scores both on that same holdout.
+Corrected after review of 143b284f: the first version let the season-isolated arm
+train on later games, and the smoothed isotonic fit could lose monotonicity.
 
 Inputs  --games: CSV with header game_id,season,game_date,home,away,hs,as,tip,created
         from `select game_id, season, game_date, home_team_id, away_team_id,
@@ -147,16 +149,27 @@ def ridge_platt(p: np.ndarray, y: np.ndarray, strength: float = 25.0) -> tuple[f
     return float(theta[0]), float(theta[1])
 
 
+def _pool(blocks: list[list[float]], level) -> list[list[float]]:
+    """Merge neighbours until `level` strictly increases (pool adjacent violators)."""
+    out: list[list[float]] = []
+    for block in blocks:
+        out.append(list(block))
+        while len(out) > 1 and level(out[-2]) >= level(out[-1]):
+            s, n, hi = out.pop()
+            out[-1] = [out[-1][0] + s, out[-1][1] + n, hi]
+    return out
+
+
 def isotonic(p: np.ndarray, y: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Isotonic fit with Laplace smoothing, pooled again so it stays monotone."""
+    def smoothed(block: list[float]) -> float:
+        return (block[0] + 1.0) / (block[1] + 2.0)
+
     order = np.argsort(p, kind="stable")
-    blocks: list[list[float]] = []
-    for v, o in zip(p[order], y[order]):
-        blocks.append([o, 1.0, v])
-        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] >= blocks[-1][0] / blocks[-1][1]:
-            s, n, hi = blocks.pop()
-            blocks[-1] = [blocks[-1][0] + s, blocks[-1][1] + n, hi]
+    blocks = _pool([[o, 1.0, v] for v, o in zip(p[order], y[order])], lambda b: b[0] / b[1])
+    blocks = _pool(blocks, smoothed)
     edges = np.array([b[2] for b in blocks])
-    level = np.array([(b[0] + 1.0) / (b[1] + 2.0) for b in blocks])
+    level = np.array([smoothed(b) for b in blocks])
     return level[np.minimum(np.searchsorted(edges, q), len(level) - 1)]
 
 
@@ -290,25 +303,47 @@ def stage_test(rp: Replay, frozen: dict) -> dict:
     return report
 
 
+def fit_through(rows: list, cutoff: date):
+    """The train_specialist fit on every row dated on or before `cutoff`."""
+    train = sorted((r for r in rows if r.game_date <= cutoff), key=lambda r: (r.game_date, r.game_id))
+    x, y = np.asarray([r.values for r in train], float), np.asarray([r.outcome for r in train], float)
+    mu, sd = x.mean(0), x.std(0)
+    sd[sd < 1e-9] = 1.0
+    b0, b = _fit_logistic((x - mu) / sd, y)
+    return len(train), lambda r: float(_sigmoid(b0 + ((np.asarray(r.values, float) - mu) / sd) @ b))
+
+
 def stage_crosscheck(rp: Replay) -> dict:
     from basketball_specialist_pipeline import disjoint_calibration_and_holdout
     from basketball_team_event_specialist import FeatureRow, train_specialist
 
     seasons = NBA_STD_LAST3_SEASONS.seasons
     window = [g for g in rp.games if g.season in seasons]
+    production = build_pregame_features(window, "NBA")
     isolated = [FeatureRow(r.game_id, "NBA", r.game_date, 0, 0, r.base, r.outcome)
                 for r in rp.strength(RECENCY_GRID[0]) if r.season in seasons]
-    arms, picks = {}, {}
-    for name, rows in (("production_w3std", build_pregame_features(window, "NBA")), ("season_isolated", isolated)):
-        model = train_specialist(rows, "NBA", model_artifact_version="CROSSCHECK")
-        _, holdout = disjoint_calibration_and_holdout(rows, model)
-        picks[name] = {r.game_id: model.raw_probability(r.values) for r in holdout}
-        arms[name] = {"train_rows": model.training_row_count, "holdout_rows": model.holdout_row_count,
-                      "holdout_brier": model.holdout_brier}
+    # 1. The unmodified production path must reproduce the stored artifact.
+    model = train_specialist(production, "NBA", model_artifact_version="CROSSCHECK")
+    _, holdout = disjoint_calibration_and_holdout(production, model)
+    # 2. Both designs are then fitted through production's own cutoff and scored
+    #    on production's own holdout, so only the feature design differs.
+    cutoff = date.fromisoformat(model.train_end_date)
+    held = {r.game_id for r in holdout}
+    picks, arms = {}, {}
+    for name, rows in (("production_w3std", production), ("season_isolated", isolated)):
+        n, predict = fit_through(rows, cutoff)
+        picks[name] = {r.game_id: predict(r) for r in rows if r.game_id in held}
+        arms[name] = {"train_rows": n, "train_through": cutoff.isoformat()}
+    drift = max(abs(picks["production_w3std"][r.game_id] - model.raw_probability(r.values)) for r in holdout)
+    if drift > 1e-12:
+        raise RuntimeError("CROSSCHECK_FIT_DIFFERS_FROM_TRAIN_SPECIALIST")
     ids = rp.part(TEST, *picks.values())
     p, y = rp.arrays(ids, picks["season_isolated"])
     q = rp.arrays(ids, picks["production_w3std"])[0]
     return {"post_hoc": True, "arms": arms,
+            "production_reproduction": {"train_rows": model.training_row_count,
+                                        "holdout_rows": model.holdout_row_count,
+                                        "holdout_brier": model.holdout_brier},
             "shared_holdout": {"games": len(ids), "production_w3std": metrics(q, y), "season_isolated": metrics(p, y),
                                "isolated_minus_production": paired(p, q, y, [rp.info[i][0] for i in ids])}}
 

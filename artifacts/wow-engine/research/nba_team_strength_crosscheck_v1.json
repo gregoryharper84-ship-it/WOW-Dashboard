@@ -1,14 +1,12 @@
 {
  "arms": {
   "production_w3std": {
-   "holdout_brier": 0.22628725888972426,
-   "holdout_rows": 729,
-   "train_rows": 2880
+   "train_rows": 2880,
+   "train_through": "2026-01-01"
   },
   "season_isolated": {
-   "holdout_brier": 0.18719873874211204,
-   "holdout_rows": 501,
-   "train_rows": 1959
+   "train_rows": 1731,
+   "train_through": "2026-01-01"
   }
  },
  "can_execute": false,
@@ -20,40 +18,45 @@
   "team_box_2027.csv": "2d0a1c5db7c36ed90c1bf8e7251c869c8f0c25f8f0bd68e31a6088adee616f8e"
  },
  "post_hoc": true,
+ "production_reproduction": {
+  "holdout_brier": 0.22628725888972426,
+  "holdout_rows": 729,
+  "train_rows": 2880
+ },
  "shared_holdout": {
-  "games": 501,
+  "games": 729,
   "isolated_minus_production": {
-   "brier_diff": -0.03156,
+   "brier_diff": -0.02607,
    "ci95": [
-    -0.03884,
-    -0.02432
+    -0.03278,
+    -0.0192
    ]
   },
   "production_w3std": {
-   "accuracy": 0.6347,
-   "bias_home": -0.0091,
-   "brier": 0.21876,
+   "accuracy": 0.62,
+   "bias_home": -0.0108,
+   "brier": 0.22629,
    "favorite_60_69": {
-    "confidence": 0.6454,
-    "n": 161,
-    "win_rate": 0.6832
+    "confidence": 0.6462,
+    "n": 237,
+    "win_rate": 0.6414
    },
-   "favorite_ece": 0.0413,
-   "log_loss": 0.62669,
-   "n": 501
+   "favorite_ece": 0.0109,
+   "log_loss": 0.64338,
+   "n": 729
   },
   "season_isolated": {
-   "accuracy": 0.7545,
-   "bias_home": -0.0009,
-   "brier": 0.1872,
+   "accuracy": 0.7147,
+   "bias_home": -0.0061,
+   "brier": 0.20021,
    "favorite_60_69": {
-    "confidence": 0.65,
-    "n": 173,
-    "win_rate": 0.7341
+    "confidence": 0.6475,
+    "n": 234,
+    "win_rate": 0.7222
    },
-   "favorite_ece": 0.1072,
-   "log_loss": 0.55963,
-   "n": 501
+   "favorite_ece": 0.0699,
+   "log_loss": 0.58817,
+   "n": 729
   }
  }
 }
