@@ -476,6 +476,80 @@ def _nfl_opportunity_downside_blockers(
 
 
 
+
+def _nfl_opportunity_intelligence_blockers(
+    leg: Mapping[str, Any], as_of: datetime, start: datetime,
+) -> list[str]:
+    """Require source-bound opportunity/role/market evidence for strong NFL prop claims.
+
+    This is a research completeness screen only. Caller-provided source IDs and
+    distributions are not authenticated and never become model probabilities.
+    """
+    if _text(leg.get("sport")).upper() != "NFL":
+        return []
+    stat = _text(leg.get("stat_type")).upper().replace(" ", "_")
+    if stat not in {
+        "RECEPTIONS", "REC", "RECEIVING_YARDS", "REC_YDS",
+        "RUSHING_YARDS", "RUSH_YDS", "RUSH_ATTEMPTS", "RUSH_ATT",
+        "QB_RUSHING_YARDS",
+    }:
+        return []
+    evidence = leg.get("nfl_opportunity_intelligence")
+    if not isinstance(evidence, Mapping):
+        return ["NFL_OPPORTUNITY_INTELLIGENCE_MISSING"]
+    observed = _time(evidence.get("observed_at_utc"))
+    identity = ("official_event_id", "official_player_id", "stat_type",
+                "side", "market_period", "settlement_basis")
+    if (observed is None or observed > as_of or observed >= start
+            or any(not _text(leg.get(k)) or not _text(evidence.get(k)) for k in identity)
+            or any(_text(leg.get(k)).upper() != _text(evidence.get(k)).upper()
+                   for k in identity)
+            or _number(leg.get("exact_line")) is None
+            or _line_key(evidence.get("exact_line")) != _line_key(leg.get("exact_line"))
+            or not _text(evidence.get("player_team_id"))
+            or not _text(evidence.get("source_receipt_id"))):
+        return ["NFL_OPPORTUNITY_INTELLIGENCE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED"]
+    findings = []
+    trend = _text(evidence.get("role_trend")).upper()
+    if trend not in {"STABLE", "EMERGING", "DECLINING"} or not _text(evidence.get("role_trend_source_id")):
+        findings.append("NFL_ROLE_TREND_UNVERIFIED")
+    opportunity = evidence.get("opportunity_distribution")
+    if (not isinstance(opportunity, Mapping)
+            or any(_number(opportunity.get(k), minimum=0) is None for k in ("p10", "p50", "p90"))
+            or not (_number(opportunity.get("p10"), minimum=0)
+                    <= _number(opportunity.get("p50"), minimum=0)
+                    <= _number(opportunity.get("p90"), minimum=0))
+            or not _text(evidence.get("opportunity_distribution_source_id"))):
+        findings.append("NFL_OPPORTUNITY_DISTRIBUTION_UNVERIFIED")
+    recent = _number(evidence.get("recent_opportunity_per_game"), minimum=0)
+    baseline = _number(evidence.get("baseline_opportunity_per_game"), minimum=0)
+    if (recent is None or baseline is None
+            or not _text(evidence.get("trend_comparison_source_id"))):
+        findings.append("NFL_OPPORTUNITY_TREND_COMPARISON_UNVERIFIED")
+    if not _text(evidence.get("competing_workload_source_id")):
+        findings.append("NFL_COMPETING_WORKLOAD_UNVERIFIED")
+    if not _text(evidence.get("matchup_scheme_source_id")) or not _text(evidence.get("matchup_dimension")):
+        findings.append("NFL_MATCHUP_SCHEME_EVIDENCE_UNVERIFIED")
+    if (not _text(evidence.get("current_market_line_source_id"))
+            or _line_key(evidence.get("current_market_line")) != _line_key(leg.get("exact_line"))
+            or _time(evidence.get("current_market_line_observed_at_utc")) is None
+            or _time(evidence.get("current_market_line_observed_at_utc")) > as_of):
+        findings.append("NFL_MARKET_LINE_SNAPSHOT_UNVERIFIED")
+    downside = evidence.get("downside_distribution")
+    if (not isinstance(downside, Mapping)
+            or any(_number(downside.get(k), minimum=0) is None for k in ("p10", "p50", "p90"))
+            or not (_number(downside.get("p10"), minimum=0)
+                    <= _number(downside.get("p50"), minimum=0)
+                    <= _number(downside.get("p90"), minimum=0))
+            or not _text(evidence.get("downside_distribution_source_id"))):
+        findings.append("NFL_DOWNSIDE_DISTRIBUTION_UNVERIFIED")
+    # Projection consensus is contextual evidence only, never a probability.
+    if (_number(evidence.get("independent_projection_median"), minimum=0) is None
+            or not _text(evidence.get("independent_projection_source_id"))):
+        findings.append("NFL_INDEPENDENT_PROJECTION_CONTEXT_UNVERIFIED")
+    return findings
+
+
 def _nfl_first_half_blockers(
     leg: Mapping[str, Any], as_of: datetime, start: datetime,
 ) -> list[str]:
@@ -1054,6 +1128,7 @@ def audit_research_slips(
                     reasons.extend(_prop_context_blockers(leg, at, start))
                     reasons.extend(_dec09_prop_context_blockers(leg, at, start))
                     nfl_context_findings = _nfl_opportunity_downside_blockers(leg, at, start)
+                    nfl_context_findings.extend(_nfl_opportunity_intelligence_blockers(leg, at, start))
                     nfl_context_findings.extend(_nfl_first_half_blockers(leg, at, start))
                     high_confidence_claim = (
                         _text(slip.get("confidence_label")).upper() in _HIGH_CONFIDENCE_CLAIMS
