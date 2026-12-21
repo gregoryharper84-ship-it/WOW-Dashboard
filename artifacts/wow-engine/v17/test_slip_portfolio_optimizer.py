@@ -114,6 +114,12 @@ def test_flex_same_event_without_joint_model_is_held_not_assumed_independent():
     assert governance["portfolio_qualified"] is False
     assert "PP_CORRELATION_UNRESOLVED" in governance["blockers"]
 
+    bare_status = optimize_portfolio([
+        {"card_id": "flex-bare", "structure": "FLEX", "joint_probability_status": "PASS", "legs": [a, b]}
+    ])
+    assert bare_status.cards[0]["portfolio_governance"]["portfolio_qualified"] is False
+    assert "PP_CORRELATION_UNRESOLVED" in bare_status.cards[0]["portfolio_governance"]["blockers"]
+
     joint_receipt = {
         "state": "JOINT_MODEL_PASS",
         "probability_authority": "CERTIFIED_JOINT_SPECIALIST_RECEIPT",
