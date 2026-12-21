@@ -585,6 +585,9 @@ def test_qa_workflow_publishes_exact_head_index_before_reviewer_and_caps_legacy_
     )[0]
     assert "retention-days: 1" in index_block
     assert "source_review_index_artifact.outcome != 'failure'" in workflow
+    assert "steps.reuse.outputs.source_indexed != 'true'" in workflow
+    assert "steps.reuse.outputs.index_discovery_used != 'true'" in workflow
+    assert 'echo "index_discovery_used=$index_discovery_used" >> "$GITHUB_OUTPUT"' in workflow
     source = RECEIPT.read_text()
     assert "MAX_PRIOR_QA_RUNS_SCANNED = 2000" in source
     assert "SOURCE_REVIEW_INDEX_CUTOVER_GRACE = timedelta(hours=6)" in source
