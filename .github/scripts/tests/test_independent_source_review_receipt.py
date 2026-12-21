@@ -431,7 +431,7 @@ def test_current_review_resolution_verifies_zip_run_and_unique_fresh_artifact():
         head_ref="copilot/fix",
         token="read-only",
         now=NOW,
-        get_json=routes.__getitem__,
+        get_json=_index_aware_fetch(routes),
         download_artifact=lambda artifact_id: archive.getvalue() if artifact_id == 77 else b"",
     )
     assert resolved["artifact_id"] == 77
@@ -1671,6 +1671,16 @@ def _runs_response(rows):
     return {"workflow_runs": list(rows), "total_count": len(rows)}
 
 
+def _index_aware_fetch(routes):
+    def fetch(path):
+        if path.startswith(
+            f"/actions/artifacts?name={review.SOURCE_REVIEW_INDEX_PREFIX}-"
+        ):
+            return {"artifacts": [], "total_count": 0}
+        return routes[path]
+    return fetch
+
+
 def _prior_runs_path(page: int = 1) -> str:
     """Route key for QA producers, which run on protected main (not the PR head)."""
     created = quote(
@@ -2040,7 +2050,7 @@ def test_prior_run_discovery_queries_main_not_pr_head_and_skips_unrelated_runs()
 
     def get_json(path):
         requested.append(path)
-        return routes[path]
+        return _index_aware_fetch(routes)(path)
 
     discovered = review.discover_same_evidence_source_review(
         repository=review.CANONICAL_REPOSITORY,
@@ -2264,7 +2274,7 @@ def test_older_created_run_with_fresh_review_is_inside_the_lookback_window():
             # The listing window must reach back past the original run creation,
             # not merely the review receipt lifetime.
             assert window_start <= created_at
-        return routes[requested]
+        return _index_aware_fetch(routes)(requested)
 
     discovered = review.discover_same_evidence_source_review(
         repository=review.CANONICAL_REPOSITORY, pr_number=1822, head_sha=HEAD,
