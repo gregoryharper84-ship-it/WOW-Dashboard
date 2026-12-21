@@ -221,18 +221,25 @@ def score_candidate_research_priority(
     lower = _finite_number(calibrated_lower_bound)
     if probability is None or lower is None or not 0 <= lower <= probability <= 1:
         return {"state": "HELD", "reason": "GOVERNED_CALIBRATED_PROBABILITY_INVALID", "can_execute": False}
-    missing = [key for key in RESEARCH_WEIGHTS if key != "fitted_probability" and _finite_number(component_scores.get(key)) is None]
+    required_components = [key for key in RESEARCH_WEIGHTS if key not in {"fitted_probability", "head_to_head"}]
+    missing = [key for key in required_components if _finite_number(component_scores.get(key)) is None]
     invalid = [key for key in RESEARCH_WEIGHTS if key != "fitted_probability" and (
         _finite_number(component_scores.get(key)) is not None and not 0 <= float(component_scores[key]) <= 100
     )]
     if missing or invalid:
         return {"state": "HELD", "missing_components": missing, "invalid_components": invalid, "can_execute": False}
+    active_weights = dict(RESEARCH_WEIGHTS)
+    if _finite_number(component_scores.get("head_to_head")) is None:
+        active_weights.pop("head_to_head")
+        total_weight = sum(active_weights.values())
+        active_weights = {key: value / total_weight for key, value in active_weights.items()}
     parts = {"fitted_probability": lower * 100.0}
-    parts.update({key: float(component_scores[key]) for key in RESEARCH_WEIGHTS if key != "fitted_probability"})
-    score = sum(parts[key] * weight for key, weight in RESEARCH_WEIGHTS.items())
+    parts.update({key: float(component_scores[key]) for key in component_scores if key in active_weights and key != "fitted_probability"})
+    score = sum(parts[key] * weight for key, weight in active_weights.items())
     return {
         "state": "RESEARCH_PRIORITY_ONLY", "research_priority_score": round(score, 4),
-        "components": parts, "weights": dict(RESEARCH_WEIGHTS),
+        "components": parts, "weights": active_weights,
+        "head_to_head_status": "INCLUDED" if "head_to_head" in active_weights else "UNAVAILABLE_WEIGHT_RENORMALIZED",
         "calibrated_probability": probability, "calibrated_lower_bound": lower,
         "probability_uncertainty_width": probability - lower,
         "probability_authority": PROBABILITY_AUTHORITY,
