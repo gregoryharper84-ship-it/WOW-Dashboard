@@ -3,12 +3,11 @@
 -- and keep those callers restricted to unscoped queue rows.
 -- New workers declare PROP_SCOPE_V1 and their exact deployed Render SHA.
 --
--- The readiness RPC below is a DATABASE-SCHEMA marker only. The serving
--- application must additionally prove a live PROP_SCOPE_V1 worker task, a
--- successful recent claim probe and matching deployed SHA before scoped
--- submissions are accepted. The DB readiness RPC additionally requires a
--- completed scoped child claimed by PROP_SCOPE_V1 and an explicit failed
--- unscoped continuity canary claimed via the one-argument LEGACY_V1 default.
+-- The readiness RPC requires two real queue canaries: one completed scoped
+-- child claimed by PROP_SCOPE_V1 and one explicit failed unscoped continuity
+-- canary claimed via the one-argument LEGACY_V1 default. The serving
+-- application additionally proves a live PROP_SCOPE_V1 worker task, a
+-- successful recent claim probe and matching deployed SHA before submission.
 --
 -- Rollback order: fail closed/disable scoped submissions first; retain this
 -- worker-aware claim RPC while any scoped row exists; drain or leave scoped
@@ -117,7 +116,7 @@ grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text
 grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
 
 comment on function public.wow_v17_daily_scope_worker_contract_ready() is
-'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
+'Requires completed scoped PROP_SCOPE_V1 child and explicit LEGACY_V1 unscoped continuity canary. Caller must additionally verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
 
 comment on function public.wow_claim_v17_daily_async_run(integer,text,text) is
 'One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
