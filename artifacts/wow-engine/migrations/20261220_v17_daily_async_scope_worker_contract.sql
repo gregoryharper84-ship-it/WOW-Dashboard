@@ -112,3 +112,5 @@ comment on function public.wow_v17_daily_scope_worker_contract_ready() is
 
 comment on function public.wow_claim_v17_daily_async_run(integer,text,text) is
 'One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
+
+notify pgrst, 'reload schema';
