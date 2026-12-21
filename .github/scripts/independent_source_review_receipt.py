@@ -1826,6 +1826,7 @@ def _exact_name_artifacts(
              "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
     live = []
     for record in records:
+        _require(record.get("name") == name, "SOURCE_REVIEW_ARTIFACT_NAME_MISMATCH")
         _require(isinstance(record.get("expired"), bool), "SOURCE_REVIEW_ARTIFACT_EXPIRY_UNKNOWN")
         if record["expired"]:
             continue
