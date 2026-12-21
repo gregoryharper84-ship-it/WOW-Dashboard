@@ -91,6 +91,8 @@ def _worker_contract_readiness(app: FastAPI) -> dict[str, Any]:
     probe_status = receipt.get("last_claim_probe_status")
     try:
         parsed = datetime.fromisoformat(str(probe_at).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone required")
         age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
     except (TypeError, ValueError):
         raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_PROBE_MISSING")
