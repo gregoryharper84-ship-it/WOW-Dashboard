@@ -10,7 +10,7 @@ from v17.candidate_intelligence_v2 import (
 def history(n=20):
     return [
         {
-            "game_id": f"g{i}", "market": "RECEIVING_YARDS", "period": "FIRST_QUARTER",
+            "game_id": f"g{i}", "player_id": "player-1", "league": "NFL", "market": "RECEIVING_YARDS", "period": "FIRST_QUARTER",
             "value": value, "game_started_at": f"2026-12-{20-i:02d}T12:00:00Z",
             "completed": True, "official_result_verified": True,
         }
@@ -20,7 +20,7 @@ def history(n=20):
 
 def test_distribution_reports_windows_median_variance_and_uncertainty_not_probability():
     result = summarize_distribution(
-        history(), market="RECEIVING_YARDS", period="FIRST_QUARTER",
+        history(), player_id="player-1", league="NFL", player_id="player-1", league="NFL", market="RECEIVING_YARDS", period="FIRST_QUARTER",
         line=5.5, direction="MORE",
     )
     assert result["state"] == "DESCRIPTIVE_RESEARCH"
@@ -43,7 +43,7 @@ def test_distribution_excludes_unverified_wrong_market_duplicate_and_incomplete_
         {**rows[0], "game_id": "incomplete", "completed": False},
         rows[0],
     ]
-    result = summarize_distribution(rows, market="RECEIVING_YARDS", period="FIRST_QUARTER", line=5.5, direction="MORE")
+    result = summarize_distribution(rows, player_id="player-1", league="NFL", market="RECEIVING_YARDS", period="FIRST_QUARTER", line=5.5, direction="MORE")
     assert result["SEASON"]["games"] == 5
 
 
@@ -143,10 +143,10 @@ def test_research_score_never_overrides_calibrated_lower_bound_rank():
 
 def test_unresolved_exact_line_ties_are_not_silently_counted_as_losses():
     rows = [
-        {"game_id":"g1","market":"POINTS","period":"FULL_GAME","value":20.5,"game_started_at":"2026-12-20T12:00:00Z","completed":True,"official_result_verified":True},
-        {"game_id":"g2","market":"POINTS","period":"FULL_GAME","value":21,"game_started_at":"2026-12-19T12:00:00Z","completed":True,"official_result_verified":True},
+        {"game_id":"g1","player_id":"player-1","league":"NBA","market":"POINTS","period":"FULL_GAME","value":20.5,"game_started_at":"2026-12-20T12:00:00Z","completed":True,"official_result_verified":True},
+        {"game_id":"g2","player_id":"player-1","league":"NBA","market":"POINTS","period":"FULL_GAME","value":21,"game_started_at":"2026-12-19T12:00:00Z","completed":True,"official_result_verified":True},
     ]
-    result = summarize_distribution(rows, market="POINTS", period="FULL_GAME", line=20.5, direction="MORE")
+    result = summarize_distribution(rows, player_id="player-1", league="NBA", market="POINTS", period="FULL_GAME", line=20.5, direction="MORE")
     assert result["SEASON"]["wins"] == 1
     assert result["SEASON"]["losses"] == 0
     assert result["SEASON"]["unresolved_ties"] == 1
