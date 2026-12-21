@@ -515,13 +515,37 @@ def capture(
     }
 
 
+def _score(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    ps = [float(r["home_win_probability"]) for r in rows]
+    ys = [int(r["outcome"]) for r in rows]
+    n = len(rows)
+    ece = 0.0
+    for b in range(10):
+        bucket = [(p, y) for p, y in zip(ps, ys) if b / 10 <= p < (b + 1) / 10]
+        if bucket:
+            ece += len(bucket) / n * abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
+    return {
+        "graded_n": n,
+        "brier": sum((p - y) ** 2 for p, y in zip(ps, ys)) / n,
+        "log_loss": sum(-math.log(p if y else 1 - p) for p, y in zip(ps, ys)) / n,
+        "mean_home_win_probability": sum(ps) / n,
+        "observed_home_win_rate": sum(ys) / n,
+        "ece_10_bin": ece,
+    }
+
+
 def scorecard(db: Any) -> dict[str, Any]:
-    """Unique-event scorecard over the fresh-join verified view (diagnostic)."""
+    """Unique-event scorecard over the fresh-join verified view (diagnostic).
+
+    The top-level figures pool every version that was registered. ``by_version``
+    scores each immutable model and calibrator pair on its own games, so an old
+    version cannot flatter or hide the current one.
+    """
     rows: list[Mapping[str, Any]] = []
     for page in range(_MAX_PAGES):
         batch = list(
             db.table(VERIFIED_VIEW)
-            .select("official_event_id,home_win_probability,outcome")
+            .select("official_event_id,model_artifact_version,calibrator_version,home_win_probability,outcome")
             .order("official_event_id")
             .range(page * _PAGE, page * _PAGE + _PAGE - 1).execute().data or []
         )
@@ -531,24 +555,21 @@ def scorecard(db: Any) -> dict[str, Any]:
     ids = [r.get("official_event_id") for r in rows]
     if len(ids) != len(set(ids)):
         raise NBACandidateForwardShadowError("NBA_CANDIDATE_GRADE_EVENT_DUPLICATED", "MODEL_OUTPUT_INVALID")
-    n = len(rows)
-    if n == 0:
+    if not rows:
         return {"selection_policy": SELECTION_POLICY, "graded_n": 0}
-    ps = [float(r["home_win_probability"]) for r in rows]
-    ys = [int(r["outcome"]) for r in rows]
-    ece = 0.0
-    for b in range(10):
-        bucket = [(p, y) for p, y in zip(ps, ys) if b / 10 <= p < (b + 1) / 10]
-        if bucket:
-            ece += len(bucket) / n * abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
+    cohorts: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        key = (str(r.get("model_artifact_version") or ""), str(r.get("calibrator_version") or ""))
+        if not all(key):
+            raise NBACandidateForwardShadowError("NBA_CANDIDATE_GRADE_VERSION_MISSING", "MODEL_OUTPUT_INVALID")
+        cohorts.setdefault(key, []).append(r)
     return {
         "selection_policy": SELECTION_POLICY,
-        "graded_n": n,
-        "brier": sum((p - y) ** 2 for p, y in zip(ps, ys)) / n,
-        "log_loss": sum(-math.log(p if y else 1 - p) for p, y in zip(ps, ys)) / n,
-        "mean_home_win_probability": sum(ps) / n,
-        "observed_home_win_rate": sum(ys) / n,
-        "ece_10_bin": ece,
+        **_score(rows),
+        "by_version": [
+            {"model_artifact_version": model, "calibrator_version": calibrator, **_score(part)}
+            for (model, calibrator), part in sorted(cohorts.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ],
     }
 
 
