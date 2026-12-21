@@ -24,7 +24,7 @@ class _LedgerTable:
         self._pending = None
         self._filters = {}
         self._limit = None
-        self._desc = False
+        self._orders = []
 
     def upsert(self, payload, *, on_conflict, ignore_duplicates=False):
         self._pending = (payload if isinstance(payload, list) else [payload], on_conflict, ignore_duplicates)
@@ -35,7 +35,7 @@ class _LedgerTable:
         self._filters = {}
         self._limit = None
         self._range = None
-        self._order = None
+        self._orders = []
         return self
 
     def eq(self, key, value):
@@ -43,7 +43,7 @@ class _LedgerTable:
         return self
 
     def order(self, key, desc=False):
-        self._order = (key, desc)
+        self._orders.append((key, desc))
         return self
 
     def limit(self, value):
@@ -60,9 +60,8 @@ class _LedgerTable:
                 row for row in self.store
                 if all(row.get(key) == value for key, value in self._filters.items())
             ]
-            if self._order is not None:
-                key, desc = self._order
-                rows = sorted(rows, key=lambda row: str(row.get(key) or ""), reverse=desc)
+            for key, desc in reversed(self._orders):
+                rows = sorted(rows, key=lambda row, key=key: str(row.get(key) or ""), reverse=desc)
             if self._range is not None:
                 start, end = self._range
                 rows = rows[start:end + 1]
@@ -80,6 +79,7 @@ class _LedgerTable:
                 continue
             stored = dict(row)
             stored["created_at"] = f"2026-12-21T00:00:{len(self.store):02d}+00:00"
+            stored["training_row_id"] = f"{len(self.store):08d}"
             self.store.append(stored)
             existing.add(key)
         return SimpleNamespace(data=[])
@@ -185,7 +185,7 @@ class _TrainTable:
         self._pending = None
         self._filters = {}
         self._limit = None
-        self._desc = False
+        self._orders = []
 
     def upsert(self, payload, *, on_conflict, ignore_duplicates=False):
         self._pending = (payload if isinstance(payload, list) else [payload], on_conflict, ignore_duplicates)
@@ -196,7 +196,7 @@ class _TrainTable:
         self._filters = {}
         self._limit = None
         self._range = None
-        self._order = None
+        self._orders = []
         return self
 
     def eq(self, key, value):
@@ -204,7 +204,7 @@ class _TrainTable:
         return self
 
     def order(self, key, desc=False):
-        self._order = (key, desc)
+        self._orders.append((key, desc))
         return self
 
     def limit(self, value):
@@ -219,9 +219,8 @@ class _TrainTable:
         rows = self.store.setdefault(self.name, [])
         if self._pending is None:
             matched = [row for row in rows if all(row.get(key) == value for key, value in self._filters.items())]
-            if self._order is not None:
-                key, desc = self._order
-                matched = sorted(matched, key=lambda row: str(row.get(key) or ""), reverse=desc)
+            for key, desc in reversed(self._orders):
+                matched = sorted(matched, key=lambda row, key=key: str(row.get(key) or ""), reverse=desc)
             if self._range is not None:
                 start, end = self._range
                 matched = matched[start:end + 1]
@@ -239,6 +238,7 @@ class _TrainTable:
                 continue
             stored = dict(row)
             stored["created_at"] = f"2026-12-21T00:00:{len(rows):02d}+00:00"
+            stored["training_row_id"] = f"{len(rows):08d}"
             rows.append(stored)
             existing.add(key)
         return SimpleNamespace(data=[])
@@ -431,6 +431,104 @@ def test_tennis_feature_change_fits_new_provenance_and_appends(monkeypatch):
     ledger_hash = binary_dataset_hash(ledger_rows, tennis.FEATURE_NAMES, family)
     assert ledger_hash != first_hash
     assert _registered_hash(db, sport="TENNIS", league="ATP", family=family) == ledger_hash
+
+
+def _family_row(*, event_id: str, created_at: str, training_row_id: str, manifest_sha: str, feature: float) -> dict:
+    return {
+        "training_row_id": training_row_id,
+        "created_at": created_at,
+        "sport": "SOCCER",
+        "league": "EPL",
+        "official_event_id": event_id,
+        "event_start_time": "2026-04-01T15:00:00+00:00",
+        "feature_as_of": "2026-04-01T14:59:59+00:00",
+        "feature_schema_version": soccer.FEATURE_SCHEMA_VERSION,
+        "model_family": "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+        "features": {name: feature for name in soccer.FEATURE_NAMES},
+        "outcome_json": {"outcome": "HOME"},
+        "source_manifest": {"source_sha256": manifest_sha},
+        "source_manifest_sha256": manifest_sha,
+    }
+
+
+def test_same_created_at_disagreeing_rows_fail_closed_regardless_of_read_order():
+    from v17.d1_identical_refresh import IdenticalRefreshError, load_latest_family_rows
+
+    older = _family_row(
+        event_id="EPL:tie", created_at="2026-04-01T12:00:00+00:00",
+        training_row_id="00000001", manifest_sha="a" * 64, feature=1.0,
+    )
+    newer_tie = _family_row(
+        event_id="EPL:tie", created_at="2026-04-01T12:00:00+00:00",
+        training_row_id="00000002", manifest_sha="b" * 64, feature=2.0,
+    )
+    for rows in ([older, newer_tie], [newer_tie, older]):
+        db = _LedgerDB()
+        db.rows.extend(rows)
+        with pytest.raises(IdenticalRefreshError) as caught:
+            load_latest_family_rows(
+                db, sport="SOCCER", league="EPL",
+                schema=soccer.FEATURE_SCHEMA_VERSION,
+                model_family="SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+            )
+        assert caught.value.code == "D1_TRAINING_ROW_LATEST_VERSION_AMBIGUOUS"
+
+
+def test_later_created_at_wins_even_when_training_row_id_sorts_first():
+    from v17.d1_identical_refresh import load_latest_family_rows
+
+    earlier = _family_row(
+        event_id="EPL:later", created_at="2026-04-01T12:00:00+00:00",
+        training_row_id="ffffffff", manifest_sha="a" * 64, feature=1.0,
+    )
+    later = _family_row(
+        event_id="EPL:later", created_at="2026-04-01T12:00:01+00:00",
+        training_row_id="00000001", manifest_sha="b" * 64, feature=2.0,
+    )
+    db = _LedgerDB()
+    db.rows.extend([later, earlier])
+    latest = load_latest_family_rows(
+        db, sport="SOCCER", league="EPL",
+        schema=soccer.FEATURE_SCHEMA_VERSION,
+        model_family="SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+    )
+    assert latest["EPL:later"]["source_manifest_sha256"] == "b" * 64
+
+
+def test_family_lookup_pages_are_bounded_by_page_size_not_event_count():
+    from v17.d1_identical_refresh import load_latest_family_rows
+
+    db = _LedgerDB()
+    db.select_calls = 0
+    original_table = db.table
+
+    def table(name):
+        handle = original_table(name)
+        execute = handle.execute
+
+        def counted():
+            db.select_calls += 1
+            return execute()
+
+        handle.execute = counted
+        return handle
+
+    db.table = table
+    for index in range(2500):
+        db.rows.append(_family_row(
+            event_id=f"EPL:{index}",
+            created_at="2026-04-01T12:00:00+00:00",
+            training_row_id=f"{index:08d}",
+            manifest_sha="a" * 64,
+            feature=1.0,
+        ))
+    latest = load_latest_family_rows(
+        db, sport="SOCCER", league="EPL",
+        schema=soccer.FEATURE_SCHEMA_VERSION,
+        model_family="SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+    )
+    assert len(latest) == 2500
+    assert db.select_calls == 3
 
 
 def test_identical_refresh_matches_database_timestamp_spacing():

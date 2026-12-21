@@ -10,6 +10,10 @@ appends, because the ledger cannot be updated in place.
 Dataset hashes include source_manifest_sha256, and replay reads the latest
 persisted row. A hash-only refresh must therefore fit the already-persisted
 provenance, not the newly computed source hash.
+
+Latest-row selection follows the certification replay rule: a later created_at
+wins, and two different versions that share one created_at fail closed. UUID
+order is used only to keep page reads stable.
 """
 from __future__ import annotations
 
@@ -70,6 +74,17 @@ def _hex64(value: Any) -> bool:
     return len(text) == 64 and all(ch in "0123456789abcdef" for ch in text)
 
 
+def _same_persisted_version(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    return (
+        str(left.get("source_manifest_sha256") or "").strip().lower()
+        == str(right.get("source_manifest_sha256") or "").strip().lower()
+        and _same(left.get("features"), right.get("features"))
+        and _same(_canonical_outcome(left.get("outcome_json")), _canonical_outcome(right.get("outcome_json")))
+        and _instant(left.get("event_start_time")) == _instant(right.get("event_start_time"))
+        and _instant(left.get("feature_as_of")) == _instant(right.get("feature_as_of"))
+    )
+
+
 def load_latest_family_rows(
     client: Any,
     *,
@@ -85,7 +100,7 @@ def load_latest_family_rows(
         result = (
             client.table("wow_d1_training_rows")
             .select(
-                "created_at,official_event_id,event_start_time,feature_as_of,"
+                "training_row_id,created_at,official_event_id,event_start_time,feature_as_of,"
                 "feature_schema_version,model_family,features,outcome_json,"
                 "source_manifest,source_manifest_sha256,sport,league"
             )
@@ -94,6 +109,7 @@ def load_latest_family_rows(
             .eq("feature_schema_version", schema)
             .eq("model_family", model_family)
             .order("created_at")
+            .order("training_row_id")
             .range(offset, offset + _PAGE_SIZE - 1)
             .execute()
         )
@@ -114,10 +130,18 @@ def load_latest_family_rows(
         if not event_id:
             raise IdenticalRefreshError("D1_TRAINING_ROW_LOOKUP_INVALID", "persisted training row missing event id")
         previous = latest.get(event_id)
-        if previous is None or _instant(row.get("created_at") or "1970-01-01T00:00:00+00:00") >= _instant(
-            previous.get("created_at") or "1970-01-01T00:00:00+00:00"
-        ):
+        if previous is None:
             latest[event_id] = row
+            continue
+        current_at = _instant(row.get("created_at") or "1970-01-01T00:00:00+00:00")
+        previous_at = _instant(previous.get("created_at") or "1970-01-01T00:00:00+00:00")
+        if current_at > previous_at:
+            latest[event_id] = row
+        elif current_at == previous_at and not _same_persisted_version(previous, row):
+            raise IdenticalRefreshError(
+                "D1_TRAINING_ROW_LATEST_VERSION_AMBIGUOUS",
+                f"same-instant training rows disagree: {event_id}",
+            )
     return latest
 
 

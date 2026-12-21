@@ -67,7 +67,7 @@ class _ImmutableTable:
         self._filters = {}
         self._limit = None
         self._range = None
-        self._order = None
+        self._orders = []
         return self
 
     def eq(self, key, value):
@@ -75,7 +75,7 @@ class _ImmutableTable:
         return self
 
     def order(self, key, desc=False):
-        self._order = (key, desc)
+        self._orders.append((key, desc))
         return self
 
     def limit(self, value):
@@ -90,10 +90,9 @@ class _ImmutableTable:
         if self._pending is None:
             rows = [r for r in self.store.get(self.name, {}).values()
                     if all(r.get(k) == v for k, v in self._filters.items())]
-            if self._order is not None:
-                key, desc = self._order
-                rows = sorted(rows, key=lambda row: str(row.get(key) or ""), reverse=desc)
-            elif self._limit is not None:
+            for key, desc in reversed(self._orders):
+                rows = sorted(rows, key=lambda row, key=key: str(row.get(key) or ""), reverse=desc)
+            if not self._orders and self._limit is not None:
                 rows = rows[::-1]
             if self._range is not None:
                 start, end = self._range
@@ -112,6 +111,7 @@ class _ImmutableTable:
                 continue
             stored = dict(row)
             stored.setdefault("created_at", f"2026-12-21T00:00:{len(existing):02d}+00:00")
+            stored.setdefault("training_row_id", f"{len(existing):08d}")
             existing[key] = stored
         return self
 
