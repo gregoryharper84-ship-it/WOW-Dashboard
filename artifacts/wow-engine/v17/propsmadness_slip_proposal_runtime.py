@@ -243,6 +243,14 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
         })
     result = build_model_slip_proposals(verified, run_id=run_id)
     result["held"].extend(held)
+    # Receipt identity proves a subset of model rows, not that the source board
+    # was fully acquired. Keep this route explicitly research-only; the extension
+    # separately enforces current acquisition/full-board admission before use.
+    if result.get("status") == "COMPLETE":
+        result["status"] = "SUBSET_RESEARCH_ONLY"
+    result["proposal_scope"] = "SUBSET_RESEARCH_ONLY"
+    result["full_board_claim_allowed"] = False
+    result["optimizer_admission"] = "HELD_CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED"
     result["receipt_verified_candidates"] = verified
     result["receipt_verified_candidate_count"] = len(verified)
     result["can_execute"] = False
@@ -278,6 +286,11 @@ def build_proposals_from_daily_runs(db: Any, *, run_ids: list[str]) -> dict[str,
     aggregate_id = "scope-" + __import__("hashlib").sha256("|".join(run_ids).encode()).hexdigest()[:24]
     result = build_model_slip_proposals(candidates, run_id=aggregate_id)
     result["held"].extend(held)
+    if result.get("status") == "COMPLETE":
+        result["status"] = "PARTIAL_SUBSET_RESEARCH_ONLY" if held else "SUBSET_RESEARCH_ONLY"
+    result["proposal_scope"] = "SUBSET_RESEARCH_ONLY"
+    result["full_board_claim_allowed"] = False
+    result["optimizer_admission"] = "HELD_CURRENT_ACQUISITION_AND_FULL_BOARD_CONFIDENCE_REQUIRED"
     result["source_run_ids"] = list(run_ids)
     result["receipt_verified_candidate_count"] = len(candidates)
     result["can_execute"] = False
