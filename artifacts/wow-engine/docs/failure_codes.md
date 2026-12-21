@@ -492,6 +492,11 @@ Codes below belong solely to the engineering GitHub-to-Cursor control plane. Non
 | `CURSOR_GITHUB_AUTH_MISSING`, `CURSOR_GITHUB_PR_HTTP_<status>` | GitHub PR evidence | Missing GitHub credential or PR REST error; no authoritative head validation |
 | `CURSOR_GITHUB_PR_RESPONSE_INVALID`, `CURSOR_GITHUB_INCIDENT_RESPONSE_INVALID`, `CURSOR_CURRENT_MAIN_UNVERIFIED` | GitHub identity evidence | Required same-repository PR, incident, or current-main response is malformed |
 | `CURSOR_API_KEY_MISSING`, `CURSOR_AUTH_OR_ACCESS_DENIED` | Cursor credential gate | No Cursor API key or failed provider authentication/permissions |
+| `CURSOR_CREDENTIAL_IDENTITY_UNVERIFIED` | Cursor credential preflight | Credential identity response does not establish user or service-account key type |
+| `CURSOR_REPOSITORY_INVENTORY_UNVERIFIED` | Cursor credential preflight | Connected repository list is malformed or incomplete; no create or writer reservation |
+| `CURSOR_REPOSITORY_NOT_ENTITLED` | Cursor credential preflight | Complete user-key repository inventory does not contain the exact target repository |
+| `CURSOR_SERVICE_ACCOUNT_ENTITLEMENT_UNVERIFIED` | Cursor credential preflight | Service-account repository inventory cannot establish entitlement; absence is not a denial |
+| `CURSOR_PREFLIGHT_LAUNCH_INPUTS_NOT_ALLOWED` | Cursor credential preflight | Launch arguments supplied to read-only entitlement mode; no provider call |
 | `CURSOR_BILLING_OR_RATE_LIMIT_BLOCKED` | Cursor spending/rate control | Cursor rejects with HTTP 402/429; no claim of started agent |
 | `CURSOR_AUTOMATIC_INCIDENT_ID_MISSING`, `CURSOR_AUTOMATIC_INCIDENT_NOT_OPEN` | trusted PR-label admission | No canonical linked incident or linked GitHub incident is not open |
 | `CURSOR_GLOBAL_AGENT_INVENTORY_UNVERIFIED`, `CURSOR_GLOBAL_ACTIVE_AGENT_EXISTS` | account-wide cost/concurrency gate | Cursor account inventory is incomplete or another agent is active |
@@ -499,7 +504,9 @@ Codes below belong solely to the engineering GitHub-to-Cursor control plane. Non
 | `CURSOR_ACTIVE_PR_AGENT_EXISTS` | Cursor single-PR admission | An active Cloud Agent is already associated with that PR |
 | `CURSOR_DUPLICATE_DISPATCH_SUPPRESSED` | Cursor idempotent create | Server reports `agent_id_conflict` on deterministic agent ID |
 | `CURSOR_API_CONFLICT_UNRESOLVED`, `CURSOR_API_HTTP_<status>` | Cursor create / API | Unclassified 409 or other HTTP error; fail closed |
-| `CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS` | Cursor API preflight | Provider rejects request, target repository or configuration |
+| `CURSOR_REQUEST_VALIDATION_FAILED` | Cursor API HTTP 400 | Provider returns documented structured validation error; correct the request before retry |
+| `CURSOR_PROVIDER_REPOSITORY_ACCESS_DENIED` | Cursor API HTTP 400 | Provider returns documented structured repository-access error; verify repository entitlement/configuration |
+| `CURSOR_BAD_REQUEST_OR_REPOSITORY_ACCESS` | Cursor API HTTP 400 | Provider error is missing, unknown, malformed or ambiguous; no definitive attribution and no automatic retry |
 | `CURSOR_NETWORK_OR_RESPONSE_UNVERIFIED`, `CURSOR_API_RESPONSE_INVALID` | Remote evidence | Network, timeout, unparsable or non-object response |
 | `CURSOR_DISPATCH_RECEIPT_UNVERIFIED` | Cursor enqueue confirmation | Create did not return matching agent ID and run ID |
 | `CURSOR_CREATE_FAILED_NO_AGENT_PROVEN` | failed-launch reconciliation | Authenticated read-only probe (`GET /v1/agents/{id}` HTTP 404 plus complete archived global and PR inventories) proves no Cursor agent was created after a failed create attempt (catalog version `2026-10-31.2`; consumer parsers updated in lock-step in `engineering_remote_writer_release.py` and `cursor_terminal_status_receipt.py`) |
@@ -509,6 +516,8 @@ Codes below belong solely to the engineering GitHub-to-Cursor control plane. Non
 Positive research-only state: `CURSOR_AGENT_ENQUEUED` means Cursor accepted a create request and returned a valid agent/run receipt, **not** started code execution, merged changes, or independently verified production. Receipts keep `TASK_DISPATCHED`, `CURSOR_AGENT_STARTED`, `CODE_VERIFIED`, and `PRODUCTION_VERIFIED` as separate evidence states. These statuses do not override `V17_TERMINAL_REDUCER`. `can_execute=false` remains invariant.
 
 Every Cursor create first persists a held reservation to the shared #1138 writer ledger while holding the existing implementation-single-writer Actions concurrency group. Provider workers recheck that ledger after acquiring the same group. The hold remains until remote termination and independent review are verified; ambiguous dispatches do not release it.
+
+The owner-only `cursor_verification_pilot=entitlement` mode uses the same handoff key for read-only identity and repository inventory checks without running provider control, reserving a writer or starting a Cloud Agent. `CURSOR_REPOSITORY_ENTITLEMENT_VERIFIED` establishes that the exact repository appears in a complete user-key inventory, not that all create/write permissions, costs, or production readiness have been verified. A service-account inventory may legitimately be empty; require separately established repository access before any launch. #2008 prevention: do not infer repository denial from an unstructured HTTP 400 or retry it blindly; use the bounded typed evidence and retain reconciliation requirements for any attempted create.
 
 
 ### Universal Intelligence paired research replay statuses — research only (#2059)
@@ -849,3 +858,14 @@ These typed audit dispositions preserve all original selected grades in the rest
 | `NHL_HOLDOUT_REPLAY_COMPLETE_COHORT_REQUIRED` | NHL forward evidence scorecard / independent holdout | The pinned original 1,226-game cohort is missing, incomplete, or contains duplicate event IDs. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
 | `NHL_HOLDOUT_REPLAY_CHECK_FAILED` | NHL forward evidence scorecard / independent holdout | Independent full held-out cohort is not PASS, regardless of aggregate result or overlap. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
 | `FORWARD_HOLDOUT_REPLAY_ROW_INVALID` | NHL forward evidence scorecard / independent holdout | Replay row shape or numerical outcome data are invalid. Recovery: SOURCE_PROVENANCE_REVIEW; no publication or certification. | No |
+
+## NBA candidate link to its training data (#1950)
+
+Reported by `nba_candidate_binding_producer` and, for the first code, by the certification replay. A written link is permanent, so each of these writes nothing.
+
+| Code | Meaning | Recovery | Publication |
+|---|---|---|---|
+| `CANDIDATE_TRAINING_DATASET_HASH_MISMATCH` | The fit's `training_dataset_hash` cannot be rebuilt from the stored games: a score, source or feature value changed after the fit. | SOURCE_PROVENANCE_REVIEW, or refit | No |
+| `CANDIDATE_CORPUS_EVENT_START_MISSING` | A training game has no tip time. The link covers tip times, so it waits until they are filled. | BACKFILL_SCHEDULED_START | No |
+| `CANDIDATE_CORPUS_FEATURE_METADATA_MISSING` | A fitted game has no stored feature row to supply `as_of`. | RERUN_FEATURE_REPLAY | No |
+| `CANDIDATE_CORPUS_GAME_ROW_INVALID` | A stored training game has a missing, malformed or contradictory field. | SOURCE_PROVENANCE_REVIEW | No |

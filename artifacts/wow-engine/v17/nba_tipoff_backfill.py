@@ -36,6 +36,22 @@ def _instant(value: Any) -> datetime:
     return instant.astimezone(timezone.utc)
 
 
+def _calendar_year_endpoint(stored: dict[str, Any], source: dict[str, Any]) -> bool:
+    """True when only the year in the stored release link is wrong.
+
+    The 2026-09-24 ingest labelled October-December games with the calendar year
+    instead of the season's release. The row hash covers the whole source row and
+    has already matched, so the label does not put the game's identity in doubt.
+    The stored link is left as it is.
+    """
+    from basketball_event_hydration_runtime import SPORTSDATAVERSE_RELEASE_URLS
+    url = SPORTSDATAVERSE_RELEASE_URLS["NBA"]
+    return (
+        stored.get("source_endpoint") == url.format(year=str(stored.get("game_date"))[:4])
+        and source.get("source_endpoint") == url.format(year=stored.get("season"))
+    )
+
+
 def classify(stored: dict[str, Any], source: dict[str, Any] | None) -> str:
     """Pure match gate: never infer a tip-off from date, timezones or scores."""
     if stored.get("scheduled_start_utc") is not None:
@@ -44,7 +60,8 @@ def classify(stored: dict[str, Any], source: dict[str, Any] | None) -> str:
         return "OTHER_PROVIDER"
     if not isinstance(source, dict):
         return "CANONICAL_GAME_NOT_FOUND"
-    if any(stored.get(key) != source.get(key) for key in MATCH_FIELDS):
+    conflicts = [key for key in MATCH_FIELDS if stored.get(key) != source.get(key)]
+    if conflicts and not (conflicts == ["source_endpoint"] and _calendar_year_endpoint(stored, source)):
         return "SOURCE_IDENTITY_OR_HASH_CONFLICT"
     start = source.get("scheduled_start_utc")
     if not start:

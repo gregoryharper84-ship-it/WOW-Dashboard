@@ -31,6 +31,11 @@ from basketball_team_event_specialist import (
     TrainingGame,
 )
 from v17.nba_forward_shadow_features import current_feature_values
+from nba_fit_corpus_window import (
+    NBA_STD_LAST3_SEASONS,
+    NbaFitCorpusError,
+    apply_fit_corpus_regime,
+)
 
 CAN_EXECUTE = False
 SCHEMA_VERSION = "NBA_CANDIDATE_FORWARD_SHADOW_V1"
@@ -83,6 +88,53 @@ def _finite(value: Any, code: str) -> float:
     return parsed
 
 
+def _candidate_fit_regime_for_version(model_artifact_version: Any) -> Any | None:
+    """Return the approved fit regime only for explicitly tagged W3STD artifacts."""
+    version = str(model_artifact_version or "").strip()
+    return NBA_STD_LAST3_SEASONS if NBA_STD_LAST3_SEASONS.tag in version else None
+
+
+def _require_candidate_binding(db: Any, model_artifact_version: str) -> Mapping[str, Any] | None:
+    """A W3STD candidate must have its immutable corpus/calibrator binding first."""
+    if _candidate_fit_regime_for_version(model_artifact_version) is None:
+        return None
+    from v17.nba_candidate_binding_producer import build_candidate_binding_payload
+
+    receipt = build_candidate_binding_payload(db, model_artifact_version)
+    if not isinstance(receipt, Mapping) or receipt.get("bindings_complete") is not True:
+        code = (
+            str(receipt.get("code") or "").strip()
+            if isinstance(receipt, Mapping)
+            else ""
+        ) or "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE"
+        # The model exists; the evidence tying it to its training data does not.
+        raise NBACandidateForwardShadowError(code, "MODEL_INPUTS_INSUFFICIENT")
+    return receipt
+
+
+def _candidate_history_for_fit_regime(
+    candidate: Mapping[str, Any],
+    known: Sequence[TrainingGame],
+) -> list[TrainingGame]:
+    """History for pregame features, matching the candidate's fit.
+
+    A windowed candidate starts at its first fitted season and then adds every
+    later final, which is how its locked replay was scored. Dropping the current
+    season would freeze team form and rest days at last April. Other candidates
+    keep the full history.
+    """
+    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        return list(known)
+    try:
+        window = apply_fit_corpus_regime(known, regime)
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(
+            exc.code, "MODEL_INPUTS_INSUFFICIENT"
+        ) from exc
+    return window + [game for game in known if game.season > max(regime.seasons)]
+
+
 def load_candidate(db: Any) -> dict[str, Any]:
     """Resolve the exact registered candidate; verify artifact and calibrator."""
     cert = _one(
@@ -133,6 +185,7 @@ def load_candidate(db: Any) -> dict[str, Any]:
     coefficients = cal.get("coefficients")
     if cal.get("calibration_method") != CALIBRATION_METHOD or not isinstance(coefficients, Mapping):
         raise NBACandidateForwardShadowError("NBA_CANDIDATE_CALIBRATOR_INVALID", "MODEL_SCORER_FAILED")
+    _require_candidate_binding(db, version)
     return {
         "capability_status": status,
         "artifact": artifact,
@@ -142,7 +195,63 @@ def load_candidate(db: Any) -> dict[str, Any]:
         "calibration_method": CALIBRATION_METHOD,
         "platt_a": _finite(coefficients.get("a"), "NBA_CANDIDATE_CALIBRATOR_INVALID"),
         "platt_b": _finite(coefficients.get("b"), "NBA_CANDIDATE_CALIBRATOR_INVALID"),
+        "training_dataset_hash": str(payload.get("training_dataset_hash") or "").strip().lower(),
     }
+
+
+def _verified_window_for_capture(
+    db: Any,
+    candidate: Mapping[str, Any],
+    settled: Sequence[tuple[TrainingGame, datetime]],
+    knowledge_cutoff: datetime,
+) -> list[TrainingGame] | None:
+    """Re-read the fitted window and require the capture history to be that cohort.
+
+    Binding is checked before the schedule read. A standings game written after
+    that check must not enter a W3STD capture. Later-season finals stay outside
+    this check and are still admitted by the history filter.
+    """
+    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        return None
+    from v17.nba_team_event_certification_replay import (
+        _training_game,
+        fit_window_dataset_sha256,
+        load_governed_corpus,
+    )
+
+    try:
+        games, _features = load_governed_corpus(db, fit_regime=regime)
+        window = [_training_game(row) for row in games]
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(exc.code, "MODEL_INPUTS_INSUFFICIENT") from exc
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NBACandidateForwardShadowError(
+            "CANDIDATE_CORPUS_GAME_ROW_INVALID", "MODEL_INPUTS_INSUFFICIENT"
+        ) from exc
+    expected = str(candidate.get("training_dataset_hash") or "").strip().lower()
+    if not expected or fit_window_dataset_sha256(games) != expected:
+        raise NBACandidateForwardShadowError(
+            "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
+        )
+    known = [game for game, stored in settled if stored <= knowledge_cutoff]
+    try:
+        settled_window = apply_fit_corpus_regime(known, regime)
+    except NbaFitCorpusError as exc:
+        raise NBACandidateForwardShadowError(exc.code, "MODEL_INPUTS_INSUFFICIENT") from exc
+    verified = {
+        (game.game_id, game.game_date, game.home_team_id, game.away_team_id, game.home_score, game.away_score)
+        for game in window
+    }
+    observed = {
+        (game.game_id, game.game_date, game.home_team_id, game.away_team_id, game.home_score, game.away_score)
+        for game in settled_window
+    }
+    if observed != verified:
+        raise NBACandidateForwardShadowError(
+            "CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
+        )
+    return window
 
 
 def score(candidate: Mapping[str, Any], values: Sequence[float]) -> tuple[float, float]:
@@ -263,13 +372,34 @@ def build_capture_rows(
     settled: Sequence[tuple[TrainingGame, datetime]],
     *,
     knowledge_cutoff: datetime,
+    verified_window: Sequence[TrainingGame] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Feature + score each event from finals stored at or before the cutoff.
 
     Features use the provider's local game date, exactly as training does, so
     same-night games and rest days match the fitted definition.
     """
+    # No upcoming game means capture has nothing to score. Validating an empty
+    # history here would turn that no-op into NBA_FIT_CORPUS_SEASON_ABSENT.
+    if not events:
+        return [], {}
     known = [game for game, stored in settled if stored <= knowledge_cutoff]
+    regime = _candidate_fit_regime_for_version(candidate.get("model_artifact_version"))
+    if regime is None:
+        known = list(known)
+    else:
+        if verified_window is None:
+            raise NBACandidateForwardShadowError(
+                "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE", "MODEL_INPUTS_INSUFFICIENT"
+            )
+        known = _candidate_history_for_fit_regime(candidate, known)
+        window_ids = {game.game_id for game in known if game.season in set(regime.seasons)}
+        if window_ids != {game.game_id for game in verified_window}:
+            raise NBACandidateForwardShadowError(
+                "CANDIDATE_TRAINING_EVENT_ID_SET_MISMATCH", "MODEL_INPUTS_INSUFFICIENT"
+            )
+        later = [game for game in known if game.season > max(regime.seasons)]
+        known = list(verified_window) + later
     rows: list[dict[str, Any]] = []
     holds: dict[str, int] = {}
     for event in events:
@@ -356,7 +486,12 @@ def capture(
     # The knowledge cutoff is taken after history is read, so every included
     # final was stored before it and nothing stored later can be used.
     cutoff = now_fn()
-    rows, feature_holds = build_capture_rows(candidate, events, settled, knowledge_cutoff=cutoff)
+    verified_window = (
+        _verified_window_for_capture(db, candidate, settled, cutoff) if events else None
+    )
+    rows, feature_holds = build_capture_rows(
+        candidate, events, settled, knowledge_cutoff=cutoff, verified_window=verified_window
+    )
     for code, n in feature_holds.items():
         holds[code] = holds.get(code, 0) + n
     existing = _existing_keys(db, [r["official_event_id"] for r in rows])

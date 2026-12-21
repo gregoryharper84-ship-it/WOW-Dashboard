@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WOW V17 PropsMadness Research Intelligence (V3.3.0 WOW-First)</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="hdr">
+    <div class="hdr-title">WOW V17 · PropsMadness Research V3.3.0 WOW-First</div>
+    <div class="hdr-badges">
+      <span class="badge safe">can_execute=false</span>
+      <span class="badge info" id="settledCounter">Research only · review checkpoint: 100 settlements</span>
+    </div>
+  </header>
+  <main id="simpleHome" class="card simple-home">
+    <div class="simple-kicker">WOW V17 · FULL MODEL + PROPSMADNESS</div>
+    <h1>Today's best picks</h1>
+    <p class="simple-copy">One scan across every sport with an eligible WOW specialist. PropsMadness independently verifies NFL, NBA, WNBA and MLB. Other sports remain WOW-only.</p>
+    <button id="btnOneClickScan" class="btn primary scan-all">SCAN ALL SPORTS</button>
+    <div id="oneClickStatus" class="status-box">Ready. On first scan, sign in to authorize the owner-only WOW session.</div>
+    <div class="coverage-grid">
+      <div><b>PropsMadness verification</b><span>NFL · NBA · WNBA · MLB</span></div>
+      <div><b>WOW-only coverage</b><span>Every other model-supported sport</span></div>
+    </div>
+    <div id="oneClickResults" class="result-box" aria-live="polite">No scan has run.</div>
+    <p class="simple-foot">Research only · V17_TERMINAL_REDUCER · can_execute=false</p>
+  </main>
+
+
+  <section class="card">
+    <div class="row-between">
+      <strong>1. WOW-First Candidate Intake</strong>
+      <select id="dLeague">
+        <option value="NBA">NBA</option>
+        <option value="NFL">NFL</option>
+      </select>
+    </div>
+    <div class="row-between">
+      <label class="inline">Pass:
+        <select id="passType">
+          <option value="EARLY">EARLY (WATCH_EARLY max)</option>
+          <option value="FINAL">FINAL (refresh required)</option>
+        </select>
+      </label>
+      <label class="inline">Max Queue:
+        <input id="maxQueue" type="number" value="12" min="1" max="25" style="width:48px;" />
+      </label>
+    </div>
+    <div class="row-between">
+      <label>Target platform
+        <select id="targetPlatform">
+          <option>PrizePicks</option><option>Underdog</option><option>Sleeper</option><option>FanDuel</option><option>DraftKings</option><option>BetMGM</option>
+        </select>
+      </label>
+      <label class="inline"><input id="fRetain" type="checkbox" /> I have permission to retain/export evidence</label>
+    </div>
+    <div class="full">
+      <label>WOW scored candidate package (JSON)
+        <textarea id="wowImportJson" rows="5" placeholder='Paste WOW export: {"schema":"wow.pm.candidate-package.v1","candidates":[...]}'></textarea>
+      </label>
+      <div class="btn-row">
+        <button id="btnImportWow" class="btn primary">Import WOW Candidates</button>
+        <button id="btnExportHandoff" class="btn ghost">Export PM Evidence to WOW</button>
+      </div>
+      <div class="hint">WOW owns selection and probabilities. PropsMadness verifies the exact offer and supporting evidence. Import requires a model receipt for every scored candidate. Research evidence never changes WOW probability.</div>
+    </div>
+    <div class="btn-row">
+      <button id="btnDiscoverSite" class="btn secondary">Secondary: Explore Discovery</button>
+    </div>
+    <div class="btn-row">
+      <button id="btnSelfGen" class="btn secondary">Path B: Self-Generate Today's Pool (ESPN)</button>
+      <button id="btnScanCurrent" class="btn ghost">Scan Current Tab</button>
+    </div>
+    <div id="scanStatus" class="status-box">Import a scored WOW candidate package first, then click Auto-Verify Queue to verify those candidates on PropsMadness. Explore discovery is secondary research only.</div>
+  </section>
+
+  <section class="card" id="queueSection" hidden>
+    <div class="row-between">
+      <strong id="queueTitle">2. WOW Candidate Verification Queue (0)</strong>
+      <button id="btnAutoVerify" class="btn primary small">Verify WOW Candidates on PropsMadness</button>
+    </div>
+    <div class="btn-row" style="margin-top:0;margin-bottom:6px;">
+      <button id="btnStopVerify" class="btn ghost small" disabled>Stop</button>
+      <button id="btnClearQueue" class="btn ghost small">Clear Queue</button>
+    </div>
+    <div id="queueList" class="list-box"></div>
+  </section>
+
+  <section class="card">
+    <strong>3. Exact Offer & Research Evidence</strong>
+    <div class="grid-2">
+      <label>Player <input id="fPlayer" type="text" placeholder="Select a captured player" readonly /></label>
+      <label>Market <input id="fStat" type="text" readonly /></label>
+      <label>Exact Threshold <input id="fLine" type="text" placeholder="26.5 or 7+" readonly /></label>
+      <label>Consensus Line (unverified manual) <input id="fConsensus" type="number" step="0.5" placeholder="enter by hand" /></label>
+      <label>Side
+        <select id="fSide">
+          <option value="">Select observed direction</option>
+          <option value="MORE">MORE (Over)</option>
+          <option value="LESS">LESS (Under)</option>
+        </select>
+      </label>
+      <label>Observed provider <input id="fObserved" type="text" readonly placeholder="UNKNOWN" /></label>
+      <label>Offer type <input id="fOffer" type="text" readonly placeholder="UNVERIFIED" /></label>
+      <label>Period <input id="fPeriod" type="text" readonly placeholder="UNVERIFIED" /></label>
+      <label>Over Odds <input id="fOverOdds" readonly type="number" placeholder="-108" /></label>
+      <label>Under Odds <input id="fUnderOdds" readonly type="number" placeholder="-120" /></label>
+      <label>Injury Status
+        <select id="fInjury" disabled>
+          <option value="ACTIVE">ACTIVE / Confirmed</option>
+          <option value="GTD">GTD / Questionable</option>
+          <option value="DOUBTFUL">DOUBTFUL</option>
+          <option value="OUT">OUT</option>
+          <option value="UNCONFIRMED" selected>UNCONFIRMED</option>
+        </select>
+      </label>
+      <label>Abs Spread <input id="fSpread" readonly type="number" step="0.5" placeholder="unknown" /></label>
+      <label>Hits (With Low-Min) <input id="fHitsWith" readonly type="number" placeholder="12" /></label>
+      <label>Games (With Low-Min) <input id="fGamesWith" readonly type="number" placeholder="25" /></label>
+      <label>Hits (No Low-Min) <input id="fHitsNo" readonly type="number" placeholder="11" /></label>
+      <label>Games (No Low-Min) <input id="fGamesNo" readonly type="number" placeholder="22" /></label>
+      <label>Season Median <input id="fSeasonMed" readonly type="number" step="0.1" placeholder="25.0" /></label>
+      <label>Filtered Median <input id="fFiltMed" readonly type="number" step="0.1" placeholder="24.5" /></label>
+      <label>Exp. Min / Opps <input id="fExpWork" readonly type="number" step="0.1" placeholder="35.1" /></label>
+      <label>Season Rate / Eff <input id="fRate" readonly type="number" step="0.01" placeholder="0.73" /></label>
+      <label>Stress Hits <input id="fStressHits" readonly type="number" placeholder="14" /></label>
+      <label>Stress Games <input id="fStressGames" type="number" readonly placeholder="unknown" /></label>
+      <label>Blowout Minute Delta (manual) <input id="fBlowoutDelta" type="number" step="0.1" placeholder="unknown" /></label>
+      <label>Blowout group n <input id="fBlowoutN" type="number" min="0" placeholder="unknown" /></label>
+      <label>Non-blowout group n <input id="fNonBlowoutN" type="number" min="0" placeholder="unknown" /></label>
+      <label>Matchup (1 Vote)
+        <select id="fMatchup">
+          <option value="UNVERIFIED">UNVERIFIED</option>
+          <option value="FAVORABLE">FAVORABLE</option>
+          <option value="NEUTRAL">NEUTRAL</option>
+          <option value="UNFAVORABLE">UNFAVORABLE</option>
+        </select>
+      </label>
+    </div>
+    <label class="full">Lineup/teammates IN &amp; OUT evidence (manual, unverified)
+      <textarea id="fLineup" rows="2" placeholder="Source, observed status, time, role changes"></textarea>
+    </label>
+    <label class="full">Opportunity evidence (manual, unverified)
+      <textarea id="fOpportunity" rows="2" placeholder="NBA attempts/potential assists/rebound chances; NFL routes/targets/carries/red-zone share"></textarea>
+    </label>
+    <label class="full">Strongest case against
+      <input id="fCounter" type="text" placeholder="e.g., 37-pt H2H on Dec 6 vs #28 mid-range defense" />
+    </label>
+    <label class="full">Kill Trigger (News that kills this pick)
+      <input id="fKill" type="text" placeholder="e.g., Starter ruled OUT or line moves 1.0 pt" />
+    </label>
+    <div class="btn-row">
+      <button id="btnEvaluate" class="btn primary">Evaluate & Log Research</button>
+      <button id="btnCalcStress" class="btn ghost">Stress Line</button>
+    </div>
+    <div id="evalOutput" class="result-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="row-between">
+      <strong>4. Research log &amp; WOW evidence handoff (local/session)</strong>
+      <div>
+        <button id="btnCopyMd" class="btn small">Copy MD</button>
+        <button id="btnExportJson" class="btn small">Export JSON</button>
+      </div>
+    </div>
+    <div id="logList" class="log-box"></div>
+  </section>
+
+  <script src="evidence_engine.js"></script>
+  <script src="owner_session.js"></script>
+  <script src="scan_client.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -678,12 +678,21 @@ def _prop_manifest_rows(
                 "can_execute": False,
             })
 
+    # Event start belongs to the identity. Bound the slate before paging,
+    # but retain every version within it, including failed evidence.
+    zone = ZoneInfo(requested_timezone)
+    midnight = datetime.combine(date.fromisoformat(requested_date), datetime.min.time(), tzinfo=zone)
+    lower = midnight.astimezone(timezone.utc).isoformat()
+    upper = (midnight + timedelta(days=1)).astimezone(timezone.utc).isoformat()
+
     while True:
         # Intentionally no hydration_status=PASS SQL prefilter: newer FAILED or
         # blocked evidence must participate in canonical newest-wins selection.
         query = (
             db.table("wow_prop_evidence_snapshots")
             .select(selected)
+            .gte("event_start_time", lower)
+            .lt("event_start_time", upper)
             .order("event_start_time")
             .order("source_snapshot_id")
         )
@@ -1017,6 +1026,12 @@ def _build_cross_sport_terminal_rows(
         if str(row.get("official_event_id") or "") in covered_event_ids:
             continue
         payload = _promote_cross_sport_scorer_result(row)
+        stage_status = _cross_sport_stage_status(row)
+        if stage_status == "COMPLETED":
+            # Same official-publication proof as the MLB canonical loop. It can
+            # only depublish/hold; hard terminals and typed failures never
+            # reach this branch, so they pass through unchanged.
+            payload, stage_status = _guard_moneyline_result(payload)
         rows.append(
             _terminal_row(
                 "MONEYLINE",
@@ -1031,9 +1046,7 @@ def _build_cross_sport_terminal_rows(
                     )
                 },
                 payload,
-                assert_no_terminal_upgrade(
-                    reduce_row_terminal([_cross_sport_stage_status(row)])
-                ),
+                assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
             )
         )
     return rows

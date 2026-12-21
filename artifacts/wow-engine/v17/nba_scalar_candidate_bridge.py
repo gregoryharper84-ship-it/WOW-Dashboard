@@ -219,6 +219,12 @@ def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_iden
             failure_class="MODEL_SCORER_FAILED",
         )) from exc
 
+    effective_snapshot_id = str(
+        evidence.get("effective_source_snapshot_id")
+        or evidence.get("source_snapshot_id")
+        or getattr(req, "source_snapshot_id", "")
+        or ""
+    ).strip() or None
     return {
         "ok": True,
         "research_only": True,
@@ -226,6 +232,7 @@ def score_nba_scalar_candidate_research(market_api: Any, req: Any, *, model_iden
         "candidate_model_output": output,
         "contextual_challenger": _contextual_research_result(evidence, req, trusted_context_loader),
         "requested_scope": {"sport": "NBA", "stat_type": stat},
+        "effective_source_snapshot_id": effective_snapshot_id,
         "objective_lanes": {
             "MODEL": {"status": "PASS_RESEARCH_ONLY", "specialist_invoked": True, "can_execute": False},
             "CALIBRATION": {"status": "HOLD", "reason": "NBA_SCALAR_CANDIDATE_UNCALIBRATED", "can_execute": False},

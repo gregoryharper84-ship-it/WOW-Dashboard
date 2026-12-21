@@ -48,7 +48,9 @@ from v17.nba_team_event_certification_replay import (
     CAN_EXECUTE as REPLAY_CAN_EXECUTE,
     REQUIRED_CANDIDATE_BINDING_KEYS,
     _artifact_from_row,
+    _aware_timestamp,
     candidate_binding_complete,
+    fit_window_dataset_sha256,
     load_governed_corpus,
     ordered_corpus_manifest_sha256,
 )
@@ -386,6 +388,14 @@ def _resolve(
         (resolved["calibrator_row"] or {}).get("calibrator_id")
     ):
         resolved["blockers"].append("CANDIDATE_CALIBRATOR_BINDING_IMMUTABLE_CONFLICT")
+    if fit_window_dataset_sha256(games) != training_dataset_sha:
+        # Same games and counts, but a score, source or feature value is not the
+        # one this model was fitted on.
+        resolved["blockers"].append("CANDIDATE_TRAINING_DATASET_HASH_MISMATCH")
+    # The manifest includes tip times and a written binding is permanent. Binding
+    # before they are filled would leave a link that can never match again.
+    if any(_aware_timestamp(row.get("scheduled_start_utc")) is None for row in games):
+        resolved["blockers"].append("CANDIDATE_CORPUS_EVENT_START_MISSING")
     return resolved
 
 
