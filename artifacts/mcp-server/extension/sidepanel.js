@@ -7,7 +7,7 @@ const WOW_PACKAGE_SCHEMA="wow.pm.candidate-package.v1";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let candidateQueue=[],wowSlips=[],loaded=null,stopRequested=false,busy=false,sessionLog=[],captureSeq=0;
 const origins=new Set(["https://propsmadness.com","https://www.propsmadness.com"]);
-function allowed(url){try{const u=new URL(url);return origins.has(u.origin)&&/^\/(nba|nfl)(?:\/|$)/.test(u.pathname)&&!u.username&&!u.password;}catch{return false;}}
+function allowed(url){try{const u=new URL(url);return origins.has(u.origin)&&/^\/(nba|nfl|wnba|mlb)(?:\/|$)/.test(u.pathname)&&!u.username&&!u.password;}catch{return false;}}
 function safeUrl(url){if(!allowed(url))return null;const u=new URL(url);for(const key of [...u.searchParams.keys()])if(!["player","market","match"].includes(key))u.searchParams.delete(key);u.hash="";return u.href;}
 function status(message){$("scanStatus").textContent=message;}
 function setField(id,value){$(id).value=value===null||value===undefined?"":String(value);}
@@ -15,7 +15,7 @@ function norm(s){return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/
 function normalizeWowCandidate(c,index){
  const player=String(c.player||c.player_name||'').trim(),league=String(c.league||c.sport||'').toUpperCase(),stat_type=String(c.stat_type||c.market||'').toUpperCase(),raw_line=String(c.raw_line??c.exact_line??c.line??'').trim(),side=String(c.direction||c.side||'').toUpperCase();
  const scoreReceipt=String(c.score_receipt_id||c.receipt_id||'').trim(),predictionId=String(c.prediction_id||'').trim(),receipt=scoreReceipt||predictionId,prob=c.probability??c.model_probability;
- if(!String(c.candidate_id||'').trim()||!player||!['NBA','NFL'].includes(league)||!stat_type||!raw_line||!['MORE','LESS'].includes(side))throw Error('Candidate '+(index+1)+' missing player, NBA/NFL league, market, exact line or MORE/LESS direction.');
+ if(!String(c.candidate_id||'').trim()||!player||!['NBA','NFL','WNBA','MLB'].includes(league)||!stat_type||!raw_line||!['MORE','LESS'].includes(side))throw Error('Candidate '+(index+1)+' missing player, supported PropsMadness league, market, exact line or MORE/LESS direction.');
  if(!receipt||typeof prob!=='number'||!Number.isFinite(prob)||prob<0||prob>1)throw Error('Candidate '+(index+1)+' requires an authentic score receipt ID and numeric model probability (0..1).');
  if(c.display_authorized!==true||c.rank_eligible!==true)throw Error('Candidate '+(index+1)+' is not explicitly display-authorized and rank-eligible by WOW.');
  const model=String(c.model_id||c.specialist_id||'').trim();if(!model)throw Error('Candidate '+(index+1)+' is missing model/specialist identity.');
@@ -45,9 +45,9 @@ async function runDomScan(tabId){const data=await runInTab(tabId,scanPropsMadnes
     }
     const href = window.location.origin + window.location.pathname + (window.location.search ? '?'+new URLSearchParams(Array.from(new URLSearchParams(window.location.search)).filter(([k])=>['player','market','match'].includes(k))).toString() : '');
     if (!['https://propsmadness.com','https://www.propsmadness.com'].includes(window.location.origin)) return {ok:false,reason:'ORIGIN_NOT_ALLOWED'};
-    if (!/^\/(nba|nfl)(?:\/|$)/i.test(window.location.pathname)) return {ok:false,reason:'LEAGUE_NOT_SUPPORTED'};
+    if (!/^\/(nba|nfl|wnba|mlb)(?:\/|$)/i.test(window.location.pathname)) return {ok:false,reason:'LEAGUE_NOT_SUPPORTED'};
     const path = window.location.pathname.toLowerCase();
-    const league = path.includes("/nfl") ? "NFL" : "NBA";
+    const league = path.includes("/nfl") ? "NFL" : path.includes("/wnba") ? "WNBA" : path.includes("/mlb") ? "MLB" : "NBA";
 
     function parseOddsPair(text) {
       const m = text.match(/(?:O(?:ver)?\s*)?([+-]\d{3,4})\s*(?:\/|\||\s+U(?:nder)?\s*)\s*(?:U(?:nder)?\s*)?([+-]\d{3,4})/i);
@@ -73,6 +73,16 @@ async function runDomScan(tabId){const data=await runInTab(tabId,scanPropsMadnes
         "pts": "Points", "ast": "Assists", "reb": "Rebounds", "3pt": "Made Threes",
         "p+a": "Points + Assists", "p+r": "Points + Rebounds", "r+a": "Rebounds + Assists",
         "p+r+a": "Points + Rebounds + Assists", "pra": "Points + Rebounds + Assists", "dd": "Double Double", "td": "Triple Double"
+      },
+      WNBA: {
+        "pts": "Points", "ast": "Assists", "reb": "Rebounds", "3pt": "Made Threes",
+        "p+a": "Points + Assists", "p+r": "Points + Rebounds", "r+a": "Rebounds + Assists",
+        "p+r+a": "Points + Rebounds + Assists", "pra": "Points + Rebounds + Assists", "dd": "Double Double", "td": "Triple Double"
+      },
+      MLB: {
+        "h": "Hits", "hits": "Hits", "tb": "Total Bases", "hr": "Home Runs", "rbi": "Runs Batted In",
+        "r": "Runs", "so": "Strikeouts", "ks": "Strikeouts", "bb": "Walks", "sb": "Stolen Bases",
+        "pitcher ks": "Pitcher Strikeouts", "earned runs": "Earned Runs", "outs": "Pitching Outs"
       },
       NFL: {
         "pass yds": "Passing Yards", "pass td": "Passing Touchdowns", "pass cmp": "Passing Completions",
@@ -590,7 +600,7 @@ $('btnExportHandoff').addEventListener('click',async()=>{
  if(!exportAllowed())return;
  const rows=candidateQueue.filter(x=>x.source==='WOW_MODEL').map(x=>({candidate:{candidate_id:x.candidate_id,slip_ids:x.slip_ids||[],player:x.player,league:x.league,market:x.stat_type,exact_line:x.raw_line,direction:x.direction,event_id:x.event_key,...(x.wow||{})},propsmadness:{status:x.pmEvidenceVerdict||'NOT_VERIFIED',observed_platform:x.observed_platform||null,observed_line:x.raw_line_observed||x.evidence?.raw_line||null,offer_type:x.evidence?.offer_type||null,period:x.evidence?.period||null,available_directions:x.evidence?.available_directions||[],evidence:x.evidence?{captured_at_utc:x.evidence.captured_at_utc,source_ref:x.evidence.source_ref,observed_platform:x.evidence.observed_platform,raw_line:x.evidence.raw_line,offer_type:x.evidence.offer_type,period:x.evidence.period,available_directions:x.evidence.available_directions,injury_status:x.evidence.injury_status,event_status:x.evidence.event_status,expected_workload_range:x.evidence.expected_workload_range,season_records:x.evidence.season_records,filtered_records:x.evidence.filtered_records,notes:x.evidence.notes}:null,research_evaluations:x.results||[],hold_reason:x.holdReason||null}}));
  if(!rows.length){status('No imported WOW candidates to export.');return;}
- const slipHandoffs=wowSlips.map(s=>({...s,pm_evidence_status:s.candidate_ids.every(id=>{const c=candidateQueue.find(x=>x.candidate_id===id);return c?.pmEvidenceVerdict==='EXACT_OFFER_EVIDENCE_CAPTURED'&&Array.isArray(c.results)&&c.results.length>0&&c.results.every(r=>r.pm_research_status!=='RESEARCH_HOLD_STATUS'&&r.pm_research_status!=='EXCLUDED');})?'PM_EVIDENCE_BACKED':'PM_EVIDENCE_INCOMPLETE'}));
+ const slipHandoffs=wowSlips.map(s=>({...s,pm_evidence_status:s.candidate_ids.every(id=>pmEvidenceBacked(candidateQueue.find(x=>x.candidate_id===id)))?'PM_EVIDENCE_BACKED':'PM_EVIDENCE_INCOMPLETE'}));
  const blob=new Blob([JSON.stringify({schema:'wow.pm.evidence-handoff.v1',slips:slipHandoffs,governance:{can_execute:false,authority:'V17_TERMINAL_REDUCER',probability_authority:'WOW_MODEL_ONLY'},created_at_utc:new Date().toISOString(),rows},null,2)],{type:'application/json'}),u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='wow_propsmadness_evidence_handoff_'+centralDate()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);status('Exported '+rows.length+' WOW candidate evidence records. PM evidence does not modify model probabilities.');
 });
 $('btnDiscoverSite').addEventListener('click',()=>task(async()=>{
@@ -612,7 +622,7 @@ $('btnSelfGen').addEventListener('click',()=>task(async()=>{
  wowSlips=[];const q=queueFrom(rows,maxQueue());candidateQueue=q.items;resetForm();renderQueue();status('ESPN leads '+rows.length+'; unique '+q.items.length+'; duplicates '+q.duplicates+'; '+skipped+' non-pregame/unknown games skipped. Leads are not offers; remaining rows deferred.');
 }));
 $('btnScanCurrent').addEventListener('click',()=>task(async()=>{
- const tab=await getActiveTab();if(!tab?.id||!allowed(tab.url))throw Error('Switch to an authorized PropsMadness NBA/NFL tab.');
+ const tab=await getActiveTab();if(!tab?.id||!allowed(tab.url))throw Error('Switch to an authorized PropsMadness tab.');
  const data=await runDomScan(tab.id);if(!data?.ok)throw Error(data?.reason||'Page unreadable');
  if(data.player_breakdown?.chart_ok){status('Reading selected player’s visible chart, exact offer and provider profile...');const ev=await collectEvidence(tab.id,data.player_breakdown);loadCandidateIntoForm(ev);status(describe(ev));}
  else {const q=queueFrom(data.discovered||[],maxQueue());candidateQueue=q.items;resetForm();renderQueue();status('Visible rows '+(data.discovered||[]).length+'; unique '+q.items.length+'; duplicate '+q.duplicates+'. No complete-board claim. '+(data.player_breakdown?.chart_reason||''));}
@@ -620,9 +630,9 @@ $('btnScanCurrent').addEventListener('click',()=>task(async()=>{
 async function appendLog(entries){entries=entries.map(e=>({...e,result:["WATCH_EARLY","WATCH","STRONG"].includes(e.status)?"PENDING_RESEARCH_SETTLEMENT":null,closing_line:null,settlement_verified:false,calibration_eligible:false}));sessionLog.push(...entries);if($('fRetain').checked){const old=await loadPersisted();await chrome.storage.local.set({[LOG_KEY]:old.concat(entries)});sessionLog=sessionLog.filter(x=>!entries.includes(x));}await renderLog();}
 async function logHold(item,reason,pass){item.evalStatus='RESEARCH_HOLD_STATUS';item.holdReason=reason;await appendLog([E.evaluateCandidate({...item,pass_type:pass,target_platform:$('targetPlatform').value,hold_reason:reason})]);}
 $('btnAutoVerify').addEventListener('click',()=>task(async()=>{
- const pass=$('passType').value;let done=0,held=0;const ready=candidateQueue.filter(x=>!x.processed).slice(0,maxQueue());
- if(!ready.length){status('No rows queued.');return;}
- const league=$('dLeague').value,tab=await getSiteTab(league);
+ const pass=$('passType').value,league=$('dLeague').value;let done=0,held=0;const ready=candidateQueue.filter(x=>!x.processed&&x.league===league).slice(0,maxQueue());
+ if(!ready.length){status('No '+league+' rows queued.');return;}
+ const tab=await getSiteTab(league);
  // Resolve missing links ONLY by exact player and stat on visible PropsMadness board.
  if(ready.some(x=>!x.url&&(x.source==='SELF_GEN_ESPN'||x.source==='WOW_MODEL'))){
   await navigateAndWait(tab.id,'https://propsmadness.com/'+league.toLowerCase()+'/props');const board=(await runDomScan(tab.id))?.discovered||[];
@@ -647,9 +657,10 @@ $('btnAutoVerify').addEventListener('click',()=>task(async()=>{
    const sides=item.source==='WOW_MODEL'?[item.direction]:dirs;
    const results=sides.map(side=>resultFor(ev,side,pass,{kill_trigger:'Exact line, role, injury or status change invalidates capture'}));
    if(item.source==='WOW_MODEL'){
-    item.pmEvidenceVerdict=ev.observed_platform===$('targetPlatform').value?'EXACT_OFFER_EVIDENCE_CAPTURED':'PLATFORM_MISMATCH';
+    const identityAndSettlement=ev.official_identity_verified===true&&ev.settlement_verified===true&&results.every(r=>r.official_identity_verified===true&&r.settlement_verified===true&&r.event_id===item.official_event_id&&r.player_id===item.official_player_id&&!!item.official_event_id&&!!item.official_player_id);
+    item.pmEvidenceVerdict=ev.observed_platform!==$('targetPlatform').value?'PLATFORM_MISMATCH':identityAndSettlement?'EXACT_OFFER_EVIDENCE_CAPTURED':'EXACT_OFFER_CAPTURED_UNRECONCILED';
     if(item.pmEvidenceVerdict==='PLATFORM_MISMATCH'){await logHold(item,'PM_PROVIDER_MISMATCH: observed '+(ev.observed_platform||'UNKNOWN')+', target '+$('targetPlatform').value,pass);held++;continue;}
-    for(const r of results){r.pm_research_status=r.status;r.status='RESEARCH_EVIDENCE_ONLY';r.wow_candidate={...item.wow,player:item.player,league:item.league,stat_type:item.stat_type,raw_line:item.raw_line,direction:item.direction};r.pm_evidence_verdict=item.pmEvidenceVerdict;r.probability_authority='WOW_MODEL_ONLY';r.wow_probability_immutable=true;}
+    for(const r of results){r.pm_research_status=r.status;r.status='RESEARCH_EVIDENCE_ONLY';r.wow_candidate={...item.wow,player:item.player,league:item.league,stat_type:item.stat_type,raw_line:item.raw_line,direction:item.direction,official_event_id:item.official_event_id,official_player_id:item.official_player_id};r.pm_evidence_verdict=item.pmEvidenceVerdict;r.probability_authority='WOW_MODEL_ONLY';r.wow_probability_immutable=true;}
    }
    item.evalStatus=results.map(r=>r.side+':'+(r.pm_research_status||r.status)).join(' / ');item.results=results;
    if(results.every(r=>r.status==='RESEARCH_HOLD_STATUS'))held++;
@@ -691,20 +702,65 @@ $('btnExportJson').addEventListener('click',async()=>{if(!exportAllowed())return
 $('btnCopyMd').addEventListener('click',async()=>{if(!exportAllowed())return;const es=await logs(),clean=x=>String(x??'').replace(/[\r\n|]/g,' ');const rows=es.map(e=>'| '+[e.captured_at_utc,e.league,e.player,e.stat_type,e.raw_line??e.exact_line,e.side,e.observed_platform,e.status,e.hits_with_low_min].map(clean).join(' | ')+' |');await navigator.clipboard.writeText(['| Time | League | Player | Market | Exact threshold | Direction | Observed platform | Research status | Hits |','|---|---|---|---|---|---|---|---|---|',...rows].join('\n'));status('Copied '+es.length+' research rows.');});
 $('targetPlatform').addEventListener('change',()=>{resetForm();$('evalOutput').textContent='Target platform changed. Rescan the exact visible selected offer.';});
 
-// Authenticated native Daily transport; never trust imported local results.
+// Authenticated native Daily transport; WOW chooses candidates, PropsMadness independently verifies supported offers.
+function wowCandidateToQueue(c,index){
+ const league=String(c.league||'').toUpperCase(),player=String(c.player||'').trim(),market=String(c.stat_type||c.market||'').trim().toUpperCase(),line=String(c.exact_line??c.raw_line??'').trim(),direction=String(c.direction||'').toUpperCase();
+ if(!c.candidate_id||!c.receipt_id||!player||!league||!market||!line||!['MORE','LESS'].includes(direction)||c.receipt_verified!==true||c.rank_eligible!==true||c.display_authorized!==true||typeof c.probability!=='number'||!Number.isFinite(c.probability)||!c.model_id)throw Error('WOW candidate '+(index+1)+' failed receipt, identity, direction or probability validation.');
+ return {source:'WOW_MODEL',candidate_id:String(c.candidate_id),player,league,stat_type:market,raw_line:line,board_line_hint:line,direction,event_key:c.event_id||null,official_event_id:c.official_event_id||null,official_player_id:c.official_player_id||null,period:c.period||null,offer_type:c.offer_type||null,url:safeUrl(c.propsmadness_url),profile_path:c.profile_path||null,processed:false,pmEvidenceVerdict:'NOT_VERIFIED',evalStatus:'WOW_MODEL_VERIFIED_PM_PENDING',wow:{prediction_id:c.prediction_id||c.receipt_id,score_receipt_id:c.score_receipt_id||c.receipt_id,receipt_id:c.receipt_id,model_id:c.model_id,probability:c.probability,calibrated_lower_bound:c.calibrated_lower_bound??null,calibration_status:c.calibration_status??null,rank_eligible:true,terminal_status:'NATIVE_RECEIPT_VERIFIED',event_id:c.event_id||null,model_timestamp:c.model_timestamp||null,model_artifact_version:c.model_artifact_version||null,feature_snapshot_hash:c.feature_snapshot_hash||null,certification_id:c.certification_id||null},pmUnsupported:!(['NFL','NBA','WNBA','MLB'].includes(league)&&c.propsmadness_required===true)};
+}
+async function verifyLeagueQueue(league){
+ $('dLeague').value=league;
+ while(candidateQueue.some(x=>!x.processed&&x.league===league)){
+  if(stopRequested)break;
+  const before=candidateQueue.filter(x=>!x.processed&&x.league===league).length;
+  $('btnAutoVerify').click();
+  for(let n=0;n<1800&&busy;n++)await sleep(250);
+  if(busy)throw Error('PROPSMADNESS_VERIFICATION_TIMEOUT_'+league);
+  const after=candidateQueue.filter(x=>!x.processed&&x.league===league).length;
+  if(after>=before)throw Error('PROPSMADNESS_VERIFICATION_NO_PROGRESS_'+league);
+ }
+}
+function pmEvidenceBacked(item,now=Date.now()){
+ return !!item&&E.validatePmSlipEvidence(item,{...(item.evidence||{}),results:item.results||[]},now);
+}
+function renderNativeScan(scan){
+ const rows=candidateQueue.slice().sort((a,b)=>(b.wow?.probability||0)-(a.wow?.probability||0));
+ const slips=Array.isArray(scan.slips)?scan.slips:[];
+ const lines=['Native status: '+(scan.native_run_status||scan.run_status),'Model-qualified candidates: '+rows.length,'Verified PM offers: '+rows.filter(x=>pmEvidenceBacked(x)).length,'Exact offers captured but not fully reconciled: '+rows.filter(x=>x.pmEvidenceVerdict==='EXACT_OFFER_CAPTURED_UNRECONCILED').length,'PM holds: '+rows.filter(x=>x.processed&&x.pmEvidenceVerdict!=='EXACT_OFFER_EVIDENCE_CAPTURED').length,'WOW-only sports: '+rows.filter(x=>x.pmUnsupported).length,'Model slip proposals: '+slips.length,'Proposal status: '+(scan.proposal_status||'NOT_REQUESTED'),'','MODEL SLIPS'];
+ for(const slip of slips){
+  const ids=Array.isArray(slip.candidate_ids)?slip.candidate_ids:[];
+  const backed=ids.length>=2&&ids.every(id=>pmEvidenceBacked(candidateQueue.find(x=>x.candidate_id===id)));
+  lines.push((slip.rank?'#'+slip.rank+' ':'')+(slip.slip_id||slip.card_id||'MODEL_SLIP')+' · '+(slip.status||'HELD')+' · '+(backed?'PM_EVIDENCE_BACKED':'PM_EVIDENCE_INCOMPLETE'));
+  for(const id of ids){const c=candidateQueue.find(x=>x.candidate_id===id);if(c)lines.push('  '+c.league+' · '+c.player+' · '+c.stat_type+' '+c.direction+' '+c.raw_line);}
+  if(slip.blockers?.length)lines.push('  blockers: '+slip.blockers.join(', '));
+ }
+ if(scan.proposal_held?.length)lines.push('','SLIP PROPOSAL HOLDS',...scan.proposal_held.slice(0,20).map(h=>(h.sport||'ALL')+': '+(h.reason||'HELD')));
+ if(scan.native_blockers?.length)lines.push('','NATIVE BLOCKERS',...scan.native_blockers);
+ if(scan.held?.length)lines.push('','NATIVE HOLDS',...scan.held.slice(0,30).map(h=>(h.sport||'UNKNOWN')+': '+h.reason));
+ lines.push('','TOP CANDIDATES');
+ for(const x of rows.slice(0,20))lines.push((x.wow?.probability*100).toFixed(1)+'% · '+x.league+' · '+x.player+' · '+x.stat_type+' '+x.direction+' '+x.raw_line+' · '+(x.pmEvidenceVerdict||'PM_PENDING')+(x.holdReason?' · '+x.holdReason:''));
+ return lines.join('\n');
+}
 $('btnOneClickScan').addEventListener('click',async()=>{
  const out=$('oneClickResults'),st=$('oneClickStatus'),button=$('btnOneClickScan');
  if(button.disabled)return;button.disabled=true;
- st.textContent='Connecting to WOW…';out.textContent='No picks published.';
+ st.textContent='Connecting to WOW…';out.textContent='No candidates published.';
  try {
   const session={identity:chrome.identity,store:chrome.storage.session};
   let token=await window.WowOwnerSession.getToken(session);
-  const run=()=>window.WowScanClient.run({store:chrome.storage.local,token,progress:s=>{st.textContent='WOW scan: '+s;}});
+  const run=()=>window.WowScanClient.run({store:chrome.storage.local,token,progress:status=>{st.textContent='WOW scan: '+String(status||'RUNNING');}});
   let scan;try{scan=await run();}catch(e){if(e?.message!=='WOW_SCAN_HTTP_401')throw e;await session.store.remove(window.WowOwnerSession.KEY);token=await window.WowOwnerSession.getToken(session);scan=await run();}
-  st.textContent='Native scan '+scan.scan_id+' completed; publication remains governed.';
-  // No client-side authorization, probability calculation or slip synthesis.
-  out.textContent='Native status: '+(scan.native_run_status||scan.run_status)+'\nVerified native receipts: '+(scan.verified_receipts||[]).length+'\nHeld rows: '+scan.held.length+'\n'+scan.held.map(h=>(h.sport||'UNKNOWN')+': '+h.reason).join('\n')+'\n'+(scan.native_blockers||[]).join('\n')+'\nFinal picks pending server publication and PropsMadness reconciliation.';
- }catch(e){st.textContent='HOLD — '+String(e?.message||e);out.textContent='No picks published. An existing native scan can be resumed after the blocker is resolved.';}
+  if(scan.pending===true){const mins=Math.floor((scan.elapsed_ms||0)/60000),secs=Math.floor(((scan.elapsed_ms||0)%60000)/1000);st.textContent='SCAN STILL RUNNING · '+mins+'m '+secs+'s';out.textContent='The existing WOW scan is still processing. Click Scan All Sports again to resume this same scan; no duplicate scan will be submitted.\nScan ID: '+scan.scan_id+'\nNo picks published yet.';return;}
+  if(!Array.isArray(scan.candidates))throw Error('NATIVE_CANDIDATE_LIST_MISSING');
+  candidateQueue=scan.candidates.map(wowCandidateToQueue).sort((a,b)=>(b.wow.probability||0)-(a.wow.probability||0));
+  wowSlips=Array.isArray(scan.slips)?scan.slips:[];
+  candidateQueue.filter(x=>x.pmUnsupported).forEach(x=>{x.processed=true;x.pmEvidenceVerdict='WOW_ONLY_PM_UNSUPPORTED';x.evalStatus='WOW_ONLY_PM_UNSUPPORTED';});
+  const q=queueFrom(candidateQueue,maxQueue());candidateQueue=q.items;renderQueue();
+  st.textContent='WOW completed. Checking exact PropsMadness offers for NFL, NBA, WNBA and MLB…';
+  for(const league of ['NFL','NBA','WNBA','MLB'])if(candidateQueue.some(x=>!x.processed&&x.league===league))await verifyLeagueQueue(league);
+  out.textContent=renderNativeScan(scan);
+  st.textContent='Scan complete. WOW selected candidates; PropsMadness captured visible offers where available. Official event/player/settlement reconciliation is still required before PM evidence is marked backed. Research only.';
+ }catch(e){st.textContent='HOLD — '+String(e?.message||e);out.textContent=renderNativeScan({run_status:'HELD',held:[],native_blockers:[String(e?.message||e)]});}
  finally{button.disabled=false;}
 });
 

@@ -57,7 +57,7 @@ function evaluateCandidate(i={}){
  if(i.event_started===true||['LIVE','STARTED'].includes(event)||(validTimestamp(i.event_start_utc)&&Date.parse(i.event_start_utc)<=now)){blockers.push('Event no longer pregame.');return finish('EVENT_STARTED');}
  if(i.locked_free_preview===true)blockers.push('Locked or unavailable visible evidence; no paywall bypass.');
  if(i.hold_reason)blockers.push(t(i.hold_reason).slice(0,300));
- if(!present(i.player)||!['NBA','NFL'].includes(league)||!present(stat)||!threshold||line!==threshold.line)blockers.push('Exact player, league, market, raw threshold and direction unresolved.');
+ if(!present(i.player)||!['NBA','NFL','WNBA','MLB'].includes(league)||!present(stat)||!threshold||line!==threshold.line)blockers.push('Exact player, league, market, raw threshold and direction unresolved.');
  if(!observed||!target||observed!==target)blockers.push('Observed platform '+(observed||'UNKNOWN')+' does not verify target '+(target||'UNKNOWN')+'.');
  if(i.offer_verified!==true||!result.available_directions.includes(side))blockers.push('Exact visible offer/direction not bound to the captured player and market.');
  if(!result.period||!result.offer_type)blockers.push('Exact visible period or offer type unresolved; no default assumed.');
@@ -103,7 +103,21 @@ function evaluateCandidate(i={}){
  const qualify=sampleOK&&filtersOK&&mediansOK&&volumeOK&&stressOK&&blowoutOK&&adversarial&&i.official_identity_verified===true&&!!result.event_id&&!!result.player_id&&validTimestamp(i.event_start_utc)&&i.role_confirmed===true&&i.settlement_verified===true&&['FULL_GAME','FIRST_HALF','SECOND_HALF','FIRST_QUARTER','SECOND_QUARTER','THIRD_QUARTER','FOURTH_QUARTER'].includes(result.period)&&['STANDARD','GOBLIN','DEMON','OTHER_VERIFIED'].includes(result.offer_type)&&i.manual_override!==true;
  return finish(qualify?'STRONG':mediansOK||supports(result.volume_projection,line,side,threshold.operator)?'WATCH':'EXCLUDED');
 }
+function validatePmSlipEvidence(candidate,evidence,now=Date.now(),maxAge=120000){
+ const freshAt=value=>{const t=Date.parse(value||'');return Number.isFinite(t)&&t<=now&&now-t<=maxAge;};
+ if(!candidate||!evidence||evidence.capture_bound!==true||evidence.offer_verified!==true||
+    evidence.event_status!=='PREGAME'||evidence.official_identity_verified!==true||
+    evidence.settlement_verified!==true||!freshAt(evidence.captured_at_utc)||
+    !candidate.official_event_id||!candidate.official_player_id||
+    !Array.isArray(evidence.results)||!evidence.results.length)return false;
+ return evidence.results.every(r=>r&&r.pm_research_status!=='RESEARCH_HOLD_STATUS'&&r.pm_research_status!=='EXCLUDED'&&
+   r.official_identity_verified===true&&r.settlement_verified===true&&
+   r.event_id===candidate.official_event_id&&r.player_id===candidate.official_player_id&&
+   r.player===candidate.player&&r.league===candidate.league&&r.stat_type===candidate.stat_type&&
+   Number(r.exact_line)===Number(candidate.raw_line)&&r.side===candidate.direction&&
+   r.period===candidate.period&&r.offer_type===candidate.offer_type&&freshAt(r.source_capture_at_utc));
+}
 function validateSlip(){return {valid:false,status:'NO_SLIP',break_even_per_leg_pct:null,errors:['No governed joint outcomes, exact payout and correlation acceptance in this research extension.'],warnings:[],can_execute:false};}
 function canonicalKey(x){return JSON.stringify([x.league,x.event_id||x.official_event_id||x.event_key||null,x.player_id||x.official_player_id||x.page_player_id||t(x.player),x.stat_type,x.period||null,x.raw_line||null,x.side||null,x.observed_platform||null,x.offer_type||null]);}
-return {GOVERNANCE,PROVIDERS,platform,num,parseThreshold,americanToImplied,removeVigTwoSided,computeStressLine,computeBreakEvenPerLeg,formatHitsGames,descriptiveCounts,evaluateCandidate,validateSlip,blowoutRequired,marketKind,canonicalKey,validCount};
+return {GOVERNANCE,PROVIDERS,platform,num,parseThreshold,americanToImplied,removeVigTwoSided,computeStressLine,computeBreakEvenPerLeg,formatHitsGames,descriptiveCounts,evaluateCandidate,validateSlip,validatePmSlipEvidence,blowoutRequired,marketKind,canonicalKey,validCount};
 });

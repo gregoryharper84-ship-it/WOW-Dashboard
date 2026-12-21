@@ -19,9 +19,10 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from v17 import memory_admission
+from v17.daily_prop_scope import DailyPropScope, validate_scope_request
 
 
 def _render_deployed_sha() -> str | None:
@@ -38,6 +39,7 @@ DEFAULT_IDLE_POLL_SECONDS = 30
 DEFAULT_DB_FAILURE_BACKOFF_MAX_SECONDS = 120
 
 
+
 class AsyncDailySubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     requested_slate_date: str
@@ -47,6 +49,13 @@ class AsyncDailySubmitRequest(BaseModel):
     max_team_events: int = Field(default=6, ge=0, le=12)
     response_mode: Literal["COMPACT", "FULL"] = "COMPACT"
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
+    prop_scope: DailyPropScope | None = None
+
+    @model_validator(mode="after")
+    def validate_prop_page(self):
+        validate_scope_request(self)
+        return self
+
 
 
 def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -64,8 +73,21 @@ def _idle_wait_seconds(poll_seconds: int, failure_streak: int, max_backoff_secon
     return float(min(max_backoff_seconds, poll_seconds * (2 ** exponent)))
 
 
+def _require_scope_worker_contract(db: Any) -> None:
+    """Do not enqueue scoped jobs until the DB routes them away from legacy workers."""
+    try:
+        receipt = db.rpc("wow_v17_daily_scope_worker_contract_ready", {}).execute().data
+    except Exception as exc:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY") from exc
+    if not isinstance(receipt, dict) or receipt.get("contract") != "PROP_SCOPE_V1" or receipt.get("can_execute") is not False:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY")
+
+
 def _submit(db: Any, req: AsyncDailySubmitRequest) -> str:
     payload = req.model_dump(mode="json", exclude={"idempotency_key"})
+    # Keep legacy idempotency hashes stable for unscoped callers and queued runs.
+    if payload.get("prop_scope") is None:
+        payload.pop("prop_scope", None)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     idempotency_key = req.idempotency_key
@@ -115,7 +137,7 @@ def _read(db: Any, run_id: str) -> dict[str, Any] | None:
 def _claim(db: Any, lease_seconds: int) -> dict[str, Any] | None:
     result = db.rpc(
         "wow_claim_v17_daily_async_run",
-        {"p_lease_seconds": lease_seconds},
+        {"p_lease_seconds": lease_seconds, "p_worker_contract": "PROP_SCOPE_V1"},
     ).execute().data
     if not isinstance(result, dict) or result.get("status") != "CLAIMED":
         return None
@@ -375,12 +397,19 @@ def install_daily_async_routes(
     )
     def submit_daily_snapshot(req: AsyncDailySubmitRequest):
         try:
-            run_id = _submit(db_client_fn(), req)
+            db = db_client_fn()
+            if req.prop_scope is not None:
+                _require_scope_worker_contract(db)
+            run_id = _submit(db, req)
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
                 detail={
-                    "code": "DAILY_ASYNC_SUBMISSION_PERSISTENCE_FAILED",
+                    "code": (
+                        "DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"
+                        if req.prop_scope is not None and "DAILY_SCOPE_WORKER_CONTRACT_NOT_READY" in str(exc)
+                        else "DAILY_ASYNC_SUBMISSION_PERSISTENCE_FAILED"
+                    ),
                     "error_type": type(exc).__name__,
                     "can_execute": False,
                 },

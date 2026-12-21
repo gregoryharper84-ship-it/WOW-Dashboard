@@ -98,3 +98,51 @@ test('v3.1 exposes one-click all-sports workflow and PM four-sport boundary',()=
  assert.doesNotMatch(source,/wow_v17_daily_candidate_package/);
  assert.match(source,/WowScanClient.run/);
 });
+
+test('one-click WOW scan transfers native candidates into the PM queue and verifies all four PM sports',()=>{
+ assert.match(source,/function wowCandidateToQueue\(c,index\)/);
+ assert.match(source,/receipt_verified!==true/);
+ assert.match(source,/for\(const league of \['NFL','NBA','WNBA','MLB'\]\)/);
+ assert.match(source,/verifyLeagueQueue\(league\)/);
+ assert.match(source,/WOW_ONLY_PM_UNSUPPORTED/);
+ assert.match(source,/candidateQueue=scan\.candidates\.map\(wowCandidateToQueue\)/);
+});
+test('PropsMadness navigation and DOM parser cover NFL NBA WNBA MLB only',()=>{
+ assert.ok(source.includes('nba|nfl|wnba|mlb'));
+ assert.match(source,/WNBA:/);
+ assert.match(source,/MLB:/);
+});
+test('Auto-Verify queue is isolated by selected league to prevent cross-sport navigation',()=>{
+ assert.match(source,/candidateQueue\.filter\(x=>!x\.processed&&x\.league===league\)/);
+});
+
+test('automatic league verification fails closed on a stalled queue instead of looping forever',()=>{
+ assert.match(source,/PROPSMADNESS_VERIFICATION_NO_PROGRESS_/);
+ assert.match(source,/const before=candidateQueue\.filter/);
+ assert.match(source,/const after=candidateQueue\.filter/);
+});
+
+test('native scan renderer exposes model slip status and all-leg PM evidence state',()=>{
+  assert.match(source,/Model slip proposals:/);
+  assert.match(source,/PM_EVIDENCE_BACKED/);
+  assert.match(source,/SLIP PROPOSAL HOLDS/);
+});
+
+
+test('all-leg PM backing requires a fresh exact event/player/market/period crosswalk',()=>{
+ assert.match(source,/function pmEvidenceBacked/);
+ assert.match(source,/source_capture_at_utc/);
+ assert.match(source,/official_identity_verified===true/);
+ assert.match(source,/settlement_verified===true/);
+ assert.match(source,/EXACT_OFFER_CAPTURED_UNRECONCILED/);
+});
+
+test('one-click progress consumes the scan client status string and native summary uses real newlines',()=>{
+ assert.match(source,/progress:status=>\{st\.textContent='WOW scan: '\+String\(status\|\|'RUNNING'\)/);
+ assert.match(source,/lines\.join\('\\n'\)/);
+});
+
+test('extension header identifies the shipped manifest version',()=>{
+ assert.match(html,/PropsMadness Research V3\.3\.3 WOW-First/);
+ assert.doesNotMatch(html,/V3\.3\.2/);
+});

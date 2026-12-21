@@ -35,3 +35,25 @@ test('unrelated quote cannot attach price context',()=>assert.equal(run({over_od
 test('market missing does not fabricate sporting failure or EV',()=>{const r=run({});assert.equal(r.status,'STRONG');assert.equal(r.market_status,'MARKET_EVIDENCE_UNVERIFIED');assert.equal(r.price_check_novig.valid,false)});
 test('break-even formula only exact all-or-nothing benchmark; slip no execute',()=>{assert.equal(E.computeBreakEvenPerLeg(3,2),null);assert.ok(E.computeBreakEvenPerLeg(3,2,{all_or_nothing:true,includes_stake:true,equal_independent_marginals:true})>0);assert.equal(E.validateSlip().status,'NO_SLIP')});
 test('unknown period and offer type cannot become a specific research selection',()=>{assert.equal(run({period:null}).status,'RESEARCH_HOLD_STATUS');assert.equal(run({offer_type:null}).status,'RESEARCH_HOLD_STATUS')});
+
+
+for (const league of ['WNBA', 'MLB']) {
+  test(league + ' exact visible pregame offer can be evaluated by the PM evidence engine', () => {
+    const r = run({league, source_ref:'https://propsmadness.com/'+league.toLowerCase()+'?player=1&market=player-points'});
+    assert.equal(r.status, 'STRONG');
+    assert.equal(r.league, league);
+    assert.equal(r.governance.can_execute, false);
+  });
+}
+
+
+test('all-leg PM evidence requires fresh exact offer and official event/player/settlement identity',()=>{
+ const now=Date.now(),stamp=new Date(now).toISOString();
+ const candidate={official_event_id:'evt-1',official_player_id:'player-1',player:'Synthetic Player',league:'NBA',stat_type:'POINTS',raw_line:'10.5',direction:'MORE',period:'FULL_GAME',offer_type:'STANDARD'};
+ const result={pm_research_status:'WATCH',official_identity_verified:true,settlement_verified:true,event_id:'evt-1',player_id:'player-1',player:'Synthetic Player',league:'NBA',stat_type:'POINTS',exact_line:10.5,side:'MORE',period:'FULL_GAME',offer_type:'STANDARD',source_capture_at_utc:stamp};
+ const evidence={capture_bound:true,offer_verified:true,event_status:'PREGAME',official_identity_verified:true,settlement_verified:true,captured_at_utc:stamp,results:[result]};
+ assert.equal(E.validatePmSlipEvidence(candidate,evidence,now),true);
+ assert.equal(E.validatePmSlipEvidence(candidate,{...evidence,results:[{...result,player_id:'other'}]},now),false);
+ assert.equal(E.validatePmSlipEvidence(candidate,{...evidence,results:[{...result,source_capture_at_utc:new Date(now-120001).toISOString()}]},now),false);
+ assert.equal(E.validatePmSlipEvidence(candidate,{...evidence,results:[{...result,pm_research_status:'RESEARCH_HOLD_STATUS'}]},now),false);
+});
