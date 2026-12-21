@@ -37,7 +37,7 @@ function init(root){
 
 function coverage(state){
  const by_sport=Object.fromEntries(Object.entries(state.bySport).map(([sport,s])=>[sport,{
-  eligible_rows:s.eligible_rows,scored_rows:s.scored_rows,status:s.status,manifest_hash:s.manifest_hash,pages:s.pages
+  eligible_rows:s.eligible_rows,scored_rows:s.scored_rows,status:s.status,manifest_hash:s.manifest_hash,pages:s.pages,child_replacements:s.replacementAttempts||0
  }]));
  const canonicalReconciled=Object.values(by_sport).every(s=>s.status==='CANONICAL_SCOPE_RECONCILED'||s.status==='NOT_DISCOVERED_IN_CANONICAL_MANIFEST');
  const admissionBlockers=[];
