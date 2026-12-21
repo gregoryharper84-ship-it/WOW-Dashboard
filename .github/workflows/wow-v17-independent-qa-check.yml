@@ -454,7 +454,7 @@ jobs:
               cp "$RUNNER_TEMP/reuse/source-review-run.json" \
                 "$RUNNER_TEMP/source-review-run.json"
               echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
-              echo "::notice::SOURCE_REVIEW_RECEIPT_REUSED:$reason artifact_id=$artifact_id"
+              echo "::notice::SOURCE_REVIEW_RECEIPT_REUSED:$reason"
               ;;
             absent)
               echo "artifact_id=" >> "$GITHUB_OUTPUT"
