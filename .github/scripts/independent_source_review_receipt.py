@@ -197,6 +197,41 @@ def _github_api_sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
+class _TrustedArtifactRedirect(HTTPRedirectHandler):
+    """Follow only GitHub-owned artifact redirects without forwarding credentials."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl or "")
+        host = (parsed.hostname or "").lower()
+        allowed_host = (
+            host.endswith(".blob.core.windows.net")
+            or host == "github.com"
+            or host.endswith(".githubusercontent.com")
+        )
+        _require(
+            parsed.scheme == "https"
+            and allowed_host
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in {None, 443},
+            "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
+        )
+        # Redirects carry a signed URL; never forward the GitHub App token,
+        # cookies, or caller-supplied host headers to the artifact host.
+        safe_headers = {
+            key: value
+            for key, value in req.headers.items()
+            if key.lower() not in {"authorization", "cookie", "host"}
+        }
+        safe_headers["User-agent"] = "wow-v17-source-review"
+        return Request(
+            newurl,
+            headers=safe_headers,
+            origin_req_host=req.origin_req_host,
+            unverifiable=True,
+        )
+
+
 def _is_transient_github_http_status(status: int) -> bool:
     """Timeouts and server-side failures are safe to retry; other 4xx are not."""
     return status == 408 or 500 <= status < 600
@@ -343,41 +378,7 @@ def _github_download_artifact(
         },
     )
 
-    class TrustedArtifactRedirect(HTTPRedirectHandler):
-        """Follow only GitHub-owned artifact redirects without forwarding credentials."""
-
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            parsed = urlparse(newurl or "")
-            host = (parsed.hostname or "").lower()
-            allowed_host = (
-                host.endswith(".blob.core.windows.net")
-                or host == "github.com"
-                or host.endswith(".githubusercontent.com")
-            )
-            _require(
-                parsed.scheme == "https"
-                and allowed_host
-                and parsed.username is None
-                and parsed.password is None
-                and parsed.port in {None, 443},
-                "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
-            )
-            # Redirects carry a signed URL; never forward the GitHub App token,
-            # cookies, or caller-supplied host headers to the artifact host.
-            safe_headers = {
-                key: value
-                for key, value in req.headers.items()
-                if key.lower() not in {"authorization", "cookie", "host"}
-            }
-            safe_headers["User-agent"] = "wow-v17-source-review"
-            return Request(
-                newurl,
-                headers=safe_headers,
-                origin_req_host=req.origin_req_host,
-                unverifiable=True,
-            )
-
-    open_api = api_opener or build_opener(TrustedArtifactRedirect()).open
+    open_api = api_opener or build_opener(_TrustedArtifactRedirect()).open
     sleep_fn = sleeper or _github_api_sleep
     now_fn = clock or time.time
     attempts = max(1, min(int(max_attempts), 8))
