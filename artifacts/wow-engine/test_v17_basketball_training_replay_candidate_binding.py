@@ -18,7 +18,6 @@ def _candidate_binding() -> dict[str, object]:
         "dataset_hash": "c" * 64,
         "code_hash": "d" * 64,
         "ordered_corpus_manifest_sha256": "e" * 64,
-        "can_execute": False,
     }
 
 
@@ -104,6 +103,41 @@ def test_training_replay_passes_exact_persisted_candidate_to_certification_repla
     assert replay_receipt["incumbent_registry_consulted"] is False
     assert replay_receipt["candidate_binding_identity"]["model_artifact_id"] == candidate["model_artifact_id"]
     assert replay_receipt["can_execute"] is False
+
+
+def test_candidate_binding_requires_receipt_level_execution_guard(monkeypatch):
+    _patch_training(monkeypatch)
+    candidate = _candidate_binding()
+    replay_calls: list[str] = []
+
+    def forbidden_replay(*_args, **_kwargs):
+        replay_calls.append("called")
+        raise AssertionError("replay must not run without an explicit receipt-level false")
+
+    monkeypatch.setattr(replay, "run_nba_team_event_certification_replay", forbidden_replay)
+
+    for receipt_guard in (None, True):
+        receipt = {
+            "bindings_complete": True,
+            "candidate": candidate,
+            "blockers": [],
+        }
+        if receipt_guard is not None:
+            receipt["can_execute"] = receipt_guard
+        monkeypatch.setattr(
+            producer,
+            "build_candidate_binding_payload",
+            lambda _client, _version, value=receipt: value,
+        )
+
+        result = training.run_training_replay("NBA", client=object())
+        replay_receipt = result["candidate_certification_replay"]
+
+        assert replay_receipt["status"] == "HOLD"
+        assert replay_receipt["code"] == "CANDIDATE_BINDING_EXECUTION_FLAG_INVALID"
+        assert replay_receipt["can_execute"] is False
+
+    assert replay_calls == []
 
 
 def test_incomplete_candidate_binding_holds_without_incumbent_fallback(monkeypatch):
