@@ -192,6 +192,9 @@ def test_scoped_worker_migration_routes_legacy_workers_away_from_scoped_rows():
     assert "last_error_code = 'owner_legacy_continuity_canary'" in normalized
     assert "run_status = 'completed'" in normalized
     assert "wow_v17_daily_scope_worker_contract_ready" in normalized
+    assert "wow_v17_daily_scope_legacy_compatibility_canary" in normalized
+    assert "public.wow_claim_v17_daily_async_run(900)" in normalized
+    assert "worker_sha" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer)" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer,text)" in normalized
     assert "grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role" in normalized
