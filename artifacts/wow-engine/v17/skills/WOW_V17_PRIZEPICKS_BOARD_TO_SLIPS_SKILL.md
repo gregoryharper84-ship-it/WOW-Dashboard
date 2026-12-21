@@ -120,6 +120,7 @@ Before calling a six-leg card, a prop, or an individual anchor **strong confiden
 - Keep projected margins, all game scripts and nonstandard provider tiers as scenario inputs/annotations only. Freeze provider and news timestamps **before** event start; never infer what was known at submission time from later final reports.
 - A six-leg Flex may be researched at the user's request, but **never filled to quota** when six governed, exact-line, independently reviewed legs do not qualify. Without a certified joint model and exact payout context, do not claim six-leg win probability, positive EV or a strong-confidence slip.
 - Grade immutable original recommendation and submitted platform entry **separately**. Preserve threshold changes, ties/pushes, DNP/repriced lineup rules, and independently official-final outcomes; in-progress screenshot totals are not final grades.
+- Reuse the existing V17 append-only postmortem/core-intelligence pipeline (`learning_capture_guard.py` and `core_intelligence_runtime.capture_settled_prop_observations`); do not create a parallel ledger or automatically retrain/promote from postgame outcomes.
 
 These gates supplement—not replace—canonical `/score-pick-request`, the specialist's opportunity and availability ledger, calibration/publication gates, the existing portfolio optimizer or the V17 terminal reducer. `can_execute=false` remains binding.
 
