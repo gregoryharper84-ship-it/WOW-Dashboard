@@ -7,7 +7,7 @@ controlling fitted specialist and immutable pregame receipt.
 """
 from __future__ import annotations
 
-from math import isfinite, sqrt
+from math import isfinite, log, sqrt
 from statistics import mean, median, pstdev
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -261,3 +261,50 @@ def rank_governed_candidates(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any
         row.pop("_rank_lower", None)
         row.pop("_rank_research", None)
     return {"state": "RANKED" if ranked else "HELD", "ranked": ranked, "held": held, "rank_authority": "CALIBRATED_LOWER_BOUND_FIRST", "can_execute": False}
+
+
+def grade_immutable_prediction(
+    *, receipt: Mapping[str, Any], settlement: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Grade only an exact immutable pregame prediction against official final settlement."""
+    required = ("prediction_id", "event_id", "player_id", "market", "period", "line", "direction", "settlement_rule")
+    reasons: list[str] = []
+    if receipt.get("immutable_pregame_receipt") is not True:
+        reasons.append("IMMUTABLE_PREGAME_RECEIPT_UNVERIFIED")
+    if receipt.get("probability_publishable") is not True or receipt.get("rank_eligible") is not True:
+        reasons.append("PREGAME_PREDICTION_NOT_GOVERNED")
+    for key in required:
+        left, right = receipt.get(key), settlement.get(key)
+        if left is None or right is None or str(left).strip().casefold() != str(right).strip().casefold():
+            reasons.append(f"{key.upper()}_SETTLEMENT_MISMATCH")
+    if settlement.get("official_final") is not True or not str(settlement.get("settlement_id") or "").strip() or not str(settlement.get("settlement_source") or "").strip():
+        reasons.append("OFFICIAL_FINAL_SETTLEMENT_UNVERIFIED")
+    outcome = str(settlement.get("outcome") or "").strip().upper()
+    if outcome not in {"WIN", "LOSS", "PUSH", "VOID"}:
+        reasons.append("SETTLEMENT_OUTCOME_INVALID")
+    probability = _finite_number(receipt.get("calibrated_probability"))
+    if probability is None or not 0 < probability < 1:
+        reasons.append("PREGAME_CALIBRATED_PROBABILITY_INVALID")
+    if reasons:
+        return {"state": "HELD", "reasons": reasons, "can_execute": False}
+    if outcome in {"PUSH", "VOID"}:
+        return {
+            "state": "GRADED_NON_DECISION", "outcome": outcome,
+            "prediction_id": receipt["prediction_id"],
+            "settlement_id": settlement["settlement_id"],
+            "brier_score": None, "log_loss": None,
+            "training_eligible": False, "can_execute": False,
+        }
+    observed = 1.0 if outcome == "WIN" else 0.0
+    brier = (probability - observed) ** 2
+    log_loss = -(observed * log(probability) + (1.0 - observed) * log(1.0 - probability))
+    return {
+        "state": "GRADED", "outcome": outcome,
+        "prediction_id": receipt["prediction_id"],
+        "settlement_id": settlement["settlement_id"],
+        "predicted_probability": probability, "observed_outcome": observed,
+        "brier_score": brier, "log_loss": log_loss,
+        "training_eligible": True,
+        "learning_policy": "APPEND_ONLY_REVIEW_NO_AUTOMATIC_MODEL_UPDATE_OR_PROMOTION",
+        "can_execute": False,
+    }
