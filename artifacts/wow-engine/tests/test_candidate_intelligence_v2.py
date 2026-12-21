@@ -118,6 +118,7 @@ def test_weighted_candidate_score_is_research_only_and_requires_all_components()
     assert result["state"] == "RESEARCH_PRIORITY_ONLY"
     assert result["research_priority_score"] == 74.25
     assert result["score_is_probability"] is False
+    assert result["component_evidence"]["matchup"]["source_verified"] is True
     assert result["may_override_governed_rank"] is False
     assert result["probability_uncertainty_width"] == 0.10
     assert result["can_execute"] is False
