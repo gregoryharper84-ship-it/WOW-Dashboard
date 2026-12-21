@@ -6,8 +6,9 @@ time-separated evaluation. It does not generate probabilities or slips.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 from typing import Any, Iterable, Mapping
 
 CAN_EXECUTE = False
@@ -44,10 +45,12 @@ def _age_seconds(observed_at: Any, as_of: Any) -> float | None:
 def _same_identity(left: Any, right: Any) -> bool:
     if isinstance(left, (int, float, Decimal)) and not isinstance(left, bool):
         try:
-            return Decimal(str(left)) == Decimal(str(right))
+            a, b = Decimal(str(left)), Decimal(str(right))
+            return a.is_finite() and b.is_finite() and a == b
         except (InvalidOperation, TypeError, ValueError):
             return False
-    return str(left or "").strip().casefold() == str(right or "").strip().casefold()
+    a, b = str(left or "").strip().casefold(), str(right or "").strip().casefold()
+    return bool(a and b and a == b)
 
 
 def validate_exact_offer(
@@ -61,9 +64,15 @@ def validate_exact_offer(
     reasons: list[str] = []
     for field in _OFFER_IDENTITY_FIELDS:
         expected, actual = candidate.get(field), offer.get(field)
-        if expected is None or expected == "":
+        if field == "line":
+            expected_valid = isinstance(expected, (int, float, Decimal)) and not isinstance(expected, bool) and isfinite(float(expected))
+            actual_valid = isinstance(actual, (int, float, Decimal)) and not isinstance(actual, bool) and isfinite(float(actual))
+        else:
+            expected_valid = isinstance(expected, str) and bool(expected.strip())
+            actual_valid = isinstance(actual, str) and bool(actual.strip())
+        if not expected_valid:
             reasons.append(f"CANDIDATE_{field.upper()}_MISSING")
-        elif actual is None or actual == "":
+        elif not actual_valid:
             reasons.append(f"OFFER_{field.upper()}_MISSING")
         elif not _same_identity(expected, actual):
             reasons.append(f"{field.upper()}_MISMATCH")
@@ -124,7 +133,10 @@ def classify_material_status_change(
 
     fields = ("availability", "lineup_status", "minutes_role", "role", "expected_minutes_band")
     for field in fields:
-        if previous.get(field) != current.get(field):
+        before_present, after_present = field in previous and previous.get(field) is not None, field in current and current.get(field) is not None
+        if before_present != after_present:
+            reasons.append(f"{field.upper()}_MISSING")
+        elif before_present and previous.get(field) != current.get(field):
             reasons.append(f"{field.upper()}_CHANGED")
 
     if reasons and any(reason.endswith("_CHANGED") for reason in reasons):
@@ -156,15 +168,17 @@ def reconcile_sport_coverage(
         if not isinstance(row, Mapping):
             reasons.append(f"{sport}:COVERAGE_MISSING")
             continue
-        try:
-            eligible = int(row.get("eligible", 0))
-            scored = int(row.get("scored", 0))
-            unscored = int(row.get("unscored", 0))
-            held = int(row.get("held", 0))
-            rejected = int(row.get("rejected", 0))
-        except (TypeError, ValueError):
+        required_counts = ("eligible", "scored", "unscored")
+        optional_counts = ("held", "rejected")
+        if any(key not in row for key in required_counts):
+            reasons.append(f"{sport}:COUNTS_MISSING")
+            continue
+        raw_counts = {key: row.get(key) for key in (*required_counts, *optional_counts)}
+        if any(value is not None and (type(value) is not int or value < 0) for value in raw_counts.values()):
             reasons.append(f"{sport}:COUNTS_INVALID")
             continue
+        eligible, scored, unscored = (raw_counts[key] for key in required_counts)
+        held, rejected = (raw_counts[key] if raw_counts[key] is not None else 0 for key in optional_counts)
         if min(eligible, scored, unscored, held, rejected) < 0:
             reasons.append(f"{sport}:NEGATIVE_COUNT")
         if eligible != scored + unscored:
@@ -299,10 +313,25 @@ def validate_temporal_holdout(
             reasons.append("TEST_SETTLEMENT_INVALID")
             break
 
-    train_sources = {str(r.get("source_snapshot_id")) for r in train if r.get("source_snapshot_id")}
-    test_sources = {str(r.get("source_snapshot_id")) for r in test if r.get("source_snapshot_id")}
-    if train_sources.intersection(test_sources):
+    train_sources = {str(r.get("source_snapshot_id") or "").strip() for r in train}
+    test_sources = {str(r.get("source_snapshot_id") or "").strip() for r in test}
+    if any(not source for source in train_sources | test_sources):
+        reasons.append("SOURCE_SNAPSHOT_ID_MISSING")
+    elif train_sources.intersection(test_sources):
         reasons.append("TRAIN_TEST_SOURCE_SNAPSHOT_OVERLAP")
+
+    latest_train_settlement = max(
+        (_instant(row.get("settled_at")) for row in train),
+        default=None,
+    )
+    earliest_test_prediction = min(
+        (_instant(row.get("predicted_at")) for row in test),
+        default=None,
+    )
+    if any(_instant(row.get("settled_at")) is None or _instant(row.get("settled_at")) > trained for row in train):
+        reasons.append("TRAIN_SETTLEMENT_AFTER_MODEL_FIT")
+    if latest_train_settlement is None or earliest_test_prediction is None or earliest_test_prediction - latest_train_settlement < timedelta(hours=24):
+        reasons.append("TEMPORAL_EMBARGO_24H_NOT_MET")
 
     return {
         "state": "PASS" if not reasons else "HELD",
