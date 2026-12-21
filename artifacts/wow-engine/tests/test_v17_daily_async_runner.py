@@ -180,17 +180,19 @@ def test_idle_worker_uses_slow_poll_and_bounded_db_failure_backoff():
 def test_scoped_worker_migration_routes_legacy_workers_away_from_scoped_rows():
     normalized = " ".join(SCOPE_MIGRATION.split()).lower()
     assert "p_worker_contract text default 'legacy_v1'" in normalized
+    assert "p_worker_sha text default null" in normalized
+    assert "worker_sha !~ '^[0-9a-f]{40}$'" in normalized
     assert "coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb" in normalized
     assert "worker_contract = 'prop_scope_v1'" in normalized
+    assert "claimed_worker_contract = worker_contract" in normalized
+    assert "claimed_worker_sha = worker_sha" in normalized
     assert "wow_v17_daily_scope_worker_contract_ready" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer)" in normalized
-    assert "p_worker_contract text default 'legacy_v1'" in normalized
-    assert "p_worker_sha text default null" in normalized
-    assert "worker_sha !~ '^[0-9a-f]{40}
-    # Existing one-argument callers resolve the new function's default LEGACY_V1.
+    assert "drop function if exists public.wow_claim_v17_daily_async_run(integer,text)" in normalized
+    # Existing one-argument callers resolve defaults LEGACY_V1 and NULL worker SHA.
     assert "p_lease_seconds integer default 900" in normalized
 
-
+    
 def _live_scope_worker_app(monkeypatch, *, status="EMPTY", age_seconds=0, done=False):
     app = FastAPI()
     sha = "a" * 40
