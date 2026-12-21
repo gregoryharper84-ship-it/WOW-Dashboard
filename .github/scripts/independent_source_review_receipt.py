@@ -2130,6 +2130,9 @@ def discover_same_evidence_source_review(
                 and candidate.get("conclusion") in {"success", "failure"}
             )
 
+        seen_run_attempts = {
+            (candidate.get("id"), candidate.get("run_attempt")) for candidate in runs
+        }
         for run in fetched:
             run_id = run["id"]
             latest = run.get("run_attempt")
@@ -2156,7 +2159,10 @@ def discover_same_evidence_source_review(
                     ):
                         return _hold(INVENTORY_INVALID)
                 if _is_prior_producer(attempt_run):
-                    runs.append(attempt_run)
+                    key = (attempt_run["id"], attempt_run["run_attempt"])
+                    if key not in seen_run_attempts:
+                        runs.append(attempt_run)
+                        seen_run_attempts.add(key)
 
     verified: list[dict[str, Any]] = []
     hold_reason: str | None = None
