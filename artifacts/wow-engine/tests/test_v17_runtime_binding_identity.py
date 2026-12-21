@@ -42,13 +42,31 @@ def test_owner_designated_canonical_database_is_production_identity():
     assert value["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
-def test_missing_and_wrong_expected_ref_fail_closed():
+def test_missing_and_wrong_expected_ref_fail_closed(monkeypatch):
+    monkeypatch.delenv(EXPECTED_PROJECT_REF_ENV, raising=False)
     assert receipt(expected=None)["status"] == STATUS_EXPECTED_UNSET
     assert receipt(expected=OTHER_REF)["status"] == STATUS_EXPECTED_MISMATCH
 
 
 def test_wrong_observed_ref_fails_closed():
     assert receipt(url=OTHER_URL)["status"] == STATUS_OBSERVED_MISMATCH
+
+
+def test_release_admission_keeps_application_identity_separate_from_release_control():
+    from v17 import production_release_admission as release
+
+    assert release.COMMITTED_APPLICATION_DATABASE_PROJECT_REF == CANONICAL_REF
+    assert release.APPLICATION_DATABASE_PROJECT_NAME == "wow-engine-validation"
+    decision = release.database_identity_decision(
+        observed_project_ref=CANONICAL_REF,
+        sealed_project_ref=CANONICAL_REF,
+        database_provider="SUPABASE",
+        service_id=release.EXPECTED_RENDER_SERVICE_ID,
+    )
+    assert decision["application_project_matches"] is True
+    assert decision["release_control_schema_certified"] is False
+    assert decision["deploy_authorized"] is False
+    assert decision["can_execute"] is False
 
 
 def test_nonproduction_runtime_never_verifies():
