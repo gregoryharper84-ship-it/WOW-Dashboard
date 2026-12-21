@@ -369,7 +369,16 @@ def test_github_download_artifact_retries_transient_api_error_then_downloads():
         api_calls += 1
         if api_calls == 1:
             raise _github_api_failure(503, {"message": "Service Unavailable"})
-        raise redirect
+        return review._TrustedArtifactRedirect().redirect_request(
+            request, None, 302, "Found", {"Location": redirect.headers["Location"]},
+            redirect.headers["Location"],
+        ) and blob_opener(
+            review._TrustedArtifactRedirect().redirect_request(
+                request, None, 302, "Found", {"Location": redirect.headers["Location"]},
+                redirect.headers["Location"],
+            ),
+            timeout,
+        )
 
     def blob_opener(request, timeout):
         blob_urls.append(request.full_url)
@@ -381,7 +390,6 @@ def test_github_download_artifact_retries_transient_api_error_then_downloads():
         token="read-only",
         sleeper=sleeps.append,
         api_opener=api_opener,
-        blob_opener=blob_opener,
         clock=lambda: 0.0,
     )
     assert result == b"artifact-zip-bytes"
@@ -398,11 +406,11 @@ def test_github_download_artifact_retries_transient_blob_download_failure():
     def api_opener(request, timeout):
         nonlocal api_calls
         api_calls += 1
-        raise HTTPError(
-            request.full_url, 302, "Found",
-            {"Location": "https://pipelines.actions.githubusercontent.com/artifact.zip"},
-            BytesIO(b""),
+        location = "https://pipelines.actions.githubusercontent.com/artifact.zip"
+        redirected = review._TrustedArtifactRedirect().redirect_request(
+            request, None, 302, "Found", {"Location": location}, location,
         )
+        return blob_opener(redirected, timeout)
 
     def blob_opener(request, timeout):
         nonlocal blob_calls
@@ -421,7 +429,6 @@ def test_github_download_artifact_retries_transient_blob_download_failure():
         fallback_backoff_seconds=2.0,
         sleeper=sleeps.append,
         api_opener=api_opener,
-        blob_opener=blob_opener,
         clock=lambda: 0.0,
     )
     assert result == b"artifact-zip-bytes"
