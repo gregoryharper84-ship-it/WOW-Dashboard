@@ -140,9 +140,12 @@ test('all-leg PM backing requires a fresh exact event/player/market/period cross
 
 test('one-click progress consumes the scan client status string and native summary uses real newlines',()=>{
  assert.match(source,/progress:status=>\{st\.textContent='WOW scan: '\+String\(status\|\|'RUNNING'\)/);
- assert.match(source,/lines\.join\('\n'\)/);
+ assert.match(source,/lines\.join\('\\n'\)/);
 });
 
+test('a new one-click scan clears a prior Stop request before league verification',()=>{
+ assert.match(source,/if\(button\.disabled\)return;stopRequested=false;button\.disabled=true;/);
+});
 test('extension header identifies the shipped manifest version',()=>{
  assert.match(html,/PropsMadness Research V3\.3\.3 WOW-First/);
  assert.doesNotMatch(html,/V3\.3\.2/);
