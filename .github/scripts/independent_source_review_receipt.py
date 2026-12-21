@@ -1881,9 +1881,10 @@ def _load_indexed_source_review_runs(
         return [], False
 
     expected_keys = {
-        "schema_version", "evidence_identity", "index_run_id",
-        "index_run_attempt", "source_review_artifact_id",
-        "source_review_run_id", "source_review_run_attempt",
+        "schema_version", "repository", "pr_number", "head_sha",
+        "evidence_identity", "index_run_id", "index_run_attempt",
+        "source_review_artifact_id", "source_review_run_id",
+        "source_review_run_attempt",
     }
     indexed: list[Mapping[str, Any]] = []
     seen: dict[tuple[int, int], int | None] = {}
@@ -1909,6 +1910,12 @@ def _load_indexed_source_review_runs(
         )
         _require(set(manifest) == expected_keys, "SOURCE_REVIEW_INDEX_SCHEMA_INVALID")
         _require(manifest.get("schema_version") == 1, "SOURCE_REVIEW_INDEX_SCHEMA_INVALID")
+        _require(
+            manifest.get("repository") == repository
+            and manifest.get("pr_number") == pr_number
+            and manifest.get("head_sha") == head_sha,
+            "SOURCE_REVIEW_INDEX_TARGET_MISMATCH",
+        )
         index_attempt = _positive_int(
             manifest.get("index_run_attempt"), "SOURCE_REVIEW_INDEX_RUN_ATTEMPT"
         )
