@@ -18,6 +18,15 @@ from v17.binary_candidate_lifecycle import BinaryTrainingRow, _dataset_hash as b
 from v17.multiclass_candidate_lifecycle import MulticlassTrainingRow, _dataset_hash as multiclass_dataset_hash
 
 
+def _latest_versions(rows):
+    """Model wow_d1_training_rows_latest: every row at an event's newest created_at."""
+    key = lambda row: tuple(row[name] for name in ("sport", "model_family", "feature_schema_version", "official_event_id"))  # noqa: E731
+    newest = {}
+    for row in rows:
+        newest[key(row)] = max(newest.get(key(row), ""), row["created_at"])
+    return [row for row in rows if row["created_at"] == newest[key(row)]]
+
+
 class _LedgerTable:
     def __init__(self, store):
         self.store = store
@@ -35,11 +44,16 @@ class _LedgerTable:
         self._filters = {}
         self._limit = None
         self._range = None
+        self._after = None
         self._orders = []
         return self
 
     def eq(self, key, value):
         self._filters[key] = value
+        return self
+
+    def gt(self, key, value):
+        self._after = (key, value)
         return self
 
     def order(self, key, desc=False):
@@ -59,6 +73,7 @@ class _LedgerTable:
             rows = [
                 row for row in self.store
                 if all(row.get(key) == value for key, value in self._filters.items())
+                and (self._after is None or row[self._after[0]] > self._after[1])
             ]
             for key, desc in reversed(self._orders):
                 rows = sorted(rows, key=lambda row, key=key: str(row.get(key) or ""), reverse=desc)
@@ -90,6 +105,8 @@ class _LedgerDB:
         self.rows = []
 
     def table(self, name):
+        if name == "wow_d1_training_rows_latest":
+            return _LedgerTable(_latest_versions(self.rows))
         assert name == "wow_d1_training_rows"
         return _LedgerTable(self.rows)
 
@@ -196,11 +213,16 @@ class _TrainTable:
         self._filters = {}
         self._limit = None
         self._range = None
+        self._after = None
         self._orders = []
         return self
 
     def eq(self, key, value):
         self._filters[key] = value
+        return self
+
+    def gt(self, key, value):
+        self._after = (key, value)
         return self
 
     def order(self, key, desc=False):
@@ -218,7 +240,11 @@ class _TrainTable:
     def execute(self):
         rows = self.store.setdefault(self.name, [])
         if self._pending is None:
-            matched = [row for row in rows if all(row.get(key) == value for key, value in self._filters.items())]
+            matched = [
+                row for row in rows
+                if all(row.get(key) == value for key, value in self._filters.items())
+                and (self._after is None or row[self._after[0]] > self._after[1])
+            ]
             for key, desc in reversed(self._orders):
                 matched = sorted(matched, key=lambda row, key=key: str(row.get(key) or ""), reverse=desc)
             if self._range is not None:
@@ -250,7 +276,10 @@ class _TrainDB:
         self.select_calls = 0
 
     def table(self, name):
-        table = _TrainTable(self.store, name)
+        store = self.store
+        if name == "wow_d1_training_rows_latest":
+            store = {name: _latest_versions(self.store["wow_d1_training_rows"])}
+        table = _TrainTable(store, name)
         original = table.execute
 
         def execute():
@@ -660,3 +689,75 @@ def test_payload_batch_rejects_sport_schema_or_family_mismatch_before_ledger_rea
                 outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
             )
         assert caught.value.code == "D1_TRAINING_ROW_BATCH_SCOPE_MISMATCH"
+
+
+def test_family_lookup_cost_does_not_grow_with_stored_source_versions():
+    """Tennis keeps ~16 source versions per match; only the latest may be read."""
+    from v17.d1_identical_refresh import load_latest_family_rows
+
+    db = _LedgerDB()
+    names, reads = [], []
+    original_table = db.table
+
+    def table(name):
+        names.append(name)
+        handle = original_table(name)
+        execute = handle.execute
+
+        def counted():
+            result = execute()
+            reads.append(len(result.data))
+            return result
+
+        handle.execute = counted
+        return handle
+
+    db.table = table
+    for version in range(16):
+        for index in range(1500):
+            db.rows.append(_family_row(
+                event_id=f"EPL:{index}", created_at=f"2026-04-{version + 1:02d}T12:00:00+00:00",
+                training_row_id=f"{version:04d}-{index:06d}", manifest_sha=f"{version:x}" * 64, feature=float(version),
+            ))
+    latest = load_latest_family_rows(
+        db, sport="SOCCER", league="EPL", schema=soccer.FEATURE_SCHEMA_VERSION,
+        model_family="SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+    )
+    assert set(names) == {"wow_d1_training_rows_latest"}
+    assert reads == [1000, 501]
+    assert len(latest) == 1500
+    assert {row["source_manifest_sha256"] for row in latest.values()} == {"f" * 64}
+
+
+def test_same_instant_versions_split_across_a_page_still_fail_closed():
+    from v17.d1_identical_refresh import IdenticalRefreshError, load_latest_family_rows
+
+    db = _LedgerDB()
+    for index in range(999):
+        db.rows.append(_family_row(
+            event_id=f"EPL:{index:04d}", created_at="2026-04-01T12:00:00+00:00",
+            training_row_id=f"{index:08d}", manifest_sha="a" * 64, feature=1.0,
+        ))
+    for suffix, feature in (("a", 1.0), ("b", 2.0)):
+        db.rows.append(_family_row(
+            event_id="EPL:9999", created_at="2026-04-01T12:00:00+00:00",
+            training_row_id=f"99999999{suffix}", manifest_sha=suffix * 64, feature=feature,
+        ))
+    with pytest.raises(IdenticalRefreshError) as caught:
+        load_latest_family_rows(
+            db, sport="SOCCER", league="EPL", schema=soccer.FEATURE_SCHEMA_VERSION,
+            model_family="SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL",
+        )
+    assert caught.value.code == "D1_TRAINING_ROW_LATEST_VERSION_AMBIGUOUS"
+
+
+def test_latest_version_migration_is_additive_and_service_role_read_only():
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[1] / "migrations" / "20261221_d1_training_rows_latest_version.sql").read_text()
+    body = " ".join(line for line in sql.lower().splitlines() if not line.strip().startswith("--"))
+    assert "security_invoker = true" in body
+    assert "revoke all on public.wow_d1_training_rows_latest from public, anon, authenticated" in body
+    assert "grant select on public.wow_d1_training_rows_latest to service_role" in body
+    for forbidden in ("drop ", "delete ", "update ", "insert ", "alter table", "truncate "):
+        assert forbidden not in body, forbidden

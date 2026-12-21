@@ -12,8 +12,9 @@ persisted row. A hash-only refresh must therefore fit the already-persisted
 provenance, not the newly computed source hash.
 
 Latest-row selection follows the certification replay rule: a later created_at
-wins, and two different versions that share one created_at fail closed. UUID
-order is used only to keep page reads stable.
+wins, and two different versions that share one created_at fail closed. The
+wow_d1_training_rows_latest view makes that choice on an index, so a read costs
+one row per event however many source versions the ledger keeps.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 
 CAN_EXECUTE = False
+_LATEST_VIEW = "wow_d1_training_rows_latest"
 _PAGE_SIZE = 1000
 _MAX_PAGES = 5000
 _BATCH_SCOPE_FIELDS = ("sport", "league", "feature_schema_version", "model_family")
@@ -94,12 +96,16 @@ def load_latest_family_rows(
     schema: str,
     model_family: str,
 ) -> dict[str, dict[str, Any]]:
-    """Read one family in bounded pages and keep the latest row per event."""
+    """Read the latest stored row of each event in one family, in bounded pages.
+
+    Pages advance by event id, never by OFFSET. The last event of a full page
+    may be cut short, so it is dropped and read again at the start of the next.
+    """
     collected: list[dict[str, Any]] = []
-    offset = 0
+    cursor: str | None = None
     for _ in range(_MAX_PAGES):
-        result = (
-            client.table("wow_d1_training_rows")
+        query = (
+            client.table(_LATEST_VIEW)
             .select(
                 "training_row_id,created_at,official_event_id,event_start_time,feature_as_of,"
                 "feature_schema_version,model_family,features,outcome_json,"
@@ -109,16 +115,26 @@ def load_latest_family_rows(
             .eq("league", league)
             .eq("feature_schema_version", schema)
             .eq("model_family", model_family)
-            .order("created_at")
+            .order("official_event_id")
             .order("training_row_id")
-            .range(offset, offset + _PAGE_SIZE - 1)
-            .execute()
+            .limit(_PAGE_SIZE)
         )
+        if cursor is not None:
+            query = query.gt("official_event_id", cursor)
+        result = query.execute()
         batch = [dict(row) for row in (getattr(result, "data", None) or []) if isinstance(row, Mapping)]
-        collected.extend(batch)
         if len(batch) < _PAGE_SIZE:
+            collected.extend(batch)
             break
-        offset += _PAGE_SIZE
+        cut = batch[-1].get("official_event_id")
+        batch = [row for row in batch if row.get("official_event_id") != cut]
+        if not batch or not str(batch[-1].get("official_event_id") or ""):
+            raise IdenticalRefreshError(
+                "D1_TRAINING_ROW_LOOKUP_INVALID",
+                f"training-row page cannot advance: {sport}:{league}:{model_family}",
+            )
+        collected.extend(batch)
+        cursor = str(batch[-1]["official_event_id"])
     else:
         raise IdenticalRefreshError(
             "D1_TRAINING_ROW_LOOKUP_UNBOUNDED",
