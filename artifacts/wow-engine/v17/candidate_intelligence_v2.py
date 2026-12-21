@@ -292,20 +292,28 @@ def summarize_empirical_pair_dependence(
 
 
 def validate_joint_scenario_receipt(
-    *, candidate_ids: Sequence[str], event_id: str,
-    receipt: Mapping[str, Any],
+    *, candidate_ids: Sequence[str], receipt: Mapping[str, Any],
+    event_id: str | None = None, event_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Accept a joint probability only from a certified, exact-card specialist receipt."""
     expected_ids = sorted(str(value) for value in candidate_ids)
+    expected_event_ids = sorted(set(str(value) for value in (event_ids or ([event_id] if event_id else []))))
     required = ("certification_id", "holdout_id", "calibration_id", "model_artifact_checksum",
                 "training_dataset_hash", "source_snapshot_hash", "as_of_utc")
     reasons: list[str] = []
     if receipt.get("joint_model_certified") is not True:
         reasons.append("JOINT_MODEL_NOT_CERTIFIED")
-    if not event_id or str(receipt.get("event_id") or "") != event_id:
+    if not expected_event_ids:
+        reasons.append("JOINT_EVENT_IDENTITY_MISSING")
+    receipt_event_ids = receipt.get("event_ids") if isinstance(receipt.get("event_ids"), (list, tuple)) else (
+        [receipt.get("event_id")] if receipt.get("event_id") else []
+    )
+    if sorted(set(str(value) for value in receipt_event_ids)) != expected_event_ids:
+        reasons.append("JOINT_EVENT_IDENTITY_MISMATCH")
+    if event_id is not None and str(receipt.get("event_id") or "") != event_id:
         reasons.append("JOINT_EVENT_IDENTITY_MISMATCH")
     receipt_ids = receipt.get("candidate_ids") if isinstance(receipt.get("candidate_ids"), (list, tuple)) else []
-    if sorted(str(value) for value in receipt_ids) != expected_ids or len(expected_ids) < 2:
+    if sorted(str(value) for value in receipt_ids) != expected_ids or len(expected_ids) < 2 or len(set(expected_ids)) != len(expected_ids):
         reasons.append("JOINT_CANDIDATE_SET_MISMATCH")
     for key in required:
         value = str(receipt.get(key) or "").strip()
@@ -327,8 +335,12 @@ def validate_joint_scenario_receipt(
             continue
         scenario_candidate_ids = scenario.get("candidate_ids") if isinstance(scenario.get("candidate_ids"), (list, tuple)) else []
         scenario_id = str(scenario.get("scenario_id") or "").strip()
+        scenario_event_ids = scenario.get("event_ids") if isinstance(scenario.get("event_ids"), (list, tuple)) else (
+            [scenario.get("event_id")] if scenario.get("event_id") else []
+        )
         if (not scenario_id or scenario_id in scenario_ids
-                or str(scenario.get("event_id") or "") != event_id
+                or sorted(set(str(value) for value in scenario_event_ids)) != expected_event_ids
+                or (event_id is not None and str(scenario.get("event_id") or "") != event_id)
                 or sorted(str(value) for value in scenario_candidate_ids) != expected_ids):
             reasons.append("JOINT_SCENARIO_IDENTITY_MISMATCH")
             continue
@@ -352,6 +364,7 @@ def validate_joint_scenario_receipt(
     joint = sum(weight * probability for weight, probability in normalized)
     return {
         "state": "JOINT_MODEL_PASS", "event_id": event_id,
+        "event_ids": expected_event_ids,
         "candidate_ids": expected_ids, "joint_probability": joint,
         "scenario_count": len(normalized), "scenario_weight_sum": total_weight,
         "certification_id": receipt["certification_id"], "holdout_id": receipt["holdout_id"],
