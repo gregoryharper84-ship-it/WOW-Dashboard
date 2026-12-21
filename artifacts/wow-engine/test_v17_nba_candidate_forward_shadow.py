@@ -200,6 +200,11 @@ def test_windowed_candidate_is_not_loaded_without_its_training_link():
     assert exc.value.typed_failure == "MODEL_INPUTS_INSUFFICIENT"
 
 
+def _fitted_window(settled):
+    """W3STD capture requires the separately verified 2024-2026 cohort."""
+    return [game for game, _stored in settled if game.season in {2024, 2025, 2026}]
+
+
 def test_windowed_capture_uses_the_window_and_this_season_only(monkeypatch):
     monkeypatch.setattr(lane, "_require_candidate_binding", lambda db, version: {"bindings_complete": True})
     db = _windowed_db()
@@ -209,13 +214,42 @@ def test_windowed_capture_uses_the_window_and_this_season_only(monkeypatch):
         games.append({**_game(f"espn-{season}", f"{season}-01-05", "espn-1", "espn-9", 130, 100), "season": season})
     candidate = lane.load_candidate(db)
     events, _ = lane.upcoming_events([_sched()], now=NOW)
+    settled = lane.load_settled_games(db)
+    verified_window = _fitted_window(settled)
+    assert {game.season for game in verified_window} == {2024, 2025, 2026}
+    assert all(game.game_id != "espn-2023" for game in verified_window)
     (row,), holds = lane.build_capture_rows(
-        candidate, events, lane.load_settled_games(db), knowledge_cutoff=NOW)
+        candidate, events, settled, knowledge_cutoff=NOW, verified_window=verified_window)
     assert holds == {}
     # Team 1: 3 windowed wins, then 6 wins and 1 loss this season. 2023 is excluded.
     assert row["features"]["home_win_rate_prior"] == pytest.approx(9 / 10)
     assert row["features"]["home_back_to_back"] == 1.0  # played last night, this season
     assert row["history_max_game_date"] == "2026-11-20"
+    # A later 2027 final stored after the cutoff stays outside the later-finals rule.
+    late = settled + [(TrainingGame("espn-2027-late", "NBA", 2027, date(2026, 11, 20), "espn-1", "espn-6", 140, 100),
+                       NOW + timedelta(seconds=1))]
+    (late_row,), late_holds = lane.build_capture_rows(
+        candidate, events, late, knowledge_cutoff=NOW, verified_window=verified_window)
+    assert late_holds == {} and late_row["features"] == row["features"]
+    # The event-start cutoff remains pre-tip even when the verified window is present.
+    assert lane.build_capture_rows(
+        candidate, events, settled, knowledge_cutoff=events[0]["event_start_time_utc"],
+        verified_window=verified_window,
+    )[1] == {"NOT_PRE_TIPOFF": 1}
+
+
+def test_windowed_capture_requires_the_verified_window(monkeypatch):
+    monkeypatch.setattr(lane, "_require_candidate_binding", lambda db, version: {"bindings_complete": True})
+    db = _windowed_db()
+    games = db.rows["wow_nba_training_games"]
+    for season in (2024, 2025, 2026):
+        games.append({**_game(f"espn-{season}", f"{season}-01-05", "espn-1", "espn-9", 130, 100), "season": season})
+    candidate = lane.load_candidate(db)
+    events, _ = lane.upcoming_events([_sched()], now=NOW)
+    with pytest.raises(lane.NBACandidateForwardShadowError) as exc:
+        lane.build_capture_rows(candidate, events, lane.load_settled_games(db), knowledge_cutoff=NOW)
+    assert exc.value.code == "NBA_CANDIDATE_CORPUS_BINDING_INCOMPLETE"
+    assert exc.value.typed_failure == "MODEL_INPUTS_INSUFFICIENT"
 
 
 def test_insufficient_history_and_post_tipoff_cutoff_hold_typed():
