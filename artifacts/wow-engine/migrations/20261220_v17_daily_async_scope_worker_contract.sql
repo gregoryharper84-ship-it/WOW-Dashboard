@@ -1,21 +1,18 @@
 -- Route scoped Daily queue rows only to workers that declare the matching contract.
--- Legacy workers call wow_claim_v17_daily_async_run with p_lease_seconds only;
--- the default LEGACY_V1 contract keeps them on unscoped jobs. New workers pass
--- PROP_SCOPE_V1 and can claim both scoped and unscoped rows.
+-- Legacy workers call with p_lease_seconds only; defaults preserve LEGACY_V1
+-- and keep those callers restricted to unscoped queue rows.
+-- New workers declare PROP_SCOPE_V1 and their exact deployed Render SHA.
 --
 -- The readiness RPC below is a DATABASE-SCHEMA marker only. The serving
 -- application must additionally prove a live PROP_SCOPE_V1 worker task, a
--- successful recent claim probe, and its deployed Render SHA before scoped
+-- successful recent claim probe and matching deployed SHA before scoped
 -- submissions are accepted.
 --
--- One-argument legacy callers remain compatible: PostgreSQL resolves calls
--- supplying only p_lease_seconds through the default LEGACY_V1 contract.
---
--- Rollback order: first fail closed/disable scoped submissions; keep this
--- worker-aware claim function installed while any scoped row exists; drain or
--- leave scoped rows held; roll back application code only after scoped work is
--- absent; restore a legacy-only claim function last. Never restore the old
--- unfiltered claim RPC while scoped queue rows exist.
+-- Rollback order: fail closed/disable scoped submissions first; retain this
+-- worker-aware claim RPC while any scoped row exists; drain or leave scoped
+-- rows held; roll back application code only after scoped work is absent;
+-- restore a legacy-only claim RPC last. Never restore the old unfiltered claim
+-- RPC while scoped queue rows exist.
 
 alter table public.wow_v17_daily_async_runs
     add column if not exists claimed_worker_contract text,
@@ -42,7 +39,12 @@ declare
     worker_sha text := lower(nullif(trim(p_worker_sha),''));
 begin
     if worker_contract = 'PROP_SCOPE_V1' and (
-        worker_sha is null or worker_sha !~ '^[0-9a-f]{40}
+        worker_sha is null or worker_sha !~ '^[0-9a-f]{40}$'
+    ) then
+        raise exception 'DAILY_SCOPE_WORKER_SHA_REQUIRED';
+    end if;
+
+    select * into r
     from public.wow_v17_daily_async_runs
     where (
         run_status = 'QUEUED'
@@ -106,72 +108,7 @@ grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text
 grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
 
 comment on function public.wow_v17_daily_scope_worker_contract_ready() is
-'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and deployed SHA. can_execute=false.';
+'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
 
 comment on function public.wow_claim_v17_daily_async_run(integer,text,text) is
-'Worker-contract-aware claim. One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply their exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
-
-    ) then
-        raise exception 'DAILY_SCOPE_WORKER_SHA_REQUIRED';
-    end if;
-
-    select * into r
-    from public.wow_v17_daily_async_runs
-    where (
-        run_status = 'QUEUED'
-        or (run_status = 'RUNNING' and lease_expires_at is not null and lease_expires_at <= now())
-    )
-      and (
-        coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb
-        or worker_contract = 'PROP_SCOPE_V1'
-      )
-    order by submitted_at, run_id
-    limit 1
-    for update skip locked;
-
-    if not found then
-        return jsonb_build_object('status','EMPTY','can_execute',false);
-    end if;
-
-    update public.wow_v17_daily_async_runs
-    set run_status = 'RUNNING',
-        started_at = coalesce(started_at, now()),
-        lease_expires_at = now() + make_interval(secs => bounded_lease),
-        lease_token = token,
-        attempt_count = attempt_count + 1,
-        last_error_code = null
-    where run_id = r.run_id;
-
-    return jsonb_build_object(
-        'status','CLAIMED',
-        'run_id',r.run_id,
-        'request_payload',r.request_payload,
-        'lease_token',token,
-        'lease_seconds',bounded_lease,
-        'attempt_count',r.attempt_count + 1,
-        'worker_contract',worker_contract,
-        'can_execute',false
-    );
-end;
-$function$;
-
-create or replace function public.wow_v17_daily_scope_worker_contract_ready()
-returns jsonb
-language sql
-stable
-security definer
-set search_path to ''
-as $function$
-    select jsonb_build_object('contract','PROP_SCOPE_V1','can_execute',false);
-$function$;
-
-revoke all on function public.wow_claim_v17_daily_async_run(integer,text) from public, anon, authenticated;
-revoke all on function public.wow_v17_daily_scope_worker_contract_ready() from public, anon, authenticated;
-grant execute on function public.wow_claim_v17_daily_async_run(integer,text) to service_role;
-grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
-
-comment on function public.wow_v17_daily_scope_worker_contract_ready() is
-'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and deployed SHA. can_execute=false.';
-
-comment on function public.wow_claim_v17_daily_async_run(integer,text) is
-'Worker-contract-aware claim. Legacy V1 workers cannot claim scoped Daily jobs; PROP_SCOPE_V1 workers may claim scoped and unscoped jobs. can_execute=false.';
+'One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
