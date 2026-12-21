@@ -498,9 +498,14 @@ def _nfl_opportunity_intelligence_blockers(
     if not isinstance(evidence, Mapping):
         return ["NFL_OPPORTUNITY_INTELLIGENCE_MISSING"]
     observed = _time(evidence.get("observed_at_utc"))
+    line_observed = _time(evidence.get("current_market_line_observed_at_utc"))
     identity = ("official_event_id", "official_player_id", "stat_type",
                 "side", "market_period", "settlement_basis")
+    roster = leg.get("player_roster_evidence")
+    roster_team = _text(roster.get("player_team_id")) if isinstance(roster, Mapping) else ""
     if (observed is None or observed > as_of or observed >= start
+            or line_observed is None or line_observed > as_of or line_observed >= start
+            or not roster_team or _text(evidence.get("player_team_id")) != roster_team
             or any(not _text(leg.get(k)) or not _text(evidence.get(k)) for k in identity)
             or any(_text(leg.get(k)).upper() != _text(evidence.get(k)).upper()
                    for k in identity)
@@ -532,8 +537,7 @@ def _nfl_opportunity_intelligence_blockers(
         findings.append("NFL_MATCHUP_SCHEME_EVIDENCE_UNVERIFIED")
     if (not _text(evidence.get("current_market_line_source_id"))
             or _line_key(evidence.get("current_market_line")) != _line_key(leg.get("exact_line"))
-            or _time(evidence.get("current_market_line_observed_at_utc")) is None
-            or _time(evidence.get("current_market_line_observed_at_utc")) > as_of):
+            or line_observed is None or line_observed > as_of or line_observed >= start):
         findings.append("NFL_MARKET_LINE_SNAPSHOT_UNVERIFIED")
     downside = evidence.get("downside_distribution")
     if (not isinstance(downside, Mapping)
@@ -544,7 +548,11 @@ def _nfl_opportunity_intelligence_blockers(
             or not _text(evidence.get("downside_distribution_source_id"))):
         findings.append("NFL_DOWNSIDE_DISTRIBUTION_UNVERIFIED")
     # Projection consensus is contextual evidence only, never a probability.
-    if (_number(evidence.get("independent_projection_median"), minimum=0) is None
+    projection_low = _number(evidence.get("independent_projection_low"), minimum=0)
+    projection_median = _number(evidence.get("independent_projection_median"), minimum=0)
+    projection_high = _number(evidence.get("independent_projection_high"), minimum=0)
+    if (projection_low is None or projection_median is None or projection_high is None
+            or not projection_low <= projection_median <= projection_high
             or not _text(evidence.get("independent_projection_source_id"))):
         findings.append("NFL_INDEPENDENT_PROJECTION_CONTEXT_UNVERIFIED")
     return findings
