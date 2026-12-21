@@ -206,6 +206,31 @@ def build_dynamic_multiclass_rows(events: Sequence[Mapping[str, Any]], *, expect
     return rows,metadata,names
 
 
+def _existing_family_rows(client: Any, *, sport: str, schema: str, model_family: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = (
+            client.table("wow_d1_training_rows")
+            .select(
+                "created_at,official_event_id,event_start_time,feature_as_of,feature_schema_version,"
+                "model_family,features,outcome_json,source_manifest,source_manifest_sha256,"
+                "market_features_used,can_execute,sport,league"
+            )
+            .eq("sport", sport)
+            .eq("model_family", model_family)
+            .eq("feature_schema_version", schema)
+            .order("created_at")
+            .range(offset, offset + 999)
+            .execute()
+        )
+        batch = [dict(row) for row in (getattr(page, "data", None) or [])]
+        rows.extend(batch)
+        if len(batch) < 1000:
+            return rows
+        offset += 1000
+
+
 def _persist_rows(client: Any, *, sport: str, league: str, schema: str, model_family: str,
                   rows: Sequence[Any], metadata: Sequence[Mapping[str, Any]], multiclass: bool) -> None:
     payloads=[]
@@ -216,6 +241,10 @@ def _persist_rows(client: Any, *, sport: str, league: str, schema: str, model_fa
                          "features":dict(row.features),"outcome_json":outcome,"source_manifest":dict(meta["source_manifest"]),
                          "source_manifest_sha256":row.source_manifest_sha256,"historical_reconstruction":True,
                          "archived_pregame_snapshot":False,"market_features_used":False,"can_execute":False})
+    if sport.upper() == "NCAAB" and model_family == "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2":
+        from v17.ncaab_training_row_identity import payloads_excluding_identical_refreshes
+        existing = _existing_family_rows(client, sport=sport, schema=schema, model_family=model_family)
+        payloads = payloads_excluding_identical_refreshes(existing, payloads)
     for offset in range(0,len(payloads),250):
         client.table("wow_d1_training_rows").upsert(
             payloads[offset:offset+250],

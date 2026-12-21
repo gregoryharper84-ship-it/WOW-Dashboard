@@ -234,3 +234,102 @@ def test_feature_source_pagination_does_not_accept_unknown_table_or_zero_page_si
         _paged(db, "other_table", "training_game_id")
     with pytest.raises(ValueError):
         _paged(db, table, "training_game_id", page_size=0)
+
+
+class _MaterializeQuery:
+    def __init__(self, db, table):
+        self.db = db
+        self.table_name = table
+        self.order_key = None
+        self.start = 0
+        self.end = 999
+        self.payload = None
+        self.filters = {}
+
+    def select(self, _columns):
+        return self
+
+    def order(self, column):
+        self.order_key = column
+        return self
+
+    def range(self, start, end):
+        self.start, self.end = start, end
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, n):
+        self.end = n - 1
+        return self
+
+    def insert(self, payload):
+        self.payload = dict(payload)
+        return self
+
+    def execute(self):
+        from types import SimpleNamespace
+        if self.payload is not None:
+            row = dict(self.payload)
+            row.setdefault("feature_row_id", f"feat-{len(self.db.rows[self.table_name]) + 1}")
+            self.db.rows[self.table_name].append(row)
+            return SimpleNamespace(data=[row])
+        rows = list(self.db.rows[self.table_name])
+        if self.filters:
+            rows = [row for row in rows if all(row.get(k) == v for k, v in self.filters.items())]
+        if self.order_key:
+            rows.sort(key=lambda row: str(row.get(self.order_key) or ""))
+        return SimpleNamespace(data=rows[self.start:self.end + 1])
+
+
+class _MaterializeDB:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def table(self, table):
+        return _MaterializeQuery(self, table)
+
+
+def _settled_game():
+    row = game()
+    row["season"] = 2026
+    return row
+
+
+def test_empty_pregame_evidence_does_not_persist_or_impute_v1_features():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": [],
+        "wow_ncaaf_training_features": [],
+    })
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "BLOCKED"
+    assert report["features_persisted"] == 0
+    assert report["evidence_rows_seen"] == 0
+    assert report["empty_evidence_blocker"] == "NCAAF_PREGAME_EVIDENCE_EMPTY"
+    assert report["blocker_counts"]["NCAAF_MODEL_FEATURE_EVIDENCE_INCOMPLETE"] == 1
+    assert db.rows["wow_ncaaf_training_features"] == []
+    assert report["can_execute"] is False
+
+
+def test_complete_pregame_evidence_persists_disposable_v1_feature_row():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": complete_evidence(),
+        "wow_ncaaf_training_features": [],
+    })
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "COMPLETE"
+    assert report["features_persisted"] == 1
+    assert report["empty_evidence_blocker"] is None
+    stored = db.rows["wow_ncaaf_training_features"][0]
+    assert stored["training_game_id"] == game()["training_game_id"]
+    assert stored["feature_schema_version"] == "NCAAF_FEATURES_V1"
+    assert stored["can_execute"] is False
+    assert stored["market_home_no_vig"] is None
