@@ -455,8 +455,8 @@ def install_daily_async_routes(
                 status_code=503,
                 detail={
                     "code": (
-                        "DAILY_SCOPE_WORKER_CONTRACT_NOT_READY"
-                        if req.prop_scope is not None and "DAILY_SCOPE_WORKER_CONTRACT_NOT_READY" in str(exc)
+                        str(exc).split(":", 1)[0]
+                        if req.prop_scope is not None and str(exc).startswith("DAILY_SCOPE_WORKER_")
                         else "DAILY_ASYNC_SUBMISSION_PERSISTENCE_FAILED"
                     ),
                     "error_type": type(exc).__name__,
