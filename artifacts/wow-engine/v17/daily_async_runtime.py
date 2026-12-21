@@ -116,8 +116,17 @@ def _require_scope_worker_contract(db: Any, app: FastAPI) -> dict[str, Any]:
         database_receipt = db.rpc("wow_v17_daily_scope_worker_contract_ready", {}).execute().data
     except Exception as exc:
         raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY") from exc
-    if not isinstance(database_receipt, dict) or database_receipt.get("contract") != WORKER_CONTRACT or database_receipt.get("can_execute") is not False:
+    if not isinstance(database_receipt, dict) or database_receipt.get("can_execute") is not False:
         raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY")
+    if (
+        database_receipt.get("scoped_child_claim_verified") is not True
+        or database_receipt.get("legacy_unscoped_continuity_verified") is not True
+    ):
+        raise RuntimeError("DAILY_SCOPE_WORKER_CANARY_PENDING")
+    if database_receipt.get("contract") != WORKER_CONTRACT:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY")
+    if database_receipt.get("scoped_worker_sha") != _render_deployed_sha():
+        raise RuntimeError("DAILY_SCOPE_WORKER_SHA_UNVERIFIED")
     worker_receipt = _worker_contract_readiness(app)
     return {"database_contract": database_receipt, "worker": worker_receipt, "can_execute": False}
 
