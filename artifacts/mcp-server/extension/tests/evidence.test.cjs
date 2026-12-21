@@ -45,3 +45,15 @@ for (const league of ['WNBA', 'MLB']) {
     assert.equal(r.governance.can_execute, false);
   });
 }
+
+
+test('all-leg PM evidence requires fresh exact offer and official event/player/settlement identity',()=>{
+ const now=Date.now(),stamp=new Date(now).toISOString();
+ const candidate={official_event_id:'evt-1',official_player_id:'player-1',player:'Synthetic Player',league:'NBA',stat_type:'POINTS',raw_line:'10.5',direction:'MORE',period:'FULL_GAME',offer_type:'STANDARD'};
+ const result={pm_research_status:'WATCH',official_identity_verified:true,settlement_verified:true,event_id:'evt-1',player_id:'player-1',player:'Synthetic Player',league:'NBA',stat_type:'POINTS',exact_line:10.5,side:'MORE',period:'FULL_GAME',offer_type:'STANDARD',source_capture_at_utc:stamp};
+ const evidence={capture_bound:true,offer_verified:true,event_status:'PREGAME',official_identity_verified:true,settlement_verified:true,captured_at_utc:stamp,results:[result]};
+ assert.equal(E.validatePmSlipEvidence(candidate,evidence,now),true);
+ assert.equal(E.validatePmSlipEvidence(candidate,{...evidence,results:[{...result,player_id:'other'}]},now),false);
+ assert.equal(E.validatePmSlipEvidence(candidate,{...evidence,results:[{...result,source_capture_at_utc:new Date(now-120001).toISOString()}]},now),false);
+ assert.equal(E.validatePmSlipEvidence(candidate,{...evidence,results:[{...result,pm_research_status:'RESEARCH_HOLD_STATUS'}]},now),false);
+});
