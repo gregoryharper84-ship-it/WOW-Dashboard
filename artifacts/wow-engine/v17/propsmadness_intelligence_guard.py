@@ -323,15 +323,13 @@ def validate_temporal_holdout(
     elif train_sources.intersection(test_sources):
         reasons.append("TRAIN_TEST_SOURCE_SNAPSHOT_OVERLAP")
 
-    latest_train_settlement = max(
-        (_instant(row.get("settled_at")) for row in train),
-        default=None,
-    )
-    earliest_test_prediction = min(
-        (_instant(row.get("predicted_at")) for row in test),
-        default=None,
-    )
-    if any(_instant(row.get("settled_at")) is None or _instant(row.get("settled_at")) > trained for row in train):
+    train_settlements = [_instant(row.get("settled_at")) for row in train]
+    test_predictions = [_instant(row.get("predicted_at")) for row in test]
+    valid_train_settlements = [value for value in train_settlements if value is not None]
+    valid_test_predictions = [value for value in test_predictions if value is not None]
+    latest_train_settlement = max(valid_train_settlements, default=None)
+    earliest_test_prediction = min(valid_test_predictions, default=None)
+    if any(value is None or value > trained for value in train_settlements):
         reasons.append("TRAIN_SETTLEMENT_AFTER_MODEL_FIT")
     if latest_train_settlement is None or earliest_test_prediction is None or earliest_test_prediction - latest_train_settlement < timedelta(hours=24):
         reasons.append("TEMPORAL_EMBARGO_24H_NOT_MET")
