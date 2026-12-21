@@ -1,7 +1,8 @@
 """Prospective NBA source-payload archive capture (#1950 / #3200).
 
-These tests prove fail-closed flag computation and authentic byte+hash proof.
-They do not invent historical receipts or claim certification.
+These tests prove archive diagnostic counts and authentic byte+hash proof.
+Archive rows never supply the two raw-store replay flags. They do not invent
+historical receipts or claim certification.
 """
 from __future__ import annotations
 
@@ -82,16 +83,25 @@ def test_attach_rejects_hash_mismatch():
     assert exc.value.code == "SOURCE_PAYLOAD_HASH_MISMATCH"
 
 
-def test_evaluate_empty_archives_keeps_both_flags_false():
+ARCHIVE_SUMMARY_KEYS = {
+    "source_payload_archive_rows_loaded",
+    "source_payload_archive_rows_matched",
+    "source_payload_archive_rows_required",
+    "can_execute",
+}
+
+
+def test_evaluate_empty_archives_reports_zero_matches_and_no_replay_flags():
     rows = [_training_row()]
     summary = evaluate_corpus_source_payload_provenance(rows, [])
-    assert summary["source_payload_raw_bytes_persisted"] is False
-    assert summary["source_payload_hash_independently_recomputable"] is False
+    assert set(summary) == ARCHIVE_SUMMARY_KEYS
+    assert summary["source_payload_archive_rows_loaded"] == 0
     assert summary["source_payload_archive_rows_matched"] == 0
+    assert summary["source_payload_archive_rows_required"] == 1
     assert summary["can_execute"] is False
 
 
-def test_evaluate_partial_coverage_keeps_both_flags_false():
+def test_evaluate_partial_coverage_reports_one_match_without_replay_flags():
     raw_a = _raw_row(game_id="1")
     raw_b = _raw_row(game_id="2")
     row_a = _training_row(raw_a, game_id="espn-1")
@@ -102,13 +112,14 @@ def test_evaluate_partial_coverage_keeps_both_flags_false():
     summary = evaluate_corpus_source_payload_provenance(
         [row_a, row_b], [archive_a]
     )
-    assert summary["source_payload_raw_bytes_persisted"] is False
-    assert summary["source_payload_hash_independently_recomputable"] is False
+    assert set(summary) == ARCHIVE_SUMMARY_KEYS
+    assert summary["source_payload_archive_rows_loaded"] == 1
     assert summary["source_payload_archive_rows_matched"] == 1
+    assert summary["source_payload_archive_rows_required"] == 2
 
 
-def test_evaluate_full_authentic_coverage_sets_both_flags_true():
-    """Synthetic complete archives clear flags only; not a certification claim."""
+def test_evaluate_full_authentic_coverage_reports_all_matches_without_replay_flags():
+    """Synthetic complete archives report counts only; not a certification claim."""
     raw_a = _raw_row(game_id="1")
     raw_b = _raw_row(game_id="2", home_score=99)
     row_a = _training_row(raw_a, game_id="espn-1")
@@ -118,9 +129,10 @@ def test_evaluate_full_authentic_coverage_sets_both_flags_true():
         build_archive_insert_row(attach_preimage_to_normalized_row(row_b, raw_b)),
     ]
     summary = evaluate_corpus_source_payload_provenance([row_a, row_b], archives)
-    assert summary["source_payload_raw_bytes_persisted"] is True
-    assert summary["source_payload_hash_independently_recomputable"] is True
+    assert set(summary) == ARCHIVE_SUMMARY_KEYS
+    assert summary["source_payload_archive_rows_loaded"] == 2
     assert summary["source_payload_archive_rows_matched"] == 2
+    assert summary["source_payload_archive_rows_required"] == 2
     assert summary["can_execute"] is False
 
 
@@ -131,8 +143,10 @@ def test_tampered_preimage_fails_verification():
     archive["payload_preimage_utf8"] = archive["payload_preimage_utf8"] + " "
     assert verify_archive_against_training_row(row, archive) is False
     summary = evaluate_corpus_source_payload_provenance([row], [archive])
-    assert summary["source_payload_raw_bytes_persisted"] is False
-    assert summary["source_payload_hash_independently_recomputable"] is False
+    assert set(summary) == ARCHIVE_SUMMARY_KEYS
+    assert summary["source_payload_archive_rows_loaded"] == 1
+    assert summary["source_payload_archive_rows_matched"] == 0
+    assert summary["source_payload_archive_rows_required"] == 1
 
 
 def test_odd_duplicate_archives_fail_closed_and_do_not_readmit():
@@ -143,10 +157,10 @@ def test_odd_duplicate_archives_fail_closed_and_do_not_readmit():
     summary = evaluate_corpus_source_payload_provenance(
         [row], [archive, archive, archive]
     )
+    assert set(summary) == ARCHIVE_SUMMARY_KEYS
     assert summary["source_payload_archive_rows_loaded"] == 0
     assert summary["source_payload_archive_rows_matched"] == 0
-    assert summary["source_payload_raw_bytes_persisted"] is False
-    assert summary["source_payload_hash_independently_recomputable"] is False
+    assert summary["source_payload_archive_rows_required"] == 1
     assert summary["can_execute"] is False
 
 

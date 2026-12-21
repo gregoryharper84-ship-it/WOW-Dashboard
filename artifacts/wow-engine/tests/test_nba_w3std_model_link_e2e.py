@@ -3,7 +3,8 @@
 A real fixed-regime fit writes version-bound certification notes. The producer
 rebuilds the windowed features, refuses a corpus the fit did not use, and writes
 only the two immutable binding columns. Candidate-scoped replay then reads the
-same rebuilt corpus. Source proof is reported and is not required.
+same rebuilt corpus. Source proof is required and remains fail-closed until
+NBA_RAW_SOURCE_RELEASE_EVIDENCE_V2 is present.
 
 The previously linked W3STD row is a mutation sentinel only. This test does not
 register, promote, publish, or execute a model.
@@ -326,9 +327,12 @@ def test_new_w3std_artifact_links_to_the_window_it_was_fitted_on():
     assert corpus["artifact_ordered_corpus_manifest_matches_observed"] is True
     assert corpus["feature_reconstruction_status"] == "PASS"
     assert corpus["training_dataset_hash_recomputed"] is True
-    assert corpus["source_proof_required"] is False
+    assert corpus["source_proof_required"] is True
     assert corpus["source_proof_policy"] == SOURCE_PROOF_POLICY
-    assert SOURCE_PROOF_REQUIRED is False
+    assert SOURCE_PROOF_REQUIRED is True
+    assert SOURCE_PROOF_POLICY == "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V2"
+    assert replay["pregame_corpus_ready"] is False
+    assert "SOURCE_PROVENANCE_NOT_CERTIFIED" in replay["blockers"]
     assert "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH" not in replay["blockers"]
     assert "CANDIDATE_HOLDOUT_EVIDENCE_MISSING" not in replay["blockers"]
     assert replay["numerical_replay_status"] == "PASS"
