@@ -114,6 +114,23 @@ def _candidate_leg(row: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
     return leg, []
 
 
+def _validated_joint_receipt_for_legs(
+    legs: list[dict[str, Any]],
+    receipts: Iterable[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    candidate_ids = sorted(str(leg["candidate_id"]) for leg in legs)
+    event_ids = sorted({str(leg["event_id"]) for leg in legs})
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            continue
+        validated = validate_joint_scenario_receipt(
+            candidate_ids=candidate_ids, event_ids=event_ids, receipt=receipt,
+        )
+        if validated.get("state") == "JOINT_MODEL_PASS":
+            return validated
+    return None
+
+
 def _joint_selection_for_remaining(
     remaining: list[dict[str, Any]],
     receipts: Iterable[Mapping[str, Any]],
@@ -137,11 +154,8 @@ def _joint_selection_for_remaining(
             (by_id[candidate_id] for candidate_id in candidate_ids),
             key=lambda row: (-float(row["calibrated_lower_bound"]), row["candidate_id"]),
         )
-        event_ids = sorted({str(leg["event_id"]) for leg in legs})
-        validated = validate_joint_scenario_receipt(
-            candidate_ids=list(candidate_ids), event_ids=event_ids, receipt=receipt,
-        )
-        if validated.get("state") == "JOINT_MODEL_PASS":
+        validated = _validated_joint_receipt_for_legs(legs, [receipt])
+        if validated is not None:
             quality = sum(float(leg["calibrated_lower_bound"]) for leg in legs)
             viable.append((quality, candidate_ids, legs, validated))
     if not viable:
@@ -244,6 +258,33 @@ def build_model_slip_proposals(
         for card in proposed for leg in card["legs"]
     }
     optimized = optimize_portfolio(proposed, alternatives=[])
+    # Optimizers may shrink/replace a card. A joint receipt for the original
+    # candidate set cannot be reused for a different final card.
+    for card in optimized.cards:
+        final_legs = list(card.get("legs") or [])
+        validated_joint = _validated_joint_receipt_for_legs(final_legs, joint_receipts)
+        governance = card.setdefault("portfolio_governance", {})
+        if validated_joint is not None:
+            card["joint_probability_status"] = "PASS"
+            card["correlation_treatment_status"] = "PASS"
+            card["joint_probability"] = validated_joint["joint_probability"]
+            card["joint_probability_receipt"] = validated_joint
+        else:
+            card["joint_probability_status"] = "NOT_COMPUTED"
+            card["correlation_treatment_status"] = "UNRESOLVED"
+            card["joint_probability"] = None
+            card["joint_probability_receipt"] = None
+            events = [str(leg.get("event_id") or "") for leg in final_legs]
+            if len(events) != len(set(events)):
+                blockers = list(governance.get("blockers") or [])
+                if "FINAL_CARD_JOINT_RECEIPT_MISSING" not in blockers:
+                    blockers.append("FINAL_CARD_JOINT_RECEIPT_MISSING")
+                governance.update({
+                    "portfolio_qualified": False,
+                    "portfolio_status": "HELD",
+                    "blockers": blockers,
+                    "can_execute": False,
+                })
     after = {
         (card["card_id"], leg["candidate_id"]): (
             leg.get("model_probability"), leg.get("calibrated_probability"), leg.get("calibrated_lower_bound")
