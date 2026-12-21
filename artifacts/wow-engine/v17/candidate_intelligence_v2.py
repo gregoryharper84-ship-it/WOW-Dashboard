@@ -7,6 +7,7 @@ controlling fitted specialist and immutable pregame receipt.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from math import isfinite, sqrt
 from statistics import mean, median, pstdev
 from typing import Any, Iterable, Mapping, Sequence
@@ -294,6 +295,7 @@ def summarize_empirical_pair_dependence(
 def validate_joint_scenario_receipt(
     *, candidate_ids: Sequence[str], receipt: Mapping[str, Any],
     event_id: str | None = None, event_ids: Sequence[str] | None = None,
+    max_age_seconds: int = 120,
 ) -> dict[str, Any]:
     """Accept a joint probability only from a certified, exact-card specialist receipt."""
     expected_ids = sorted(str(value) for value in candidate_ids)
@@ -323,6 +325,15 @@ def validate_joint_scenario_receipt(
         value = str(receipt.get(key) or "")
         if len(value) != 64 or any(char not in "0123456789abcdef" for char in value.lower()):
             reasons.append(f"JOINT_{key.upper()}_INVALID")
+    try:
+        as_of = datetime.fromisoformat(str(receipt.get("as_of_utc") or "").replace("Z", "+00:00"))
+        if as_of.tzinfo is None:
+            raise ValueError("timezone required")
+        age_seconds = (datetime.now(timezone.utc) - as_of.astimezone(timezone.utc)).total_seconds()
+        if max_age_seconds < 1 or age_seconds < 0 or age_seconds > max_age_seconds:
+            reasons.append("JOINT_RECEIPT_STALE_OR_FUTURE")
+    except (TypeError, ValueError):
+        reasons.append("JOINT_RECEIPT_AS_OF_INVALID")
     scenarios = receipt.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
         reasons.append("JOINT_SCENARIOS_MISSING")
