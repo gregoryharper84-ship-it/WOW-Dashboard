@@ -127,6 +127,25 @@ When reviewing yesterday's NFL/NBA/NHL research-only preferred winner card, run 
 
 The optional `build_llp_learning_report(..., research_card_picks=..., research_card_finals=...)` integration keeps those descriptive grades outside certified fitted-model Brier/log-loss and calibration. Every realized miss produces an unvalidated sport-specific review hypothesis (NFL QB/turnover, NBA availability/replacement/offensive volatility, NHL goalie/rest/travel/special-teams/late-game). No automatic probability edit, upset flip, model promotion, historical pick rewrite, or Pick'em sheet mutation is permitted. Independent forward replay must demonstrate an improvement before release.
 
+## Opportunity-first prop intelligence (NFL/NBA research enhancement)
+
+Use this as a candidate-discovery and evidence-reconciliation layer, never as a parallel probability authority.
+
+1. **Role trajectory:** classify role as stable, emerging or declining using timestamped role/usage evidence. Treat a single-game spike as a hypothesis, not a persistent role change.
+2. **Opportunity acceleration:** compare recent targets/carries (NFL) or minutes/touches/potential assists/rebound chances (NBA) with a season and role-adjusted baseline. Preserve sample size, opponent, lineup and rotation context.
+3. **Workload competition:** model teammate availability, depth-chart competition, rotation overlap and plausible reallocation. Do not assume every vacated opportunity transfers to one player.
+4. **Matchup specificity:** identify the actual scheme/coverage/position/play-type/shot-zone dimension relevant to the market. A broad defensive rank alone is insufficient.
+5. **Market lag:** bind the exact platform, player, event, period, stat, side and line to a timestamped current offer. Compare against independent projections and line movement; a projection or consensus is context, never WOW probability.
+6. **Downside distribution:** assess floor, median and upper tail, role loss, blowout/script, foul/trouble/injury and efficiency regression. Require an explicit downside scenario; avoid picks whose thesis depends on a single explosive play unless that tail is modeled.
+7. **Consensus and contradiction:** summarize agreement and disagreement among independent intelligences. Correlated sources are not independent votes. Disagreement lowers confidence or creates HOLD; it is not averaged into a fabricated probability.
+8. **MORE/LESS symmetry:** run the same opportunity, matchup, market and downside review for both directions. Do not default to MORE because recent hit rates look attractive.
+9. **Period integrity:** full-game, first-half and quarter markets are distinct. Never transfer full-game averages, rates or evidence to a partial-game line without a period-specific distribution and exact settlement basis.
+10. **Outcome learning:** reconcile official event/player/market/period/line and settlement before adding a result to a separate retro dataset. Preserve pregame snapshots; do not backfill or rewrite them. A three-pick winning sample is a qualitative hypothesis only, not proof of causality, calibration or a 90% system.
+
+For strong NFL receiving/rushing research claims, v17.slip_research_preflight.audit_research_slips additionally requires the source-bound nfl_opportunity_intelligence envelope. Its source IDs and payload remain caller claims, not authenticated evidence. The gate is a completeness screen only and cannot create probability, calibration, lower bound, certification, ranking or execution authority. Missing evidence remains a typed HOLD for strong claims and a disclosed warning for provisional research.
+
+NBA implementation must use NBA-specific minutes/rotation/touch/opportunity distributions and market-period settlement. Do not reuse NFL fields or thresholds as NBA evidence.
+
 ## Universal V17 rules
 - WOW_BETTING_ENGINE owns player/scalar/prop rows.
 - LLP_TEAM_BETTING_ENGINE owns team/event winner, favorite, underdog, upset, match-winner, and fight-winner rows.
