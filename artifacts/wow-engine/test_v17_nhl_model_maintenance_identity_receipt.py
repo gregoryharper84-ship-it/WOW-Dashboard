@@ -336,6 +336,71 @@ def test_identity_validation_fails_closed_before_persistence(monkeypatch):
     assert db.rows == {}
 
 
+def _hash_payload(value):
+    return hashlib.sha256(
+        json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _drifted_package(drift):
+    package = fake_package()
+    artifact = dict(package["candidate"]["artifact_payload"])
+    artifact["numeric_tolerance_fixture"] = 0.25 + drift
+    package["candidate"]["artifact_payload"] = artifact
+    package["candidate"]["artifact_checksum"] = _hash_payload(artifact)
+    return package
+
+
+def test_equivalent_reuse_with_tolerable_numeric_drift_keeps_stored_checksum_and_code(monkeypatch):
+    stale = _drifted_package(0.0)
+    refit = _drifted_package(1e-7)
+    stale_checksum = stale["candidate"]["artifact_checksum"]
+    refit_checksum = refit["candidate"]["artifact_checksum"]
+    assert stale_checksum != refit_checksum
+    packages = iter((stale, refit))
+
+    def build(years, **kwargs):
+        package = next(packages)
+        sha = kwargs["training_code_sha"]
+        package["candidate"].update(
+            training_code_sha=sha, model_artifact_version=f"NHL-{sha[:12]}"
+        )
+        return package
+
+    monkeypatch.setattr(maintenance, "build_candidate", build)
+    db = FakeDB()
+    first = maintenance.run_nhl_model_maintenance(
+        db, start_years=(2021,), training_code_sha="e" * 40
+    )
+    second = maintenance.run_nhl_model_maintenance(
+        db, start_years=(2021,), training_code_sha="f" * 40
+    )
+
+    assert first["status"] == second["status"] == "CANDIDATE_EVIDENCE_UPDATED"
+    assert len(db.rows["wow_d1_candidate_artifacts"]) == 1
+    assert db.rows["wow_d1_candidate_artifacts"][0]["artifact_checksum"] == stale_checksum
+    assert second["candidate_registration_status"] == "ALREADY_REGISTERED_EQUIVALENT"
+    assert second["candidate_registration_reused"] is True
+
+    receipt = second["candidate_identity_receipt"]
+    assert receipt["candidate_id"] == first["candidate_id"] == "candidate-1"
+    assert receipt["model_artifact_version"] == first["candidate_identity_receipt"]["model_artifact_version"]
+    assert receipt["submitted_model_artifact_version"] == f"NHL-{'f' * 12}"
+    # Numeric drift stays within registry equivalence tolerance, so the refit
+    # checksum differs; the stored row identity must remain authoritative.
+    assert receipt["artifact_checksum"] == stale_checksum
+    assert receipt["submitted_artifact_checksum"] == refit_checksum
+    assert receipt["artifact_checksum"] != receipt["submitted_artifact_checksum"]
+    assert receipt["training_code_sha"] == "e" * 40
+    assert receipt["submitted_training_code_sha"] == "f" * 40
+    assert second["persistence"]["candidate"]["artifact_checksum"] == stale_checksum
+    assert second["persistence"]["candidate"]["training_code_sha"] == "e" * 40
+    _assert_receipt_digest(receipt)
+    _assert_receipt_bounds(receipt)
+
+
 def test_submitted_identity_rejects_source_review_pass_before_persistence(monkeypatch):
     def build(years, **kwargs):
         package = fake_package()
