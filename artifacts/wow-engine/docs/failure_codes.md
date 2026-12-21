@@ -48,6 +48,16 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 | `NFL_QB_CONDITIONED_RECEIVING_UNVERIFIED` | NFL player-prop research preflight | Starting-quarterback identity/availability or QB-conditioned target/catch distribution source evidence is missing. | No |
 | `NFL_RECEIVING_YARD_TAIL_UNVERIFIED` | NFL player-prop research preflight | Receiving-yard candidate lacks source evidence for yards-per-catch distribution or explosive-play tail scenarios. | No |
 | `NFL_RUSHING_ROLE_UNVERIFIED` | NFL player-prop research preflight | Rushing role or role source is missing, invalid, or inconsistent with the QB rushing market. | No |
+| `NFL_OPPORTUNITY_INTELLIGENCE_MISSING` | NFL player-prop research preflight | Strong NFL receiving/rushing claim lacks the source-bound opportunity-first evidence envelope. | No |
+| `NFL_OPPORTUNITY_INTELLIGENCE_IDENTITY_OR_CHRONOLOGY_UNVERIFIED` | NFL player-prop research preflight | Opportunity-first evidence does not bind the exact event/player/market/side/period/settlement/line or is not strictly pregame. | No |
+| `NFL_ROLE_TREND_UNVERIFIED` | NFL player-prop research preflight | Stable/emerging/declining role classification or its source is missing. | No |
+| `NFL_OPPORTUNITY_DISTRIBUTION_UNVERIFIED` | NFL player-prop research preflight | Ordered p10/p50/p90 target/carry opportunity distribution or source is missing. | No |
+| `NFL_OPPORTUNITY_TREND_COMPARISON_UNVERIFIED` | NFL player-prop research preflight | Recent opportunity versus baseline comparison or its source is missing. | No |
+| `NFL_COMPETING_WORKLOAD_UNVERIFIED` | NFL player-prop research preflight | Backfield/target-share competition or workload reallocation source is missing. | No |
+| `NFL_MATCHUP_SCHEME_EVIDENCE_UNVERIFIED` | NFL player-prop research preflight | Market-specific defensive scheme/matchup dimension or source is missing. | No |
+| `NFL_MARKET_LINE_SNAPSHOT_UNVERIFIED` | NFL player-prop research preflight | Current exact market line snapshot, pregame observation time or source is missing/mismatched. | No |
+| `NFL_DOWNSIDE_DISTRIBUTION_UNVERIFIED` | NFL player-prop research preflight | Ordered downside p10/p50/p90 distribution or source is missing. | No |
+| `NFL_INDEPENDENT_PROJECTION_CONTEXT_UNVERIFIED` | NFL player-prop research preflight | Independent projection median or source is missing; projection remains context, never WOW probability. | No |
 | `NFL_FIRST_HALF_OPPORTUNITY_EVIDENCE_MISSING` | NFL first-half research preflight | No nested first-half evidence envelope exists for an NFL 1H player prop. | No |
 | `NFL_FIRST_HALF_IDENTITY_OR_CHRONOLOGY_UNVERIFIED` | NFL first-half research preflight | First-half evidence does not bind exact event/player/stat/side/period/settlement/line or is not strictly pregame. | No |
 | `NFL_FIRST_HALF_ROLE_OR_QB_BINDING_MISMATCH` | NFL first-half research preflight | First-half role or starting-QB identity conflicts with the parent NFL opportunity/downside envelope. | No |
