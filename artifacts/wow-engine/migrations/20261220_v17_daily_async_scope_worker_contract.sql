@@ -6,7 +6,9 @@
 -- The readiness RPC below is a DATABASE-SCHEMA marker only. The serving
 -- application must additionally prove a live PROP_SCOPE_V1 worker task, a
 -- successful recent claim probe and matching deployed SHA before scoped
--- submissions are accepted.
+-- submissions are accepted. The DB readiness RPC additionally requires a
+-- completed scoped child claimed by PROP_SCOPE_V1 and an explicit failed
+-- unscoped continuity canary claimed via the one-argument LEGACY_V1 default.
 --
 -- Rollback order: fail closed/disable scoped submissions first; retain this
 -- worker-aware claim RPC while any scoped row exists; drain or leave scoped
@@ -99,7 +101,99 @@ stable
 security definer
 set search_path to ''
 as $function$
-    select jsonb_build_object('contract','PROP_SCOPE_V1','can_execute',false);
+    select jsonb_build_object(
+        'contract',
+        case when
+            exists (
+                select 1
+                from public.wow_v17_daily_async_runs
+                where coalesce(request_payload->'prop_scope','null'::jsonb) <> 'null'::jsonb
+                  and claimed_worker_contract = 'PROP_SCOPE_V1'
+                  and claimed_worker_sha ~ '^[0-9a-f]{40}
+
+revoke all on function public.wow_claim_v17_daily_async_run(integer,text,text) from public, anon, authenticated;
+revoke all on function public.wow_v17_daily_scope_worker_contract_ready() from public, anon, authenticated;
+grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role;
+grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
+
+comment on function public.wow_v17_daily_scope_worker_contract_ready() is
+'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
+
+comment on function public.wow_claim_v17_daily_async_run(integer,text,text) is
+'One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
+
+notify pgrst, 'reload schema';
+
+                  and run_status = 'COMPLETED'
+            )
+            and exists (
+                select 1
+                from public.wow_v17_daily_async_runs
+                where coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb
+                  and claimed_worker_contract = 'LEGACY_V1'
+                  and run_status = 'FAILED'
+                  and last_error_code = 'OWNER_LEGACY_CONTINUITY_CANARY'
+            )
+        then 'PROP_SCOPE_V1' else 'SCOPE_CANARY_PENDING' end,
+        'scoped_child_claim_verified',
+        exists (
+            select 1
+            from public.wow_v17_daily_async_runs
+            where coalesce(request_payload->'prop_scope','null'::jsonb) <> 'null'::jsonb
+              and claimed_worker_contract = 'PROP_SCOPE_V1'
+              and claimed_worker_sha ~ '^[0-9a-f]{40}
+
+revoke all on function public.wow_claim_v17_daily_async_run(integer,text,text) from public, anon, authenticated;
+revoke all on function public.wow_v17_daily_scope_worker_contract_ready() from public, anon, authenticated;
+grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role;
+grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
+
+comment on function public.wow_v17_daily_scope_worker_contract_ready() is
+'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
+
+comment on function public.wow_claim_v17_daily_async_run(integer,text,text) is
+'One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
+
+notify pgrst, 'reload schema';
+
+              and run_status = 'COMPLETED'
+        ),
+        'legacy_unscoped_continuity_verified',
+        exists (
+            select 1
+            from public.wow_v17_daily_async_runs
+            where coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb
+              and claimed_worker_contract = 'LEGACY_V1'
+              and run_status = 'FAILED'
+              and last_error_code = 'OWNER_LEGACY_CONTINUITY_CANARY'
+        ),
+        'scoped_worker_sha',
+        (
+            select claimed_worker_sha
+            from public.wow_v17_daily_async_runs
+            where coalesce(request_payload->'prop_scope','null'::jsonb) <> 'null'::jsonb
+              and claimed_worker_contract = 'PROP_SCOPE_V1'
+              and claimed_worker_sha ~ '^[0-9a-f]{40}
+
+revoke all on function public.wow_claim_v17_daily_async_run(integer,text,text) from public, anon, authenticated;
+revoke all on function public.wow_v17_daily_scope_worker_contract_ready() from public, anon, authenticated;
+grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role;
+grant execute on function public.wow_v17_daily_scope_worker_contract_ready() to service_role;
+
+comment on function public.wow_v17_daily_scope_worker_contract_ready() is
+'Database migration marker only; caller must separately verify live compatible worker task, recent successful claim probe and matching deployed SHA. can_execute=false.';
+
+comment on function public.wow_claim_v17_daily_async_run(integer,text,text) is
+'One-argument legacy callers use default LEGACY_V1 and can claim unscoped jobs only. PROP_SCOPE_V1 workers must supply exact 40-character deployed SHA and may claim scoped/unscoped jobs. Claim receipt persists contract and SHA. can_execute=false.';
+
+notify pgrst, 'reload schema';
+
+              and run_status = 'COMPLETED'
+            order by completed_at desc nulls last, started_at desc nulls last
+            limit 1
+        ),
+        'can_execute',false
+    );
 $function$;
 
 revoke all on function public.wow_claim_v17_daily_async_run(integer,text,text) from public, anon, authenticated;
