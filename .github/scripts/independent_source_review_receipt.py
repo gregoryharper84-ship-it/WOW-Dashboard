@@ -1949,9 +1949,9 @@ def _load_indexed_source_review_runs(
             and metadata.get("name") == index_name,
             "SOURCE_REVIEW_INDEX_PROVENANCE_MISMATCH",
         )
-        # A verified index older than the legacy queue grace proves all
-        # pre-index producer executions have drained; their source receipts
-        # have a shorter 30-minute validity window.
+        # Once the verified marker passes the configured six-hour legacy
+        # start-time margin, pre-index receipts are outside the supported
+        # discovery window; live source receipts themselves expire after 30m.
         if created <= cutoff:
             cutover_complete = True
         if created <= live_cutoff:
