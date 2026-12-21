@@ -721,20 +721,7 @@ async function verifyLeagueQueue(league){
  }
 }
 function pmEvidenceBacked(item,now=Date.now()){
- if(item?.pmEvidenceVerdict!=='EXACT_OFFER_EVIDENCE_CAPTURED'||item.evidence?.capture_bound!==true||item.evidence?.offer_verified!==true||item.evidence?.event_status!=='PREGAME'||item.evidence?.official_identity_verified!==true||item.evidence?.settlement_verified!==true)return false;
- const captured=Date.parse(item.evidence.captured_at_utc);
- if(!Number.isFinite(captured)||captured>now||now-captured>120000)return false;
- if(!item.official_event_id||!item.official_player_id||!Array.isArray(item.results)||!item.results.length)return false;
- return item.results.every(r=>{
-  const observed=Date.parse(r.source_capture_at_utc);
-  return r.pm_research_status!=='RESEARCH_HOLD_STATUS'&&r.pm_research_status!=='EXCLUDED'&&
-   r.official_identity_verified===true&&r.settlement_verified===true&&
-   r.event_id===item.official_event_id&&r.player_id===item.official_player_id&&
-   r.player===item.player&&r.league===item.league&&r.stat_type===item.stat_type&&
-   Number(r.exact_line)===Number(item.raw_line)&&r.side===item.direction&&
-   r.period===item.evidence.period&&r.offer_type===item.evidence.offer_type&&
-   Number.isFinite(observed)&&observed<=now&&now-observed<=120000;
- });
+ return !!item&&E.validatePmSlipEvidence(item,{...(item.evidence||{}),results:item.results||[]},now);
 }
 function renderNativeScan(scan){
  const rows=candidateQueue.slice().sort((a,b)=>(b.wow?.probability||0)-(a.wow?.probability||0));
