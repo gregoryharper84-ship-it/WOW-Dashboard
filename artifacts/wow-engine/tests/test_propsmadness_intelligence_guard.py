@@ -81,9 +81,6 @@ class PropsMadnessIntelligenceGuardTests(unittest.TestCase):
         self.assertTrue(result["reasons"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
     def test_temporal_holdout_rejects_training_labels_after_fit_and_missing_sources(self):
         base_train = {"prediction_id":"a","source_snapshot_id":"train","predicted_at":"2026-12-01T00:00:00Z","settled_at":"2026-12-01T23:00:00Z"}
@@ -148,3 +145,7 @@ if __name__ == "__main__":
             cutoff="2026-12-02T00:00:00Z", model_trained_at="2026-12-02T00:00:00Z")
         self.assertEqual(result["state"],"HELD")
         self.assertIn("TEMPORAL_EMBARGO_24H_NOT_MET",result["reasons"])
+
+
+if __name__ == "__main__":
+    unittest.main()
