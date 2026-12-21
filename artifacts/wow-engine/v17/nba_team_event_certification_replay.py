@@ -100,6 +100,14 @@ TRAINING_FIELDS = (
     "game_id,season,game_date,status,home_team_id,away_team_id,home_score,away_score,home_win,"
     "source_provider,source_endpoint,source_retrieved_at,source_payload_sha256,settled,scheduled_start_utc"
 )
+# Owner decision 2026-12-21 (#3200): NBA historical certification requires
+# NBA_RAW_SOURCE_RELEASE_EVIDENCE_V2. OWNER_DATA_PRESENT_V1 is superseded.
+# Prospective cohort proof remains a distinct evidence class and cannot
+# authorize historical corpus acceptance. Post-tip captures are not pregame
+# evidence.
+SOURCE_PROOF_REQUIRED = True
+SOURCE_PROOF_POLICY = "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V2"
+
 # Independent tipoff/settlement proofs. Dedicated receipt table is optional;
 # self-asserted training-row columns are never attestation. Existing trusted
 # capture attestations may supply EVENT_START only when genuinely matched.
@@ -1866,6 +1874,8 @@ def _corpus_replay(
         "official_settlement_attestation_persisted": official_settlement_attested,
         "attestation_inventory": dict(attestation_inventory or {}),
         "source_capture_event_start_adapted_rows": len(adapted_capture),
+        "source_proof_required": SOURCE_PROOF_REQUIRED,
+        "source_proof_policy": SOURCE_PROOF_POLICY,
         "pregame_corpus_ready": False,
         "can_execute": False,
     }
@@ -2473,6 +2483,8 @@ def run_nba_team_event_certification_replay(
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
         blockers.append("CALIBRATOR_NOT_READY")
+    if not corpus_integrity_valid:
+        blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
     split_valid = False
     raw_metrics: dict[str, float] | None = None
@@ -2747,6 +2759,7 @@ def run_nba_team_event_certification_replay(
         "raw_source_release_evidence": raw_source_release_evidence,
         "raw_source_release_evidence_sha256": raw_source_release_evidence_sha256,
         "feature_reconstruction_status": corpus_summary.get("feature_reconstruction_status"),
+        "source_proof_policy": SOURCE_PROOF_POLICY,
         "artifact_ready": artifact_ready,
         "calibrator_ready": calibrator_ready,
         "pregame_corpus_ready": pregame_corpus_ready,
@@ -2841,7 +2854,7 @@ def run_nba_team_event_certification_replay(
         "next_gate": (
             "PERSIST_ARTIFACT_CORPUS_AND_TRAINING_CODE_BINDING; "
             "PERSIST_CALIBRATOR_CHECKSUM_AND_WALK_FORWARD_FIT_EVIDENCE; "
-            "ADD_EVENT_START_AND_OFFICIAL_SETTLEMENT_ATTESTATION; "
+            "FILL_MISSING_EVENT_START_TIMES; "
             "THEN_INDEPENDENT_SIRT_REVIEW"
         ),
     }
@@ -2875,6 +2888,8 @@ __all__ = [
     "CORPUS_MANIFEST_SCHEMA_VERSION",
     "REQUIRED_CANDIDATE_BINDING_KEYS",
     "SOURCE_CAPTURE_ATTESTATION_TABLE",
+    "SOURCE_PROOF_POLICY",
+    "SOURCE_PROOF_REQUIRED",
     "TRUSTED_EVENT_START_PRODUCERS",
     "TRUSTED_SETTLEMENT_PRODUCERS",
     "_adapt_source_capture_receipt_to_row",

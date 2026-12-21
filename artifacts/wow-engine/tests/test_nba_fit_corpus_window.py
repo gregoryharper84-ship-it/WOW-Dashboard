@@ -450,6 +450,7 @@ def test_nba_fixed_regime_artifact_payload_evidence_is_replay_resolvable(monkeyp
     assert notes["untouched_holdout_evidence"]["model_artifact_version"] == model["model_artifact_version"]
 
 
+
 def test_nba_fixed_regime_fit_returns_known_frozen_pointer_only(monkeypatch):
     frozen = {
         "capability_status": "SHADOW",

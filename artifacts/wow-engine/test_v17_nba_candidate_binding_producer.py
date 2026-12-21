@@ -564,6 +564,17 @@ def test_persist_holds_when_a_fitted_game_has_no_stored_feature_row():
     assert db.updates == []
 
 
+def test_persist_holds_when_a_fitted_game_contradicts_its_scores():
+    db = _db()
+    next(row for row in db.tables["wow_nba_training_games"] if row["game_id"] == "g1")["home_win"] = False
+
+    receipt = persist_candidate_corpus_binding(db, VERSION)
+
+    assert receipt["status"] == "HOLD"
+    assert receipt["code"] == "CANDIDATE_CORPUS_GAME_ROW_INVALID"
+    assert db.updates == []
+
+
 def test_persist_refuses_training_code_manifest_digest_mismatch():
     db = _db()
     db.tables[ARTIFACT_TABLE][0]["artifact_payload"]["training_code_manifest"][0]["sha256"] = "f" * 64

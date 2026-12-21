@@ -18,11 +18,10 @@ name: wow-v17-engineering-auto-repair
 # dropped event. can_execute=false; never merges.
 
 on:
-  # Resume one eligible owner-source adoption as soon as an authenticated
-  # Engineering App integration leaves the bounded review queue. This event
-  # only wakes protected-main read-only discovery; it does not approve/merge.
-  pull_request_target:
-    types: [closed]
+  # Resume one eligible owner-source adoption as soon as a merged protected PR
+  # leaves the bounded review queue. This event only wakes protected-main
+  # read-only discovery; it does not approve/merge.
+  push:
     branches: [main]
   workflow_run:
     # Only the independent QA/Release verdicts wake this controller. It also
@@ -60,7 +59,7 @@ concurrency:
   # dispatcher and required-checks deploy (HTTP 403). The jobs never read the
   # triggering run's head, so wakes of one kind share a group: one runs, the
   # newest waits (GitHub cancels older waiters), nothing running is cancelled.
-  # Schedule, dispatch and PR-close keep run_id groups.
+  # Schedule, dispatch and main-push keep run_id groups.
   group: >-
     wow-v17-engineering-auto-repair-${{
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
@@ -74,8 +73,9 @@ jobs:
   discover:
     # Workflow-run HEAD is protected main. Resolve failed independent-App checks
     # against open wow-engineering[bot] PR heads, bounded by upstream run time.
+    # Main pushes only wake the adoption preflight; they do not fan out holds.
     if: >-
-      github.event_name != 'pull_request_target' &&
+      github.event_name != 'push' &&
       (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
        (startsWith(github.event.workflow_run.name, 'wow-v17-independent-qa-check') ||
@@ -639,11 +639,6 @@ jobs:
     # implementation writer lock. Provider leases and code authority untouched.
     if: >-
       github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
-      (github.event_name != 'pull_request_target' ||
-       (github.event.pull_request.user.login == 'wow-engineering[bot]' &&
-        github.event.pull_request.base.ref == 'main' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.event.pull_request.head.ref, 'wow-engineering/exact-replay-'))) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
