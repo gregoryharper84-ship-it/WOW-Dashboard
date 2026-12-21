@@ -67,11 +67,16 @@ class _ImmutableTable:
         self._filters = {}
         self._limit = None
         self._range = None
+        self._after = None
         self._orders = []
         return self
 
     def eq(self, key, value):
         self._filters[key] = value
+        return self
+
+    def gt(self, key, value):
+        self._after = (key, value)
         return self
 
     def order(self, key, desc=False):
@@ -89,7 +94,8 @@ class _ImmutableTable:
     def execute(self):
         if self._pending is None:
             rows = [r for r in self.store.get(self.name, {}).values()
-                    if all(r.get(k) == v for k, v in self._filters.items())]
+                    if all(r.get(k) == v for k, v in self._filters.items())
+                    and (self._after is None or r[self._after[0]] > self._after[1])]
             for key, desc in reversed(self._orders):
                 rows = sorted(rows, key=lambda row, key=key: str(row.get(key) or ""), reverse=desc)
             if not self._orders and self._limit is not None:
@@ -121,6 +127,14 @@ class _ImmutableDB:
         self.store = {}
 
     def table(self, name):
+        if name == "wow_d1_training_rows_latest":
+            # View semantics: only rows at an event's newest created_at.
+            rows = self.store.get("wow_d1_training_rows", {})
+            key = lambda r: (r["sport"], r["model_family"], r["feature_schema_version"], r["official_event_id"])  # noqa: E731
+            newest = {}
+            for row in rows.values():
+                newest[key(row)] = max(newest.get(key(row), ""), row["created_at"])
+            return _ImmutableTable({name: {k: r for k, r in rows.items() if r["created_at"] == newest[key(r)]}}, name)
         return _ImmutableTable(self.store, name)
 
 
