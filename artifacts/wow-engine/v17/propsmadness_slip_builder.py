@@ -118,8 +118,10 @@ def _validated_joint_receipt_for_legs(
     legs: list[dict[str, Any]],
     receipts: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any] | None:
-    candidate_ids = sorted(str(leg["candidate_id"]) for leg in legs)
-    event_ids = sorted({str(leg["event_id"]) for leg in legs})
+    candidate_ids = sorted(str(leg.get("candidate_id") or leg.get("row_id") or "") for leg in legs)
+    event_ids = sorted({str(leg.get("event_id") or leg.get("event_key") or "") for leg in legs})
+    if not all(candidate_ids) or not all(event_ids):
+        return None
     for receipt in receipts:
         if not isinstance(receipt, Mapping):
             continue
