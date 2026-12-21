@@ -125,7 +125,7 @@ def test_flex_same_event_without_joint_model_is_held_not_assumed_independent():
         "probability_authority": "CERTIFIED_JOINT_SPECIALIST_RECEIPT",
         "can_execute": False,
         "candidate_ids": ["a", "b"],
-        "event_ids": ["same-game"],
+        "event_ids": ["same-event"],
         "joint_probability": 0.41,
         "certification_id": "joint-cert",
         "holdout_id": "joint-holdout",
