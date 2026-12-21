@@ -304,7 +304,8 @@ def validate_joint_scenario_receipt(
         reasons.append("JOINT_MODEL_NOT_CERTIFIED")
     if not event_id or str(receipt.get("event_id") or "") != event_id:
         reasons.append("JOINT_EVENT_IDENTITY_MISMATCH")
-    if sorted(str(value) for value in receipt.get("candidate_ids", [])) != expected_ids or len(expected_ids) < 2:
+    receipt_ids = receipt.get("candidate_ids") if isinstance(receipt.get("candidate_ids"), (list, tuple)) else []
+    if sorted(str(value) for value in receipt_ids) != expected_ids or len(expected_ids) < 2:
         reasons.append("JOINT_CANDIDATE_SET_MISMATCH")
     for key in required:
         value = str(receipt.get(key) or "").strip()
@@ -319,14 +320,22 @@ def validate_joint_scenario_receipt(
         reasons.append("JOINT_SCENARIOS_MISSING")
         scenarios = []
     normalized: list[tuple[float, float]] = []
+    scenario_ids: set[str] = set()
     for scenario in scenarios:
         if not isinstance(scenario, Mapping) or scenario.get("source_verified") is not True:
             reasons.append("JOINT_SCENARIO_SOURCE_UNVERIFIED")
             continue
-        if str(scenario.get("event_id") or "") != event_id or sorted(str(value) for value in scenario.get("candidate_ids", [])) != expected_ids:
+        scenario_candidate_ids = scenario.get("candidate_ids") if isinstance(scenario.get("candidate_ids"), (list, tuple)) else []
+        scenario_id = str(scenario.get("scenario_id") or "").strip()
+        if (not scenario_id or scenario_id in scenario_ids
+                or str(scenario.get("event_id") or "") != event_id
+                or sorted(str(value) for value in scenario_candidate_ids) != expected_ids):
             reasons.append("JOINT_SCENARIO_IDENTITY_MISMATCH")
             continue
-        if str(scenario.get("model_artifact_checksum") or "") != str(receipt.get("model_artifact_checksum") or ""):
+        scenario_ids.add(scenario_id)
+        bound_fields = ("model_artifact_checksum", "training_dataset_hash", "source_snapshot_hash",
+                        "calibration_id", "holdout_id", "certification_id")
+        if any(str(scenario.get(key) or "") != str(receipt.get(key) or "") for key in bound_fields):
             reasons.append("JOINT_SCENARIO_ARTIFACT_MISMATCH")
             continue
         weight = _finite_number(scenario.get("weight"))
