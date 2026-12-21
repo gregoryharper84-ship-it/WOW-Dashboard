@@ -442,6 +442,10 @@ def score_candidate_research_priority(
     return {
         "state": "RESEARCH_PRIORITY_ONLY", "research_priority_score": round(score, 4),
         "components": parts, "weights": active_weights,
+        "component_evidence": {
+            key: dict(component_evidence[key]) for key in active_weights
+            if key != "fitted_probability" and key in component_evidence
+        },
         "head_to_head_status": "INCLUDED" if "head_to_head" in active_weights else "UNAVAILABLE_WEIGHT_RENORMALIZED",
         "calibrated_probability": probability, "calibrated_lower_bound": lower,
         "probability_uncertainty_width": probability - lower,
