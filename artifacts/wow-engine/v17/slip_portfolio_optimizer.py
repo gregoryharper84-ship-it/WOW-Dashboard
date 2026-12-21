@@ -351,7 +351,10 @@ def _joint_dependence_resolved(card: dict[str, Any]) -> bool:
         or receipt.get("can_execute") is not False
         or not all(str(receipt.get(key) or "").strip() for key in (
             "certification_id", "holdout_id", "calibration_id",
-            "model_artifact_checksum", "training_dataset_hash", "source_snapshot_hash", "as_of_utc",
+            "model_provider_identity", "model_family", "model_artifact_version",
+            "training_code_sha", "feature_schema_version", "feature_transform_version",
+            "controlling_specialist", "model_artifact_checksum", "training_dataset_hash",
+            "source_snapshot_hash", "as_of_utc",
         ))
     ):
         return False
