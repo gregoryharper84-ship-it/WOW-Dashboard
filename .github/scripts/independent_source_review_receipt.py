@@ -2432,6 +2432,8 @@ def main(argv: list[str] | None = None) -> int:
                 "artifact_id": discovered.get("artifact_id"),
                 "semantic_producer": discovered.get("semantic_producer"),
                 "matches": discovered.get("matches") or [],
+                "index_discovery_used": discovered.get("index_discovery_used", False),
+                "source_indexed": discovered.get("source_indexed", False),
                 "can_execute": False,
             }
             (args.output / "reuse-summary.json").write_text(
