@@ -30,7 +30,9 @@ def test_nhl_maintenance_workflow_prints_bounded_candidate_identity_receipt():
     print_block = text.split("print(json.dumps({", 1)[1].split("}, sort_keys=True))", 1)[0]
 
     assert '"candidate_identity_receipt": payload.get("candidate_identity_receipt")' in print_block
+    assert '"candidate_id": payload.get("candidate_id")' in print_block
     assert '"model_artifact_version": payload.get("model_artifact_version")' in print_block
+    assert '"submitted_model_artifact_version": payload.get("submitted_model_artifact_version")' in print_block
     assert '"can_execute": False' in print_block
     assert "artifact_payload" not in print_block
     assert "calibrator_payload" not in print_block
