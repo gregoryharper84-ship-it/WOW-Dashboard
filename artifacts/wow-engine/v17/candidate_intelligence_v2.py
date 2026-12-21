@@ -300,8 +300,12 @@ def validate_joint_scenario_receipt(
     """Accept a joint probability only from a certified, exact-card specialist receipt."""
     expected_ids = sorted(str(value) for value in candidate_ids)
     expected_event_ids = sorted(set(str(value) for value in (event_ids or ([event_id] if event_id else []))))
-    required = ("certification_id", "holdout_id", "calibration_id", "model_artifact_checksum",
-                "training_dataset_hash", "source_snapshot_hash", "as_of_utc")
+    required = (
+        "certification_id", "holdout_id", "calibration_id", "model_provider_identity",
+        "model_family", "model_artifact_version", "training_code_sha",
+        "feature_schema_version", "feature_transform_version", "controlling_specialist",
+        "model_artifact_checksum", "training_dataset_hash", "source_snapshot_hash", "as_of_utc",
+    )
     reasons: list[str] = []
     if receipt.get("joint_model_certified") is not True:
         reasons.append("JOINT_MODEL_NOT_CERTIFIED")
@@ -325,6 +329,9 @@ def validate_joint_scenario_receipt(
         value = str(receipt.get(key) or "")
         if len(value) != 64 or any(char not in "0123456789abcdef" for char in value.lower()):
             reasons.append(f"JOINT_{key.upper()}_INVALID")
+    training_sha = str(receipt.get("training_code_sha") or "")
+    if len(training_sha) != 40 or any(char not in "0123456789abcdef" for char in training_sha.lower()):
+        reasons.append("JOINT_TRAINING_CODE_SHA_INVALID")
     try:
         as_of = datetime.fromisoformat(str(receipt.get("as_of_utc") or "").replace("Z", "+00:00"))
         if as_of.tzinfo is None:
@@ -356,8 +363,12 @@ def validate_joint_scenario_receipt(
             reasons.append("JOINT_SCENARIO_IDENTITY_MISMATCH")
             continue
         scenario_ids.add(scenario_id)
-        bound_fields = ("model_artifact_checksum", "training_dataset_hash", "source_snapshot_hash",
-                        "calibration_id", "holdout_id", "certification_id")
+        bound_fields = (
+            "model_artifact_checksum", "training_dataset_hash", "source_snapshot_hash",
+            "calibration_id", "holdout_id", "certification_id", "model_provider_identity",
+            "model_family", "model_artifact_version", "training_code_sha",
+            "feature_schema_version", "feature_transform_version", "controlling_specialist",
+        )
         if any(str(scenario.get(key) or "") != str(receipt.get(key) or "") for key in bound_fields):
             reasons.append("JOINT_SCENARIO_ARTIFACT_MISMATCH")
             continue
@@ -380,6 +391,13 @@ def validate_joint_scenario_receipt(
         "scenario_count": len(normalized), "scenario_weight_sum": total_weight,
         "certification_id": receipt["certification_id"], "holdout_id": receipt["holdout_id"],
         "calibration_id": receipt["calibration_id"],
+        "model_provider_identity": receipt["model_provider_identity"],
+        "model_family": receipt["model_family"],
+        "model_artifact_version": receipt["model_artifact_version"],
+        "training_code_sha": receipt["training_code_sha"],
+        "feature_schema_version": receipt["feature_schema_version"],
+        "feature_transform_version": receipt["feature_transform_version"],
+        "controlling_specialist": receipt["controlling_specialist"],
         "model_artifact_checksum": receipt["model_artifact_checksum"],
         "training_dataset_hash": receipt["training_dataset_hash"],
         "source_snapshot_hash": receipt["source_snapshot_hash"],
