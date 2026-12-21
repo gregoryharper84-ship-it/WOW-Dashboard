@@ -2455,7 +2455,6 @@ def main(argv: list[str] | None = None) -> int:
             console_summary = {
                 "disposition": summary.get("disposition"),
                 "reason": summary.get("reason"),
-                "artifact_id": summary.get("artifact_id"),
                 "index_discovery_used": summary.get("index_discovery_used", False),
                 "source_indexed": summary.get("source_indexed", False),
             }
