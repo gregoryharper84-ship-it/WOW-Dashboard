@@ -100,12 +100,12 @@ test('v3.1 exposes one-click all-sports workflow and PM four-sport boundary',()=
 });
 
 test('one-click WOW scan transfers native candidates into the PM queue and verifies all four PM sports',()=>{
- assert.match(source,/function wowCandidateToQueue\\(c,index\\)/);
+ assert.match(source,/function wowCandidateToQueue\(c,index\)/);
  assert.match(source,/receipt_verified!==true/);
- assert.match(source,/for\\(const league of \\['NFL','NBA','WNBA','MLB'\\]\\)/);
- assert.match(source,/verifyLeagueQueue\\(league\\)/);
+ assert.match(source,/for\(const league of \['NFL','NBA','WNBA','MLB'\]\)/);
+ assert.match(source,/verifyLeagueQueue\(league\)/);
  assert.match(source,/WOW_ONLY_PM_UNSUPPORTED/);
- assert.match(source,/candidateQueue=scan\\.candidates\\.map\\(wowCandidateToQueue\\)/);
+ assert.match(source,/candidateQueue=scan\.candidates\.map\(wowCandidateToQueue\)/);
 });
 test('PropsMadness navigation and DOM parser cover NFL NBA WNBA MLB only',()=>{
  assert.ok(source.includes('nba|nfl|wnba|mlb'));
@@ -113,7 +113,7 @@ test('PropsMadness navigation and DOM parser cover NFL NBA WNBA MLB only',()=>{
  assert.match(source,/MLB:/);
 });
 test('Auto-Verify queue is isolated by selected league to prevent cross-sport navigation',()=>{
- assert.match(source,/candidateQueue\\.filter\\(x=>!x\\.processed&&x\\.league===league\\)/);
+ assert.match(source,/candidateQueue\.filter\(x=>!x\.processed&&x\.league===league\)/);
 });
 
 test('automatic league verification fails closed on a stalled queue instead of looping forever',()=>{
