@@ -75,7 +75,10 @@ def _idle_wait_seconds(poll_seconds: int, failure_streak: int, max_backoff_secon
 
 def _require_scope_worker_contract(db: Any) -> None:
     """Do not enqueue scoped jobs until the DB routes them away from legacy workers."""
-    receipt = db.rpc("wow_v17_daily_scope_worker_contract_ready", {}).execute().data
+    try:
+        receipt = db.rpc("wow_v17_daily_scope_worker_contract_ready", {}).execute().data
+    except Exception as exc:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY") from exc
     if not isinstance(receipt, dict) or receipt.get("contract") != "PROP_SCOPE_V1" or receipt.get("can_execute") is not False:
         raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY")
 
