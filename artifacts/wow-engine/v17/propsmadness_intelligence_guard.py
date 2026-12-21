@@ -65,8 +65,11 @@ def validate_exact_offer(
     for field in _OFFER_IDENTITY_FIELDS:
         expected, actual = candidate.get(field), offer.get(field)
         if field == "line":
-            expected_valid = isinstance(expected, (int, float, Decimal)) and not isinstance(expected, bool) and isfinite(float(expected))
-            actual_valid = isinstance(actual, (int, float, Decimal)) and not isinstance(actual, bool) and isfinite(float(actual))
+            try:
+                expected_valid = isinstance(expected, (int, float, Decimal)) and not isinstance(expected, bool) and Decimal(str(expected)).is_finite()
+                actual_valid = isinstance(actual, (int, float, Decimal)) and not isinstance(actual, bool) and Decimal(str(actual)).is_finite()
+            except (InvalidOperation, TypeError, ValueError):
+                expected_valid = actual_valid = False
         else:
             expected_valid = isinstance(expected, str) and bool(expected.strip())
             actual_valid = isinstance(actual, str) and bool(actual.strip())
@@ -133,10 +136,11 @@ def classify_material_status_change(
 
     fields = ("availability", "lineup_status", "minutes_role", "role", "expected_minutes_band")
     for field in fields:
-        before_present, after_present = field in previous and previous.get(field) is not None, field in current and current.get(field) is not None
-        if before_present != after_present:
+        before_present = field in previous and previous.get(field) is not None
+        after_present = field in current and current.get(field) is not None
+        if not before_present or not after_present:
             reasons.append(f"{field.upper()}_MISSING")
-        elif before_present and previous.get(field) != current.get(field):
+        elif previous.get(field) != current.get(field):
             reasons.append(f"{field.upper()}_CHANGED")
 
     if reasons and any(reason.endswith("_CHANGED") for reason in reasons):
