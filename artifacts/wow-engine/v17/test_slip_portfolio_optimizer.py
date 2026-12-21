@@ -114,8 +114,27 @@ def test_flex_same_event_without_joint_model_is_held_not_assumed_independent():
     assert governance["portfolio_qualified"] is False
     assert "PP_CORRELATION_UNRESOLVED" in governance["blockers"]
 
+    joint_receipt = {
+        "state": "JOINT_MODEL_PASS",
+        "probability_authority": "CERTIFIED_JOINT_SPECIALIST_RECEIPT",
+        "can_execute": False,
+        "candidate_ids": ["a", "b"],
+        "event_ids": ["same-game"],
+        "joint_probability": 0.41,
+        "certification_id": "joint-cert",
+        "holdout_id": "joint-holdout",
+        "calibration_id": "joint-cal",
+        "model_artifact_checksum": "a" * 64,
+        "source_snapshot_hash": "b" * 64,
+        "as_of_utc": "2026-12-20T12:00:00Z",
+    }
     resolved = optimize_portfolio([
-        {"card_id": "flex", "structure": "FLEX", "joint_probability_status": "PASS", "legs": [a, b]}
+        {
+            "card_id": "flex", "structure": "FLEX",
+            "joint_probability_status": "PASS", "correlation_treatment_status": "PASS",
+            "joint_probability": 0.41, "joint_probability_receipt": joint_receipt,
+            "legs": [a, b],
+        }
     ])
     assert resolved.cards[0]["portfolio_governance"]["portfolio_qualified"] is True
 
