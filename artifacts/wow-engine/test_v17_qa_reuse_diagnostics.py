@@ -205,6 +205,50 @@ def test_real_discover_reuse_without_token_emits_exception_hold_contract(
     assert not (out / "reuse-summary.json").exists()
 
 
+def test_discover_reuse_console_summary_redacts_semantic_producer_identifiers(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("GITHUB_TOKEN", "read-only")
+    discovered = {
+        "disposition": "reuse",
+        "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+        "artifact_id": 778,
+        "index_discovery_used": True,
+        "source_indexed": True,
+        "semantic_producer": {"run_id": 12345, "run_attempt": 2},
+        "matches": [{"semantic_producer": {"run_id": 12345, "run_attempt": 2}}],
+        "artifact": {"review": "pass"},
+        "run": {"id": 12345, "run_attempt": 2},
+        "policy": {"decision": "PASS"},
+    }
+    monkeypatch.setattr(review, "discover_same_evidence_source_review", lambda **_: discovered)
+    monkeypatch.setattr(
+        review, "write_artifact",
+        lambda artifact, path: path.write_text(json.dumps(artifact), encoding="utf-8"),
+    )
+    output = tmp_path / "reuse"
+    code = review.main([
+        "--discover-reuse", "--repository", REPO, "--pr-number", "7",
+        "--head-sha", HEAD, "--head-ref", "fix/shared-qa",
+        "--base-sha", "b" * 40, "--diff-sha256", "d" * 64,
+        "--policy-mode", "provider_advisory", "--output", str(output),
+    ])
+    console = capsys.readouterr().out
+    payload = json.loads(console)
+    assert code == 0
+    assert payload == {
+        "disposition": "reuse",
+        "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
+        "artifact_id": 778,
+        "index_discovery_used": True,
+        "source_indexed": True,
+    }
+    assert "semantic_producer" not in console
+    assert "run_id" not in console
+    local_summary = json.loads((output / "reuse-summary.json").read_text(encoding="utf-8"))
+    assert local_summary["semantic_producer"]["run_id"] == 12345
+
+
 def _github_api_failure(status, body, headers=None):
     return HTTPError(
         "https://api.github.com/repos/" + review.CANONICAL_REPOSITORY + "/pulls/1822",
@@ -369,16 +413,11 @@ def test_github_download_artifact_retries_transient_api_error_then_downloads():
         api_calls += 1
         if api_calls == 1:
             raise _github_api_failure(503, {"message": "Service Unavailable"})
-        return review._TrustedArtifactRedirect().redirect_request(
-            request, None, 302, "Found", {"Location": redirect.headers["Location"]},
-            redirect.headers["Location"],
-        ) and blob_opener(
-            review._TrustedArtifactRedirect().redirect_request(
-                request, None, 302, "Found", {"Location": redirect.headers["Location"]},
-                redirect.headers["Location"],
-            ),
-            timeout,
+        location = redirect.headers["Location"]
+        redirected = review._TrustedArtifactRedirect().redirect_request(
+            request, None, 302, "Found", {"Location": location}, location,
         )
+        return blob_opener(redirected, timeout)
 
     def blob_opener(request, timeout):
         blob_urls.append(request.full_url)
