@@ -189,6 +189,8 @@ def test_scoped_worker_migration_routes_legacy_workers_away_from_scoped_rows():
     assert "wow_v17_daily_scope_worker_contract_ready" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer)" in normalized
     assert "drop function if exists public.wow_claim_v17_daily_async_run(integer,text)" in normalized
+    assert "grant execute on function public.wow_claim_v17_daily_async_run(integer,text,text) to service_role" in normalized
+    assert "notify pgrst, 'reload schema'" in normalized
     # Existing one-argument callers resolve defaults LEGACY_V1 and NULL worker SHA.
     assert "p_lease_seconds integer default 900" in normalized
 
