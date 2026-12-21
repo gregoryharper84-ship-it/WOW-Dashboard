@@ -27,17 +27,19 @@ from v17.fitted_team_event_certification import (
     resolve_certification,
     validate_prediction_package,
 )
-from v17.forward_evidence import ForwardEvidenceBlocked, bound_lower_bound, load_frozen_candidate
+from v17.forward_evidence import ForwardEvidenceBlocked, load_frozen_candidate
 from v17.forward_evidence_adapters import NCAABResultFormAdapter
 from v17.llp_governed_package_scoring import validate_governed_scoring_package
+from v17.ncaab_served_interval import INTERVAL_RULE_ID, served_interval
 
 CAN_EXECUTE = False
 SPORT = LEAGUE_SCOPE = "NCAAB"
 CONTROLLING_SPECIALIST = "NCAAB_GAME_WIN_PROBABILITY_EXPERT_V1"
 # What a certificate must say it reviewed: the stored forward capture, served
 # with the identity, chronology, staleness and bound checks of
-# ``forward_capture_serving``. Change this when those served inputs change.
-INPUT_CONTRACT_VERSION = "NCAAB_IMMUTABLE_FORWARD_CAPTURE_V1"
+# ``forward_capture_serving`` and the named interval rule. Change this when those
+# served inputs change. V1 served the frozen bin's interval unchanged.
+INPUT_CONTRACT_VERSION = f"NCAAB_IMMUTABLE_FORWARD_CAPTURE_V2+{INTERVAL_RULE_ID}"
 CALIBRATION_METHOD = "SELECTED_SIDE_EMPIRICAL_WILSON_BINS_V1"
 READY = "TEAM_EVENT_SPECIALIST_CERTIFICATION_READY"
 NOT_CERTIFIED = "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED"
@@ -105,14 +107,15 @@ def _verify_identity(receipt: FittedTeamEventCertification, registration: Mappin
         raise _Refused("NCAAB_CERTIFICATE_IDENTITY_MISMATCH", certificate_mismatched_fields=wrong)
 
 
-def _reviewed_upper_bound(probabilities: Mapping[str, float], bins: Sequence[Mapping[str, Any]]) -> float:
-    """The upper end of the reviewed bin that supplied the stored lower bound."""
-    side, lower = bound_lower_bound(probabilities, bins)
-    p = float(probabilities[side])
-    row = min(bins, key=lambda item: (abs(float(item["raw_mean"]) - p), int(item["bin_index"])))
-    if float(row["wilson_lower"]) != lower:
+def _reviewed_upper_bound(probabilities: Mapping[str, float], lower: float, bins: Sequence[Mapping[str, Any]]) -> float:
+    """The upper end of the reviewed interval that supplied the served lower bound."""
+    try:
+        _, reviewed_lower, upper = served_interval(probabilities, bins)
+    except ForwardEvidenceBlocked as exc:
+        raise _Refused("NCAAB_CERTIFIED_PACKAGE_INVALID", [exc.code]) from exc
+    if reviewed_lower != lower:
         raise _Refused("NCAAB_CERTIFIED_PACKAGE_INVALID", ["CALIBRATED_BOUNDS_BIN_MISMATCH"])
-    return float(row["wilson_upper"])
+    return upper
 
 
 def _certified(db: Any, forecast: Mapping[str, Any], registration: Mapping[str, Any],
@@ -129,14 +132,14 @@ def _certified(db: Any, forecast: Mapping[str, Any], registration: Mapping[str, 
     side = forecast["selected_outcome"]
     point, lower = forecast["selected_calibrated_probability"], forecast.get("selected_calibrated_lower_bound")
     if lower is None:
-        # Serving withheld the frozen bound because it is above this probability.
+        # Serving withheld the bound: there is no reviewed interval to certify.
         raise _Refused("NCAAB_CERTIFIED_PACKAGE_INVALID", ["CALIBRATED_PROBABILITY_BOUNDS_INVALID"])
     upper = _reviewed_upper_bound({"HOME": forecast["calibrated_home_probability"],
-                                   "AWAY": forecast["calibrated_away_probability"]}, bins)
+                                   "AWAY": forecast["calibrated_away_probability"]}, lower, bins)
     point_method = str((candidate.get("calibrator_payload") or {}).get("method") or "")
     model_at = forecast["immutable_model_timestamp"]
     # Both shared validators run on one internal package. A stored probability
-    # outside its reviewed interval stays held; the interval is never widened.
+    # outside its reviewed interval stays held; the interval is never fitted here.
     package = {
         "candidate_id": forecast["candidate_id"], "sport": SPORT,
         "controlling_specialist": CONTROLLING_SPECIALIST, "model_version": forecast["model_version"],

@@ -819,7 +819,7 @@ Reported as `forward_capture_status` beside the bridge's own failure, which is u
 | `FORWARD_CAPTURE_HISTORY_STALE` | Either team has played since the capture, so its features are out of date. | AWAIT_NEXT_CAPTURE | No |
 | `FORWARD_CAPTURE_PROBABILITIES_INVALID` | Stored probabilities are missing, out of domain or not normalized. | SOURCE_PROVENANCE_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_UNAVAILABLE` | The reviewed lower-bound calibrator is not ACTIVE or the capture carries no bound. | AWAIT_NEXT_CAPTURE | No |
-| `FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY` | The frozen bin bound is above the forecast's own probability. The probability stays visible; only the bound is withheld (`lower_bound_status=WITHHELD_EXCEEDS_PROBABILITY`). | CALIBRATION_REVIEW | No |
+| `FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY` | The frozen bin bound is above the forecast's own probability. The probability stays visible; only the bound is withheld (`lower_bound_status=WITHHELD_EXCEEDS_PROBABILITY`). Not used for NCAAB, which serves the interval rule named in `interval_rule` (`lower_bound_status=FROZEN_BIN_ENVELOPE`). | CALIBRATION_REVIEW | No |
 | `FORWARD_CAPTURE_BOUND_MISMATCH` | Stored selected side or lower bound does not reproduce from the reviewed bins. | SOURCE_PROVENANCE_REVIEW | No |
 
 ## NCAAB certificate reader (#433)
@@ -833,7 +833,7 @@ Reported as `certificate_status` on every served NCAAB forecast, and added to `b
 | `TEAM_EVENT_SPECIALIST_CERTIFICATION_REVOKED` | The newest certificate is revoked. Applies at once; only the no-certificate answer is cached. | INDEPENDENT_CERTIFICATION | No |
 | `NCAAB_CERTIFICATE_IDENTITY_MISMATCH` | The certificate names another scope, specialist, model, artifact, feature schema, input contract or calibrator. See `certificate_mismatched_fields`. | SOURCE_PROVENANCE_REVIEW | No |
 | `NCAAB_CERTIFICATE_NOT_YET_EFFECTIVE` | `certified_at` is in the future. | SOURCE_PROVENANCE_REVIEW | No |
-| `NCAAB_CERTIFIED_PACKAGE_INVALID` | The certificate is valid but this game's package fails the shared rules. `CALIBRATED_PROBABILITY_BOUNDS_INVALID` means the probability is outside its reviewed range; the range is never widened to fit. | AWAIT_NEXT_CAPTURE, or Class C calibration review | No |
+| `NCAAB_CERTIFIED_PACKAGE_INVALID` | The certificate is valid but this game's package fails the shared rules. `CALIBRATED_PROBABILITY_BOUNDS_INVALID` means the probability is outside its reviewed interval; the reader never fits an interval to a probability. `CALIBRATED_BOUNDS_BIN_MISMATCH` means the served lower bound did not come from the reviewed interval rule. | AWAIT_NEXT_CAPTURE, or Class C calibration review | No |
 | `NCAAB_CERTIFICATE_READ_FAILED` | Unexpected reader exception; error type logged only. | TOOLING | No |
 
 Codes from the shared certificate contract (`TEAM_EVENT_CERTIFICATION_*`, `TEAM_EVENT_INDEPENDENT_VERIFICATION_NOT_PASS`, `TEAM_EVENT_SPECIALIST_NOT_CERTIFIED`) and the frozen candidate read (`FORWARD_EVIDENCE_FROZEN_CANDIDATE_*`) pass through unchanged.

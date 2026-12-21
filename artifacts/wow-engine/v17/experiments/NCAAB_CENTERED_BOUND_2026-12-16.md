@@ -55,6 +55,34 @@ The test block was already used for the table's overall gap, and the defect was 
 Neither is fresh evidence. Three bins have hit rates well under their mean forecast (for example 0.6275 against
 0.6865, 765 games). Neither version changes the forecasts themselves.
 
+## Update 2026-12-21: the wider interval on new games, and the served rule
+
+Greg chose the wider interval on 2026-12-21 (option B). `v17/ncaab_served_interval.py` implements it as
+`NCAAB_FROZEN_BIN_ENVELOPE_INTERVAL_V1`. The frozen bins, the calibrator id, the stored captures and the
+probabilities do not change, so the live count is kept. The input contract version changed, so a certificate
+has to name this rule.
+
+Checked on games that started after the rule was committed (`5f812c0e`), with the five V1 checks unchanged:
+`SUPPORTED_FOR_REVIEW`.
+
+| | New games (216, 6 dates) | All live games (494, 13 dates) |
+|---|---|---|
+| Gap, current interval | +0.0364 | +0.0359 |
+| Gap, wider interval (95%) | +0.0427 (+0.0215, +0.0802) | +0.0417 (+0.0196, +0.0658) |
+| Outside their own interval, before and after | 61, 0 | 139, 0 |
+
+- 114 of the 293 live picks with a lower bound of 0.65 or more were outside their interval. They won 108.
+- Two checks are true by construction, and no band reached 50 new games, so the band check says nothing there.
+  Two bands reach it on all live games, and pass.
+- The incumbent's overall live gap had been seen before this check's rule was written.
+- Weak spot: forecasts from 0.584 to 0.666 won 37 of 73 live games, under a mean bound of 0.570 (Wilson 0.395 to
+  0.618). The replay bands there won 882 of 1,470.
+- Forward gates still measure the stored bound, which is never below the served one.
+
+This is not independent evidence for a certificate: the same author built the table, the reader and this rule.
+
+Rerun: `python -m v17.experiments.ncaab_envelope_fresh_games data/wow_ncaab_envelope_fresh_games_v1.json`
+
 ## Reproduce
 
 `python -m v17.experiments.ncaab_centered_bound_challenger SOURCE_DIR CANDIDATE.json REPORT.json`
