@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from math import isfinite
 from typing import Any, Iterable, Mapping
 
 CAN_EXECUTE = False
