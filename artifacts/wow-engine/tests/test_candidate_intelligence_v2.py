@@ -40,6 +40,8 @@ def test_distribution_excludes_unverified_wrong_market_duplicate_and_incomplete_
     rows += [
         {**rows[0], "game_id": "unverified", "official_result_verified": False},
         {**rows[0], "game_id": "wrong-market", "market": "POINTS"},
+        {**rows[0], "game_id": "wrong-player", "player_id": "player-2"},
+        {**rows[0], "game_id": "wrong-league", "league": "NBA"},
         {**rows[0], "game_id": "incomplete", "completed": False},
         rows[0],
     ]
