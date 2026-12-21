@@ -28,8 +28,10 @@ def _scored_directions(detail_row: dict[str, Any]) -> list[dict[str, Any]]:
     detail = detail_row.get("detail")
     if not isinstance(detail, dict):
         return []
-    identity = detail.get("identity") or {}
-    result = detail.get("result") or {}
+    identity = detail.get("identity")
+    result = detail.get("result")
+    if not isinstance(identity, dict) or not isinstance(result, dict):
+        return []
     outcomes = result.get("outcomes")
     if not isinstance(outcomes, list):
         return []
@@ -103,13 +105,13 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
     offset = 0
     for _ in range(MAX_DETAIL_PAGES):
         page = read_row_detail_page(db, run_id=run_id, offset=offset, limit=DETAIL_PAGE_MAX_LIMIT)
-        if page.get("run_id") != run_id or page.get("status") not in {"OK", "NO_ROWS_FOR_PAGE"} or page.get("terminal") is not True or page.get("can_execute") is not False:
+        if not isinstance(page, dict) or page.get("run_id") != run_id or page.get("status") not in {"OK", "NO_ROWS_FOR_PAGE"} or page.get("terminal") is not True or page.get("can_execute") is not False:
             return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_READBACK_UNAVAILABLE"}], "can_execute": False}
         rows = page.get("rows")
         if not isinstance(rows, list):
             return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_DETAIL_PAGE_INVALID"}], "can_execute": False}
         for local_index, item in enumerate(rows):
-            if (item.get("run_id") != run_id or item.get("row_index") != len(details) + local_index
+            if (not isinstance(item, dict) or item.get("run_id") != run_id or item.get("row_index") != len(details) + local_index
                 or not isinstance(item.get("detail"), dict)
                 or item["detail"].get("identity") != item.get("identity")
                 or item["detail"].get("lane") != item.get("lane")
@@ -156,8 +158,11 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
     verified: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
     for candidate, receipt in zip(candidates, lookup_rows, strict=True):
+        if not isinstance(receipt, dict):
+            held.append({"candidate_id": candidate["prediction_id"], "reasons": ["RECEIPT_ROW_INVALID"]})
+            continue
         matches = receipt.get("matches") or []
-        if receipt.get("status") != "MATCHED" or receipt.get("match_count") != 1 or len(matches) != 1:
+        if receipt.get("status") != "MATCHED" or receipt.get("match_count") != 1 or not isinstance(matches, list) or len(matches) != 1 or not isinstance(matches[0], dict):
             held.append({"candidate_id": candidate["prediction_id"], "reasons": [receipt.get("code") or "RECEIPT_NOT_MATCHED"]})
             continue
         match = matches[0]
@@ -243,7 +248,9 @@ class SlipProposalBatchRequest(BaseModel):
 
 def build_proposals_from_daily_runs(db: Any, *, run_ids: list[str]) -> dict[str, Any]:
     """Aggregate receipt-verified candidates from completed per-sport Daily pages."""
-    if not run_ids or len(run_ids) > 32 or len(set(run_ids)) != len(run_ids):
+    if (not isinstance(run_ids, list) or not run_ids or len(run_ids) > 32
+        or any(not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id) for run_id in run_ids)
+        or len(set(run_ids)) != len(run_ids)):
         return {"status": "HELD", "slips": [], "held": [{"reason": "DAILY_RUN_SET_INVALID"}], "can_execute": False}
     candidates: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
