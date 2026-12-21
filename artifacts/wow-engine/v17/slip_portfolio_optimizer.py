@@ -337,12 +337,43 @@ def _same_event_dependency(legs: list[dict[str, Any]]) -> bool:
 
 
 def _joint_dependence_resolved(card: dict[str, Any]) -> bool:
-    values = {
-        _norm(card.get("joint_probability_status")),
-        _norm(card.get("correlation_treatment_status")),
-        _norm((card.get("portfolio_governance") or {}).get("joint_probability_status")),
-    }
-    return bool(values.intersection({"pass", "resolved", "available", "joint_model_pass"}))
+    if (
+        _norm(card.get("joint_probability_status")) != "pass"
+        or _norm(card.get("correlation_treatment_status")) != "pass"
+    ):
+        return False
+    receipt = card.get("joint_probability_receipt")
+    if not isinstance(receipt, dict):
+        return False
+    if (
+        receipt.get("state") != "JOINT_MODEL_PASS"
+        or receipt.get("probability_authority") != "CERTIFIED_JOINT_SPECIALIST_RECEIPT"
+        or receipt.get("can_execute") is not False
+        or not all(str(receipt.get(key) or "").strip() for key in (
+            "certification_id", "holdout_id", "calibration_id",
+            "model_artifact_checksum", "source_snapshot_hash", "as_of_utc",
+        ))
+    ):
+        return False
+    legs = card.get("legs")
+    if not isinstance(legs, list) or len(legs) < 2 or any(not isinstance(leg, dict) for leg in legs):
+        return False
+    candidate_ids = sorted(str(leg.get("candidate_id") or leg.get("row_id") or "") for leg in legs)
+    event_ids = sorted({str(leg.get("event_id") or leg.get("event_key") or "").strip().casefold() for leg in legs})
+    receipt_ids = sorted(str(value) for value in receipt.get("candidate_ids", []))
+    receipt_events = sorted({str(value).strip().casefold() for value in receipt.get("event_ids", [])})
+    try:
+        joint_probability = float(receipt.get("joint_probability"))
+        card_probability = float(card.get("joint_probability"))
+    except (TypeError, ValueError):
+        return False
+    return (
+        all(candidate_ids)
+        and candidate_ids == receipt_ids
+        and event_ids == receipt_events
+        and 0.0 <= joint_probability <= 1.0
+        and abs(joint_probability - card_probability) <= 1e-12
+    )
 
 
 def _power_floor(card: dict[str, Any]) -> float | None:
