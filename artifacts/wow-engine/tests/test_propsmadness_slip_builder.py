@@ -177,3 +177,46 @@ def test_invalid_joint_receipt_does_not_unlock_same_event_combination():
     assert result["slips"]
     assert all(len({leg["event_id"] for leg in slip["legs"]}) == len(slip["legs"]) for slip in result["slips"])
     assert all(slip["joint_probability_status"] == "NOT_COMPUTED" for slip in result["slips"])
+
+
+def test_optimizer_shrink_invalidates_joint_receipt_for_original_candidate_set(monkeypatch):
+    from types import SimpleNamespace
+    import v17.propsmadness_slip_builder as builder
+
+    rows = [candidate(1, "same"), candidate(2, "same"), candidate(3, "same")]
+    ids = ["c1", "c2", "c3"]
+    checksum = "f" * 64
+    receipt = {
+        "joint_model_certified": True, "candidate_ids": ids, "event_ids": ["same"],
+        "certification_id": "joint-cert-1", "holdout_id": "joint-holdout-1",
+        "calibration_id": "joint-cal-1", "model_artifact_checksum": checksum,
+        "training_dataset_hash": "a"*64, "source_snapshot_hash": "b"*64,
+        "as_of_utc": "2026-12-20T12:00:00Z",
+        "scenarios": [{
+            "scenario_id":"scenario-1", "source_verified":True,
+            "candidate_ids":ids, "event_ids":["same"], "model_artifact_checksum":checksum,
+            "training_dataset_hash":"a"*64, "source_snapshot_hash":"b"*64,
+            "calibration_id":"joint-cal-1", "holdout_id":"joint-holdout-1",
+            "certification_id":"joint-cert-1", "weight":1.0,
+            "conditional_joint_probability":0.25,
+        }],
+    }
+
+    def shrink(cards, alternatives):
+        card = cards[0]
+        return SimpleNamespace(
+            cards=[{**card, "legs":card["legs"][:2], "portfolio_governance":{
+                "portfolio_qualified":True, "blockers":[],
+            }}],
+            removals=[], replacements=[], probability_fields_mutated=False,
+        )
+    monkeypatch.setattr(builder, "optimize_portfolio", shrink)
+    result = builder.build_model_slip_proposals(
+        rows, run_id="run-shrink-joint", max_cards=1, max_legs=3,
+        joint_scenario_receipts=[receipt],
+    )
+    assert result["slips"][0]["status"] == "HELD"
+    assert result["slips"][0]["joint_probability"] is None
+    assert result["slips"][0]["joint_probability_status"] == "NOT_COMPUTED"
+    assert "FINAL_CARD_JOINT_RECEIPT_MISSING" in result["slips"][0]["blockers"]
+    assert result["probability_fields_unchanged"] is True
