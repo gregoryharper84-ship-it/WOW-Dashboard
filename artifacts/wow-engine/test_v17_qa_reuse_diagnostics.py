@@ -513,7 +513,7 @@ def test_exact_head_index_loads_semantic_producer_without_global_run_scan(monkey
             return _trusted_index_run(899)
         raise AssertionError(f"unexpected API lookup: {path}")
 
-    runs, cutover = review._load_indexed_source_review_runs(
+    runs, cutover, index_found = review._load_indexed_source_review_runs(
         repository=REPO,
         pr_number=77,
         head_sha=HEAD,
@@ -523,6 +523,7 @@ def test_exact_head_index_loads_semantic_producer_without_global_run_scan(monkey
         now=now,
     )
     assert cutover is False
+    assert index_found is True
     assert len(runs) == 1
     assert runs[0]["id"] == 899
     assert runs[0]["_indexed_source_artifact_id"] == 701
@@ -557,7 +558,7 @@ def test_old_verified_index_marker_completes_legacy_scan_cutover(monkeypatch):
         review, "_download_named_json_artifact",
         lambda **kwargs: (manifest, metadata),
     )
-    runs, cutover = review._load_indexed_source_review_runs(
+    runs, cutover, index_found = review._load_indexed_source_review_runs(
         repository=REPO,
         pr_number=77,
         head_sha=HEAD,
@@ -568,6 +569,7 @@ def test_old_verified_index_marker_completes_legacy_scan_cutover(monkeypatch):
     )
     assert runs == []
     assert cutover is True
+    assert index_found is True
 
 
 def test_qa_workflow_publishes_exact_head_index_before_reviewer_and_caps_legacy_bootstrap():
@@ -592,7 +594,7 @@ def test_discovery_stops_global_qa_run_scan_after_verified_index_cutover(monkeyp
     now = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(
         review, "_load_indexed_source_review_runs",
-        lambda **kwargs: ([], True),
+        lambda **kwargs: ([], True, True),
     )
     requested = []
 
