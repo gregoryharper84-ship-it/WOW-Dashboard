@@ -130,6 +130,7 @@ notify pgrst, 'reload schema';
                 from public.wow_v17_daily_async_runs
                 where coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb
                   and claimed_worker_contract = 'LEGACY_V1'
+                  and claimed_worker_sha is null
                   and run_status = 'FAILED'
                   and last_error_code = 'OWNER_LEGACY_CONTINUITY_CANARY'
             )
@@ -163,6 +164,7 @@ notify pgrst, 'reload schema';
             from public.wow_v17_daily_async_runs
             where coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb
               and claimed_worker_contract = 'LEGACY_V1'
+              and claimed_worker_sha is null
               and run_status = 'FAILED'
               and last_error_code = 'OWNER_LEGACY_CONTINUITY_CANARY'
         ),
