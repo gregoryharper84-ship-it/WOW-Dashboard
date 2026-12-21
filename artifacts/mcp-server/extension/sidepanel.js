@@ -600,7 +600,7 @@ $('btnExportHandoff').addEventListener('click',async()=>{
  if(!exportAllowed())return;
  const rows=candidateQueue.filter(x=>x.source==='WOW_MODEL').map(x=>({candidate:{candidate_id:x.candidate_id,slip_ids:x.slip_ids||[],player:x.player,league:x.league,market:x.stat_type,exact_line:x.raw_line,direction:x.direction,event_id:x.event_key,...(x.wow||{})},propsmadness:{status:x.pmEvidenceVerdict||'NOT_VERIFIED',observed_platform:x.observed_platform||null,observed_line:x.raw_line_observed||x.evidence?.raw_line||null,offer_type:x.evidence?.offer_type||null,period:x.evidence?.period||null,available_directions:x.evidence?.available_directions||[],evidence:x.evidence?{captured_at_utc:x.evidence.captured_at_utc,source_ref:x.evidence.source_ref,observed_platform:x.evidence.observed_platform,raw_line:x.evidence.raw_line,offer_type:x.evidence.offer_type,period:x.evidence.period,available_directions:x.evidence.available_directions,injury_status:x.evidence.injury_status,event_status:x.evidence.event_status,expected_workload_range:x.evidence.expected_workload_range,season_records:x.evidence.season_records,filtered_records:x.evidence.filtered_records,notes:x.evidence.notes}:null,research_evaluations:x.results||[],hold_reason:x.holdReason||null}}));
  if(!rows.length){status('No imported WOW candidates to export.');return;}
- const slipHandoffs=wowSlips.map(s=>({...s,pm_evidence_status:s.candidate_ids.every(id=>{const c=candidateQueue.find(x=>x.candidate_id===id);return c?.pmEvidenceVerdict==='EXACT_OFFER_EVIDENCE_CAPTURED'&&Array.isArray(c.results)&&c.results.length>0&&c.results.every(r=>r.pm_research_status!=='RESEARCH_HOLD_STATUS'&&r.pm_research_status!=='EXCLUDED');})?'PM_EVIDENCE_BACKED':'PM_EVIDENCE_INCOMPLETE'}));
+ const slipHandoffs=wowSlips.map(s=>({...s,pm_evidence_status:s.candidate_ids.every(id=>pmEvidenceBacked(candidateQueue.find(x=>x.candidate_id===id)))?'PM_EVIDENCE_BACKED':'PM_EVIDENCE_INCOMPLETE'}));
  const blob=new Blob([JSON.stringify({schema:'wow.pm.evidence-handoff.v1',slips:slipHandoffs,governance:{can_execute:false,authority:'V17_TERMINAL_REDUCER',probability_authority:'WOW_MODEL_ONLY'},created_at_utc:new Date().toISOString(),rows},null,2)],{type:'application/json'}),u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='wow_propsmadness_evidence_handoff_'+centralDate()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);status('Exported '+rows.length+' WOW candidate evidence records. PM evidence does not modify model probabilities.');
 });
 $('btnDiscoverSite').addEventListener('click',()=>task(async()=>{
@@ -657,9 +657,10 @@ $('btnAutoVerify').addEventListener('click',()=>task(async()=>{
    const sides=item.source==='WOW_MODEL'?[item.direction]:dirs;
    const results=sides.map(side=>resultFor(ev,side,pass,{kill_trigger:'Exact line, role, injury or status change invalidates capture'}));
    if(item.source==='WOW_MODEL'){
-    item.pmEvidenceVerdict=ev.observed_platform===$('targetPlatform').value?'EXACT_OFFER_EVIDENCE_CAPTURED':'PLATFORM_MISMATCH';
+    const identityAndSettlement=ev.official_identity_verified===true&&ev.settlement_verified===true&&results.every(r=>r.official_identity_verified===true&&r.settlement_verified===true&&r.event_id===item.official_event_id&&r.player_id===item.official_player_id&&!!item.official_event_id&&!!item.official_player_id);
+    item.pmEvidenceVerdict=ev.observed_platform!==$('targetPlatform').value?'PLATFORM_MISMATCH':identityAndSettlement?'EXACT_OFFER_EVIDENCE_CAPTURED':'EXACT_OFFER_CAPTURED_UNRECONCILED';
     if(item.pmEvidenceVerdict==='PLATFORM_MISMATCH'){await logHold(item,'PM_PROVIDER_MISMATCH: observed '+(ev.observed_platform||'UNKNOWN')+', target '+$('targetPlatform').value,pass);held++;continue;}
-    for(const r of results){r.pm_research_status=r.status;r.status='RESEARCH_EVIDENCE_ONLY';r.wow_candidate={...item.wow,player:item.player,league:item.league,stat_type:item.stat_type,raw_line:item.raw_line,direction:item.direction};r.pm_evidence_verdict=item.pmEvidenceVerdict;r.probability_authority='WOW_MODEL_ONLY';r.wow_probability_immutable=true;}
+    for(const r of results){r.pm_research_status=r.status;r.status='RESEARCH_EVIDENCE_ONLY';r.wow_candidate={...item.wow,player:item.player,league:item.league,stat_type:item.stat_type,raw_line:item.raw_line,direction:item.direction,official_event_id:item.official_event_id,official_player_id:item.official_player_id};r.pm_evidence_verdict=item.pmEvidenceVerdict;r.probability_authority='WOW_MODEL_ONLY';r.wow_probability_immutable=true;}
    }
    item.evalStatus=results.map(r=>r.side+':'+(r.pm_research_status||r.status)).join(' / ');item.results=results;
    if(results.every(r=>r.status==='RESEARCH_HOLD_STATUS'))held++;
@@ -705,7 +706,7 @@ $('targetPlatform').addEventListener('change',()=>{resetForm();$('evalOutput').t
 function wowCandidateToQueue(c,index){
  const league=String(c.league||'').toUpperCase(),player=String(c.player||'').trim(),market=String(c.stat_type||c.market||'').trim().toUpperCase(),line=String(c.exact_line??c.raw_line??'').trim(),direction=String(c.direction||'').toUpperCase();
  if(!c.candidate_id||!c.receipt_id||!player||!league||!market||!line||!['MORE','LESS'].includes(direction)||c.receipt_verified!==true||c.rank_eligible!==true||c.display_authorized!==true||typeof c.probability!=='number'||!Number.isFinite(c.probability)||!c.model_id)throw Error('WOW candidate '+(index+1)+' failed receipt, identity, direction or probability validation.');
- return {source:'WOW_MODEL',candidate_id:String(c.candidate_id),player,league,stat_type:market,raw_line:line,board_line_hint:line,direction,event_key:c.event_id||null,url:safeUrl(c.propsmadness_url),profile_path:c.profile_path||null,processed:false,pmEvidenceVerdict:'NOT_VERIFIED',evalStatus:'WOW_MODEL_VERIFIED_PM_PENDING',wow:{prediction_id:c.prediction_id||c.receipt_id,score_receipt_id:c.score_receipt_id||c.receipt_id,receipt_id:c.receipt_id,model_id:c.model_id,probability:c.probability,calibrated_lower_bound:c.calibrated_lower_bound??null,calibration_status:c.calibration_status??null,rank_eligible:true,terminal_status:'NATIVE_RECEIPT_VERIFIED',event_id:c.event_id||null,model_timestamp:c.model_timestamp||null,model_artifact_version:c.model_artifact_version||null,feature_snapshot_hash:c.feature_snapshot_hash||null,certification_id:c.certification_id||null},pmUnsupported:!(['NFL','NBA','WNBA','MLB'].includes(league)&&c.propsmadness_required===true)};
+ return {source:'WOW_MODEL',candidate_id:String(c.candidate_id),player,league,stat_type:market,raw_line:line,board_line_hint:line,direction,event_key:c.event_id||null,official_event_id:c.official_event_id||null,official_player_id:c.official_player_id||null,period:c.period||null,offer_type:c.offer_type||null,url:safeUrl(c.propsmadness_url),profile_path:c.profile_path||null,processed:false,pmEvidenceVerdict:'NOT_VERIFIED',evalStatus:'WOW_MODEL_VERIFIED_PM_PENDING',wow:{prediction_id:c.prediction_id||c.receipt_id,score_receipt_id:c.score_receipt_id||c.receipt_id,receipt_id:c.receipt_id,model_id:c.model_id,probability:c.probability,calibrated_lower_bound:c.calibrated_lower_bound??null,calibration_status:c.calibration_status??null,rank_eligible:true,terminal_status:'NATIVE_RECEIPT_VERIFIED',event_id:c.event_id||null,model_timestamp:c.model_timestamp||null,model_artifact_version:c.model_artifact_version||null,feature_snapshot_hash:c.feature_snapshot_hash||null,certification_id:c.certification_id||null},pmUnsupported:!(['NFL','NBA','WNBA','MLB'].includes(league)&&c.propsmadness_required===true)};
 }
 async function verifyLeagueQueue(league){
  $('dLeague').value=league;
@@ -719,13 +720,29 @@ async function verifyLeagueQueue(league){
   if(after>=before)throw Error('PROPSMADNESS_VERIFICATION_NO_PROGRESS_'+league);
  }
 }
+function pmEvidenceBacked(item,now=Date.now()){
+ if(item?.pmEvidenceVerdict!=='EXACT_OFFER_EVIDENCE_CAPTURED'||item.evidence?.capture_bound!==true||item.evidence?.offer_verified!==true||item.evidence?.event_status!=='PREGAME'||item.evidence?.official_identity_verified!==true||item.evidence?.settlement_verified!==true)return false;
+ const captured=Date.parse(item.evidence.captured_at_utc);
+ if(!Number.isFinite(captured)||captured>now||now-captured>120000)return false;
+ if(!item.official_event_id||!item.official_player_id||!Array.isArray(item.results)||!item.results.length)return false;
+ return item.results.every(r=>{
+  const observed=Date.parse(r.source_capture_at_utc);
+  return r.pm_research_status!=='RESEARCH_HOLD_STATUS'&&r.pm_research_status!=='EXCLUDED'&&
+   r.official_identity_verified===true&&r.settlement_verified===true&&
+   r.event_id===item.official_event_id&&r.player_id===item.official_player_id&&
+   r.player===item.player&&r.league===item.league&&r.stat_type===item.stat_type&&
+   Number(r.exact_line)===Number(item.raw_line)&&r.side===item.direction&&
+   r.period===item.evidence.period&&r.offer_type===item.evidence.offer_type&&
+   Number.isFinite(observed)&&observed<=now&&now-observed<=120000;
+ });
+}
 function renderNativeScan(scan){
  const rows=candidateQueue.slice().sort((a,b)=>(b.wow?.probability||0)-(a.wow?.probability||0));
  const slips=Array.isArray(scan.slips)?scan.slips:[];
- const lines=['Native status: '+(scan.native_run_status||scan.run_status),'Model-qualified candidates: '+rows.length,'Verified PM offers: '+rows.filter(x=>x.pmEvidenceVerdict==='EXACT_OFFER_EVIDENCE_CAPTURED').length,'PM holds: '+rows.filter(x=>x.processed&&x.pmEvidenceVerdict!=='EXACT_OFFER_EVIDENCE_CAPTURED').length,'WOW-only sports: '+rows.filter(x=>x.pmUnsupported).length,'Model slip proposals: '+slips.length,'Proposal status: '+(scan.proposal_status||'NOT_REQUESTED'),'','MODEL SLIPS'];
+ const lines=['Native status: '+(scan.native_run_status||scan.run_status),'Model-qualified candidates: '+rows.length,'Verified PM offers: '+rows.filter(x=>pmEvidenceBacked(x)).length,'Exact offers captured but not fully reconciled: '+rows.filter(x=>x.pmEvidenceVerdict==='EXACT_OFFER_CAPTURED_UNRECONCILED').length,'PM holds: '+rows.filter(x=>x.processed&&x.pmEvidenceVerdict!=='EXACT_OFFER_EVIDENCE_CAPTURED').length,'WOW-only sports: '+rows.filter(x=>x.pmUnsupported).length,'Model slip proposals: '+slips.length,'Proposal status: '+(scan.proposal_status||'NOT_REQUESTED'),'','MODEL SLIPS'];
  for(const slip of slips){
   const ids=Array.isArray(slip.candidate_ids)?slip.candidate_ids:[];
-  const backed=ids.length>=2&&ids.every(id=>{const c=candidateQueue.find(x=>x.candidate_id===id);return c?.pmEvidenceVerdict==='EXACT_OFFER_EVIDENCE_CAPTURED'&&Array.isArray(c.results)&&c.results.length>0&&c.results.every(r=>r.pm_research_status!=='RESEARCH_HOLD_STATUS'&&r.pm_research_status!=='EXCLUDED');});
+  const backed=ids.length>=2&&ids.every(id=>pmEvidenceBacked(candidateQueue.find(x=>x.candidate_id===id)));
   lines.push((slip.rank?'#'+slip.rank+' ':'')+(slip.slip_id||slip.card_id||'MODEL_SLIP')+' · '+(slip.status||'HELD')+' · '+(backed?'PM_EVIDENCE_BACKED':'PM_EVIDENCE_INCOMPLETE'));
   for(const id of ids){const c=candidateQueue.find(x=>x.candidate_id===id);if(c)lines.push('  '+c.league+' · '+c.player+' · '+c.stat_type+' '+c.direction+' '+c.raw_line);}
   if(slip.blockers?.length)lines.push('  blockers: '+slip.blockers.join(', '));
@@ -744,7 +761,7 @@ $('btnOneClickScan').addEventListener('click',async()=>{
  try {
   const session={identity:chrome.identity,store:chrome.storage.session};
   let token=await window.WowOwnerSession.getToken(session);
-  const run=()=>window.WowScanClient.run({store:chrome.storage.local,token,progress:p=>{const seconds=Math.floor((p.elapsed_ms||0)/1000);st.textContent='WOW scan: '+p.status+' · '+seconds+'s elapsed';}});
+  const run=()=>window.WowScanClient.run({store:chrome.storage.local,token,progress:status=>{st.textContent='WOW scan: '+String(status||'RUNNING');}});
   let scan;try{scan=await run();}catch(e){if(e?.message!=='WOW_SCAN_HTTP_401')throw e;await session.store.remove(window.WowOwnerSession.KEY);token=await window.WowOwnerSession.getToken(session);scan=await run();}
   if(scan.pending===true){const mins=Math.floor((scan.elapsed_ms||0)/60000),secs=Math.floor(((scan.elapsed_ms||0)%60000)/1000);st.textContent='SCAN STILL RUNNING · '+mins+'m '+secs+'s';out.textContent='The existing WOW scan is still processing. Click Scan All Sports again to resume this same scan; no duplicate scan will be submitted.\\nScan ID: '+scan.scan_id+'\\nNo picks published yet.';return;}
   if(!Array.isArray(scan.candidates))throw Error('NATIVE_CANDIDATE_LIST_MISSING');
