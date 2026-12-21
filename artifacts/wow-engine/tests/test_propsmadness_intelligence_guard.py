@@ -138,3 +138,13 @@ if __name__ == "__main__":
         result=classify_material_status_change(snapshot,dict(snapshot),"2026-12-20T17:01:00Z")
         self.assertEqual(result["state"],"CURRENT")
         self.assertEqual(result["reasons"],[])
+
+
+    def test_temporal_holdout_missing_timestamp_fails_closed_without_exception(self):
+        train={"prediction_id":"a","source_snapshot_id":"train","predicted_at":"2026-12-01T00:00:00Z","settled_at":None}
+        test={"prediction_id":"b","source_snapshot_id":"test","predicted_at":"2026-12-03T00:00:00Z","settled_at":"2026-12-04T00:00:00Z"}
+        result=validate_temporal_holdout(
+            train_rows=[train], test_rows=[test],
+            cutoff="2026-12-02T00:00:00Z", model_trained_at="2026-12-02T00:00:00Z")
+        self.assertEqual(result["state"],"HELD")
+        self.assertIn("TEMPORAL_EMBARGO_24H_NOT_MET",result["reasons"])
