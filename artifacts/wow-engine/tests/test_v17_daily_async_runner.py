@@ -299,3 +299,23 @@ def test_scope_submission_receipt_contains_live_worker_sha_and_claim_probe(monke
     assert receipt["worker_claim_probe_status"] == "CLAIMED"
     assert receipt["worker_live"] is True
     assert receipt["can_execute"] is False
+
+
+def test_worker_claim_rejects_missing_or_mismatched_deployed_sha(monkeypatch):
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
+    class MissingShaDb:
+        def rpc(self, name, args):
+            raise AssertionError("claim must not be attempted without a deployed SHA")
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_SHA_UNVERIFIED"):
+        daily_async_runtime._claim(MissingShaDb(), 900)
+
+    sha = "c" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", sha)
+    class MismatchedReceiptDb:
+        def rpc(self, name, args):
+            return _Rpc({
+                "status":"EMPTY", "worker_contract":"PROP_SCOPE_V1",
+                "worker_sha":"d" * 40, "can_execute":False,
+            })
+    with pytest.raises(RuntimeError, match="DAILY_SCOPE_WORKER_CLAIM_RECEIPT_MISMATCH"):
+        daily_async_runtime._claim(MismatchedReceiptDb(), 900)
