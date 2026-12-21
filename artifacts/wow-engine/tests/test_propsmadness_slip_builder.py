@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from v17.propsmadness_slip_builder import build_model_slip_proposals
 
 
@@ -140,7 +142,7 @@ def test_same_event_legs_are_allowed_only_with_exact_certified_full_card_joint_r
         "model_artifact_checksum": checksum,
         "training_dataset_hash": "a" * 64,
         "source_snapshot_hash": "b" * 64,
-        "as_of_utc": "2026-12-20T12:00:00Z",
+        "as_of_utc": datetime.now(timezone.utc).isoformat(),
         "scenarios": [{
             "scenario_id": "scenario-1", "source_verified": True,
             "candidate_ids": ids, "event_ids": event_ids,
