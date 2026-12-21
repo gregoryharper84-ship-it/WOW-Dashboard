@@ -137,6 +137,23 @@ Where required, capture:
 
 Never relabel sportsbook implied probability, no-vig probability, projection, recent hit rate, narrative judgment, or generic reasoning as governed model probability.
 
+## PropsMadness Candidate Intelligence 2.0 — default research overlay
+
+When PropsMadness is used for NFL, NBA, WNBA or MLB candidate discovery, also follow WOW_V17_PROPSMADNESS_CANDIDATE_INTELLIGENCE_2_0_SKILL.md.
+
+Binding changes:
+- Full-board acquisition precedes all ranking. Never prune the board by L10, PM sort order, player popularity or team balance.
+- Compare L5/L10/L15/Season distributions side by side, including median, variance, quantiles, exact-line hit counts and Wilson uncertainty. These are descriptive evidence, not fitted probabilities.
+- Evaluate workload/role opportunity before production and use market-specific opportunity denominators.
+- H2H is secondary; missing or small-sample H2H cannot promote a candidate.
+- Capture exact-line history, current line, opening line, timestamps and provider identity. A changed line requires fresh WOW scoring.
+- Research-priority weights are research-only; official candidate rank remains governed by calibrated lower bound and the controlling specialist contract.
+- Use exact, empirical or validated scenario dependence receipts. Unresolved dependence holds or shrinks the multi-leg structure; it never mutates a leg's probability.
+- Preserve actual payout rules; do not claim joint probability or EV without a defensible joint distribution and exact payout context.
+- Grade only against exact official final settlement linked to the immutable pregame receipt. Learning is append-only and cannot automatically retrain or promote a model.
+
+PropsMadness support is limited to NFL, NBA, WNBA and MLB. Do not imply PM support for other sports. This overlay does not narrow the underlying WOW Full Model acquisition/scoring universe.
+
 ## 8. Rank the official pool
 Rank official supported candidates by governed calibrated lower bound where the route contract requires it, then calibrated probability as a tie-breaker unless a stricter specialist contract controls.
 
