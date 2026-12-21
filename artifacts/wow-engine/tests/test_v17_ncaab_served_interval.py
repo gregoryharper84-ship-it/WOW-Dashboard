@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +47,31 @@ def test_an_unusable_bin_fails_closed(change):
     row = {"bin_index": 0, "raw_mean": 0.7, "wilson_lower": 0.65, "wilson_upper": 0.75, **change}
     with pytest.raises(ForwardEvidenceBlocked):
         served.served_interval({"HOME": 0.7, "AWAY": 0.3}, [row])
+
+
+@pytest.mark.parametrize("field", ["raw_mean", "bin_index", "wilson_lower", "wilson_upper"])
+@pytest.mark.parametrize("value", ["missing", None, "x"])
+def test_a_malformed_table_is_a_typed_failure(field, value):
+    bins = [dict(row) for row in BINS]
+    for row in bins:
+        row.pop(field)
+        if value != "missing":
+            row[field] = value
+    with pytest.raises(ForwardEvidenceBlocked) as caught:
+        served.served_interval({"HOME": 0.69, "AWAY": 0.31}, bins)
+    assert caught.value.code == "NCAAB_SERVED_INTERVAL_BIN_INVALID"
+
+
+def test_bin_edges_ties_and_the_away_side_stay_inside_their_interval():
+    points = [0.5]
+    for low, high in zip(BINS, BINS[1:]):
+        middle = (low["raw_mean"] + high["raw_mean"]) / 2.0
+        points += [middle, math.nextafter(middle, 0.0), math.nextafter(middle, 1.0), low["raw_max"], high["raw_min"]]
+    for p in points:
+        for probabilities in ({"HOME": p, "AWAY": 1.0 - p}, {"HOME": 1.0 - p, "AWAY": p}):
+            side, lower, upper = served.served_interval(probabilities, BINS)
+            assert lower <= probabilities[side] <= upper
+    assert served.served_interval({"HOME": 0.5, "AWAY": 0.5}, BINS)[0] == "HOME"
 
 
 @pytest.mark.parametrize("p,why", [(0.928, "bound above it"), (0.69, "bin top below it"), (0.64, "already inside")])

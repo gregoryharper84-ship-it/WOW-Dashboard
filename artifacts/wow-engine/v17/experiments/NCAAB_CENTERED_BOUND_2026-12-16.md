@@ -81,6 +81,21 @@ Checked on games that started after the rule was committed (`5f812c0e`), with th
 
 This is not independent evidence for a certificate: the same author built the table, the reader and this rule.
 
+### After the first independent review (PR comment 7919896805, HOLD)
+
+- **The better gap is arithmetic, not evidence.** The rule can only lower the bound, so the gap can only rise.
+  What the live games support is that the bound is not too high overall, for both rules.
+- **What the interval claims.** The win rate of a bin's games as a group, not one game. That was already true of
+  the frozen table.
+- **One bin is weak on live games, for both rules.** Bin 3 (forecasts nearest 0.647) won 18 of 39. Its one-sided
+  95% Wilson upper limit is 0.591, under a mean served bound of 0.594 and a frozen bound of 0.601. The other nine
+  bins pass that check. In the 7,580-game replay the matching band won 64.0% of 716, over a bound of 0.595.
+- **Malformed tables** now fail with a typed code. The served values are identical on 20,632 forecasts.
+- **#3258 does not change NCAAB start times.** Every one of the 67,210 source rows for 2022-2027 has a UTC offset,
+  so its Eastern-time branch never runs. Start times and the 28,142-row training fingerprint are identical under
+  both versions of the code.
+- Not checked: a full replay of the frozen model from the stored training rows.
+
 Rerun: `python -m v17.experiments.ncaab_envelope_fresh_games data/wow_ncaab_envelope_fresh_games_v1.json`
 
 ## Reproduce
