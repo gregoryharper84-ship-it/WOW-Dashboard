@@ -125,6 +125,7 @@ def test_flex_same_event_without_joint_model_is_held_not_assumed_independent():
         "holdout_id": "joint-holdout",
         "calibration_id": "joint-cal",
         "model_artifact_checksum": "a" * 64,
+        "training_dataset_hash": "c" * 64,
         "source_snapshot_hash": "b" * 64,
         "as_of_utc": "2026-12-20T12:00:00Z",
     }
