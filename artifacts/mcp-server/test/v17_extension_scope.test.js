@@ -7,7 +7,7 @@ const rows=(sport,offset,count)=>Array.from({length:count},(_,i)=>({
  lane:'PROPS', row_status:'HELD', can_execute:false,
  identity:{sport,source_snapshot_id:sport+'-'+String(offset+i)}, result:{outcomes:[]}
 }));
-function fixture({drift=false,duplicate=false,missingDetail=false,nbaRows=15}={}){
+function fixture({drift=false,duplicate=false,missingDetail=false,legacyFailedChild=false,nbaRows=15}={}){
  const requests=[], children=new Map(), root={run_id:'root-result',run_status:'COMPLETED',requested_slate_date:date,requested_timezone:tz,can_execute:false,
    rows:[],reconciliation:{balanced:true,rows_in:0},lane_reconciliation:{PROPS:{canonical_sport_coverage:{
     balanced:true,eligible_rows:nbaRows+1,by_sport:{NBA:{eligible_rows:nbaRows},NFL:{eligible_rows:1}}}}}};
@@ -15,11 +15,12 @@ function fixture({drift=false,duplicate=false,missingDetail=false,nbaRows=15}={}
   if(path.endsWith('/root'))return {run_id:'root',run_status:'COMPLETED',result_run_id:'root-result',result:root,can_execute:false};
   if(path.endsWith('/submit')||path.endsWith('-submit')){
    const b=options.body, scope=b.prop_scope;assert.ok(scope);assert.equal(b.max_props,12);assert.deepEqual(b.lanes,['PROPS']);
-   requests.push(b); const id='child-'+scope.sport+'-'+scope.offset;
-   children.set(id,scope);return {run_id:id,run_status:'QUEUED',can_execute:false};
+   requests.push(b); const id='child-'+scope.sport+'-'+scope.offset+'-'+requests.length;
+   children.set(id,{scope,failLegacy:legacyFailedChild&&requests.length===1,failed:false});return {run_id:id,run_status:'QUEUED',can_execute:false};
   }
-  const id=path.split('/').at(-1), s=children.get(id);
+  const id=path.split('/').at(-1), childState=children.get(id), s=childState?.scope;
   assert.ok(s,'unexpected native path '+path);
+  if(childState.failLegacy&&!childState.failed){childState.failed=true;return {run_id:id,run_status:'FAILED',last_error_code:'ASYNC_DAILY_WORKER_EXCEPTION:ValidationError',can_execute:false};}
   const eligible=s.sport==='NBA'?nbaRows:1, n=Math.min(eligible-s.offset,12), pageRows=rows(s.sport,s.offset,n);
   if(duplicate&&s.offset)pageRows[0].identity.source_snapshot_id=s.sport+'-0';
   const receipt={status:'PAGE_RECONCILED',page_reconciled:true,sport:s.sport,requested_slate_date:date,requested_timezone:tz,manifest_hash:drift&&s.offset?'b'.repeat(64):hash,scope_eligible_rows:eligible,offset:s.offset,limit:12,selected_rows:n,selected_snapshot_ids:pageRows.map(r=>r.identity.source_snapshot_id),next_offset:s.offset+n<eligible?s.offset+n:null,full_board_claim_allowed:false,can_execute:false};
@@ -99,4 +100,17 @@ test('optimizer admission exposes missing acquisition, WNBA source, and external
  assert.ok(r.scope_coverage.admission_blockers.includes('EXTERNAL_BOARD_COVERAGE_RECEIPT_REQUIRED'));
  assert.equal(r.scope_coverage.current_acquisition.complete,false);
  assert.deepEqual(r.scope_coverage.current_acquisition.missing_pm_sports,['WNBA']);
+});
+
+
+test('failed legacy-worker scoped child is replaced once with a fresh idempotency identity',async()=>{
+ const f=fixture({legacyFailedChild:true}),r=await finish(f);
+ const nbaFirst=f.requests.filter(x=>x.prop_scope.sport==='NBA'&&x.prop_scope.offset===0);
+ assert.equal(nbaFirst.length,2);
+ assert.notEqual(nbaFirst[0].idempotency_key,nbaFirst[1].idempotency_key);
+ assert.equal(r.scope_coverage.by_sport.NBA.scored_rows,15);
+ assert.equal(r.scope_coverage.by_sport.NBA.status,'CANONICAL_SCOPE_RECONCILED');
+ assert.equal(r.scope_coverage.by_sport.NFL.scored_rows,1);
+ assert.equal(r.scope_coverage.canonical_eligible_rows_reconciled,true);
+ assert.equal(r.scope_coverage.full_board_claim_allowed,false);
 });
