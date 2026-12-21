@@ -2028,93 +2028,104 @@ def discover_same_evidence_source_review(
             "matches": [],
         }
 
-    # Complete, reconciled inventory or a typed HOLD: a partial, gapped, malformed
-    # or duplicated listing can never prove that no prior review/veto exists.
-    fetched: list[Mapping[str, Any]] = []
-    total_count: int | None = None
-    for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
-        response = json_fetch(
-            f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
-            f"&status=completed&created={created_filter}"
-            f"&per_page=100&page={page}"
+    # Prefer exact PR/head discovery artifacts. The legacy global run scan is
+    # retained only during the 6-hour rollout grace, then permanently bypassed.
+    try:
+        indexed_runs, index_cutover_complete = _load_indexed_source_review_runs(
+            repository=repository,
+            pr_number=pr_number,
+            head_sha=head_sha,
+            identity=identity,
+            json_fetch=json_fetch,
+            artifact_fetch=artifact_fetch,
+            now=clock,
         )
-        if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
-            return _hold(INVENTORY_INVALID)
-        reported = response.get("total_count")
-        if not isinstance(reported, int) or isinstance(reported, bool) or reported < 0:
-            return _hold(INVENTORY_INVALID)
-        # Enforce the bound on the reported total before paginating, so an
-        # oversized listing is a typed HOLD rather than a partial crawl.
-        if reported > MAX_PRIOR_QA_RUNS_SCANNED:
-            return _hold(INVENTORY_INCOMPLETE)
-        if total_count is None:
-            total_count = reported
-        elif reported != total_count:
-            return _hold(INVENTORY_INCOMPLETE)
-        page_runs = response["workflow_runs"]
-        if not all(isinstance(row, Mapping) for row in page_runs):
-            return _hold(INVENTORY_INVALID)
-        fetched.extend(page_runs)
-        if len(fetched) >= total_count or len(page_runs) < 100:
-            break
-    if total_count is None or len(fetched) != total_count:
-        return _hold(INVENTORY_INCOMPLETE)
-    row_ids = [row.get("id") for row in fetched]
-    if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in row_ids):
-        return _hold(INVENTORY_INVALID)
-    if len(set(row_ids)) != len(row_ids):
-        return _hold(INVENTORY_DUPLICATE)
-    # A row whose identity fields cannot be parsed cannot prove it is unrelated:
-    # fail closed with a typed HOLD instead of skipping it into false absence.
-    for row in fetched:
-        if (
-            _repository_full_name(row.get("repository")) is None
-            or _repository_full_name(row.get("head_repository")) is None
-        ):
-            return _hold(INVENTORY_INVALID)
+    except SourceReviewError as exc:
+        return _hold(str(exc))
+    runs: list[Mapping[str, Any]] = list(indexed_runs)
 
-    def _is_prior_producer(candidate: Mapping[str, Any]) -> bool:
-        return bool(
-            _is_qa_workflow_run(candidate)
-            and candidate.get("event") in {"workflow_run", "workflow_dispatch"}
-            and candidate.get("head_branch") == "main"
-            and candidate.get("head_sha")
-            and _repository_full_name(candidate.get("repository")) == repository
-            and _repository_full_name(candidate.get("head_repository")) == repository
-            and candidate.get("status") == "completed"
-            and candidate.get("conclusion") in {"success", "failure"}
-        )
-
-    # Every attempt of every candidate run can own a still-live review artifact
-    # (artifact names carry the attempt), so earlier attempts are traversed too.
-    runs: list[Mapping[str, Any]] = []
-    for run in fetched:
-        run_id = run["id"]
-        latest = run.get("run_attempt")
-        if not isinstance(latest, int) or isinstance(latest, bool) or latest <= 0:
-            return _hold(INVENTORY_INVALID)
-        if current_run_id is not None and run_id == current_run_id:
-            continue
-        if latest > MAX_PRIOR_QA_RUN_ATTEMPTS:
+    if not index_cutover_complete:
+        # One-time compatibility bootstrap for source receipts created before
+        # exact PR/head indexes existed. Bound the global inventory at 2,000;
+        # once a verified index is older than the queue grace, this scan stops.
+        fetched: list[Mapping[str, Any]] = []
+        total_count: int | None = None
+        for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
+            response = json_fetch(
+                f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
+                f"&status=completed&created={created_filter}"
+                f"&per_page=100&page={page}"
+            )
+            if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
+                return _hold(INVENTORY_INVALID)
+            reported = response.get("total_count")
+            if not isinstance(reported, int) or isinstance(reported, bool) or reported < 0:
+                return _hold(INVENTORY_INVALID)
+            if reported > MAX_PRIOR_QA_RUNS_SCANNED:
+                return _hold(INVENTORY_INCOMPLETE)
+            if total_count is None:
+                total_count = reported
+            elif reported != total_count:
+                return _hold(INVENTORY_INCOMPLETE)
+            page_runs = response["workflow_runs"]
+            if not all(isinstance(row, Mapping) for row in page_runs):
+                return _hold(INVENTORY_INVALID)
+            fetched.extend(page_runs)
+            if len(fetched) >= total_count or len(page_runs) < 100:
+                break
+        if total_count is None or len(fetched) != total_count:
             return _hold(INVENTORY_INCOMPLETE)
-        for number in range(1, latest + 1):
-            if number == latest:
-                attempt_run: Any = run
-            else:
-                attempt_run = json_fetch(f"/actions/runs/{run_id}/attempts/{number}")
-                if not (
-                    isinstance(attempt_run, Mapping)
-                    and attempt_run.get("id") == run_id
-                    and attempt_run.get("run_attempt") == number
-                ):
-                    return _hold(INVENTORY_INVALID)
-                if (
-                    _repository_full_name(attempt_run.get("repository")) is None
-                    or _repository_full_name(attempt_run.get("head_repository")) is None
-                ):
-                    return _hold(INVENTORY_INVALID)
-            if _is_prior_producer(attempt_run):
-                runs.append(attempt_run)
+        row_ids = [row.get("id") for row in fetched]
+        if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in row_ids):
+            return _hold(INVENTORY_INVALID)
+        if len(set(row_ids)) != len(row_ids):
+            return _hold(INVENTORY_DUPLICATE)
+        for row in fetched:
+            if (
+                _repository_full_name(row.get("repository")) is None
+                or _repository_full_name(row.get("head_repository")) is None
+            ):
+                return _hold(INVENTORY_INVALID)
+
+        def _is_prior_producer(candidate: Mapping[str, Any]) -> bool:
+            return bool(
+                _is_qa_workflow_run(candidate)
+                and candidate.get("event") in {"workflow_run", "workflow_dispatch"}
+                and candidate.get("head_branch") == "main"
+                and candidate.get("head_sha")
+                and _repository_full_name(candidate.get("repository")) == repository
+                and _repository_full_name(candidate.get("head_repository")) == repository
+                and candidate.get("status") == "completed"
+                and candidate.get("conclusion") in {"success", "failure"}
+            )
+
+        for run in fetched:
+            run_id = run["id"]
+            latest = run.get("run_attempt")
+            if not isinstance(latest, int) or isinstance(latest, bool) or latest <= 0:
+                return _hold(INVENTORY_INVALID)
+            if current_run_id is not None and run_id == current_run_id:
+                continue
+            if latest > MAX_PRIOR_QA_RUN_ATTEMPTS:
+                return _hold(INVENTORY_INCOMPLETE)
+            for number in range(1, latest + 1):
+                if number == latest:
+                    attempt_run: Any = run
+                else:
+                    attempt_run = json_fetch(f"/actions/runs/{run_id}/attempts/{number}")
+                    if not (
+                        isinstance(attempt_run, Mapping)
+                        and attempt_run.get("id") == run_id
+                        and attempt_run.get("run_attempt") == number
+                    ):
+                        return _hold(INVENTORY_INVALID)
+                    if (
+                        _repository_full_name(attempt_run.get("repository")) is None
+                        or _repository_full_name(attempt_run.get("head_repository")) is None
+                    ):
+                        return _hold(INVENTORY_INVALID)
+                if _is_prior_producer(attempt_run):
+                    runs.append(attempt_run)
 
     verified: list[dict[str, Any]] = []
     hold_reason: str | None = None
@@ -2137,6 +2148,10 @@ def discover_same_evidence_source_review(
             break
         source_meta = source_matches[0]
         source_artifact_id = _positive_int(source_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
+        indexed_source_id = run.get("_indexed_source_artifact_id")
+        if indexed_source_id is not None and source_artifact_id != indexed_source_id:
+            hold_reason = "SOURCE_REVIEW_INDEX_SOURCE_POINTER_MISMATCH"
+            break
         policy_name = f"wow-v17-qa-policy-{run_id}-{attempt}"
         try:
             policy_matches = _exact_name_artifacts(name=policy_name, json_fetch=json_fetch, now=clock)
