@@ -684,7 +684,7 @@ jobs:
 
       - name: Build exact-head source-review discovery index
         id: source_review_index
-        if: always() && steps.target.outputs.pr_number != ''
+        if: always() && steps.target.outputs.pr_number != '' && steps.target.outputs.head_sha != ''
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
