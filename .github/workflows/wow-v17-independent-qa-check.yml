@@ -441,7 +441,7 @@ jobs:
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           case "$disposition" in
             reuse)
-              artifact_id=$(jq -er '.artifact_id' <<<"$summary")
+              artifact_id=$(jq -er '.artifact_id' "$RUNNER_TEMP/reuse/reuse-summary.json")
               [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
                 echo "::error::SOURCE_REVIEW_ARTIFACT_ID_INVALID"; exit 1;
               }
