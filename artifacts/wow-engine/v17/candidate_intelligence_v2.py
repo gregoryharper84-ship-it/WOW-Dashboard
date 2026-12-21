@@ -7,7 +7,7 @@ controlling fitted specialist and immutable pregame receipt.
 """
 from __future__ import annotations
 
-from math import isfinite, log, sqrt
+from math import isfinite, sqrt
 from statistics import mean, median, pstdev
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -83,7 +83,7 @@ def summarize_distribution(
     """
     threshold = _finite_number(line)
     side = str(direction or "").strip().upper()
-    if threshold is None or side not in {"MORE", "LESS"} or not player_id.strip() or not league.strip() or not market.strip() or not period.strip():
+    if threshold is None or side not in {"MORE", "LESS"} or not all(isinstance(value, str) and value.strip() for value in (player_id, league, market, period)):
         return {"state": "HELD", "reason": "EXACT_MARKET_PERIOD_LINE_OR_SIDE_INVALID", "can_execute": False}
     history = _eligible_history(rows, player_id=player_id, league=league, market=market, period=period)
     if not history:
@@ -92,13 +92,14 @@ def summarize_distribution(
     def summarize(sample: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         values = [float(row["value"]) for row in sample]
         wins = losses = pushes = unresolved_ties = 0
+        normalized_tie_rule = str(tie_rule or "UNKNOWN").strip().upper()
         for value in values:
             if value == threshold:
-                if tie_rule == "PUSH":
+                if normalized_tie_rule == "PUSH":
                     pushes += 1
-                elif tie_rule == "WIN":
+                elif normalized_tie_rule == "WIN":
                     wins += 1
-                elif tie_rule == "LOSS":
+                elif normalized_tie_rule == "LOSS":
                     losses += 1
                 else:
                     unresolved_ties += 1
@@ -140,6 +141,8 @@ def analyze_opportunity_stability(
     minimum_observations: int = 5,
 ) -> dict[str, Any]:
     """Describe workload consistency from verified pregame role observations."""
+    if minimum_observations < 1 or not str(workload_field or "").strip():
+        return {"state": "HELD", "reason": "OPPORTUNITY_REQUIREMENTS_INVALID", "can_execute": False}
     eligible: list[dict[str, Any]] = []
     seen_games: set[str] = set()
     for row in observations:
@@ -178,7 +181,8 @@ def exact_line_sensitivity(
     """Show descriptive hit-rate sensitivity at adjacent thresholds; no interpolation."""
     line, step = _finite_number(current_line), _finite_number(tick)
     side = str(direction or "").strip().upper()
-    if line is None or step is None or step <= 0 or side not in {"MORE", "LESS"} or not player_id.strip() or not league.strip():
+    if (line is None or step is None or step <= 0 or side not in {"MORE", "LESS"}
+            or not all(isinstance(value, str) and value.strip() for value in (player_id, league, market, period))):
         return {"state": "HELD", "reason": "LINE_SENSITIVITY_INPUT_INVALID", "can_execute": False}
     raw_rows = list(rows)
     levels = [line - step, line, line + step]
