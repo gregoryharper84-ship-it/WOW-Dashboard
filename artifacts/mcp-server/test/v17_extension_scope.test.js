@@ -109,6 +109,7 @@ test('failed legacy-worker scoped child is replaced once with a fresh idempotenc
  assert.equal(nbaFirst.length,2);
  assert.notEqual(nbaFirst[0].idempotency_key,nbaFirst[1].idempotency_key);
  assert.equal(r.scope_coverage.by_sport.NBA.scored_rows,15);
+ assert.equal(r.scope_coverage.by_sport.NBA.child_replacements,1);
  assert.equal(r.scope_coverage.by_sport.NBA.status,'CANONICAL_SCOPE_RECONCILED');
  assert.equal(r.scope_coverage.by_sport.NFL.scored_rows,1);
  assert.equal(r.scope_coverage.canonical_eligible_rows_reconciled,true);
