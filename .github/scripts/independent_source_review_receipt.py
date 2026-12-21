@@ -1895,9 +1895,11 @@ def _load_indexed_source_review_runs(
     for metadata in records:
         _require(isinstance(metadata, Mapping), "SOURCE_REVIEW_INDEX_INVENTORY_INVALID")
         created = _timestamp(metadata.get("created_at"), "SOURCE_REVIEW_INDEX_CREATED_AT")
+        workflow_metadata = metadata.get("workflow_run")
+        _require(isinstance(workflow_metadata, Mapping),
+                 "SOURCE_REVIEW_INDEX_PROVENANCE_INVALID")
         index_run_id = _positive_int(
-            (metadata.get("workflow_run") or {}).get("id"),
-            "SOURCE_REVIEW_INDEX_RUN_ID",
+            workflow_metadata.get("id"), "SOURCE_REVIEW_INDEX_RUN_ID",
         )
         artifact_id = _positive_int(metadata.get("id"), "SOURCE_REVIEW_INDEX_ARTIFACT_ID")
         manifest, _ = _download_named_json_artifact(
@@ -1926,7 +1928,7 @@ def _load_indexed_source_review_runs(
             repository=repository, run_id=index_run_id, attempt=index_attempt,
         )
         _require(
-            (metadata.get("workflow_run") or {}).get("id") == index_run_id
+            workflow_metadata.get("id") == index_run_id
             and metadata.get("name") == index_name,
             "SOURCE_REVIEW_INDEX_PROVENANCE_MISMATCH",
         )
@@ -1938,6 +1940,9 @@ def _load_indexed_source_review_runs(
         if created <= live_cutoff:
             continue
 
+        indexed_identity = manifest.get("evidence_identity")
+        _require(indexed_identity is None or isinstance(indexed_identity, Mapping),
+                 "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
         source_artifact_id = manifest.get("source_review_artifact_id")
         source_run_id = manifest.get("source_review_run_id")
         source_attempt = manifest.get("source_review_run_attempt")
@@ -1945,7 +1950,6 @@ def _load_indexed_source_review_runs(
             _require(source_run_id is None and source_attempt is None,
                      "SOURCE_REVIEW_INDEX_SOURCE_POINTER_INVALID")
             continue
-        indexed_identity = manifest.get("evidence_identity")
         _require(isinstance(indexed_identity, Mapping),
                  "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
         if indexed_identity != identity:
