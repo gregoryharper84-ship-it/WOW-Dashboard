@@ -26,6 +26,13 @@ class _Result:
         self.data = data
 
 
+class _Rpc:
+    def __init__(self, data):
+        self.data = data
+    def execute(self):
+        return _Result(self.data)
+
+
 class _Table:
     def __init__(self, rows):
         self.rows = rows
@@ -195,7 +202,7 @@ def test_scoped_worker_preflight_requires_exact_contract_receipt():
         def rpc(self, name, args):
             assert name == "wow_v17_daily_scope_worker_contract_ready"
             assert args == {}
-            return _Result(self.receipt)
+            return _Rpc(self.receipt)
     daily_async_runtime._require_scope_worker_contract(ContractDb({
         "contract":"PROP_SCOPE_V1","can_execute":False,
     }))
@@ -211,7 +218,7 @@ def test_new_worker_declares_scope_contract_when_claiming():
             self.calls=[]
         def rpc(self, name, args):
             self.calls.append((name,args))
-            return _Result({"status":"EMPTY","can_execute":False})
+            return _Rpc({"status":"EMPTY","can_execute":False})
     db=ClaimDb()
     assert daily_async_runtime._claim(db, 900) is None
     assert db.calls == [("wow_claim_v17_daily_async_run", {
