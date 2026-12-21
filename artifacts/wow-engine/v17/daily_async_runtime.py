@@ -33,7 +33,10 @@ def _render_deployed_sha() -> str | None:
 LOGGER = logging.getLogger("wow.v17.daily_async")
 TABLE = "wow_v17_daily_async_runs"
 _WORKER_STATE_KEY = "wow_v17_daily_async_worker_installed"
+_WORKER_RECEIPT_KEY = "wow_v17_daily_async_worker_receipt"
 _ROUTE_STATE_KEY = "wow_v17_daily_async_routes_installed"
+WORKER_CONTRACT = "PROP_SCOPE_V1"
+SCOPE_WORKER_PROBE_MAX_AGE_SECONDS = 3600
 CAN_EXECUTE = False
 DEFAULT_IDLE_POLL_SECONDS = 30
 DEFAULT_DB_FAILURE_BACKOFF_MAX_SECONDS = 120
@@ -73,14 +76,54 @@ def _idle_wait_seconds(poll_seconds: int, failure_streak: int, max_backoff_secon
     return float(min(max_backoff_seconds, poll_seconds * (2 ** exponent)))
 
 
-def _require_scope_worker_contract(db: Any) -> None:
-    """Do not enqueue scoped jobs until the DB routes them away from legacy workers."""
+def _worker_contract_readiness(app: FastAPI) -> dict[str, Any]:
+    """Prove this serving process has a live compatible worker and successful claim probe."""
+    receipt = getattr(app.state, _WORKER_RECEIPT_KEY, None)
+    if not isinstance(receipt, dict) or receipt.get("contract") != WORKER_CONTRACT:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY")
+    task = receipt.get("task")
+    if task is None or not callable(getattr(task, "done", None)) or task.done():
+        raise RuntimeError("DAILY_SCOPE_WORKER_NOT_LIVE")
+    deployed_sha = receipt.get("deployed_sha")
+    if deployed_sha != _render_deployed_sha() or not isinstance(deployed_sha, str) or len(deployed_sha) != 40:
+        raise RuntimeError("DAILY_SCOPE_WORKER_SHA_UNVERIFIED")
+    probe_at = receipt.get("last_claim_probe_at")
+    probe_status = receipt.get("last_claim_probe_status")
     try:
-        receipt = db.rpc("wow_v17_daily_scope_worker_contract_ready", {}).execute().data
+        parsed = datetime.fromisoformat(str(probe_at).replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_PROBE_MISSING")
+    if age < 0 or age > SCOPE_WORKER_PROBE_MAX_AGE_SECONDS or probe_status not in {"EMPTY", "CLAIMED"}:
+        raise RuntimeError("DAILY_SCOPE_WORKER_CLAIM_PROBE_STALE_OR_FAILED")
+    return {
+        "contract": WORKER_CONTRACT,
+        "worker_deployed_sha": deployed_sha,
+        "worker_claim_probe_at": probe_at,
+        "worker_claim_probe_status": probe_status,
+        "worker_live": True,
+        "can_execute": False,
+    }
+
+
+def _require_scope_worker_contract(db: Any, app: FastAPI) -> dict[str, Any]:
+    """Require both the DB claim contract and a live, exact-SHA compatible worker."""
+    try:
+        database_receipt = db.rpc("wow_v17_daily_scope_worker_contract_ready", {}).execute().data
     except Exception as exc:
         raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY") from exc
-    if not isinstance(receipt, dict) or receipt.get("contract") != "PROP_SCOPE_V1" or receipt.get("can_execute") is not False:
+    if not isinstance(database_receipt, dict) or database_receipt.get("contract") != WORKER_CONTRACT or database_receipt.get("can_execute") is not False:
         raise RuntimeError("DAILY_SCOPE_WORKER_CONTRACT_NOT_READY")
+    worker_receipt = _worker_contract_readiness(app)
+    return {"database_contract": database_receipt, "worker": worker_receipt, "can_execute": False}
+
+
+def _record_worker_claim_probe(app: FastAPI, *, status: str) -> None:
+    receipt = getattr(app.state, _WORKER_RECEIPT_KEY, None)
+    if not isinstance(receipt, dict):
+        return
+    receipt["last_claim_probe_at"] = datetime.now(timezone.utc).isoformat()
+    receipt["last_claim_probe_status"] = status
 
 
 def _submit(db: Any, req: AsyncDailySubmitRequest) -> str:
@@ -282,9 +325,11 @@ async def _worker_loop(
                 continue
 
             claim: dict[str, Any] | None = None
+            claim_probe_status = "CLAIM_ERROR"
             try:
                 claim = await asyncio.to_thread(_claim_from_factory, db_client_fn, lease_seconds)
                 failure_streak = 0
+                claim_probe_status = "CLAIMED" if claim is not None else "EMPTY"
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -297,6 +342,7 @@ async def _worker_loop(
                     int(wait_seconds),
                 )
 
+            _record_worker_claim_probe(app, status=claim_probe_status)
             if claim is None:
                 permit.release()
                 permit = None
@@ -398,8 +444,9 @@ def install_daily_async_routes(
     def submit_daily_snapshot(req: AsyncDailySubmitRequest):
         try:
             db = db_client_fn()
-            if req.prop_scope is not None:
-                _require_scope_worker_contract(db)
+            worker_contract_receipt = (
+                _require_scope_worker_contract(db, app) if req.prop_scope is not None else None
+            )
             run_id = _submit(db, req)
         except Exception as exc:
             raise HTTPException(
@@ -427,6 +474,7 @@ def install_daily_async_routes(
             "terminal": False,
             "poll_path": f"/v17/daily-snapshot-run/{run_id}",
             "submitted_at": datetime.now(timezone.utc).isoformat(),
+            "worker_contract_receipt": worker_contract_receipt,
             "can_execute": False,
         }
 
@@ -492,6 +540,14 @@ def install_daily_async_routes(
                 app.state.wow_v17_daily_async_tasks = tasks
             tasks.add(task)
             task.add_done_callback(tasks.discard)
+            app.state.wow_v17_daily_async_worker_receipt = {
+                "contract": WORKER_CONTRACT,
+                "deployed_sha": _render_deployed_sha(),
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "last_claim_probe_at": None,
+                "last_claim_probe_status": "STARTING",
+                "task": task,
+            }
 
         @app.on_event("shutdown")
         async def stop_daily_async_worker() -> None:
@@ -511,5 +567,6 @@ __all__ = [
     "AsyncDailySubmitRequest",
     "CAN_EXECUTE",
     "TABLE",
+    "WORKER_CONTRACT",
     "install_daily_async_routes",
 ]
