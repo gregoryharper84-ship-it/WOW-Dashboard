@@ -360,8 +360,10 @@ def _joint_dependence_resolved(card: dict[str, Any]) -> bool:
         return False
     candidate_ids = sorted(str(leg.get("candidate_id") or leg.get("row_id") or "") for leg in legs)
     event_ids = sorted({str(leg.get("event_id") or leg.get("event_key") or "").strip().casefold() for leg in legs})
-    receipt_ids = sorted(str(value) for value in receipt.get("candidate_ids", []))
-    receipt_events = sorted({str(value).strip().casefold() for value in receipt.get("event_ids", [])})
+    raw_receipt_ids = receipt.get("candidate_ids") if isinstance(receipt.get("candidate_ids"), (list, tuple)) else []
+    raw_receipt_events = receipt.get("event_ids") if isinstance(receipt.get("event_ids"), (list, tuple)) else []
+    receipt_ids = sorted(str(value) for value in raw_receipt_ids)
+    receipt_events = sorted({str(value).strip().casefold() for value in raw_receipt_events})
     try:
         joint_probability = float(receipt.get("joint_probability"))
         card_probability = float(card.get("joint_probability"))
@@ -369,6 +371,7 @@ def _joint_dependence_resolved(card: dict[str, Any]) -> bool:
         return False
     return (
         all(candidate_ids)
+        and len(set(candidate_ids)) == len(candidate_ids)
         and candidate_ids == receipt_ids
         and event_ids == receipt_events
         and 0.0 <= joint_probability <= 1.0
