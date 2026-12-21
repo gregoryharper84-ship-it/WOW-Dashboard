@@ -20,50 +20,24 @@ All gates are mandatory:
 
 ## 1. Legacy one-argument continuity canary
 
-The one-argument call is intentionally preserved by PostgreSQL defaults. In an isolated validation DB, after ensuring no older unscoped queue rows are ahead of the canary, insert a harmless unscoped row:
+The migration provides a bounded owner-invoked canary that inserts one unscoped audit row, calls the legacy one-argument claim RPC, verifies its default LEGACY_V1 contract and null worker SHA, then terminalizes it with the exact canary error code. It fails closed if an older unscoped claimable row could be selected first.
+
+In the approved validation database, invoke:
 
 ```sql
-with payload as (
-  select jsonb_build_object(
-    'requested_slate_date', current_date::text,
-    'requested_timezone', 'America/Chicago',
-    'lanes', '[]'::jsonb,
-    'max_props', 0,
-    'max_team_events', 0,
-    'response_mode', 'COMPACT'
-  ) as value
-)
-insert into public.wow_v17_daily_async_runs
-  (run_id, idempotency_key, request_hash, request_payload, run_status, can_execute)
-select
-  'owner-legacy-continuity-' || gen_random_uuid()::text,
-  null,
-  encode(digest(value::text, 'sha256'), 'hex'),
-  value,
-  'QUEUED',
-  false
-from payload
-returning run_id;
+select public.wow_v17_daily_scope_legacy_compatibility_canary();
 ```
 
-Call the legacy signature with exactly one argument:
+Expected receipt: status=PASS, worker_contract=LEGACY_V1, worker_sha=null, can_execute=false. Read the returned run_id and verify:
 
 ```sql
-select public.wow_claim_v17_daily_async_run(900);
+select run_id, run_status, request_payload ? 'prop_scope' as is_scoped,
+       claimed_worker_contract, claimed_worker_sha, last_error_code
+from public.wow_v17_daily_async_runs
+where run_id = '<returned_run_id>';
 ```
 
-Verify the receipt reports CLAIMED, worker_contract=LEGACY_V1 and worker_sha is null. Capture run_id and lease_token. Cleanly terminalize the canary using the existing failure RPC with p_max_attempts=1:
-
-```sql
-select public.wow_fail_v17_daily_async_run(
-  '<run_id>',
-  '<lease_token>'::uuid,
-  'OWNER_LEGACY_CONTINUITY_CANARY',
-  1
-);
-```
-
-Verify the row is FAILED, claimed_worker_contract=LEGACY_V1, request_payload has no prop_scope, and last_error_code=OWNER_LEGACY_CONTINUITY_CANARY. This is a deliberate test failure receipt, not a production incident.
+Expected row: run_status=FAILED, is_scoped=false, claimed_worker_contract=LEGACY_V1, claimed_worker_sha IS NULL, last_error_code=OWNER_LEGACY_CONTINUITY_CANARY. This is a deliberate test-failure receipt, not a production incident.
 
 ## 2. Real scoped-child canary
 
