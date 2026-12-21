@@ -6,19 +6,27 @@ never backfilled, and never treated as bound merely because a SHADOW row exists.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 
 import basketball_specialist_pipeline as pipeline
+from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS
 from tests.test_nba_w3std_model_link_e2e import (
     ARTIFACT_TABLE,
     CALIBRATOR_TABLE,
     CERTIFICATION_TABLE,
     EXISTING_VERSION,
+    NEW_ARTIFACT_ID,
     NEW_CALIBRATOR_ID,
     _FakeDB,
     _artifact_row,
     _existing_artifact_sentinel,
     _feature_rows,
     _season,
+)
+from v17.nba_team_event_certification_replay import (
+    load_governed_corpus,
+    ordered_corpus_manifest_sha256,
 )
 from v17.basketball_shared_artifact_binding import (
     WNBA_BINDING_BLOCKER,
@@ -28,7 +36,26 @@ from v17.basketball_shared_artifact_binding import (
     inventory_binding_state,
     read_candidate_certification_receipt,
 )
-from v17.nba_candidate_binding_producer import persist_candidate_corpus_binding
+from v17.nba_candidate_binding_producer import (
+    build_candidate_binding_payload,
+    persist_candidate_corpus_binding,
+)
+from v17.nba_candidate_forward_shadow import (
+    NBACandidateForwardShadowError,
+    _require_candidate_binding,
+)
+
+_CHECKSUM_FIELDS = (
+    "sport",
+    "model_family",
+    "model_artifact_version",
+    "feature_schema_version",
+    "feature_names",
+    "intercept",
+    "coefficients",
+    "means",
+    "scales",
+)
 
 
 def _nba_fixture(*, missing_start: bool = False):
@@ -89,6 +116,146 @@ def test_disposable_nba_fit_persists_binds_replays_and_reads_receipt():
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
 
+def _independent_artifact_readback(db, version: str) -> dict:
+    """Re-read the persisted row without using the fit receipt as identity."""
+    rows = (
+        db.table(ARTIFACT_TABLE)
+        .select(
+            "artifact_id,sport,model_artifact_version,artifact_checksum,"
+            "calibrator_id,ordered_corpus_manifest_sha256,artifact_payload,"
+            "promoted,active"
+        )
+        .eq("sport", "NBA")
+        .eq("model_artifact_version", version)
+        .execute()
+        .data
+    )
+    assert isinstance(rows, list) and len(rows) == 1, version
+    return dict(rows[0])
+
+
+def _recomputed_artifact_checksum(row: dict) -> str:
+    payload = row["artifact_payload"]
+    canonical = {field: payload[field] for field in _CHECKSUM_FIELDS}
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _assert_unbound_fit_cannot_be_scored_or_promoted(db, version: str, saved: dict, fit: dict) -> None:
+    assert saved["promoted"] is False
+    assert saved["active"] is False
+    assert saved["calibrator_id"] is None
+    assert saved["ordered_corpus_manifest_sha256"] is None
+    assert evaluate_artifact_runtime_readiness(saved)["runtime_ready"] is False
+    assert fit["promotion_attempted"] is False
+    assert fit["persisted_status"] == "SHADOW"
+    assert fit["can_execute"] is False
+
+    surface = build_candidate_binding_payload(db, version)
+    assert surface["bindings_complete"] is False
+    assert surface["candidate"] is None
+    assert surface["can_execute"] is False
+
+    try:
+        _require_candidate_binding(db, version)
+        raise AssertionError("unbound completed fit was accepted for scoring")
+    except NBACandidateForwardShadowError as exc:
+        assert exc.typed_failure == "MODEL_INPUTS_INSUFFICIENT"
+
+    receipt = read_candidate_certification_receipt(
+        db,
+        sport="NBA",
+        model_artifact_version=version,
+        artifact_checksum=saved["artifact_checksum"],
+    )
+    assert receipt["receipt_readback"] is False
+    assert receipt["status"] == "HOLD"
+    assert receipt["probability_publishable"] is False
+    assert receipt["can_execute"] is False
+
+
+def test_exact_head_insert_binding_independent_readback():
+    """Exact-head insert→binding→independent readback of the four identity fields."""
+    db, existing_snapshot = _nba_fixture()
+    fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
+    version = fit["model_artifact_version"]
+
+    inserted = _independent_artifact_readback(db, version)
+    recomputed_checksum = _recomputed_artifact_checksum(inserted)
+    games, features = load_governed_corpus(db, fit_regime=NBA_STD_LAST3_SEASONS)
+    observed_manifest = ordered_corpus_manifest_sha256(games, features)
+    calibrators = [
+        row
+        for row in db.tables[CALIBRATOR_TABLE]
+        if row.get("model_artifact_version") == version
+    ]
+    assert len(calibrators) == 1
+
+    receipt = read_candidate_certification_receipt(
+        db,
+        sport="NBA",
+        model_artifact_version=version,
+        artifact_checksum=recomputed_checksum,
+    )
+
+    assert inserted["artifact_id"] == NEW_ARTIFACT_ID
+    assert inserted["artifact_checksum"] == recomputed_checksum
+    assert inserted["calibrator_id"] == NEW_CALIBRATOR_ID
+    assert inserted["calibrator_id"] == calibrators[0]["calibrator_id"]
+    assert inserted["ordered_corpus_manifest_sha256"] == observed_manifest
+    assert receipt["receipt_readback"] is True
+    assert receipt["binding"]["model_artifact_id"] == inserted["artifact_id"]
+    assert receipt["binding"]["artifact_checksum"] == recomputed_checksum
+    assert receipt["binding"]["calibrator_id"] == inserted["calibrator_id"]
+    assert receipt["binding"]["ordered_corpus_manifest_sha256"] == observed_manifest
+    assert receipt["replay"]["can_execute"] is False
+    assert inserted["promoted"] is False
+    assert inserted["active"] is False
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
+    assert fit["can_execute"] is False
+
+
+def test_failed_bind_cannot_be_scored_or_promoted_after_fit_completes():
+    db, existing_snapshot = _nba_fixture(missing_start=True)
+    fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
+    version = fit["model_artifact_version"]
+    saved = _independent_artifact_readback(db, version)
+
+    assert fit["model_artifact_version"] == version
+    assert fit["persisted_status"] == "SHADOW"
+    assert fit["candidate_corpus_binding"]["status"] == "HOLD"
+    assert fit["candidate_corpus_binding"]["code"] == "CANDIDATE_CORPUS_EVENT_START_MISSING"
+    assert saved["artifact_id"] == NEW_ARTIFACT_ID
+    assert saved["artifact_checksum"] == _recomputed_artifact_checksum(saved)
+    _assert_unbound_fit_cannot_be_scored_or_promoted(db, version, saved, fit)
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
+
+
+def test_old_unbound_w3std_candidate_is_not_linked_by_this_repair():
+    old = {
+        "artifact_id": "5dd36485-a6df-4ca4-ad65-9b7c973a8443",
+        "sport": "NBA",
+        "model_artifact_version": "NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_20261220T174334Z",
+        "artifact_checksum": "1d54692b3a01ed92913ed168dd19ea01d4ff35594b07a7fe7b5c6d2bd853e199",
+        "calibrator_id": None,
+        "ordered_corpus_manifest_sha256": None,
+        "promoted": False,
+        "active": False,
+    }
+    db, existing_snapshot = _nba_fixture()
+    db.tables[ARTIFACT_TABLE].append(copy.deepcopy(old))
+    fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
+
+    persisted_old = _independent_artifact_readback(
+        db, "NBA_TEAM_EVENT_LOGISTIC_V1_W3STD_2024_2026_20261220T174334Z"
+    )
+    assert persisted_old == old
+    assert evaluate_artifact_runtime_readiness(persisted_old)["runtime_ready"] is False
+    assert fit["candidate_corpus_binding"]["model_artifact_version"] != old["model_artifact_version"]
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
+    assert fit["can_execute"] is False
+
+
 def test_bind_retry_succeeds_after_missing_event_start_is_restored():
     db, existing_snapshot = _nba_fixture(missing_start=True)
     fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
@@ -139,9 +306,8 @@ def test_failed_binding_write_does_not_rewrite_existing_rows():
     version = fit["model_artifact_version"]
     assert fit["candidate_corpus_binding"]["status"] == "HOLD"
     assert fit["candidate_corpus_binding"]["code"] == "CANDIDATE_BINDING_PERSIST_VERIFY_FAILED"
-    new_row = _artifact_row(db, version)
-    assert new_row["calibrator_id"] is None
-    assert new_row["ordered_corpus_manifest_sha256"] is None
+    new_row = _independent_artifact_readback(db, version)
+    _assert_unbound_fit_cannot_be_scored_or_promoted(db, version, new_row, fit)
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
     assert fit["can_execute"] is False
 
