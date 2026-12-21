@@ -49,10 +49,10 @@ def test_distribution_excludes_unverified_wrong_market_duplicate_and_incomplete_
 
 def test_opportunity_stability_uses_verified_pregame_workload_only():
     rows = [
-        {"source_verified": True, "pregame_observed": True, "routes": value, "role": "STARTER"}
-        for value in [30, 32, 31, 29, 33, 30]
+        {"source_verified": True, "pregame_observed": True, "game_id": f"g{index}", "observed_at": f"2026-12-{index+1:02d}T00:00:00Z", "routes": value, "role": "STARTER"}
+        for index, value in enumerate([30, 32, 31, 29, 33, 30])
     ]
-    rows.append({"source_verified": False, "pregame_observed": True, "routes": 99, "role": "STARTER"})
+    rows.append({"source_verified": False, "pregame_observed": True, "game_id": "bad", "observed_at": "2026-12-21T00:00:00Z", "routes": 99, "role": "STARTER"})
     result = analyze_opportunity_stability(rows, workload_field="routes")
     assert result["state"] == "DESCRIPTIVE_RESEARCH"
     assert result["observations"] == 6
@@ -104,9 +104,13 @@ def test_weighted_candidate_score_is_research_only_and_requires_all_components()
         "matchup": 70, "availability_personnel": 95,
         "historical_consistency": 60, "head_to_head": 20,
     }
+    component_evidence = {
+        key: {"source_verified": True, "source_ref": "https://example.test/evidence/" + key, "observed_at": "2026-12-20T12:00:00Z"}
+        for key in components
+    }
     result = score_candidate_research_priority(
         calibrated_probability=0.75, calibrated_lower_bound=0.65,
-        component_scores=components,
+        component_scores=components, component_evidence=component_evidence,
     )
     assert result["state"] == "RESEARCH_PRIORITY_ONLY"
     assert result["research_priority_score"] == 74.25
@@ -116,7 +120,7 @@ def test_weighted_candidate_score_is_research_only_and_requires_all_components()
     assert result["can_execute"] is False
     assert score_candidate_research_priority(
         calibrated_probability=0.75, calibrated_lower_bound=0.65,
-        component_scores={"opportunity_stability": 90},
+        component_scores={"opportunity_stability": 90}, component_evidence={},
     )["state"] == "HELD"
 
 
@@ -135,3 +139,15 @@ def test_research_score_never_overrides_calibrated_lower_bound_rank():
     assert result["held"][0]["candidate_id"] == "c"
     assert result["rank_authority"] == "CALIBRATED_LOWER_BOUND_FIRST"
 
+
+
+def test_unresolved_exact_line_ties_are_not_silently_counted_as_losses():
+    rows = [
+        {"game_id":"g1","market":"POINTS","period":"FULL_GAME","value":20.5,"game_started_at":"2026-12-20T12:00:00Z","completed":True,"official_result_verified":True},
+        {"game_id":"g2","market":"POINTS","period":"FULL_GAME","value":21,"game_started_at":"2026-12-19T12:00:00Z","completed":True,"official_result_verified":True},
+    ]
+    result = summarize_distribution(rows, market="POINTS", period="FULL_GAME", line=20.5, direction="MORE")
+    assert result["SEASON"]["wins"] == 1
+    assert result["SEASON"]["losses"] == 0
+    assert result["SEASON"]["unresolved_ties"] == 1
+    assert result["SEASON"]["decided"] == 1
