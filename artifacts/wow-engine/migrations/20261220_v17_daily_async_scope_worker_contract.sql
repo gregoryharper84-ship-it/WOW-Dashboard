@@ -115,7 +115,11 @@ declare
 begin
     if exists (
         select 1 from public.wow_v17_daily_async_runs
-        where run_status = 'QUEUED' and submitted_at <= '1970-01-01'::timestamptz
+        where (
+            run_status = 'QUEUED'
+            or (run_status = 'RUNNING' and lease_expires_at is not null and lease_expires_at <= now())
+        ) and submitted_at <= '1970-01-01'::timestamptz
+          and coalesce(request_payload->'prop_scope','null'::jsonb) = 'null'::jsonb
     ) then
         raise exception 'DAILY_SCOPE_LEGACY_CANARY_QUEUE_ORDER_CONFLICT';
     end if;
