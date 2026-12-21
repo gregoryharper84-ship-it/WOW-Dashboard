@@ -20,7 +20,7 @@ def history(n=20):
 
 def test_distribution_reports_windows_median_variance_and_uncertainty_not_probability():
     result = summarize_distribution(
-        history(), player_id="player-1", league="NFL", player_id="player-1", league="NFL", market="RECEIVING_YARDS", period="FIRST_QUARTER",
+        history(), player_id="player-1", league="NFL", market="RECEIVING_YARDS", period="FIRST_QUARTER",
         line=5.5, direction="MORE",
     )
     assert result["state"] == "DESCRIPTIVE_RESEARCH"
@@ -71,7 +71,7 @@ def test_opportunity_stability_holds_small_sample():
 
 def test_line_sensitivity_is_exact_adjacent_descriptive_analysis():
     result = exact_line_sensitivity(
-        history(), market="RECEIVING_YARDS", period="FIRST_QUARTER",
+        history(), player_id="player-1", league="NFL", market="RECEIVING_YARDS", period="FIRST_QUARTER",
         current_line=5.5, direction="MORE", tick=1.0,
     )
     assert result["state"] == "DESCRIPTIVE_RESEARCH"
