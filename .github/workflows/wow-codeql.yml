@@ -92,18 +92,25 @@ jobs:
           category: "/language:${{ matrix.language }}"
 
       - name: Stage SARIF for one-run security diagnosis
-        if: always() && matrix.language == 'python'
+        id: stage_sarif
+        if: ${{ always() && matrix.language == 'python' }}
         shell: bash
         env:
           LANGUAGE: ${{ matrix.language }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/wow-codeql-sarif"
-          cp "$GITHUB_WORKSPACE/../results/$LANGUAGE.sarif" \
-            "$RUNNER_TEMP/wow-codeql-sarif/$LANGUAGE.sarif"
+          source="$GITHUB_WORKSPACE/../results/$LANGUAGE.sarif"
+          if [ -s "$source" ]; then
+            cp "$source" "$RUNNER_TEMP/wow-codeql-sarif/$LANGUAGE.sarif"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::CODEQL_SARIF_DIAGNOSTIC_ARTIFACT_ABSENT: CodeQL analysis completed; no staged SARIF file was emitted."
+          fi
 
       - name: Preserve SARIF for one-run security diagnosis
-        if: always() && matrix.language == 'python'
+        if: ${{ always() && matrix.language == 'python' && steps.stage_sarif.outputs.available == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wow-codeql-sarif-${{ matrix.language }}
