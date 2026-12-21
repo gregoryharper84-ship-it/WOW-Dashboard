@@ -343,12 +343,41 @@ def _github_download_artifact(
         },
     )
 
-    class NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
+    class TrustedArtifactRedirect(HTTPRedirectHandler):
+        """Follow only GitHub-owned artifact redirects without forwarding credentials."""
 
-    open_api = api_opener or build_opener(NoRedirect()).open
-    open_blob = blob_opener or urlopen
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            parsed = urlparse(newurl or "")
+            host = (parsed.hostname or "").lower()
+            allowed_host = (
+                host.endswith(".blob.core.windows.net")
+                or host == "github.com"
+                or host.endswith(".githubusercontent.com")
+            )
+            _require(
+                parsed.scheme == "https"
+                and allowed_host
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.port in {None, 443},
+                "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
+            )
+            # Redirects carry a signed URL; never forward the GitHub App token,
+            # cookies, or caller-supplied host headers to the artifact host.
+            safe_headers = {
+                key: value
+                for key, value in req.headers.items()
+                if key.lower() not in {"authorization", "cookie", "host"}
+            }
+            safe_headers["User-agent"] = "wow-v17-source-review"
+            return Request(
+                newurl,
+                headers=safe_headers,
+                origin_req_host=req.origin_req_host,
+                unverifiable=True,
+            )
+
+    open_api = api_opener or build_opener(TrustedArtifactRedirect()).open
     sleep_fn = sleeper or _github_api_sleep
     now_fn = clock or time.time
     attempts = max(1, min(int(max_attempts), 8))
@@ -363,79 +392,6 @@ def _github_download_artifact(
                 body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
         except HTTPError as exc:
             headers = normalize_headers(getattr(exc, "headers", None))
-            if exc.code in {301, 302, 303, 307, 308}:
-                location = headers.get("location")
-                parsed = urlparse(location or "")
-                host = (parsed.hostname or "").lower()
-                allowed_host = (
-                    host.endswith(".blob.core.windows.net")
-                    or host == "github.com"
-                    or host.endswith(".githubusercontent.com")
-                )
-                _require(
-                    parsed.scheme == "https" and allowed_host,
-                    "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
-                )
-                try:
-                    with open_blob(
-                        Request(location, headers={"User-Agent": "wow-v17-source-review"}),
-                        timeout=30,
-                    ) as response:
-                        body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
-                except HTTPError as blob_error:
-                    blob_headers = normalize_headers(getattr(blob_error, "headers", None))
-                    try:
-                        blob_body = blob_error.read(
-                            GITHUB_API_MAX_ERROR_BODY_BYTES
-                        ).decode("utf-8", "replace")
-                    except Exception:
-                        blob_body = ""
-                    blob_rate_limited = is_rate_limit_response(
-                        blob_error.code, blob_body, blob_headers
-                    )
-                    if (
-                        not blob_rate_limited
-                        and not _is_transient_github_http_status(blob_error.code)
-                    ):
-                        raise SourceReviewError(
-                            "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"
-                        ) from blob_error
-                    delay = _github_bounded_retry_delay(
-                        attempt=attempt,
-                        attempts=attempts,
-                        headers=blob_headers,
-                        rate_limited=blob_rate_limited,
-                        max_sleep_seconds=float(max_sleep_seconds),
-                        remaining_budget_seconds=remaining_budget(),
-                        fallback_backoff_seconds=float(fallback_backoff_seconds),
-                    )
-                    if delay is None:
-                        raise SourceReviewError(
-                            "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"
-                        ) from blob_error
-                    sleep_fn(delay)
-                    continue
-                except (URLError, TimeoutError, OSError) as download_error:
-                    delay = _github_bounded_retry_delay(
-                        attempt=attempt,
-                        attempts=attempts,
-                        headers=None,
-                        rate_limited=False,
-                        max_sleep_seconds=float(max_sleep_seconds),
-                        remaining_budget_seconds=remaining_budget(),
-                        fallback_backoff_seconds=float(fallback_backoff_seconds),
-                    )
-                    if delay is None:
-                        raise SourceReviewError(
-                            "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"
-                        ) from download_error
-                    sleep_fn(delay)
-                    continue
-                _require(
-                    len(body) <= MAX_REVIEW_ARTIFACT_BYTES,
-                    "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED",
-                )
-                return body
             try:
                 error_body = exc.read(GITHUB_API_MAX_ERROR_BODY_BYTES).decode("utf-8", "replace")
             except Exception:
@@ -473,7 +429,6 @@ def _github_download_artifact(
         _require(len(body) <= MAX_REVIEW_ARTIFACT_BYTES, "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED")
         return body
     raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED")
-
 
 def resolve_current_source_review(
     *,
