@@ -532,7 +532,7 @@ class IntakeTests(unittest.TestCase):
 
     def test_invalid_utf8_pr_ownership_bytes_are_rejected_and_retried(self):
         m = load()
-        secret_body = b'[{"number":23,"state":"open","body":"Incident:\\xff #23"}]'
+        secret_body = b'[{"number":23,"state":"open","body":"Incident:\xff #23"}]'
         calls = []
         def runner(args, **kwargs):
             calls.append(kwargs)
