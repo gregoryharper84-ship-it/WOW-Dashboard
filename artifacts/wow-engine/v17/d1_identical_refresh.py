@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping, Sequence
 CAN_EXECUTE = False
 _PAGE_SIZE = 1000
 _MAX_PAGES = 5000
+_BATCH_SCOPE_FIELDS = ("sport", "league", "feature_schema_version", "model_family")
 
 
 class IdenticalRefreshError(RuntimeError):
@@ -166,6 +167,35 @@ def _require_governance(payload: Mapping[str, Any]) -> None:
         )
 
 
+def require_aligned_fit_inputs(rows: Sequence[Any], metadata: Sequence[Any]) -> None:
+    """Fail closed before a ledger read when fit inputs are not paired."""
+    if len(rows) != len(metadata):
+        raise IdenticalRefreshError(
+            "D1_TRAINING_ROW_INPUT_ALIGNMENT_INVALID",
+            f"training rows and metadata lengths differ: rows={len(rows)} metadata={len(metadata)}",
+        )
+
+
+def require_homogeneous_payload_scope(payloads: Sequence[Mapping[str, Any]]) -> None:
+    """Fail closed when a batch mixes sport, league, schema, or model family."""
+    if not payloads:
+        return
+    first = payloads[0]
+    scope = tuple(str(first.get(field) or "").strip() for field in _BATCH_SCOPE_FIELDS)
+    if not all(scope):
+        raise IdenticalRefreshError(
+            "D1_TRAINING_ROW_BATCH_SCOPE_MISMATCH",
+            "payload batch scope incomplete",
+        )
+    for payload in payloads[1:]:
+        current = tuple(str(payload.get(field) or "").strip() for field in _BATCH_SCOPE_FIELDS)
+        if current != scope:
+            raise IdenticalRefreshError(
+                "D1_TRAINING_ROW_BATCH_SCOPE_MISMATCH",
+                f"payload batch scope mismatch: {payload.get('official_event_id')}",
+            )
+
+
 def payloads_excluding_identical_refreshes(
     client: Any,
     payloads: Sequence[Mapping[str, Any]],
@@ -180,6 +210,7 @@ def payloads_excluding_identical_refreshes(
     """
     if not payloads:
         return []
+    require_homogeneous_payload_scope(payloads)
     first = payloads[0]
     latest = load_latest_family_rows(
         client,
@@ -219,6 +250,7 @@ def canonicalize_fit_rows_to_persisted_ledger(
     outcome_conflict_code: str,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """Bind fit provenance to the ledger version replay will read."""
+    require_aligned_fit_inputs(rows, metadata)
     latest = load_latest_family_rows(
         client, sport=sport, league=league, schema=schema, model_family=model_family,
     )

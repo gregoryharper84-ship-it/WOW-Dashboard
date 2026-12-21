@@ -22,6 +22,7 @@ from v17.d1_identical_refresh import (
     IdenticalRefreshError,
     canonicalize_fit_rows_to_persisted_ledger,
     payloads_excluding_identical_refreshes,
+    require_aligned_fit_inputs,
 )
 from v17.multiclass_candidate_lifecycle import (
     MulticlassCandidateError,
@@ -188,6 +189,10 @@ def build_training_rows(matches: list[dict[str, Any]], *, competition: str) -> t
 
 
 def _persist_rows(client: Any, competition: str, rows: list[MulticlassTrainingRow], metadata: list[dict[str, Any]]) -> None:
+    try:
+        require_aligned_fit_inputs(rows, metadata)
+    except IdenticalRefreshError as exc:
+        raise SoccerCandidateUnavailable(exc.code, str(exc)) from exc
     payloads = [{
         "sport": SPORT, "league": competition, "official_event_id": row.event_id,
         "event_start_time": row.event_start_time, "feature_as_of": row.feature_as_of,

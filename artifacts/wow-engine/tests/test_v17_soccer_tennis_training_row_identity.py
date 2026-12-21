@@ -540,3 +540,123 @@ def test_identical_refresh_matches_database_timestamp_spacing():
     second, second_meta = _soccer_row(manifest_sha="b" * 64)
     soccer._persist_rows(db, "LALIGA", [second], [second_meta])
     assert len(db.rows) == 1
+
+
+class _UnreadLedgerDB(_LedgerDB):
+    def table(self, name):
+        raise AssertionError("ledger read before input validation")
+
+
+def _soccer_payload(row, meta, *, league: str, outcome: str, manifest_sha: str) -> dict:
+    return {
+        "sport": "SOCCER",
+        "league": league,
+        "official_event_id": row.event_id,
+        "event_start_time": row.event_start_time,
+        "feature_as_of": row.feature_as_of,
+        "feature_schema_version": soccer.FEATURE_SCHEMA_VERSION,
+        "model_family": f"{soccer.MODEL_FAMILY}_{league}",
+        "features": dict(row.features),
+        "outcome_json": {"outcome": outcome},
+        "source_manifest": meta["source_manifest"],
+        "source_manifest_sha256": manifest_sha,
+        "market_features_used": False,
+        "can_execute": False,
+    }
+
+
+def test_canonicalize_rejects_more_rows_than_metadata_before_ledger_read():
+    from v17.d1_identical_refresh import IdenticalRefreshError, canonicalize_fit_rows_to_persisted_ledger
+
+    row, meta = _soccer_row(manifest_sha="a" * 64)
+    with pytest.raises(IdenticalRefreshError) as caught:
+        canonicalize_fit_rows_to_persisted_ledger(
+            _UnreadLedgerDB(), [row, row], [meta],
+            sport="SOCCER", league="LALIGA",
+            schema=soccer.FEATURE_SCHEMA_VERSION,
+            model_family=f"{soccer.MODEL_FAMILY}_LALIGA",
+            outcome_json_for_row=lambda item: {"outcome": item.outcome},
+            outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    assert caught.value.code == "D1_TRAINING_ROW_INPUT_ALIGNMENT_INVALID"
+
+
+def test_canonicalize_rejects_more_metadata_than_rows_before_ledger_read():
+    from v17.d1_identical_refresh import IdenticalRefreshError, canonicalize_fit_rows_to_persisted_ledger
+
+    row, meta = _soccer_row(manifest_sha="a" * 64)
+    with pytest.raises(IdenticalRefreshError) as caught:
+        canonicalize_fit_rows_to_persisted_ledger(
+            _UnreadLedgerDB(), [row], [meta, meta],
+            sport="SOCCER", league="LALIGA",
+            schema=soccer.FEATURE_SCHEMA_VERSION,
+            model_family=f"{soccer.MODEL_FAMILY}_LALIGA",
+            outcome_json_for_row=lambda item: {"outcome": item.outcome},
+            outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    assert caught.value.code == "D1_TRAINING_ROW_INPUT_ALIGNMENT_INVALID"
+
+
+def test_soccer_persist_rejects_row_metadata_length_mismatch_without_append():
+    row, meta = _soccer_row(manifest_sha="a" * 64)
+    for rows, metadata in (([row, row], [meta]), ([row], [meta, meta])):
+        db = _UnreadLedgerDB()
+        with pytest.raises(soccer.SoccerCandidateUnavailable) as caught:
+            soccer._persist_rows(db, "LALIGA", rows, metadata)
+        assert caught.value.code == "D1_TRAINING_ROW_INPUT_ALIGNMENT_INVALID"
+        assert db.rows == []
+
+
+def test_tennis_persist_rejects_row_metadata_length_mismatch_without_append():
+    row, meta = _tennis_row(manifest_sha="c" * 64)
+    family = "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP"
+    for rows, metadata in (([row, row], [meta]), ([row], [meta, meta])):
+        db = _UnreadLedgerDB()
+        with pytest.raises(tennis.TennisCandidateUnavailable) as caught:
+            tennis._persist_rows(db, "ATP", family, rows, metadata)
+        assert caught.value.code == "D1_TRAINING_ROW_INPUT_ALIGNMENT_INVALID"
+        assert db.rows == []
+
+
+def test_mixed_league_outcome_conflict_is_not_returned_as_pending():
+    from dataclasses import replace
+    from v17.d1_identical_refresh import IdenticalRefreshError, payloads_excluding_identical_refreshes
+
+    laliga, laliga_meta = _soccer_row(manifest_sha="a" * 64, outcome="HOME")
+    epl = replace(
+        laliga, event_id="EPL:fixture-event", outcome="AWAY", source_manifest_sha256="b" * 64,
+    )
+    epl_meta = {"source_manifest": {"source_sha256": "b" * 64, "competition": "EPL"}}
+    db = _UnreadLedgerDB()
+    with pytest.raises(IdenticalRefreshError) as caught:
+        payloads_excluding_identical_refreshes(
+            db,
+            [
+                _soccer_payload(laliga, laliga_meta, league="LALIGA", outcome="HOME", manifest_sha="a" * 64),
+                _soccer_payload(epl, epl_meta, league="EPL", outcome="AWAY", manifest_sha="b" * 64),
+            ],
+            outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    assert caught.value.code == "D1_TRAINING_ROW_BATCH_SCOPE_MISMATCH"
+    assert db.rows == []
+
+
+def test_payload_batch_rejects_sport_schema_or_family_mismatch_before_ledger_read():
+    from v17.d1_identical_refresh import IdenticalRefreshError, payloads_excluding_identical_refreshes
+
+    row, meta = _soccer_row(manifest_sha="a" * 64)
+    base = _soccer_payload(row, meta, league="LALIGA", outcome="HOME", manifest_sha="a" * 64)
+    for field, value in (
+        ("sport", "TENNIS"),
+        ("feature_schema_version", "SOCCER_OTHER_SCHEMA"),
+        ("model_family", "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL"),
+    ):
+        other = dict(base)
+        other[field] = value
+        other["official_event_id"] = "LALIGA:other-event"
+        with pytest.raises(IdenticalRefreshError) as caught:
+            payloads_excluding_identical_refreshes(
+                _UnreadLedgerDB(), [base, other],
+                outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+            )
+        assert caught.value.code == "D1_TRAINING_ROW_BATCH_SCOPE_MISMATCH"

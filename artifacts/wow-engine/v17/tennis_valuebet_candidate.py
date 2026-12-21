@@ -26,6 +26,7 @@ from v17.d1_identical_refresh import (
     IdenticalRefreshError,
     canonicalize_fit_rows_to_persisted_ledger,
     payloads_excluding_identical_refreshes,
+    require_aligned_fit_inputs,
 )
 
 CAN_EXECUTE = False
@@ -201,6 +202,10 @@ def build_training_rows(matches: list[dict[str, Any]], *, tour: str) -> tuple[li
 
 
 def _persist_rows(client: Any, tour: str, family: str, rows: list[BinaryTrainingRow], metadata: list[dict[str, Any]]) -> None:
+    try:
+        require_aligned_fit_inputs(rows, metadata)
+    except IdenticalRefreshError as exc:
+        raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
     payloads = []
     for row, meta in zip(rows, metadata):
         payloads.append({
