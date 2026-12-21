@@ -9,7 +9,9 @@ import io
 import json
 import os
 import re
-from collections.abc import Mapping
+import sys
+import time
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from zipfile import BadZipFile, ZipFile
+
+_ENGINE_ROOT = Path(__file__).resolve().parents[2] / "artifacts" / "wow-engine"
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
+
+from github_read_backoff import (  # noqa: E402
+    DEFAULT_MAX_SLEEP_SECONDS,
+    DEFAULT_TOTAL_BUDGET_SECONDS,
+    is_rate_limit_response,
+    normalize_headers,
+    retry_delay,
+)
 
 CANONICAL_REPOSITORY = "gregoryharper84-ship-it/WOW-Dashboard"
 WORKFLOW_NAME = "wow-v17-independent-qa-check"
@@ -30,11 +44,24 @@ MAX_DIFF_BYTES = 512 * 1024
 MAX_DIFF_LINES = 100_000
 MAX_REVIEW_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_ARTIFACT_INVENTORY = 2000
+# Bound transient GitHub API read retries. Non-transient HTTP failures
+# (permission, missing target, malformed request) fail closed without a retry.
+GITHUB_API_READ_MAX_ATTEMPTS = 4
+GITHUB_API_READ_MAX_SLEEP_SECONDS = DEFAULT_MAX_SLEEP_SECONDS
+GITHUB_API_READ_TOTAL_BUDGET_SECONDS = DEFAULT_TOTAL_BUDGET_SECONDS
+GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS = 1.0
+GITHUB_API_MAX_ERROR_BODY_BYTES = 8192
 # Bound prior-producer discovery: completed QA runs on protected main across a
 # conservative lookback, every attempt, then exact-name policy and source-review
 # artifact lookups. Never repo-wide inventory crawls.
-MAX_PRIOR_QA_RUNS_SCANNED = 500
+# Legacy bootstrap only. New producers publish an exact PR/head discovery index;
+# after the 6-hour cutover grace, normal discovery no longer scans global QA runs.
+MAX_PRIOR_QA_RUNS_SCANNED = 2000
 MAX_PRIOR_QA_RUN_PAGES = (MAX_PRIOR_QA_RUNS_SCANNED + 99) // 100
+SOURCE_REVIEW_INDEX_PREFIX = "wow-v17-independent-source-review-index"
+SOURCE_REVIEW_INDEX_JSON_NAME = "wow-v17-independent-source-review-index.json"
+SOURCE_REVIEW_INDEX_RETENTION = timedelta(days=1)
+SOURCE_REVIEW_INDEX_CUTOVER_GRACE = timedelta(hours=6)
 MAX_PRIOR_QA_RUN_ATTEMPTS = 10
 # A live review artifact is at most MAX_REVIEW_AGE old and the QA job timeout is
 # 15 minutes; runs can queue behind the per-PR AUTO concurrency group, so this
@@ -166,7 +193,105 @@ def _utc(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _github_get_json(*, repository: str, path: str, token: str) -> Any:
+def _github_api_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+class _TrustedArtifactRedirect(HTTPRedirectHandler):
+    """Follow only GitHub-owned artifact redirects without forwarding credentials."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl or "")
+        host = (parsed.hostname or "").lower()
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise SourceReviewError(
+                "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED"
+            ) from exc
+        allowed_host = (
+            host.endswith(".blob.core.windows.net")
+            or host == "github.com"
+            or host.endswith(".githubusercontent.com")
+        )
+        _require(
+            parsed.scheme == "https"
+            and allowed_host
+            and parsed.username is None
+            and parsed.password is None
+            and port in {None, 443},
+            "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
+        )
+        # Redirects carry a signed URL; never forward the GitHub App token,
+        # cookies, or caller-supplied host headers to the artifact host.
+        safe_headers = {
+            key: value
+            for key, value in req.headers.items()
+            if key.lower() not in {"authorization", "cookie", "host"}
+        }
+        safe_headers["User-agent"] = "wow-v17-source-review"
+        return Request(
+            newurl,
+            headers=safe_headers,
+            origin_req_host=req.origin_req_host,
+            unverifiable=True,
+        )
+
+
+def _is_transient_github_http_status(status: int) -> bool:
+    """Timeouts and server-side failures are safe to retry; other 4xx are not."""
+    return status == 408 or 500 <= status < 600
+
+
+def _github_bounded_retry_delay(
+    *,
+    attempt: int,
+    attempts: int,
+    headers: Mapping[str, str] | None,
+    rate_limited: bool,
+    max_sleep_seconds: float,
+    remaining_budget_seconds: float,
+    fallback_backoff_seconds: float,
+) -> float | None:
+    if attempt >= attempts - 1:
+        return None
+    if headers is not None:
+        delay = retry_delay(
+            headers,
+            max_sleep_seconds=float(max_sleep_seconds),
+            remaining_budget_seconds=remaining_budget_seconds,
+        )
+        if delay is not None:
+            return delay
+        has_wait_hint = (
+            "retry-after" in headers or headers.get("x-ratelimit-remaining") == "0"
+        )
+        if rate_limited or has_wait_hint:
+            return None
+    remaining = remaining_budget_seconds
+    if remaining <= 0:
+        return None
+    delay = min(
+        float(fallback_backoff_seconds) * (2 ** attempt),
+        float(max_sleep_seconds),
+        remaining,
+    )
+    return delay if delay > 0 else None
+
+
+def _github_get_json(
+    *,
+    repository: str,
+    path: str,
+    token: str,
+    max_attempts: int = GITHUB_API_READ_MAX_ATTEMPTS,
+    max_sleep_seconds: float = GITHUB_API_READ_MAX_SLEEP_SECONDS,
+    total_budget_seconds: float = GITHUB_API_READ_TOTAL_BUDGET_SECONDS,
+    fallback_backoff_seconds: float = GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS,
+    sleeper: Callable[[float], None] | None = None,
+    opener: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> Any:
     _require(repository == CANONICAL_REPOSITORY, "SOURCE_REVIEW_REPOSITORY_MISMATCH")
     request = Request(
         f"https://api.github.com/repos/{repository}{path}",
@@ -176,16 +301,76 @@ def _github_get_json(*, repository: str, path: str, token: str) -> Any:
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    try:
-        with urlopen(request, timeout=30) as response:
-            body = response.read(MAX_DIFF_BYTES * 4 + 1)
-            _require(len(body) <= MAX_DIFF_BYTES * 4, "SOURCE_REVIEW_API_RESPONSE_LIMIT_EXCEEDED")
+    sleep_fn = sleeper or _github_api_sleep
+    open_fn = opener or urlopen
+    now_fn = clock or time.time
+    attempts = max(1, min(int(max_attempts), 8))
+    started = now_fn()
+
+    def remaining_budget() -> float:
+        return float(total_budget_seconds) - (now_fn() - started)
+
+    for attempt in range(attempts):
+        try:
+            with open_fn(request, timeout=30) as response:
+                body = response.read(MAX_DIFF_BYTES * 4 + 1)
+        except HTTPError as exc:
+            headers = normalize_headers(getattr(exc, "headers", None))
+            try:
+                error_body = exc.read(GITHUB_API_MAX_ERROR_BODY_BYTES).decode("utf-8", "replace")
+            except Exception:
+                error_body = ""
+            rate_limited = is_rate_limit_response(exc.code, error_body, headers)
+            if not rate_limited and not _is_transient_github_http_status(exc.code):
+                raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=headers,
+                rate_limited=rate_limited,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+            sleep_fn(delay)
+            continue
+        except (URLError, TimeoutError, OSError) as exc:
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=None,
+                rate_limited=False,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+            sleep_fn(delay)
+            continue
+        _require(len(body) <= MAX_DIFF_BYTES * 4, "SOURCE_REVIEW_API_RESPONSE_LIMIT_EXCEEDED")
+        try:
             return json.loads(body)
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+    raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE")
 
 
-def _github_download_artifact(*, repository: str, artifact_id: int, token: str) -> bytes:
+def _github_download_artifact(
+    *,
+    repository: str,
+    artifact_id: int,
+    token: str,
+    max_attempts: int = GITHUB_API_READ_MAX_ATTEMPTS,
+    max_sleep_seconds: float = GITHUB_API_READ_MAX_SLEEP_SECONDS,
+    total_budget_seconds: float = GITHUB_API_READ_TOTAL_BUDGET_SECONDS,
+    fallback_backoff_seconds: float = GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS,
+    sleeper: Callable[[float], None] | None = None,
+    api_opener: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> bytes:
     _require(repository == CANONICAL_REPOSITORY, "SOURCE_REVIEW_REPOSITORY_MISMATCH")
     artifact_id = _positive_int(artifact_id, "SOURCE_REVIEW_ARTIFACT_ID")
     _require(bool(token), "SOURCE_REVIEW_GITHUB_TOKEN_MISSING")
@@ -197,36 +382,59 @@ def _github_download_artifact(*, repository: str, artifact_id: int, token: str) 
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    class NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
 
-    opener = build_opener(NoRedirect())
-    try:
-        with opener.open(request, timeout=30) as response:
-            body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
-    except HTTPError as exc:
-        if exc.code not in {301, 302, 303, 307, 308}:
-            raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
-        location = exc.headers.get("Location")
-        parsed = urlparse(location or "")
-        host = (parsed.hostname or "").lower()
-        allowed_host = (
-            host.endswith(".blob.core.windows.net")
-            or host == "github.com"
-            or host.endswith(".githubusercontent.com")
-        )
-        _require(parsed.scheme == "https" and allowed_host, "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED")
+    open_api = api_opener or build_opener(_TrustedArtifactRedirect()).open
+    sleep_fn = sleeper or _github_api_sleep
+    now_fn = clock or time.time
+    attempts = max(1, min(int(max_attempts), 8))
+    started = now_fn()
+
+    def remaining_budget() -> float:
+        return float(total_budget_seconds) - (now_fn() - started)
+
+    for attempt in range(attempts):
         try:
-            with urlopen(Request(location, headers={"User-Agent": "wow-v17-source-review"}), timeout=30) as response:
+            with open_api(request, timeout=30) as response:
                 body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
-        except (HTTPError, URLError, TimeoutError, OSError) as download_error:
-            raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from download_error
-    except (URLError, TimeoutError, OSError) as exc:
-        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
-    _require(len(body) <= MAX_REVIEW_ARTIFACT_BYTES, "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED")
-    return body
-
+        except HTTPError as exc:
+            headers = normalize_headers(getattr(exc, "headers", None))
+            try:
+                error_body = exc.read(GITHUB_API_MAX_ERROR_BODY_BYTES).decode("utf-8", "replace")
+            except Exception:
+                error_body = ""
+            rate_limited = is_rate_limit_response(exc.code, error_body, headers)
+            if not rate_limited and not _is_transient_github_http_status(exc.code):
+                raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=headers,
+                rate_limited=rate_limited,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
+            sleep_fn(delay)
+            continue
+        except (URLError, TimeoutError, OSError) as exc:
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=None,
+                rate_limited=False,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
+            sleep_fn(delay)
+            continue
+        _require(len(body) <= MAX_REVIEW_ARTIFACT_BYTES, "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED")
+        return body
+    raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED")
 
 def resolve_current_source_review(
     *,
@@ -1548,6 +1756,7 @@ def _exact_name_artifacts(
     name: str,
     json_fetch: Any,
     now: datetime,
+    max_age: timedelta = MAX_REVIEW_AGE,
 ) -> list[Mapping[str, Any]]:
     records: list[Mapping[str, Any]] = []
     reported_total: int | None = None
@@ -1578,13 +1787,173 @@ def _exact_name_artifacts(
              "SOURCE_REVIEW_ARTIFACT_INVENTORY_INVALID")
     live = []
     for record in records:
+        _require(record.get("name") == name, "SOURCE_REVIEW_ARTIFACT_NAME_MISMATCH")
         _require(isinstance(record.get("expired"), bool), "SOURCE_REVIEW_ARTIFACT_EXPIRY_UNKNOWN")
         if record["expired"]:
             continue
         created = _timestamp(record.get("created_at"), "SOURCE_REVIEW_ARTIFACT_CREATED_AT")
-        if created <= now < created + MAX_REVIEW_AGE:
+        _require(created <= now, "SOURCE_REVIEW_ARTIFACT_TIME_INVALID")
+        if now < created + max_age:
             live.append(record)
     return live
+
+
+
+def _trusted_qa_producer_run(
+    run: object, *, repository: str, run_id: int, attempt: int,
+) -> Mapping[str, Any]:
+    _require(isinstance(run, Mapping), "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+    _require(run.get("id") == run_id and run.get("run_attempt") == attempt,
+             "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+    _require(
+        _is_qa_workflow_run(run)
+        and run.get("event") in {"workflow_run", "workflow_dispatch"}
+        and run.get("head_branch") == "main"
+        and _repository_full_name(run.get("repository")) == repository
+        and _repository_full_name(run.get("head_repository")) == repository
+        and run.get("status") == "completed"
+        and run.get("conclusion") in {"success", "failure"},
+        "SOURCE_REVIEW_WORKFLOW_RUN_UNTRUSTED",
+    )
+    return dict(run)
+
+
+def _load_indexed_source_review_runs(
+    *,
+    repository: str,
+    pr_number: int,
+    head_sha: str,
+    identity: Mapping[str, Any],
+    json_fetch: Any,
+    artifact_fetch: Any,
+    now: datetime,
+) -> tuple[list[Mapping[str, Any]], bool, bool]:
+    """Read exact PR/head index artifacts; return semantic producers, cutover and presence.
+
+    The index is an immutable, checksummed artifact emitted by the protected QA
+    workflow. It points to the original semantic producer, even when a later QA
+    callback reuses that producer's review. Exact-name lookup is scoped to one
+    PR/head and never enumerates the repository-wide QA run history.
+    """
+    index_name = f"{SOURCE_REVIEW_INDEX_PREFIX}-{pr_number}-{head_sha}"
+    records = _exact_name_artifacts(
+        name=index_name, json_fetch=json_fetch, now=now,
+        max_age=SOURCE_REVIEW_INDEX_RETENTION,
+    )
+    if not records:
+        return [], False, False
+
+    parsed_records = [
+        (record, _timestamp(record.get("created_at"), "SOURCE_REVIEW_INDEX_CREATED_AT"))
+        for record in records
+    ]
+    active_records = [
+        (record, created) for record, created in parsed_records
+        if created > now - MAX_REVIEW_AGE
+    ]
+    cutover_candidates = [
+        (record, created) for record, created in parsed_records
+        if created <= now - SOURCE_REVIEW_INDEX_CUTOVER_GRACE
+    ]
+    selected_records = list(active_records)
+    if cutover_candidates:
+        selected_records.append(max(cutover_candidates, key=lambda item: item[1]))
+
+    expected_keys = {
+        "schema_version", "repository", "pr_number", "head_sha",
+        "evidence_identity", "index_run_id", "index_run_attempt",
+        "source_review_artifact_id", "source_review_run_id",
+        "source_review_run_attempt",
+    }
+    indexed: list[Mapping[str, Any]] = []
+    seen: dict[tuple[int, int], int | None] = {}
+    cutover_complete = False
+    cutoff = now - SOURCE_REVIEW_INDEX_CUTOVER_GRACE
+    live_cutoff = now - MAX_REVIEW_AGE
+
+    for metadata, created in selected_records:
+        _require(isinstance(metadata, Mapping), "SOURCE_REVIEW_INDEX_INVENTORY_INVALID")
+        workflow_metadata = metadata.get("workflow_run")
+        _require(isinstance(workflow_metadata, Mapping),
+                 "SOURCE_REVIEW_INDEX_PROVENANCE_INVALID")
+        index_run_id = _positive_int(
+            workflow_metadata.get("id"), "SOURCE_REVIEW_INDEX_RUN_ID",
+        )
+        artifact_id = _positive_int(metadata.get("id"), "SOURCE_REVIEW_INDEX_ARTIFACT_ID")
+        manifest, _ = _download_named_json_artifact(
+            artifact_id=artifact_id,
+            expected_name=index_name,
+            expected_json_name=SOURCE_REVIEW_INDEX_JSON_NAME,
+            expected_run_id=index_run_id,
+            json_fetch=json_fetch,
+            artifact_fetch=artifact_fetch,
+        )
+        _require(set(manifest) == expected_keys, "SOURCE_REVIEW_INDEX_SCHEMA_INVALID")
+        _require(manifest.get("schema_version") == 1, "SOURCE_REVIEW_INDEX_SCHEMA_INVALID")
+        _require(
+            manifest.get("repository") == repository
+            and manifest.get("pr_number") == pr_number
+            and manifest.get("head_sha") == head_sha,
+            "SOURCE_REVIEW_INDEX_TARGET_MISMATCH",
+        )
+        index_attempt = _positive_int(
+            manifest.get("index_run_attempt"), "SOURCE_REVIEW_INDEX_RUN_ATTEMPT"
+        )
+        _require(manifest.get("index_run_id") == index_run_id,
+                 "SOURCE_REVIEW_INDEX_PRODUCER_MISMATCH")
+        _trusted_qa_producer_run(
+            json_fetch(f"/actions/runs/{index_run_id}/attempts/{index_attempt}"),
+            repository=repository, run_id=index_run_id, attempt=index_attempt,
+        )
+        _require(
+            workflow_metadata.get("id") == index_run_id
+            and metadata.get("name") == index_name,
+            "SOURCE_REVIEW_INDEX_PROVENANCE_MISMATCH",
+        )
+        # Once the verified marker passes the configured six-hour legacy
+        # start-time margin, pre-index receipts are outside the supported
+        # discovery window; live source receipts themselves expire after 30m.
+        if created <= cutoff:
+            cutover_complete = True
+        if created <= live_cutoff:
+            continue
+
+        indexed_identity = manifest.get("evidence_identity")
+        _require(indexed_identity is None or isinstance(indexed_identity, Mapping),
+                 "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
+        source_artifact_id = manifest.get("source_review_artifact_id")
+        source_run_id = manifest.get("source_review_run_id")
+        source_attempt = manifest.get("source_review_run_attempt")
+        if source_artifact_id is None:
+            _require(source_run_id is None and source_attempt is None,
+                     "SOURCE_REVIEW_INDEX_SOURCE_POINTER_INVALID")
+            continue
+        _require(isinstance(indexed_identity, Mapping),
+                 "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
+        if indexed_identity != identity:
+            continue
+        source_artifact_id = _positive_int(
+            source_artifact_id, "SOURCE_REVIEW_INDEX_SOURCE_ARTIFACT_ID"
+        )
+        source_run_id = _positive_int(source_run_id, "SOURCE_REVIEW_INDEX_SOURCE_RUN_ID")
+        source_attempt = _positive_int(
+            source_attempt, "SOURCE_REVIEW_INDEX_SOURCE_RUN_ATTEMPT"
+        )
+        source_run = _trusted_qa_producer_run(
+            json_fetch(f"/actions/runs/{source_run_id}/attempts/{source_attempt}"),
+            repository=repository, run_id=source_run_id, attempt=source_attempt,
+        )
+        key = (source_run_id, source_attempt)
+        previous = seen.get(key)
+        if key in seen:
+            _require(previous == source_artifact_id,
+                     "SOURCE_REVIEW_INDEX_SOURCE_POINTER_CONFLICT")
+            continue
+        seen[key] = source_artifact_id
+        source_run["_indexed_source_artifact_id"] = source_artifact_id
+        indexed.append(source_run)
+
+    return indexed, cutover_complete, True
 
 
 def discover_same_evidence_source_review(
@@ -1605,14 +1974,14 @@ def discover_same_evidence_source_review(
 ) -> dict[str, Any]:
     """Bounded same-evidence prior-producer discovery before inference.
 
-    Lists completed QA workflow runs on protected main across a conservative
-    lookback (QA producers head main, never the PR head), reconciles the listing
-    against total_count or returns a typed HOLD, and traverses every attempt
-    within a fixed bound. Each candidate is bound to this PR/head by the
-    exact-name source-review artifact, then its policy receipt and artifact are
-    verified by exact name. Current QA decision producer stays distinct from the
-    semantic producer. Legacy base_ref-only receipts are never reused. An
-    incomplete, malformed or duplicated inventory is never reported as absence.
+    Prefer immutable, checksummed index artifacts scoped to this exact PR/head.
+    Each index binds the original semantic producer run/attempt and source
+    artifact; all referenced policy and review evidence is revalidated by exact
+    name. A bounded global QA-run inventory is used only to bootstrap legacy
+    receipts until a verified index marker has passed the queue grace period.
+    Current decision producer stays distinct from semantic producer. Legacy
+    base_ref-only receipts are never reused; incomplete or conflicting evidence
+    is always a typed HOLD, never an inferred absence.
     """
     identity = exact_evidence_identity(
         repository=repository,
@@ -1640,101 +2009,122 @@ def discover_same_evidence_source_review(
         ">=" + (clock - MAX_REVIEW_AGE - PRIOR_QA_RUN_START_MARGIN).strftime("%Y-%m-%dT%H:%M:%SZ"),
         safe="",
     )
+    index_discovery_used = False
+
     def _hold(reason: str) -> dict[str, Any]:
         return {
             "disposition": "hold",
             "reason": reason,
             "evidence_identity": identity,
+            "index_discovery_used": index_discovery_used,
+            "source_indexed": False,
             "matches": [],
         }
 
-    # Complete, reconciled inventory or a typed HOLD: a partial, gapped, malformed
-    # or duplicated listing can never prove that no prior review/veto exists.
-    fetched: list[Mapping[str, Any]] = []
-    total_count: int | None = None
-    for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
-        response = json_fetch(
-            f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
-            f"&status=completed&created={created_filter}"
-            f"&per_page=100&page={page}"
+    # Prefer exact PR/head discovery artifacts. The legacy global run scan is
+    # retained only during the 6-hour rollout grace, then permanently bypassed.
+    try:
+        indexed_runs, index_cutover_complete, index_discovery_used = _load_indexed_source_review_runs(
+            repository=repository,
+            pr_number=pr_number,
+            head_sha=head_sha,
+            identity=identity,
+            json_fetch=json_fetch,
+            artifact_fetch=artifact_fetch,
+            now=clock,
         )
-        if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
-            return _hold(INVENTORY_INVALID)
-        reported = response.get("total_count")
-        if not isinstance(reported, int) or isinstance(reported, bool) or reported < 0:
-            return _hold(INVENTORY_INVALID)
-        # Enforce the bound on the reported total before paginating, so an
-        # oversized listing is a typed HOLD rather than a partial crawl.
-        if reported > MAX_PRIOR_QA_RUNS_SCANNED:
-            return _hold(INVENTORY_INCOMPLETE)
-        if total_count is None:
-            total_count = reported
-        elif reported != total_count:
-            return _hold(INVENTORY_INCOMPLETE)
-        page_runs = response["workflow_runs"]
-        if not all(isinstance(row, Mapping) for row in page_runs):
-            return _hold(INVENTORY_INVALID)
-        fetched.extend(page_runs)
-        if len(fetched) >= total_count or len(page_runs) < 100:
-            break
-    if total_count is None or len(fetched) != total_count:
-        return _hold(INVENTORY_INCOMPLETE)
-    row_ids = [row.get("id") for row in fetched]
-    if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in row_ids):
-        return _hold(INVENTORY_INVALID)
-    if len(set(row_ids)) != len(row_ids):
-        return _hold(INVENTORY_DUPLICATE)
-    # A row whose identity fields cannot be parsed cannot prove it is unrelated:
-    # fail closed with a typed HOLD instead of skipping it into false absence.
-    for row in fetched:
-        if (
-            _repository_full_name(row.get("repository")) is None
-            or _repository_full_name(row.get("head_repository")) is None
-        ):
-            return _hold(INVENTORY_INVALID)
+    except SourceReviewError as exc:
+        return _hold(str(exc))
+    runs: list[Mapping[str, Any]] = list(indexed_runs)
 
-    def _is_prior_producer(candidate: Mapping[str, Any]) -> bool:
-        return bool(
-            _is_qa_workflow_run(candidate)
-            and candidate.get("event") in {"workflow_run", "workflow_dispatch"}
-            and candidate.get("head_branch") == "main"
-            and candidate.get("head_sha")
-            and _repository_full_name(candidate.get("repository")) == repository
-            and _repository_full_name(candidate.get("head_repository")) == repository
-            and candidate.get("status") == "completed"
-            and candidate.get("conclusion") in {"success", "failure"}
-        )
-
-    # Every attempt of every candidate run can own a still-live review artifact
-    # (artifact names carry the attempt), so earlier attempts are traversed too.
-    runs: list[Mapping[str, Any]] = []
-    for run in fetched:
-        run_id = run["id"]
-        latest = run.get("run_attempt")
-        if not isinstance(latest, int) or isinstance(latest, bool) or latest <= 0:
-            return _hold(INVENTORY_INVALID)
-        if current_run_id is not None and run_id == current_run_id:
-            continue
-        if latest > MAX_PRIOR_QA_RUN_ATTEMPTS:
+    if not index_cutover_complete:
+        # One-time compatibility bootstrap for source receipts created before
+        # exact PR/head indexes existed. Bound the global inventory at 2,000;
+        # once a verified index is older than the queue grace, this scan stops.
+        fetched: list[Mapping[str, Any]] = []
+        total_count: int | None = None
+        for page in range(1, MAX_PRIOR_QA_RUN_PAGES + 1):
+            response = json_fetch(
+                f"/actions/workflows/{WORKFLOW_ID}/runs?branch=main"
+                f"&status=completed&created={created_filter}"
+                f"&per_page=100&page={page}"
+            )
+            if not (isinstance(response, Mapping) and isinstance(response.get("workflow_runs"), list)):
+                return _hold(INVENTORY_INVALID)
+            reported = response.get("total_count")
+            if not isinstance(reported, int) or isinstance(reported, bool) or reported < 0:
+                return _hold(INVENTORY_INVALID)
+            if reported > MAX_PRIOR_QA_RUNS_SCANNED:
+                return _hold(INVENTORY_INCOMPLETE)
+            if total_count is None:
+                total_count = reported
+            elif reported != total_count:
+                return _hold(INVENTORY_INCOMPLETE)
+            page_runs = response["workflow_runs"]
+            if not all(isinstance(row, Mapping) for row in page_runs):
+                return _hold(INVENTORY_INVALID)
+            fetched.extend(page_runs)
+            if len(fetched) >= total_count or len(page_runs) < 100:
+                break
+        if total_count is None or len(fetched) != total_count:
             return _hold(INVENTORY_INCOMPLETE)
-        for number in range(1, latest + 1):
-            if number == latest:
-                attempt_run: Any = run
-            else:
-                attempt_run = json_fetch(f"/actions/runs/{run_id}/attempts/{number}")
-                if not (
-                    isinstance(attempt_run, Mapping)
-                    and attempt_run.get("id") == run_id
-                    and attempt_run.get("run_attempt") == number
-                ):
-                    return _hold(INVENTORY_INVALID)
-                if (
-                    _repository_full_name(attempt_run.get("repository")) is None
-                    or _repository_full_name(attempt_run.get("head_repository")) is None
-                ):
-                    return _hold(INVENTORY_INVALID)
-            if _is_prior_producer(attempt_run):
-                runs.append(attempt_run)
+        row_ids = [row.get("id") for row in fetched]
+        if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in row_ids):
+            return _hold(INVENTORY_INVALID)
+        if len(set(row_ids)) != len(row_ids):
+            return _hold(INVENTORY_DUPLICATE)
+        for row in fetched:
+            if (
+                _repository_full_name(row.get("repository")) is None
+                or _repository_full_name(row.get("head_repository")) is None
+            ):
+                return _hold(INVENTORY_INVALID)
+
+        def _is_prior_producer(candidate: Mapping[str, Any]) -> bool:
+            return bool(
+                _is_qa_workflow_run(candidate)
+                and candidate.get("event") in {"workflow_run", "workflow_dispatch"}
+                and candidate.get("head_branch") == "main"
+                and candidate.get("head_sha")
+                and _repository_full_name(candidate.get("repository")) == repository
+                and _repository_full_name(candidate.get("head_repository")) == repository
+                and candidate.get("status") == "completed"
+                and candidate.get("conclusion") in {"success", "failure"}
+            )
+
+        seen_run_attempts = {
+            (candidate.get("id"), candidate.get("run_attempt")) for candidate in runs
+        }
+        for run in fetched:
+            run_id = run["id"]
+            latest = run.get("run_attempt")
+            if not isinstance(latest, int) or isinstance(latest, bool) or latest <= 0:
+                return _hold(INVENTORY_INVALID)
+            if current_run_id is not None and run_id == current_run_id:
+                continue
+            if latest > MAX_PRIOR_QA_RUN_ATTEMPTS:
+                return _hold(INVENTORY_INCOMPLETE)
+            for number in range(1, latest + 1):
+                if number == latest:
+                    attempt_run: Any = run
+                else:
+                    attempt_run = json_fetch(f"/actions/runs/{run_id}/attempts/{number}")
+                    if not (
+                        isinstance(attempt_run, Mapping)
+                        and attempt_run.get("id") == run_id
+                        and attempt_run.get("run_attempt") == number
+                    ):
+                        return _hold(INVENTORY_INVALID)
+                    if (
+                        _repository_full_name(attempt_run.get("repository")) is None
+                        or _repository_full_name(attempt_run.get("head_repository")) is None
+                    ):
+                        return _hold(INVENTORY_INVALID)
+                if _is_prior_producer(attempt_run):
+                    key = (attempt_run["id"], attempt_run["run_attempt"])
+                    if key not in seen_run_attempts:
+                        runs.append(attempt_run)
+                        seen_run_attempts.add(key)
 
     verified: list[dict[str, Any]] = []
     hold_reason: str | None = None
@@ -1757,6 +2147,10 @@ def discover_same_evidence_source_review(
             break
         source_meta = source_matches[0]
         source_artifact_id = _positive_int(source_meta.get("id"), "SOURCE_REVIEW_ARTIFACT_ID")
+        indexed_source_id = run.get("_indexed_source_artifact_id")
+        if indexed_source_id is not None and source_artifact_id != indexed_source_id:
+            hold_reason = "SOURCE_REVIEW_INDEX_SOURCE_POINTER_MISMATCH"
+            break
         policy_name = f"wow-v17-qa-policy-{run_id}-{attempt}"
         try:
             policy_matches = _exact_name_artifacts(name=policy_name, json_fetch=json_fetch, now=clock)
@@ -1871,6 +2265,8 @@ def discover_same_evidence_source_review(
             "disposition": "absent",
             "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
             "evidence_identity": identity,
+            "index_discovery_used": index_discovery_used,
+            "source_indexed": False,
             "matches": [],
         }
     decisions = {item["decision"] for item in verified}
@@ -1879,6 +2275,8 @@ def discover_same_evidence_source_review(
             "disposition": "hold",
             "reason": "SOURCE_REVIEW_ARTIFACT_CONFLICT",
             "evidence_identity": identity,
+            "index_discovery_used": index_discovery_used,
+            "source_indexed": False,
             "matches": [
                 {
                     "artifact_id": item["artifact_id"],
@@ -1903,6 +2301,8 @@ def discover_same_evidence_source_review(
         "disposition": "reuse",
         "reason": "SOURCE_REVIEW_RECEIPT_REUSED",
         "evidence_identity": identity,
+        "index_discovery_used": index_discovery_used,
+        "source_indexed": chosen["run"].get("_indexed_source_artifact_id") == chosen["artifact_id"],
         "artifact_id": chosen["artifact_id"],
         "artifact": chosen["artifact"],
         "run": chosen["run"],
@@ -2032,6 +2432,8 @@ def main(argv: list[str] | None = None) -> int:
                 "artifact_id": discovered.get("artifact_id"),
                 "semantic_producer": discovered.get("semantic_producer"),
                 "matches": discovered.get("matches") or [],
+                "index_discovery_used": discovered.get("index_discovery_used", False),
+                "source_indexed": discovered.get("source_indexed", False),
                 "can_execute": False,
             }
             (args.output / "reuse-summary.json").write_text(
@@ -2047,7 +2449,16 @@ def main(argv: list[str] | None = None) -> int:
                     json.dumps(discovered["policy"], indent=2, sort_keys=True) + "\n",
                     encoding="utf-8",
                 )
-            print(json.dumps(summary, sort_keys=True))
+            # Keep semantic producer run/artifact identifiers in the
+            # local summary file only. Console output is deliberately limited
+            # to the fields the workflow consumes and safe diagnostic status.
+            console_summary = {
+                "disposition": summary.get("disposition"),
+                "reason": summary.get("reason"),
+                "index_discovery_used": summary.get("index_discovery_used", False),
+                "source_indexed": summary.get("source_indexed", False),
+            }
+            print(json.dumps(console_summary, sort_keys=True))
             if discovered.get("disposition") == "hold":
                 return 1
             return 0
