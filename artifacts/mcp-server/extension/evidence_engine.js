@@ -57,7 +57,7 @@ function evaluateCandidate(i={}){
  if(i.event_started===true||['LIVE','STARTED'].includes(event)||(validTimestamp(i.event_start_utc)&&Date.parse(i.event_start_utc)<=now)){blockers.push('Event no longer pregame.');return finish('EVENT_STARTED');}
  if(i.locked_free_preview===true)blockers.push('Locked or unavailable visible evidence; no paywall bypass.');
  if(i.hold_reason)blockers.push(t(i.hold_reason).slice(0,300));
- if(!present(i.player)||!['NBA','NFL'].includes(league)||!present(stat)||!threshold||line!==threshold.line)blockers.push('Exact player, league, market, raw threshold and direction unresolved.');
+ if(!present(i.player)||!['NBA','NFL','WNBA','MLB'].includes(league)||!present(stat)||!threshold||line!==threshold.line)blockers.push('Exact player, league, market, raw threshold and direction unresolved.');
  if(!observed||!target||observed!==target)blockers.push('Observed platform '+(observed||'UNKNOWN')+' does not verify target '+(target||'UNKNOWN')+'.');
  if(i.offer_verified!==true||!result.available_directions.includes(side))blockers.push('Exact visible offer/direction not bound to the captured player and market.');
  if(!result.period||!result.offer_type)blockers.push('Exact visible period or offer type unresolved; no default assumed.');
