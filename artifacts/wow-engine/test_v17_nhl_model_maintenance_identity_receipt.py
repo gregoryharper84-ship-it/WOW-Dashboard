@@ -420,3 +420,81 @@ def test_submitted_identity_rejects_source_review_pass_before_persistence(monkey
     assert result["code"] == "NHL_CANDIDATE_PERSISTENCE_FAILED"
     assert result["can_execute"] is False
     assert db.rows == {}
+
+
+@pytest.mark.parametrize(
+    "where,bad_sha",
+    [
+        ("submitted", ""),
+        ("submitted", "   "),
+        ("submitted", "abc123"),
+        ("submitted", "z" * 40),
+        ("submitted", "a" * 65),
+        ("stored", ""),
+        ("stored", "   "),
+        ("stored", "abc123"),
+        ("stored", "z" * 40),
+        ("stored", "a" * 65),
+    ],
+)
+def test_identity_receipt_rejects_blank_or_malformed_training_code_sha(
+    monkeypatch, where, bad_sha
+):
+    package = fake_package()
+    db = FakeDB()
+    persistence_called = False
+
+    if where == "submitted":
+        package["candidate"]["training_code_sha"] = bad_sha
+
+        def forbid_persistence(db, package):
+            nonlocal persistence_called
+            persistence_called = True
+            raise AssertionError("persistence must not run for invalid training_code_sha")
+
+        monkeypatch.setattr(
+            maintenance, "persist_candidate_package_bulk", forbid_persistence
+        )
+    else:
+        def persist_with_bad_stored_sha(db, package):
+            nonlocal persistence_called
+            persistence_called = True
+            db.table("wow_d1_candidate_artifacts").insert({
+                "candidate_id": "candidate-1",
+                "model_artifact_version": "nhl-v1",
+                "sport": "NHL",
+                "league": "NHL",
+                "market_family": "OUTRIGHT_WINNER",
+                "model_family": package["candidate"]["model_family"],
+                "training_dataset_hash": package["candidate"]["training_dataset_hash"],
+                "artifact_checksum": package["candidate"]["artifact_checksum"],
+                "training_code_sha": bad_sha,
+                "source_policy_id": package["candidate"]["source_policy_id"],
+                "source_review_status": "REQUIRED",
+                "lifecycle_state": "CANDIDATE",
+            }).execute()
+            return {
+                "status": "D1_CANDIDATE_PACKAGE_PERSISTED",
+                "candidate": {
+                    "status": "CANDIDATE_REGISTERED",
+                    "candidate_id": "candidate-1",
+                    "model_artifact_version": "nhl-v1",
+                    "lifecycle_state": "CANDIDATE",
+                },
+            }
+
+        monkeypatch.setattr(
+            maintenance, "persist_candidate_package_bulk", persist_with_bad_stored_sha
+        )
+
+    monkeypatch.setattr(maintenance, "build_candidate", lambda years, **kwargs: package)
+    result = maintenance.run_nhl_model_maintenance(
+        db, start_years=(2021,), training_code_sha="f" * 40
+    )
+
+    assert result["status"] == "BLOCKED"
+    assert result["code"] == "NHL_CANDIDATE_PERSISTENCE_FAILED"
+    assert result["blocked_stage"] == "CANDIDATE_PERSISTENCE"
+    assert "candidate_identity_receipt" not in result
+    assert result["can_execute"] is False
+    assert persistence_called is (where == "stored")
