@@ -1,12 +1,15 @@
 """Point-in-time and parity checks for the NBA team-strength families (#1950)."""
 from dataclasses import replace
 from datetime import date, timedelta
+from pathlib import Path
 import random
 
 import numpy as np
 import pytest
 
 from basketball_team_event_specialist import FEATURE_NAMES, TrainingGame
+import nba_season_isolated_features as frozen_design
+import nba_team_strength_features as strength
 from nba_season_isolated_features import build_season_isolated_features
 from nba_team_strength_features import (
     FAMILIES, RecencyRule, build_strength_rows, can_execute, feature_names, possessions, ridge_ratings,
@@ -105,3 +108,18 @@ def test_missing_box_score_is_an_error_not_an_imputation():
         build_strength_rows(games, RULE, box)
     assert possessions({"fga": 85, "fta": 20, "oreb": 10, "tov": 13}) == pytest.approx(96.8)
     assert can_execute is False
+
+
+def test_constants_match_the_frozen_challenger():
+    assert strength.K_SHRINK == frozen_design.K_SHRINK
+    assert strength.REST_CAP_DAYS == frozen_design.REST_CAP_DAYS
+
+
+def test_only_the_offline_replay_imports_this_module():
+    root = Path(strength.__file__).resolve().parent
+    importers = {
+        p.relative_to(root).as_posix() for p in root.rglob("*.py")
+        if not p.name.startswith("test_") and p.name != "nba_team_strength_features.py"
+        and "nba_team_strength_features" in p.read_text(encoding="utf-8", errors="ignore")
+    }
+    assert importers == {"scripts/nba_team_strength_ablation_replay.py"}

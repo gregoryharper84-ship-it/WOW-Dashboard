@@ -25,6 +25,19 @@ Stage test  2025-26, 1,230 games, scored once. CANDIDATE = BASE + chosen familie
         each family alone; calibration methods. Reported, not decided on.
 Check   2026-27 to date. NOT untouched: earlier work compared BASE with the
         incumbent on most of these games. It can contradict a result, not make one.
+
+ADDED AFTER THE TEST RUN (post hoc, not part of the protocol)
+-------------------------------------------------------------
+`--stage crosscheck` runs the exact production fit path (train_specialist and its
+untouched holdout) twice, swapping only the feature builder. The production arm
+must reproduce the holdout Brier stored with the live W3STD artifacts.
+
+Inputs  --games: CSV with header game_id,season,game_date,home,away,hs,as,tip,created
+        from `select game_id, season, game_date, home_team_id, away_team_id,
+        home_score, away_score, ... from wow_nba_training_games where settled
+        order by game_date, game_id` (2026-12-21 16:24Z, 9,343 games).
+        --box-dir: team_box_{2024..2027}.csv from the SportsDataverse release
+        espn_nba_team_boxscores. Hashes of both are in the reports.
 """
 from __future__ import annotations
 
@@ -277,18 +290,43 @@ def stage_test(rp: Replay, frozen: dict) -> dict:
     return report
 
 
+def stage_crosscheck(rp: Replay) -> dict:
+    from basketball_specialist_pipeline import disjoint_calibration_and_holdout
+    from basketball_team_event_specialist import FeatureRow, train_specialist
+
+    seasons = NBA_STD_LAST3_SEASONS.seasons
+    window = [g for g in rp.games if g.season in seasons]
+    isolated = [FeatureRow(r.game_id, "NBA", r.game_date, 0, 0, r.base, r.outcome)
+                for r in rp.strength(RECENCY_GRID[0]) if r.season in seasons]
+    arms, picks = {}, {}
+    for name, rows in (("production_w3std", build_pregame_features(window, "NBA")), ("season_isolated", isolated)):
+        model = train_specialist(rows, "NBA", model_artifact_version="CROSSCHECK")
+        _, holdout = disjoint_calibration_and_holdout(rows, model)
+        picks[name] = {r.game_id: model.raw_probability(r.values) for r in holdout}
+        arms[name] = {"train_rows": model.training_row_count, "holdout_rows": model.holdout_row_count,
+                      "holdout_brier": model.holdout_brier}
+    ids = rp.part(TEST, *picks.values())
+    p, y = rp.arrays(ids, picks["season_isolated"])
+    q = rp.arrays(ids, picks["production_w3std"])[0]
+    return {"post_hoc": True, "arms": arms,
+            "shared_holdout": {"games": len(ids), "production_w3std": metrics(q, y), "season_isolated": metrics(p, y),
+                               "isolated_minus_production": paired(p, q, y, [rp.info[i][0] for i in ids])}}
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--games", type=Path, required=True)
     ap.add_argument("--box-dir", type=Path, required=True)
-    ap.add_argument("--stage", choices=("dev", "test"), required=True)
-    ap.add_argument("--frozen", type=Path, required=True, help="dev output; read by the test stage")
+    ap.add_argument("--stage", choices=("dev", "test", "crosscheck"), required=True)
+    ap.add_argument("--frozen", type=Path, help="dev output; read by the test stage")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
     rp = Replay(args.games, args.box_dir)
     inputs = {p.name: sha(p) for p in [args.games, *sorted(args.box_dir.glob("team_box_*.csv"))]}
     if args.stage == "dev":
         body, out = {**stage_dev(rp), "inputs_sha256": inputs, "can_execute": False}, args.frozen
+    elif args.stage == "crosscheck":
+        body, out = {**stage_crosscheck(rp), "inputs_sha256": inputs, "can_execute": False}, args.out
     else:
         frozen = json.loads(args.frozen.read_text())
         if frozen["inputs_sha256"] != inputs:

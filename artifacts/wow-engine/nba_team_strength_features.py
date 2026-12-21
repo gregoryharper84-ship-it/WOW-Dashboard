@@ -28,11 +28,14 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 
 from basketball_team_event_specialist import FEATURE_NAMES, TrainingGame
-from nba_season_isolated_features import K_SHRINK, REST_CAP_DAYS
 
 can_execute: bool = False
 
 FEATURE_SCHEMA_VERSION = "NBA_TEAM_STRENGTH_FAMILIES_V1"
+# Same constants as the frozen challenger. Not imported from it, because that
+# module's importers are an exact allow-list; the tests pin them equal.
+K_SHRINK = 10.0
+REST_CAP_DAYS = 7
 # Equivalent prior games in the ridge rating; equal to K_SHRINK so that OPP
 # differs from the base by the opponent adjustment alone.
 RIDGE_PRIOR_GAMES = K_SHRINK
