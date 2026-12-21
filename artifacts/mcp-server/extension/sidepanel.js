@@ -752,7 +752,7 @@ function renderNativeScan(scan){
  if(scan.held?.length)lines.push('','NATIVE HOLDS',...scan.held.slice(0,30).map(h=>(h.sport||'UNKNOWN')+': '+h.reason));
  lines.push('','TOP CANDIDATES');
  for(const x of rows.slice(0,20))lines.push((x.wow?.probability*100).toFixed(1)+'% · '+x.league+' · '+x.player+' · '+x.stat_type+' '+x.direction+' '+x.raw_line+' · '+(x.pmEvidenceVerdict||'PM_PENDING')+(x.holdReason?' · '+x.holdReason:''));
- return lines.join('\\n');
+ return lines.join('\n');
 }
 $('btnOneClickScan').addEventListener('click',async()=>{
  const out=$('oneClickResults'),st=$('oneClickStatus'),button=$('btnOneClickScan');
@@ -763,7 +763,7 @@ $('btnOneClickScan').addEventListener('click',async()=>{
   let token=await window.WowOwnerSession.getToken(session);
   const run=()=>window.WowScanClient.run({store:chrome.storage.local,token,progress:status=>{st.textContent='WOW scan: '+String(status||'RUNNING');}});
   let scan;try{scan=await run();}catch(e){if(e?.message!=='WOW_SCAN_HTTP_401')throw e;await session.store.remove(window.WowOwnerSession.KEY);token=await window.WowOwnerSession.getToken(session);scan=await run();}
-  if(scan.pending===true){const mins=Math.floor((scan.elapsed_ms||0)/60000),secs=Math.floor(((scan.elapsed_ms||0)%60000)/1000);st.textContent='SCAN STILL RUNNING · '+mins+'m '+secs+'s';out.textContent='The existing WOW scan is still processing. Click Scan All Sports again to resume this same scan; no duplicate scan will be submitted.\\nScan ID: '+scan.scan_id+'\\nNo picks published yet.';return;}
+  if(scan.pending===true){const mins=Math.floor((scan.elapsed_ms||0)/60000),secs=Math.floor(((scan.elapsed_ms||0)%60000)/1000);st.textContent='SCAN STILL RUNNING · '+mins+'m '+secs+'s';out.textContent='The existing WOW scan is still processing. Click Scan All Sports again to resume this same scan; no duplicate scan will be submitted.\nScan ID: '+scan.scan_id+'\nNo picks published yet.';return;}
   if(!Array.isArray(scan.candidates))throw Error('NATIVE_CANDIDATE_LIST_MISSING');
   candidateQueue=scan.candidates.map(wowCandidateToQueue).sort((a,b)=>(b.wow.probability||0)-(a.wow.probability||0));
   wowSlips=Array.isArray(scan.slips)?scan.slips:[];
