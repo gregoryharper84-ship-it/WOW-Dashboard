@@ -47,12 +47,16 @@ def _wilson_interval(successes: int, trials: int, z: float = 1.959963984540054) 
 
 
 def _eligible_history(
-    rows: Iterable[Mapping[str, Any]], *, market: str, period: str
+    rows: Iterable[Mapping[str, Any]], *, player_id: str, league: str, market: str, period: str
 ) -> list[dict[str, Any]]:
     eligible: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in rows:
         if not isinstance(row, Mapping) or row.get("completed") is not True or row.get("official_result_verified") is not True:
+            continue
+        if str(row.get("player_id") or "").strip().casefold() != player_id.strip().casefold():
+            continue
+        if str(row.get("league") or "").strip().casefold() != league.strip().casefold():
             continue
         if str(row.get("market") or "").strip().casefold() != market.strip().casefold():
             continue
@@ -69,7 +73,7 @@ def _eligible_history(
 
 
 def summarize_distribution(
-    rows: Iterable[Mapping[str, Any]], *, market: str, period: str, line: Any,
+    rows: Iterable[Mapping[str, Any]], *, player_id: str, league: str, market: str, period: str, line: Any,
     direction: str, tie_rule: str = "UNKNOWN",
 ) -> dict[str, Any]:
     """Summarize verified comparable games against today's exact threshold.
@@ -79,9 +83,9 @@ def summarize_distribution(
     """
     threshold = _finite_number(line)
     side = str(direction or "").strip().upper()
-    if threshold is None or side not in {"MORE", "LESS"} or not market.strip() or not period.strip():
+    if threshold is None or side not in {"MORE", "LESS"} or not player_id.strip() or not league.strip() or not market.strip() or not period.strip():
         return {"state": "HELD", "reason": "EXACT_MARKET_PERIOD_LINE_OR_SIDE_INVALID", "can_execute": False}
-    history = _eligible_history(rows, market=market, period=period)
+    history = _eligible_history(rows, player_id=player_id, league=league, market=market, period=period)
     if not history:
         return {"state": "HELD", "reason": "NO_VERIFIED_COMPARABLE_HISTORY", "can_execute": False}
 
@@ -120,6 +124,8 @@ def summarize_distribution(
     output = {name: summarize(history[:size]) for name, size in _WINDOWS}
     output["SEASON"] = summarize(history)
     output["state"] = "DESCRIPTIVE_RESEARCH"
+    output["player_id"] = player_id
+    output["league"] = league
     output["market"] = market
     output["period"] = period
     output["exact_line"] = threshold
@@ -166,13 +172,13 @@ def analyze_opportunity_stability(
 
 
 def exact_line_sensitivity(
-    rows: Iterable[Mapping[str, Any]], *, market: str, period: str,
+    rows: Iterable[Mapping[str, Any]], *, player_id: str, league: str, market: str, period: str,
     current_line: Any, direction: str, tick: Any, tie_rule: str = "UNKNOWN",
 ) -> dict[str, Any]:
     """Show descriptive hit-rate sensitivity at adjacent thresholds; no interpolation."""
     line, step = _finite_number(current_line), _finite_number(tick)
     side = str(direction or "").strip().upper()
-    if line is None or step is None or step <= 0 or side not in {"MORE", "LESS"}:
+    if line is None or step is None or step <= 0 or side not in {"MORE", "LESS"} or not player_id.strip() or not league.strip():
         return {"state": "HELD", "reason": "LINE_SENSITIVITY_INPUT_INVALID", "can_execute": False}
     raw_rows = list(rows)
     levels = [line - step, line, line + step]
@@ -183,7 +189,7 @@ def exact_line_sensitivity(
         "direction": side,
         "tick": step,
         "levels": {
-            str(level): summarize_distribution(raw_rows, market=market, period=period, line=level, direction=side, tie_rule=tie_rule)
+            str(level): summarize_distribution(raw_rows, player_id=player_id, league=league, market=market, period=period, line=level, direction=side, tie_rule=tie_rule)
             for level in levels
         },
         "not_a_probability": True,
