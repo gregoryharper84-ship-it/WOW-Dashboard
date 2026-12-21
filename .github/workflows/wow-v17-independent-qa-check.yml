@@ -697,7 +697,7 @@ jobs:
           (steps.source_review_artifact.outputs.artifact-id != '' ||
            (steps.reuse.outputs.artifact_id != '' && steps.reuse.outputs.source_indexed != 'true') ||
            steps.reuse.outputs.index_discovery_used != 'true')
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
         shell: bash
         env:
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
@@ -763,7 +763,7 @@ jobs:
       - name: Upload exact-head source-review discovery index
         id: source_review_index_artifact
         if: always() && steps.source_review_index.outcome == 'success'
-        continue-on-error: ${{ github.event_name == 'workflow_run' }}
+        continue-on-error: ${{ steps.policy.outputs.advisory_review == 'true' || github.event_name == 'workflow_run' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wow-v17-independent-source-review-index-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}
