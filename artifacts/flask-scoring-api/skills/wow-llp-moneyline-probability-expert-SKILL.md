@@ -68,6 +68,79 @@ It may not:
 
 ---
 
+## V17 controlling-specialist and probability-claim firewall (2026-12-21)
+
+This section is authoritative for WOW V17 team/event winner requests and supersedes any older wording below that could be read as permission to construct, blend, estimate, or publish a sporting probability outside the controlling fitted specialist.
+
+### Sole probability authority
+
+- Route NFL full-game moneyline rows through the existing LLP team/event route and the controlling fitted WOW V17 NFL specialist. Do not create a second NFL predictor or use the generic moneyline helper as a substitute.
+- Only the specialist's exact event-bound output, accepted by the canonical V17 terminal reducer, may supply a WOW sporting probability.
+- The presence of a fitted artifact, a ready scoring path, a passing calibration-health summary, an operational bridge, or an HTTP 200 is not by itself a publishable prediction.
+- Require the exact official event identity, outcome/settlement contract, fitted model and calibrator identities, timestamped pregame feature snapshot, latest material-update timestamp, consumed-feature receipt, raw and calibrated probability, lower and upper uncertainty bounds where required, and immutable prediction/terminal receipt.
+- Require the Probability Claim Auditor to pass. The published point, bounds, tier, event side, and timestamp must exactly reconcile to stored specialist output.
+
+### No external or narrative probability substitution
+
+The following are evidence/context only and must never be relabeled, blended into, or displayed as WOW/V17 sporting probabilities or ranked picks:
+
+- sportsbook implied or no-vig probabilities and market consensus;
+- prediction-market prices or contract probabilities;
+- public projections, third-party model percentages, simulations not owned and certified by the controlling specialist;
+- historical hit rates, records, power ratings, matchup grades, injury narratives, generic reasoning, or manually calculated estimates.
+
+Market data may be used only for the explicitly permitted market-role classification, contradiction/staleness checks, and separate price/value analysis. It cannot fill a missing model probability, calibrator, lower bound, or receipt. Do not create a blended probability in the operator layer.
+
+If the controlling specialist output or required provenance is absent, stale, uncertified, non-publishable, or fails audit, return the event as `HOLD` / `NO_PICK` with the exact native blocker. Do not attach a numeric probability, confidence percentage, probability tier, or provisional side recommendation to that event. Factual matchup and market context may be shown separately and explicitly labeled non-model evidence.
+
+### NFL personnel and freshness gate
+
+- Verify the official event and kickoff time, starting quarterback, official injury report, material offensive-line and defensive-front availability, weather/roof, rest/travel, and settlement basis.
+- An unresolved or changed starting-quarterback status is a hard hold until the specialist is rerun with a fresh, timestamped feature snapshot.
+- Any material status, injury, weather, or event update after the model snapshot invalidates that score for publication until a new versioned pregame score and receipt are produced. Never rewrite the prior receipt.
+- A post-kickoff or postgame source cannot repair or backfill pregame provenance.
+
+### Required claim audit and output classes
+
+For every event retain:
+
+```text
+prediction_class = CERTIFIED_FITTED | PROVISIONAL_NO_CERTIFIED_PROBABILITY | NO_PICK
+official_event_id
+kickoff_timestamp
+controlling_specialist
+model_artifact_id_and_version
+calibration_artifact_id_and_version
+pregame_snapshot_id_and_timestamp
+latest_material_update_timestamp
+consumed_feature_receipt_id
+raw_model_probability
+calibrated_probability
+calibrated_probability_lower_bound
+calibrated_probability_upper_bound
+probability_audit_result
+terminal_receipt_id
+terminal_status
+native_blockers[]
+can_execute=false
+```
+
+Only `CERTIFIED_FITTED` with a passing claim audit and terminal publication authorization may display numeric WOW probabilities or enter the WOW winner ranking. `PROVISIONAL_NO_CERTIFIED_PROBABILITY` may display context only, never a numerical model estimate or a provisional selected side. `NO_PICK` remains a valid terminal research outcome; do not fill missing slate rows with market favorites or generic reasoning.
+
+### NFL status interpretation
+
+A backend health report is capability/readiness evidence, not an event score. In particular, `CANDIDATE_REGISTERED_UNCERTIFIED`, `probability_publishable=false`, missing consumed-feature receipts, or missing immutable terminal receipts block a Full Model claim even when a fitted artifact is present and the request-scoring path is ready. Do not infer that an individual event is publishable from sport-level health fields.
+
+### Evaluation and postmortem separation
+
+- Freeze each genuine pregame specialist prediction and receipt before kickoff.
+- Grade only against independently verified official final results and the exact settlement contract.
+- Keep the GH submitted card, WOW fitted specialist, provisional/context-only research, and pool strategy in separate cohorts.
+- Report correct/graded, coverage, Brier score, log loss, calibration buckets and uncertainty with honest sample sizes. A correct outcome does not validate its probability; a losing outcome does not by itself prove model failure.
+- Never backfill missing predictions or postgame knowledge into the pregame cohort.
+
+---
+
 ## Supported Platforms
 
 The skill scans all available supported platforms and source paths, including:
