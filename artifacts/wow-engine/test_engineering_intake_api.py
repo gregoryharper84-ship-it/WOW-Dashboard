@@ -19,6 +19,14 @@ def load():
     return mod
 
 
+def load_selector():
+    path = SRC.with_name('engineering_24x7_selector.py')
+    spec = importlib.util.spec_from_file_location('engineering_24x7_selector', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def row(i):
     return {'number': i, 'state': 'open', 'body': None, 'labels': []}
 
@@ -70,6 +78,7 @@ class IntakeTests(unittest.TestCase):
 
     def test_incomplete_worker_evidence_cannot_reach_duplicate_dispatch(self):
         m = load()
+        selector = load_selector()
         with tempfile.TemporaryDirectory() as d:
             dest = Path(d) / 'runs.json'
             dest.write_text('[{"sentinel":true}]')
