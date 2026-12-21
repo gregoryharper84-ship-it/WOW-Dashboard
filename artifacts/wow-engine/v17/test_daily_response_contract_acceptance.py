@@ -105,6 +105,8 @@ class _Query:
     def eq(self, *_):
         return self
 
+    def gte(self, *_args, **_kwargs): return self
+    def lt(self, *_args, **_kwargs): return self
     def order(self, *_, **__):
         return self
 
