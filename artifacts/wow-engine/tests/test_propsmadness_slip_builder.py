@@ -96,3 +96,30 @@ def test_malformed_candidate_rows_and_invalid_first_duplicate_are_held():
     assert any("DUPLICATE_CANDIDATE_ID" in item["reasons"] for item in result["held"])
     assert all(leg["candidate_id"] != "c77" for slip in result["slips"] for leg in slip["legs"])
     assert result["can_execute"] is False
+
+
+def test_optimizer_removal_is_not_probability_mutation(monkeypatch):
+    from types import SimpleNamespace
+    import v17.propsmadness_slip_builder as builder
+
+    def shrink(cards, alternatives):
+        card = cards[0]
+        retained = card["legs"][:2]
+        return SimpleNamespace(
+            cards=[{**card, "legs": retained, "portfolio_governance": {
+                "portfolio_qualified": True, "blockers": [],
+                "joint_probability_status": "NOT_COMPUTED",
+            }}],
+            removals=[{"card_id": card["card_id"], "candidate_id": card["legs"][2]["candidate_id"],
+                       "reason": "EXPOSURE_FAMILY_LIMIT"}],
+            replacements=[],
+            probability_fields_mutated=False,
+        )
+    monkeypatch.setattr(builder, "optimize_portfolio", shrink)
+    result = builder.build_model_slip_proposals(
+        [candidate(1), candidate(2), candidate(3)], run_id="run-shrink", max_cards=1, max_legs=3)
+    assert result["status"] == "COMPLETE"
+    assert result["probability_fields_unchanged"] is True
+    assert result["slips"][0]["status"] == "MODEL_PROPOSED_PM_PENDING"
+    assert len(result["slips"][0]["legs"]) == 2
+    assert result["slips"][0]["optimizer_removals"][0]["reason"] == "EXPOSURE_FAMILY_LIMIT"
