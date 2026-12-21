@@ -143,6 +143,6 @@ test('one-click progress consumes the scan client status string and native summa
 });
 
 test('extension header identifies the shipped manifest version',()=>{
- assert.match(html,/WOW-First\)"/);
- assert.match(html,/V3\.3\.3/);
+ assert.match(html,/PropsMadness Research V3\.3\.3 WOW-First/);
+ assert.doesNotMatch(html,/V3\.3\.2/);
 });
