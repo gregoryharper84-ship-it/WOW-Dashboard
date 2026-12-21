@@ -310,8 +310,10 @@ def test_new_w3std_artifact_links_to_the_window_it_was_fitted_on(monkeypatch):
     assert loaded_sample["home_games_prior"] == window_sample["home_games_prior"]
     assert loaded_sample["feature_payload"] == window_sample["feature_payload"]
 
+    # Persist-time binding may already have written the two immutable columns.
+    # A retry must stay idempotent and must not rewrite the existing sentinel.
     receipt = persist_candidate_corpus_binding(db, version)
-    assert receipt["status"] == "BINDING_PERSISTED", receipt
+    assert receipt["status"] in {"BINDING_PERSISTED", "BINDING_ALREADY_PERSISTED"}, receipt
     surfaced = build_candidate_binding_payload(db, version)
     assert surfaced["status"] == "BINDING_COMPLETE", surfaced["blockers"]
     binding = surfaced["binding"]
