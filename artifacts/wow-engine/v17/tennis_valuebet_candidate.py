@@ -22,6 +22,7 @@ import requests
 
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
 from v17.d1_candidate_dedupe import register_candidate_row
+from v17.d1_identical_refresh import IdenticalRefreshError, payloads_excluding_identical_refreshes
 
 CAN_EXECUTE = False
 SPORT = "TENNIS"
@@ -196,20 +197,27 @@ def build_training_rows(matches: list[dict[str, Any]], *, tour: str) -> tuple[li
 
 
 def _persist_rows(client: Any, tour: str, family: str, rows: list[BinaryTrainingRow], metadata: list[dict[str, Any]]) -> None:
-    for offset in range(0, len(rows), 250):
-        payloads = []
-        for row, meta in zip(rows[offset:offset + 250], metadata[offset:offset + 250]):
-            payloads.append({
-                "sport": SPORT, "league": tour, "official_event_id": row.event_id,
-                "event_start_time": row.event_start_time, "feature_as_of": row.feature_as_of,
-                "feature_schema_version": FEATURE_SCHEMA_VERSION, "model_family": family,
-                "features": dict(row.features), "outcome_json": {"player1_win": bool(row.positive_outcome)},
-                "source_manifest": meta["source_manifest"], "source_manifest_sha256": row.source_manifest_sha256,
-                "historical_reconstruction": True, "archived_pregame_snapshot": False,
-                "market_features_used": False, "can_execute": False,
-            })
+    payloads = []
+    for row, meta in zip(rows, metadata):
+        payloads.append({
+            "sport": SPORT, "league": tour, "official_event_id": row.event_id,
+            "event_start_time": row.event_start_time, "feature_as_of": row.feature_as_of,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION, "model_family": family,
+            "features": dict(row.features), "outcome_json": {"player1_win": bool(row.positive_outcome)},
+            "source_manifest": meta["source_manifest"], "source_manifest_sha256": row.source_manifest_sha256,
+            "historical_reconstruction": True, "archived_pregame_snapshot": False,
+            "market_features_used": False, "can_execute": False,
+        })
+    try:
+        payloads = payloads_excluding_identical_refreshes(
+            client, payloads, outcome_conflict_code="TENNIS_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    except IdenticalRefreshError as exc:
+        raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
+    for offset in range(0, len(payloads), 250):
         client.table("wow_d1_training_rows").upsert(
-            payloads, on_conflict="sport,official_event_id,feature_schema_version,source_manifest_sha256",
+            payloads[offset:offset + 250],
+            on_conflict="sport,official_event_id,feature_schema_version,source_manifest_sha256",
             ignore_duplicates=True,
         ).execute()
 

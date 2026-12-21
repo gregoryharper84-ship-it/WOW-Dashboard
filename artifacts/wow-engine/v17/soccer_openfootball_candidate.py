@@ -18,6 +18,7 @@ from typing import Any
 import requests
 
 from v17.d1_candidate_dedupe import register_candidate_row
+from v17.d1_identical_refresh import IdenticalRefreshError, payloads_excluding_identical_refreshes
 from v17.multiclass_candidate_lifecycle import (
     MulticlassCandidateError,
     MulticlassTrainingRow,
@@ -192,6 +193,12 @@ def _persist_rows(client: Any, competition: str, rows: list[MulticlassTrainingRo
         "historical_reconstruction": True, "archived_pregame_snapshot": False,
         "market_features_used": False, "can_execute": False,
     } for row, meta in zip(rows, metadata)]
+    try:
+        payloads = payloads_excluding_identical_refreshes(
+            client, payloads, outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    except IdenticalRefreshError as exc:
+        raise SoccerCandidateUnavailable(exc.code, str(exc)) from exc
     for offset in range(0, len(payloads), 250):
         client.table("wow_d1_training_rows").upsert(
             payloads[offset:offset + 250],
