@@ -578,7 +578,41 @@ def test_qa_workflow_publishes_exact_head_index_before_reviewer_and_caps_legacy_
     reviewer_position = names.index("- name: Mint dedicated semantic reviewer App token")
     assert index_position < upload_position < reviewer_position
     assert "wow-v17-independent-source-review-index-${{ steps.target.outputs.pr_number }}-${{ steps.target.outputs.head_sha }}" in workflow
-    assert "retention-days: 1" in workflow[index_position * 1:]  # bounded short-lived index
+    index_block = workflow.split("      - name: Build exact-head source-review discovery index", 1)[1].split(
+        "      - name: Mint dedicated semantic reviewer App token", 1
+    )[0]
+    assert "retention-days: 1" in index_block
+    assert "source_review_index_artifact.outcome != 'failure'" in workflow
     source = RECEIPT.read_text()
     assert "MAX_PRIOR_QA_RUNS_SCANNED = 2000" in source
     assert "SOURCE_REVIEW_INDEX_CUTOVER_GRACE = timedelta(hours=6)" in source
+
+
+def test_discovery_stops_global_qa_run_scan_after_verified_index_cutover(monkeypatch):
+    now = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        review, "_load_indexed_source_review_runs",
+        lambda **kwargs: ([], True),
+    )
+    requested = []
+
+    def get_json(path):
+        requested.append(path)
+        raise AssertionError(f"global run scan must be disabled after cutover: {path}")
+
+    result = review.discover_same_evidence_source_review(
+        repository=REPO,
+        pr_number=77,
+        head_sha=HEAD,
+        head_ref="fix/shared-qa",
+        base_sha="b" * 40,
+        diff_sha256="d" * 64,
+        policy_mode="provider_advisory",
+        token="read-only",
+        now=now,
+        get_json=get_json,
+        download_artifact=lambda _: b"",
+    )
+    assert result["disposition"] == "absent"
+    assert result["reason"] == "SOURCE_REVIEW_ARTIFACT_MISSING"
+    assert requested == []
