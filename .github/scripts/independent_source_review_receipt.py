@@ -369,7 +369,6 @@ def _github_download_artifact(
     fallback_backoff_seconds: float = GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS,
     sleeper: Callable[[float], None] | None = None,
     api_opener: Callable[..., Any] | None = None,
-    blob_opener: Callable[..., Any] | None = None,
     clock: Callable[[], float] | None = None,
 ) -> bytes:
     _require(repository == CANONICAL_REPOSITORY, "SOURCE_REVIEW_REPOSITORY_MISMATCH")
@@ -2448,7 +2447,17 @@ def main(argv: list[str] | None = None) -> int:
                     json.dumps(discovered["policy"], indent=2, sort_keys=True) + "\n",
                     encoding="utf-8",
                 )
-            print(json.dumps(summary, sort_keys=True))
+            # Keep semantic producer run/artifact identifiers in the
+            # local summary file only. Console output is deliberately limited
+            # to the fields the workflow consumes and safe diagnostic status.
+            console_summary = {
+                "disposition": summary.get("disposition"),
+                "reason": summary.get("reason"),
+                "artifact_id": summary.get("artifact_id"),
+                "index_discovery_used": summary.get("index_discovery_used", False),
+                "source_indexed": summary.get("source_indexed", False),
+            }
+            print(json.dumps(console_summary, sort_keys=True))
             if discovered.get("disposition") == "hold":
                 return 1
             return 0
