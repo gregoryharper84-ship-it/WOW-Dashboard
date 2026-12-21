@@ -1,0 +1,451 @@
+"""Regression for QA reuse-step diagnostics and bounded GitHub API retries.
+
+The reuse step must log the typed HOLD reason from ``--discover-reuse`` instead
+of letting ``set -e`` discard it at the command-substitution assignment. The
+receipt reader must retry only transient GitHub API read failures, within fixed
+attempt and sleep bounds.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+from io import BytesIO
+from pathlib import Path
+from textwrap import dedent
+from urllib.error import HTTPError, URLError
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+QA_WF = ROOT / ".github/workflows/wow-v17-independent-qa-check.yml"
+RECEIPT = ROOT / ".github/scripts/independent_source_review_receipt.py"
+REPO = "gregoryharper84-ship-it/WOW-Dashboard"
+HEAD = "a" * 40
+
+_spec = importlib.util.spec_from_file_location("independent_source_review_receipt_qa_reuse", RECEIPT)
+review = importlib.util.module_from_spec(_spec)
+assert _spec and _spec.loader
+sys.modules[_spec.name] = review
+_spec.loader.exec_module(review)
+
+
+def _step_script(wf: Path, name: str) -> str:
+    body = wf.read_text().split(f"      - name: {name}\n", 1)[1]
+    lines = []
+    for line in body.splitlines():
+        if line.strip() and len(line) - len(line.lstrip()) <= 6:
+            break
+        lines.append(line)
+    return dedent("\n".join(lines).split("        run: |\n", 1)[1]) + "\n"
+
+
+FAKE_REUSE_PYTHON = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+mode = os.environ.get("FAKE_DISCOVER_MODE", "hold")
+def value(flag):
+    return args[args.index(flag) + 1]
+if "--capture" in args:
+    Path(value("--output")).write_text(json.dumps({
+        "pr": {"head": {"sha": os.environ["HEAD_SHA"], "ref": os.environ["HEAD_REF"]},
+               "base": {"sha": "b" * 40}},
+        "diff_sha256": "d" * 64,
+    }))
+    sys.exit(0)
+if "--discover-reuse" in args:
+    out = Path(value("--output"))
+    out.mkdir(parents=True, exist_ok=True)
+    def write(summary):
+        (out / "reuse-summary.json").write_text(json.dumps(summary))
+    def emit(summary):
+        print(json.dumps(summary, sort_keys=True))
+    if mode == "crash":
+        sys.exit(2)
+    if mode == "hold":
+        summary = {"disposition": "hold", "reason": "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE",
+                   "artifact_id": None, "matches": [], "can_execute": False}
+        write(summary); emit(summary); sys.exit(1)
+    if mode == "exception_hold":
+        emit({"status": "HOLD", "reason": "SOURCE_REVIEW_GITHUB_TOKEN_MISSING"})
+        sys.exit(1)
+    if mode == "noisy_hold_summary":
+        summary = {"disposition": "hold", "reason": "SOURCE_REVIEW_ARTIFACT_CONFLICT",
+                   "artifact_id": None, "matches": [], "can_execute": False}
+        write(summary); print("warning: non-json stdout"); sys.exit(1)
+    if mode == "missing_disposition_summary":
+        write({"disposition": "absent", "reason": "SOURCE_REVIEW_ARTIFACT_MISSING"})
+        emit({"status": "HOLD"}); sys.exit(0)
+    if mode == "nonzero_absent":
+        summary = {"disposition": "absent", "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
+                   "artifact_id": None, "matches": [], "can_execute": False}
+        write(summary); emit(summary); sys.exit(2)
+    summary = {"disposition": "absent", "reason": "SOURCE_REVIEW_ARTIFACT_MISSING",
+               "artifact_id": None, "matches": [], "can_execute": False}
+    write(summary); emit(summary); sys.exit(0)
+sys.exit(2)
+'''
+
+
+def _run_reuse_step(tmp_path, mode):
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    fake_python = bindir / "python"
+    fake_python.write_text(FAKE_REUSE_PYTHON)
+    fake_python.chmod(fake_python.stat().st_mode | stat.S_IEXEC)
+    runner = tmp_path / "runner"
+    runner.mkdir(exist_ok=True)
+    out = tmp_path / "github-output.txt"
+    env = dict(
+        os.environ,
+        PATH=f"{bindir}:{os.environ['PATH']}",
+        RUNNER_TEMP=str(runner),
+        GITHUB_OUTPUT=str(out),
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_RUN_ID="9999",
+        PR_NUMBER="7",
+        HEAD_SHA=HEAD,
+        HEAD_REF="fix/issue-1830",
+        POLICY_MODE="provider_advisory",
+        GITHUB_TOKEN="read-only",
+        FAKE_DISCOVER_MODE=mode,
+    )
+    proc = subprocess.run(
+        ["bash", "-c", _step_script(
+            QA_WF, "Discover verified same-evidence prior source-review receipt")],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+    )
+    return proc, out.read_text() if out.exists() else ""
+
+
+def test_reuse_step_logs_typed_hold_reason_instead_of_set_e_abort(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "hold")
+    assert proc.returncode == 1
+    assert ("::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:"
+            "SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") in proc.stdout
+    assert "unspecified" not in proc.stdout
+    assert "disposition=hold" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_GITHUB_API_UNAVAILABLE" in outputs.splitlines()
+
+
+def test_reuse_step_absent_disposition_still_succeeds(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "absent")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "::notice::SOURCE_REVIEW_RECEIPT_ABSENT:SOURCE_REVIEW_ARTIFACT_MISSING" in proc.stdout
+    assert "disposition=absent" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_ARTIFACT_MISSING" in outputs.splitlines()
+
+
+def test_reuse_step_crash_without_summary_logs_typed_hold(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "crash")
+    assert proc.returncode == 1
+    assert ("::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:"
+            "SOURCE_REVIEW_REUSE_DISCOVERY_FAILED") in proc.stdout
+    assert "disposition=hold" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED" in outputs.splitlines()
+
+
+def test_reuse_step_preserves_exception_hold_shape_typed_reason(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "exception_hold")
+    assert proc.returncode == 1
+    assert ("::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:"
+            "SOURCE_REVIEW_GITHUB_TOKEN_MISSING") in proc.stdout
+    assert "SOURCE_REVIEW_REUSE_DISCOVERY_FAILED" not in proc.stdout
+    assert "disposition=hold" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_GITHUB_TOKEN_MISSING" in outputs.splitlines()
+
+
+def test_reuse_step_falls_back_to_summary_when_stdout_is_not_json(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "noisy_hold_summary")
+    assert proc.returncode == 1
+    assert ("::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:"
+            "SOURCE_REVIEW_ARTIFACT_CONFLICT") in proc.stdout
+    assert "disposition=hold" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_ARTIFACT_CONFLICT" in outputs.splitlines()
+
+
+def test_reuse_step_falls_back_when_stdout_object_lacks_disposition(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "missing_disposition_summary")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert ("::notice::SOURCE_REVIEW_RECEIPT_ABSENT:"
+            "SOURCE_REVIEW_ARTIFACT_MISSING") in proc.stdout
+    assert "disposition=absent" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_ARTIFACT_MISSING" in outputs.splitlines()
+
+
+def test_reuse_step_normalizes_nonzero_non_hold_to_typed_hold(tmp_path):
+    proc, outputs = _run_reuse_step(tmp_path, "nonzero_absent")
+    assert proc.returncode == 1
+    assert ("::error::SOURCE_REVIEW_RECEIPT_REUSE_HOLD:"
+            "SOURCE_REVIEW_REUSE_DISCOVERY_FAILED") in proc.stdout
+    assert "disposition=hold" in outputs.splitlines()
+    assert "reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED" in outputs.splitlines()
+
+
+def test_real_discover_reuse_without_token_emits_exception_hold_contract(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    out = tmp_path / "reuse"
+    code = review.main([
+        "--discover-reuse", "--repository", REPO, "--pr-number", "7",
+        "--head-sha", HEAD, "--head-ref", "fix/issue-1830",
+        "--base-sha", "b" * 40, "--diff-sha256", "d" * 64,
+        "--policy-mode", "provider_advisory", "--output", str(out),
+    ])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert payload == {"status": "HOLD", "reason": "SOURCE_REVIEW_GITHUB_TOKEN_MISSING"}
+    assert not (out / "reuse-summary.json").exists()
+
+
+def _github_api_failure(status, body, headers=None):
+    return HTTPError(
+        "https://api.github.com/repos/" + review.CANONICAL_REPOSITORY + "/pulls/1822",
+        status, "error", headers or {}, BytesIO(json.dumps(body).encode("utf-8")),
+    )
+
+
+def test_github_get_json_retries_transient_network_failure_then_succeeds():
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        assert timeout == 30
+        if len(calls) == 1:
+            raise URLError("temporary network failure")
+        return BytesIO(b'{"number": 1822}')
+
+    result = review._github_get_json(
+        repository=review.CANONICAL_REPOSITORY,
+        path="/pulls/1822",
+        token="read-only",
+        sleeper=sleeps.append,
+        opener=opener,
+        clock=lambda: 0.0,
+    )
+    assert result == {"number": 1822}
+    assert len(calls) == 2
+    assert sleeps == [review.GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS]
+
+
+def test_github_get_json_retries_rate_limit_wait_then_succeeds():
+    calls = 0
+    sleeps: list[float] = []
+
+    def opener(request, timeout):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _github_api_failure(
+                403,
+                {"message": "API rate limit exceeded for installation"},
+                {"Retry-After": "2", "X-RateLimit-Remaining": "0"},
+            )
+        return BytesIO(b'{"number": 1822}')
+
+    result = review._github_get_json(
+        repository=review.CANONICAL_REPOSITORY,
+        path="/pulls/1822",
+        token="read-only",
+        max_attempts=3,
+        max_sleep_seconds=10,
+        total_budget_seconds=30,
+        sleeper=sleeps.append,
+        opener=opener,
+        clock=lambda: 0.0,
+    )
+    assert result == {"number": 1822}
+    assert calls == 2
+    assert sleeps == [2.0]
+
+
+def test_github_get_json_bounds_transient_5xx_retries():
+    calls = 0
+    sleeps: list[float] = []
+
+    def opener(request, timeout):
+        nonlocal calls
+        calls += 1
+        raise _github_api_failure(503, {"message": "Service Unavailable"})
+
+    with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_GITHUB_API_UNAVAILABLE"):
+        review._github_get_json(
+            repository=review.CANONICAL_REPOSITORY,
+            path="/pulls/1822",
+            token="read-only",
+            max_attempts=3,
+            max_sleep_seconds=10,
+            total_budget_seconds=30,
+            fallback_backoff_seconds=2.0,
+            sleeper=sleeps.append,
+            opener=opener,
+            clock=lambda: 0.0,
+        )
+    assert calls == 3
+    assert sleeps == [2.0, 4.0]
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body"),
+    [
+        (404, {}, {"message": "Not Found"}),
+        (403, {"X-RateLimit-Remaining": "4999"},
+         {"message": "Resource not accessible by integration"}),
+        (401, {}, {"message": "Bad credentials"}),
+    ],
+)
+def test_github_get_json_does_not_retry_non_transient_http_failures(status, headers, body):
+    calls = 0
+    sleeps: list[float] = []
+
+    def opener(request, timeout):
+        nonlocal calls
+        calls += 1
+        raise _github_api_failure(status, body, headers)
+
+    with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_GITHUB_API_UNAVAILABLE"):
+        review._github_get_json(
+            repository=review.CANONICAL_REPOSITORY,
+            path="/pulls/1822",
+            token="read-only",
+            sleeper=sleeps.append,
+            opener=opener,
+            clock=lambda: 0.0,
+        )
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_github_get_json_refuses_rate_limit_wait_over_the_bound():
+    calls = 0
+    sleeps: list[float] = []
+
+    def opener(request, timeout):
+        nonlocal calls
+        calls += 1
+        raise _github_api_failure(
+            403,
+            {"message": "API rate limit exceeded for installation"},
+            {"Retry-After": "120", "X-RateLimit-Remaining": "0"},
+        )
+
+    with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_GITHUB_API_UNAVAILABLE"):
+        review._github_get_json(
+            repository=review.CANONICAL_REPOSITORY,
+            path="/pulls/1822",
+            token="read-only",
+            max_attempts=5,
+            max_sleep_seconds=10,
+            total_budget_seconds=20,
+            sleeper=sleeps.append,
+            opener=opener,
+            clock=lambda: 0.0,
+        )
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_github_download_artifact_retries_transient_api_error_then_downloads():
+    api_calls = 0
+    sleeps: list[float] = []
+    blob_urls: list[str] = []
+    redirect = HTTPError(
+        f"https://api.github.com/repos/{review.CANONICAL_REPOSITORY}/actions/artifacts/44/zip",
+        302, "Found",
+        {"Location": "https://pipelines.actions.githubusercontent.com/artifact.zip"},
+        BytesIO(b""),
+    )
+
+    def api_opener(request, timeout):
+        nonlocal api_calls
+        api_calls += 1
+        if api_calls == 1:
+            raise _github_api_failure(503, {"message": "Service Unavailable"})
+        raise redirect
+
+    def blob_opener(request, timeout):
+        blob_urls.append(request.full_url)
+        return BytesIO(b"artifact-zip-bytes")
+
+    result = review._github_download_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        artifact_id=44,
+        token="read-only",
+        sleeper=sleeps.append,
+        api_opener=api_opener,
+        blob_opener=blob_opener,
+        clock=lambda: 0.0,
+    )
+    assert result == b"artifact-zip-bytes"
+    assert api_calls == 2
+    assert blob_urls == ["https://pipelines.actions.githubusercontent.com/artifact.zip"]
+    assert sleeps == [review.GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS]
+
+
+def test_github_download_artifact_retries_transient_blob_download_failure():
+    api_calls = 0
+    blob_calls = 0
+    sleeps: list[float] = []
+
+    def api_opener(request, timeout):
+        nonlocal api_calls
+        api_calls += 1
+        raise HTTPError(
+            request.full_url, 302, "Found",
+            {"Location": "https://pipelines.actions.githubusercontent.com/artifact.zip"},
+            BytesIO(b""),
+        )
+
+    def blob_opener(request, timeout):
+        nonlocal blob_calls
+        blob_calls += 1
+        if blob_calls == 1:
+            raise URLError("temporary blob failure")
+        return BytesIO(b"artifact-zip-bytes")
+
+    result = review._github_download_artifact(
+        repository=review.CANONICAL_REPOSITORY,
+        artifact_id=44,
+        token="read-only",
+        max_attempts=3,
+        max_sleep_seconds=10,
+        total_budget_seconds=30,
+        fallback_backoff_seconds=2.0,
+        sleeper=sleeps.append,
+        api_opener=api_opener,
+        blob_opener=blob_opener,
+        clock=lambda: 0.0,
+    )
+    assert result == b"artifact-zip-bytes"
+    assert api_calls == 2
+    assert blob_calls == 2
+    assert sleeps == [2.0]
+
+
+def test_github_download_artifact_does_not_retry_non_transient_404():
+    calls = 0
+    sleeps: list[float] = []
+
+    def api_opener(request, timeout):
+        nonlocal calls
+        calls += 1
+        raise _github_api_failure(404, {"message": "Not Found"})
+
+    with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"):
+        review._github_download_artifact(
+            repository=review.CANONICAL_REPOSITORY,
+            artifact_id=44,
+            token="read-only",
+            sleeper=sleeps.append,
+            api_opener=api_opener,
+            clock=lambda: 0.0,
+        )
+    assert calls == 1
+    assert sleeps == []

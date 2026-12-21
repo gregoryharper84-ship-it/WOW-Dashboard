@@ -9,7 +9,9 @@ import io
 import json
 import os
 import re
-from collections.abc import Mapping
+import sys
+import time
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from zipfile import BadZipFile, ZipFile
+
+_ENGINE_ROOT = Path(__file__).resolve().parents[2] / "artifacts" / "wow-engine"
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
+
+from github_read_backoff import (  # noqa: E402
+    DEFAULT_MAX_SLEEP_SECONDS,
+    DEFAULT_TOTAL_BUDGET_SECONDS,
+    is_rate_limit_response,
+    normalize_headers,
+    retry_delay,
+)
 
 CANONICAL_REPOSITORY = "gregoryharper84-ship-it/WOW-Dashboard"
 WORKFLOW_NAME = "wow-v17-independent-qa-check"
@@ -30,6 +44,13 @@ MAX_DIFF_BYTES = 512 * 1024
 MAX_DIFF_LINES = 100_000
 MAX_REVIEW_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_ARTIFACT_INVENTORY = 2000
+# Bound transient GitHub API read retries. Non-transient HTTP failures
+# (permission, missing target, malformed request) fail closed without a retry.
+GITHUB_API_READ_MAX_ATTEMPTS = 4
+GITHUB_API_READ_MAX_SLEEP_SECONDS = DEFAULT_MAX_SLEEP_SECONDS
+GITHUB_API_READ_TOTAL_BUDGET_SECONDS = DEFAULT_TOTAL_BUDGET_SECONDS
+GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS = 1.0
+GITHUB_API_MAX_ERROR_BODY_BYTES = 8192
 # Bound prior-producer discovery: completed QA runs on protected main across a
 # conservative lookback, every attempt, then exact-name policy and source-review
 # artifact lookups. Never repo-wide inventory crawls.
@@ -166,7 +187,64 @@ def _utc(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _github_get_json(*, repository: str, path: str, token: str) -> Any:
+def _github_api_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _is_transient_github_http_status(status: int) -> bool:
+    """Timeouts and server-side failures are safe to retry; other 4xx are not."""
+    return status == 408 or 500 <= status < 600
+
+
+def _github_bounded_retry_delay(
+    *,
+    attempt: int,
+    attempts: int,
+    headers: Mapping[str, str] | None,
+    rate_limited: bool,
+    max_sleep_seconds: float,
+    remaining_budget_seconds: float,
+    fallback_backoff_seconds: float,
+) -> float | None:
+    if attempt >= attempts - 1:
+        return None
+    if headers is not None:
+        delay = retry_delay(
+            headers,
+            max_sleep_seconds=float(max_sleep_seconds),
+            remaining_budget_seconds=remaining_budget_seconds,
+        )
+        if delay is not None:
+            return delay
+        has_wait_hint = (
+            "retry-after" in headers or headers.get("x-ratelimit-remaining") == "0"
+        )
+        if rate_limited or has_wait_hint:
+            return None
+    remaining = remaining_budget_seconds
+    if remaining <= 0:
+        return None
+    delay = min(
+        float(fallback_backoff_seconds) * (2 ** attempt),
+        float(max_sleep_seconds),
+        remaining,
+    )
+    return delay if delay > 0 else None
+
+
+def _github_get_json(
+    *,
+    repository: str,
+    path: str,
+    token: str,
+    max_attempts: int = GITHUB_API_READ_MAX_ATTEMPTS,
+    max_sleep_seconds: float = GITHUB_API_READ_MAX_SLEEP_SECONDS,
+    total_budget_seconds: float = GITHUB_API_READ_TOTAL_BUDGET_SECONDS,
+    fallback_backoff_seconds: float = GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS,
+    sleeper: Callable[[float], None] | None = None,
+    opener: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> Any:
     _require(repository == CANONICAL_REPOSITORY, "SOURCE_REVIEW_REPOSITORY_MISMATCH")
     request = Request(
         f"https://api.github.com/repos/{repository}{path}",
@@ -176,16 +254,77 @@ def _github_get_json(*, repository: str, path: str, token: str) -> Any:
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    try:
-        with urlopen(request, timeout=30) as response:
-            body = response.read(MAX_DIFF_BYTES * 4 + 1)
-            _require(len(body) <= MAX_DIFF_BYTES * 4, "SOURCE_REVIEW_API_RESPONSE_LIMIT_EXCEEDED")
+    sleep_fn = sleeper or _github_api_sleep
+    open_fn = opener or urlopen
+    now_fn = clock or time.time
+    attempts = max(1, min(int(max_attempts), 8))
+    started = now_fn()
+
+    def remaining_budget() -> float:
+        return float(total_budget_seconds) - (now_fn() - started)
+
+    for attempt in range(attempts):
+        try:
+            with open_fn(request, timeout=30) as response:
+                body = response.read(MAX_DIFF_BYTES * 4 + 1)
+        except HTTPError as exc:
+            headers = normalize_headers(getattr(exc, "headers", None))
+            try:
+                error_body = exc.read(GITHUB_API_MAX_ERROR_BODY_BYTES).decode("utf-8", "replace")
+            except Exception:
+                error_body = ""
+            rate_limited = is_rate_limit_response(exc.code, error_body, headers)
+            if not rate_limited and not _is_transient_github_http_status(exc.code):
+                raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=headers,
+                rate_limited=rate_limited,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+            sleep_fn(delay)
+            continue
+        except (URLError, TimeoutError, OSError) as exc:
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=None,
+                rate_limited=False,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+            sleep_fn(delay)
+            continue
+        _require(len(body) <= MAX_DIFF_BYTES * 4, "SOURCE_REVIEW_API_RESPONSE_LIMIT_EXCEEDED")
+        try:
             return json.loads(body)
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE") from exc
+    raise SourceReviewError("SOURCE_REVIEW_GITHUB_API_UNAVAILABLE")
 
 
-def _github_download_artifact(*, repository: str, artifact_id: int, token: str) -> bytes:
+def _github_download_artifact(
+    *,
+    repository: str,
+    artifact_id: int,
+    token: str,
+    max_attempts: int = GITHUB_API_READ_MAX_ATTEMPTS,
+    max_sleep_seconds: float = GITHUB_API_READ_MAX_SLEEP_SECONDS,
+    total_budget_seconds: float = GITHUB_API_READ_TOTAL_BUDGET_SECONDS,
+    fallback_backoff_seconds: float = GITHUB_API_READ_FALLBACK_BACKOFF_SECONDS,
+    sleeper: Callable[[float], None] | None = None,
+    api_opener: Callable[..., Any] | None = None,
+    blob_opener: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> bytes:
     _require(repository == CANONICAL_REPOSITORY, "SOURCE_REVIEW_REPOSITORY_MISMATCH")
     artifact_id = _positive_int(artifact_id, "SOURCE_REVIEW_ARTIFACT_ID")
     _require(bool(token), "SOURCE_REVIEW_GITHUB_TOKEN_MISSING")
@@ -197,35 +336,137 @@ def _github_download_artifact(*, repository: str, artifact_id: int, token: str) 
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
+
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    opener = build_opener(NoRedirect())
-    try:
-        with opener.open(request, timeout=30) as response:
-            body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
-    except HTTPError as exc:
-        if exc.code not in {301, 302, 303, 307, 308}:
-            raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
-        location = exc.headers.get("Location")
-        parsed = urlparse(location or "")
-        host = (parsed.hostname or "").lower()
-        allowed_host = (
-            host.endswith(".blob.core.windows.net")
-            or host == "github.com"
-            or host.endswith(".githubusercontent.com")
-        )
-        _require(parsed.scheme == "https" and allowed_host, "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED")
+    open_api = api_opener or build_opener(NoRedirect()).open
+    open_blob = blob_opener or urlopen
+    sleep_fn = sleeper or _github_api_sleep
+    now_fn = clock or time.time
+    attempts = max(1, min(int(max_attempts), 8))
+    started = now_fn()
+
+    def remaining_budget() -> float:
+        return float(total_budget_seconds) - (now_fn() - started)
+
+    for attempt in range(attempts):
         try:
-            with urlopen(Request(location, headers={"User-Agent": "wow-v17-source-review"}), timeout=30) as response:
+            with open_api(request, timeout=30) as response:
                 body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
-        except (HTTPError, URLError, TimeoutError, OSError) as download_error:
-            raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from download_error
-    except (URLError, TimeoutError, OSError) as exc:
-        raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
-    _require(len(body) <= MAX_REVIEW_ARTIFACT_BYTES, "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED")
-    return body
+        except HTTPError as exc:
+            headers = normalize_headers(getattr(exc, "headers", None))
+            if exc.code in {301, 302, 303, 307, 308}:
+                location = headers.get("location")
+                parsed = urlparse(location or "")
+                host = (parsed.hostname or "").lower()
+                allowed_host = (
+                    host.endswith(".blob.core.windows.net")
+                    or host == "github.com"
+                    or host.endswith(".githubusercontent.com")
+                )
+                _require(
+                    parsed.scheme == "https" and allowed_host,
+                    "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
+                )
+                try:
+                    with open_blob(
+                        Request(location, headers={"User-Agent": "wow-v17-source-review"}),
+                        timeout=30,
+                    ) as response:
+                        body = response.read(MAX_REVIEW_ARTIFACT_BYTES + 1)
+                except HTTPError as blob_error:
+                    blob_headers = normalize_headers(getattr(blob_error, "headers", None))
+                    try:
+                        blob_body = blob_error.read(
+                            GITHUB_API_MAX_ERROR_BODY_BYTES
+                        ).decode("utf-8", "replace")
+                    except Exception:
+                        blob_body = ""
+                    blob_rate_limited = is_rate_limit_response(
+                        blob_error.code, blob_body, blob_headers
+                    )
+                    if (
+                        not blob_rate_limited
+                        and not _is_transient_github_http_status(blob_error.code)
+                    ):
+                        raise SourceReviewError(
+                            "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"
+                        ) from blob_error
+                    delay = _github_bounded_retry_delay(
+                        attempt=attempt,
+                        attempts=attempts,
+                        headers=blob_headers,
+                        rate_limited=blob_rate_limited,
+                        max_sleep_seconds=float(max_sleep_seconds),
+                        remaining_budget_seconds=remaining_budget(),
+                        fallback_backoff_seconds=float(fallback_backoff_seconds),
+                    )
+                    if delay is None:
+                        raise SourceReviewError(
+                            "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"
+                        ) from blob_error
+                    sleep_fn(delay)
+                    continue
+                except (URLError, TimeoutError, OSError) as download_error:
+                    delay = _github_bounded_retry_delay(
+                        attempt=attempt,
+                        attempts=attempts,
+                        headers=None,
+                        rate_limited=False,
+                        max_sleep_seconds=float(max_sleep_seconds),
+                        remaining_budget_seconds=remaining_budget(),
+                        fallback_backoff_seconds=float(fallback_backoff_seconds),
+                    )
+                    if delay is None:
+                        raise SourceReviewError(
+                            "SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED"
+                        ) from download_error
+                    sleep_fn(delay)
+                    continue
+                _require(
+                    len(body) <= MAX_REVIEW_ARTIFACT_BYTES,
+                    "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED",
+                )
+                return body
+            try:
+                error_body = exc.read(GITHUB_API_MAX_ERROR_BODY_BYTES).decode("utf-8", "replace")
+            except Exception:
+                error_body = ""
+            rate_limited = is_rate_limit_response(exc.code, error_body, headers)
+            if not rate_limited and not _is_transient_github_http_status(exc.code):
+                raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=headers,
+                rate_limited=rate_limited,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
+            sleep_fn(delay)
+            continue
+        except (URLError, TimeoutError, OSError) as exc:
+            delay = _github_bounded_retry_delay(
+                attempt=attempt,
+                attempts=attempts,
+                headers=None,
+                rate_limited=False,
+                max_sleep_seconds=float(max_sleep_seconds),
+                remaining_budget_seconds=remaining_budget(),
+                fallback_backoff_seconds=float(fallback_backoff_seconds),
+            )
+            if delay is None:
+                raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED") from exc
+            sleep_fn(delay)
+            continue
+        _require(len(body) <= MAX_REVIEW_ARTIFACT_BYTES, "SOURCE_REVIEW_ARTIFACT_LIMIT_EXCEEDED")
+        return body
+    raise SourceReviewError("SOURCE_REVIEW_ARTIFACT_DOWNLOAD_FAILED")
 
 
 def resolve_current_source_review(
