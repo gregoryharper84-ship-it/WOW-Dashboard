@@ -54,8 +54,14 @@ GITHUB_API_MAX_ERROR_BODY_BYTES = 8192
 # Bound prior-producer discovery: completed QA runs on protected main across a
 # conservative lookback, every attempt, then exact-name policy and source-review
 # artifact lookups. Never repo-wide inventory crawls.
-MAX_PRIOR_QA_RUNS_SCANNED = 500
+# Legacy bootstrap only. New producers publish an exact PR/head discovery index;
+# after the 6-hour cutover grace, normal discovery no longer scans global QA runs.
+MAX_PRIOR_QA_RUNS_SCANNED = 2000
 MAX_PRIOR_QA_RUN_PAGES = (MAX_PRIOR_QA_RUNS_SCANNED + 99) // 100
+SOURCE_REVIEW_INDEX_PREFIX = "wow-v17-independent-source-review-index"
+SOURCE_REVIEW_INDEX_JSON_NAME = "wow-v17-independent-source-review-index.json"
+SOURCE_REVIEW_INDEX_RETENTION = timedelta(days=1)
+SOURCE_REVIEW_INDEX_CUTOVER_GRACE = timedelta(hours=6)
 MAX_PRIOR_QA_RUN_ATTEMPTS = 10
 # A live review artifact is at most MAX_REVIEW_AGE old and the QA job timeout is
 # 15 minutes; runs can queue behind the per-PR AUTO concurrency group, so this
@@ -1789,6 +1795,7 @@ def _exact_name_artifacts(
     name: str,
     json_fetch: Any,
     now: datetime,
+    max_age: timedelta = MAX_REVIEW_AGE,
 ) -> list[Mapping[str, Any]]:
     records: list[Mapping[str, Any]] = []
     reported_total: int | None = None
@@ -1823,9 +1830,141 @@ def _exact_name_artifacts(
         if record["expired"]:
             continue
         created = _timestamp(record.get("created_at"), "SOURCE_REVIEW_ARTIFACT_CREATED_AT")
-        if created <= now < created + MAX_REVIEW_AGE:
+        if created <= now < created + max_age:
             live.append(record)
     return live
+
+
+
+def _trusted_qa_producer_run(
+    run: object, *, repository: str, run_id: int, attempt: int,
+) -> Mapping[str, Any]:
+    _require(isinstance(run, Mapping), "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+    _require(run.get("id") == run_id and run.get("run_attempt") == attempt,
+             "SOURCE_REVIEW_PRIOR_RUN_INVENTORY_INVALID")
+    _require(
+        _is_qa_workflow_run(run)
+        and run.get("event") in {"workflow_run", "workflow_dispatch"}
+        and run.get("head_branch") == "main"
+        and _repository_full_name(run.get("repository")) == repository
+        and _repository_full_name(run.get("head_repository")) == repository
+        and run.get("status") == "completed"
+        and run.get("conclusion") in {"success", "failure"},
+        "SOURCE_REVIEW_WORKFLOW_RUN_UNTRUSTED",
+    )
+    return dict(run)
+
+
+def _load_indexed_source_review_runs(
+    *,
+    repository: str,
+    pr_number: int,
+    head_sha: str,
+    identity: Mapping[str, Any],
+    json_fetch: Any,
+    artifact_fetch: Any,
+    now: datetime,
+) -> tuple[list[Mapping[str, Any]], bool]:
+    """Read exact PR/head index artifacts; return semantic producers and cutover state.
+
+    The index is an immutable, checksummed artifact emitted by the protected QA
+    workflow. It points to the original semantic producer, even when a later QA
+    callback reuses that producer's review. Exact-name lookup is scoped to one
+    PR/head and never enumerates the repository-wide QA run history.
+    """
+    index_name = f"{SOURCE_REVIEW_INDEX_PREFIX}-{pr_number}-{head_sha}"
+    records = _exact_name_artifacts(
+        name=index_name, json_fetch=json_fetch, now=now,
+        max_age=SOURCE_REVIEW_INDEX_RETENTION,
+    )
+    if not records:
+        return [], False
+
+    expected_keys = {
+        "schema_version", "evidence_identity", "index_run_id",
+        "index_run_attempt", "source_review_artifact_id",
+        "source_review_run_id", "source_review_run_attempt",
+    }
+    indexed: list[Mapping[str, Any]] = []
+    seen: dict[tuple[int, int], int | None] = {}
+    cutover_complete = False
+    cutoff = now - SOURCE_REVIEW_INDEX_CUTOVER_GRACE
+    live_cutoff = now - MAX_REVIEW_AGE
+
+    for metadata in records:
+        _require(isinstance(metadata, Mapping), "SOURCE_REVIEW_INDEX_INVENTORY_INVALID")
+        created = _timestamp(metadata.get("created_at"), "SOURCE_REVIEW_INDEX_CREATED_AT")
+        index_run_id = _positive_int(
+            (metadata.get("workflow_run") or {}).get("id"),
+            "SOURCE_REVIEW_INDEX_RUN_ID",
+        )
+        artifact_id = _positive_int(metadata.get("id"), "SOURCE_REVIEW_INDEX_ARTIFACT_ID")
+        manifest, _ = _download_named_json_artifact(
+            artifact_id=artifact_id,
+            expected_name=index_name,
+            expected_json_name=SOURCE_REVIEW_INDEX_JSON_NAME,
+            expected_run_id=index_run_id,
+            json_fetch=json_fetch,
+            artifact_fetch=artifact_fetch,
+        )
+        _require(set(manifest) == expected_keys, "SOURCE_REVIEW_INDEX_SCHEMA_INVALID")
+        _require(manifest.get("schema_version") == 1, "SOURCE_REVIEW_INDEX_SCHEMA_INVALID")
+        index_attempt = _positive_int(
+            manifest.get("index_run_attempt"), "SOURCE_REVIEW_INDEX_RUN_ATTEMPT"
+        )
+        _require(manifest.get("index_run_id") == index_run_id,
+                 "SOURCE_REVIEW_INDEX_PRODUCER_MISMATCH")
+        index_run = _trusted_qa_producer_run(
+            json_fetch(f"/actions/runs/{index_run_id}/attempts/{index_attempt}"),
+            repository=repository, run_id=index_run_id, attempt=index_attempt,
+        )
+        _require(
+            (metadata.get("workflow_run") or {}).get("id") == index_run_id
+            and metadata.get("name") == index_name,
+            "SOURCE_REVIEW_INDEX_PROVENANCE_MISMATCH",
+        )
+        # A verified index older than the legacy queue grace proves all
+        # pre-index producer executions have drained; their source receipts
+        # have a shorter 30-minute validity window.
+        if created <= cutoff:
+            cutover_complete = True
+        if created <= live_cutoff:
+            continue
+
+        indexed_identity = manifest.get("evidence_identity")
+        _require(isinstance(indexed_identity, Mapping),
+                 "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
+        if indexed_identity != identity:
+            continue
+        source_artifact_id = manifest.get("source_review_artifact_id")
+        source_run_id = manifest.get("source_review_run_id")
+        source_attempt = manifest.get("source_review_run_attempt")
+        if source_artifact_id is None:
+            _require(source_run_id is None and source_attempt is None,
+                     "SOURCE_REVIEW_INDEX_SOURCE_POINTER_INVALID")
+            continue
+        source_artifact_id = _positive_int(
+            source_artifact_id, "SOURCE_REVIEW_INDEX_SOURCE_ARTIFACT_ID"
+        )
+        source_run_id = _positive_int(source_run_id, "SOURCE_REVIEW_INDEX_SOURCE_RUN_ID")
+        source_attempt = _positive_int(
+            source_attempt, "SOURCE_REVIEW_INDEX_SOURCE_RUN_ATTEMPT"
+        )
+        source_run = _trusted_qa_producer_run(
+            json_fetch(f"/actions/runs/{source_run_id}/attempts/{source_attempt}"),
+            repository=repository, run_id=source_run_id, attempt=source_attempt,
+        )
+        key = (source_run_id, source_attempt)
+        previous = seen.get(key)
+        if key in seen:
+            _require(previous == source_artifact_id,
+                     "SOURCE_REVIEW_INDEX_SOURCE_POINTER_CONFLICT")
+            continue
+        seen[key] = source_artifact_id
+        source_run["_indexed_source_artifact_id"] = source_artifact_id
+        indexed.append(source_run)
+
+    return indexed, cutover_complete
 
 
 def discover_same_evidence_source_review(
