@@ -10,9 +10,11 @@ from v17.ncaab_training_row_identity import (
     DYNAMIC_FAMILY,
     RESULT_FORM_FAMILY,
     NCAABTrainingRowIdentityError,
+    _manifest,
     assert_prior_events_precede_target,
     canonicalize_fit_rows_to_persisted_ledger,
     classify_event_versions,
+    fitted_identity,
     is_identical_source_refresh,
     payloads_excluding_identical_refreshes,
 )
@@ -422,3 +424,89 @@ def test_hash_only_ncaab_refresh_fits_the_persisted_ledger_identity(monkeypatch)
     assert db.candidates
     assert db.candidates[0]["training_dataset_hash"] == replay_hash
     assert db.candidates[0]["can_execute"] is False
+
+
+def test_identity_fail_closed_paths_reject_unsupported_or_incomplete_rows():
+    row = _result_form_row(created_at="2026-10-09T21:35:47+00:00", source_sha="a" * 64, manifest_sha="b" * 64)
+    row["event_start_time"] = "2021-12-04T02:00:00"
+    row["feature_as_of"] = "2021-12-04T01:59:59"
+    identity = fitted_identity(row)
+    assert identity["event_start_time"].endswith("+00:00")
+    assert identity["feature_as_of"].endswith("+00:00")
+
+    bad_family = dict(row)
+    bad_family["model_family"] = "OTHER"
+    with pytest.raises(NCAABTrainingRowIdentityError) as caught:
+        fitted_identity(bad_family)
+    assert caught.value.code == "NCAAB_TRAINING_ROW_FAMILY_UNSUPPORTED"
+    with pytest.raises(NCAABTrainingRowIdentityError) as caught:
+        classify_event_versions([bad_family])
+    assert caught.value.code == "NCAAB_TRAINING_ROW_FAMILY_UNSUPPORTED"
+
+    missing_event = dict(row)
+    missing_event["official_event_id"] = ""
+    with pytest.raises(NCAABTrainingRowIdentityError) as caught:
+        classify_event_versions([missing_event])
+    assert caught.value.code == "NCAAB_TRAINING_ROW_EVENT_ID_MISSING"
+
+    with pytest.raises(NCAABTrainingRowIdentityError) as caught:
+        _manifest({"source_manifest": "bad"})
+    assert caught.value.code == "NCAAB_TRAINING_ROW_MANIFEST_INVALID"
+    nested = _manifest({"source_manifest": {"source_manifest": {"sha256": "a" * 64}}})
+    assert nested["sha256"] == "a" * 64
+    flat = _manifest({"source_manifest": {"sha256": "b" * 64}})
+    assert flat["sha256"] == "b" * 64
+
+    dynamic = _dynamic_row(created_at="2026-09-17T21:51:24+00:00", source_sha="a" * 64, manifest_sha="e" * 64)
+    dynamic["features"] = {"home_win_rate_l5": 1.0}
+    report = classify_event_versions([dynamic])
+    assert report["rows_missing_home_or_away_features"] == 1
+
+    assert_prior_events_precede_target(dynamic, {})
+    missing_priors = deepcopy(row)
+    missing_priors["source_manifest"] = dict(missing_priors["source_manifest"])
+    missing_priors["source_manifest"]["home_prior_event_ids"] = []
+    with pytest.raises(NCAABTrainingRowIdentityError) as caught:
+        assert_prior_events_precede_target(missing_priors, {})
+    assert caught.value.code == "NCAAB_PRIOR_EVENT_LIST_MISSING"
+    with pytest.raises(NCAABTrainingRowIdentityError) as caught:
+        assert_prior_events_precede_target(row, {})
+    assert caught.value.code == "NCAAB_PRIOR_EVENT_START_MISSING"
+
+
+def test_existing_family_row_scan_reads_past_the_first_thousand_row_page():
+    fillers = []
+    for index in range(1000):
+        filler = _dynamic_row(created_at="2026-09-17T21:51:24+00:00", source_sha="a" * 64, manifest_sha="e" * 64)
+        filler["official_event_id"] = f"NCAAB:FILLER-{index}"
+        fillers.append(filler)
+    existing = _dynamic_row(created_at="2026-09-17T21:51:24+00:00", source_sha="a" * 64, manifest_sha="e" * 64)
+    refresh = _dynamic_row(created_at="2026-12-12T07:19:06+00:00", source_sha="c" * 64, manifest_sha="f" * 64)
+    db = _Ledger(fillers + [existing])
+    scanned = training._existing_family_rows(
+        db,
+        sport="NCAAB",
+        schema="NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V2",
+        model_family=DYNAMIC_FAMILY,
+    )
+    assert len(scanned) == 1001
+    row = BinaryTrainingRow(
+        refresh["official_event_id"],
+        refresh["event_start_time"],
+        refresh["feature_as_of"],
+        True,
+        refresh["features"],
+        refresh["source_manifest_sha256"],
+    )
+    training._persist_rows(
+        db,
+        sport="NCAAB",
+        league="NCAAB",
+        schema="NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V2",
+        model_family=DYNAMIC_FAMILY,
+        rows=[row],
+        metadata=[{"source_manifest": refresh["source_manifest"]}],
+        multiclass=False,
+    )
+    assert db.upserts == []
+    assert any(item["official_event_id"] == existing["official_event_id"] for item in db.rows)

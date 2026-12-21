@@ -274,7 +274,10 @@ class _MaterializeQuery:
         if self.payload is not None:
             row = dict(self.payload)
             row.setdefault("feature_row_id", f"feat-{len(self.db.rows[self.table_name]) + 1}")
-            self.db.rows[self.table_name].append(row)
+            if self.db.persist_insert:
+                self.db.rows[self.table_name].append(row)
+            if self.db.insert_representation == "empty":
+                return SimpleNamespace(data=[])
             return SimpleNamespace(data=[row])
         rows = list(self.db.rows[self.table_name])
         if self.filters:
@@ -285,8 +288,10 @@ class _MaterializeQuery:
 
 
 class _MaterializeDB:
-    def __init__(self, rows):
+    def __init__(self, rows, *, insert_representation="row", persist_insert=True):
         self.rows = rows
+        self.insert_representation = insert_representation
+        self.persist_insert = persist_insert
 
     def table(self, table):
         return _MaterializeQuery(self, table)
@@ -333,3 +338,37 @@ def test_complete_pregame_evidence_persists_disposable_v1_feature_row():
     assert stored["feature_schema_version"] == "NCAAF_FEATURES_V1"
     assert stored["can_execute"] is False
     assert stored["market_home_no_vig"] is None
+
+
+def test_minimal_insert_readback_counts_a_confirmed_v1_feature_row():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": complete_evidence(),
+        "wow_ncaaf_training_features": [],
+    }, insert_representation="empty")
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "COMPLETE"
+    assert report["features_persisted"] == 1
+    assert report["blocked_games"] == 0
+    assert len(db.rows["wow_ncaaf_training_features"]) == 1
+    assert report["can_execute"] is False
+
+
+def test_unconfirmed_insert_does_not_count_as_a_persisted_v1_feature_row():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": complete_evidence(),
+        "wow_ncaaf_training_features": [],
+    }, insert_representation="empty", persist_insert=False)
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "BLOCKED"
+    assert report["features_persisted"] == 0
+    assert report["blocked_games"] == 1
+    assert report["blocker_counts"]["NCAAF_FEATURE_PERSIST_UNCONFIRMED"] == 1
+    assert report["blocker_samples"][0]["code"] == "NCAAF_FEATURE_PERSIST_UNCONFIRMED"
+    assert db.rows["wow_ncaaf_training_features"] == []
+    assert report["can_execute"] is False

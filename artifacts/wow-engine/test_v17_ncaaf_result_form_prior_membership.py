@@ -101,3 +101,16 @@ def test_later_or_same_kickoff_prior_id_is_rejected():
             history=history,
         )
     assert "PRIOR_EVENT_NOT_CHRONOLOGICAL" in str(caught.value)
+
+
+def test_missing_prior_event_id_is_rejected():
+    start = datetime(2024, 10, 1, tzinfo=timezone.utc)
+    with pytest.raises(NCAAFResultFormUnavailable) as caught:
+        assert_prior_event_membership(
+            event_id="target-1",
+            event_start=start,
+            prior_event_ids=["missing-1"],
+            history=[],
+        )
+    assert caught.value.code == "NCAAF_RESULT_FORM_PRIOR_EVENT_MEMBERSHIP_INVALID"
+    assert "PRIOR_EVENT_MISSING" in str(caught.value)
