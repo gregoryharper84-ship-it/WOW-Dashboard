@@ -22,6 +22,15 @@ TERMINAL_AUTHORITY = "V17_TERMINAL_REDUCER"
 MAX_DETAIL_PAGES = 20
 
 
+def _same_instant(left: Any, right: Any) -> bool:
+    try:
+        a = datetime.fromisoformat(str(left).replace("Z", "+00:00"))
+        b = datetime.fromisoformat(str(right).replace("Z", "+00:00"))
+        return a.tzinfo is not None and b.tzinfo is not None and a.astimezone(timezone.utc) == b.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return False
+
+
 def _scored_directions(detail_row: dict[str, Any]) -> list[dict[str, Any]]:
     if detail_row.get("lane") != "PROPS" or detail_row.get("row_status") != "COMPLETED":
         return []
@@ -194,6 +203,7 @@ def build_proposals_from_daily_run(db: Any, *, run_id: str) -> dict[str, Any]:
             or prediction.get("direction") != candidate["direction"]
             or prediction.get("calibrated_probability") != candidate["calibrated_probability"]
             or prediction.get("calibrated_probability_lower_bound") != candidate["calibrated_lower_bound"]
+            or not _same_instant(prediction.get("event_start_time"), candidate.get("event_start_time"))
         ):
             held.append({"candidate_id": candidate["prediction_id"], "reasons": ["DAILY_AND_IMMUTABLE_RECEIPT_CONFLICT"]})
             continue
