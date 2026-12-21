@@ -2844,6 +2844,7 @@ def run_nba_team_event_certification_replay(
         "numerical_replay_metrics_match": replay_metrics_match,
         "raw_holdout_metrics": raw_metrics,
         "calibrated_holdout_metrics": calibrated_metrics,
+        "replay_evidence_identity": evidence_identity,
         "replay_evidence_sha256": _sha256_json(evidence_identity),
         "immutable_replay_receipt_persisted": False,
         "automatic_certification": False,

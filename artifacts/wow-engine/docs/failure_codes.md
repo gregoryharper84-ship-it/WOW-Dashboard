@@ -19,6 +19,11 @@ Historical/retired QA finding: `QA_TRUST_ROOT_OWNER_AUTHORED` remains preserved 
 
 | Code | Owning lane/stage | Meaning | Rank eligible? |
 |---|---|---|---:|
+| `CERT_NBA_RAW_SOURCE_PROOF_REQUIRED` | NBA TEAM_EVENT CERT-002 | Native proof scope or replay identity is missing. | No |
+| `CERT_NBA_RAW_SOURCE_PROOF_DIGEST_MISMATCH` | NBA TEAM_EVENT CERT-002 | Native release/replay receipt hashes or nested proof identity do not match. | No |
+| `CERT_NBA_RAW_SOURCE_SCOPE_INVALID` | NBA TEAM_EVENT CERT-002 | V2 cutover/cohort counts, verified commitments, digests or proof scope fail reconciliation. | No |
+| `CERT_NBA_RAW_SOURCE_IDENTITY_MISMATCH` | NBA TEAM_EVENT CERT-002 | Artifact, calibration or corpus identity differs from native replay. | No |
+| `CERT_NBA_HISTORICAL_CORPUS_PROOF_REQUIRED` | NBA TEAM_EVENT CERT-002 | Prospective-only proof cannot authorize full historical corpus acceptance. | No |
 | `SOURCE_CAPTURE_PAYLOAD_INVALID` | NBA/NCAAB server-clock source capture attestation | Malformed feature serialization or audit mapping; recovery class: SOURCE_SNAPSHOT_RECONCILIATION. Reject before database access; clear stale attestation identifiers and keep all authority flags false. | No |
 | `TARGETED_PR_SYNC_INELIGIBLE` | Engineering keep-current targeted path | Requested PR fails identity, same-repository/main, open state, eligibility or App auto-merge guard; a draft is eligible only on the explicit owner-authorized exact-head sync-only lane and must stay a draft. Stops without further mutation. | No |
 | `BRANCH_SYNC_TIMEOUT` | Engineering keep-current targeted path | Accepted asynchronous update did not produce a changed head with verified current-main ancestry within the bounded polling window. No success or automatic retry claimed. | No |

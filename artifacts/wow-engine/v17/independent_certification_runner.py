@@ -611,6 +611,87 @@ def assess_prospective_integrity(
     }
 
 
+def _nba_raw_source_proof(replay: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind native proof scope to the exact replay packet; never certify excluded rows."""
+    scope = replay.get("raw_source_release_evidence")
+    identity = replay.get("replay_evidence_identity")
+    kind = replay.get("raw_source_proof_kind")
+    release_digest = replay.get("raw_source_release_evidence_sha256")
+    replay_digest = replay.get("replay_evidence_sha256")
+    result = {"valid": False, "kind": kind, "release_digest": release_digest}
+    if not isinstance(scope, Mapping) or not isinstance(identity, Mapping):
+        return {**result, "blocker": "CERT_NBA_RAW_SOURCE_PROOF_REQUIRED"}
+
+    # Native replay uses canonical JSON (not caller-provided booleans or labels).
+    def is_digest(value: Any) -> bool:
+        return isinstance(value, str) and _SHA256.fullmatch(value) is not None
+
+    if (
+        not is_digest(release_digest)
+        or not is_digest(replay_digest)
+        or _sha256(scope) != release_digest
+        or _sha256(identity) != replay_digest
+        or replay_digest != replay.get("independent_receipt_sha256")
+        or identity.get("raw_source_release_evidence") != scope
+        or identity.get("raw_source_release_evidence_sha256") != release_digest
+        or identity.get("raw_source_proof_kind") != kind
+        or scope.get("proof_kind") != kind
+    ):
+        return {**result, "blocker": "CERT_NBA_RAW_SOURCE_PROOF_DIGEST_MISMATCH"}
+
+    full, evaluated, excluded = (
+        scope.get("full_corpus_game_rows"),
+        scope.get("evaluated_game_rows"),
+        scope.get("excluded_game_rows"),
+    )
+    if (
+        scope.get("schema_version") != "NBA_RAW_SOURCE_RELEASE_EVIDENCE_V2"
+        or scope.get("scope_policy") != "EXPLICIT_CUTOVER_SEASON_V1"
+        or scope.get("cutover_season") != 2027
+        or any(type(n) is not int or n < 0 for n in (full, evaluated, excluded))
+        or evaluated <= 0 or evaluated + excluded != full
+        or scope.get("cohort_reconciliation_valid") is not True
+        or not is_digest(scope.get("evaluated_cohort_sha256"))
+        or not is_digest(scope.get("excluded_cohort_sha256"))
+        or type(scope.get("verified_source_commitment_rows")) is not int
+        or scope.get("verified_source_commitment_rows") != evaluated
+        or not is_digest(scope.get("verified_source_commitments_sha256"))
+        or scope.get("prospective_cohort_proven") is not True
+        or identity.get("raw_source_prospective_cohort_proven") is not True
+        or scope.get("historical_corpus_proven") is not (excluded == 0)
+        or identity.get("raw_source_historical_corpus_proven") is not (excluded == 0)
+        or kind != ("HISTORICAL_CORPUS_PROOF" if excluded == 0 else "PROSPECTIVE_COHORT_PROOF")
+    ):
+        return {**result, "blocker": "CERT_NBA_RAW_SOURCE_SCOPE_INVALID"}
+
+    pairs = (
+        ("artifact_id", "model_artifact_id"),
+        ("model_artifact_version", "model_artifact_version"),
+        ("artifact_checksum", "artifact_checksum"),
+        ("training_dataset_hash", "training_dataset_hash"),
+        ("training_code_sha", "training_code_sha"),
+    )
+    if (
+        any(not scope.get(k) or scope.get(k) != replay.get(r) for k, r in pairs)
+        or any(identity.get(k) != scope.get(k) for k in ("artifact_id", "model_artifact_version", "artifact_checksum"))
+        or identity.get("sport") != "NBA"
+        or identity.get("calibrator_version") != replay.get("calibrator_version")
+        or identity.get("calibrator_sha256_observed") != replay.get("calibrator_digest")
+        or identity.get("exact_bundle_match") is not True
+        or identity.get("numerical_replay_status") != "PASS"
+        or not is_digest(scope.get("ordered_corpus_manifest_sha256"))
+        or scope.get("ordered_corpus_manifest_sha256") != scope.get("observed_corpus_manifest_sha256")
+        or identity.get("artifact_ordered_corpus_manifest_sha256") != scope.get("ordered_corpus_manifest_sha256")
+        or identity.get("observed_corpus_manifest_sha256") != scope.get("observed_corpus_manifest_sha256")
+    ):
+        return {**result, "blocker": "CERT_NBA_RAW_SOURCE_IDENTITY_MISMATCH"}
+
+    return {
+        **result, "valid": True,
+        "blocker": "CERT_NBA_HISTORICAL_CORPUS_PROOF_REQUIRED" if excluded else None,
+    }
+
+
 def bind_independent_replay(
     *,
     candidate: Mapping[str, Any] | None,
@@ -632,6 +713,7 @@ def bind_independent_replay(
             "normalized_status": REPLAY_BLOCKED,
         }
     blockers: list[str] = []
+    nba_proof: dict[str, Any] = {}
     status = str(replay.get("status") or "").strip()
     numerical = str(
         replay.get("numerical_replay_status")
@@ -731,6 +813,14 @@ def bind_independent_replay(
         elif expected_route and replay_route != expected_route:
             blockers.append("CERT_REPLAY_ROUTE_MISMATCH")
 
+        if (
+            replay_route.upper().startswith("NBA.TEAM_EVENT.")
+            or str(expected_route or "").upper().startswith("NBA.TEAM_EVENT.")
+        ):
+            nba_proof = _nba_raw_source_proof(replay)
+            if nba_proof.get("blocker"):
+                blockers.append(nba_proof["blocker"])
+
         if not str(replay.get("feature_schema_version") or "").strip():
             blockers.append("CERT_REPLAY_FEATURE_SCHEMA_REQUIRED")
 
@@ -772,6 +862,11 @@ def bind_independent_replay(
         "code": None if ok else (unique[0] if unique else "CERT_INDEPENDENT_REPLAY_REQUIRED"),
         "ok": ok,
         "required_bindings": list(REQUIRED_REPLAY_BINDINGS),
+        **({
+            "nba_raw_source_proof_valid": nba_proof["valid"],
+            "raw_source_proof_kind": nba_proof["kind"],
+            "raw_source_release_evidence_sha256": nba_proof["release_digest"],
+        } if nba_proof else {}),
     }
 
 

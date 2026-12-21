@@ -413,7 +413,7 @@ def _full_replay_for(candidate):
     artifact = candidate.get("artifact") or {}
     evidence = candidate.get("evidence") or {}
     route = candidate.get("route") or {"sport": "NBA", "surface": "TEAM_EVENT", "market": "WINNER"}
-    return {
+    replay = {
         "status": REPLAY_READY,
         "numerical_replay_status": "PASS",
         "exact_bundle_match": True,
@@ -429,6 +429,29 @@ def _full_replay_for(candidate):
         "independent_receipt_sha256": _H64B,
         "synthetic_fixture": True,
     }
+
+    # Synthetic full-corpus proof for the positive binding fixture only.
+    # This is not a live source receipt and cannot be used for certification.
+    if route.get("sport") == "NBA" and route.get("surface") == "TEAM_EVENT":
+        from test_nba_raw_source_acceptance import fixture, digest
+
+        _, raw = fixture()
+        scope = raw["raw_source_release_evidence"]
+        identity = raw["replay_evidence_identity"]
+        replay["model_artifact_id"] = scope["artifact_id"]
+        for field in ("model_artifact_version", "artifact_checksum", "training_dataset_hash", "training_code_sha"):
+            scope[field] = replay[field]
+        for field in ("model_artifact_version", "artifact_checksum", "calibrator_version"):
+            identity[field] = replay[field]
+        identity["calibrator_sha256_observed"] = replay["calibrator_digest"]
+        raw["raw_source_release_evidence_sha256"] = identity["raw_source_release_evidence_sha256"] = digest(scope)
+        raw["replay_evidence_sha256"] = raw["independent_receipt_sha256"] = digest(identity)
+        for field in (
+            "raw_source_proof_kind", "raw_source_release_evidence", "raw_source_release_evidence_sha256",
+            "replay_evidence_identity", "replay_evidence_sha256", "independent_receipt_sha256",
+        ):
+            replay[field] = raw[field]
+    return replay
 
 
 def test_stress_cert002_expected_rejects_missing_failed_incomplete_wrong_model():

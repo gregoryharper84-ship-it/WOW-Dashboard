@@ -679,3 +679,29 @@ def test_w3std_forward_2027_raw_evidence_clears_provenance_hold(monkeypatch):
     assert failed_corpus["raw_source_proof_kind"] == RAW_SOURCE_PROOF_NONE
     assert failed["can_execute"] is False
     assert os.environ.get(RAW_SOURCE_STORAGE_ENABLED_ENV) is None
+
+    # Prospective cohort proof can be valid replay evidence and still cannot
+    # authorize historical corpus acceptance.
+    from v17.independent_certification_runner import bind_independent_replay
+    from v17.mtce_native_certification_bridge import normalize_native_replay_for_cert
+
+    artifact = _artifact_row(db, version)
+    candidate = {
+        "route": {"sport": "NBA", "surface": "TEAM_EVENT", "market": "WINNER"},
+        "artifact": {
+            "model_artifact_version": version,
+            "artifact_sha256": artifact.get("artifact_checksum"),
+            "dataset_hash": artifact.get("training_dataset_hash")
+            or (artifact.get("artifact_payload") or {}).get("training_dataset_hash"),
+            "code_hash": artifact.get("training_code_sha")
+            or (artifact.get("artifact_payload") or {}).get("training_code_sha"),
+            "feature_schema_version": artifact.get("feature_schema_version"),
+        },
+    }
+    normalized = normalize_native_replay_for_cert(report, candidate=candidate)
+    bound = bind_independent_replay(candidate=candidate, replay=normalized)
+    assert bound["ok"] is False
+    assert bound["nba_raw_source_proof_valid"] is True
+    assert bound["raw_source_proof_kind"] == RAW_SOURCE_PROOF_PROSPECTIVE
+    assert "CERT_NBA_HISTORICAL_CORPUS_PROOF_REQUIRED" in bound["blockers"]
+    assert normalized["can_execute"] is False
