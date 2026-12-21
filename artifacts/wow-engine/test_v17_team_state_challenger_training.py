@@ -103,6 +103,9 @@ class _Query:
     def limit(self, _value):
         return self
 
+    def range(self, _start, _end):
+        return self
+
     def upsert(self, payload, **kwargs):
         self.calls.append((self.table, payload, kwargs))
         return self
