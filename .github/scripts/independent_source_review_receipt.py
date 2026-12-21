@@ -1924,7 +1924,7 @@ def _load_indexed_source_review_runs(
         )
         _require(manifest.get("index_run_id") == index_run_id,
                  "SOURCE_REVIEW_INDEX_PRODUCER_MISMATCH")
-        index_run = _trusted_qa_producer_run(
+        _trusted_qa_producer_run(
             json_fetch(f"/actions/runs/{index_run_id}/attempts/{index_attempt}"),
             repository=repository, run_id=index_run_id, attempt=index_attempt,
         )
