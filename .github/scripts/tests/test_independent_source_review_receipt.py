@@ -2369,6 +2369,7 @@ def test_artifact_redirect_allows_trusted_https_host_without_forwarding_credenti
         "https://evil.example/container/artifact",
         "https://user:password@storage.blob.core.windows.net/container/artifact",
         "https://storage.blob.core.windows.net:8443/container/artifact",
+        "https://storage.blob.core.windows.net:not-a-port/container/artifact",
     ],
 )
 def test_artifact_redirect_rejects_untrusted_url_shapes(location):
