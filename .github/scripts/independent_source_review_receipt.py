@@ -1938,17 +1938,17 @@ def _load_indexed_source_review_runs(
         if created <= live_cutoff:
             continue
 
-        indexed_identity = manifest.get("evidence_identity")
-        _require(isinstance(indexed_identity, Mapping),
-                 "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
-        if indexed_identity != identity:
-            continue
         source_artifact_id = manifest.get("source_review_artifact_id")
         source_run_id = manifest.get("source_review_run_id")
         source_attempt = manifest.get("source_review_run_attempt")
         if source_artifact_id is None:
             _require(source_run_id is None and source_attempt is None,
                      "SOURCE_REVIEW_INDEX_SOURCE_POINTER_INVALID")
+            continue
+        indexed_identity = manifest.get("evidence_identity")
+        _require(isinstance(indexed_identity, Mapping),
+                 "SOURCE_REVIEW_INDEX_EVIDENCE_IDENTITY_INVALID")
+        if indexed_identity != identity:
             continue
         source_artifact_id = _positive_int(
             source_artifact_id, "SOURCE_REVIEW_INDEX_SOURCE_ARTIFACT_ID"
