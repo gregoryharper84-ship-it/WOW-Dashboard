@@ -93,12 +93,11 @@ def _bounded_text(
     field: str,
     *,
     limit: int = _TEXT_LIMIT,
-    allow_empty: bool = False,
 ) -> str:
     if not isinstance(value, str):
         raise _receipt_fail(f"{field} type invalid")
     text = value.strip()
-    if len(text) > limit or (not text and not allow_empty):
+    if len(text) > limit or not text:
         raise _receipt_fail(f"{field} missing or overlong")
     return text
 
@@ -107,6 +106,15 @@ def _sha256_field(value: Any, field: str) -> str:
     text = _bounded_text(value, field, limit=_HASH_LIMIT).lower()
     if len(text) != 64 or any(char not in _SHA256_HEX for char in text):
         raise _receipt_fail(f"{field} must be sha256 hex")
+    return text
+
+
+def _training_code_sha_field(value: Any, field: str) -> str:
+    text = _bounded_text(value, field, limit=_HASH_LIMIT).lower()
+    if len(text) < 7 or len(text) > _HASH_LIMIT or any(
+        char not in _SHA256_HEX for char in text
+    ):
+        raise _receipt_fail(f"{field} must be 7-64 hex chars")
     return text
 
 
@@ -143,9 +151,9 @@ def _submitted_identity(candidate: Any) -> dict[str, str]:
         "submitted_artifact_checksum": _sha256_field(
             candidate.get("artifact_checksum"), "artifact_checksum"
         ),
-        "submitted_training_code_sha": _bounded_text(
-            candidate.get("training_code_sha"), "training_code_sha", allow_empty=True
-        ).lower(),
+        "submitted_training_code_sha": _training_code_sha_field(
+            candidate.get("training_code_sha"), "training_code_sha"
+        ),
         "source_policy_id": _bounded_text(candidate.get("source_policy_id"), "source_policy_id"),
         "source_review_status": resolved_review,
     }
@@ -186,9 +194,9 @@ def _stored_identity(db: Any, candidate_id: str) -> dict[str, str]:
         "artifact_checksum": _sha256_field(
             row.get("artifact_checksum"), "stored artifact_checksum"
         ),
-        "training_code_sha": _bounded_text(
-            row.get("training_code_sha"), "stored training_code_sha", allow_empty=True
-        ).lower(),
+        "training_code_sha": _training_code_sha_field(
+            row.get("training_code_sha"), "stored training_code_sha"
+        ),
         "source_policy_id": _bounded_text(
             row.get("source_policy_id"), "stored source_policy_id"
         ),
