@@ -1997,14 +1997,14 @@ def discover_same_evidence_source_review(
 ) -> dict[str, Any]:
     """Bounded same-evidence prior-producer discovery before inference.
 
-    Lists completed QA workflow runs on protected main across a conservative
-    lookback (QA producers head main, never the PR head), reconciles the listing
-    against total_count or returns a typed HOLD, and traverses every attempt
-    within a fixed bound. Each candidate is bound to this PR/head by the
-    exact-name source-review artifact, then its policy receipt and artifact are
-    verified by exact name. Current QA decision producer stays distinct from the
-    semantic producer. Legacy base_ref-only receipts are never reused. An
-    incomplete, malformed or duplicated inventory is never reported as absence.
+    Prefer immutable, checksummed index artifacts scoped to this exact PR/head.
+    Each index binds the original semantic producer run/attempt and source
+    artifact; all referenced policy and review evidence is revalidated by exact
+    name. A bounded global QA-run inventory is used only to bootstrap legacy
+    receipts until a verified index marker has passed the queue grace period.
+    Current decision producer stays distinct from semantic producer. Legacy
+    base_ref-only receipts are never reused; incomplete or conflicting evidence
+    is always a typed HOLD, never an inferred absence.
     """
     identity = exact_evidence_identity(
         repository=repository,
