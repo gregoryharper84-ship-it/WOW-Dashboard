@@ -267,3 +267,14 @@ def test_candidate_binding_migration_and_guarded_rollback_on_real_postgres():
         # This test is permitted only against an explicitly disposable CI database.
         # Closing the connection rolls back any still-open failed migration transaction.
         conn.close()
+
+
+def test_new_fit_persist_bind_readback_uses_disposable_postgres_write_fences():
+    """CI entrypoint: persist-time bind of a newly inserted candidate on real Postgres."""
+    from tests.test_v17_shared_basketball_artifact_binding_postgres import (
+        run_failed_bind_postgres_cannot_score,
+        run_new_fit_postgres_persist_bind_readback,
+    )
+
+    run_new_fit_postgres_persist_bind_readback()
+    run_failed_bind_postgres_cannot_score()
