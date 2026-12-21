@@ -199,7 +199,13 @@ def build_model_slip_proposals(
         )
         for card in optimized.cards for leg in card.get("legs", [])
     }
-    probability_unchanged = before == after and optimized.probability_fields_mutated is False
+    # Optimizers may legitimately remove exposure-conflicting legs. Compare every
+    # surviving leg against its original tuple; removal is not probability mutation.
+    probability_unchanged = (
+        optimized.probability_fields_mutated is False
+        and set(after).issubset(before)
+        and all(before[key] == value for key, value in after.items())
+    )
 
     slips: list[dict[str, Any]] = []
     for card in optimized.cards:
