@@ -90,6 +90,7 @@ def test_unresolved_same_event_flex_is_held_until_joint_treatment_exists():
         "holdout_id": "joint-holdout",
         "calibration_id": "joint-cal",
         "model_artifact_checksum": "a" * 64,
+        "training_dataset_hash": "c" * 64,
         "source_snapshot_hash": "b" * 64,
         "as_of_utc": "2026-12-20T12:00:00Z",
     }
