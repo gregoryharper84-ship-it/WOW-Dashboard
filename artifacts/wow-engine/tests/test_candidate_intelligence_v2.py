@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from v17.candidate_intelligence_v2 import (
     analyze_opportunity_stability, compare_line_snapshots,
     exact_line_sensitivity, rank_governed_candidates,
@@ -212,7 +214,7 @@ def test_certified_joint_scenario_receipt_aggregates_only_exact_valid_scenarios(
         "certification_id":"cert-1", "holdout_id":"holdout-1",
         "calibration_id":"cal-1", "model_artifact_checksum":checksum,
         "training_dataset_hash":"b"*64, "source_snapshot_hash":"c"*64,
-        "as_of_utc":"2026-12-20T12:00:00Z",
+        "as_of_utc":datetime.now(timezone.utc).isoformat(),
         "scenarios":[
             {"scenario_id":"s1","source_verified":True,"event_id":"e1","candidate_ids":ids,"model_artifact_checksum":checksum,"training_dataset_hash":"b"*64,"source_snapshot_hash":"c"*64,"calibration_id":"cal-1","holdout_id":"holdout-1","certification_id":"cert-1","weight":0.6,"conditional_joint_probability":0.8},
             {"scenario_id":"s2","source_verified":True,"event_id":"e1","candidate_ids":ids,"model_artifact_checksum":checksum,"training_dataset_hash":"b"*64,"source_snapshot_hash":"c"*64,"calibration_id":"cal-1","holdout_id":"holdout-1","certification_id":"cert-1","weight":0.4,"conditional_joint_probability":0.5},
