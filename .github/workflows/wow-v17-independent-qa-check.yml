@@ -424,6 +424,12 @@ jobs:
           fi
           reason=$(jq -er '.reason // empty' <<<"$summary" 2>/dev/null || true)
           reason=${reason:-SOURCE_REVIEW_REUSE_REASON_MISSING}
+          index_discovery_used=$(jq -r '.index_discovery_used // false' <<<"$summary" 2>/dev/null || echo false)
+          source_indexed=$(jq -r '.source_indexed // false' <<<"$summary" 2>/dev/null || echo false)
+          [ "$index_discovery_used" = "true" ] || index_discovery_used=false
+          [ "$source_indexed" = "true" ] || source_indexed=false
+          echo "index_discovery_used=$index_discovery_used" >> "$GITHUB_OUTPUT"
+          echo "source_indexed=$source_indexed" >> "$GITHUB_OUTPUT"
           if [ "$reuse_status" -ne 0 ] && [ "$disposition" != "hold" ]; then
             disposition=hold
             reason=SOURCE_REVIEW_REUSE_DISCOVERY_FAILED
@@ -684,7 +690,13 @@ jobs:
 
       - name: Build exact-head source-review discovery index
         id: source_review_index
-        if: always() && steps.target.outputs.pr_number != '' && steps.target.outputs.head_sha != ''
+        if: >-
+          always() &&
+          steps.target.outputs.pr_number != '' &&
+          steps.target.outputs.head_sha != '' &&
+          (steps.source_review_artifact.outputs.artifact-id != '' ||
+           (steps.reuse.outputs.artifact_id != '' && steps.reuse.outputs.source_indexed != 'true') ||
+           steps.reuse.outputs.index_discovery_used != 'true')
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         shell: bash
         env:
