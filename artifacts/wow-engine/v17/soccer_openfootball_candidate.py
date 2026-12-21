@@ -18,7 +18,11 @@ from typing import Any
 import requests
 
 from v17.d1_candidate_dedupe import register_candidate_row
-from v17.d1_identical_refresh import IdenticalRefreshError, payloads_excluding_identical_refreshes
+from v17.d1_identical_refresh import (
+    IdenticalRefreshError,
+    canonicalize_fit_rows_to_persisted_ledger,
+    payloads_excluding_identical_refreshes,
+)
 from v17.multiclass_candidate_lifecycle import (
     MulticlassCandidateError,
     MulticlassTrainingRow,
@@ -211,6 +215,15 @@ def train_and_persist_competition(client: Any, *, competition: str, code: str, t
     matches, sources = fetch_competition(code)
     rows, metadata = build_training_rows(matches, competition=competition)
     family = f"{MODEL_FAMILY}_{competition}"
+    try:
+        rows, metadata = canonicalize_fit_rows_to_persisted_ledger(
+            client, rows, metadata, sport=SPORT, league=competition,
+            schema=FEATURE_SCHEMA_VERSION, model_family=family,
+            outcome_json_for_row=lambda row: {"outcome": row.outcome},
+            outcome_conflict_code="SOCCER_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    except IdenticalRefreshError as exc:
+        raise SoccerCandidateUnavailable(exc.code, str(exc)) from exc
     try:
         candidate = train_multiclass_candidate(
             rows, model_family=family, feature_names=FEATURE_NAMES,

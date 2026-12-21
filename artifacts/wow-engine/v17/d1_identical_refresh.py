@@ -6,14 +6,21 @@ A later source-file hash therefore inserts another row even when the
 reconstructed features and settled outcome are unchanged. Identical refreshes
 are skipped. An outcome conflict fails closed. A genuine feature change still
 appends, because the ledger cannot be updated in place.
+
+Dataset hashes include source_manifest_sha256, and replay reads the latest
+persisted row. A hash-only refresh must therefore fit the already-persisted
+provenance, not the newly computed source hash.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 CAN_EXECUTE = False
+_PAGE_SIZE = 1000
+_MAX_PAGES = 5000
 
 
 class IdenticalRefreshError(RuntimeError):
@@ -58,29 +65,81 @@ def _canonical_outcome(value: Any) -> Any:
     return value
 
 
-def _latest_row(client: Any, payload: Mapping[str, Any]) -> dict[str, Any] | None:
-    result = (
-        client.table("wow_d1_training_rows")
-        .select("official_event_id,features,outcome_json,event_start_time,feature_as_of,created_at")
-        .eq("sport", payload["sport"])
-        .eq("league", payload["league"])
-        .eq("official_event_id", payload["official_event_id"])
-        .eq("feature_schema_version", payload["feature_schema_version"])
-        .eq("model_family", payload["model_family"])
-        .order("created_at", desc=True)
-        .limit(1)
-        .execute()
-    )
-    rows = list(getattr(result, "data", None) or [])
-    if not rows:
-        return None
-    row = rows[0]
-    if not isinstance(row, Mapping):
-        raise IdenticalRefreshError(
-            "D1_TRAINING_ROW_LOOKUP_INVALID",
-            f"latest training row unreadable: {payload['official_event_id']}",
+def _hex64(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return len(text) == 64 and all(ch in "0123456789abcdef" for ch in text)
+
+
+def load_latest_family_rows(
+    client: Any,
+    *,
+    sport: str,
+    league: str,
+    schema: str,
+    model_family: str,
+) -> dict[str, dict[str, Any]]:
+    """Read one family in bounded pages and keep the latest row per event."""
+    collected: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(_MAX_PAGES):
+        result = (
+            client.table("wow_d1_training_rows")
+            .select(
+                "created_at,official_event_id,event_start_time,feature_as_of,"
+                "feature_schema_version,model_family,features,outcome_json,"
+                "source_manifest,source_manifest_sha256,sport,league"
+            )
+            .eq("sport", sport)
+            .eq("league", league)
+            .eq("feature_schema_version", schema)
+            .eq("model_family", model_family)
+            .order("created_at")
+            .range(offset, offset + _PAGE_SIZE - 1)
+            .execute()
         )
-    return dict(row)
+        batch = [dict(row) for row in (getattr(result, "data", None) or []) if isinstance(row, Mapping)]
+        collected.extend(batch)
+        if len(batch) < _PAGE_SIZE:
+            break
+        offset += _PAGE_SIZE
+    else:
+        raise IdenticalRefreshError(
+            "D1_TRAINING_ROW_LOOKUP_UNBOUNDED",
+            f"training-row page limit exceeded: {sport}:{league}:{model_family}",
+        )
+
+    latest: dict[str, dict[str, Any]] = {}
+    for row in collected:
+        event_id = str(row.get("official_event_id") or "").strip()
+        if not event_id:
+            raise IdenticalRefreshError("D1_TRAINING_ROW_LOOKUP_INVALID", "persisted training row missing event id")
+        previous = latest.get(event_id)
+        if previous is None or _instant(row.get("created_at") or "1970-01-01T00:00:00+00:00") >= _instant(
+            previous.get("created_at") or "1970-01-01T00:00:00+00:00"
+        ):
+            latest[event_id] = row
+    return latest
+
+
+def _identical_refresh(latest: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    return (
+        _same(latest.get("features"), payload.get("features"))
+        and _instant(latest.get("event_start_time")) == _instant(payload.get("event_start_time"))
+        and _instant(latest.get("feature_as_of")) == _instant(payload.get("feature_as_of"))
+    )
+
+
+def _require_governance(payload: Mapping[str, Any]) -> None:
+    if payload.get("can_execute") is not False:
+        raise IdenticalRefreshError(
+            "D1_TRAINING_ROW_EXECUTION_FLAG_INVALID",
+            f"training row execution flag invalid: {payload.get('official_event_id')}",
+        )
+    if payload.get("market_features_used") is not False:
+        raise IdenticalRefreshError(
+            "D1_TRAINING_MARKET_FEATURES_FORBIDDEN",
+            f"market features forbidden: {payload.get('official_event_id')}",
+        )
 
 
 def payloads_excluding_identical_refreshes(
@@ -95,35 +154,86 @@ def payloads_excluding_identical_refreshes(
     manifest hash changed. Outcome disagreement with the latest stored row
     raises before any insert.
     """
+    if not payloads:
+        return []
+    first = payloads[0]
+    latest = load_latest_family_rows(
+        client,
+        sport=str(first["sport"]),
+        league=str(first["league"]),
+        schema=str(first["feature_schema_version"]),
+        model_family=str(first["model_family"]),
+    )
     pending: list[dict[str, Any]] = []
     for raw in payloads:
         payload = dict(raw)
-        if payload.get("can_execute") is not False:
-            raise IdenticalRefreshError(
-                "D1_TRAINING_ROW_EXECUTION_FLAG_INVALID",
-                f"training row execution flag invalid: {payload.get('official_event_id')}",
-            )
-        if payload.get("market_features_used") is not False:
-            raise IdenticalRefreshError(
-                "D1_TRAINING_MARKET_FEATURES_FORBIDDEN",
-                f"market features forbidden: {payload.get('official_event_id')}",
-            )
-        latest = _latest_row(client, payload)
-        if latest is None:
+        _require_governance(payload)
+        previous = latest.get(str(payload["official_event_id"]))
+        if previous is None:
             pending.append(payload)
             continue
-        stored_outcome = _canonical_outcome(latest.get("outcome_json"))
-        incoming_outcome = _canonical_outcome(payload.get("outcome_json"))
-        if not _same(stored_outcome, incoming_outcome):
+        if not _same(_canonical_outcome(previous.get("outcome_json")), _canonical_outcome(payload.get("outcome_json"))):
             raise IdenticalRefreshError(
                 outcome_conflict_code,
                 f"settled outcome conflict: {payload['official_event_id']}",
             )
-        identical = (
-            _same(latest.get("features"), payload.get("features"))
-            and _instant(latest.get("event_start_time")) == _instant(payload.get("event_start_time"))
-            and _instant(latest.get("feature_as_of")) == _instant(payload.get("feature_as_of"))
-        )
-        if not identical:
+        if not _identical_refresh(previous, payload):
             pending.append(payload)
     return pending
+
+
+def canonicalize_fit_rows_to_persisted_ledger(
+    client: Any,
+    rows: Sequence[Any],
+    metadata: Sequence[Mapping[str, Any]],
+    *,
+    sport: str,
+    league: str,
+    schema: str,
+    model_family: str,
+    outcome_json_for_row: Callable[[Any], Mapping[str, Any]],
+    outcome_conflict_code: str,
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Bind fit provenance to the ledger version replay will read."""
+    latest = load_latest_family_rows(
+        client, sport=sport, league=league, schema=schema, model_family=model_family,
+    )
+    canonical_rows: list[Any] = []
+    canonical_metadata: list[dict[str, Any]] = []
+    for row, meta in zip(rows, metadata):
+        payload = {
+            "sport": sport,
+            "league": league,
+            "model_family": model_family,
+            "feature_schema_version": schema,
+            "official_event_id": row.event_id,
+            "event_start_time": row.event_start_time,
+            "feature_as_of": row.feature_as_of,
+            "features": dict(row.features),
+            "outcome_json": dict(outcome_json_for_row(row)),
+            "source_manifest_sha256": row.source_manifest_sha256,
+            "market_features_used": False,
+            "can_execute": False,
+        }
+        _require_governance(payload)
+        previous = latest.get(str(row.event_id))
+        updated_meta = dict(meta)
+        if previous is not None:
+            if not _same(_canonical_outcome(previous.get("outcome_json")), _canonical_outcome(payload["outcome_json"])):
+                raise IdenticalRefreshError(
+                    outcome_conflict_code,
+                    f"settled outcome conflict: {row.event_id}",
+                )
+            if _identical_refresh(previous, payload):
+                persisted_hash = str(previous.get("source_manifest_sha256") or "").strip().lower()
+                if not _hex64(persisted_hash):
+                    raise IdenticalRefreshError(
+                        "D1_TRAINING_ROW_PROVENANCE_INVALID",
+                        f"persisted source manifest hash invalid: {row.event_id}",
+                    )
+                row = replace(row, source_manifest_sha256=persisted_hash)
+                if isinstance(previous.get("source_manifest"), Mapping):
+                    updated_meta["source_manifest"] = dict(previous["source_manifest"])
+        canonical_rows.append(row)
+        canonical_metadata.append(updated_meta)
+    return canonical_rows, canonical_metadata

@@ -22,7 +22,11 @@ import requests
 
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
 from v17.d1_candidate_dedupe import register_candidate_row
-from v17.d1_identical_refresh import IdenticalRefreshError, payloads_excluding_identical_refreshes
+from v17.d1_identical_refresh import (
+    IdenticalRefreshError,
+    canonicalize_fit_rows_to_persisted_ledger,
+    payloads_excluding_identical_refreshes,
+)
 
 CAN_EXECUTE = False
 SPORT = "TENNIS"
@@ -231,6 +235,15 @@ def train_all(client: Any, *, training_code_sha: str) -> dict[str, Any]:
     for tour in TOURS:
         rows, metadata = build_training_rows(matches, tour=tour)
         family = f"{BASE_MODEL_FAMILY}_{tour}"
+        try:
+            rows, metadata = canonicalize_fit_rows_to_persisted_ledger(
+                client, rows, metadata, sport=SPORT, league=tour,
+                schema=FEATURE_SCHEMA_VERSION, model_family=family,
+                outcome_json_for_row=lambda row: {"player1_win": bool(row.positive_outcome)},
+                outcome_conflict_code="TENNIS_TRAINING_ROW_OUTCOME_CONFLICT",
+            )
+        except IdenticalRefreshError as exc:
+            raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
         try:
             candidate = train_binary_candidate(rows, model_family=family, feature_names=FEATURE_NAMES, min_rows=1000)
         except BinaryCandidateError as exc:

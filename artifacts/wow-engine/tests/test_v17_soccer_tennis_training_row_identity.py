@@ -6,14 +6,16 @@ upsert(ignore_duplicates=True) appends another copy of the same event.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
+from test_v17_soccer_openfootball_row_order import _season_matches
 from v17 import soccer_openfootball_candidate as soccer
 from v17 import tennis_valuebet_candidate as tennis
-from v17.binary_candidate_lifecycle import BinaryTrainingRow
-from v17.multiclass_candidate_lifecycle import MulticlassTrainingRow
+from v17.binary_candidate_lifecycle import BinaryTrainingRow, _dataset_hash as binary_dataset_hash
+from v17.multiclass_candidate_lifecycle import MulticlassTrainingRow, _dataset_hash as multiclass_dataset_hash
 
 
 class _LedgerTable:
@@ -32,18 +34,24 @@ class _LedgerTable:
         self._pending = None
         self._filters = {}
         self._limit = None
+        self._range = None
+        self._order = None
         return self
 
     def eq(self, key, value):
         self._filters[key] = value
         return self
 
-    def order(self, _key, desc=False):
-        self._desc = desc
+    def order(self, key, desc=False):
+        self._order = (key, desc)
         return self
 
     def limit(self, value):
         self._limit = value
+        return self
+
+    def range(self, start, end):
+        self._range = (start, end)
         return self
 
     def execute(self):
@@ -52,8 +60,12 @@ class _LedgerTable:
                 row for row in self.store
                 if all(row.get(key) == value for key, value in self._filters.items())
             ]
-            if self._desc:
-                rows = list(reversed(rows))
+            if self._order is not None:
+                key, desc = self._order
+                rows = sorted(rows, key=lambda row: str(row.get(key) or ""), reverse=desc)
+            if self._range is not None:
+                start, end = self._range
+                rows = rows[start:end + 1]
             if self._limit is not None:
                 rows = rows[: self._limit]
             return SimpleNamespace(data=rows)
@@ -165,6 +177,260 @@ def test_soccer_feature_change_still_appends_reconstruction():
     assert db.rows[0]["features"]["home_recent_points_per_game"] == 1.5
     assert db.rows[1]["features"]["home_recent_points_per_game"] == 1.6
     assert all(row["can_execute"] is False for row in db.rows)
+
+
+class _TrainTable:
+    def __init__(self, store, name):
+        self.store, self.name = store, name
+        self._pending = None
+        self._filters = {}
+        self._limit = None
+        self._desc = False
+
+    def upsert(self, payload, *, on_conflict, ignore_duplicates=False):
+        self._pending = (payload if isinstance(payload, list) else [payload], on_conflict, ignore_duplicates)
+        return self
+
+    def select(self, *_columns):
+        self._pending = None
+        self._filters = {}
+        self._limit = None
+        self._range = None
+        self._order = None
+        return self
+
+    def eq(self, key, value):
+        self._filters[key] = value
+        return self
+
+    def order(self, key, desc=False):
+        self._order = (key, desc)
+        return self
+
+    def limit(self, value):
+        self._limit = value
+        return self
+
+    def range(self, start, end):
+        self._range = (start, end)
+        return self
+
+    def execute(self):
+        rows = self.store.setdefault(self.name, [])
+        if self._pending is None:
+            matched = [row for row in rows if all(row.get(key) == value for key, value in self._filters.items())]
+            if self._order is not None:
+                key, desc = self._order
+                matched = sorted(matched, key=lambda row: str(row.get(key) or ""), reverse=desc)
+            if self._range is not None:
+                start, end = self._range
+                matched = matched[start:end + 1]
+            if self._limit is not None:
+                matched = matched[: self._limit]
+            return SimpleNamespace(data=matched)
+        payload, on_conflict, ignore = self._pending
+        keys = on_conflict.split(",")
+        existing = {tuple(row[key] for key in keys) for row in rows}
+        for row in payload:
+            key = tuple(row[name] for name in keys)
+            if key in existing:
+                if not ignore:
+                    raise RuntimeError("immutable ledger row cannot be updated or deleted")
+                continue
+            stored = dict(row)
+            stored["created_at"] = f"2026-12-21T00:00:{len(rows):02d}+00:00"
+            rows.append(stored)
+            existing.add(key)
+        return SimpleNamespace(data=[])
+
+
+class _TrainDB:
+    def __init__(self):
+        self.store = {"wow_d1_training_rows": [], "wow_d1_candidate_artifacts": []}
+        self.select_calls = 0
+
+    def table(self, name):
+        table = _TrainTable(self.store, name)
+        original = table.execute
+
+        def execute():
+            if table._pending is None:
+                self.select_calls += 1
+            return original()
+
+        table.execute = execute
+        return table
+
+
+def _latest_training_rows(db, *, sport, league, schema, family):
+    latest = {}
+    for row in db.store["wow_d1_training_rows"]:
+        if (
+            row["sport"] == sport
+            and row["league"] == league
+            and row["feature_schema_version"] == schema
+            and row["model_family"] == family
+        ):
+            latest[row["official_event_id"]] = row
+    return list(latest.values())
+
+
+def _registered_hash(db, *, sport, league, family):
+    rows = [
+        row for row in db.store["wow_d1_candidate_artifacts"]
+        if row["sport"] == sport and row["league"] == league and row["model_family"] == family
+    ]
+    assert rows
+    return rows[-1]["training_dataset_hash"]
+
+
+def _tennis_corpus(tour: str, manifest_sha: str, *, n: int = 1000) -> tuple[list[BinaryTrainingRow], list[dict]]:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = []
+    metadata = []
+    for index in range(n):
+        event_start = start + timedelta(hours=index)
+        rows.append(BinaryTrainingRow(
+            event_id=f"TENNIS:{tour}:fixture-{index}",
+            event_start_time=event_start.isoformat(),
+            feature_as_of=(event_start - timedelta(seconds=1)).isoformat(),
+            positive_outcome=index % 2 == 0,
+            features={name: float((index + offset) % 7) / 7.0 for offset, name in enumerate(tennis.FEATURE_NAMES)},
+            source_manifest_sha256=manifest_sha,
+        ))
+        metadata.append({"source_manifest": {"source_sha256": manifest_sha, "tour": tour, "surface": "HARD"}})
+    return rows, metadata
+
+
+def test_soccer_hash_only_refresh_fits_persisted_ledger_hash(monkeypatch):
+    matches = _season_matches()
+    for match in matches:
+        match["_source_sha256"] = "a" * 64
+    monkeypatch.setattr(soccer, "fetch_competition", lambda code: (matches, [{"url": "fixture"}]))
+    db = _TrainDB()
+    soccer.train_and_persist_competition(db, competition="EPL", code="en.1", training_code_sha="abcdef123456")
+    first_count = len(db.store["wow_d1_training_rows"])
+    family = "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL"
+    ledger_rows = [
+        MulticlassTrainingRow(
+            row["official_event_id"], row["event_start_time"], row["feature_as_of"],
+            row["outcome_json"]["outcome"], row["features"], row["source_manifest_sha256"],
+        )
+        for row in sorted(
+            _latest_training_rows(db, sport="SOCCER", league="EPL", schema=soccer.FEATURE_SCHEMA_VERSION, family=family),
+            key=lambda row: (row["event_start_time"], row["official_event_id"]),
+        )
+    ]
+    ledger_hash = multiclass_dataset_hash(ledger_rows, soccer.FEATURE_NAMES, family)
+    for match in matches:
+        match["_source_sha256"] = "b" * 64
+    soccer.train_and_persist_competition(db, competition="EPL", code="en.1", training_code_sha="abcdef123456")
+    assert len(db.store["wow_d1_training_rows"]) == first_count
+    assert _registered_hash(db, sport="SOCCER", league="EPL", family=family) == ledger_hash
+
+
+def test_tennis_hash_only_refresh_fits_persisted_ledger_hash(monkeypatch):
+    state = {"sha": "c" * 64}
+
+    def fake_build(_matches, *, tour):
+        return _tennis_corpus(tour, state["sha"])
+
+    monkeypatch.setattr(tennis, "fetch_matches", lambda: ([], []))
+    monkeypatch.setattr(tennis, "build_training_rows", fake_build)
+    db = _TrainDB()
+    tennis.train_all(db, training_code_sha="abcdef123456")
+    first_count = len(db.store["wow_d1_training_rows"])
+    family = "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP"
+    ledger_rows = [
+        BinaryTrainingRow(
+            row["official_event_id"], row["event_start_time"], row["feature_as_of"],
+            bool(row["outcome_json"]["player1_win"]), row["features"], row["source_manifest_sha256"],
+        )
+        for row in sorted(
+            _latest_training_rows(db, sport="TENNIS", league="ATP", schema=tennis.FEATURE_SCHEMA_VERSION, family=family),
+            key=lambda row: row["event_start_time"],
+        )
+    ]
+    ledger_hash = binary_dataset_hash(ledger_rows, tennis.FEATURE_NAMES, family)
+    state["sha"] = "d" * 64
+    tennis.train_all(db, training_code_sha="abcdef123456")
+    assert len(db.store["wow_d1_training_rows"]) == first_count
+    assert _registered_hash(db, sport="TENNIS", league="ATP", family=family) == ledger_hash
+    # One family scan is paged; it must not issue one lookup per ATP event.
+    assert db.select_calls < first_count
+
+
+def test_soccer_feature_change_fits_new_provenance_and_appends(monkeypatch):
+    matches = _season_matches()
+    for match in matches:
+        match["_source_sha256"] = "a" * 64
+    monkeypatch.setattr(soccer, "fetch_competition", lambda code: (matches, [{"url": "fixture"}]))
+    db = _TrainDB()
+    soccer.train_and_persist_competition(db, competition="EPL", code="en.1", training_code_sha="abcdef123456")
+    first_count = len(db.store["wow_d1_training_rows"])
+    family = "SOCCER_1X2_MULTINOMIAL_LOGIT_V1_EPL"
+    first_hash = _registered_hash(db, sport="SOCCER", league="EPL", family=family)
+    matches[20]["score"] = {"ft": [4, 0]}
+    for match in matches:
+        match["_source_sha256"] = "b" * 64
+    soccer.train_and_persist_competition(db, competition="EPL", code="en.1", training_code_sha="abcdef123456")
+    assert len(db.store["wow_d1_training_rows"]) > first_count
+    ledger_rows = [
+        MulticlassTrainingRow(
+            row["official_event_id"], row["event_start_time"], row["feature_as_of"],
+            row["outcome_json"]["outcome"], row["features"], row["source_manifest_sha256"],
+        )
+        for row in sorted(
+            _latest_training_rows(db, sport="SOCCER", league="EPL", schema=soccer.FEATURE_SCHEMA_VERSION, family=family),
+            key=lambda row: (row["event_start_time"], row["official_event_id"]),
+        )
+    ]
+    ledger_hash = multiclass_dataset_hash(ledger_rows, soccer.FEATURE_NAMES, family)
+    assert ledger_hash != first_hash
+    assert _registered_hash(db, sport="SOCCER", league="EPL", family=family) == ledger_hash
+
+
+def test_tennis_feature_change_fits_new_provenance_and_appends(monkeypatch):
+    state = {"sha": "c" * 64, "bump": False}
+
+    def fake_build(_matches, *, tour):
+        rows, metadata = _tennis_corpus(tour, state["sha"])
+        if state["bump"]:
+            changed = []
+            for row in rows:
+                features = dict(row.features)
+                features["p1_recent_win_rate"] = 0.99
+                changed.append(BinaryTrainingRow(
+                    row.event_id, row.event_start_time, row.feature_as_of,
+                    row.positive_outcome, features, row.source_manifest_sha256,
+                ))
+            rows = changed
+        return rows, metadata
+
+    monkeypatch.setattr(tennis, "fetch_matches", lambda: ([], []))
+    monkeypatch.setattr(tennis, "build_training_rows", fake_build)
+    db = _TrainDB()
+    tennis.train_all(db, training_code_sha="abcdef123456")
+    first_count = len(db.store["wow_d1_training_rows"])
+    family = "TENNIS_MAIN_TOUR_MATCH_WIN_LOGIT_V1_ATP"
+    first_hash = _registered_hash(db, sport="TENNIS", league="ATP", family=family)
+    state["sha"] = "d" * 64
+    state["bump"] = True
+    tennis.train_all(db, training_code_sha="abcdef123456")
+    assert len(db.store["wow_d1_training_rows"]) > first_count
+    ledger_rows = [
+        BinaryTrainingRow(
+            row["official_event_id"], row["event_start_time"], row["feature_as_of"],
+            bool(row["outcome_json"]["player1_win"]), row["features"], row["source_manifest_sha256"],
+        )
+        for row in sorted(
+            _latest_training_rows(db, sport="TENNIS", league="ATP", schema=tennis.FEATURE_SCHEMA_VERSION, family=family),
+            key=lambda row: row["event_start_time"],
+        )
+    ]
+    ledger_hash = binary_dataset_hash(ledger_rows, tennis.FEATURE_NAMES, family)
+    assert ledger_hash != first_hash
+    assert _registered_hash(db, sport="TENNIS", league="ATP", family=family) == ledger_hash
 
 
 def test_identical_refresh_matches_database_timestamp_spacing():
