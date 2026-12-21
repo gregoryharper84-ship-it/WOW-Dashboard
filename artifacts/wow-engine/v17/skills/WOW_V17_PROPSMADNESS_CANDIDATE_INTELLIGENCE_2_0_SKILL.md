@@ -145,8 +145,11 @@ After official final settlement:
 - calculate Brier score and log loss only for valid binary WIN/LOSS outcomes with a frozen pregame calibrated probability;
 - retain CLV, line movement, opportunity miss, role/news change, model miss, calibration error, data-quality error and portfolio-dependence error as separate failure categories;
 - never use a final result to backfill pregame features or revise the frozen prediction;
+- reuse the existing V17 postmortem/core-intelligence pipeline: postmortem_learning_ledger.py, learning_capture_guard.py and core_intelligence_runtime.capture_settled_prop_observations; do not create a parallel settlement ledger;
 - append learning records; never mutate historical receipts;
 - repeated slips containing the same underlying prediction are not independent training observations.
+
+The existing learning capture is advisory-only and fail-closed: it requires frozen pregame timing, immutable lock, source snapshot, fitted artifact provenance, publishable calibrated probability, exact scalar line/direction settlement and official settlement source. PUSH/VOID/non-binary outcomes remain excluded from Brier/log-loss calibration. The existing cohort/hypothesis workflow is for review only; it does not automatically retrain or promote.
 
 Learning records may inform a proposed future experiment. They cannot automatically retrain, tune, certify or promote a fitted model. Any production model change requires a separately versioned dataset, temporal holdout, calibration/certification replay, independent QA and protected release acceptance.
 
