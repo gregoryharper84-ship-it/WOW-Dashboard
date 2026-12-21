@@ -4,6 +4,7 @@ from __future__ import annotations
 import basketball_training_replay as training
 from v17 import nba_candidate_binding_producer as producer
 from v17 import nba_team_event_certification_replay as replay
+from v17.mtce_native_certification_bridge import extract_candidate_binding
 
 
 def _candidate_binding() -> dict[str, object]:
@@ -19,6 +20,37 @@ def _candidate_binding() -> dict[str, object]:
         "code_hash": "d" * 64,
         "ordered_corpus_manifest_sha256": "e" * 64,
     }
+
+
+def _binding_receipt(identity: dict[str, object], **overrides: object) -> dict[str, object]:
+    """The shape ``build_candidate_binding_payload`` returns for a bound model.
+
+    ``candidate`` is nested for the certification runner; ``binding`` is the flat
+    form of the same identity that the replay takes.
+    """
+    return {
+        "status": "BINDING_COMPLETE",
+        "bindings_complete": True,
+        "candidate": {
+            "artifact": {
+                "artifact_id": identity["model_artifact_id"],
+                **identity,
+            },
+            "evidence": {"model_artifact_version": identity["model_artifact_version"]},
+        },
+        "binding": dict(identity),
+        "blockers": [],
+        "can_execute": False,
+        **overrides,
+    }
+
+
+def test_binding_receipt_fixture_matches_the_runner_contract():
+    binding = _candidate_binding()
+    receipt = _binding_receipt(binding)
+    assert extract_candidate_binding(receipt["candidate"]) == binding
+    assert replay.candidate_binding_complete(receipt["binding"])
+    assert not replay.candidate_binding_complete(receipt["candidate"])
 
 
 def _patch_training(monkeypatch, *, sport: str = "NBA") -> None:
@@ -79,12 +111,7 @@ def test_training_replay_passes_exact_persisted_candidate_to_certification_repla
     monkeypatch.setattr(
         producer,
         "build_candidate_binding_payload",
-        lambda _client, _version: {
-            "bindings_complete": True,
-            "candidate": candidate,
-            "blockers": [],
-            "can_execute": False,
-        },
+        lambda _client, _version: _binding_receipt(candidate),
     )
 
     def run_replay(_client, *, candidate_binding):
@@ -117,13 +144,9 @@ def test_candidate_binding_requires_receipt_level_execution_guard(monkeypatch):
     monkeypatch.setattr(replay, "run_nba_team_event_certification_replay", forbidden_replay)
 
     for receipt_guard in (None, True):
-        receipt = {
-            "bindings_complete": True,
-            "candidate": candidate,
-            "blockers": [],
-        }
-        if receipt_guard is not None:
-            receipt["can_execute"] = receipt_guard
+        receipt = _binding_receipt(candidate, can_execute=receipt_guard)
+        if receipt_guard is None:
+            del receipt["can_execute"]
         monkeypatch.setattr(
             producer,
             "build_candidate_binding_payload",
@@ -138,6 +161,30 @@ def test_candidate_binding_requires_receipt_level_execution_guard(monkeypatch):
         assert replay_receipt["can_execute"] is False
 
     assert replay_calls == []
+
+
+def test_receipt_without_a_complete_flat_binding_holds_before_replay(monkeypatch):
+    _patch_training(monkeypatch)
+    candidate = _candidate_binding()
+
+    def forbidden_replay(*_args, **_kwargs):
+        raise AssertionError("replay must not run without the flat identity")
+
+    monkeypatch.setattr(replay, "run_nba_team_event_certification_replay", forbidden_replay)
+
+    for broken in (None, {}, {**candidate, "calibrator_id": ""}, {**candidate, "code_hash": "x"}):
+        monkeypatch.setattr(
+            producer,
+            "build_candidate_binding_payload",
+            lambda _client, _version, value=broken: _binding_receipt(candidate, binding=value),
+        )
+        replay_receipt = training.run_training_replay("NBA", client=object())[
+            "candidate_certification_replay"
+        ]
+        assert replay_receipt["status"] == "HOLD"
+        assert replay_receipt["candidate_binding_complete"] is False
+        assert replay_receipt["blockers"] == ["CANDIDATE_BINDING_INCOMPLETE"]
+        assert replay_receipt["can_execute"] is False
 
 
 def test_incomplete_candidate_binding_holds_without_incumbent_fallback(monkeypatch):
@@ -175,12 +222,7 @@ def test_candidate_replay_identity_mismatch_is_a_typed_hold(monkeypatch):
     monkeypatch.setattr(
         producer,
         "build_candidate_binding_payload",
-        lambda _client, _version: {
-            "bindings_complete": True,
-            "candidate": candidate,
-            "blockers": [],
-            "can_execute": False,
-        },
+        lambda _client, _version: _binding_receipt(candidate),
     )
 
     def wrong_candidate_replay(_client, *, candidate_binding):

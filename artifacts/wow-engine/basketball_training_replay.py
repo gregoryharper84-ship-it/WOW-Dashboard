@@ -283,6 +283,7 @@ def _run_candidate_bound_replay(
     try:
         from v17.nba_candidate_binding_producer import build_candidate_binding_payload
         from v17.nba_team_event_certification_replay import (
+            candidate_binding_complete,
             run_nba_team_event_certification_replay,
         )
 
@@ -299,11 +300,15 @@ def _run_candidate_bound_replay(
             "can_execute": False,
         }
 
+    # ``candidate`` is the nested route/artifact/evidence form the certification
+    # runner reads. Replay takes ``binding``, the flat form of the same identity.
     candidate = binding_receipt.get("candidate") if isinstance(binding_receipt, Mapping) else None
+    binding = binding_receipt.get("binding") if isinstance(binding_receipt, Mapping) else None
     if (
         not isinstance(binding_receipt, Mapping)
         or binding_receipt.get("bindings_complete") is not True
         or not isinstance(candidate, Mapping)
+        or not candidate_binding_complete(binding)
     ):
         blockers = list(
             binding_receipt.get("blockers") or []
@@ -326,10 +331,10 @@ def _run_candidate_bound_replay(
             "can_execute": False,
         }
 
-    candidate = dict(candidate)
+    binding = dict(binding)
     # The producer's execution guard belongs to the binding receipt, not the
-    # nested candidate identity. The candidate intentionally contains only
-    # immutable artifact/calibrator/corpus identity fields.
+    # candidate identity, which holds only immutable artifact/calibrator/corpus
+    # fields.
     if binding_receipt.get("can_execute") is not False:
         return {
             "status": "HOLD",
@@ -345,7 +350,7 @@ def _run_candidate_bound_replay(
     try:
         replay = run_nba_team_event_certification_replay(
             client,
-            candidate_binding=candidate,
+            candidate_binding=binding,
         )
     except Exception as exc:  # noqa: BLE001 - no incumbent fallback on replay failure
         native_code = str(getattr(exc, "code", "") or "").strip()
@@ -388,7 +393,7 @@ def _run_candidate_bound_replay(
         expected_key
         for expected_key, observed_key in identity_pairs
         if result.get(observed_key) is not None
-        and str(result.get(observed_key)) != str(candidate.get(expected_key))
+        and str(result.get(observed_key)) != str(binding.get(expected_key))
     ]
     if result.get("status") == "PASS":
         if (
@@ -415,7 +420,7 @@ def _run_candidate_bound_replay(
         {
             "candidate_binding_complete": True,
             "candidate_binding_identity": {
-                key: candidate.get(key)
+                key: binding.get(key)
                 for key in (
                     "model_artifact_id", "model_artifact_version", "artifact_checksum",
                     "calibrator_id", "calibrator_version", "calibrator_digest",
