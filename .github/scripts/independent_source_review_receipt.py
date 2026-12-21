@@ -203,6 +203,12 @@ class _TrustedArtifactRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parsed = urlparse(newurl or "")
         host = (parsed.hostname or "").lower()
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise SourceReviewError(
+                "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED"
+            ) from exc
         allowed_host = (
             host.endswith(".blob.core.windows.net")
             or host == "github.com"
@@ -213,7 +219,7 @@ class _TrustedArtifactRedirect(HTTPRedirectHandler):
             and allowed_host
             and parsed.username is None
             and parsed.password is None
-            and parsed.port in {None, 443},
+            and port in {None, 443},
             "SOURCE_REVIEW_ARTIFACT_REDIRECT_UNTRUSTED",
         )
         # Redirects carry a signed URL; never forward the GitHub App token,
