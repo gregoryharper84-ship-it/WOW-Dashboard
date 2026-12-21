@@ -743,7 +743,7 @@ function renderNativeScan(scan){
 }
 $('btnOneClickScan').addEventListener('click',async()=>{
  const out=$('oneClickResults'),st=$('oneClickStatus'),button=$('btnOneClickScan');
- if(button.disabled)return;button.disabled=true;
+ if(button.disabled)return;stopRequested=false;button.disabled=true;
  st.textContent='Connecting to WOW…';out.textContent='No candidates published.';
  try {
   const session={identity:chrome.identity,store:chrome.storage.session};
