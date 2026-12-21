@@ -114,23 +114,40 @@ def _candidate_leg(row: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[
     return leg, []
 
 
-def _joint_receipt_for_card(
-    legs: list[dict[str, Any]],
+def _joint_selection_for_remaining(
+    remaining: list[dict[str, Any]],
     receipts: Iterable[Mapping[str, Any]],
-) -> dict[str, Any] | None:
-    candidate_ids = sorted(str(leg["candidate_id"]) for leg in legs)
-    event_ids = sorted({str(leg["event_id"]) for leg in legs})
+    *,
+    max_legs: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+    by_id = {str(leg["candidate_id"]): leg for leg in remaining}
+    viable: list[tuple[float, tuple[str, ...], list[dict[str, Any]], dict[str, Any]]] = []
     for receipt in receipts:
         if not isinstance(receipt, Mapping):
             continue
+        raw_ids = receipt.get("candidate_ids")
+        if not isinstance(raw_ids, (list, tuple)):
+            continue
+        candidate_ids = tuple(sorted(str(value) for value in raw_ids))
+        if len(candidate_ids) < MIN_CARD_LEGS or len(candidate_ids) > max_legs or len(set(candidate_ids)) != len(candidate_ids):
+            continue
+        if any(candidate_id not in by_id for candidate_id in candidate_ids):
+            continue
+        legs = sorted(
+            (by_id[candidate_id] for candidate_id in candidate_ids),
+            key=lambda row: (-float(row["calibrated_lower_bound"]), row["candidate_id"]),
+        )
+        event_ids = sorted({str(leg["event_id"]) for leg in legs})
         validated = validate_joint_scenario_receipt(
-            candidate_ids=candidate_ids,
-            event_ids=event_ids,
-            receipt=receipt,
+            candidate_ids=list(candidate_ids), event_ids=event_ids, receipt=receipt,
         )
         if validated.get("state") == "JOINT_MODEL_PASS":
-            return validated
-    return None
+            quality = sum(float(leg["calibrated_lower_bound"]) for leg in legs)
+            viable.append((quality, candidate_ids, legs, validated))
+    if not viable:
+        return None
+    _, _, legs, validated = max(viable, key=lambda item: (item[0], item[1]))
+    return legs, validated
 
 
 def build_model_slip_proposals(
@@ -176,12 +193,13 @@ def build_model_slip_proposals(
     joint_receipts = list(joint_scenario_receipts or [])
     proposed: list[dict[str, Any]] = []
     for card_index in range(int(max_cards)):
-        provisional = [deepcopy(leg) for leg in remaining[:int(max_legs)]]
-        joint_receipt = _joint_receipt_for_card(provisional, joint_receipts) if provisional else None
-        if joint_receipt is not None:
-            chosen = provisional
-            remaining = remaining[len(provisional):]
+        joint_selection = _joint_selection_for_remaining(remaining, joint_receipts, max_legs=int(max_legs))
+        if joint_selection is not None:
+            chosen, joint_receipt = joint_selection
+            chosen_ids = {leg["candidate_id"] for leg in chosen}
+            remaining = [leg for leg in remaining if leg["candidate_id"] not in chosen_ids]
         else:
+            joint_receipt = None
             # Same-event combinations remain blocked unless a certified joint
             # scenario receipt exactly covers the complete proposed card.
             chosen = []
