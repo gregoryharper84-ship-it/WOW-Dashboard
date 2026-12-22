@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import sys
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ENGINE))
+
+from v17.experiments.elite_source_cohort import pick_ledger as ledger
+
+
+def h(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def slip(when="2026-12-21T17:00:00Z"):
+    return {"slip_id": "slip-1", "source": "ELITE", "source_receipt_sha256": h("receipt"),
+            "captured_at": when, "event_start": "2026-12-21T19:00:00Z", "platform": "Kalshi",
+            "rights_approved": True, "rights_attestation_ref": "owner-rights-receipt-1"}
+
+
+def legs():
+    return [
+        {"leg_id": "leg-1", "event_id": "evt-1", "player_id": "p-1", "player_name": "Player One",
+         "team": "AAA", "sport": "NBA", "market": "player_prop", "stat": "points",
+         "threshold": "25.5", "side": "MORE"},
+        {"leg_id": "leg-2", "event_id": "evt-1", "player_id": "p-2", "player_name": "Player Two",
+         "team": "BBB", "sport": "NBA", "market": "player_prop", "stat": "rebounds",
+         "threshold": "9.5", "side": "LESS"},
+    ]
+
+
+def official(actual="30", receipt="final-1", **overrides):
+    row = {"official_receipt_sha256": h(receipt), "grading_source": "OFFICIAL_STATS",
+           "event_id": "evt-1", "player_id": "p-1", "stat": "points", "actual_value": actual,
+           "settlement_status": "FINAL", "graded_at": "2026-12-22T04:00:00Z"}
+    row.update(overrides)
+    return row
+
+
+def test_append_and_exact_replay_are_idempotent(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    first = ledger.record_slip(db, slip(), legs())
+    replay = ledger.record_slip(db, slip(), legs())
+    assert first["status"] == "APPENDED" and first["timing_class"] == "PREGAME"
+    assert replay["status"] == "IDEMPOTENT_REPLAY"
+    assert db.execute("select count(*) from slips").fetchone()[0] == 1
+    assert db.execute("select count(*) from legs").fetchone()[0] == 2
+
+
+def test_live_capture_is_not_misclassified_as_pregame(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    result = ledger.record_slip(db, slip("2026-12-21T19:00:00Z"), legs())
+    assert result["timing_class"] == "LIVE"
+
+
+def test_raw_private_discord_fields_are_rejected(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    try:
+        ledger.record_slip(db, slip() | {"raw_text": "private"}, legs())
+    except ledger.LedgerError as exc:
+        assert str(exc) == "RAW_PRIVATE_SOURCE_CONTENT_FORBIDDEN"
+    else:
+        raise AssertionError("private content accepted")
+
+
+def test_elite_capture_requires_rights_attestation(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    try:
+        ledger.record_slip(db, slip() | {"rights_approved": False, "rights_attestation_ref": None}, legs())
+    except ledger.LedgerError as exc:
+        assert str(exc) == "SOURCE_CAPTURE_RIGHTS_NOT_ATTESTED"
+    else:
+        raise AssertionError("unapproved source capture accepted")
+
+
+def test_conflicting_and_partial_replays_cannot_rewrite_pick_records(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    changed = legs()
+    changed[0] = changed[0] | {"threshold": "26.5"}
+    for changed_legs, expected in ((changed, "IMMUTABLE_LEG_CONFLICT"), (legs()[:1], "IMMUTABLE_LEG_SET_CONFLICT")):
+        try:
+            ledger.record_slip(db, slip(), changed_legs)
+        except ledger.LedgerError as exc:
+            assert str(exc) == expected
+        else:
+            raise AssertionError("conflicting replay accepted")
+
+
+def test_sqlite_triggers_reject_pick_updates_and_deletes(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    for statement in ("update slips set platform='other'", "delete from slips",
+                      "update legs set threshold='1'", "delete from legs"):
+        try:
+            db.execute(statement)
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError(f"mutation allowed: {statement}")
+
+
+def test_grader_requires_exact_event_player_and_stat_identity(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    try:
+        ledger.grade_leg(db, "leg-1", official(player_id="wrong"))
+    except ledger.LedgerError as exc:
+        assert str(exc) == "OFFICIAL_GRADE_IDENTITY_MISMATCH"
+    else:
+        raise AssertionError("mismatched official row graded")
+
+
+def test_more_less_push_and_official_grade_replay(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    win = ledger.grade_leg(db, "leg-1", official(actual="26"))
+    replay = ledger.grade_leg(db, "leg-1", official(actual="26"))
+    push = ledger.grade_leg(db, "leg-2", official(
+        actual="9.5", receipt="final-2", player_id="p-2", stat="rebounds"))
+    assert win["result"] == "WIN" and replay["status"] == "IDEMPOTENT_REPLAY"
+    assert push["result"] == "PUSH"
+    assert ledger.grade_slip(db, "slip-1")["result"] == "PLATFORM_SETTLEMENT_REQUIRED"
+
+
+def test_official_revision_appends_correction_instead_of_overwriting(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    first = ledger.grade_leg(db, "leg-1", official(actual="30", receipt="final-v1"))
+    revised = ledger.grade_leg(db, "leg-1", official(actual="20", receipt="final-v2"))
+    assert first["result"] == "WIN" and revised["result"] == "LOSS"
+    assert revised["correction_of"] == first["grade_event_id"]
+    assert db.execute("select count(*) from grade_events where leg_id='leg-1'").fetchone()[0] == 2
+    ledger.grade_leg(db, "leg-2", official(
+        actual="8", receipt="final-leg-2", player_id="p-2", stat="rebounds"))
+    assert ledger.grade_slip(db, "slip-1")["result"] == "LOSS"
+
+
+def test_void_and_unresolved_are_not_losses(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    void = ledger.grade_leg(db, "leg-1", official(receipt="void", settlement_status="VOID"))
+    unresolved = ledger.grade_leg(db, "leg-2", official(
+        receipt="pending", settlement_status="PENDING", player_id="p-2", stat="rebounds"))
+    assert void["result"] == "VOID" and unresolved["result"] == "UNRESOLVED"
+    assert ledger.grade_slip(db, "slip-1")["result"] == "UNRESOLVED"
+
+
+def test_grade_events_are_append_only(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    ledger.grade_leg(db, "leg-1", official())
+    for statement in ("update grade_events set result='LOSS'", "delete from grade_events"):
+        try:
+            db.execute(statement)
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError(f"grade mutation allowed: {statement}")
+
+
+def test_duplicate_leg_and_bad_source_hash_fail_closed(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    cases = ((slip(), [legs()[0], legs()[0]]),
+             (slip() | {"source_receipt_sha256": "bad"}, legs()))
+    for payload, rows in cases:
+        try:
+            ledger.record_slip(db, payload, rows)
+        except ledger.LedgerError:
+            pass
+        else:
+            raise AssertionError("invalid record accepted")
