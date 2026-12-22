@@ -211,7 +211,8 @@ def _explicit_retry_authorized(incident: int, runs: list, retry_after_run_id: in
 
 def plan(issues: list, prs: list, *, target: int | None = None,
          runs: list | None = None, retry_after_run_id: int | None = None,
-         allowed_incidents: set[int] | None = None) -> dict:
+         allowed_incidents: set[int] | None = None,
+         conflict_held: set[int] | None = None) -> dict:
     """Prefer P0/P1 restoration; resume existing PR, never duplicate its writer."""
     if not isinstance(issues, list) or not isinstance(prs, list):
         raise ValueError("inventory is not a pair of arrays")
@@ -293,6 +294,11 @@ def plan(issues: list, prs: list, *, target: int | None = None,
                     "can_execute": False,
                 }
             continue
+        # The provider dispatcher refuses a STANDARD incident while an open P0
+        # owns one of its conflict keys. Like attempt history, this holds a new
+        # BUILD only, never the read-only follow-up of an existing PR.
+        if conflict_held and number in conflict_held:
+            continue
         # Paid attempt history governs new BUILD only. It must never prevent
         # resuming an existing, identity-valid source PR through CI/review.
         if prior_attempt_since_issue_update(_issue, runs):
@@ -317,6 +323,8 @@ def plan(issues: list, prs: list, *, target: int | None = None,
         "TARGET_NOT_IN_CANONICAL_MANIFEST"
         if target is not None and allowed_incidents is not None
         and target not in allowed_incidents
+        else "TARGET_HELD_BY_OPEN_P0_CONFLICT"
+        if target is not None and conflict_held and target in conflict_held
         else "NO_ELIGIBLE_ISSUE_OR_EXPLICIT_TARGET"
     )
     return {
@@ -351,6 +359,25 @@ def manifest_issue_allowlist(manifest: dict) -> set[int]:
     return allowed
 
 
+def p0_conflict_held_incidents(manifest: dict, issues: list) -> set[int]:
+    """Open STANDARD incidents the dispatcher holds behind an open P0.
+
+    Uses the dispatcher's own queue functions so the two cannot drift.
+    """
+    try:
+        from .engineering_dispatch_queue import build_queue, standard_conflicts_with_rapid
+    except ImportError:  # executed as a script
+        from engineering_dispatch_queue import (  # type: ignore
+            build_queue, standard_conflicts_with_rapid,
+        )
+    queue = build_queue(manifest, issues)
+    return {
+        row["issue_number"] for row in queue["records"]
+        if row["execution_lane"] == "STANDARD"
+        and standard_conflicts_with_rapid(queue, row["incident_id"])
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--issues", type=Path, required=True)
@@ -361,18 +388,20 @@ def main() -> None:
     parser.add_argument("--retry-after-run-id", type=int)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    allowed_incidents = None
+    issues = json.loads(args.issues.read_text(encoding="utf-8"))
+    allowed_incidents = conflict_held = None
     if args.manifest:
-        allowed_incidents = manifest_issue_allowlist(
-            json.loads(args.manifest.read_text(encoding="utf-8"))
-        )
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        allowed_incidents = manifest_issue_allowlist(manifest)
+        conflict_held = p0_conflict_held_incidents(manifest, issues)
     result = plan(
-        json.loads(args.issues.read_text(encoding="utf-8")),
+        issues,
         json.loads(args.prs.read_text(encoding="utf-8")),
         target=args.target,
         runs=json.loads(args.runs.read_text(encoding="utf-8")) if args.runs else [],
         retry_after_run_id=args.retry_after_run_id,
         allowed_incidents=allowed_incidents,
+        conflict_held=conflict_held,
     )
     args.output.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(result, sort_keys=True))
