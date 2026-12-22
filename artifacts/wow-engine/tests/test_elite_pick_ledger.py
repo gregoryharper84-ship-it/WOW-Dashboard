@@ -149,6 +149,16 @@ def test_void_and_unresolved_are_not_losses(tmp_path):
     assert ledger.grade_slip(db, "slip-1")["result"] == "UNRESOLVED"
 
 
+def test_confirmed_losing_leg_settles_slip_despite_unresolved_peer(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    ledger.record_slip(db, slip(), legs())
+    loss = ledger.grade_leg(db, "leg-1", official(actual="20", receipt="loss"))
+    pending = ledger.grade_leg(db, "leg-2", official(
+        receipt="pending", settlement_status="PENDING", player_id="p-2", stat="rebounds"))
+    assert loss["result"] == "LOSS" and pending["result"] == "UNRESOLVED"
+    assert ledger.grade_slip(db, "slip-1")["result"] == "LOSS"
+
+
 def test_grade_events_are_append_only(tmp_path):
     db = ledger.connect(tmp_path / "picks.sqlite")
     ledger.record_slip(db, slip(), legs())
