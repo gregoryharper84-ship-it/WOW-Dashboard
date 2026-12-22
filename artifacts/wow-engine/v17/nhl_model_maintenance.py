@@ -10,6 +10,8 @@ protected-main merge can regenerate evidence against the exact deployed code SHA
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+import logging
 import os
 from typing import Any, Iterable
 
@@ -147,6 +149,42 @@ def run_nhl_model_maintenance(
     }
 
 
+_LOGGER = logging.getLogger("wow.v17.nhl_model_maintenance")
+_GATE_LOG_KEYS = ("status", "policy_id", "graded_n", "minimum_forward_required", "brier",
+                  "log_loss", "ece", "calibration_bias", "lower_bound_reliability_gap", "blockers")
+_SCORECARD_LOG_KEYS = ("holdout_replay_n", "holdout_replay_overlap_excluded", "holdout_decision")
+
+
+def forward_evidence_log_summary(forward: Any) -> dict[str, Any]:
+    """Compact, secret-free view of the NHL forward-evidence receipt for the
+    web log. The full receipt stays in the response body; GitHub's maintenance
+    step does not print it, so this line is the production read path (#1952)."""
+    if not isinstance(forward, dict):
+        return {"status": "RECEIPT_NOT_A_DICT", "can_execute": False}
+    out: dict[str, Any] = {k: forward.get(k) for k in (
+        "status", "code", "captured", "duplicate", "settled", "registration_id") if k in forward}
+    for name in ("bound_calibrator", "holdout_replay"):
+        part = forward.get(name)
+        if isinstance(part, dict):
+            out[name] = {k: part.get(k) for k in (
+                "status", "bound_calibrator_id", "holdout_replay_id", "rows_sha256") if k in part}
+    card = forward.get("scorecard")
+    if isinstance(card, dict):
+        gate = card.get("certification_gate")
+        if isinstance(gate, dict):
+            out["scorecard"] = {k: gate[k] for k in (
+                *_SCORECARD_LOG_KEYS, "holdout_replay_full_n",
+                "holdout_replay_resolver_status", "holdout_replay_id") if k in gate}
+            out["certification_gate"] = {k: gate[k] for k in _GATE_LOG_KEYS if k in gate}
+            for name in ("holdout_replay_check", "live_check"):
+                part = gate.get(name)
+                if isinstance(part, dict):
+                    out[name] = {k: part[k] for k in _GATE_LOG_KEYS if k in part}
+    out["probability_publishable"] = False
+    out["can_execute"] = False
+    return out
+
+
 def install_nhl_model_maintenance_route(
     app: FastAPI,
     *,
@@ -173,6 +211,11 @@ def install_nhl_model_maintenance_route(
         except Exception as exc:  # noqa: BLE001
             forward = {"status": "FAILED", "code": f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
                        "probability_publishable": False, "can_execute": False}
+        try:
+            _LOGGER.warning("WOW_V17_NHL_FORWARD_EVIDENCE %s",
+                            json.dumps(forward_evidence_log_summary(forward), sort_keys=True, default=str))
+        except Exception:  # noqa: BLE001 - logging must never change the response
+            pass
         return {**result, "forward_evidence": forward}
 
 
