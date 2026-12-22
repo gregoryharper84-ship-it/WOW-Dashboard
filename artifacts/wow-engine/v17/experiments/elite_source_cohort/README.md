@@ -4,7 +4,8 @@ Research-only, offline implementation of the immutable pick/slip record and dete
 
 ## Scope
 
-- Stores minimized pick facts and opaque SHA-256 references to separately held, rights-approved source receipts only.
+- Stores one slip row plus one row per leg, including the price/probability fields needed for later WOW-versus-ELITE-versus-Kalshi comparison; raw source content stays out of the ledger.
+- Labels historical `WINNERS_ONLY` records so they are retained for audit but excluded from hit-rate/training cohorts.
 - Requires an explicit rights-attestation reference for ELITE-source capture.
 - Preserves capture time and event start; a capture at or after start is classified LIVE, never pregame.
 - Stores one slip and its exact leg set. Exact replay is idempotent; changed or partial replays are rejected.
