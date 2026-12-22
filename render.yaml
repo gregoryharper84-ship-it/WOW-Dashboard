@@ -144,6 +144,11 @@ services:
         value: https://us.i.posthog.com
       - key: WOW_ENVIRONMENT
         value: "production"
+      - key: WOW_RUNTIME_SERVICE_NAME
+        value: wow-governed-probability-engine
+      - key: WOW_EXPECTED_APPLICATION_DATABASE_PROJECT_REF
+        # Owner-managed expected ref; configure only after controlled review.
+        sync: false
       - key: REDIS_URL
         fromService:
           name: wow-jobs
@@ -206,6 +211,11 @@ services:
         value: "0.05"
       - key: WOW_ENVIRONMENT
         value: "production"
+      - key: WOW_RUNTIME_SERVICE_NAME
+        value: wow-agent-worker
+      - key: WOW_EXPECTED_APPLICATION_DATABASE_PROJECT_REF
+        # Must match the owner-designated canonical application project.
+        sync: false
       - key: REDIS_URL
         fromService:
           name: wow-jobs
