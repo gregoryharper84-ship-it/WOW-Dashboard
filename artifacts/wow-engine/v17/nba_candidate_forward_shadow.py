@@ -166,7 +166,17 @@ def load_candidate(db: Any) -> dict[str, Any]:
     cal_version = str(cert.get("calibrator_version") or "").strip()
     if status not in CANDIDATE_STATUSES or not version or not cal_version:
         raise NBACandidateForwardShadowError("NBA_CANDIDATE_NOT_REGISTERED", "MODEL_UNAVAILABLE")
+    return load_candidate_version(db, version, cal_version, capability_status=status)
 
+
+def load_candidate_version(
+    db: Any, version: str, cal_version: str, *, capability_status: str,
+) -> dict[str, Any]:
+    """Load one named artifact and calibrator with every integrity check above.
+
+    The registered candidate and the frozen season-reset record share this.
+    """
+    status = capability_status
     art = _one(
         db.table(ARTIFACT_TABLE)
         .select("model_artifact_version,model_family,feature_schema_version,artifact_payload,artifact_checksum")
