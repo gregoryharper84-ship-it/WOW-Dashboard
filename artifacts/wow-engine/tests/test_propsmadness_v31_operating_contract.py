@@ -41,3 +41,11 @@ def test_propsmadness_ui_workflow_is_broad_then_progressively_filtered():
     assert "28+ expected minutes" in text
     assert "filters prioritize inspection; they do not certify a candidate" in text
     assert "Operator output" in text
+
+
+def test_propsmadness_source_use_boundary_prohibits_unapproved_automation():
+    text = SKILL.read_text(encoding="utf-8")
+    assert "Use PropsMadness manually through its normal website interface" in text
+    assert "Do not use this skill or the Chrome extension to scrape/parse the PropsMadness DOM" in text
+    assert "The extension may display WOW-originated candidates and let the user open PropsMadness manually" in text
+    assert "written permission" in text
