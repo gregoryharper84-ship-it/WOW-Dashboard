@@ -16,5 +16,4 @@ queue_rules:
       - check-success = WOW Independent QA exact-head
       - check-success = WOW Release Authority exact-head
 merge_queue:
-  mode: serial
   max_parallel_checks: 1
