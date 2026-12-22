@@ -14,13 +14,19 @@ from pathlib import Path
 # Accept the canonical "#123" form AND the literal existing worker PR
 # template: echo "Incident: \`$INCIDENT\`" (which produces "Incident: \`123\`").
 # Keep grouped delimiters strict so malformed / partial IDs cannot claim a PR.
+# GitHub PR bodies commonly place "Fixes #N" in a Markdown list.
+MARKDOWN_ITEM_PREFIX = r"(?:[-*+]\s+|[0-9]+[.)]\s+)?"
 INCIDENT_LINE = re.compile(
-    r"(?im)^\s*(?:Incident|Fixes|Closes|Resolves)\s*:\s*"
+    r"(?im)^\s*" + MARKDOWN_ITEM_PREFIX
+    + r"(?:Incident|Fixes|Closes|Resolves)\s*:\s*"
     r"(?:#(?P<hashed>[1-9][0-9]*)\b|"
     r"`(?P<backticked>[1-9][0-9]*)`|"
     r"(?P<plain>[1-9][0-9]*)\b)"
 )
-EXPLICIT_LINK = re.compile(r"(?im)^\s*(?:Fixes|Closes|Resolves)\s+#([1-9][0-9]*)\b")
+EXPLICIT_LINK = re.compile(
+    r"(?im)^\s*" + MARKDOWN_ITEM_PREFIX
+    + r"(?:Fixes|Closes|Resolves)\s+#([1-9][0-9]*)\b"
+)
 SHA = re.compile(r"^[0-9a-f]{40}$")
 STOP_LABELS = {
     "needs-owner", "blocked", "security-hold", "do-not-automate",
@@ -204,7 +210,9 @@ def _explicit_retry_authorized(incident: int, runs: list, retry_after_run_id: in
 
 
 def plan(issues: list, prs: list, *, target: int | None = None,
-         runs: list | None = None, retry_after_run_id: int | None = None) -> dict:
+         runs: list | None = None, retry_after_run_id: int | None = None,
+         allowed_incidents: set[int] | None = None,
+         conflict_held: set[int] | None = None) -> dict:
     """Prefer P0/P1 restoration; resume existing PR, never duplicate its writer."""
     if not isinstance(issues, list) or not isinstance(prs, list):
         raise ValueError("inventory is not a pair of arrays")
@@ -215,6 +223,11 @@ def plan(issues: list, prs: list, *, target: int | None = None,
         raise ValueError("inventory exceeded bounded scan; refuse truncated data")
     if target is not None and (type(target) is not int or target <= 0):
         raise ValueError("target must be a positive numeric incident ID")
+    if allowed_incidents is not None and (
+        not isinstance(allowed_incidents, set)
+        or any(type(number) is not int or number <= 0 for number in allowed_incidents)
+    ):
+        raise ValueError("manifest incident allowlist invalid")
     if retry_after_run_id is not None and (
         target is None or type(retry_after_run_id) is not int or retry_after_run_id <= 0
     ):
@@ -243,7 +256,9 @@ def plan(issues: list, prs: list, *, target: int | None = None,
     review_only_ranked = []
     for issue in issues:
         priority = eligible(issue)
-        if priority and (target is None or priority[1] == target):
+        if priority and (target is None or priority[1] == target) and (
+            allowed_incidents is None or priority[1] in allowed_incidents
+        ):
             tier, number = priority
             if review_only(issue):
                 review_only_ranked.append((tier, number))
@@ -279,6 +294,11 @@ def plan(issues: list, prs: list, *, target: int | None = None,
                     "can_execute": False,
                 }
             continue
+        # The provider dispatcher refuses a STANDARD incident while an open P0
+        # owns one of its conflict keys. Like attempt history, this holds a new
+        # BUILD only, never the read-only follow-up of an existing PR.
+        if conflict_held and number in conflict_held:
+            continue
         # Paid attempt history governs new BUILD only. It must never prevent
         # resuming an existing, identity-valid source PR through CI/review.
         if prior_attempt_since_issue_update(_issue, runs):
@@ -299,10 +319,62 @@ def plan(issues: list, prs: list, *, target: int | None = None,
             "reason": "REVIEW_ONLY_REQUIRES_INDEPENDENT_REVIEW",
             "can_execute": False,
         }
+    reason = (
+        "TARGET_NOT_IN_CANONICAL_MANIFEST"
+        if target is not None and allowed_incidents is not None
+        and target not in allowed_incidents
+        else "TARGET_HELD_BY_OPEN_P0_CONFLICT"
+        if target is not None and conflict_held and target in conflict_held
+        else "NO_ELIGIBLE_ISSUE_OR_EXPLICIT_TARGET"
+    )
     return {
         "action": "IDLE", "incident": None, "pr": None,
         "head_sha": None, "priority": None,
-        "reason": "NO_ELIGIBLE_ISSUE_OR_EXPLICIT_TARGET", "can_execute": False,
+        "reason": reason, "can_execute": False,
+    }
+
+
+def manifest_issue_allowlist(manifest: dict) -> set[int]:
+    """Validate and extract the canonical, non-executable dispatch manifest."""
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("can_execute") is not False
+        or manifest.get("terminal_authority") != "V17_TERMINAL_REDUCER"
+    ):
+        raise ValueError("canonical dispatch manifest invalid")
+    allowed: set[int] = set()
+    for stream in ("restoration", "acceleration"):
+        entries = manifest.get(stream)
+        if not isinstance(entries, list):
+            raise ValueError("canonical dispatch manifest stream invalid")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("canonical dispatch manifest entry invalid")
+            number = entry.get("issue_number")
+            if type(number) is not int or number <= 0 or number in allowed:
+                raise ValueError("canonical dispatch manifest issue identity invalid")
+            allowed.add(number)
+    if not allowed:
+        raise ValueError("canonical dispatch manifest empty")
+    return allowed
+
+
+def p0_conflict_held_incidents(manifest: dict, issues: list) -> set[int]:
+    """Open STANDARD incidents the dispatcher holds behind an open P0.
+
+    Uses the dispatcher's own queue functions so the two cannot drift.
+    """
+    try:
+        from .engineering_dispatch_queue import build_queue, standard_conflicts_with_rapid
+    except ImportError:  # executed as a script
+        from engineering_dispatch_queue import (  # type: ignore
+            build_queue, standard_conflicts_with_rapid,
+        )
+    queue = build_queue(manifest, issues)
+    return {
+        row["issue_number"] for row in queue["records"]
+        if row["execution_lane"] == "STANDARD"
+        and standard_conflicts_with_rapid(queue, row["incident_id"])
     }
 
 
@@ -311,16 +383,25 @@ def main() -> None:
     parser.add_argument("--issues", type=Path, required=True)
     parser.add_argument("--prs", type=Path, required=True)
     parser.add_argument("--runs", type=Path)
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--target", type=int)
     parser.add_argument("--retry-after-run-id", type=int)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    issues = json.loads(args.issues.read_text(encoding="utf-8"))
+    allowed_incidents = conflict_held = None
+    if args.manifest:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        allowed_incidents = manifest_issue_allowlist(manifest)
+        conflict_held = p0_conflict_held_incidents(manifest, issues)
     result = plan(
-        json.loads(args.issues.read_text(encoding="utf-8")),
+        issues,
         json.loads(args.prs.read_text(encoding="utf-8")),
         target=args.target,
         runs=json.loads(args.runs.read_text(encoding="utf-8")) if args.runs else [],
         retry_after_run_id=args.retry_after_run_id,
+        allowed_incidents=allowed_incidents,
+        conflict_held=conflict_held,
     )
     args.output.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(result, sort_keys=True))
