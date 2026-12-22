@@ -139,12 +139,20 @@ def to_ledger_row(body: str, *, run_id: int, attempt: int) -> dict[str, Any]:
     return ledger.build_receipt(**row)
 
 
-def already_recorded(url: str, key: str, worker_run_id: str) -> bool:
-    endpoint = (ledger._endpoint(url) + "?select=receipt_id&role=eq.implementer&worker_run_id=eq."
-                + quote(worker_run_id, safe=""))
+def already_recorded(url: str, key: str, row: dict[str, Any]) -> bool:
+    """True only for an identical stored receipt; anything else is a conflict."""
+    endpoint = (ledger._endpoint(url) + "?select=*&role=eq.implementer&worker_run_id=eq."
+                + quote(row["worker_run_id"], safe=""))
     rows = ledger._call(ledger._request(endpoint, key, method="GET"), 10)
-    _must(isinstance(rows, list), "DELIVERY_LEDGER_READ_INVALID")
-    return bool(rows)
+    _must(isinstance(rows, list) and all(isinstance(r, dict) for r in rows),
+          "DELIVERY_LEDGER_READ_INVALID")
+    if not rows:
+        return False
+    # Compare every field, so a value only the stored row has also conflicts.
+    _must(len(rows) == 1 and rows[0].get("can_execute") is False
+          and all(rows[0].get(name) == row.get(name) for name in ledger.FIELDS),
+          "DELIVERY_LEDGER_CONFLICTING_RECEIPT")
+    return True
 
 
 def record_run(read: Read, run_id: int, url: str, key: str) -> str:
@@ -153,7 +161,7 @@ def record_run(read: Read, run_id: int, url: str, key: str) -> str:
         return "NO_REPAIR_ATTEMPT"
     row = to_ledger_row(receipt[0], run_id=run_id, attempt=receipt[1])
     _must(bool(url) and bool(key), "DELIVERY_LEDGER_CREDENTIAL_UNAVAILABLE")
-    if already_recorded(url, key, row["worker_run_id"]):
+    if already_recorded(url, key, row):
         return "ALREADY_RECORDED"
     stored = ledger.record_receipt(url, key, row)
     return (f"PERSISTED_AND_VERIFIED:incident={stored['incident_id']}"
@@ -171,7 +179,7 @@ def main() -> int:
         _must(bool(re.fullmatch(r"[1-9][0-9]{0,19}", run_id)), "DELIVERY_RUN_ID_INVALID")
         result = record_run(
             _gh, int(run_id), os.getenv("SUPABASE_URL", ""),
-            os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""))
+            os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY", ""))
     except (DeliveryError, ledger.ReceiptError) as exc:
         print(f"::error::ENGINEERING_DELIVERY_LEDGER_HELD:{exc}")
         return 1

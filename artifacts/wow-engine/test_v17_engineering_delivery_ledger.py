@@ -136,6 +136,49 @@ def test_unproven_receipts_fail_typed_and_write_nothing(store, read, code):
     assert store == []
 
 
+@pytest.mark.parametrize("field,value", [
+    ("incident_id", "9999"), ("disposition", "PR_CREATED"), ("typed_blocker", "OTHER_CODE"),
+    ("head_sha", "b" * 40), ("pr_number", 12), ("lease_epoch", 3), ("lease_id", "OTHER"),
+    ("tests", []), ("qa_decision", "PASS"),
+])
+def test_conflicting_existing_row_is_held_not_treated_as_a_replay(store, field, value):
+    read = reader([(BOT, body())])
+    dl.record_run(read, RUN, URL, "k")
+    store[0][field] = value
+    with pytest.raises(dl.DeliveryError, match="DELIVERY_LEDGER_CONFLICTING_RECEIPT"):
+        dl.record_run(read, RUN, URL, "k")
+    assert len(store) == 1
+
+
+def test_two_existing_rows_for_one_attempt_are_a_conflict(store):
+    read = reader([(BOT, body())])
+    dl.record_run(read, RUN, URL, "k")
+    store.append(dict(store[0]))
+    with pytest.raises(dl.DeliveryError, match="DELIVERY_LEDGER_CONFLICTING_RECEIPT"):
+        dl.record_run(read, RUN, URL, "k")
+
+
+def test_concurrency_serializes_one_run_and_never_drops_another():
+    """A shared group keeps one pending run, so a third outcome would be lost."""
+    group = yaml.load(FLOW.read_text(), Loader=yaml.BaseLoader)["concurrency"]
+    key = "${{ github.event.workflow_run.id || inputs.worker_run_id }}"
+    # Event and manual replays of one run share the key; distinct runs do not.
+    assert group["group"] == "wow-v17-engineering-delivery-ledger-" + key
+    assert group["cancel-in-progress"] == "false"
+    assert group["queue"] == "max"
+
+
+@pytest.mark.parametrize("name", ["SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SERVICE_KEY"])
+def test_either_service_key_name_is_accepted(monkeypatch, name):
+    for other in ("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SERVICE_KEY"):
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setenv(name, "k")
+    monkeypatch.setenv("WORKER_RUN_ID", str(RUN))
+    seen = []
+    monkeypatch.setattr(dl, "record_run", lambda read, run, url, key: seen.append(key) or "OK")
+    assert dl.main() == 0 and seen == ["k"]
+
+
 def test_missing_credential_is_typed(store):
     with pytest.raises(dl.DeliveryError, match="DELIVERY_LEDGER_CREDENTIAL_UNAVAILABLE"):
         dl.record_run(reader([(BOT, body())]), RUN, URL, "")

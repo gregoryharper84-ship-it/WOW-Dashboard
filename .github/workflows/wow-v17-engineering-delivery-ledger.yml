@@ -21,8 +21,11 @@ permissions:
   issues: read
 
 concurrency:
-  group: wow-v17-engineering-delivery-ledger
+  # One group per worker run: replays of a run serialize, and distinct outcomes
+  # cannot replace each other as GitHub's single pending run would.
+  group: wow-v17-engineering-delivery-ledger-${{ github.event.workflow_run.id || inputs.worker_run_id }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   record-delivery:
