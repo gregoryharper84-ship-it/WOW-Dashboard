@@ -107,6 +107,50 @@ def _withhold_publication(value: Any) -> Any:
     return projected
 
 
+def _direction_publication_entry(outcome: dict[str, Any]) -> dict[str, Any]:
+    payload = outcome.get("payload") if isinstance(outcome.get("payload"), dict) else {}
+    qualification = (
+        payload.get("probability_qualification")
+        if isinstance(payload.get("probability_qualification"), dict)
+        else {}
+    )
+    terminal_label = (
+        payload.get("terminal_label")
+        or qualification.get("terminal_label")
+        or outcome.get("code")
+    )
+    blockers = payload.get("blockers")
+    if not isinstance(blockers, (list, tuple)):
+        blockers = qualification.get("blockers")
+    return {
+        "direction": str(outcome.get("direction") or "").upper() or None,
+        "stage_status": outcome.get("status"),
+        "terminal_label": terminal_label,
+        "probability_publishable": payload.get("probability_publishable") is True,
+        "rank_eligible": _prop_outcome_rank_eligible(payload),
+        "model_qualified": bool(
+            payload.get("model_qualified") is True
+            or qualification.get("model_qualified") is True
+        ),
+        "blockers": [str(item) for item in blockers] if isinstance(blockers, (list, tuple)) else [],
+        "can_execute": False,
+    }
+
+
+def _directional_publication(outcomes: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(outcomes, list):
+        return {}
+    publication: dict[str, dict[str, Any]] = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            continue
+        entry = _direction_publication_entry(outcome)
+        direction = entry.get("direction")
+        if direction:
+            publication[str(direction)] = entry
+    return publication
+
+
 def _terminal_row(
     lane: str,
     identity: dict[str, Any],
@@ -119,11 +163,31 @@ def _terminal_row(
     wrapper cannot report a terminal softer than the stages it aggregated.
     """
     row_status = reduction["final_terminal"]
+    directional = _directional_publication(payload.get("outcomes"))
+    any_direction_publishable = any(
+        entry.get("probability_publishable") is True for entry in directional.values()
+    )
+    any_direction_rank_eligible = any(
+        entry.get("probability_publishable") is True
+        and entry.get("rank_eligible") is True
+        for entry in directional.values()
+    )
+    # Keep the strict row ceiling: row-level publication still requires the
+    # aggregate payload flags and a COMPLETED row. A direction that is merely
+    # model-qualified or publishable stays visible in directional_publication
+    # and never promotes the row or its blocked complement.
     publishable = bool(
-        payload.get("probability_publishable") is True
+        any_direction_rank_eligible
+        and payload.get("probability_publishable") is True
         and payload.get("rank_eligible") is True
         and row_status == "COMPLETED"
     )
+    if publishable:
+        publication_scope = "ROW"
+    elif any_direction_publishable:
+        publication_scope = "DIRECTION_ONLY"
+    else:
+        publication_scope = "NONE"
     if not publishable:
         payload = _withhold_publication(payload)
         payload = {**payload, "probability_publishable": False, "rank_eligible": False}
@@ -136,6 +200,9 @@ def _terminal_row(
         "terminal_reduction": reduction,
         "probability_publishable": publishable,
         "rank_eligible": publishable,
+        "directional_publication": directional,
+        "any_direction_publishable": any_direction_publishable,
+        "row_publication_scope": publication_scope,
         "can_execute": False,
     }
 
