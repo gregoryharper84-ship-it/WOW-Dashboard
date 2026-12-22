@@ -15,7 +15,7 @@ with the evidence the existing V17 snapshot writer already requires:
   provisional ``PROBABLE_STARTER`` basis, so the snapshot carries
   ``PLAYER_AVAILABILITY_RECHECK_REQUIRED`` and is never read as clearance;
 - history: the ten most recent completed games before tip from the PropLine
-  player game log, each with minutes played and PTS/REB/AST.
+  player game log, each with minutes played and PTS.
 
 The writer is the existing ``_validate_evidence`` + ``_snapshot_payload`` +
 upsert, followed by a readback of the persisted row. Source use is default-deny:
