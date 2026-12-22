@@ -24,6 +24,12 @@ class _Query:
     def eq(self, *_):
         return self
 
+    def gte(self, *_):
+        return self
+
+    def lt(self, *_):
+        return self
+
     def order(self, *_, **__):
         return self
 

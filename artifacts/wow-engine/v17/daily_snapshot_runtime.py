@@ -176,11 +176,14 @@ def _terminal_row(
         for entry in directional.values()
     )
     # Keep the strict row ceiling: row-level publication still requires the
-    # aggregate payload flags and a COMPLETED row. A direction that is merely
-    # model-qualified or publishable stays visible in directional_publication
-    # and never promotes the row or its blocked complement.
+    # aggregate payload flags and a COMPLETED row. Rows with no directional
+    # outcomes (for example MONEYLINE) keep their original payload behavior.
+    # A direction that is merely model-qualified or publishable stays visible
+    # in directional_publication and never promotes the row or its blocked
+    # complement.
+    directional_gate = any_direction_rank_eligible if directional else True
     publishable = bool(
-        any_direction_rank_eligible
+        directional_gate
         and payload.get("probability_publishable") is True
         and payload.get("rank_eligible") is True
         and row_status == "COMPLETED"
