@@ -118,3 +118,12 @@ Use the live interface as a research workstation, not as a pre-ranked pick list.
 **Filter discipline:** filters prioritize inspection; they do not certify a candidate. Do not hard-exclude a row solely because it misses a preferred minutes, matchup-grade, or recent-hit-rate threshold. Widen a thin candidate pool before relaxing evidence quality: inspect stable lower-minute roles and broader defensive ranks, while preserving the original filter settings and counts in the audit.
 
 **Operator output:** report the Explore scope and coverage, filters actually used, Player Breakdown evidence inspected, rows retained/removed at each stage, exact offers refreshed, and rows not accessible. Never claim a control was used unless it was visible and actually applied.
+
+
+### PropsMadness source-use boundary
+- Use PropsMadness manually through its normal website interface unless the provider grants written permission for a specific automated integration.
+- Do not use this skill or the Chrome extension to scrape/parse the PropsMadness DOM, automate site navigation or collection, call internal endpoints/APIs, or systematically copy/export its content.
+- Do not send PropsMadness proprietary statistics, odds, rankings, charts, or other site data into a backend, shared dataset, commercial service, or third party absent the provider's written permission and a documented permitted scope.
+- The extension may display WOW-originated candidates and let the user open PropsMadness manually. It must not inject scripts into PropsMadness pages, read page content, capture charts/rows, or transmit PM data.
+- Where PM information is viewed manually, keep it as personal, non-distributed research notes within the limits of the provider's current terms. If permission is unclear, omit PM-derived data and use independently authorized sources instead.
+- Recheck the provider's current terms before each material integration change; terms may change. A public API is not available according to the provider's help center.
