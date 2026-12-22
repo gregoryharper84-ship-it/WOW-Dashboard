@@ -222,7 +222,7 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
     assert "PLAYER_AVAILABILITY_RECHECK_REQUIRED" in row["blockers"]
     # Ten most recent completed games before tip, most recent first, PTS.
     assert row["game_log"] == [float(10 + i + 9) for i in range(10)]
-    assert all(b["components"] == {"PTS": 10 + i, "REB": 5, "AST": 4} for i, b in enumerate(row["box_score_log"]))
+    assert all(b["components"] == {"PTS": 10 + i} for i, b in enumerate(row["box_score_log"]))
     assert KEY not in logs[-1] and logs[-1].startswith(intake.LOG_PREFIX)
 
 
@@ -245,7 +245,7 @@ def test_one_sided_offer_is_not_used():
 @pytest.mark.parametrize("market_change", [{"last_update": _z(TIP + timedelta(minutes=5))},
                                            {"last_update": _z(NOW).rstrip("Z")},
                                            {"suspended_at": _z(NOW - timedelta(minutes=4))},
-                                           {"key": "player_points"}])
+                                           {"key": "player_rebounds"}])
 def test_stale_unsuspended_and_exact_market_only(market_change):
     odds = deepcopy(ODDS)
     odds["bookmakers"][0]["markets"][0].update(market_change)
