@@ -29,3 +29,15 @@ def test_pm_research_never_promotes_without_fitted_receipt_and_calibration():
     assert "No PM statistic, sportsbook price, public projection, or narrative can fill a missing fitted probability" in text
     assert "Research-interest rows stay outside the official leaderboard" in text
     assert "A postmortem does not rewrite the frozen prediction or official settlement" in text
+
+
+def test_propsmadness_ui_workflow_is_broad_then_progressively_filtered():
+    text = SKILL.read_text(encoding="utf-8")
+    assert "Explore broadly first" in text
+    assert "Use Player Breakdown on shortlisted rows" in text
+    assert "NBA workflow" in text
+    assert "NFL workflow" in text
+    assert "Use Odds Badge last" in text
+    assert "28+ expected minutes" in text
+    assert "filters prioritize inspection; they do not certify a candidate" in text
+    assert "Operator output" in text
