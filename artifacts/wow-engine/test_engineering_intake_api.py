@@ -318,10 +318,73 @@ class IntakeTests(unittest.TestCase):
 
     def test_duplicate_cross_page_identity_is_held(self):
         m = load()
-        run = FakeRun([[row(i) for i in range(1, 51)], [row(50)]])
+        # Every complete rescan repeats the duplicate, so it is not a moving page.
+        run = FakeRun([[row(i) for i in range(1, 51)], [row(50)]] * 4)
         with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_DUPLICATE_ID'):
             m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'issues', '/issues?state=open', runner=run,
                           sleep=lambda _: None, page_size=50)
+        self.assertEqual(len(run.calls), 8)
+
+    def test_row_opened_mid_scan_restarts_the_whole_census(self):
+        # Run 50964111031: a new row pushed an accepted row onto the next page.
+        for kind in ('prs', 'issues'):
+            with self.subTest(kind=kind):
+                m = load()
+                moved = [[row(3), row(2)], [row(2), row(1)]]
+                stable = [[row(4), row(3)], [row(2), row(1)], []]
+                run = FakeRun(moved + stable * 2)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    result = m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', kind, '/items',
+                                           runner=run, sleep=lambda _: None, page_size=2)
+                # The row opened mid-scan is present; nothing was deduplicated.
+                self.assertEqual([r['number'] for r in result], [4, 3, 2, 1])
+                self.assertEqual(len(run.calls), 8)
+                self.assertIn(f'ENGINEERING_INTAKE_CENSUS_MOVED {kind} scan=1 page=2', err.getvalue())
+                self.assertIn(f'ENGINEERING_INTAKE_STABLE_AFTER_RETRY {kind} scan=3', err.getvalue())
+
+    def test_moved_scan_never_counts_as_one_of_the_two_agreeing_scans(self):
+        # stable, moved, stable: the two clean scans are not consecutive.
+        m = load()
+        stable = [[row(2), row(1)], []]
+        moved = [[row(2), row(1)], [row(1)]]
+        run = FakeRun(stable + moved + stable + stable)
+        result = m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'prs', '/pulls',
+                               runner=run, sleep=lambda _: None, page_size=2)
+        self.assertEqual([r['number'] for r in result], [2, 1])
+        self.assertEqual(len(run.calls), 8)
+
+    def test_single_clean_scan_after_moved_scans_is_still_held(self):
+        m = load()
+        moved = [[row(2), row(1)], [row(1)]]
+        run = FakeRun(moved * 3 + [[row(2), row(1)], []])
+        with self.assertRaisesRegex(m.IntakeFailure,
+                                     'ENGINEERING_INTAKE_INVENTORY_UNSTABLE prs scans=4'):
+            m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'prs', '/pulls',
+                          runner=run, sleep=lambda _: None, page_size=2)
+
+    def test_duplicate_inside_one_page_is_corrupt_and_not_rescanned(self):
+        m = load()
+        run = FakeRun([[row(2), row(2)]])
+        with self.assertRaisesRegex(m.IntakeFailure,
+                                     'ENGINEERING_INTAKE_DUPLICATE_ID prs page=1 scope=page'):
+            m.fetch_pages('gregoryharper84-ship-it/WOW-Dashboard', 'prs', '/pulls',
+                          runner=run, sleep=lambda _: None, page_size=2)
+        self.assertEqual(len(run.calls), 1)
+
+    def test_persistent_moving_census_writes_no_output(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            issues, prs = Path(tmp) / 'issues.json', Path(tmp) / 'prs.json'
+            issues.write_text('prior-issues')
+            prs.write_text('prior-prs')
+            full = [row(i) for i in range(1, 51)]
+            run = FakeRun([[row(9)]] * 2 + [full, [row(50)]] * 4)
+            with self.assertRaisesRegex(m.IntakeFailure, 'ENGINEERING_INTAKE_DUPLICATE_ID prs'):
+                m.collect(repo='gregoryharper84-ship-it/WOW-Dashboard', issues=issues, prs=prs,
+                          runner=run, sleep=lambda _: None)
+            self.assertEqual(issues.read_text(), 'prior-issues')
+            self.assertEqual(prs.read_text(), 'prior-prs')
 
     def test_worker_1000_cap_fails_closed_even_if_page_short(self):
         m = load()

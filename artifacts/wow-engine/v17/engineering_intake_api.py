@@ -20,6 +20,7 @@ import time
 PAGE_SIZE = 50
 ATTEMPTS = 3
 INVALID_ATTEMPTS = 5
+MAX_SCANS = 4
 RETRY_BASE_SECONDS = 1.0
 RETRY_CAP_SECONDS = 8.0
 RETRY_TOTAL_SECONDS = 30.0
@@ -32,6 +33,14 @@ WORKERS = (
 
 class IntakeFailure(RuntimeError):
     """Trust boundary rejected an incomplete GitHub inventory."""
+
+
+class _CensusMoved(IntakeFailure):
+    """An accepted row reappeared on a later page, so this scan is not one snapshot."""
+
+    def __init__(self, kind, page):
+        super().__init__(f'ENGINEERING_INTAKE_DUPLICATE_ID {kind} page={page}')
+        self.page = page
 
 
 def _rows(payload, kind):
@@ -216,11 +225,14 @@ def _fetch_enumeration(repo, kind, endpoint, *, runner, sleep, page_size):
                 sleep(delay)
                 retry_budget -= delay
         assert page_items is not None and raw_count is not None
-        for item in page_items:
-            ident = item['databaseId'] if kind == 'runs' else item['number']
-            if ident in seen:
-                raise IntakeFailure(f'ENGINEERING_INTAKE_DUPLICATE_ID {kind} page={page}')
-            seen.add(ident)
+        page_ids = [item['databaseId'] if kind == 'runs' else item['number']
+                    for item in page_items]
+        if len(set(page_ids)) != len(page_ids):
+            # One response repeated a row: corrupt, not a moving inventory.
+            raise IntakeFailure(f'ENGINEERING_INTAKE_DUPLICATE_ID {kind} page={page} scope=page')
+        if not seen.isdisjoint(page_ids):
+            raise _CensusMoved(kind, page)
+        seen.update(page_ids)
         all_items.extend(page_items)
         if len(all_items) > LIMITS[kind]:
             code = 'WORKER_RUN_HISTORY_TRUNCATED' if kind == 'runs' else 'ENGINEERING_INTAKE_LIMIT_EXCEEDED'
@@ -270,10 +282,10 @@ def fetch_pages(repo, kind, endpoint, *, runner=subprocess.run, sleep=time.sleep
     validated enumerations are running. Retry that *whole* census a bounded
     number of times; never dispatch from an unstable or partial inventory.
     """
-    first = _fetch_enumeration(repo, kind, endpoint, runner=runner, sleep=sleep,
-                               page_size=page_size)
     if kind == 'runs':
-        return first
+        return _fetch_enumeration(repo, kind, endpoint, runner=runner, sleep=sleep,
+                                  page_size=page_size)
+
     # Issue timestamps affect controller priority and still demand exact equality.
     # PR comparisons omit nondecision comment counters and updated_at.
     def decision_rows(rows):
@@ -282,27 +294,44 @@ def fetch_pages(repo, kind, endpoint, *, runner=subprocess.run, sleep=time.sleep
             for row in rows
         }
 
-    for scan in range(2, 5):  # at most four complete, independently verified scans
-        second = _fetch_enumeration(repo, kind, endpoint, runner=runner, sleep=sleep,
-                                    page_size=page_size)
-        left = decision_rows(first)
-        right = decision_rows(second)
+    previous = None
+    for scan in range(1, MAX_SCANS + 1):  # complete, independently verified scans
+        if scan > 2:
+            sleep(0.25 * (scan - 2))
+        try:
+            current = _fetch_enumeration(repo, kind, endpoint, runner=runner, sleep=sleep,
+                                         page_size=page_size)
+        except _CensusMoved as exc:
+            # Rows opened or closed mid-scan shift page boundaries. Dropping the
+            # repeat could hide a row that shifted unseen, so discard the scan;
+            # it can never be one of the two agreeing scans.
+            print(f'::warning::ENGINEERING_INTAKE_CENSUS_MOVED {kind} scan={scan} '
+                  f'page={exc.page}', file=sys.stderr)
+            if scan == MAX_SCANS:
+                raise IntakeFailure(f'{exc} scans={scan}') from exc
+            previous = None
+            continue
+        if previous is None:
+            previous = current
+            continue
+        left = decision_rows(previous)
+        right = decision_rows(current)
         if left == right:
             if scan > 2:
                 print(f'::notice::ENGINEERING_INTAKE_STABLE_AFTER_RETRY {kind} scan={scan}',
                       file=sys.stderr)
-            return first
+            return previous
         changed = sorted(key for key in left.keys() | right.keys()
                          if left.get(key) != right.get(key))
         print(f'::warning::ENGINEERING_INTAKE_SNAPSHOT_DRIFT {kind} scan={scan} '
               f'changed_count={len(changed)} changed_ids={changed[:10]}',
               file=sys.stderr)
-        if scan == 4:
+        if scan == MAX_SCANS:
             raise IntakeFailure(f'ENGINEERING_INTAKE_INVENTORY_UNSTABLE {kind} '
                                 f'scans={scan} changed_count={len(changed)}')
-        first = second
-        sleep(0.25 * (scan - 1))
-    raise AssertionError('bounded inventory retry exhausted')
+        previous = current
+    raise IntakeFailure(f'ENGINEERING_INTAKE_INVENTORY_UNSTABLE {kind} '
+                        f'scans={MAX_SCANS} no_consecutive_stable_scans')
 
 
 def _write_json_atomic(target, rows):
