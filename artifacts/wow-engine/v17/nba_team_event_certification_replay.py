@@ -14,23 +14,33 @@ from v17.multisport_team_event_calibration import (
 import hashlib
 import json
 import math
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
-from basketball_specialist_pipeline import _walk_forward_raw, evaluate_untouched_calibrated_holdout
+from basketball_specialist_pipeline import (
+    _training_dataset_identity,
+    _walk_forward_raw,
+    evaluate_untouched_calibrated_holdout,
+)
 from calibration import phase_b_platt
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
-    FEATURE_SCHEMA_VERSION,
+    FEATURE_SCHEMA_VERSION,  # noqa: F401 - imported from here by callers
     MODEL_FAMILY,
     FeatureRow,
     LogisticArtifact,
-    MIN_PRIOR_GAMES,
     TrainingGame,
     build_pregame_features,
 )
-from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS, NbaFitCorpusError
+from nba_fit_corpus_window import (
+    NbaFitCorpusError,
+    build_fit_features,
+    fit_feature_schema_version,
+    fit_min_prior_games,
+    fit_regime_for_version,
+)
 from v17.nba_team_event_source_payload_archive import (
     evaluate_corpus_source_payload_provenance,
     read_source_payload_archives,
@@ -561,22 +571,86 @@ def _filter_corpus_to_fit_regime(
     return filtered_games, filtered_features
 
 
-def load_governed_corpus(
-    db: Any,
-    *,
+def _rebuild_fit_window_features(
+    games: list[dict[str, Any]],
+    stored_features: list[dict[str, Any]],
     fit_regime: Any | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Read exactly the rows this module fingerprints.
+) -> list[dict[str, Any]]:
+    """Feature rows as the windowed fit computed them.
 
-    Settled training games plus persisted pregame feature rows, using the same
-    governed-table reads the replay performs. A producer that fingerprints its
-    own reconstruction instead of these rows could bind a candidate to a corpus
-    the replay can never reproduce, so both paths share this reader.
-
-    When ``fit_regime`` is supplied (approved NBA W3STD window from #3015), the
-    reader fails closed on regime violations and returns only in-window standings
-    games plus features that still have a matching game.
+    The stored table is written from every season, so its values differ from the
+    ones a windowed model was fitted on. Only ``as_of`` is taken from it. The
+    result proves nothing by itself: both callers must also match
+    ``fit_window_dataset_sha256`` to the hash the fit recorded.
     """
+    as_of_by_id: dict[str, Any] = {}
+    for row in stored_features:
+        game_id = str(row.get("game_id") or "").strip()
+        if not game_id or game_id in as_of_by_id:
+            raise NbaFitCorpusError("CANDIDATE_CORPUS_DUPLICATE_FEATURE_IDS", game_id)
+        as_of_by_id[game_id] = row.get("as_of")
+    try:
+        generated = build_fit_features(
+            [_training_game(row) for row in games], SPORT, fit_regime, build_pregame_features)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NbaFitCorpusError("CANDIDATE_CORPUS_GAME_ROW_INVALID", type(exc).__name__) from None
+
+    schema_version = fit_feature_schema_version(fit_regime)
+    rebuilt = []
+    for feature in generated:
+        if feature.game_id not in as_of_by_id:
+            raise NbaFitCorpusError("CANDIDATE_CORPUS_FEATURE_METADATA_MISSING", feature.game_id)
+        payload = {
+            "sport": SPORT,
+            "game_id": feature.game_id,
+            "game_date": feature.game_date.isoformat(),
+            "feature_schema_version": schema_version,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "features": {name: float(value) for name, value in zip(FEATURE_NAMES, feature.values)},
+        }
+        rebuilt.append({
+            "game_id": feature.game_id,
+            "as_of": as_of_by_id[feature.game_id],
+            "feature_schema_version": schema_version,
+            "home_games_prior": feature.home_games_prior,
+            "away_games_prior": feature.away_games_prior,
+            "feature_payload": payload,
+            "feature_payload_sha256": _sha256_json(payload),
+        })
+    return rebuilt
+
+
+def fit_window_dataset_sha256(games: list[dict[str, Any]], fit_regime: Any | None = None) -> str:
+    """Recompute the fit's ``training_dataset_hash`` from stored games.
+
+    Covers every score, source field and feature value, so it changes if any
+    training row changed after the fit. Returns "" when it cannot be computed.
+    """
+    try:
+        rows = [
+            replace(
+                _training_game(raw),
+                source_provider=str(raw.get("source_provider") or "").strip().upper(),
+                source_endpoint=str(raw.get("source_endpoint") or "").strip(),
+                source_retrieved_at=str(raw.get("source_retrieved_at") or "").strip(),
+                source_payload_sha256=str(raw.get("source_payload_sha256") or "").strip().lower(),
+            )
+            for raw in games
+        ]
+        identity = _training_dataset_identity(
+            SPORT, rows, build_fit_features(rows, SPORT, fit_regime, build_pregame_features),
+            provenance_complete=True, fit_regime=fit_regime,
+        )
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return str(identity["training_dataset_hash"] or "")
+
+
+def _load_governed_corpus_rows(
+    db: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read all governed rows without applying the fit-window filter."""
     games = _read_training_games(db)
     features = _read_all(db, FEATURE_TABLE, FEATURE_FIELDS)
     all_game_ids = {str(row.get("game_id") or "").strip() for row in games}
@@ -589,9 +663,30 @@ def load_governed_corpus(
     # Orphans are corpus defects; never silently drop them during window filter.
     if orphan_features:
         raise ValueError("CANDIDATE_CORPUS_FEATURE_WITHOUT_GAME")
+    return games, features
+
+
+def load_governed_corpus(
+    db: Any,
+    *,
+    fit_regime: Any | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read exactly the rows this module fingerprints.
+
+    Settled training games plus persisted pregame feature rows, using the same
+    governed-table reads the replay performs. A producer that fingerprints its
+    own reconstruction instead of these rows could bind a candidate to a corpus
+    the replay can never reproduce, so both paths share this reader.
+
+    When ``fit_regime`` is supplied (an approved NBA three-season window), the
+    reader fails closed on regime violations and returns only in-window standings
+    games, with their features rebuilt from those games alone, as the fit did.
+    """
+    games, features = _load_governed_corpus_rows(db)
     if fit_regime is None:
         return games, features
-    return _filter_corpus_to_fit_regime(games, features, fit_regime)
+    games, features = _filter_corpus_to_fit_regime(games, features, fit_regime)
+    return games, _rebuild_fit_window_features(games, features, fit_regime)
 
 
 CORPUS_MANIFEST_SCHEMA_VERSION = "NBA_ORDERED_CORPUS_MANIFEST_V1"
@@ -803,6 +898,9 @@ def _artifact_from_row(row: Mapping[str, Any]) -> tuple[LogisticArtifact | None,
     if any(field not in payload for field in checksum_fields):
         return None, ["CANDIDATE_ARTIFACT_IDENTITY_INCOMPLETE"], False, False
 
+    # The version names the design, so a model can never pass with the feature
+    # schema of the other one.
+    schema_version = fit_feature_schema_version(fit_regime_for_version(row.get("model_artifact_version")))
     try:
         calculated_checksum = _sha256_json({field: payload[field] for field in checksum_fields})
         row_checksum = str(row.get("artifact_checksum") or "").strip().lower()
@@ -815,8 +913,8 @@ def _artifact_from_row(row: Mapping[str, Any]) -> tuple[LogisticArtifact | None,
             or str(row.get("model_family") or "") != MODEL_FAMILY
             or str(payload.get("model_family") or "") != MODEL_FAMILY
             or str(row.get("model_artifact_version") or "") != str(payload.get("model_artifact_version") or "")
-            or str(row.get("feature_schema_version") or "") != FEATURE_SCHEMA_VERSION
-            or str(payload.get("feature_schema_version") or "") != FEATURE_SCHEMA_VERSION
+            or str(row.get("feature_schema_version") or "") != schema_version
+            or str(payload.get("feature_schema_version") or "") != schema_version
             or tuple(payload.get("feature_names") or ()) != tuple(FEATURE_NAMES)
             or not str(row.get("artifact_id") or "").strip()
             or str(row.get("artifact_format") or "") != "WOW_BASKETBALL_LOGISTIC_JSON_V1"
@@ -932,8 +1030,11 @@ def _corpus_replay(
     attestation_inventory: Mapping[str, str] | None = None,
     source_payload_archives: list[Mapping[str, Any]] | None = None,
     source_payload_archive_inventory_status: str | None = None,
+    fit_regime: Any | None = None,
 ) -> tuple[list[FeatureRow], dict[str, Any], bool]:
     blockers: list[str] = []
+    schema_version = fit_feature_schema_version(fit_regime)
+    min_prior_games = fit_min_prior_games(fit_regime)
     games_by_id: dict[str, dict[str, Any]] = {}
     training_games: list[TrainingGame] = []
     providers: set[str] = set()
@@ -984,7 +1085,7 @@ def _corpus_replay(
             source_provenance_fields_valid = False
             blockers.append("SOURCE_PROVENANCE_NOT_CERTIFIED")
 
-    generated = build_pregame_features(training_games, SPORT)
+    generated = build_fit_features(training_games, SPORT, fit_regime, build_pregame_features)
     generated_by_id = {row.game_id: row for row in generated}
     persisted_by_id: dict[str, dict[str, Any]] = {}
     date_bound_rows = 0
@@ -1019,16 +1120,16 @@ def _corpus_replay(
             and str(payload.get("game_id") or "") == game_id
             and feature_date is not None
             and feature_date == game_date
-            and str(payload.get("feature_schema_version") or "") == FEATURE_SCHEMA_VERSION
-            and _manifest_token(raw, "feature_schema_version") == FEATURE_SCHEMA_VERSION
+            and str(payload.get("feature_schema_version") or "") == schema_version
+            and _manifest_token(raw, "feature_schema_version") == schema_version
             and payload.get("home_games_prior") == raw.get("home_games_prior")
             and payload.get("away_games_prior") == raw.get("away_games_prior")
             and isinstance(values, Mapping)
             and set(values) == set(FEATURE_NAMES)
             and type(raw.get("home_games_prior")) is int
             and type(raw.get("away_games_prior")) is int
-            and raw.get("home_games_prior", 0) >= MIN_PRIOR_GAMES
-            and raw.get("away_games_prior", 0) >= MIN_PRIOR_GAMES
+            and raw.get("home_games_prior", 0) >= min_prior_games
+            and raw.get("away_games_prior", 0) >= min_prior_games
             and as_of is not None
             and as_of.date() == game_date
         )
@@ -1703,17 +1804,12 @@ def run_nba_team_event_certification_replay(
     calibrator_ready = False
 
     try:
-        # Only W3STD-tagged candidates share the producer's approved window.
+        # Only window-tagged candidates share the producer's approved window.
         # Other candidate scopes (e.g. empirical research fixtures) keep the
         # historical all-settled read so empty/partial corpora still fail later
         # with their native blockers instead of a regime-absent HOLD.
-        apply_approved_window = bool(
-            candidate_scoped and "W3STD_2024_2026" in bound_version
-        )
-        games, features = load_governed_corpus(
-            db,
-            fit_regime=NBA_STD_LAST3_SEASONS if apply_approved_window else None,
-        )
+        fit_regime = fit_regime_for_version(bound_version) if candidate_scoped else None
+        games, features = load_governed_corpus(db, fit_regime=fit_regime)
     except NbaFitCorpusError as exc:
         return {
             "sport": SPORT,
@@ -1751,6 +1847,7 @@ def run_nba_team_event_certification_replay(
             attestation_inventory=attestation_inventory,
             source_payload_archives=source_payload_archives,
             source_payload_archive_inventory_status=source_payload_archive_status,
+            fit_regime=fit_regime,
         )
     except Exception as exc:  # noqa: BLE001 - isolate NBA replay failure from the D1 replay route
         return {
@@ -1772,6 +1869,15 @@ def run_nba_team_event_certification_replay(
             "can_execute": False,
         }
     blockers = list(artifact_blockers)
+    if fit_regime is not None:
+        # Windowed features are rebuilt, so comparing them with themselves proves
+        # nothing. The hash recorded at fit time is the independent evidence.
+        recorded = str((artifact_row.get("artifact_payload") or {}).get("training_dataset_hash") or "").strip().lower()
+        dataset_matches = _is_sha256(recorded) and fit_window_dataset_sha256(games, fit_regime) == recorded
+        corpus_summary["training_dataset_hash_recomputed"] = dataset_matches
+        if not dataset_matches:
+            corpus_integrity_valid = False
+            blockers.append("CANDIDATE_TRAINING_DATASET_HASH_MISMATCH")
     if candidate_scoped and not candidate_evidence_bound:
         blockers.append("CANDIDATE_HOLDOUT_EVIDENCE_MISSING")
     if not calibrator_identity_valid or not calibrator_checksum_persisted:
@@ -2104,6 +2210,7 @@ __all__ = [
     "_settlement_identity_payload",
     "candidate_binding_complete",
     "_artifact_corpus_hash_bound",
+    "fit_window_dataset_sha256",
     "load_governed_corpus",
     "ordered_corpus_manifest_sha256",
     "run_nba_team_event_certification_replay",
