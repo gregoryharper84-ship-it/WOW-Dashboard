@@ -9,8 +9,11 @@ import copy
 import hashlib
 import json
 
+import pytest
+
 import basketball_specialist_pipeline as pipeline
-from nba_fit_corpus_window import NBA_STD_LAST3_SEASONS
+from nba_fit_corpus_window import NBA_SEASON_RESET_LAST3_SEASONS, NBA_STD_LAST3_SEASONS
+from tests import test_nba_w3std_model_link_e2e as link
 from tests.test_nba_w3std_model_link_e2e import (
     ARTIFACT_TABLE,
     CALIBRATOR_TABLE,
@@ -56,6 +59,12 @@ _CHECKSUM_FIELDS = (
     "means",
     "scales",
 )
+
+
+@pytest.fixture(autouse=True)
+def _pin_w3std_fit_regime(monkeypatch):
+    """These fixtures load and assert the W3STD window, so pin the fit to it."""
+    monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {"NBA": NBA_STD_LAST3_SEASONS})
 
 
 def _nba_fixture(*, missing_start: bool = False):
@@ -113,6 +122,25 @@ def test_disposable_nba_fit_persists_binds_replays_and_reads_receipt():
     assert receipt["binding"]["artifact_checksum"] == checksum
     assert receipt["replay"]["candidate_scoped_replay"] is True
     assert receipt["replay"]["can_execute"] is False
+    assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
+
+
+def test_new_w3reset_fit_also_binds_at_persist_time(monkeypatch):
+    """The daily W3RESET fit must also bind at persist time."""
+    monkeypatch.setattr(link, "SEASON_DAYS", 90)
+    monkeypatch.setattr(
+        pipeline, "FIT_CORPUS_REGIMES", {"NBA": NBA_SEASON_RESET_LAST3_SEASONS}
+    )
+    db, existing_snapshot = _nba_fixture()
+    fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
+    version = fit["model_artifact_version"]
+
+    assert fit["fit_corpus_regime"]["tag"] == "W3RESET_2024_2026"
+    assert fit["candidate_corpus_binding"]["status"] == "BINDING_PERSISTED"
+    assert fit["candidate_corpus_binding"]["runtime_ready"] is True
+    bound = _artifact_row(db, version)
+    assert artifact_binding_is_complete(bound) is True
+    assert evaluate_artifact_runtime_readiness(bound)["runtime_ready"] is True
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
 
 
