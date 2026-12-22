@@ -172,6 +172,31 @@ def test_grade_events_are_append_only(tmp_path):
             raise AssertionError(f"grade mutation allowed: {statement}")
 
 
+
+def test_probability_price_fields_and_winners_only_label_are_preserved(tmp_path):
+    db = ledger.connect(tmp_path / "picks.sqlite")
+    source_slip = slip() | {"record_class": "WINNERS_ONLY"}
+    source_legs = [legs()[0] | {
+        "leg_price": "0.52", "combo_cost": "126.01", "combo_max_payout": "302.32",
+        "probability": "0.76", "probability_lower": "0.70",
+        "joint_probability": "0.54", "joint_lower": "0.50",
+        "max_price": "0.60", "main_failure_path": "minutes_reduction",
+        "model_version": "research-only", "input_snapshot_id": "snapshot-1",
+    }]
+    ledger.record_slip(db, source_slip, source_legs)
+    row = db.execute(
+        "select record_class from slips where slip_id='slip-1'"
+    ).fetchone()
+    leg = db.execute(
+        "select leg_price,probability,probability_lower,joint_probability,joint_lower,"
+        "max_price,main_failure_path,model_version,input_snapshot_id from legs where leg_id='leg-1'"
+    ).fetchone()
+    assert row["record_class"] == "WINNERS_ONLY"
+    assert leg["probability_lower"] == "0.70"
+    assert leg["leg_price"] == "0.52"
+    assert leg["joint_lower"] == "0.50"
+    assert leg["input_snapshot_id"] == "snapshot-1"
+
 def test_duplicate_leg_and_bad_source_hash_fail_closed(tmp_path):
     db = ledger.connect(tmp_path / "picks.sqlite")
     cases = ((slip(), [legs()[0], legs()[0]]),
