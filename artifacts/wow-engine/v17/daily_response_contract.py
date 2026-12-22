@@ -462,8 +462,15 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         "terminal": True,
         "row_status": row.get("row_status"),
         "probability_publishable": row.get("probability_publishable") is True,
+        "any_direction_publishable": row.get("any_direction_publishable") is True,
+        "row_publication_scope": row.get("row_publication_scope") or (
+            "ROW" if row.get("probability_publishable") is True else "NONE"
+        ),
         "can_execute": False,
     }
+    directional_publication = row.get("directional_publication")
+    if isinstance(directional_publication, dict):
+        compact["directional_publication"] = directional_publication
 
     reduction = row.get("terminal_reduction")
     if isinstance(reduction, dict):
@@ -474,6 +481,20 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         compact["directions"] = [
             compact_direction(outcome) for outcome in outcomes if isinstance(outcome, dict)
         ] if isinstance(outcomes, list) else []
+        directional = compact.get("directional_publication")
+        if isinstance(directional, dict):
+            for direction in compact["directions"]:
+                entry = directional.get(str(direction.get("direction") or "").upper())
+                if not isinstance(entry, dict):
+                    continue
+                direction["probability_publishable"] = (
+                    entry.get("probability_publishable") is True
+                )
+                direction["probability_rank_eligible"] = (
+                    entry.get("rank_eligible") is True
+                )
+                direction["rank_eligible"] = entry.get("rank_eligible") is True
+                direction["model_qualified"] = entry.get("model_qualified") is True
         # Compact is the default transport. Preserve the independent quote
         # qualification ceiling even when the full scorer detail is paged.
         # Sporting probability publication is a separate model decision.
