@@ -560,6 +560,53 @@ jobs:
           print("POSTSLATE_MANIFEST_WRITTEN", manifest_path)
           PY
 
+      - name: Stage 2.5 — Emit SHA-256 drift receipt and evaluate post-slate drift gate (non-serving, $0)
+        id: drift_gate
+        if: steps.resolve_slate.outputs.has_slate == 'true'
+        shell: bash
+        env:
+          OUT_DIR: ${{ steps.run_grader.outputs.out_dir }}
+          OUT_ROWS: ${{ steps.run_grader.outputs.out_rows }}
+          PREGAME_ARTIFACT_ID: ${{ steps.resolve_slate.outputs.pregame_artifact_id }}
+        run: |
+          set -euo pipefail
+          ADAPTER="artifacts/wow-engine/v17/experiments/build_postslate_drift_receipt.py"
+          GATE="artifacts/wow-engine/v17/experiments/wow_postslate_drift_gate.py"
+          MANIFEST="${OUT_DIR}/postslate_sha256_manifest.json"
+          RECEIPT="${OUT_DIR}/postslate_drift_receipt.json"
+          PACKET="${OUT_DIR}/postslate_drift_packet.json"
+          PYTHONPATH="artifacts/wow-engine" python "${ADAPTER}" \
+            --graded-rows "${OUT_ROWS}" \
+            --manifest "${MANIFEST}" \
+            --pregame-artifact-id "${PREGAME_ARTIFACT_ID}" \
+            --output "${RECEIPT}"
+          PYTHONPATH="artifacts/wow-engine" python "${GATE}" \
+            --receipt "${RECEIPT}" \
+            --min-sample 25 \
+            --output "${PACKET}"
+          sha256sum "${PACKET}" > "${PACKET}.sha256"
+          DRIFT_PACKET="${PACKET}" python - <<'PY'
+          import json, os
+          from pathlib import Path
+          packet = json.loads(Path(os.environ["DRIFT_PACKET"]).read_text(encoding="utf-8"))
+          if packet.get("can_execute") is not False or packet.get("production_change") is not False:
+              raise SystemExit("DRIFT_PACKET_INVARIANT_VIOLATION")
+          if packet.get("terminal_authority") != "V17_TERMINAL_REDUCER":
+              raise SystemExit("DRIFT_PACKET_TERMINAL_AUTHORITY_VIOLATION")
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write(f"trigger_pipe2={str(bool(packet.get('trigger_pipe2'))).lower()}\n")
+                  fh.write(f"drift_packet_path={os.environ['DRIFT_PACKET']}\n")
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gh_summary:
+              with open(gh_summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n### Post-Slate Drift Gate (Single-Slate Non-Serving Receipt)\n\n")
+                  fh.write(f"- **trigger_pipe2:** `{bool(packet.get('trigger_pipe2'))}`\n")
+                  fh.write(f"- **reason_codes:** `{json.dumps(packet.get('reason_codes', []))}`\n")
+                  fh.write(f"- **packet_sha256:** `{packet.get('packet_sha256', '')}`\n")
+          PY
+
       - name: Stage 3 — Upload immutable post-slate grading artifact bundle
         if: steps.resolve_slate.outputs.has_slate == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
