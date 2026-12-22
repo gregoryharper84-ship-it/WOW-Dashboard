@@ -270,10 +270,12 @@ def grade_slip(db: sqlite3.Connection, slip_id: str) -> dict[str, Any]:
     if not rows:
         raise LedgerError("SLIP_NOT_FOUND")
     results = [row["result"] for row in rows]
-    if any(result is None or result == "UNRESOLVED" for result in results):
-        slip_result = "UNRESOLVED"
-    elif any(result == "LOSS" for result in results):
+    # One confirmed losing leg is sufficient to settle the combo as a loss,
+    # even if another leg's official result is still unresolved.
+    if any(result == "LOSS" for result in results):
         slip_result = "LOSS"
+    elif any(result is None or result == "UNRESOLVED" for result in results):
+        slip_result = "UNRESOLVED"
     elif all(result == "WIN" for result in results):
         slip_result = "WIN"
     else:
