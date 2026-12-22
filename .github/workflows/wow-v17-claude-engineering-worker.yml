@@ -923,8 +923,29 @@ jobs:
                   --head-sha "$REPAIR_SHA"
             fi
             git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            # Guard the target PR branch head and re-check the pushed result.
+            read_remote_head() {
+              git ls-remote origin "refs/heads/$branch" | awk '{print $1}' || {
+                echo "::error::CLAUDE_REPAIR_REMOTE_HEAD_UNVERIFIED" >&2; exit 1
+              }
+            }
             if [ "${REPAIR_BOUND:-false}" = "true" ]; then
-              git push --force-with-lease="refs/heads/$branch:$REPAIR_SHA" origin "HEAD:refs/heads/$branch"
+              remote_sha=$(read_remote_head)
+              [ "$remote_sha" = "$REPAIR_SHA" ] || {
+                echo "::error::CLAUDE_REPAIR_REMOTE_HEAD_MOVED"; exit 1
+              }
+              if ! git push --force-with-lease="refs/heads/$branch:$REPAIR_SHA" origin "HEAD:refs/heads/$branch"; then
+                remote_sha=$(read_remote_head)
+                [ "$remote_sha" = "$REPAIR_SHA" ] || {
+                  echo "::error::CLAUDE_REPAIR_REMOTE_HEAD_MOVED"; exit 1
+                }
+                echo "::error::CLAUDE_REPAIR_GUARDED_PUSH_FAILED"; exit 1
+              fi
+              pushed_sha=$(git rev-parse HEAD)
+              remote_sha=$(read_remote_head)
+              [ "$remote_sha" = "$pushed_sha" ] || {
+                echo "::error::CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH"; exit 1
+              }
             else
               git push --set-upstream origin "$branch"
             fi

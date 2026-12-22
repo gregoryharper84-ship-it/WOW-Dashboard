@@ -39,6 +39,10 @@ def test_claude_requires_exact_bound_app_pr_and_same_head():
         '.draft == false',
         'git switch --detach "$REPAIR_SHA"',
         '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"',
+        'CLAUDE_REPAIR_REMOTE_HEAD_MOVED',
+        'CLAUDE_REPAIR_REMOTE_HEAD_UNVERIFIED',
+        'CLAUDE_REPAIR_GUARDED_PUSH_FAILED',
+        'CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH',
     ):
         assert item in s, item
 

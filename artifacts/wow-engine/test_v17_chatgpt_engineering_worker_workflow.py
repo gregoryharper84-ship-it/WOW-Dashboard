@@ -71,6 +71,7 @@ def test_exact_head_repair_target_is_fail_closed_and_branch_fenced():
         'REPAIR_HEAD_MOVED',
         'REPAIR_BRANCH_INVALID',
         'REPAIR_REMOTE_HEAD_MOVED',
+        'REPAIR_REMOTE_HEAD_UNVERIFIED',
         'steps.repair_target.outputs.bound != \'true\'',
     ):
         assert signal in text
@@ -399,7 +400,7 @@ def test_bound_repair_context_reaches_independent_agents_and_same_branch_writer(
     assert "Fix that PR's reproduced regression" in text
     assert 'if [ -n "${REPAIR_BRANCH:-}" ]; then' in text
     assert 'branch="$REPAIR_BRANCH"' in text
-    assert '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"' not in text
+    assert '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"' in text
     assert "          rm -f artifacts/wow-engine/v17/.agent-handoff/repair-context.json" in text
     assert text.index("rm -f artifacts/wow-engine/v17/.agent-handoff/repair-context.json") < text.index('git -C "$target" add --all')
     assert "steps.repair_target.outputs.bound != 'true'" in text
@@ -614,13 +615,16 @@ def test_worker_evidence_gate_is_wired_before_worktree_and_agents():
         if path == WORKFLOW:
             commit = text.index('git -C "$target" commit -m "ChatGPT Engineering')
             recheck = text.index("amrt_repair_binding.py verify-evidence", commit)
-            push = text.index('git -C "$target" push origin "HEAD:refs/heads/$branch"')
+            push = text.index('git -C "$target" push --force-with-lease', commit)
         else:
             commit = text.index('git commit -m "Claude Engineering')
             recheck = text.index("amrt_repair_binding.py", commit)
             push = text.index('git push --force-with-lease', commit)
             assert ".wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_repair_binding.py" in text
         assert commit < recheck < push
+        pushed = ("REPAIR_PUSHED_HEAD_MISMATCH" if path == WORKFLOW
+                  else "CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH")
+        assert text.index(pushed, push) > push
 
 
 def test_targeted_repair_keeps_protected_actions_and_uses_fast_forward():
@@ -630,10 +634,12 @@ def test_targeted_repair_keeps_protected_actions_and_uses_fast_forward():
     assert "working_directory: ${{ steps.repair_target.outputs.bound == 'true' && format('{0}/.wow-repair-target', github.workspace) || github.workspace }}" in text
     action = (WORKFLOW.parent.parent / "actions/wow-chatgpt-agent/action.yml").read_text()
     assert 'working-directory: ${{ inputs.working_directory }}' in action
-    assert 'git -C "$target" push origin "HEAD:refs/heads/$branch"' in text
+    assert 'git -C "$target" push --force-with-lease="refs/heads/$branch:$REPAIR_SHA" origin "HEAD:refs/heads/$branch"' in text
     assert "REPAIR_PARENT_SHA_MISMATCH" in text
     assert "REPAIR_REMOTE_HEAD_MOVED" in text
-    assert "--force-with-lease" not in text
+    assert "REPAIR_REMOTE_HEAD_UNVERIFIED" in text
+    assert "REPAIR_PUSHED_HEAD_MISMATCH" in text
+    assert "REPAIR_GUARDED_PUSH_FAILED" in text
     assert "git -C \"$target\" remote set-url origin \"https://github.com/" in text
 
 
@@ -744,3 +750,113 @@ def test_target_pr_cannot_change_agent_instructions_before_trusted_checkout():
     # it is not under a blocked prefix, so the PR-level inventory must name it.
     assert 'render[.]ya?ml' in text
     assert text.index('REPAIR_UNTRUSTED_PR_INSTRUCTION_OR_TRUST_ROOT_CHANGED') < text.index('git worktree add --detach')
+
+
+def _guarded_push_script(workflow: Path) -> str:
+    text = workflow.read_text()
+    marker = "            # Guard the target PR branch head and re-check the pushed result.\n"
+    assert text.count(marker) == 1, workflow.name
+    body = text.split(marker, 1)[1]
+    stop = ("            head_sha=$(git -C \"$target\" rev-parse HEAD)\n"
+            if workflow == WORKFLOW else "            head_sha=$(git rev-parse HEAD)\n")
+    assert stop in body, workflow.name
+    return textwrap.dedent(body.split(stop, 1)[0])
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=True, capture_output=True, text=True,
+    )
+    return proc.stdout.strip()
+
+
+def _push_guard_repo(tmp_path: Path):
+    branch = "wow/fix-1988"
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q")
+    _git(work, "config", "user.name", "Test")
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "checkout", "-q", "-b", branch)
+    (work / "base.txt").write_text("base\n")
+    _git(work, "add", "base.txt")
+    _git(work, "commit", "-qm", "base")
+    old_sha = _git(work, "rev-parse", "HEAD")
+    _git(work, "remote", "add", "origin", str(remote))
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+
+    rival = tmp_path / "rival"
+    subprocess.run(["git", "clone", "-q", "--branch", branch, str(remote), str(rival)], check=True)
+    _git(rival, "config", "user.name", "Rival")
+    _git(rival, "config", "user.email", "rival@example.com")
+    (rival / "rival.txt").write_text("rival\n")
+    _git(rival, "add", "rival.txt")
+    _git(rival, "commit", "-qm", "rival")
+    rival_sha = _git(rival, "rev-parse", "HEAD")
+
+    (work / "fix.txt").write_text("fix\n")
+    _git(work, "add", "fix.txt")
+    _git(work, "commit", "-qm", "fix")
+    new_sha = _git(work, "rev-parse", "HEAD")
+    return remote, work, rival, branch, old_sha, rival_sha, new_sha
+
+
+def _hook(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\nset -e\n" + body)
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, CLAUDE_WORKFLOW])
+@pytest.mark.parametrize("scenario,expected,remote_expect", [
+    ("success", None, "new"),
+    ("already_moved", "REMOTE_HEAD_MOVED", "rival"),
+    ("remote_moved", "REMOTE_HEAD_MOVED", "rival"),
+    ("guard_rejected", "GUARDED_PUSH_FAILED", "old"),
+    ("pushed_mismatch", "PUSHED_HEAD_MISMATCH", "rival"),
+    ("remote_unreadable", "REMOTE_HEAD_UNVERIFIED", "old"),
+    ("pushed_unverified", "REMOTE_HEAD_UNVERIFIED", "new"),
+])
+def test_repair_push_uses_remote_head_guard_and_rechecks_result(
+    tmp_path, workflow, scenario, expected, remote_expect,
+):
+    remote, work, rival, branch, old_sha, rival_sha, new_sha = _push_guard_repo(tmp_path)
+    missing = tmp_path / "missing.git"
+    if scenario == "already_moved":
+        _git(rival, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    elif scenario == "remote_moved":
+        # The branch moves after the pre-check, during the guarded push.
+        _hook(work / ".git/hooks/pre-push",
+              f"git -C '{rival}' push -q origin 'HEAD:refs/heads/{branch}' >/dev/null 2>&1\n")
+    elif scenario == "guard_rejected":
+        _hook(work / ".git/hooks/pre-push", "exit 1\n")
+    elif scenario == "pushed_mismatch":
+        _git(rival, "push", "-q", "origin", "HEAD:refs/heads/rival")
+        _hook(remote / "hooks/post-receive",
+              f"git update-ref 'refs/heads/{branch}' '{rival_sha}'\n")
+    elif scenario == "remote_unreadable":
+        _git(work, "remote", "set-url", "origin", str(missing))
+    elif scenario == "pushed_unverified":
+        # The push lands, but the result cannot be read back.
+        _hook(remote / "hooks/post-receive",
+              f"env -u GIT_DIR -u GIT_WORK_TREE git -C '{work}' "
+              f"remote set-url origin '{missing}'\n")
+    env = dict(
+        os.environ, target=str(work), branch=branch,
+        REPAIR_BRANCH=branch, REPAIR_BOUND="true", REPAIR_SHA=old_sha,
+    )
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _guarded_push_script(workflow)],
+        cwd=work, env=env, capture_output=True, text=True, timeout=30,
+    )
+    remote_head = _git(remote, "rev-parse", f"refs/heads/{branch}")
+    assert remote_head == {"old": old_sha, "rival": rival_sha, "new": new_sha}[remote_expect]
+    if expected is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        prefix = "CLAUDE_REPAIR_" if workflow == CLAUDE_WORKFLOW else "REPAIR_"
+        assert result.returncode != 0, result.stdout
+        assert prefix + expected in result.stderr + result.stdout
