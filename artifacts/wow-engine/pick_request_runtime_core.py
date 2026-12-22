@@ -157,6 +157,7 @@ PickSourceType = Literal[
     "AUTONOMOUS_DISCOVERY",
     "PASTED_BOARD",
     "NORMALIZED",
+    "PROPSMADNESS",
 ]
 
 
@@ -203,6 +204,8 @@ class PickRequestRow(BaseModel):
     league: Optional[str] = None
     opponent: Optional[str] = None
     source_capture_timestamp: Optional[str] = None
+    # Exact offer and market metadata for PropsMadness-originated requests.
+    candidate_admission: Optional[dict[str, Any]] = None
     seed: int = 0
     money_lane_status: str = "PAYOUT_UNRESOLVED"
     market_side_a: Optional[dict[str, Any]] = None
