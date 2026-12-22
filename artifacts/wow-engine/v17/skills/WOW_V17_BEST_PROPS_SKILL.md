@@ -102,3 +102,19 @@ For each official pick show:
 - Research/market evidence never substitutes for the fitted model.
 - Never manufacture a probability to fill the board.
 - `can_execute=false` always.
+
+
+### Practical PropsMadness UI operating sequence
+Use the live interface as a research workstation, not as a pre-ranked pick list. Confirm the current page, selected sport, slate date, market tab, and visible offer platform before interpreting any row. UI labels and available controls can vary by sport and release; use only controls actually present.
+
+1. **Explore broadly first.** Select the target slate/date, enable active offers when the task is specifically PrizePicks, and begin with all available markets. Capture the initial visible row count and any page/pagination limits. Do not begin with A+ grades, narrow hit-rate thresholds, or a single-stat tab.
+2. **Narrow in stages, preserving counts.** Apply sport/date and offer availability first, then market family, then role/opportunity filters, then matchup/context filters. Record how many rows each stage removes and why. A filtered view is a research subset, not proof that the full board was scanned.
+3. **Use Player Breakdown on shortlisted rows.** Open the player-level view and inspect the actual game log and distribution, not just the summary hit-rate badge. Compare L5/L10/L15/Season against the exact current line; note minutes/snaps, role, median, spread, clearance margin, and unusual games. Return to the broad pool if the breakdown exposes a new market or relevant candidate.
+4. **NBA workflow.** Check expected minutes and rotation/starter status first; then teammate availability and role changes; then usage/touches and the opportunity measure relevant to the market (rebound chances for rebounds, potential assists for assists, shot volume/locations for points and threes). Use play-type, shot-zone, and matchup tools only when they explain the exact stat pathway. Treat 28+ expected minutes as a useful priority filter, not a hard eligibility cutoff; retain lower-minute players when role and opportunity are demonstrably stable.
+5. **NFL workflow.** Match the metric to the opportunity: snap share and route participation before receiving props; target share and route role for receptions/receiving yards; carries, rushing share and game-script exposure for rushing; dropbacks/pass attempts and quarterback status for passing; red-zone usage for touchdown-related research. Use opponent/play-type and weather context only when relevant to the exact market.
+6. **Use Odds Badge last.** Compare the exact market and settlement where a comparable sportsbook line exists. Label exact-line, adjacent-line, or unavailable comparison. Do not use the badge to choose a sporting probability or override the WOW fitted result.
+7. **Refresh before handoff.** Re-open the exact PrizePicks offer and verify player, event, stat, period, line, direction, availability, and capture time. If the offer moved, disappeared, or the event started, invalidate the old candidate evidence and refresh or hold it.
+
+**Filter discipline:** filters prioritize inspection; they do not certify a candidate. Do not hard-exclude a row solely because it misses a preferred minutes, matchup-grade, or recent-hit-rate threshold. Widen a thin candidate pool before relaxing evidence quality: inspect stable lower-minute roles and broader defensive ranks, while preserving the original filter settings and counts in the audit.
+
+**Operator output:** report the Explore scope and coverage, filters actually used, Player Breakdown evidence inspected, rows retained/removed at each stage, exact offers refreshed, and rows not accessible. Never claim a control was used unless it was visible and actually applied.
