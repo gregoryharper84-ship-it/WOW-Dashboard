@@ -142,6 +142,9 @@ _COMPACT_MONEYLINE_FIELDS = (
     "selected_calibrated_probability",
     "selected_calibrated_lower_bound",
     "selected_calibrated_upper_bound",
+    "calibrated_selection_probability",
+    "calibrated_selection_lower_bound",
+    "calibrated_selection_upper_bound",
     "calibrated_home_probability",
     "calibrated_home_lower_bound",
     "calibrated_home_upper_bound",
@@ -496,6 +499,14 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         compact["model_probability_available"] = summary["model_probability_available"]
         compact["probability_visibility_status"] = summary["probability_visibility_status"]
         compact["official_leaderboard_eligible"] = summary["official_leaderboard_eligible"]
+        promotion = row.get("full_model_card_promotion")
+        if isinstance(promotion, dict):
+            compact["full_model_card_promotion"] = promotion
+        compact["market_card_eligible"] = bool(
+            row.get("market_card_eligible") is True
+            and isinstance(promotion, dict)
+            and promotion.get("promoted") is True
+        )
 
     compact["detail_ref"] = {
         "run_id": run_id,

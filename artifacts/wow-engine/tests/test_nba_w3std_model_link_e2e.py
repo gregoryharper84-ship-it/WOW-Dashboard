@@ -18,6 +18,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import basketball_specialist_pipeline as pipeline
+import basketball_training_replay as training
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
@@ -260,7 +261,9 @@ def _artifact_row(db: _FakeDB, version: str) -> dict:
     return rows[0]
 
 
-def test_new_w3std_artifact_links_to_the_window_it_was_fitted_on():
+def test_new_w3std_artifact_links_to_the_window_it_was_fitted_on(monkeypatch):
+    # Daily fits moved to the season-reset design; W3STD must still link and replay.
+    monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {"NBA": NBA_STD_LAST3_SEASONS})
     legacy = _season(2023)
     window = [row for season in (2024, 2025, 2026) for row in _season(season)]
     games = legacy + window
@@ -335,4 +338,16 @@ def test_new_w3std_artifact_links_to_the_window_it_was_fitted_on():
     assert replay["probability_publishable"] is False
     assert replay["rank_eligible"] is False
     assert replay["can_execute"] is False
+
+    # The daily run reaches the replay through this step. With the real producer
+    # receipt it must give the replay the identity the direct call above used.
+    daily = training._run_candidate_bound_replay(db, fit)
+    assert daily["status"] == replay["status"], daily["blockers"]
+    assert daily["blockers"] == replay["blockers"]
+    assert daily["numerical_replay_status"] == "PASS"
+    assert daily["candidate_binding_attested"] is True
+    assert daily["candidate_binding_identity"] == binding
+    assert daily["incumbent_registry_consulted"] is False
+    assert daily["probability_publishable"] is False
+    assert daily["can_execute"] is False
     assert _artifact_row(db, EXISTING_VERSION) == existing_snapshot
