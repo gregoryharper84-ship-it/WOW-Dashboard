@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,17 @@ from v17.nba_team_event_certification_replay import (
     load_governed_corpus,
     ordered_corpus_manifest_sha256,
 )
+
+@contextmanager
+def _pinned_w3std_regime():
+    """The seeded corpus and replay manifest use the W3STD window."""
+    original = pipeline.FIT_CORPUS_REGIMES
+    pipeline.FIT_CORPUS_REGIMES = {"NBA": NBA_STD_LAST3_SEASONS}
+    try:
+        yield
+    finally:
+        pipeline.FIT_CORPUS_REGIMES = original
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = (
@@ -387,7 +399,8 @@ def run_new_fit_postgres_persist_bind_readback() -> None:
         old_before = _seed_old_unbound_artifact(conn)
         client = _PostgresTableClient(conn)
 
-        fit = pipeline.fit_and_persist("NBA", client=client, provenance_complete=True)
+        with _pinned_w3std_regime():
+            fit = pipeline.fit_and_persist("NBA", client=client, provenance_complete=True)
         version = fit["model_artifact_version"]
         inserted = _independent_artifact(conn, version)
         checksum = _recomputed_checksum(inserted)
@@ -471,7 +484,8 @@ def run_failed_bind_postgres_cannot_score() -> None:
         old_before = copy.deepcopy(_seed_old_unbound_artifact(conn))
         client = _PostgresTableClient(conn)
 
-        fit = pipeline.fit_and_persist("NBA", client=client, provenance_complete=True)
+        with _pinned_w3std_regime():
+            fit = pipeline.fit_and_persist("NBA", client=client, provenance_complete=True)
         version = fit["model_artifact_version"]
         saved = _independent_artifact(conn, version)
 
