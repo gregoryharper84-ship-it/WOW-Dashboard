@@ -1,11 +1,16 @@
 """Offline negative and prioritization tests for 24x7 engineering intake."""
 import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 FILE = Path(__file__).resolve().parent / "v17" / "engineering_24x7_selector.py"
 spec = importlib.util.spec_from_file_location("engineering_24x7_selector", FILE)
 mod = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(FILE.parent))  # sibling imports, as when run as a script
 spec.loader.exec_module(mod)
 SHA = "a" * 40
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
@@ -57,9 +62,92 @@ class Test24x7(unittest.TestCase):
 
     def test_canonical_and_plain_incident_markers_still_match(self):
         for body in ("Incident: #2285", "Incident: 2285", "Fixes #2285",
-                     "Incident: #2285 - additional context"):
+                     "Incident: #2285 - additional context", "- Fixes #2285",
+                     "* Closes #2285", "1. Resolves #2285"):
             with self.subTest(body=body):
                 self.assertEqual(mod.related_incidents({"body": body}), {2285})
+
+    def test_manifest_allowlist_prevents_out_of_board_p0_dispatch(self):
+        result = mod.plan(
+            [issue(3061, "P0"), issue(1021, "P0")], [],
+            allowed_incidents={1021},
+        )
+        self.assertEqual((result["action"], result["incident"]), ("BUILD", 1021))
+        out_of_manifest = mod.plan(
+            [issue(3061, "P0")], [], allowed_incidents={1021},
+        )
+        self.assertEqual(out_of_manifest["action"], "IDLE")
+        self.assertFalse(out_of_manifest["can_execute"])
+
+    def test_manifest_allowlist_rejects_invalid_governance_or_duplicate_ids(self):
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            mod.manifest_issue_allowlist({"can_execute": True,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "restoration": [{"issue_number": 1021}], "acceleration": []})
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            mod.manifest_issue_allowlist({"can_execute": False,
+                "terminal_authority": "V17_TERMINAL_REDUCER",
+                "restoration": [{"issue_number": 1021}],
+                "acceleration": [{"issue_number": 1021}]})
+
+    def _conflict_manifest(self):
+        return {"can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
+                "restoration": [
+                    {"issue_number": 1988, "severity": "P0", "priority_rank": 1,
+                     "execution_lane": "RAPID", "rapid_stream": "B",
+                     "lease_group": "P0_NBA", "conflict_keys": ["ALL_SPORTS_PROPS"]},
+                    {"issue_number": 487, "severity": "P1", "priority_rank": 1,
+                     "execution_lane": "STANDARD", "conflict_keys": ["ALL_SPORTS_PROPS"]},
+                    {"issue_number": 1087, "severity": "P1", "priority_rank": 2,
+                     "execution_lane": "STANDARD", "conflict_keys": ["DEPLOY_VERIFY"]},
+                ], "acceleration": []}
+
+    def test_open_p0_conflict_holds_standard_build_like_the_dispatcher(self):
+        manifest = self._conflict_manifest()
+        issues = [issue(1988, "P0", "needs-owner"), issue(487, "P1"), issue(1087, "P1")]
+        held = mod.p0_conflict_held_incidents(manifest, issues)
+        self.assertEqual(held, {487})
+        allowed = mod.manifest_issue_allowlist(manifest)
+        kwargs = {"allowed_incidents": allowed, "conflict_held": held}
+        # Without the hold, #487 wins the P1 tie and the dispatcher refuses it.
+        self.assertEqual(mod.plan(issues, [], allowed_incidents=allowed)["incident"], 487)
+        self.assertEqual(mod.plan(issues, [], **kwargs)["incident"], 1087)
+        target = mod.plan(issues, [], target=487, **kwargs)
+        self.assertEqual((target["action"], target["reason"]),
+                         ("IDLE", "TARGET_HELD_BY_OPEN_P0_CONFLICT"))
+        # The hold ends when the overlapping P0 closes, as in the dispatcher.
+        self.assertEqual(mod.p0_conflict_held_incidents(manifest, issues[1:]), set())
+
+    def test_open_p0_conflict_does_not_hide_an_existing_pr(self):
+        manifest = self._conflict_manifest()
+        issues = [issue(1988, "P0", "needs-owner"), issue(487, "P1")]
+        result = mod.plan(
+            issues, [pr(20, 487)],
+            allowed_incidents=mod.manifest_issue_allowlist(manifest),
+            conflict_held=mod.p0_conflict_held_incidents(manifest, issues),
+        )
+        self.assertEqual((result["action"], result["pr"]), ("RESUME_PR", 20))
+
+    def test_cli_applies_manifest_and_conflict_hold(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payloads = {
+                "manifest": self._conflict_manifest(),
+                "issues": [issue(1988, "P0", "needs-owner"), issue(487, "P1"),
+                           issue(3061, "P0")],
+                "prs": [],
+            }
+            for name, value in payloads.items():
+                (root / name).write_text(json.dumps(value), encoding="utf-8")
+            subprocess.run(
+                [sys.executable, mod.__file__, "--manifest", str(root / "manifest"),
+                 "--issues", str(root / "issues"), "--prs", str(root / "prs"),
+                 "--output", str(root / "out")],
+                check=True, capture_output=True,
+            )
+            result = json.loads((root / "out").read_text(encoding="utf-8"))
+        self.assertEqual((result["action"], result["incident"]), ("IDLE", None))
+        self.assertFalse(result["can_execute"])
 
     def test_malformed_worker_marker_must_not_claim_other_incident(self):
         for body in ("Incident: `2285", "Incident: `2285x`", "Incident: #2285x",
@@ -225,6 +313,10 @@ class Test24x7(unittest.TestCase):
         self.assertNotIn("contains($tag)", wf)
         self.assertIn("DISPATCH_NOT_OBSERVED", wf)
         self.assertIn("DUPLICATE_DISPATCH_OBSERVED", wf)
+        self.assertEqual(wf.count("v17/engineering_24x7_selector.py \\\n"), 3)
+        self.assertEqual(wf.count(
+            "v17/engineering_24x7_selector.py \\\n            --manifest "
+            "artifacts/wow-engine/v17/engineering_dispatch_manifest.json"), 3)
 
     def test_run_for_different_issue_does_not_block(self):
         runs = [{"displayTitle": "wow-v17-chatgpt-engineering-worker lease=GLOBAL incident=10",
