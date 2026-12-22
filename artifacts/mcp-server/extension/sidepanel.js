@@ -703,7 +703,10 @@ $('btnOneClickScan').addEventListener('click',async()=>{
   let scan;try{scan=await run();}catch(e){if(e?.message!=='WOW_SCAN_HTTP_401')throw e;await session.store.remove(window.WowOwnerSession.KEY);token=await window.WowOwnerSession.getToken(session);scan=await run();}
   st.textContent='Native scan '+scan.scan_id+' completed; publication remains governed.';
   // No client-side authorization, probability calculation or slip synthesis.
-  out.textContent='Native status: '+(scan.native_run_status||scan.run_status)+'\nVerified native receipts: '+(scan.verified_receipts||[]).length+'\nHeld rows: '+scan.held.length+'\n'+scan.held.map(h=>(h.sport||'UNKNOWN')+': '+h.reason).join('\n')+'\n'+(scan.native_blockers||[]).join('\n')+'\nFinal picks pending server publication and PropsMadness reconciliation.';
+  const picks=Array.isArray(scan.candidates)?scan.candidates:[];
+  const pickLines=picks.map(c=>(c.sport||'UNKNOWN')+' '+(c.selection||'')+' '+c.event_id+' | model '+(c.probability??'N/A')+' | lower '+(c.calibrated_lower_bound??'N/A')+' | market '+(c.market_no_vig_probability??'N/A'));
+  const receipts=scan.verified_receipts||[];
+  out.textContent=['Native status: '+(scan.native_run_status||scan.run_status),'Verified native receipts: '+receipts.filter(r=>r.receipt_verified===true).length,'Promotion-verified rows: '+receipts.filter(r=>r.promotion_verified===true).length,'Published picks: '+picks.length,...pickLines,'Held rows: '+scan.held.length,...scan.held.map(h=>(h.sport||'UNKNOWN')+': '+h.reason),...(scan.native_blockers||[]),'Slips remain empty until optimizer integration.'].join('\n');
  }catch(e){st.textContent='HOLD — '+String(e?.message||e);out.textContent='No picks published. An existing native scan can be resumed after the blocker is resolved.';}
  finally{button.disabled=false;}
 });

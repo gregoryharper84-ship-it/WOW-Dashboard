@@ -447,9 +447,16 @@ def build_feature_consumption_receipt(
         and not consumed_but_unavailable
     )
 
-    prediction_id = str(result.get("prediction_id") or result.get("candidate_id") or "").strip()
+    prediction_id = str(
+        result.get("prediction_id")
+        or result.get("event_prediction_id")
+        or result.get("candidate_id")
+        or ""
+    ).strip()
     event_id = str(
         result.get("official_event_id")
+        or result.get("canonical_event_id")
+        or result.get("canonical_game_id")
         or getattr(req, "official_event_id", "")
         or ""
     ).strip()
