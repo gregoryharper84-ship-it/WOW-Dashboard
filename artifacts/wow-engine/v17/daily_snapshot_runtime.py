@@ -681,12 +681,21 @@ def _prop_manifest_rows(
                 "can_execute": False,
             })
 
+    # Event start belongs to the identity. Bound the slate before paging,
+    # but retain every version within it, including failed evidence.
+    zone = ZoneInfo(requested_timezone)
+    midnight = datetime.combine(date.fromisoformat(requested_date), datetime.min.time(), tzinfo=zone)
+    lower = midnight.astimezone(timezone.utc).isoformat()
+    upper = (midnight + timedelta(days=1)).astimezone(timezone.utc).isoformat()
+
     while True:
         # Intentionally no hydration_status=PASS SQL prefilter: newer FAILED or
         # blocked evidence must participate in canonical newest-wins selection.
         query = (
             db.table("wow_prop_evidence_snapshots")
             .select(selected)
+            .gte("event_start_time", lower)
+            .lt("event_start_time", upper)
             .order("event_start_time")
             .order("source_snapshot_id")
         )

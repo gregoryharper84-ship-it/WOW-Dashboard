@@ -168,6 +168,12 @@ class _Q:
         self.db, self.name, self.run_id, self.lo, self.hi = db, name, None, 0, 10_000
 
     def select(self, *_a, **_k): return self
+    def gte(self, *_args, **_kwargs):
+        return self
+
+    def lt(self, *_args, **_kwargs):
+        return self
+
     def order(self, *_a, **_k): return self
     def eq(self, col, val):
         if col == "run_id":

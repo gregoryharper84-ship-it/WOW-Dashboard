@@ -114,12 +114,14 @@ def _importers(module: str) -> set[str]:
     }
 
 
-def test_challenger_is_not_imported_by_any_serving_or_training_path():
+def test_season_isolated_features_have_only_the_approved_importers():
     # Exact sets: any new importer needs a deliberate change here.
     assert _importers("nba_season_isolated_features") == {
         "scripts/nba_locked_cohort_challenger_replay.py",
         "scripts/fit_nba_season_isolated_challenger.py",
         "v17/nba_challenger_forward_shadow.py",
+        # Daily NBA fits, owner decision 2026-12-21. Their models stay inactive.
+        "nba_fit_corpus_window.py",
     }
     # The research lane itself is reached only by the maintenance hook.
     assert _importers("nba_challenger_forward_shadow") == {
