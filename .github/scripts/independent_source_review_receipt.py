@@ -1901,8 +1901,30 @@ def _load_indexed_source_review_runs(
         )
         _require(manifest.get("index_run_id") == index_run_id,
                  "SOURCE_REVIEW_INDEX_PRODUCER_MISMATCH")
+        index_run = json_fetch(f"/actions/runs/{index_run_id}/attempts/{index_attempt}")
+        # The decision step can see the empty marker just uploaded by this
+        # attempt. It is not prior evidence and cannot establish cutover.
+        if (
+            isinstance(index_run, Mapping)
+            and _is_qa_workflow_run(index_run)
+            and index_run.get("event") in {"workflow_run", "workflow_dispatch"}
+            and index_run.get("head_branch") == "main"
+            and _repository_full_name(index_run.get("repository")) == repository
+            and _repository_full_name(index_run.get("head_repository")) == repository
+            and metadata.get("name") == index_name
+            and index_run.get("status") == "in_progress"
+            and index_run.get("conclusion") is None
+            and index_run.get("id") == index_run_id
+            and index_run.get("run_attempt") == index_attempt
+            and os.environ.get("GITHUB_RUN_ID") == str(index_run_id)
+            and os.environ.get("GITHUB_RUN_ATTEMPT") == str(index_attempt)
+            and manifest["source_review_artifact_id"] is None
+            and manifest["source_review_run_id"] is None
+            and manifest["source_review_run_attempt"] is None
+        ):
+            continue
         _trusted_qa_producer_run(
-            json_fetch(f"/actions/runs/{index_run_id}/attempts/{index_attempt}"),
+            index_run,
             repository=repository, run_id=index_run_id, attempt=index_attempt,
         )
         _require(
