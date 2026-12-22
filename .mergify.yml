@@ -8,7 +8,7 @@ queue_rules:
       - check-success = WOW additional required regression
       - check-success = WOW Independent QA exact-head
       - check-success = WOW Release Authority exact-head
-    merge_method: fast-forward
+    merge_method: merge
     merge_conditions:
       - check-success = WOW governed probability backend
       - check-success = WOW required-three regression
