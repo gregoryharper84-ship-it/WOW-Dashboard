@@ -1,0 +1,30 @@
+"""Regression guard for the V3.1 PropsMadness discovery/evaluation contract."""
+from pathlib import Path
+
+SKILL = (Path(__file__).resolve().parents[1] / "v17" / "skills" /
+         "WOW_V17_BEST_PROPS_SKILL.md")
+
+
+def test_propsmadness_is_discovery_and_evidence_not_probability_authority():
+    text = SKILL.read_text(encoding="utf-8")
+    assert "PropsMadness is a discovery, offer-verification, and evidence layer" in text
+    assert "hit rate is a discovery feature, never a probability estimate" in text
+    assert "MORE and LESS must be discovered symmetrically" in text
+    assert "L5, L10, L15, and season" in text
+    assert "minutes, role, usage, and opportunity" in text
+    assert "exact PrizePicks player, event, market, period, line, and side" in text
+    assert "re-score whenever the exact line changes" in text
+    assert "closing-line value" in text
+    assert "immutable pregame receipt" in text
+    assert "official settlement" in text
+    assert "submitted-card results, research-candidate results, and fitted-model results" in text
+    assert "Do not set a candidate quota" in text
+    assert "correlation and duplicate exposure" in text
+    assert "can_execute=false" in text
+
+
+def test_pm_research_never_promotes_without_fitted_receipt_and_calibration():
+    text = SKILL.read_text(encoding="utf-8")
+    assert "No PM statistic, sportsbook price, public projection, or narrative can fill a missing fitted probability" in text
+    assert "Research-interest rows stay outside the official leaderboard" in text
+    assert "A postmortem does not rewrite the frozen prediction or official settlement" in text
