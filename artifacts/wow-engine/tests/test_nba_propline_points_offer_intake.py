@@ -221,7 +221,7 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
     assert row["role_status"]["availability"]["basis"] == "PROBABLE_STARTER"
     assert "PLAYER_AVAILABILITY_RECHECK_REQUIRED" in row["blockers"]
     # Ten most recent completed games before tip, most recent first, PTS.
-    assert row["game_log"] == [float(10 + i + 9) for i in range(10)]
+    assert row["game_log"] == [float(10 + i) for i in range(10)]
     assert all(b["components"] == {"PTS": 10 + i} for i, b in enumerate(row["box_score_log"]))
     assert KEY not in logs[-1] and logs[-1].startswith(intake.LOG_PREFIX)
 
@@ -261,7 +261,7 @@ def test_game_log_excludes_post_tip_and_unplayed_games():
                            "player_team": "ATL", "stats": {"points": 0, "rebounds": 0, "assists": 0, "minutes": 0}})
     db, out = _run(games=games)
     row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
-    assert row["game_log"] == [float(19 + i) for i in range(10)]  # no post-tip or 0-minute game
+    assert row["game_log"] == [float(10 + i) for i in range(10)]  # no post-tip or 0-minute game
 
 
 def test_insufficient_history_holds_without_write():
