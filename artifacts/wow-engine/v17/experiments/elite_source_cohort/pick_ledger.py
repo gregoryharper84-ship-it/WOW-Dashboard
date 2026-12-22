@@ -68,6 +68,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
             event_start_utc TEXT NOT NULL,
             timing_class TEXT NOT NULL CHECK(timing_class IN ('PREGAME','LIVE')),
             platform TEXT NOT NULL,
+            record_class TEXT NOT NULL DEFAULT 'STANDARD' CHECK(record_class IN ('STANDARD','WINNERS_ONLY')),
             created_at_utc TEXT NOT NULL,
             payload_sha256 TEXT NOT NULL
         );
@@ -160,7 +161,10 @@ def record_slip(db: sqlite3.Connection, slip: Mapping[str, Any],
         "rights_attestation_ref": slip.get("rights_attestation_ref"),
         "captured_at_utc": captured, "event_start_utc": event_start,
         "timing_class": timing, "platform": str(slip["platform"]),
+        "record_class": str(slip.get("record_class", "STANDARD")).upper(),
     }
+    if clean_slip["record_class"] not in {"STANDARD", "WINNERS_ONLY"}:
+        raise LedgerError("RECORD_CLASS_INVALID")
     slip_hash = _canonical_hash(clean_slip)
     clean_legs = []
     for raw in legs:
@@ -203,9 +207,13 @@ def record_slip(db: sqlite3.Connection, slip: Mapping[str, Any],
                         raise LedgerError("IMMUTABLE_LEG_CONFLICT")
                 return {"status": "IDEMPOTENT_REPLAY", "slip_id": clean_slip["slip_id"],
                         "legs_n": len(clean_legs), "timing_class": timing, "can_execute": False}
-            db.execute("INSERT INTO slips VALUES (?,?,?,?,?,?,?,?,?,?)", (
+            db.execute("""INSERT INTO slips (
+                slip_id,source,source_receipt_sha256,rights_attestation_ref,captured_at_utc,
+                event_start_utc,timing_class,platform,record_class,created_at_utc,payload_sha256
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (
                 clean_slip["slip_id"], source, receipt_hash, clean_slip["rights_attestation_ref"],
-                captured, event_start, timing, clean_slip["platform"], now, slip_hash
+                captured, event_start, timing, clean_slip["platform"], clean_slip["record_class"],
+                now, slip_hash
             ))
             for leg, leg_hash in clean_legs:
                 db.execute("""INSERT INTO legs (
