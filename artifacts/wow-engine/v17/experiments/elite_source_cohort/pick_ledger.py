@@ -87,6 +87,15 @@ def connect(path: str | Path) -> sqlite3.Connection:
             leg_price TEXT,
             combo_cost TEXT,
             combo_max_payout TEXT,
+            probability TEXT,
+            probability_lower TEXT,
+            joint_probability TEXT,
+            joint_lower TEXT,
+            max_price TEXT,
+            main_failure_path TEXT,
+            model_version TEXT,
+            input_snapshot_id TEXT,
+            missing_reason TEXT,
             created_at_utc TEXT NOT NULL,
             payload_sha256 TEXT NOT NULL
         );
@@ -165,7 +174,9 @@ def record_slip(db: sqlite3.Connection, slip: Mapping[str, Any],
         threshold = _decimal(raw["threshold"], "THRESHOLD_INVALID")
         clean = {key: (str(raw[key]) if raw.get(key) is not None else None) for key in (
             "leg_id", "event_id", "player_id", "player_name", "team", "sport",
-            "market", "stat", "offer_id", "leg_price", "combo_cost", "combo_max_payout"
+            "market", "stat", "offer_id", "leg_price", "combo_cost", "combo_max_payout",
+            "probability", "probability_lower", "joint_probability", "joint_lower", "max_price",
+            "main_failure_path", "model_version", "input_snapshot_id", "missing_reason"
         )}
         clean.update({"threshold": str(threshold), "side": side})
         clean_legs.append((clean, _canonical_hash(clean)))
@@ -197,11 +208,20 @@ def record_slip(db: sqlite3.Connection, slip: Mapping[str, Any],
                 captured, event_start, timing, clean_slip["platform"], now, slip_hash
             ))
             for leg, leg_hash in clean_legs:
-                db.execute("INSERT INTO legs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                db.execute("""INSERT INTO legs (
+                    leg_id,slip_id,event_id,player_id,player_name,team,sport,market,stat,
+                    threshold,side,offer_id,leg_price,combo_cost,combo_max_payout,
+                    probability,probability_lower,joint_probability,joint_lower,max_price,
+                    main_failure_path,model_version,input_snapshot_id,missing_reason,
+                    created_at_utc,payload_sha256
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                     leg["leg_id"], clean_slip["slip_id"], leg["event_id"], leg["player_id"],
                     leg["player_name"], leg["team"], leg["sport"], leg["market"], leg["stat"],
                     leg["threshold"], leg["side"], leg["offer_id"], leg["leg_price"],
-                    leg["combo_cost"], leg["combo_max_payout"], now, leg_hash
+                    leg["combo_cost"], leg["combo_max_payout"], leg["probability"],
+                    leg["probability_lower"], leg["joint_probability"], leg["joint_lower"],
+                    leg["max_price"], leg["main_failure_path"], leg["model_version"],
+                    leg["input_snapshot_id"], leg["missing_reason"], now, leg_hash
                 ))
     except sqlite3.IntegrityError as exc:
         raise LedgerError("IMMUTABLE_RECORD_CONFLICT") from exc
