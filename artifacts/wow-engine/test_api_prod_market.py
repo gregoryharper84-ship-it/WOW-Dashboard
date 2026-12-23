@@ -645,6 +645,8 @@ def test_direct_kalshi_scoring_excludes_binary_quotes_from_model_prior(monkeypat
     assert captured["market_side_b"] is None
     assert body["objective_lanes"]["MODEL"]["status"] == "PASS"
     assert body["objective_lanes"]["SETTLEMENT"]["status"] != "PASS"
+    assert body["objective_lanes"]["CONTRACT"]["status"] == "HOLD"
+    assert body["objective_lanes"]["CONTRACT"]["blocker"] == "KALSHI_CONTRACT_THRESHOLD_ALIGNMENT_UNVERIFIED"
     assert body["objective_lanes"]["MONEY"]["status"] == "HOLD"
     assert body["kalshi_contract_identity"]["ticker"] == _kalshi_snapshot_identity()["ticker"]
     assert body["can_execute"] is False
