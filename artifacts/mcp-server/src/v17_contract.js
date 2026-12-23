@@ -51,6 +51,63 @@ const pickRowSchema = {
   },
 };
 
+const recommendationRowSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["row_key", "sport", "event_id", "event_start_time", "participant", "selection", "terminal_label"],
+  properties: {
+    row_key: nonBlankString,
+    sport: nonBlankString,
+    league: { type: ["string", "null"] },
+    event_id: nonBlankString,
+    event_start_time: { type: "string", format: "date-time" },
+    participant: nonBlankString,
+    opponent: { type: ["string", "null"] },
+    market_family: { type: "string", default: "OUTRIGHT_WINNER" },
+    selection: nonBlankString,
+    terminal_label: nonBlankString,
+    probability_publishable: { type: "boolean", default: false },
+    model_probability: { type: ["number", "null"], exclusiveMinimum: 0, exclusiveMaximum: 1 },
+    calibrated_probability: { type: ["number", "null"], exclusiveMinimum: 0, exclusiveMaximum: 1 },
+    calibrated_probability_lower_bound: { type: ["number", "null"], exclusiveMinimum: 0, exclusiveMaximum: 1 },
+    governed_prediction_table: { type: ["string", "null"] },
+    governed_prediction_id: { type: ["string", "null"], format: "uuid" },
+    source_snapshot_id: { type: ["string", "null"], format: "uuid" },
+    evidence_fingerprint: { type: ["string", "null"] },
+    blockers: { type: "array", items: { type: "string" }, default: [] },
+    display_payload: { type: "object", additionalProperties: true, default: {} },
+  },
+};
+
+const recommendationSettlementRowSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "recommendation_record_id",
+    "settled_at",
+    "settled_result",
+    "settlement_source",
+    "position_reference",
+    "position_structure",
+    "underlying_market_count",
+  ],
+  properties: {
+    recommendation_record_id: { type: "string", format: "uuid" },
+    settled_at: { type: "string", format: "date-time" },
+    settled_result: { type: "string", enum: ["WIN", "LOSS", "PUSH", "VOID"] },
+    official_result: { type: ["string", "null"] },
+    settlement_source: nonBlankString,
+    settlement_evidence_ref: { type: ["string", "null"] },
+    position_reference: nonBlankString,
+    position_structure: nonBlankString,
+    underlying_market_count: { type: "integer", minimum: 1 },
+    entry_cost: { type: ["number", "null"], minimum: 0 },
+    payout: { type: ["number", "null"], minimum: 0 },
+    profit_loss: { type: ["number", "null"] },
+    displayed_roi: { type: ["number", "null"] },
+  },
+};
+
 const receiptLookupRowSchema = {
   type: "object",
   additionalProperties: false,
@@ -309,14 +366,16 @@ export const V17_TOOLS = [
     readOnly: false,
     inputSchema: {
       type: "object",
-      additionalProperties: true,
+      additionalProperties: false,
       required: [...RECOMMENDATION_ENVELOPE_IDENTITY_FIELDS, "rows"],
       properties: {
         research_run_id: nonBlankString,
+        request_id: { type: ["string", "null"] },
         host_identity: nonBlankString,
         model_identity: nonBlankString,
         source_type: nonBlankString,
-        rows: { type: "array", items: { type: "object", additionalProperties: true } },
+        source_conversation_ref: { type: ["string", "null"] },
+        rows: { type: "array", minItems: 1, maxItems: 50, items: recommendationRowSchema },
       },
     },
   }),
@@ -327,9 +386,11 @@ export const V17_TOOLS = [
     readOnly: false,
     inputSchema: {
       type: "object",
-      additionalProperties: true,
+      additionalProperties: false,
       required: ["rows"],
-      properties: { rows: { type: "array", items: { type: "object", additionalProperties: true } } },
+      properties: {
+        rows: { type: "array", minItems: 1, maxItems: 50, items: recommendationSettlementRowSchema },
+      },
     },
   }),
 ];

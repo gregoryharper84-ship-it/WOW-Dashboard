@@ -690,3 +690,44 @@ def test_discovery_stops_global_qa_run_scan_after_verified_index_cutover(monkeyp
     assert result["disposition"] == "absent"
     assert result["reason"] == "SOURCE_REVIEW_ARTIFACT_MISSING"
     assert requested == []
+
+
+@pytest.mark.parametrize("run,attempt,pointer,skip", [
+    ("900", "1", None, True),
+    ("901", "1", None, False),
+    ("900", "2", None, False),
+    ("900", "1", 23, False),
+    ("", "", None, False),
+])
+def test_live_empty_index_never_authenticates_itself(monkeypatch, run, attempt, pointer, skip):
+    now = datetime(2026, 12, 21, 13, 18, 19, tzinfo=timezone.utc)
+    monkeypatch.setenv("GITHUB_RUN_ID", run)
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", attempt)
+    metadata = {
+        "id": 700, "name": f"{review.SOURCE_REVIEW_INDEX_PREFIX}-77-{HEAD}",
+        "created_at": (now - timedelta(seconds=5)).isoformat(), "workflow_run": {"id": 900},
+    }
+    manifest = {
+        "schema_version": 1, "repository": REPO, "pr_number": 77, "head_sha": HEAD,
+        "index_run_id": 900, "index_run_attempt": 1, "evidence_identity": None,
+        "source_review_artifact_id": pointer, "source_review_run_id": None,
+        "source_review_run_attempt": None,
+    }
+    monkeypatch.setattr(review, "_exact_name_artifacts", lambda **kwargs: [metadata])
+    monkeypatch.setattr(review, "_download_named_json_artifact", lambda **kwargs: (manifest, metadata))
+    live = dict(_trusted_index_run(900), status="in_progress", conclusion=None)
+
+    def discover():
+        return review._load_indexed_source_review_runs(
+            repository=REPO, pr_number=77, head_sha=HEAD, identity={},
+            json_fetch=lambda path: live, artifact_fetch=lambda _: b"", now=now,
+        )
+
+    if skip:
+        assert discover()[:2] == ([], False)
+        live["head_branch"] = "other"
+        with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_WORKFLOW_RUN_UNTRUSTED"):
+            discover()
+    else:
+        with pytest.raises(review.SourceReviewError, match="SOURCE_REVIEW_WORKFLOW_RUN_UNTRUSTED"):
+            discover()

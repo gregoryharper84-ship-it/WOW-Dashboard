@@ -307,6 +307,34 @@
       "change_class": "B",
       "can_execute": false,
       "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 2401,
+      "severity": "P0",
+      "priority_rank": 10,
+      "execution_lane": "RAPID",
+      "rapid_stream": "RECOMMENDATION_CONTRACT_RESTORE",
+      "lease_group": "P0_RECOMMENDATION_RESTORE",
+      "conflict_keys": [
+        "ACTION_SCHEMA",
+        "RECOMMENDATION_LEDGER",
+        "PROP_RESPONSE_CONTRACT",
+        "DAILY_DIRECTIONAL_PUBLICATION"
+      ],
+      "amrt_owned": true,
+      "change_class": "B",
+      "can_execute": false,
+      "amrt_accountable_owner": "gregoryharper84-ship-it"
+    },
+    {
+      "issue_number": 3184,
+      "severity": "P1",
+      "priority_rank": 14,
+      "execution_lane": "STANDARD",
+      "conflict_keys": [
+        "DATABASE_FUNCTION_SECURITY",
+        "REVIEWER_QUOTA_LEDGER"
+      ]
     }
   ],
   "acceleration": []

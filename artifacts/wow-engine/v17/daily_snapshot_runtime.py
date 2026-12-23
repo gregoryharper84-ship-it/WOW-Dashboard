@@ -55,7 +55,10 @@ from v17.player_availability_gate import (
 )
 from v17.prop_canonical_identity import canonical_event_start_time, canonical_source_snapshot_ids, canonical_sporting_key, canonicalize_prop_manifest
 from v17.team_event_official_publication_guard import evaluate_team_event_official_publication
-from v17.team_event_request_runtime import TeamEventRequest, score_team_event_request
+from v17 import team_event_request_runtime as team_event_runtime
+from v17.full_model_card_promotion import attach_full_model_card_promotion
+
+TeamEventRequest = team_event_runtime.TeamEventRequest
 
 
 class DailySnapshotRequest(BaseModel):
@@ -107,6 +110,50 @@ def _withhold_publication(value: Any) -> Any:
     return projected
 
 
+def _direction_publication_entry(outcome: dict[str, Any]) -> dict[str, Any]:
+    payload = outcome.get("payload") if isinstance(outcome.get("payload"), dict) else {}
+    qualification = (
+        payload.get("probability_qualification")
+        if isinstance(payload.get("probability_qualification"), dict)
+        else {}
+    )
+    terminal_label = (
+        payload.get("terminal_label")
+        or qualification.get("terminal_label")
+        or outcome.get("code")
+    )
+    blockers = payload.get("blockers")
+    if not isinstance(blockers, (list, tuple)):
+        blockers = qualification.get("blockers")
+    return {
+        "direction": str(outcome.get("direction") or "").upper() or None,
+        "stage_status": outcome.get("status"),
+        "terminal_label": terminal_label,
+        "probability_publishable": payload.get("probability_publishable") is True,
+        "rank_eligible": _prop_outcome_rank_eligible(payload),
+        "model_qualified": bool(
+            payload.get("model_qualified") is True
+            or qualification.get("model_qualified") is True
+        ),
+        "blockers": [str(item) for item in blockers] if isinstance(blockers, (list, tuple)) else [],
+        "can_execute": False,
+    }
+
+
+def _directional_publication(outcomes: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(outcomes, list):
+        return {}
+    publication: dict[str, dict[str, Any]] = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            continue
+        entry = _direction_publication_entry(outcome)
+        direction = entry.get("direction")
+        if direction:
+            publication[str(direction)] = entry
+    return publication
+
+
 def _terminal_row(
     lane: str,
     identity: dict[str, Any],
@@ -119,11 +166,34 @@ def _terminal_row(
     wrapper cannot report a terminal softer than the stages it aggregated.
     """
     row_status = reduction["final_terminal"]
+    directional = _directional_publication(payload.get("outcomes"))
+    any_direction_publishable = any(
+        entry.get("probability_publishable") is True for entry in directional.values()
+    )
+    any_direction_rank_eligible = any(
+        entry.get("probability_publishable") is True
+        and entry.get("rank_eligible") is True
+        for entry in directional.values()
+    )
+    # Keep the strict row ceiling: row-level publication still requires the
+    # aggregate payload flags and a COMPLETED row. Rows with no directional
+    # outcomes (for example MONEYLINE) keep their original payload behavior.
+    # A direction that is merely model-qualified or publishable stays visible
+    # in directional_publication and never promotes the row or its blocked
+    # complement.
+    directional_gate = any_direction_rank_eligible if directional else True
     publishable = bool(
-        payload.get("probability_publishable") is True
+        directional_gate
+        and payload.get("probability_publishable") is True
         and payload.get("rank_eligible") is True
         and row_status == "COMPLETED"
     )
+    if publishable:
+        publication_scope = "ROW"
+    elif any_direction_publishable:
+        publication_scope = "DIRECTION_ONLY"
+    else:
+        publication_scope = "NONE"
     if not publishable:
         payload = _withhold_publication(payload)
         payload = {**payload, "probability_publishable": False, "rank_eligible": False}
@@ -136,6 +206,9 @@ def _terminal_row(
         "terminal_reduction": reduction,
         "probability_publishable": publishable,
         "rank_eligible": publishable,
+        "directional_publication": directional,
+        "any_direction_publishable": any_direction_publishable,
+        "row_publication_scope": publication_scope,
         "can_execute": False,
     }
 
@@ -1032,23 +1105,22 @@ def _build_cross_sport_terminal_rows(
             # only depublish/hold; hard terminals and typed failures never
             # reach this branch, so they pass through unchanged.
             payload, stage_status = _guard_moneyline_result(payload)
-        rows.append(
-            _terminal_row(
-                "MONEYLINE",
-                {
-                    key: row.get(key)
-                    for key in (
-                        "official_event_id",
-                        "commence_time_utc",
-                        "home_team",
-                        "away_team",
-                        "sport",
-                    )
-                },
-                payload,
-                assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
-            )
+        terminal_row = _terminal_row(
+            "MONEYLINE",
+            {
+                key: row.get(key)
+                for key in (
+                    "official_event_id",
+                    "commence_time_utc",
+                    "home_team",
+                    "away_team",
+                    "sport",
+                )
+            },
+            payload,
+            assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
         )
+        rows.append(attach_full_model_card_promotion(terminal_row))
     return rows
 
 
@@ -1120,9 +1192,8 @@ def _cross_sport_moneyline_rows(
             # The registered bridge owns its own canonical acquisition, so a
             # discovered row that cannot be hydrated terminates as
             # MODEL_INPUTS_INSUFFICIENT rather than as a missing model.
-            return score_team_event_request(
-                request, event_api=event_api, canonical_hydration_required=True
-            )
+            scored = _score_team_event_request(request, event_api=event_api)
+            return _attach_post_score_market_evidence(request, scored)
         except HTTPException as exc:
             return _detail(exc)
         except Exception as exc:  # noqa: BLE001 - an invoked scorer that throws
@@ -1149,6 +1220,113 @@ def _cross_sport_moneyline_rows(
     )
     rows = _build_cross_sport_terminal_rows(list(scan.get("rows") or []), covered_event_ids)
     return rows, scan
+
+
+def score_team_event_request(
+    request: Any,
+    *,
+    event_api: Any,
+    canonical_hydration_required: bool = False,
+) -> dict[str, Any]:
+    """Resolve the installed team-event scorer at call time.
+
+    The registered bridge replaces the shared runtime's scorer after this
+    module is imported. A module-level function binding keeps the pre-install
+    MLB-only scorer, so discovered NFL rows would fail as MODEL_UNAVAILABLE
+    before the NFL specialist, its calibrated bounds, or its receipts run.
+    """
+    scorer = getattr(team_event_runtime, "score_team_event_request", None)
+    if not callable(scorer):
+        scorer = bridge_runtime.score_registered_team_event_request
+    return scorer(
+        request,
+        event_api=event_api,
+        canonical_hydration_required=canonical_hydration_required,
+    )
+
+
+def _score_team_event_request(request: Any, *, event_api: Any) -> dict[str, Any]:
+    return score_team_event_request(
+        request, event_api=event_api, canonical_hydration_required=True
+    )
+
+
+def _has_scored_model_package(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return False
+    return any(
+        result.get(field) is not None
+        for field in (
+            "calibrated_selection_probability",
+            "calibrated_probability",
+            "calibrated_home_probability",
+            "calibrated_away_probability",
+        )
+    )
+
+
+def _attach_post_score_market_evidence(
+    request: Any,
+    result: Any,
+    *,
+    resolver: Any = None,
+) -> Any:
+    """Attach post-score exact-line market context without changing model values."""
+    if not isinstance(result, dict) or not _has_scored_model_package(result):
+        return result
+    if isinstance(result.get("llp_rundown_market_evidence"), dict):
+        return result
+    timing = "POST_SPORTING_SCORE_PRE_DOWNSTREAM_MARKET_GOVERNANCE"
+    if resolver is None:
+        try:
+            from v17.llp_rundown_market_bridge import (
+                POST_SCORE_TIMING,
+                resolve_rundown_market_context,
+            )
+
+            timing = POST_SCORE_TIMING
+            resolver = resolve_rundown_market_context
+        except Exception:  # noqa: BLE001 - missing bridge is an explicit hold
+            resolver = None
+    if resolver is None:
+        context: dict[str, Any] = {
+            "status": "MARKET_BRIDGE_UNAVAILABLE",
+            "prediction_authority": False,
+            "market_role_evidence_only": True,
+            "can_execute": False,
+        }
+    else:
+        try:
+            raw_context = resolver(request)
+            if (
+                not isinstance(raw_context, dict)
+                or raw_context.get("can_execute") not in (None, False)
+                or raw_context.get("probability_mutated_by_bridge") not in (None, False)
+            ):
+                context = {
+                    "status": "MARKET_CONTEXT_INVALID",
+                    "prediction_authority": False,
+                    "market_role_evidence_only": True,
+                    "can_execute": False,
+                }
+            else:
+                context = dict(raw_context)
+        except Exception as exc:  # noqa: BLE001 - market evidence never rewrites model terminal
+            context = {
+                "status": "MARKET_DATA_UNOBTAINABLE",
+                "reason_code": type(exc).__name__,
+                "prediction_authority": False,
+                "market_role_evidence_only": True,
+                "can_execute": False,
+            }
+    out = dict(result)
+    out["llp_rundown_market_evidence"] = {
+        **context,
+        "market_context_timing": context.get("market_context_timing") or timing,
+        "probability_mutated_by_bridge": False,
+        "can_execute": False,
+    }
+    return out
 
 
 def _guard_moneyline_result(result: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -1373,14 +1551,15 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             identity["sport"] = str(event.get("sport") or "MLB")
             request = TeamEventRequest(requester_host_identity="WOW_BETTING_ENGINE", research_run_id=run_id, requested_slate_date=req.requested_slate_date, requested_timezone=req.requested_timezone, candidate_family="OUTRIGHT_WINNER", decision_intent="BEST_SIDE", event_key=f"MLB:{event['official_event_id']}", official_event_id=str(event["official_event_id"]), event_start_time_utc=event["event_start_time"], sport="MLB", league="MLB", settlement_basis="FULL_GAME_INCLUDING_EXTRA_INNINGS", home_team=event["home_team"], away_team=event["away_team"], source_snapshot_id=str(event["snapshot_id"]), latest_material_update_timestamp=event.get("snapshot_timestamp"), sport_specific_evidence={"venue": event.get("venue_name"), "home_starting_pitcher": event.get("home_probable_pitcher"), "away_starting_pitcher": event.get("away_probable_pitcher"), "home_starter_status": "PROBABLE", "away_starter_status": "PROBABLE", "home_lineup_status": "PROJECTED", "away_lineup_status": "PROJECTED"})
             try:
-                result = score_team_event_request(request, event_api=event_api, canonical_hydration_required=True)
+                result = _score_team_event_request(request, event_api=event_api)
             except HTTPException as exc:
                 result = _detail(exc)
             except Exception as exc:
                 result = {"code": "TEAM_EVENT_SCORER_EXCEPTION", "error_type": type(exc).__name__, "probability_publishable": False, "can_execute": False}
+            result = _attach_post_score_market_evidence(request, result)
             result, stage_status = _guard_moneyline_result(result)
             reduction = assert_no_terminal_upgrade(reduce_row_terminal([stage_status]))
-            rows.append(_terminal_row("MONEYLINE", identity, result, reduction))
+            rows.append(attach_full_model_card_promotion(_terminal_row("MONEYLINE", identity, result, reduction)))
 
         # Broad discovery runs after — never instead of — the certified MLB
         # canonical lane, and never filtered by which sports have a model.

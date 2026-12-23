@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from fastapi.responses import JSONResponse
 
 from basketball_event_hydration_runtime import (
@@ -524,6 +524,24 @@ def nba_challenger_forward_shadow_after_candidate(
                 "probability_publishable": False, "can_execute": False}
 
 
+def nba_season_reset_frozen_after_maintenance(
+    background_tasks: Any, db: Any, candidate_receipt: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Queue the frozen season-reset record (#1950) to run after the response.
+
+    It adds nothing to this request's time; its receipt goes to the log. Same
+    corpus gate as the challenger. Never raises and never changes maintenance
+    status.
+    """
+    try:
+        from v17.nba_season_reset_frozen_forward_shadow import schedule_after_maintenance
+        return schedule_after_maintenance(background_tasks, db, candidate_receipt)
+    except Exception as exc:  # noqa: BLE001 - never fail maintenance on research capture
+        return {"status": "FAILED",
+                "reason_code": f"NBA_SEASON_RESET_FROZEN_SCHEDULE_{type(exc).__name__.upper()}",
+                "probability_publishable": False, "can_execute": False}
+
+
 def run_basketball_model_maintenance(
     db: Any,
     *,
@@ -757,13 +775,15 @@ def install_basketball_model_maintenance_route(
         dependencies=[scout_route_auth_dependency(auth_dependency)],
         operation_id="runWowV17BasketballModelMaintenance",
     )
-    def run_maintenance() -> Any:
+    def run_maintenance(background_tasks: BackgroundTasks) -> Any:
         """Run authenticated maintenance using the configured database client."""
         try:
             db = db_client_fn()
             result = run_basketball_model_maintenance(db)
             # Evidence-only research for the missing NBA lineup producer.
             result["native_research"] = nba_lineup_research_after_maintenance(db, event_api)
+            result["nba_season_reset_frozen_forward_shadow"] = nba_season_reset_frozen_after_maintenance(
+                background_tasks, db, result.get("nba_candidate_forward_shadow"))
             return result
         except Exception:  # noqa: BLE001 - sanitize the authenticated HTTP boundary
             # Never expose database, provider, or stack-trace detail to the

@@ -1814,3 +1814,30 @@ def test_manifest_1988_addition_preserves_amrt_and_priority_contracts():
     assert row["amrt_owned"] is True and row["change_class"] == "B"
     assert row["can_execute"] is False
     assert row["conflict_keys"]
+
+
+def test_manifest_2401_and_3184_are_dispatchable_in_order():
+    """#1021: the queue needs reachable, still-reproducing coding incidents."""
+    real = json.loads((ENGINE / "v17" / "engineering_dispatch_manifest.json").read_text())
+    rows = {row["issue_number"]: row for row in real["restoration"]}
+    assert rows[2401]["lease_group"] == "P0_RECOMMENDATION_RESTORE"
+    assert rows[2401]["amrt_owned"] is True and rows[2401]["change_class"] == "B"
+    assert rows[2401]["can_execute"] is False
+    assert rows[3184]["severity"] == "P1" and "lease_group" not in rows[3184]
+    # New work never outranks an existing P0.
+    assert rows[2401]["priority_rank"] > max(
+        row["priority_rank"] for row in real["restoration"]
+        if row["severity"] == "P0" and row["issue_number"] != 2401)
+
+    def pick(*issues, prs=()):
+        return mod.select_target(real, list(issues), list(prs), [], now=NOW)
+
+    first = pick(issue(2401), issue(3184))
+    assert first["selected"]["incident_id"] == "2401"
+    assert first["selected"]["execution_lane"] == "RAPID"
+    # No shared conflict key: #3184 stays dispatchable while #2401 has an open PR.
+    second = pick(issue(2401), issue(3184), prs=[pr(9001, incident=2401)])
+    assert second["selected"]["incident_id"] == "3184"
+    assert second["selected"]["execution_lane"] == "STANDARD"
+    held = pick(issue(2401, labels=("needs-owner",)))
+    assert held["selected"] is None and held["state"] == "BLOCKED_QUEUE"

@@ -142,6 +142,9 @@ _COMPACT_MONEYLINE_FIELDS = (
     "selected_calibrated_probability",
     "selected_calibrated_lower_bound",
     "selected_calibrated_upper_bound",
+    "calibrated_selection_probability",
+    "calibrated_selection_lower_bound",
+    "calibrated_selection_upper_bound",
     "calibrated_home_probability",
     "calibrated_home_lower_bound",
     "calibrated_home_upper_bound",
@@ -459,8 +462,15 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         "terminal": True,
         "row_status": row.get("row_status"),
         "probability_publishable": row.get("probability_publishable") is True,
+        "any_direction_publishable": row.get("any_direction_publishable") is True,
+        "row_publication_scope": row.get("row_publication_scope") or (
+            "ROW" if row.get("probability_publishable") is True else "NONE"
+        ),
         "can_execute": False,
     }
+    directional_publication = row.get("directional_publication")
+    if isinstance(directional_publication, dict):
+        compact["directional_publication"] = directional_publication
 
     reduction = row.get("terminal_reduction")
     if isinstance(reduction, dict):
@@ -471,6 +481,20 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         compact["directions"] = [
             compact_direction(outcome) for outcome in outcomes if isinstance(outcome, dict)
         ] if isinstance(outcomes, list) else []
+        directional = compact.get("directional_publication")
+        if isinstance(directional, dict):
+            for direction in compact["directions"]:
+                entry = directional.get(str(direction.get("direction") or "").upper())
+                if not isinstance(entry, dict):
+                    continue
+                direction["probability_publishable"] = (
+                    entry.get("probability_publishable") is True
+                )
+                direction["probability_rank_eligible"] = (
+                    entry.get("rank_eligible") is True
+                )
+                direction["rank_eligible"] = entry.get("rank_eligible") is True
+                direction["model_qualified"] = entry.get("model_qualified") is True
         # Compact is the default transport. Preserve the independent quote
         # qualification ceiling even when the full scorer detail is paged.
         # Sporting probability publication is a separate model decision.
@@ -496,6 +520,14 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         compact["model_probability_available"] = summary["model_probability_available"]
         compact["probability_visibility_status"] = summary["probability_visibility_status"]
         compact["official_leaderboard_eligible"] = summary["official_leaderboard_eligible"]
+        promotion = row.get("full_model_card_promotion")
+        if isinstance(promotion, dict):
+            compact["full_model_card_promotion"] = promotion
+        compact["market_card_eligible"] = bool(
+            row.get("market_card_eligible") is True
+            and isinstance(promotion, dict)
+            and promotion.get("promoted") is True
+        )
 
     compact["detail_ref"] = {
         "run_id": run_id,

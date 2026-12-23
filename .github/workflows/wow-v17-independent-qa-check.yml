@@ -58,7 +58,9 @@ jobs:
     if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main' && vars.WOW_QA_APP_ID != '' && (github.event_name != 'workflow_run' || github.event.workflow_run.pull_requests[0]) && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'wow-v17-trusted-governance-gate' || (vars.WOW_QA_INDEPENDENT_REVIEW_ACTIVE != 'true' && vars.WOW_QA_ZERO_CREDIT_MODE != 'true'))
     environment: wow-qa
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 minutes of QA work plus at most one hourly allowance reset (see the
+    # rate-budget wait below).
+    timeout-minutes: 80
     steps:
       - name: Checkout protected main
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -92,6 +94,26 @@ jobs:
             echo "::error::QA_APP_CREDENTIAL_MISSING: WOW_QA_APP_ID / WOW_QA_APP_PRIVATE_KEY not configured; no check published."
             exit 1
           fi
+
+      - name: Mint rate-budget probe token
+        # Separate from read_app: an installation token lives one hour, so the
+        # tokens QA works with must be minted after any wait.
+        id: budget_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.WOW_QA_APP_ID }}
+          private-key: ${{ secrets.WOW_QA_APP_PRIVATE_KEY }}
+          repositories: WOW-Dashboard
+          permission-contents: read
+
+      - name: Wait for the QA App hourly allowance when it is nearly spent
+        # Reads and the publish share one installation allowance. Without it no
+        # check is published and nothing re-evaluates the head (#3265,
+        # 2026-12-22). Waiting keeps this run open, so its completion still
+        # starts Release Authority. Never fails and never decides QA.
+        env:
+          GH_TOKEN: ${{ steps.budget_app.outputs.token }}
+        run: python .github/scripts/wow_qa_rate_budget_wait.py
 
       - name: Mint least-privilege QA read token
         id: read_app
