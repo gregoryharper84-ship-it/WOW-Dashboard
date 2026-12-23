@@ -115,3 +115,13 @@ def test_no_rows_is_blocked():
     result = evaluate([])
     assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
     assert "SIRT_STATISTICAL_ROWS_MISSING" in result["blockers"]
+
+
+def test_perfect_boundary_probabilities_have_finite_zero_log_loss():
+    rows = [
+        make_row(1, outcome=0, calibrated_probability=0.0, calibrated_lower_bound=0.0),
+        make_row(2, outcome=1, calibrated_probability=1.0, calibrated_lower_bound=1.0),
+    ]
+    result = evaluate(rows)
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED"
+    assert result["metrics"]["log_loss"] == 0.0
