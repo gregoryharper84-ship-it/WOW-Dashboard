@@ -6,12 +6,22 @@ def make_row(i, **overrides):
         "prediction_id": f"pred-{i}",
         "event_id": f"NCAAB:event-{i}",
         "sport": "NCAAB",
+        "league": "NCAA",
+        "participant": f"home-{i}",
+        "opponent": f"away-{i}",
         "market_family": "MONEYLINE",
+        "market_identity": "NCAAB_MONEYLINE",
+        "period": "FULL_GAME",
+        "selection_side": f"home-{i}",
+        "line_or_threshold": "MONEYLINE",
+        "settlement_identity": "REGULATION_PLUS_OVERTIME_WINNER",
         "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
         "model_version": "v1",
         "artifact_sha256": "a" * 64,
         "calibrator_sha256": "b" * 64,
         "dataset_sha256": "c" * 64,
+        "source_manifest_sha256": "d" * 64,
+        "prediction_timestamp": "2026-11-01T10:01:00Z",
         "model_timestamp": "2026-11-01T10:00:00Z",
         "feature_as_of": "2026-11-01T09:00:00Z",
         "event_start_time": "2026-11-01T12:00:00Z",
@@ -65,6 +75,23 @@ def test_mixed_artifact_or_calibrator_cohort_is_blocked():
 
 def test_future_feature_or_model_timestamp_is_blocked():
     result = evaluate([make_row(1, feature_as_of="2026-11-01T12:00:00Z")])
+    assert "PREGAME_TEMPORAL_LEAKAGE:NCAAB:event-1" in result["blockers"]
+
+
+def test_missing_implementation_owner_does_not_prove_independence():
+    result = evaluate_statistical_evidence(
+        [make_row(1)],
+        reviewer_identity="SIRT_STATS_REVIEWER",
+        implementation_owner="",
+        source_review_ref="source-review-receipt",
+        outcome_review_ref="outcome-review-receipt",
+        exact_cohort_ref="exact-cohort-manifest",
+    )
+    assert "SIRT_REVIEWER_INDEPENDENCE_UNPROVEN" in result["blockers"]
+
+
+def test_prediction_timestamp_after_event_is_blocked():
+    result = evaluate([make_row(1, prediction_timestamp="2026-11-01T12:00:00Z")])
     assert "PREGAME_TEMPORAL_LEAKAGE:NCAAB:event-1" in result["blockers"]
 
 
