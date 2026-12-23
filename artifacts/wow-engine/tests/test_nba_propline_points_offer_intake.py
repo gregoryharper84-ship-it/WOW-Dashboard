@@ -93,6 +93,10 @@ class _Query:
         return self
 
     def execute(self):
+        if (self.op == "select" and self.table.readback_failures > 0
+                and any(column == "source_snapshot_id" for column, _value in self.filters)):
+            self.table.readback_failures -= 1
+            raise OSError("transient readback interruption")
         if self.op == "upsert":
             self.table.rows[self.payload["source_snapshot_id"]] = deepcopy(self.payload)
             self.table.upserts += 1
@@ -104,13 +108,28 @@ class _Query:
         if self._limit is not None:
             rows = rows[:self._limit]
         if self.table.corrupt_readback and ("source_snapshot_id", rows[0]["source_snapshot_id"] if rows else None) in self.filters:
-            rows = [{**rows[0], "line": 99.5}]
+            field = self.table.corrupt_readback if isinstance(self.table.corrupt_readback, str) else "line"
+            corrupted = deepcopy(rows[0])
+            if field == "game_log":
+                corrupted["game_log"] = [999.0]
+            elif field == "quoted_offer":
+                ledger = deepcopy(corrupted.get("opportunity_ledger") or {})
+                quote = deepcopy(ledger.get("quoted_offer") or {})
+                over = deepcopy(quote.get("over") or {})
+                over["price_american"] = 999
+                quote["over"] = over
+                ledger["quoted_offer"] = quote
+                corrupted["opportunity_ledger"] = ledger
+            else:
+                corrupted["line"] = 99.5
+            rows = [corrupted]
         return _Result(deepcopy(rows))
 
 
 class _Table:
     def __init__(self):
         self.rows, self.upserts, self.corrupt_readback = {}, 0, False
+        self.readback_failures = 0
 
     def select(self, cols):
         return _Query(self, "select").select(cols)
@@ -365,7 +384,8 @@ def test_already_frozen_offer_is_not_recaptured():
     calls = []
     db, first = _run()
     _db, second = _run(db, calls=calls)
-    assert first["status"] == "READBACK_VERIFIED" and second["status"] == "NO_OFFER_FROZEN"
+    assert first["status"] == "READBACK_VERIFIED" and second["status"] == "READBACK_VERIFIED"
+    assert second["capture"]["source_snapshot_id"] == first["capture"]["source_snapshot_id"]
     assert db.snapshots.upserts == 1 and "GAMES" not in [k for k, _q in calls]
 
 
@@ -374,6 +394,27 @@ def test_readback_mismatch_is_reported():
     db.snapshots.corrupt_readback = True
     _db, out = _run(db)
     assert out["status"] == "READBACK_MISMATCH"
+
+@pytest.mark.parametrize("corrupt_field", ["game_log", "quoted_offer"])
+def test_readback_verifies_full_history_and_both_quote_prices(corrupt_field):
+    db = _DB()
+    db.snapshots.corrupt_readback = corrupt_field
+    _db, out = _run(db)
+    assert out["status"] == "READBACK_MISMATCH"
+
+
+def test_committed_snapshot_readback_recovers_without_duplicate_write():
+    db = _DB()
+    db.snapshots.readback_failures = 1
+    _db, first = _run(db)
+    assert first["status"].startswith("INTAKE_ERROR_")
+    assert db.snapshots.upserts == 1
+    calls = []
+    _db, second = _run(db, calls=calls)
+    assert second["status"] == "READBACK_VERIFIED"
+    assert second["capture"]["source_snapshot_id"]
+    assert db.snapshots.upserts == 1
+    assert "GAMES" not in [kind for kind, _query in calls]
 
 
 def test_provider_http_failure_is_typed():
