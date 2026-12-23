@@ -551,3 +551,187 @@ def test_score_stage_timer_success_is_timing_only(caplog):
     assert "stage=prediction_persistence" in log_text
     assert "status=PASS" in log_text
     assert "private-prediction-id" not in log_text
+
+
+def _kalshi_snapshot_identity():
+    return {
+        "ticker": "KXNBA3PT-26DEC22DALGSW-PODZ-3",
+        "series_ticker": "KXNBA3PT",
+        "event_ticker": "KXNBA3PT-26DEC22DALGSW",
+        "source_captured_at": "2026-12-22T19:00:00+00:00",
+        "rules_primary": "Official NBA box score; player must appear.",
+        "rules_secondary": "Voids if player does not participate.",
+        "yes_sub_title": "11 or more",
+        "no_sub_title": "10 or fewer",
+        "source_hash": "a" * 64,
+        "combo_market": False,
+        "underlying_count": 1,
+        "can_execute": False,
+    }
+
+
+def test_direct_kalshi_scoring_requires_immutable_contract_snapshot(monkeypatch):
+    captured = {}
+
+    def fake_score(**kwargs):
+        captured.update(kwargs)
+        return _result(market_available=False, market_quality="NO_QUALIFYING_MARKET")
+
+    _install_common(monkeypatch, fake_score)
+    payload = _request_payload()
+    payload["settlement_provider"] = "KALSHI"
+
+    response = client.post("/score-prop", json=payload, headers=AUTH)
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "KALSHI_CONTRACT_IDENTITY_MISSING"
+    assert response.json()["detail"]["can_execute"] is False
+    assert captured == {}
+
+
+def test_direct_kalshi_scoring_excludes_binary_quotes_from_model_prior(monkeypatch):
+    captured = {}
+
+    def fake_score(**kwargs):
+        captured.update(kwargs)
+        return _result(market_available=False, market_quality="NO_QUALIFYING_MARKET")
+
+    _install_common(monkeypatch, fake_score)
+    original_fetch = api_prod_market.prod._prop_evidence
+
+    def _kalshi_ready_fetch(request):
+        evidence = original_fetch(request)
+        evidence["kalshi_contract_identity"] = _kalshi_snapshot_identity()
+        return evidence
+
+    monkeypatch.setattr(api_prod_market.prod, "_prop_evidence", _kalshi_ready_fetch)
+    monkeypatch.setattr(
+        api_prod_market,
+        "resolve_prop_settlement_rule",
+        lambda **_kwargs: SimpleNamespace(
+            status="HOLD",
+            blocker="SETTLEMENT_RULE_UNRESOLVED",
+            rule=None,
+            authority=None,
+            provider="KALSHI",
+            rule_id=None,
+            rule_version=None,
+            source_ref=None,
+            source_hash=None,
+            observed_rule_status="NOT_FOUND",
+            money_semantics=None,
+            can_execute=False,
+        ),
+    )
+    payload = _request_payload()
+    payload["settlement_provider"] = "KALSHI"
+    now = datetime.now(timezone.utc).isoformat()
+    common = {
+        "line": 10.5,
+        "settlement_basis": "FULL_GAME_PLAYER_STAT",
+        "retrieved_at": now,
+        "participant": "Test Player",
+        "stat": "REB",
+        "period": "FULL_GAME",
+        "event_id": payload["event_id"],
+        "provider": "KALSHI",
+    }
+    payload["market_side_a"] = {**common, "side": "YES", "american_odds": -135}
+    payload["market_side_b"] = {**common, "side": "NO", "american_odds": 105}
+
+    response = client.post("/score-prop", json=payload, headers=AUTH)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert captured["market_side_a"] is None
+    assert captured["market_side_b"] is None
+    assert body["objective_lanes"]["MODEL"]["status"] == "PASS"
+    assert body["objective_lanes"]["SETTLEMENT"]["status"] != "PASS"
+    assert body["objective_lanes"]["CONTRACT"]["status"] == "PASS"
+    assert body["objective_lanes"]["CONTRACT"]["mapped_direction"] == "MORE"
+    assert body["objective_lanes"]["CONTRACT"]["mapped_yes_threshold"] == 11
+    assert body["objective_lanes"]["MONEY"]["status"] == "HOLD"
+    assert body["kalshi_contract_identity"]["ticker"] == _kalshi_snapshot_identity()["ticker"]
+    assert body["can_execute"] is False
+
+
+def test_kalshi_threshold_parser_maps_common_integer_contract_wording():
+    assert api_prod_market._parse_kalshi_integer_threshold("11 or more") == ("MIN", 11)
+    assert api_prod_market._parse_kalshi_integer_threshold("10 or fewer") == ("MAX", 10)
+    assert api_prod_market._parse_kalshi_integer_threshold("over 10") == ("MIN", 11)
+    assert api_prod_market._parse_kalshi_integer_threshold("under 11") == ("MAX", 10)
+    assert api_prod_market._parse_kalshi_integer_threshold("at least 10.5") == ("MIN", 11)
+
+
+def test_kalshi_contract_alignment_holds_on_noncomplementary_yes_no_terms():
+    evidence = {"kalshi_contract_identity": {
+        **_kalshi_snapshot_identity(),
+        "no_sub_title": "9 or fewer",
+    }}
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, evidence, line=10.5, direction="MORE"
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == "KALSHI_CONTRACT_YES_NO_NOT_COMPLEMENTARY"
+
+
+def test_kalshi_contract_alignment_holds_when_model_line_differs():
+    evidence = {"kalshi_contract_identity": _kalshi_snapshot_identity()}
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, evidence, line=11.5, direction="MORE"
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH"
+
+
+def test_kalshi_contract_alignment_holds_on_unsupported_wording():
+    evidence = {"kalshi_contract_identity": {
+        **_kalshi_snapshot_identity(),
+        "yes_sub_title": "Player records a triple double",
+    }}
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, evidence, line=10.5, direction="MORE"
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"
+
+
+def _live_kalshi_evidence(**overrides):
+    # Wording returned by live GET /markets on 2026-12-23: both subtitles repeat
+    # the YES proposition (139/139 sampled NFL player-yardage contracts).
+    return {"kalshi_contract_identity": {
+        **_kalshi_snapshot_identity(),
+        "ticker": "KXNFLPASSYDS-26DEC24HOUPHI-HOUCSTROUD7-250",
+        "yes_sub_title": "C.J. Stroud: 250+",
+        "no_sub_title": "C.J. Stroud: 250+",
+        **overrides,
+    }}
+
+
+@pytest.mark.parametrize("direction,side", [("MORE", "YES"), ("LESS", "NO")])
+def test_live_kalshi_wording_maps_both_directions_to_contract_side(direction, side):
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, _live_kalshi_evidence(), line=249.5, direction=direction, player="C.J. Stroud"
+    )
+    assert lane["status"] == "PASS"
+    assert lane["contract_side"] == side
+    assert lane["mapped_yes_threshold"] == 250
+    assert lane["can_execute"] is False
+
+
+@pytest.mark.parametrize(
+    "line,player,overrides,blocker",
+    [
+        (246.5, "C.J. Stroud", {}, "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH"),
+        (249.5, "Davis Mills", {}, "KALSHI_CONTRACT_PLAYER_MISMATCH"),
+        (249.5, None, {}, "KALSHI_CONTRACT_PLAYER_MISMATCH"),
+        (249.5, "C.J. Stroud", {"no_sub_title": "C.J. Stroud: 225+"}, "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"),
+        (249.5, "C.J. Stroud", {"yes_sub_title": "C.J. Stroud: most", "no_sub_title": "C.J. Stroud: most"}, "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"),
+    ],
+)
+def test_live_kalshi_wording_holds_on_any_mismatch(line, player, overrides, blocker):
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, _live_kalshi_evidence(**overrides), line=line, direction="MORE", player=player
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == blocker

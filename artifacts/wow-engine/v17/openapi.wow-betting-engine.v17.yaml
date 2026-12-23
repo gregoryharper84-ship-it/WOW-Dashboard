@@ -821,6 +821,29 @@ components:
         money_lane_status: {type: string, default: PAYOUT_UNRESOLVED}
         market_side_a: {type: [object, 'null'], additionalProperties: true}
         market_side_b: {type: [object, 'null'], additionalProperties: true}
+        kalshi_contract_identity:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [ticker, series_ticker, event_ticker, source_captured_at]
+              description: >-
+                Exact read-only Kalshi contract observation. The backend validates
+                ticker hierarchy and hashes rules into the immutable evidence
+                snapshot; caller values do not authorize settlement.
+              properties:
+                ticker: {type: string, minLength: 3}
+                series_ticker: {type: string, minLength: 3}
+                event_ticker: {type: string, minLength: 3}
+                source_captured_at: {type: string, format: date-time}
+                rules_primary: {type: [string, 'null']}
+                rules_secondary: {type: [string, 'null']}
+                market_type: {type: [string, 'null']}
+                yes_sub_title: {type: [string, 'null']}
+                no_sub_title: {type: [string, 'null']}
+                combo_market: {type: boolean, default: false}
+                underlying_count: {type: [integer, 'null'], minimum: 1}
+                can_execute: {type: boolean, const: false, default: false}
     PredictionReceiptLookupBatch:
       type: object
       additionalProperties: false
