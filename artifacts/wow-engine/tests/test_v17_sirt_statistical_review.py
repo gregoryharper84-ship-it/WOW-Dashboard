@@ -57,6 +57,7 @@ def test_recomputes_metrics_without_certifying_or_publishing():
     assert result["metrics"]["log_loss"] > 0
     assert result["metrics"]["wilson_95_one_sided_lower_hit_rate"] <= 1
     assert result["certification_recommendation"] == "NOT_ISSUED"
+    assert result["reviewer_identity_check"] == "CLAIMED_DISTINCTNESS_ONLY_NOT_AUTHENTICATED"
     assert result["probability_publishable"] is False
     assert result["can_execute"] is False
     assert result["terminal_authority"] == "V17_TERMINAL_REDUCER"
