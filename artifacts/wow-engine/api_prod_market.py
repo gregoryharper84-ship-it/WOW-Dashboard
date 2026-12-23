@@ -1052,6 +1052,7 @@ def score_prop(
         "terminal_label": probability_qualification["terminal_label"],
         "pick_rejected": probability_qualification["pick_rejected"],
         "evidence": evidence,
+        "kalshi_contract_identity": evidence.get("kalshi_contract_identity") if "KALSHI" in provider_set else None,
         "objective_lanes": {
             "MODEL": {
                 "status": "PASS",
