@@ -254,7 +254,7 @@ def _kalshi_contract_snapshot(row: PickRequestRow) -> Optional[dict[str, Any]]:
     ticker = str(identity.ticker or "").strip().upper()
     series = str(identity.series_ticker or "").strip().upper()
     event = str(identity.event_ticker or "").strip().upper()
-    ticker_pattern = re.compile(r"^[A-Z0-9]+(?:-[A-Z0-9]+)+$")
+    ticker_pattern = re.compile(r"^[A-Z0-9]+(?:-[A-Z0-9]+)*$")
     if not all(ticker_pattern.fullmatch(value) for value in (ticker, series, event)):
         raise ValueError("KALSHI_CONTRACT_TICKER_INVALID")
     if not event.startswith(series + "-") or not ticker.startswith(event + "-"):
