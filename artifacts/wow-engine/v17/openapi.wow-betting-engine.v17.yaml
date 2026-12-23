@@ -811,7 +811,7 @@ components:
             - {type: 'null'}
         source_type:
           type: string
-          enum: [SCREENSHOT, PDF, AUTONOMOUS_DISCOVERY, PASTED_BOARD, NORMALIZED]
+          enum: [SCREENSHOT, PDF, AUTONOMOUS_DISCOVERY, PASTED_BOARD, NORMALIZED, PROPSMADNESS]
           default: NORMALIZED
         platform: {type: [string, 'null']}
         league: {type: [string, 'null']}
@@ -821,6 +821,18 @@ components:
         money_lane_status: {type: string, default: PAYOUT_UNRESOLVED}
         market_side_a: {type: [object, 'null'], additionalProperties: true}
         market_side_b: {type: [object, 'null'], additionalProperties: true}
+        candidate_admission:
+          oneOf:
+            - {$ref: '#/components/schemas/PropsMadnessCandidateAdmission'}
+            - {type: 'null'}
+    PropsMadnessCandidateAdmission:
+      type: object
+      additionalProperties: false
+      required: [offer, market]
+      properties:
+        offer: {type: object, additionalProperties: true}
+        market: {type: object, additionalProperties: true}
+        scoring: {type: object, additionalProperties: true}
     PredictionReceiptLookupBatch:
       type: object
       additionalProperties: false
