@@ -274,6 +274,9 @@ def _kalshi_contract_snapshot(row: PickRequestRow) -> Optional[dict[str, Any]]:
     captured = _parse_aware(identity.source_captured_at, "kalshi_source_captured_at")
     if captured > datetime.now(timezone.utc):
         raise ValueError("KALSHI_CONTRACT_CAPTURE_IN_FUTURE")
+    event_start = _parse_aware(row.event_start_time, "event_start_time")
+    if captured >= event_start:
+        raise ValueError("KALSHI_CONTRACT_CAPTURE_NOT_PREGAME")
 
     observed = {
         "ticker": ticker,
