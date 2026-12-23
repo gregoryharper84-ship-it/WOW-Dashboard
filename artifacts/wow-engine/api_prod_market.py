@@ -32,6 +32,7 @@ from prop_evidence_repair import repair_prop_evidence
 from prop_fitted_provider import PropFittedProviderUnavailable
 from prop_market_audit import audit_candidate_market
 from prop_settlement import (
+    CONTRACT_PRICE_CONTEXT_REQUIRED,
     LINEUP_PAYOUT_CONTEXT_REQUIRED,
     NO_VIG_UNAVAILABLE,
     SETTLEMENT_RULE_UNRESOLVED,
@@ -409,7 +410,11 @@ def _effective_money_lane(row: Any, settlement_lane: dict[str, Any]) -> dict[str
     elif settlement_lane.get("money_context_required") is True:
         lane = dict(lane)
         lane["status"] = "HOLD"
-        lane["settlement_blocker"] = LINEUP_PAYOUT_CONTEXT_REQUIRED
+        lane["settlement_blocker"] = (
+            CONTRACT_PRICE_CONTEXT_REQUIRED
+            if settlement_lane.get("money_semantics") == "CONTRACT_PRICE_CONTEXT_REQUIRED"
+            else LINEUP_PAYOUT_CONTEXT_REQUIRED
+        )
     return lane
 
 
@@ -1086,12 +1091,34 @@ def score_prop(
             provider_set, evidence, line=req.line, direction=req.direction,
             player=req.player,
         )
+        if (
+            contract_alignment_lane.get("status") == "PASS"
+            and str(req.stat_type or "").strip().upper() == "ANYTIME_TD"
+            and contract_alignment_lane.get("mapped_yes_threshold") != 1
+        ):
+            # ANYTIME_TD is a scored-at-least-once model. On a 2+ contract it
+            # would report NO as near certain without modelling that outcome.
+            contract_alignment_lane = {
+                **contract_alignment_lane,
+                "status": "HOLD",
+                "blocker": "KALSHI_CONTRACT_STAT_DEFINITION_MISMATCH",
+            }
         if len(provider_set) > 1:
             settlement_resolution = SettlementRuleResolution(
                 status="HOLD", blocker=SETTLEMENT_RULE_CONFLICT, rule=None,
                 authority=None, provider=None, rule_id=None, rule_version=None,
                 source_ref=None, source_hash=None, money_semantics=None,
                 observed_rule_status="NOT_EVALUATED_PROVIDER_CONFLICT", can_execute=False,
+            )
+        elif "KALSHI" in provider_set and contract_alignment_lane.get("status") != "PASS":
+            # A certified rule describes the exact contract. Never apply it to a
+            # model line, side or player that this contract does not settle.
+            settlement_resolution = SettlementRuleResolution(
+                status="HOLD",
+                blocker=contract_alignment_lane.get("blocker") or SETTLEMENT_RULE_UNRESOLVED,
+                rule=None, authority=None, provider="KALSHI", rule_id=None, rule_version=None,
+                source_ref=None, source_hash=None, money_semantics=None,
+                observed_rule_status="NOT_EVALUATED_CONTRACT_MISMATCH", can_execute=False,
             )
         else:
             settlement_resolution = resolve_prop_settlement_rule(

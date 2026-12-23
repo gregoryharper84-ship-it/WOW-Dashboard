@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api_prod_market
+from prop_settlement_registry import resolve_prop_settlement_rule as real_resolve
 from prop_distribution_contract import CoverageDecision
 
 
@@ -735,3 +736,51 @@ def test_live_kalshi_wording_holds_on_any_mismatch(line, player, overrides, bloc
     )
     assert lane["status"] == "HOLD"
     assert lane["blocker"] == blocker
+
+
+@pytest.mark.parametrize(
+    "stat,threshold,line,settlement_status,settlement_blocker,money_blocker",
+    [
+        ("PASSING_YARDS", 250, 249.5, "PASS", None, "WOW_HOLD_CONTRACT_PRICE_CONTEXT_REQUIRED"),
+        # V17 yardage lines usually fall between Kalshi rungs; the rule must not
+        # settle a line that the captured contract does not.
+        ("PASSING_YARDS", 250, 246.5, "HOLD", "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH", "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH"),
+        ("ANYTIME_TD", 1, 0.5, "PASS", None, "WOW_HOLD_CONTRACT_PRICE_CONTEXT_REQUIRED"),
+        # The scored-at-least-once model says nothing about 2+ touchdowns.
+        ("ANYTIME_TD", 2, 1.5, "HOLD", "KALSHI_CONTRACT_STAT_DEFINITION_MISMATCH", "KALSHI_CONTRACT_STAT_DEFINITION_MISMATCH"),
+    ],
+)
+def test_kalshi_nfl_settlement_requires_exact_contract_and_holds_money(
+    monkeypatch, stat, threshold, line, settlement_status, settlement_blocker, money_blocker
+):
+    _install_common(monkeypatch, lambda **_k: _result(market_available=False, market_quality="NO_QUALIFYING_MARKET"))
+    original_fetch = api_prod_market.prod._prop_evidence
+
+    def _fetch(request):
+        evidence = original_fetch(request)
+        evidence["player"] = "C.J. Stroud"
+        evidence.update(_live_kalshi_evidence(
+            series_ticker=f"KXNFL{stat}", event_ticker=f"KXNFL{stat}-26DEC24HOUPHI",
+            ticker=f"KXNFL{stat}-26DEC24HOUPHI-HOUCSTROUD7-{threshold}",
+            yes_sub_title=f"C.J. Stroud: {threshold}+", no_sub_title=f"C.J. Stroud: {threshold}+",
+        ))
+        return evidence
+
+    monkeypatch.setattr(api_prod_market.prod, "_prop_evidence", _fetch)
+    monkeypatch.setattr(
+        api_prod_market, "resolve_prop_settlement_rule",
+        lambda **kw: real_resolve(**{**kw, "client": None, "event_start_time": "2026-12-25T01:15:00+00:00"}),
+    )
+    payload = _request_payload()
+    payload.update(
+        settlement_provider="KALSHI", sport="NFL", stat_type=stat, line=line, player="C.J. Stroud"
+    )
+    response = client.post("/score-prop", json=payload, headers=AUTH)
+    assert response.status_code == 200, response.text
+    lanes = response.json()["objective_lanes"]
+    assert lanes["SETTLEMENT"]["status"] == settlement_status
+    assert lanes["SETTLEMENT"]["blocker"] == settlement_blocker
+    assert lanes["SETTLEMENT"]["expected_profit_per_unit_staked"] is None
+    assert lanes["MONEY"]["status"] == "HOLD"
+    assert lanes["MONEY"]["settlement_blocker"] == money_blocker
+    assert response.json()["can_execute"] is False

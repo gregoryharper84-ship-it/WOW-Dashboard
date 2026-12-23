@@ -180,3 +180,43 @@ def test_caller_observed_rule_is_cross_check_only_and_conflict_is_quarantined():
     assert result.blocker == SETTLEMENT_RULE_CONFLICT
     assert result.observed_rule_status == "CONFLICT_QUARANTINED"
     assert result.rule is None
+
+
+def _resolve_kalshi(**kwargs):
+    params = dict(
+        provider="Kalshi", sport="NFL", stat_type="ANYTIME_TD",
+        event_start_time="2026-12-25T01:15:00+00:00",
+    )
+    params.update(kwargs)
+    return _resolve([], **params)
+
+
+def test_kalshi_nfl_rule_covers_certified_stats_in_both_directions():
+    for stat in ("ANYTIME_TD", "PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS"):
+        for direction, boundary in (("MORE", "GT"), ("LESS", "LT")):
+            result = _resolve_kalshi(stat_type=stat, direction=direction)
+            assert result.status == "PASS"
+            assert result.rule.boundary_operator == boundary
+            assert result.rule.void_treatment == "SETTLE_AT_FAIR_PRICE"
+            assert result.money_semantics == "CONTRACT_PRICE_CONTEXT_REQUIRED"
+            assert result.can_execute is False
+
+
+def test_kalshi_rule_stays_unresolved_outside_its_reviewed_scope():
+    for overrides in (
+        {"stat_type": "RECEPTIONS"},
+        {"stat_type": "PASSING_TDS"},
+        {"sport": "NBA", "stat_type": "POINTS"},
+        {"period": "FIRST_HALF"},
+        {"event_start_time": "2026-12-05T18:00:00+00:00"},
+    ):
+        assert _resolve_kalshi(**overrides).blocker == SETTLEMENT_RULE_UNRESOLVED
+
+
+def test_kalshi_refund_wording_from_a_caller_is_quarantined():
+    observed = SettlementRule(
+        settlement_basis="KALSHI_FOOTBALLENTITYSTAT_FULL_GAME_INCL_OVERTIME",
+        boundary_operator="GT", equality_treatment="LOSS", void_treatment="RETURN_STAKE",
+        rule_version="caller", source="caller",
+    )
+    assert _resolve_kalshi(observed_rule=observed).blocker == SETTLEMENT_RULE_CONFLICT
