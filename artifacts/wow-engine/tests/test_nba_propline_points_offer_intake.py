@@ -487,3 +487,12 @@ def test_logging_failure_does_not_mask_successful_capture():
         clock=lambda: NOW, log=broken_log)
     assert out["status"] == "READBACK_VERIFIED"
     assert db.snapshots.upserts == 1
+
+
+def test_capture_cutoff_uses_official_tip_not_later_book_tip():
+    lineups = deepcopy(LINEUPS)
+    official_tip = TIP - timedelta(minutes=4)
+    lineups["games"][0]["official_start_time_utc"] = _z(official_tip)
+    db, out = _run(lineups=lineups, clock_at=TIP - timedelta(minutes=23))
+    assert out["game_outcomes"][0]["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
+    assert db.snapshots.upserts == 0
