@@ -51,10 +51,11 @@ const pickRowSchema = {
     candidate_admission: {
       type: ["object", "null"],
       additionalProperties: false,
-      required: ["offer", "market"],
+      required: ["offer", "market", "role_evidence"],
       properties: {
         offer: { type: "object", additionalProperties: true },
         market: { type: "object", additionalProperties: true },
+        role_evidence: { type: "object", additionalProperties: true },
         scoring: { type: "object", additionalProperties: true },
       },
     },
