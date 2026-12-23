@@ -1035,7 +1035,9 @@ def score_prop(
         # sportsbook MORE/LESS odds. Never pass them into the model market prior.
         scoring_market_a = None if "KALSHI" in provider_set else raw_market_a
         scoring_market_b = None if "KALSHI" in provider_set else raw_market_b
-        contract_alignment_lane = _kalshi_contract_alignment_lane(\n            provider_set, evidence, line=req.line, direction=req.direction\n        )
+        contract_alignment_lane = _kalshi_contract_alignment_lane(
+            provider_set, evidence, line=req.line, direction=req.direction
+        )
         if len(provider_set) > 1:
             settlement_resolution = SettlementRuleResolution(
                 status="HOLD", blocker=SETTLEMENT_RULE_CONFLICT, rule=None,
