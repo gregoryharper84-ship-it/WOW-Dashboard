@@ -157,6 +157,7 @@ PickSourceType = Literal[
     "AUTONOMOUS_DISCOVERY",
     "PASTED_BOARD",
     "NORMALIZED",
+    "PROPSMADNESS",
 ]
 
 
@@ -207,6 +208,8 @@ class PickRequestRow(BaseModel):
     money_lane_status: str = "PAYOUT_UNRESOLVED"
     market_side_a: Optional[dict[str, Any]] = None
     market_side_b: Optional[dict[str, Any]] = None
+    # Exact manual PropsMadness offer/market identity; evidence-only, never a probability.
+    candidate_admission: Optional[dict[str, Any]] = None
 
 
 class PickRequestBatch(BaseModel):

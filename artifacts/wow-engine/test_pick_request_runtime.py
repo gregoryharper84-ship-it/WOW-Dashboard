@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 import api_prod_market as market_api
 import pick_request_runtime as runtime
@@ -580,3 +581,96 @@ def test_postgame_evidence_rejects_before_snapshot_write(monkeypatch):
     assert terminal["detail"]["blocker"] == "EVENT_NOT_PREGAME"
     assert persisted == []
     assert scored == []
+
+
+def test_propsmadness_admission_is_enforced_before_evidence_snapshot(monkeypatch):
+    now = datetime.now(timezone.utc)
+    captured = (now - timedelta(seconds=5)).isoformat()
+    event_start = (now + timedelta(hours=2)).isoformat()
+    role = {
+        "status": "ACTIVE",
+        "propsmadness_stability_status": "STABLE",
+        "canonical_event_id": "NFL:2026:KC:NE",
+        "verified_canonical_event_id": "NFL:2026:KC:NE",
+        "nflverse_player_id": "nflverse:player-123",
+    }
+    role_evidence = {"status": "STABLE", "window": "L10", "games": [{}, {}, {}], "routes_run": 31, "targets": 9, "captured_at_utc": captured}
+    opportunity = {"routes_run": 31, "targets": 9}
+    offer = {
+        "platform": "PRIZEPICKS",
+        "offer_id": "manual-visible-offer-123",
+        "source_url": "https://app.prizepicks.com",
+        "captured_at_utc": captured,
+        "settlement_rule": "FULL_GAME_RECEIVING_YARDS",
+        "available": True,
+        "line": 42.5,
+    }
+    market = {
+        "stat_type": "RECEIVING_YARDS",
+        "direction": "MORE",
+        "period": "FULL_GAME",
+        "settlement_rule": "FULL_GAME_RECEIVING_YARDS",
+    }
+    evidence = SimpleNamespace(
+        role_status=role,
+        opportunity_ledger=opportunity,
+        box_score_log=[{"game": 1}, {"game": 2}, {"game": 3}],
+        evidence_version="PROP_EVIDENCE_V1",
+    )
+    row = SimpleNamespace(
+        source_type="PROPSMADNESS",
+        candidate_admission={"offer": offer, "market": market, "role_evidence": role_evidence, "scoring": {}},
+        evidence=evidence,
+        line=42.5,
+        platform="PRIZEPICKS",
+        source_capture_timestamp=captured,
+        direction="MORE",
+        event_start_time=event_start,
+        sport="NFL",
+        player="Example Receiver",
+    )
+    normalized = {"event_id": "NFL:2026:KC:NE", "sport": "NFL", "stat_type": "RECEIVING_YARDS"}
+    monkeypatch.setattr(runtime, "_ORIGINAL_VALIDATE_EVIDENCE", lambda _row, _stat: dict(normalized))
+
+    accepted = runtime._validate_evidence(row, "RECEIVING_YARDS")
+    admission = accepted["propsmadness_admission"]
+    assert admission["status"] == "ELIGIBLE_FOR_FITTED_SCORING_REQUEST"
+    assert admission["manual_visible_source_only"] is True
+    assert admission["provider_authentication_independently_attested"] is False
+    assert admission["prediction_authority"] is False
+    assert admission["probability_publishable"] is False
+    assert admission["can_execute"] is False
+
+    row.line = 43.5
+    with pytest.raises(ValueError, match="PROPSMADNESS_REQUEST_OFFER_LINE_MISMATCH"):
+        runtime._validate_evidence(row, "RECEIVING_YARDS")
+
+    row.line = 42.5
+    row.candidate_admission["offer"]["captured_at_utc"] = (now - timedelta(minutes=5)).isoformat()
+    row.source_capture_timestamp = row.candidate_admission["offer"]["captured_at_utc"]
+    with pytest.raises(ValueError, match="PROPSMADNESS_CANDIDATE_HELD:EXACT_OFFER_STALE"):
+        runtime._validate_evidence(row, "RECEIVING_YARDS")
+
+
+def test_propsmadness_source_requires_admission_envelope(monkeypatch):
+    now = datetime.now(timezone.utc)
+    role = {
+        "status": "ACTIVE",
+        "propsmadness_stability_status": "STABLE",
+        "canonical_event_id": "NFL:2026:KC:NE",
+        "verified_canonical_event_id": "NFL:2026:KC:NE",
+        "nflverse_player_id": "nflverse:player-123",
+    }
+    row = SimpleNamespace(
+        source_type="PROPSMADNESS",
+        candidate_admission=None,
+        evidence=SimpleNamespace(role_status=role, opportunity_ledger={"routes_run": 20, "targets": 5},
+                                 box_score_log=[{}, {}, {}], evidence_version="PROP_EVIDENCE_V1"),
+        line=42.5, platform="PRIZEPICKS", source_capture_timestamp=now.isoformat(),
+        direction="MORE", event_start_time=(now + timedelta(hours=2)).isoformat(),
+        sport="NFL", player="Example Receiver",
+    )
+    monkeypatch.setattr(runtime, "_ORIGINAL_VALIDATE_EVIDENCE",
+                        lambda _row, _stat: {"event_id": "NFL:2026:KC:NE", "sport": "NFL"})
+    with pytest.raises(ValueError, match="PROPSMADNESS_ADMISSION_REQUIRED"):
+        runtime._validate_evidence(row, "RECEIVING_YARDS")

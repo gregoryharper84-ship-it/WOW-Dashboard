@@ -33,6 +33,7 @@ never mutate sporting probability. ``can_execute=false`` remains binding.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import Header, HTTPException
@@ -46,6 +47,7 @@ from prop_auto_hydration_router import (
     hydration_request_context,
     provider_for_sport,
 )
+from v17.propsmadness_candidate_admission import evaluate_candidate_admission
 from v17.fantasy_score_pick_request_bridge import (
     research_candidate_outcome as _fantasy_research_candidate_outcome,
     research_candidate_preflight as _fantasy_research_candidate_preflight,
@@ -177,6 +179,67 @@ def _validate_evidence(row: Any, canonical_stat: str) -> dict[str, Any]:
     identity_status = str(role.get("identity_binding_status") or "").strip().upper()
     if identity_status and identity_status not in {"PASS", "PROVIDER_IDENTITY_ONLY"}:
         raise ValueError("PROP_EVENT_IDENTITY_CONFLICT:IDENTITY_BINDING_NOT_PASS")
+    if str(getattr(row, "source_type", "") or "").strip().upper() == "PROPSMADNESS":
+        envelope = getattr(row, "candidate_admission", None)
+        if not isinstance(envelope, dict):
+            raise ValueError("PROPSMADNESS_ADMISSION_REQUIRED")
+        evidence = getattr(row, "evidence", None)
+        if evidence is None:
+            raise ValueError("PROPSMADNESS_PREGAME_EVIDENCE_REQUIRED")
+        role_status = evidence.role_status if isinstance(evidence.role_status, dict) else {}
+        offer = envelope.get("offer") if isinstance(envelope.get("offer"), dict) else {}
+        market = envelope.get("market") if isinstance(envelope.get("market"), dict) else {}
+        if offer.get("line") != row.line:
+            raise ValueError("PROPSMADNESS_REQUEST_OFFER_LINE_MISMATCH")
+        if str(offer.get("platform") or "").strip().upper() != str(row.platform or "").strip().upper() or not row.platform:
+            raise ValueError("PROPSMADNESS_REQUEST_OFFER_PLATFORM_MISMATCH")
+        if offer.get("captured_at_utc") != row.source_capture_timestamp:
+            raise ValueError("PROPSMADNESS_REQUEST_CAPTURE_TIMESTAMP_MISMATCH")
+        if str(market.get("stat_type") or "").strip().upper() != str(canonical_stat).strip().upper():
+            raise ValueError("PROPSMADNESS_REQUEST_MARKET_STAT_MISMATCH")
+        if str(market.get("direction") or "").strip().upper() != str(row.direction).strip().upper():
+            raise ValueError("PROPSMADNESS_REQUEST_MARKET_DIRECTION_MISMATCH")
+        verified_event_id = str(role_status.get("verified_canonical_event_id") or role_status.get("canonical_event_id") or "").strip()
+        if not verified_event_id or verified_event_id != str(normalized.get("event_id") or "").strip():
+            raise ValueError("PROPSMADNESS_CANONICAL_EVENT_IDENTITY_UNVERIFIED")
+        canonical_player_id = str(role_status.get("canonical_player_id") or role_status.get("nflverse_player_id") or role_status.get("player_id") or "").strip()
+        if not canonical_player_id:
+            raise ValueError("PROPSMADNESS_CANONICAL_PLAYER_IDENTITY_UNVERIFIED")
+        role_evidence = envelope.get("role_evidence")
+        if not isinstance(role_evidence, dict):
+            raise ValueError("PROPSMADNESS_ROLE_EVIDENCE_REQUIRED")
+        role_evidence = dict(role_evidence)
+        if role_evidence.get("captured_at_utc") != row.source_capture_timestamp:
+            raise ValueError("PROPSMADNESS_ROLE_CAPTURE_TIMESTAMP_MISMATCH")
+        if not isinstance(role_evidence.get("games"), list) or len(role_evidence["games"]) < 3:
+            raise ValueError("PROPSMADNESS_ROLE_GAME_LOG_INSUFFICIENT")
+        if len(role_evidence["games"]) != len(evidence.box_score_log):
+            raise ValueError("PROPSMADNESS_ROLE_GAME_LOG_COUNT_MISMATCH")
+        role_evidence["window"] = str(role_evidence.get("window") or evidence.evidence_version or "")
+        candidate = {
+            "event": {
+                "sport": str(row.sport).strip().upper(),
+                "canonical_event_id": verified_event_id,
+                "canonical_player_id": canonical_player_id,
+                "player_name": str(row.player).strip(),
+                "event_start_utc": str(row.event_start_time),
+            },
+            "offer": dict(offer),
+            "market": {**dict(market), "stat_type": canonical_stat, "direction": str(row.direction).upper()},
+            "role_evidence": role_evidence,
+            "scoring": dict(envelope.get("scoring") or {}),
+        }
+        admission = evaluate_candidate_admission(candidate, now_utc=datetime.now(timezone.utc).isoformat())
+        if admission.get("status") != "ELIGIBLE_FOR_FITTED_SCORING_REQUEST":
+            raise ValueError("PROPSMADNESS_CANDIDATE_HELD:" + ",".join(admission.get("blockers") or []))
+        normalized["propsmadness_admission"] = {
+            **admission,
+            "provider_authentication_independently_attested": False,
+            "manual_visible_source_only": True,
+            "prediction_authority": False,
+            "probability_publishable": False,
+            "can_execute": False,
+        }
     return normalized
 
 
