@@ -2,6 +2,9 @@
 -- Review-only: PR merge does not apply this migration to production.
 begin;
 
+-- Fail fast instead of queueing scoring traffic behind the ALTER TABLE lock.
+set local lock_timeout = '5s';
+
 alter table public.wow_prop_evidence_snapshots
   add column if not exists kalshi_contract_identity jsonb;
 
@@ -131,7 +134,7 @@ begin
 end;
 $function$;
 
-revoke all on function public.wow_prop_evidence_snapshot(uuid,text,text,text,numeric) from public, anon, authenticated;
-grant execute on function public.wow_prop_evidence_snapshot(uuid,text,text,text,numeric) to service_role;
+revoke all on function public.wow_prop_evidence_snapshot(uuid,text,text,text,text,numeric) from public, anon, authenticated;
+grant execute on function public.wow_prop_evidence_snapshot(uuid,text,text,text,text,numeric) to service_role;
 
 commit;
