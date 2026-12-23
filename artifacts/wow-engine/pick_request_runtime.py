@@ -33,8 +33,8 @@ never mutate sporting probability. ``can_execute=false`` remains binding.
 """
 from __future__ import annotations
 
-from typing import Any, Optional
 from datetime import datetime, timezone
+from typing import Any, Optional
 
 from fastapi import Header, HTTPException
 
@@ -187,7 +187,6 @@ def _validate_evidence(row: Any, canonical_stat: str) -> dict[str, Any]:
         if evidence is None:
             raise ValueError("PROPSMADNESS_PREGAME_EVIDENCE_REQUIRED")
         role_status = evidence.role_status if isinstance(evidence.role_status, dict) else {}
-        opportunity = evidence.opportunity_ledger if isinstance(evidence.opportunity_ledger, dict) else {}
         offer = envelope.get("offer") if isinstance(envelope.get("offer"), dict) else {}
         market = envelope.get("market") if isinstance(envelope.get("market"), dict) else {}
         if offer.get("line") != row.line:
