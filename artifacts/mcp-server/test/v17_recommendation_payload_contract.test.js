@@ -141,3 +141,14 @@ test("whitespace-only recommendation identity fails closed at the MCP edge befor
   );
   assert.equal(fetched, false);
 });
+
+
+test("scoreWowPickRequest accepts the explicit PropsMadness admission envelope", () => {
+  const schema = byName.scoreWowPickRequest.inputSchema;
+  const row = schema.properties.rows.items;
+  assert.ok(row.properties.source_type.enum.includes("PROPSMADNESS"));
+  assert.equal(row.properties.candidate_admission.type.includes("object"), true);
+  assert.deepEqual(row.properties.candidate_admission.required, ["offer", "market"]);
+  assert.equal(row.properties.candidate_admission.additionalProperties, false);
+  assert.equal(schema.additionalProperties, false);
+});
