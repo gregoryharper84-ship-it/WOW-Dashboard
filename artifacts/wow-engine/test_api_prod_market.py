@@ -561,6 +561,8 @@ def _kalshi_snapshot_identity():
         "source_captured_at": "2026-12-22T19:00:00+00:00",
         "rules_primary": "Official NBA box score; player must appear.",
         "rules_secondary": "Voids if player does not participate.",
+        "yes_sub_title": "11 or more",
+        "no_sub_title": "10 or fewer",
         "source_hash": "a" * 64,
         "combo_market": False,
         "underlying_count": 1,
@@ -645,8 +647,50 @@ def test_direct_kalshi_scoring_excludes_binary_quotes_from_model_prior(monkeypat
     assert captured["market_side_b"] is None
     assert body["objective_lanes"]["MODEL"]["status"] == "PASS"
     assert body["objective_lanes"]["SETTLEMENT"]["status"] != "PASS"
-    assert body["objective_lanes"]["CONTRACT"]["status"] == "HOLD"
-    assert body["objective_lanes"]["CONTRACT"]["blocker"] == "KALSHI_CONTRACT_THRESHOLD_ALIGNMENT_UNVERIFIED"
+    assert body["objective_lanes"]["CONTRACT"]["status"] == "PASS"
+    assert body["objective_lanes"]["CONTRACT"]["mapped_direction"] == "MORE"
+    assert body["objective_lanes"]["CONTRACT"]["mapped_yes_threshold"] == 11
     assert body["objective_lanes"]["MONEY"]["status"] == "HOLD"
     assert body["kalshi_contract_identity"]["ticker"] == _kalshi_snapshot_identity()["ticker"]
     assert body["can_execute"] is False
+
+
+def test_kalshi_threshold_parser_maps_common_integer_contract_wording():
+    assert api_prod_market._parse_kalshi_integer_threshold("11 or more") == ("MIN", 11)
+    assert api_prod_market._parse_kalshi_integer_threshold("10 or fewer") == ("MAX", 10)
+    assert api_prod_market._parse_kalshi_integer_threshold("over 10") == ("MIN", 11)
+    assert api_prod_market._parse_kalshi_integer_threshold("under 11") == ("MAX", 10)
+    assert api_prod_market._parse_kalshi_integer_threshold("at least 10.5") == ("MIN", 11)
+
+
+def test_kalshi_contract_alignment_holds_on_noncomplementary_yes_no_terms():
+    evidence = {"kalshi_contract_identity": {
+        **_kalshi_snapshot_identity(),
+        "no_sub_title": "9 or fewer",
+    }}
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, evidence, line=10.5, direction="MORE"
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == "KALSHI_CONTRACT_YES_NO_NOT_COMPLEMENTARY"
+
+
+def test_kalshi_contract_alignment_holds_when_model_line_differs():
+    evidence = {"kalshi_contract_identity": _kalshi_snapshot_identity()}
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, evidence, line=11.5, direction="MORE"
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH"
+
+
+def test_kalshi_contract_alignment_holds_on_unsupported_wording():
+    evidence = {"kalshi_contract_identity": {
+        **_kalshi_snapshot_identity(),
+        "yes_sub_title": "Player records a triple double",
+    }}
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, evidence, line=10.5, direction="MORE"
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"
