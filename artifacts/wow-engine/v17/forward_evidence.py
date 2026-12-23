@@ -180,8 +180,30 @@ def validate_probabilities(outcome_space: str, probabilities: Mapping[str, Any])
     return values
 
 
+def _challenger_registration(db: Any, adapter: Any) -> Mapping[str, Any]:
+    """The one pre-registered CHALLENGER row the adapter pins. Never created here."""
+    rows = _rows(
+        db.table(REGISTRATION_TABLE).select("*")
+        .eq("registration_id", adapter.registration_id).limit(2).execute()
+    )
+    if not rows:
+        raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_CHALLENGER_NOT_REGISTERED")
+    row = rows[0]
+    if len(rows) != 1 or row.get("cohort_role") != "CHALLENGER" or any(
+            row.get(key) != getattr(adapter, key)
+            for key in ("sport", "league", "market_family", "model_family", "outcome_space")):
+        raise ForwardEvidenceBlocked("FORWARD_EVIDENCE_CHALLENGER_REGISTRATION_MISMATCH")
+    return row
+
+
 def ensure_registration(db: Any, adapter: SportAdapter, now: datetime) -> Mapping[str, Any]:
-    """Return the frozen EVALUATION registration, creating it once."""
+    """Return the frozen EVALUATION registration, creating it once.
+
+    An adapter whose ``cohort_role`` is CHALLENGER reads its own pinned
+    registration instead and can never create or alter an EVALUATION row.
+    """
+    if getattr(adapter, "cohort_role", "EVALUATION") == "CHALLENGER":
+        return _challenger_registration(db, adapter)
 
     def read() -> list[Mapping[str, Any]]:
         return _rows(
