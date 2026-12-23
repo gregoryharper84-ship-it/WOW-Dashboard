@@ -1,11 +1,18 @@
 from types import SimpleNamespace
 
-from pick_request_runtime_core import (\n    KalshiContractIdentity,\n    PickRequestRow,\n    _kalshi_contract_snapshot,\n    _market_quotes_for_scoring,\n    _snapshot_payload,\n)
+from pick_request_runtime_core import (
+    KalshiContractIdentity,
+    PickRequestRow,
+    _kalshi_contract_snapshot,
+    _market_quotes_for_scoring,
+    _snapshot_payload,
+)
 
 
 def _row(platform, market_side_a=None, market_side_b=None):
     return PickRequestRow.model_construct(
         platform=platform,
+        event_start_time="2026-12-22T20:30:00Z",
         market_side_a=market_side_a,
         market_side_b=market_side_b,
     )
@@ -129,6 +136,7 @@ def _snapshot_row(identity):
     )
     return PickRequestRow.model_construct(
         platform="Kalshi",
+        event_start_time="2026-12-22T20:30:00Z",
         line=2.5,
         evidence=evidence,
         kalshi_contract_identity=identity,
@@ -188,4 +196,13 @@ def test_kalshi_contract_rejects_future_source_capture():
         source_captured_at="2030-01-01T00:00:00Z"
     )
     with pytest.raises(ValueError, match="KALSHI_CONTRACT_CAPTURE_IN_FUTURE"):
+        _kalshi_contract_snapshot(row)
+
+
+def test_kalshi_contract_rules_must_be_captured_before_event_start():
+    row = _row("Kalshi")
+    row.kalshi_contract_identity = _kalshi_identity(
+        source_captured_at="2026-12-22T20:45:00Z"
+    )
+    with pytest.raises(ValueError, match="KALSHI_CONTRACT_CAPTURE_NOT_PREGAME"):
         _kalshi_contract_snapshot(row)
