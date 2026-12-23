@@ -13,6 +13,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import logging
+import math
+import re
+from decimal import Decimal, InvalidOperation
 from time import perf_counter
 from typing import Any, Optional
 import uuid
@@ -198,18 +201,105 @@ def _kalshi_contract_identity_blocker(
     return None
 
 
+def _parse_kalshi_integer_threshold(value: Any) -> Optional[tuple[str, int]]:
+    """Parse only explicit one-sided integer-stat contract thresholds."""
+    text = re.sub(r"\\s+", " ", str(value or "").strip().lower().replace(",", ""))
+    text = text.rstrip(".")
+    number = r"(-?\\d+(?:\\.\\d+)?)"
+    patterns = (
+        ("GE", rf"^(?:at least|no less than) {number}$"),
+        ("GE", rf"^{number} (?:or more|or greater|or higher)$"),
+        ("GE", rf"^{number}\\+$"),
+        ("GT", rf"^(?:more than|greater than|over|above) {number}$"),
+        ("LE", rf"^(?:at most|no more than|up to) {number}$"),
+        ("LE", rf"^{number} (?:or fewer|or less|or lower|or below)$"),
+        ("LT", rf"^(?:less than|under|below) {number}$"),
+    )
+    for operator, pattern in patterns:
+        match = re.fullmatch(pattern, text)
+        if not match:
+            continue
+        try:
+            threshold = Decimal(match.group(1))
+        except InvalidOperation:
+            return None
+        if not threshold.is_finite():
+            return None
+        if operator == "GE":
+            return ("MIN", math.ceil(threshold))
+        if operator == "GT":
+            return ("MIN", math.floor(threshold) + 1)
+        if operator == "LE":
+            return ("MAX", math.floor(threshold))
+        return ("MAX", math.ceil(threshold) - 1)
+    return None
+
+
 def _kalshi_contract_alignment_lane(
-    provider_set: set[str], evidence: dict[str, Any]
+    provider_set: set[str],
+    evidence: dict[str, Any],
+    *,
+    line: Any,
+    direction: str,
 ) -> dict[str, Any]:
-    """Keep a model line from being presented as a contract-aligned decision."""
+    """Map explicit Kalshi YES/NO wording to the exact integer-stat model line."""
     if "KALSHI" not in provider_set:
         return {"status": "NOT_APPLICABLE", "can_execute": False}
     identity = evidence.get("kalshi_contract_identity") or {}
+    yes_bound = _parse_kalshi_integer_threshold(identity.get("yes_sub_title"))
+    no_bound = _parse_kalshi_integer_threshold(identity.get("no_sub_title"))
+    if yes_bound is None or no_bound is None:
+        return {
+            "status": "HOLD",
+            "blocker": "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED",
+            "ticker": identity.get("ticker"),
+            "source_hash": identity.get("source_hash"),
+            "can_execute": False,
+        }
+    if yes_bound[0] == "MIN" and no_bound == ("MAX", yes_bound[1] - 1):
+        mapped_direction = "MORE"
+    elif yes_bound[0] == "MAX" and no_bound == ("MIN", yes_bound[1] + 1):
+        mapped_direction = "LESS"
+    else:
+        return {
+            "status": "HOLD",
+            "blocker": "KALSHI_CONTRACT_YES_NO_NOT_COMPLEMENTARY",
+            "ticker": identity.get("ticker"),
+            "source_hash": identity.get("source_hash"),
+            "can_execute": False,
+        }
+    try:
+        exact_line = Decimal(str(line))
+    except (InvalidOperation, TypeError, ValueError):
+        exact_line = Decimal("NaN")
+    if not exact_line.is_finite():
+        expected_bound = None
+    elif str(direction or "").strip().upper() == "MORE":
+        expected_bound = ("MIN", math.floor(exact_line) + 1)
+    elif str(direction or "").strip().upper() == "LESS":
+        expected_bound = ("MAX", math.ceil(exact_line) - 1)
+    else:
+        expected_bound = None
+    if mapped_direction != str(direction or "").strip().upper() or yes_bound != expected_bound:
+        return {
+            "status": "HOLD",
+            "blocker": "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH",
+            "ticker": identity.get("ticker"),
+            "source_hash": identity.get("source_hash"),
+            "mapped_direction": mapped_direction,
+            "mapped_yes_threshold": yes_bound[1],
+            "requested_direction": str(direction or "").strip().upper(),
+            "requested_line": str(line),
+            "can_execute": False,
+        }
     return {
-        "status": "HOLD",
-        "blocker": "KALSHI_CONTRACT_THRESHOLD_ALIGNMENT_UNVERIFIED",
+        "status": "PASS",
         "ticker": identity.get("ticker"),
         "source_hash": identity.get("source_hash"),
+        "mapped_direction": mapped_direction,
+        "mapped_yes_threshold": yes_bound[1],
+        "requested_direction": str(direction or "").strip().upper(),
+        "requested_line": str(line),
         "can_execute": False,
     }
 
@@ -945,7 +1035,7 @@ def score_prop(
         # sportsbook MORE/LESS odds. Never pass them into the model market prior.
         scoring_market_a = None if "KALSHI" in provider_set else raw_market_a
         scoring_market_b = None if "KALSHI" in provider_set else raw_market_b
-        contract_alignment_lane = _kalshi_contract_alignment_lane(provider_set, evidence)
+        contract_alignment_lane = _kalshi_contract_alignment_lane(\n            provider_set, evidence, line=req.line, direction=req.direction\n        )
         if len(provider_set) > 1:
             settlement_resolution = SettlementRuleResolution(
                 status="HOLD", blocker=SETTLEMENT_RULE_CONFLICT, rule=None,
