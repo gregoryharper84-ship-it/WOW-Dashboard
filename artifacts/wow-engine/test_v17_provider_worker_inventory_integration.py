@@ -120,51 +120,41 @@ def _failed_job(steps, *, completed_at):
     }]}
 
 
-def test_oversized_failure_log_exact_step_receipt_admits_task_failure(monkeypatch, capsys):
-    stamp = _now_stamp()
-    job = _failed_job([
-        {'name': module.AUTH_STEPS['openai'], 'status': 'completed', 'conclusion': 'success'},
-        {'name': module.AGENT_STEP, 'status': 'completed', 'conclusion': 'success'},
-        {'name': 'Enforce actionable repair delivery', 'status': 'completed', 'conclusion': 'failure'},
-    ], completed_at=stamp)
-    log = _oversized_log(
-        "WOW V17 ChatGPT engineering team\tEnforce actionable repair delivery\t"
-        "2026-12-22T13:12:49Z ##[error]ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED: "
-        "incident=2401; agent=skipped; normalize=skipped.\n")
-    rc, result = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=log)
-    assert (rc, result['status'], result['code'], result['can_execute']) == (
-        0, 'ADMITTED',
-        'PROVIDER_TASK_FAILURE_NON_PROVIDER:ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED',
-        False,
-    )
+TASK = ('success', 'success', 'failure')
+LEAD_FAILED = ('success', 'failure', None)
+IMPLEMENTATION = '##[error]ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED: incident=2401;\n'
 
 
-def test_oversized_failure_log_without_receipt_is_held(monkeypatch, capsys):
-    stamp = _now_stamp()
-    job = _failed_job([
-        {'name': module.AUTH_STEPS['openai'], 'status': 'completed', 'conclusion': 'success'},
-        {'name': module.AGENT_STEP, 'status': 'completed', 'conclusion': 'success'},
-        {'name': 'Enforce actionable repair delivery', 'status': 'completed', 'conclusion': 'failure'},
-    ], completed_at=stamp)
-    log = _oversized_log(
-        "WOW V17 ChatGPT engineering team\tCheckout\t"
-        "2026-12-22T13:12:49Z more unrelated checkout lines\n")
-    rc, result = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=log)
-    assert (rc, result['status'], result['code'], result['can_execute']) == (
-        1, 'HELD', 'PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED', False
-    )
+def _steps(auth, lead, delivery):
+    rows = [(module.AUTH_STEPS['openai'], auth), (module.AGENT_STEP, lead)]
+    if delivery:
+        rows.append(('Enforce actionable repair delivery', delivery))
+    return [{'name': name, 'status': 'completed', 'conclusion': conclusion}
+            for name, conclusion in rows]
 
 
-def test_oversized_failure_log_preserves_circuit_breaker(monkeypatch, capsys):
-    stamp = _now_stamp()
-    job = _failed_job([
-        {'name': module.AUTH_STEPS['openai'], 'conclusion': 'success'},
-        {'name': module.AGENT_STEP, 'conclusion': 'failure', 'completed_at': stamp},
-    ], completed_at=stamp)
-    log = _oversized_log(
-        "WOW V17 ChatGPT engineering team\tEngineering Lead agent\t"
-        "2026-12-22T13:12:49Z ##[error]You exceeded your current quota: insufficient_quota\n")
-    rc, result = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=log)
-    assert (rc, result['status'], result['code'], result['can_execute']) == (
-        1, 'HELD', 'PROVIDER_WORKER_CIRCUIT_BREAKER:OPENAI_API_QUOTA_EXCEEDED', False
-    )
+@pytest.mark.parametrize('outcomes,evidence,status,code', [
+    (TASK, IMPLEMENTATION, 'ADMITTED',
+     'PROVIDER_TASK_FAILURE_NON_PROVIDER:ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED'),
+    # A raw workflow command before the emitted error is a classifier signal
+    # too; losing it would turn this hold into an admission.
+    (TASK, '::error::ACTIONABLE_REPAIR_POLICY_BOUNDARY: incident=2401;\n' + IMPLEMENTATION,
+     'HELD', None),
+    (TASK, IMPLEMENTATION + '##[error]ACTIONABLE_REPAIR_POLICY_BOUNDARY: incident=2401;\n',
+     'HELD', None),
+    (TASK, IMPLEMENTATION + 'insufficient_quota\n', 'HELD', None),
+    (TASK, 'permission denied\n', 'HELD', None),
+    (TASK, '', 'HELD', None),
+    (LEAD_FAILED, '##[error]You exceeded your current quota: insufficient_quota\n', 'HELD',
+     'PROVIDER_WORKER_CIRCUIT_BREAKER:OPENAI_API_QUOTA_EXCEEDED'),
+])
+def test_log_size_never_changes_the_admission_decision(
+        monkeypatch, capsys, outcomes, evidence, status, code):
+    job = _failed_job(_steps(*outcomes), completed_at=_now_stamp())
+    small = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=evidence)
+    large = _run(monkeypatch, capsys, _failed_run_rows(), job=job,
+                 failed_log=_oversized_log(evidence))
+    assert small == large
+    assert (large[1]['status'], large[1]['can_execute']) == (status, False)
+    if code:
+        assert large[1]['code'] == code

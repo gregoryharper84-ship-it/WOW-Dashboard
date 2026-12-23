@@ -15,17 +15,9 @@ import subprocess
 from typing import Any, Callable
 
 try:
-    from .engineering_provider_failover import (
-        ANTHROPIC_FAILURE_PATTERNS,
-        OPENAI_FAILURE_PATTERNS,
-        classify_provider_failure,
-    )
+    from .engineering_provider_failover import classify_provider_failure
 except ImportError:
-    from engineering_provider_failover import (
-        ANTHROPIC_FAILURE_PATTERNS,
-        OPENAI_FAILURE_PATTERNS,
-        classify_provider_failure,
-    )
+    from engineering_provider_failover import classify_provider_failure
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 OWNER = REPO.split("/", 1)[0]
@@ -67,15 +59,9 @@ INCIDENT_SCOPED_REFUSALS = {
 }
 _EMITTED_DELIVERY_CODE = re.compile(r"##\[error\](ACTIONABLE_REPAIR_[A-Z_]+):")
 _READ_MAX_BYTES = 1048576
-_FAILURE_LOG_MAX_SCAN_BYTES = 8 * 1024 * 1024
-_FAILURE_RECEIPT_MAX_BYTES = 256 * 1024
-_FAILURE_ANNOTATION_MARKERS = ("##[error]", "##[warning]", "##[notice]")
-_PROVIDER_FAILURE_NEEDLES = tuple(sorted({
-    needle.lower()
-    for patterns in (OPENAI_FAILURE_PATTERNS, ANTHROPIC_FAILURE_PATTERNS)
-    for _, needles in patterns
-    for needle in needles
-}))
+# A failed-step log is larger than an API page but is still classified whole:
+# dropping lines first could change which typed signal the classifier sees.
+_FAILURE_LOG_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _failure_log_command(ident: int, number: int, job: dict[str, Any]) -> list[str]:
@@ -85,20 +71,6 @@ def _failure_log_command(ident: int, number: int, job: dict[str, Any]) -> list[s
     if type(job_id) is int and job_id > 0:
         command.extend(["--job", str(job_id)])
     return command
-
-
-def _bounded_failure_receipt(text: str) -> str | None:
-    """Keep only authoritative failure/provider lines from an oversized log."""
-    kept = []
-    for line in text.splitlines():
-        low = line.lower()
-        if (any(marker in line for marker in _FAILURE_ANNOTATION_MARKERS)
-                or any(needle in low for needle in _PROVIDER_FAILURE_NEEDLES)):
-            kept.append(line)
-    if not kept:
-        return None
-    receipt = "\n".join(kept) + "\n"
-    return receipt if len(receipt.encode("utf-8")) <= _FAILURE_RECEIPT_MAX_BYTES else None
 
 
 def _failure_log_context(command: list[str]) -> dict[str, int | None]:
@@ -528,16 +500,7 @@ def _read_github(command: list[str]) -> str:
     size = len(completed.stdout.encode("utf-8"))
     if completed.returncode:
         fail("API_NONZERO", size=size, returncode=completed.returncode)
-    if kind == "FAILURE_LOG":
-        if size > _FAILURE_LOG_MAX_SCAN_BYTES:
-            fail("OUTPUT_TOO_LARGE", size=size)
-        if size > _READ_MAX_BYTES:
-            receipt = _bounded_failure_receipt(completed.stdout)
-            if receipt is None:
-                fail("OUTPUT_TOO_LARGE", size=size)
-            return receipt
-        return completed.stdout
-    if size > _READ_MAX_BYTES:
+    if size > (_FAILURE_LOG_MAX_BYTES if kind == "FAILURE_LOG" else _READ_MAX_BYTES):
         fail("OUTPUT_TOO_LARGE", size=size)
     if is_api:
         try:
