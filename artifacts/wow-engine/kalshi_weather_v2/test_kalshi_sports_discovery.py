@@ -2,7 +2,13 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from decimal import Decimal
+
+from kalshi_weather_v2.fee_policy import FeePolicySnapshot
+from kalshi_weather_v2.kalshi_market_data import KalshiOrderbookEvidence
 from kalshi_weather_v2.kalshi_sports_discovery import (
+    evaluate_executable_quote,
+    quote_contract_fee,
     KalshiSportsDiscoveryError,
     KalshiSportsMarketDiscovery,
 )
@@ -163,3 +169,169 @@ def test_fee_policy_uses_exact_series_event_and_historical_change_feeds(monkeypa
     assert captured["fee_changes"] == series_changes
     assert captured["event_fee_changes"] == event_changes
     assert captured["market"] == contract.source_market
+
+
+def orderbook_evidence(
+    *,
+    yes_bid=0.40,
+    no_bid=0.55,
+    yes_size=12,
+    no_size=7,
+    status="active",
+    retrieved_at="2026-12-22T20:00:00Z",
+):
+    return KalshiOrderbookEvidence(
+        ticker="KXNBA3PT-26DEC22DALGSW-PODZ-3",
+        retrieved_at=retrieved_at,
+        market_status=status,
+        yes_best_bid=yes_bid,
+        no_best_bid=no_bid,
+        yes_best_ask=None if no_bid is None else 1 - no_bid,
+        no_best_ask=None if yes_bid is None else 1 - yes_bid,
+        yes_bid_size=yes_size,
+        no_bid_size=no_size,
+        source_market=market(),
+        source_orderbook={"yes_dollars": [], "no_dollars": []},
+    )
+
+
+def fee_policy():
+    return FeePolicySnapshot(
+        series_ticker="KXNBA3PT",
+        event_ticker="KXNBA3PT-26DEC22DALGSW",
+        fee_type="quadratic",
+        fee_multiplier=Decimal("1"),
+        taker_coefficient=Decimal("0.07"),
+        maker_coefficient=None,
+        policy_source="SERIES",
+        resolved_at="2026-12-22T20:00:00Z",
+        can_execute=False,
+    )
+
+
+def test_yes_quote_uses_complement_of_no_bid_and_opposite_size():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(), side="YES",
+        as_of="2026-12-22T20:00:10Z", max_age_seconds=30,
+    )
+    assert quote.status == "PASS"
+    assert quote.best_bid == Decimal("0.4")
+    assert quote.best_ask == Decimal("0.45")
+    assert quote.bid_size == Decimal("12")
+    assert quote.ask_size == Decimal("7")
+    assert quote.spread == Decimal("0.05")
+    assert quote.can_execute is False
+
+
+def test_no_quote_uses_complement_of_yes_bid_and_opposite_size():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(), side="NO",
+        as_of="2026-12-22T20:00:10Z", max_age_seconds=30,
+    )
+    assert quote.status == "PASS"
+    assert quote.best_bid == Decimal("0.55")
+    assert quote.best_ask == Decimal("0.6")
+    assert quote.bid_size == Decimal("7")
+    assert quote.ask_size == Decimal("12")
+    assert quote.spread == Decimal("0.05")
+
+
+@pytest.mark.parametrize(
+    ("retrieved_at", "as_of", "expected"),
+    [
+        ("2026-12-22T19:59:00Z", "2026-12-22T20:00:00Z", "KALSHI_ORDERBOOK_STALE"),
+        ("2026-12-22T20:00:01Z", "2026-12-22T20:00:00Z", "KALSHI_ORDERBOOK_TIMESTAMP_IN_FUTURE"),
+    ],
+)
+def test_stale_or_future_orderbook_fails_closed(retrieved_at, as_of, expected):
+    quote = evaluate_executable_quote(
+        orderbook_evidence(retrieved_at=retrieved_at),
+        side="YES", as_of=as_of, max_age_seconds=30,
+    )
+    assert quote.status == "HOLD"
+    assert quote.blocker == expected
+
+
+def test_closed_market_fails_closed():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(status="closed"),
+        side="YES", as_of="2026-12-22T20:00:10Z",
+    )
+    assert quote.status == "HOLD"
+    assert quote.blocker == "KALSHI_MARKET_NOT_OPEN"
+
+
+def test_one_sided_book_fails_closed_for_spread_and_size():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(no_bid=None, no_size=None),
+        side="YES", as_of="2026-12-22T20:00:10Z",
+    )
+    assert quote.status == "HOLD"
+    assert quote.blocker == "KALSHI_ORDERBOOK_TWO_SIDED_EVIDENCE_MISSING"
+
+
+def test_zero_displayed_size_fails_closed():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(no_size=0),
+        side="YES", as_of="2026-12-22T20:00:10Z",
+    )
+    assert quote.status == "HOLD"
+    assert quote.blocker == "KALSHI_ORDERBOOK_DISPLAYED_SIZE_NOT_POSITIVE"
+
+
+def test_crossed_book_fails_closed():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(yes_bid=0.50, no_bid=0.60),
+        side="YES", as_of="2026-12-22T20:00:10Z",
+    )
+    assert quote.status == "HOLD"
+    assert quote.blocker == "KALSHI_ORDERBOOK_CROSSED_OR_INVALID"
+
+
+def test_invalid_side_and_timestamp_are_typed_holds():
+    with pytest.raises(KalshiSportsDiscoveryError) as side_exc:
+        evaluate_executable_quote(
+            orderbook_evidence(), side="MAYBE",
+            as_of="2026-12-22T20:00:10Z",
+        )
+    assert side_exc.value.code == "KALSHI_SIDE_INVALID"
+
+    with pytest.raises(KalshiSportsDiscoveryError) as time_exc:
+        evaluate_executable_quote(
+            orderbook_evidence(), side="YES", as_of="not-a-time",
+        )
+    assert time_exc.value.code == "KALSHI_AS_OF_INVALID"
+
+
+def test_fee_quote_uses_executable_ask_and_respects_displayed_size():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(), side="YES",
+        as_of="2026-12-22T20:00:10Z",
+    )
+    fee = quote_contract_fee(quote, fee_policy(), quantity=3)
+    assert fee.price == Decimal("0.45")
+    assert fee.quantity == Decimal("3")
+    assert fee.liquidity_role == "TAKER"
+    assert fee.can_execute is False
+    assert fee.cash_rounding_included is False
+    assert fee.friction_model_verified is False
+
+
+def test_fee_quote_rejects_quantity_above_displayed_ask_size():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(), side="YES",
+        as_of="2026-12-22T20:00:10Z",
+    )
+    with pytest.raises(KalshiSportsDiscoveryError) as exc:
+        quote_contract_fee(quote, fee_policy(), quantity=8)
+    assert exc.value.code == "KALSHI_DISPLAYED_ASK_SIZE_INSUFFICIENT"
+
+
+def test_fee_quote_rejects_held_quote():
+    quote = evaluate_executable_quote(
+        orderbook_evidence(status="closed"), side="YES",
+        as_of="2026-12-22T20:00:10Z",
+    )
+    with pytest.raises(KalshiSportsDiscoveryError) as exc:
+        quote_contract_fee(quote, fee_policy(), quantity=1)
+    assert exc.value.code == "KALSHI_EXECUTABLE_QUOTE_UNRESOLVED"
