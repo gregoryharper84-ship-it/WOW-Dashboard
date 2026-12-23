@@ -37,7 +37,7 @@ const pickRowSchema = {
     evidence: { type: ["object", "null"], additionalProperties: true },
     source_type: {
       type: "string",
-      enum: ["SCREENSHOT", "PDF", "AUTONOMOUS_DISCOVERY", "PASTED_BOARD", "NORMALIZED"],
+      enum: ["SCREENSHOT", "PDF", "AUTONOMOUS_DISCOVERY", "PASTED_BOARD", "NORMALIZED", "PROPSMADNESS"],
       default: "NORMALIZED",
     },
     platform: { type: ["string", "null"] },
@@ -48,6 +48,16 @@ const pickRowSchema = {
     money_lane_status: { type: "string", default: "PAYOUT_UNRESOLVED" },
     market_side_a: { type: ["object", "null"], additionalProperties: true },
     market_side_b: { type: ["object", "null"], additionalProperties: true },
+    candidate_admission: {
+      type: ["object", "null"],
+      additionalProperties: false,
+      required: ["offer", "market"],
+      properties: {
+        offer: { type: "object", additionalProperties: true },
+        market: { type: "object", additionalProperties: true },
+        scoring: { type: "object", additionalProperties: true },
+      },
+    },
   },
 };
 
