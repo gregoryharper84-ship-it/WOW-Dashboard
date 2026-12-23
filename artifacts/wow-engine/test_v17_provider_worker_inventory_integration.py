@@ -1,4 +1,5 @@
 """Offline exact admission state-machine / reader integration tests."""
+import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ spec.loader.exec_module(module)
 REAL_RUN = subprocess.run
 
 
-def _run(monkeypatch, capsys, rows, *, total=None, job=None):
+def _run(monkeypatch, capsys, rows, *, total=None, job=None, failed_log=None):
     monkeypatch.setenv('GITHUB_REPOSITORY', module.REPO)
     monkeypatch.setenv('GITHUB_REF', 'refs/heads/main')
     monkeypatch.setenv('GITHUB_RUN_ID', '100')
@@ -38,6 +39,9 @@ def _run(monkeypatch, capsys, rows, *, total=None, job=None):
                 'conclusion': 'success', 'steps': [{'name': module.AGENT_STEP, 'conclusion': 'success'}],
             }]}
             return subprocess.CompletedProcess(argv, 0, json.dumps(evidence), '')
+        if argv[:3] == ['gh', 'run', 'view']:
+            assert failed_log is not None and '--log-failed' in argv
+            return subprocess.CompletedProcess(argv, 0, failed_log, '')
         raise AssertionError('unexpected call')
 
     monkeypatch.setattr(module.subprocess, 'run', fake_run)
@@ -84,4 +88,83 @@ def test_unknown_sibling_status_remains_fail_closed(monkeypatch, capsys):
     rc, result = _run(monkeypatch, capsys, rows)
     assert (rc, result['status'], result['code'], result['can_execute']) == (
         1, 'HELD', 'PROVIDER_WORKER_OTHER_INFLIGHT', False
+    )
+
+
+def _oversized_log(extra=""):
+    noise = ("WOW V17 ChatGPT engineering team\tCheckout\t"
+             "2026-12-22T13:06:00Z unrelated checkout output " + "x" * 900 + "\n") * 1200
+    payload = noise + extra
+    assert len(payload.encode("utf-8")) > 1048576
+    return payload
+
+
+def _now_stamp():
+    return dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _failed_run_rows():
+    return [
+        _row(100, 'in_progress'),
+        _row(99, 'completed', conclusion='failure', head_branch='main',
+             event='workflow_dispatch',
+             path='.github/workflows/wow-v17-chatgpt-engineering-worker.yml'),
+    ]
+
+
+def _failed_job(steps, *, completed_at):
+    return {'total_count': 1, 'jobs': [{
+        'id': 555, 'run_id': 99, 'name': module.WORKFLOWS['openai'][1],
+        'status': 'completed', 'conclusion': 'failure', 'completed_at': completed_at,
+        'steps': steps,
+    }]}
+
+
+def test_oversized_failure_log_exact_step_receipt_admits_task_failure(monkeypatch, capsys):
+    stamp = _now_stamp()
+    job = _failed_job([
+        {'name': module.AUTH_STEPS['openai'], 'status': 'completed', 'conclusion': 'success'},
+        {'name': module.AGENT_STEP, 'status': 'completed', 'conclusion': 'success'},
+        {'name': 'Enforce actionable repair delivery', 'status': 'completed', 'conclusion': 'failure'},
+    ], completed_at=stamp)
+    log = _oversized_log(
+        "WOW V17 ChatGPT engineering team\tEnforce actionable repair delivery\t"
+        "2026-12-22T13:12:49Z ##[error]ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED: "
+        "incident=2401; agent=skipped; normalize=skipped.\n")
+    rc, result = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=log)
+    assert (rc, result['status'], result['code'], result['can_execute']) == (
+        0, 'ADMITTED',
+        'PROVIDER_TASK_FAILURE_NON_PROVIDER:ACTIONABLE_REPAIR_IMPLEMENTATION_FAILED',
+        False,
+    )
+
+
+def test_oversized_failure_log_without_receipt_is_held(monkeypatch, capsys):
+    stamp = _now_stamp()
+    job = _failed_job([
+        {'name': module.AUTH_STEPS['openai'], 'status': 'completed', 'conclusion': 'success'},
+        {'name': module.AGENT_STEP, 'status': 'completed', 'conclusion': 'success'},
+        {'name': 'Enforce actionable repair delivery', 'status': 'completed', 'conclusion': 'failure'},
+    ], completed_at=stamp)
+    log = _oversized_log(
+        "WOW V17 ChatGPT engineering team\tCheckout\t"
+        "2026-12-22T13:12:49Z more unrelated checkout lines\n")
+    rc, result = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=log)
+    assert (rc, result['status'], result['code'], result['can_execute']) == (
+        1, 'HELD', 'PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED', False
+    )
+
+
+def test_oversized_failure_log_preserves_circuit_breaker(monkeypatch, capsys):
+    stamp = _now_stamp()
+    job = _failed_job([
+        {'name': module.AUTH_STEPS['openai'], 'conclusion': 'success'},
+        {'name': module.AGENT_STEP, 'conclusion': 'failure', 'completed_at': stamp},
+    ], completed_at=stamp)
+    log = _oversized_log(
+        "WOW V17 ChatGPT engineering team\tEngineering Lead agent\t"
+        "2026-12-22T13:12:49Z ##[error]You exceeded your current quota: insufficient_quota\n")
+    rc, result = _run(monkeypatch, capsys, _failed_run_rows(), job=job, failed_log=log)
+    assert (rc, result['status'], result['code'], result['can_execute']) == (
+        1, 'HELD', 'PROVIDER_WORKER_CIRCUIT_BREAKER:OPENAI_API_QUOTA_EXCEEDED', False
     )

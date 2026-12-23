@@ -15,9 +15,17 @@ import subprocess
 from typing import Any, Callable
 
 try:
-    from .engineering_provider_failover import classify_provider_failure
+    from .engineering_provider_failover import (
+        ANTHROPIC_FAILURE_PATTERNS,
+        OPENAI_FAILURE_PATTERNS,
+        classify_provider_failure,
+    )
 except ImportError:
-    from engineering_provider_failover import classify_provider_failure
+    from engineering_provider_failover import (
+        ANTHROPIC_FAILURE_PATTERNS,
+        OPENAI_FAILURE_PATTERNS,
+        classify_provider_failure,
+    )
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 OWNER = REPO.split("/", 1)[0]
@@ -58,6 +66,56 @@ INCIDENT_SCOPED_REFUSALS = {
     "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON",
 }
 _EMITTED_DELIVERY_CODE = re.compile(r"##\[error\](ACTIONABLE_REPAIR_[A-Z_]+):")
+_READ_MAX_BYTES = 1048576
+_FAILURE_LOG_MAX_SCAN_BYTES = 8 * 1024 * 1024
+_FAILURE_RECEIPT_MAX_BYTES = 256 * 1024
+_FAILURE_ANNOTATION_MARKERS = ("##[error]", "##[warning]", "##[notice]")
+_PROVIDER_FAILURE_NEEDLES = tuple(sorted({
+    needle.lower()
+    for patterns in (OPENAI_FAILURE_PATTERNS, ANTHROPIC_FAILURE_PATTERNS)
+    for _, needles in patterns
+    for needle in needles
+}))
+
+
+def _failure_log_command(ident: int, number: int, job: dict[str, Any]) -> list[str]:
+    command = ["gh", "run", "view", str(ident), "--repo", REPO,
+               "--attempt", str(number), "--log-failed"]
+    job_id = job.get("id")
+    if type(job_id) is int and job_id > 0:
+        command.extend(["--job", str(job_id)])
+    return command
+
+
+def _bounded_failure_receipt(text: str) -> str | None:
+    """Keep only authoritative failure/provider lines from an oversized log."""
+    kept = []
+    for line in text.splitlines():
+        low = line.lower()
+        if (any(marker in line for marker in _FAILURE_ANNOTATION_MARKERS)
+                or any(needle in low for needle in _PROVIDER_FAILURE_NEEDLES)):
+            kept.append(line)
+    if not kept:
+        return None
+    receipt = "\n".join(kept) + "\n"
+    return receipt if len(receipt.encode("utf-8")) <= _FAILURE_RECEIPT_MAX_BYTES else None
+
+
+def _failure_log_context(command: list[str]) -> dict[str, int | None]:
+    context: dict[str, int | None] = {"run_id": None, "attempt": None, "job_id": None}
+    if command[:3] != ["gh", "run", "view"] or len(command) < 4:
+        return context
+    if command[3].isdecimal() and int(command[3]) > 0:
+        context["run_id"] = int(command[3])
+    for index, arg in enumerate(command[:-1]):
+        value = command[index + 1]
+        if not value.isdecimal() or int(value) <= 0:
+            continue
+        if arg == "--attempt" and int(value) <= 10:
+            context["attempt"] = int(value)
+        elif arg == "--job":
+            context["job_id"] = int(value)
+    return context
 
 
 def _delivery_only_steps(provider: str) -> tuple[tuple[str, str], ...]:
@@ -202,8 +260,7 @@ def _older_same_incident_hold(job: dict[str, Any], ident: int, number: int, job_
             or not _delivery_only_profile(job, provider)):
         return None
     try:
-        logs = read(["gh", "run", "view", str(ident), "--repo", REPO,
-                     "--attempt", str(number), "--log-failed"])
+        logs = read(_failure_log_command(ident, number, job))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return "PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED"
     scoped = _scoped_refusal(job, logs, provider)
@@ -374,10 +431,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if age < 0:
                     return held("PROVIDER_WORKER_FUTURE_FAILURE")
                 try:
-                    logs = read([
-                        "gh", "run", "view", str(ident), "--repo", REPO,
-                        "--attempt", str(number), "--log-failed",
-                    ])
+                    logs = read(_failure_log_command(ident, number, job))
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     return held("PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED")
                 finding = classify_provider_failure(provider, logs)
@@ -453,12 +507,15 @@ def _read_github(command: list[str]) -> str:
     )
     kind = "RUN_INVENTORY" if is_inventory else "JOB_EVIDENCE" if is_api else "FAILURE_LOG"
     argv = [*command, "--jq", _RUN_INVENTORY_JQ] if is_inventory else command
+    failure_context = _failure_log_context(command) if kind == "FAILURE_LOG" else {}
 
     def fail(reason: str, *, size: int | None = None, returncode: int | None = None):
         # Fixed fields only: never emit API bodies, stderr, URLs or credentials.
-        print(json.dumps({"provider_worker_read_failure": reason, "kind": kind,
-                          "output_bytes": size, "returncode": returncode,
-                          "can_execute": False}, sort_keys=True), file=sys.stderr)
+        payload = {"provider_worker_read_failure": reason, "kind": kind,
+                   "output_bytes": size, "returncode": returncode,
+                   "can_execute": False}
+        payload.update(failure_context)
+        print(json.dumps(payload, sort_keys=True), file=sys.stderr)
         raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
 
     try:
@@ -471,7 +528,16 @@ def _read_github(command: list[str]) -> str:
     size = len(completed.stdout.encode("utf-8"))
     if completed.returncode:
         fail("API_NONZERO", size=size, returncode=completed.returncode)
-    if size > 1048576:
+    if kind == "FAILURE_LOG":
+        if size > _FAILURE_LOG_MAX_SCAN_BYTES:
+            fail("OUTPUT_TOO_LARGE", size=size)
+        if size > _READ_MAX_BYTES:
+            receipt = _bounded_failure_receipt(completed.stdout)
+            if receipt is None:
+                fail("OUTPUT_TOO_LARGE", size=size)
+            return receipt
+        return completed.stdout
+    if size > _READ_MAX_BYTES:
         fail("OUTPUT_TOO_LARGE", size=size)
     if is_api:
         try:
