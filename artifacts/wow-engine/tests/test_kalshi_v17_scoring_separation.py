@@ -206,3 +206,15 @@ def test_kalshi_contract_rules_must_be_captured_before_event_start():
     )
     with pytest.raises(ValueError, match="KALSHI_CONTRACT_CAPTURE_NOT_PREGAME"):
         _kalshi_contract_snapshot(row)
+
+
+def test_kalshi_quote_provider_is_detected_even_without_row_platform():
+    yes = {"side": "YES", "price": 0.42, "provider": "KALSHI"}
+    no = {"side": "NO", "price": 0.58, "provider": "Kalshi"}
+    assert _market_quotes_for_scoring(_row(None, yes, no)) == {}
+
+
+def test_mixed_provider_conflict_cannot_smuggle_kalshi_quote_into_prior():
+    kalshi = {"side": "YES", "price": 0.42, "provider": "KALSHI"}
+    sportsbook = {"side": "LESS", "american_odds": 105, "provider": "Sportsbook"}
+    assert _market_quotes_for_scoring(_row("Sportsbook", kalshi, sportsbook)) == {}
