@@ -203,13 +203,13 @@ def _kalshi_contract_identity_blocker(
 
 def _parse_kalshi_integer_threshold(value: Any) -> Optional[tuple[str, int]]:
     """Parse only explicit one-sided integer-stat contract thresholds."""
-    text = re.sub(r"\\s+", " ", str(value or "").strip().lower().replace(",", ""))
+    text = re.sub(r"\s+", " ", str(value or "").strip().lower().replace(",", ""))
     text = text.rstrip(".")
-    number = r"(-?\\d+(?:\\.\\d+)?)"
+    number = r"(-?\d+(?:\.\d+)?)"
     patterns = (
         ("GE", rf"^(?:at least|no less than) {number}$"),
         ("GE", rf"^{number} (?:or more|or greater|or higher)$"),
-        ("GE", rf"^{number}\\+$"),
+        ("GE", rf"^{number}\+$"),
         ("GT", rf"^(?:more than|greater than|over|above) {number}$"),
         ("LE", rf"^(?:at most|no more than|up to) {number}$"),
         ("LE", rf"^{number} (?:or fewer|or less|or lower|or below)$"),
