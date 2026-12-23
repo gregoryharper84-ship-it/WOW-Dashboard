@@ -592,8 +592,9 @@ def test_propsmadness_admission_is_enforced_before_evidence_snapshot(monkeypatch
         "propsmadness_stability_status": "STABLE",
         "canonical_event_id": "NFL:2026:KC:NE",
         "verified_canonical_event_id": "NFL:2026:KC:NE",
-        "canonical_player_id": "nflverse:player-123",
+        "nflverse_player_id": "nflverse:player-123",
     }
+    role_evidence = {"status": "STABLE", "window": "L10", "games": [{}, {}, {}], "routes_run": 31, "targets": 9, "captured_at_utc": captured}
     opportunity = {"routes_run": 31, "targets": 9}
     offer = {
         "platform": "PRIZEPICKS",
@@ -618,7 +619,7 @@ def test_propsmadness_admission_is_enforced_before_evidence_snapshot(monkeypatch
     )
     row = SimpleNamespace(
         source_type="PROPSMADNESS",
-        candidate_admission={"offer": offer, "market": market, "scoring": {}},
+        candidate_admission={"offer": offer, "market": market, "role_evidence": role_evidence, "scoring": {}},
         evidence=evidence,
         line=42.5,
         platform="PRIZEPICKS",
@@ -658,7 +659,7 @@ def test_propsmadness_source_requires_admission_envelope(monkeypatch):
         "propsmadness_stability_status": "STABLE",
         "canonical_event_id": "NFL:2026:KC:NE",
         "verified_canonical_event_id": "NFL:2026:KC:NE",
-        "canonical_player_id": "nflverse:player-123",
+        "nflverse_player_id": "nflverse:player-123",
     }
     row = SimpleNamespace(
         source_type="PROPSMADNESS",
