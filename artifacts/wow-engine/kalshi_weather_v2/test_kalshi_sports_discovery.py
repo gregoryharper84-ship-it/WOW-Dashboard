@@ -335,3 +335,35 @@ def test_fee_quote_rejects_held_quote():
     with pytest.raises(KalshiSportsDiscoveryError) as exc:
         quote_contract_fee(quote, fee_policy(), quantity=1)
     assert exc.value.code == "KALSHI_EXECUTABLE_QUOTE_UNRESOLVED"
+
+
+def test_market_evidence_fetches_exact_ticker_orderbook_and_derives_quote():
+    calls = []
+
+    def get_json(url, params):
+        calls.append(url)
+        if url.endswith("/orderbook"):
+            return {
+                "orderbook_fp": {
+                    "yes_dollars": [["0.40", "12"]],
+                    "no_dollars": [["0.55", "7"]],
+                }
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    discovery = KalshiSportsMarketDiscovery(get_json)
+    contract = KalshiSportsMarketDiscovery(
+        lambda url, params: {"markets": [market()], "cursor": ""}
+    ).discover_series("KXNBA3PT")[0]
+    evidence = discovery.market_evidence(
+        contract, retrieved_at="2026-12-22T20:00:00Z"
+    )
+    quote = evaluate_executable_quote(
+        evidence, side="YES", as_of="2026-12-22T20:00:10Z"
+    )
+    assert calls == [
+        "https://external-api.kalshi.com/trade-api/v2/markets/KXNBA3PT-26DEC22DALGSW-PODZ-3/orderbook"
+    ]
+    assert quote.status == "PASS"
+    assert quote.best_ask == Decimal("0.45")
+    assert quote.ask_size == Decimal("7")
