@@ -186,8 +186,15 @@ class KalshiSportsMarketDiscovery:
 
 def _normalize_market(raw: Mapping[str, Any], *, expected_series: str) -> KalshiSportsContract:
     ticker = _clean_ticker(raw.get("ticker"))
-    series = _clean_ticker(raw.get("series_ticker"))
     event = _clean_ticker(raw.get("event_ticker"))
+    if raw.get("series_ticker") in (None, ""):
+        # Live /markets rows omit series_ticker, so identity is proven from the
+        # ticker hierarchy (market under event under series) instead.
+        in_series = event == expected_series or event.startswith(f"{expected_series}-")
+        in_event = ticker == event or ticker.startswith(f"{event}-")
+        series = expected_series if in_series and in_event else event
+    else:
+        series = _clean_ticker(raw.get("series_ticker"))
     if series != expected_series:
         raise KalshiSportsDiscoveryError(
             "KALSHI_MARKET_SERIES_IDENTITY_MISMATCH",

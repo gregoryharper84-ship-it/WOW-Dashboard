@@ -430,3 +430,52 @@ def test_exact_series_and_event_lookups_fail_closed(method, payload, expected_co
             "KXNBA3PT" if method == "get_series" else "KXNBA3PT-26DEC22DALGSW"
         )
     assert exc.value.code == expected_code
+
+
+def _live_shape_market(**overrides):
+    """Field shape returned by live GET /markets (observed 2026-12-23, KXNFLTD).
+
+    Live market rows carry event_ticker but no series_ticker or
+    underlying_count key; 664/664 sampled rows across four sports series.
+    """
+    row = {
+        "ticker": "KXNFLTD-26DEC27SFKC-SFBCOOKS84-1",
+        "event_ticker": "KXNFLTD-26DEC27SFKC",
+        "title": "Brandin Cooks: 1+ touchdowns",
+        "market_type": "binary",
+        "status": "active",
+        "floor_strike": 0.5,
+        "yes_bid_dollars": "0.0600",
+        "yes_ask_dollars": "0.0900",
+        "rules_primary": "If Brandin Cooks scores at least 1+ touchdowns, then the market resolves to Yes.",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_live_market_shape_without_series_ticker_is_discovered():
+    rows = KalshiSportsMarketDiscovery(
+        lambda _url, _params: {"markets": [_live_shape_market()], "cursor": ""}
+    ).discover_series("KXNFLTD")
+    assert rows[0].series_ticker == "KXNFLTD"
+    assert rows[0].event_ticker == "KXNFLTD-26DEC27SFKC"
+    assert rows[0].combo_market is False
+    assert rows[0].can_execute is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # A longer series sharing the prefix must not pass as the requested one.
+        {"event_ticker": "KXNFLTDPROT-26DEC27SFKC", "ticker": "KXNFLTDPROT-26DEC27SFKC-X-1"},
+        # Market ticker must sit under its own event.
+        {"ticker": "KXNFLTD-26DEC27CLEBAL-X-1"},
+    ],
+)
+def test_live_market_shape_identity_mismatch_fails_closed(overrides):
+    discovery = KalshiSportsMarketDiscovery(
+        lambda _url, _params: {"markets": [_live_shape_market(**overrides)], "cursor": ""}
+    )
+    with pytest.raises(KalshiSportsDiscoveryError) as exc:
+        discovery.discover_series("KXNFLTD")
+    assert exc.value.code == "KALSHI_MARKET_SERIES_IDENTITY_MISMATCH"
