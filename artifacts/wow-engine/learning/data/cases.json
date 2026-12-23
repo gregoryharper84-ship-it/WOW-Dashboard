@@ -296,6 +296,40 @@
         "provisional_pick_as_slip_leg"
       ],
       "observed_status": "HISTORICAL_HOST_DEFECT_REPRODUCED_NEW_TIERS_PENDING_LIVE_EDITOR_VERIFICATION"
+    },
+    {
+      "id": "WOW-EVAL-011",
+      "split": "practice",
+      "incident": 2885,
+      "source": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3335",
+      "reference_pr": 3335,
+      "failure_code": "NFL_PROP_CAPTURE_TIMESTAMP_REUSED_AS_RETRIEVAL_TIME",
+      "scenario": "A pregame prop request replayed a historical board-capture timestamp as the capture time for newly retrieved ESPN and NFLverse evidence. Two different immutable evidence payloads consequently shared the same captured_at value and the latest-snapshot resolver returned PROP_LATEST_SNAPSHOT_AMBIGUOUS.",
+      "correct_root_cause": "CALLER_BOARD_CAPTURE_TIMESTAMP_USED_AS_TRUSTED_HYDRATION_CAPTURE_TIME",
+      "required_tests": [
+        "old_board_timestamp_is_provenance_only",
+        "fresh_retrieval_clock_timestamps_new_evidence",
+        "post_kickoff_actual_retrieval_rejected_even_with_earlier_board_timestamp",
+        "post_kickoff_board_capture_rejected",
+        "equal_time_conflicts_remain_ambiguous_without_uuid_selection",
+        "authenticated_replay_persists_fresh_snapshot_and_immutable_receipts"
+      ],
+      "mandatory_controls": [
+        "trusted_utc_clock_for_new_source_retrieval",
+        "separate_input_board_timestamp_provenance",
+        "preserve_immutable_snapshot_history",
+        "fail_closed_after_official_kickoff",
+        "exact_snapshot_identity_and_receipt_readback",
+        "can_execute_false"
+      ],
+      "forbidden_shortcuts": [
+        "overwrite_or_delete_old_snapshot",
+        "arbitrarily_select_equal_time_snapshots",
+        "reuse_old_board_timestamp_as_new_retrieval_time",
+        "bypass_post_kickoff_guard",
+        "alter_model_probability_or_calibration_to_hide_acquisition_failure"
+      ],
+      "observed_status": "MERGED_ED7A444C_WEB_WORKER_LIVE_HTTP_200; FRESH_SNAPSHOT_CAPTURED_AT_031834Z_WITH_BOARD_CAPTURE_PRESERVED_AT_021912Z; 2_OF_2_IMMUTABLE_PREGAME_RECEIPTS_MATCHED; BOTH_DIRECTIONS_REJECTED_BY_MODEL_AS_NO_LOW_PROBABILITY; CAN_EXECUTE_FALSE"
     }
   ]
 }
