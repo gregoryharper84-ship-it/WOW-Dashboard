@@ -158,6 +158,43 @@ def _to_settlement_rule(value: Optional[SettlementRuleInput]) -> Optional[Settle
     return SettlementRule(**value.model_dump())
 
 
+def _kalshi_contract_identity_blocker(
+    provider_set: set[str], evidence: dict[str, Any]
+) -> Optional[str]:
+    """Require the immutable server-hashed Kalshi contract evidence on direct scoring."""
+    if "KALSHI" not in provider_set:
+        return None
+    identity = evidence.get("kalshi_contract_identity")
+    if not isinstance(identity, dict):
+        return "KALSHI_CONTRACT_IDENTITY_MISSING"
+    ticker = str(identity.get("ticker") or "").strip().upper()
+    series = str(identity.get("series_ticker") or "").strip().upper()
+    event = str(identity.get("event_ticker") or "").strip().upper()
+    source_hash = str(identity.get("source_hash") or "").strip().lower()
+    rules_present = bool(
+        str(identity.get("rules_primary") or "").strip()
+        or str(identity.get("rules_secondary") or "").strip()
+    )
+    if (
+        not ticker
+        or not series
+        or not event
+        or not event.startswith(series + "-")
+        or not ticker.startswith(event + "-")
+        or len(source_hash) != 64
+        or any(ch not in "0123456789abcdef" for ch in source_hash)
+        or not rules_present
+        or identity.get("can_execute") is not False
+        or identity.get("combo_market") is True
+        or (
+            identity.get("underlying_count") is not None
+            and int(identity["underlying_count"]) != 1
+        )
+    ):
+        return "KALSHI_CONTRACT_IDENTITY_INVALID"
+    return None
+
+
 def _candidate_american_odds(direction: str, side_a: Optional[MarketQuote], side_b: Optional[MarketQuote]) -> Optional[float]:
     target = str(direction or "").upper()
     aliases = {"MORE": {"MORE", "OVER"}, "LESS": {"LESS", "UNDER"}}
@@ -875,6 +912,20 @@ def score_prop(
             normalize_provider(getattr(raw_market_b, "provider", None)),
         ]
         provider_set = {value for value in provider_candidates if value}
+        kalshi_identity_blocker = _kalshi_contract_identity_blocker(provider_set, evidence)
+        if kalshi_identity_blocker:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": kalshi_identity_blocker,
+                    "probability_publishable": False,
+                    "can_execute": False,
+                },
+            )
+        # Kalshi YES/NO prices are binary-contract economics, not matching
+        # sportsbook MORE/LESS odds. Never pass them into the model market prior.
+        scoring_market_a = None if "KALSHI" in provider_set else raw_market_a
+        scoring_market_b = None if "KALSHI" in provider_set else raw_market_b
         if len(provider_set) > 1:
             settlement_resolution = SettlementRuleResolution(
                 status="HOLD", blocker=SETTLEMENT_RULE_CONFLICT, rule=None,
