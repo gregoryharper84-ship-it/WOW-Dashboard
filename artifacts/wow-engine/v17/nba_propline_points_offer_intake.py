@@ -628,22 +628,28 @@ def capture_nba_points_offer(
                     out["holds"].append({"propline_event_id": event_id, "code": hold.code, **hold.detail})
                 continue
             game_outcome["event_id"] = f"NBA:{game['source_game_id']}"
+            official_tip = _utc(game.get("official_start_time_utc"))
+            if official_tip is None:
+                game_outcome.update(status="HELD", reason="OFFICIAL_GAME_START_TIME_UNVERIFIED")
+                out["holds"].append({"propline_event_id": event_id, "code": "OFFICIAL_GAME_START_TIME_UNVERIFIED"})
+                continue
             if skip_reason:
                 game_outcome["reason"] = skip_reason
                 continue
-            if clock().astimezone(timezone.utc) + MIN_LEAD >= tip:
-                game_outcome.update(status="HELD", reason="EVENT_TOO_CLOSE_TO_TIP")
+            if clock().astimezone(timezone.utc) + MIN_LEAD >= official_tip:
+                game_outcome.update(status="HELD", reason="EVENT_TOO_CLOSE_TO_OFFICIAL_TIP")
                 continue
             # Reserve a history attempt for a later event when it can still get
             # its own odds request. The total allowances remain unchanged.
             history_ceiling = MAX_GAME_LOG_CALLS
             if odds_calls + 1 < MAX_ODDS_CALLS:
                 for later_tip, later_id, _later_event in upcoming[index + 1:]:
-                    if clock().astimezone(timezone.utc) + MIN_LEAD >= later_tip:
-                        continue
                     try:
-                        _lineup_game(games, later_id, later_tip)
+                        later_game = _lineup_game(games, later_id, later_tip)
+                        later_official_tip = _utc(later_game.get("official_start_time_utc"))
                     except _Hold:
+                        continue
+                    if later_official_tip is None or clock().astimezone(timezone.utc) + MIN_LEAD >= later_official_tip:
                         continue
                     history_ceiling = max(game_log_calls + 1, MAX_GAME_LOG_CALLS - 1)
                     break
@@ -689,12 +695,12 @@ def capture_nba_points_offer(
                     payload, games_receipt = _get_json(
                         GAMES_URL.format(player=quote(offer["player"], safe="")), {"limit": GAME_LOG_LIMIT},
                         key, fetch, clock, "GAME_LOG")
-                    recent = _recent_games(payload, offer["player"], str(team.get("team_abbr") or ""), tip)
-                    if clock().astimezone(timezone.utc) + MIN_LEAD >= tip:
-                        raise _Hold("EVENT_TOO_CLOSE_TO_TIP")
+                    recent = _recent_games(payload, offer["player"], str(team.get("team_abbr") or ""), official_tip)
+                    if clock().astimezone(timezone.utc) + MIN_LEAD >= official_tip:
+                        raise _Hold("EVENT_TOO_CLOSE_TO_OFFICIAL_TIP")
                     capture = _freeze(
                         db, offer=offer, game=game, team=team, player=player, person_id=person_id,
-                        games=recent, tip=tip, event_id=event_id,
+                        games=recent, tip=official_tip, event_id=event_id,
                         receipts={"events": events_receipt, "lineups": lineup_receipt,
                                   "odds": odds_receipt, "games": games_receipt},
                         now=clock().astimezone(timezone.utc))
