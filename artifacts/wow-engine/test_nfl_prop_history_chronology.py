@@ -633,3 +633,71 @@ def test_opponent_context_requires_a_real_league_baseline():
 
     assert context is None
     assert status == "NEUTRAL_LEAGUE_BASELINE_INSUFFICIENT"
+
+
+KICKOFF = "2026-09-15T17:00:00Z"
+BOARD_LABEL = "BOARD:PRIZEPICKS"
+BOARD_KEY = "INPUT_CAPTURE_BOARD:PRIZEPICKS"
+
+
+def _board_source():
+    rows26, events26 = _regular(2026, range(1, 3))
+    rows25, events25 = _regular(2025, range(1, 19), value_offset=100)
+    return _Sources(
+        _event(2026, 3, KICKOFF, completed=False),
+        {2026: rows26, 2025: rows25}, {(2026, 2): events26, (2025, 2): events25},
+    )
+
+
+def _hydrate_board(*, now, board_time):
+    return nfl.hydrate_nfl_prop_evidence(
+        player="Test Player", stat_type="RECEIVING_YARDS", event_start_time=KICKOFF,
+        now=now, source_capture_timestamp=board_time, source_label=BOARD_LABEL,
+        http_get=_board_source(),
+    )
+
+
+def test_board_timestamp_is_provenance_and_never_the_retrieval_time():
+    """#718: evidence fetched now must not be stored at the board's older time."""
+    now = datetime(2026, 9, 14, 12, tzinfo=timezone.utc)
+    board = datetime(2026, 9, 14, 9, tzinfo=timezone.utc)
+
+    result = _hydrate_board(now=now, board_time=board.isoformat())
+
+    assert result["captured_at"] == now.isoformat()
+    assert result["role_timestamp"] == now.isoformat()
+    stamps = dict(result["source_timestamps"])
+    assert stamps.pop(BOARD_KEY) == board.isoformat()
+    assert stamps["NFLVERSE_WEEKLY_PLAYER_STATS"] == now.isoformat()
+    assert board.isoformat() not in stamps.values()
+
+
+def test_two_retrievals_for_one_board_time_have_distinct_capture_times():
+    """Equal capture times are what made the latest snapshot ambiguous."""
+    board = datetime(2026, 9, 14, 9, tzinfo=timezone.utc)
+    first = _hydrate_board(now=board + timedelta(minutes=1), board_time=board.isoformat())
+    second = _hydrate_board(now=board + timedelta(minutes=30), board_time=board.isoformat())
+    assert first["captured_at"] < second["captured_at"]
+
+
+def test_pregame_board_timestamp_cannot_admit_a_post_kickoff_retrieval():
+    kickoff = datetime(2026, 9, 15, 17, tzinfo=timezone.utc)
+    with pytest.raises(nfl.NFLPropHydrationError) as exc:
+        _hydrate_board(now=kickoff + timedelta(minutes=5),
+                       board_time=(kickoff - timedelta(hours=3)).isoformat())
+    assert exc.value.code == "EVENT_ALREADY_STARTED"
+
+
+def test_post_kickoff_board_timestamp_still_fails_closed():
+    kickoff = datetime(2026, 9, 15, 17, tzinfo=timezone.utc)
+    with pytest.raises(nfl.NFLPropHydrationError) as exc:
+        _hydrate_board(now=kickoff - timedelta(hours=3),
+                       board_time=(kickoff + timedelta(minutes=5)).isoformat())
+    assert exc.value.code == "EVENT_ALREADY_STARTED"
+
+
+def test_no_board_timestamp_adds_no_input_provenance():
+    now = datetime(2026, 9, 14, 12, tzinfo=timezone.utc)
+    result = _hydrate_board(now=now, board_time=None)
+    assert result["captured_at"] == now.isoformat()
+    assert not any(key.startswith("INPUT_CAPTURE_") for key in result["source_timestamps"])

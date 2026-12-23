@@ -1258,8 +1258,13 @@ def hydrate_nfl_prop_evidence(
     opponent: Optional[str] = None,
 ) -> dict[str, Any]:
     event_start = _aware(event_start_time)
-    captured = _aware(source_capture_timestamp) if source_capture_timestamp else (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    if captured >= event_start:
+    # Evidence is stamped with its actual retrieval time. The caller's board
+    # time is provenance only: storing new evidence at that older instant can
+    # collide with an existing immutable snapshot (#718), and would let a
+    # pregame board time admit a retrieval made after kickoff.
+    captured = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    input_captured = _aware(source_capture_timestamp) if source_capture_timestamp else None
+    if captured >= event_start or (input_captured is not None and input_captured >= event_start):
         raise NFLPropHydrationError("EVENT_ALREADY_STARTED", "NFL prop hydration requires a pregame capture")
     canonical = STAT_ALIASES.get(str(stat_type or "").strip().upper(), str(stat_type or "").strip().upper())
     if canonical not in STAT_CONFIG:
@@ -1336,6 +1341,8 @@ def hydrate_nfl_prop_evidence(
         source_timestamps[TEAM_ROSTER_INJURY_SOURCE] = str(availability["captured_at"])
     if opponent_context is not None:
         source_timestamps[OPPONENT_CONTEXT_SOURCE] = captured.isoformat()
+    if input_captured is not None:
+        source_timestamps[f"INPUT_CAPTURE_{str(source_label).strip().upper()}"] = input_captured.isoformat()
     return {
         "captured_at": captured.isoformat(),
         "game_log": game_log,
