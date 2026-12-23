@@ -6,10 +6,12 @@ rank contracts, place orders, or change execution authority.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote
 
-from .fee_policy import FeePolicySnapshot, resolve_fee_policy
+from .fee_policy import FeePolicySnapshot, TradeFeeQuote, quote_trade_fee, resolve_fee_policy
 from .kalshi_market_data import (
     KalshiOrderbookEvidence,
     KalshiPublicMarketAdapter,
@@ -240,3 +242,135 @@ def _optional_text(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+@dataclass(frozen=True)
+class KalshiExecutableQuote:
+    """Fresh, two-sided executable quote evidence for one binary contract side."""
+
+    ticker: str
+    side: str
+    best_bid: Decimal | None
+    best_ask: Decimal | None
+    bid_size: Decimal | None
+    ask_size: Decimal | None
+    spread: Decimal | None
+    quote_age_seconds: float | None
+    status: str
+    blocker: str | None
+    can_execute: bool = False
+
+
+def evaluate_executable_quote(
+    evidence: KalshiOrderbookEvidence,
+    *,
+    side: str,
+    as_of: str,
+    max_age_seconds: int = 30,
+) -> KalshiExecutableQuote:
+    """Derive a side-specific ask from the opposite bid; stale/one-sided books hold.
+
+    Kalshi's public orderbook exposes bids for YES and NO. The YES ask is
+    1 - best NO bid, and the NO ask is 1 - best YES bid. The corresponding
+    opposite-side bid size is the ask-side displayed size. No midpoint is
+    computed or used.
+    """
+    normalized_side = str(side or "").strip().upper()
+    if normalized_side not in {"YES", "NO"}:
+        raise KalshiSportsDiscoveryError("KALSHI_SIDE_INVALID", str(side))
+    if not isinstance(max_age_seconds, int) or isinstance(max_age_seconds, bool) or max_age_seconds < 0:
+        raise KalshiSportsDiscoveryError("KALSHI_MAX_AGE_INVALID", str(max_age_seconds))
+
+    observed_at = _parse_aware_timestamp(evidence.retrieved_at, "KALSHI_RETRIEVED_AT_INVALID")
+    evaluation_at = _parse_aware_timestamp(as_of, "KALSHI_AS_OF_INVALID")
+    age = (evaluation_at - observed_at).total_seconds()
+    selected_bid = evidence.yes_best_bid if normalized_side == "YES" else evidence.no_best_bid
+    selected_bid_size = evidence.yes_bid_size if normalized_side == "YES" else evidence.no_bid_size
+    opposite_bid = evidence.no_best_bid if normalized_side == "YES" else evidence.yes_best_bid
+    opposite_bid_size = evidence.no_bid_size if normalized_side == "YES" else evidence.yes_bid_size
+    ask = None if opposite_bid is None else Decimal("1") - Decimal(str(opposite_bid))
+    bid = None if selected_bid is None else Decimal(str(selected_bid))
+    bid_size = None if selected_bid_size is None else Decimal(str(selected_bid_size))
+    ask_size = None if opposite_bid_size is None else Decimal(str(opposite_bid_size))
+    spread = None if bid is None or ask is None else ask - bid
+
+    blocker = None
+    if age < 0:
+        blocker = "KALSHI_ORDERBOOK_TIMESTAMP_IN_FUTURE"
+    elif age > max_age_seconds:
+        blocker = "KALSHI_ORDERBOOK_STALE"
+    elif not evidence.market_open:
+        blocker = "KALSHI_MARKET_NOT_OPEN"
+    elif bid is None or ask is None or bid_size is None or ask_size is None:
+        blocker = "KALSHI_ORDERBOOK_TWO_SIDED_EVIDENCE_MISSING"
+    elif bid_size <= 0 or ask_size <= 0:
+        blocker = "KALSHI_ORDERBOOK_DISPLAYED_SIZE_NOT_POSITIVE"
+    elif spread is None or spread < 0:
+        blocker = "KALSHI_ORDERBOOK_CROSSED_OR_INVALID"
+    elif ask <= 0 or ask >= 1 or bid < 0 or bid >= 1:
+        blocker = "KALSHI_ORDERBOOK_PRICE_OUT_OF_RANGE"
+
+    return KalshiExecutableQuote(
+        ticker=evidence.ticker,
+        side=normalized_side,
+        best_bid=bid,
+        best_ask=ask,
+        bid_size=bid_size,
+        ask_size=ask_size,
+        spread=spread,
+        quote_age_seconds=age,
+        status="PASS" if blocker is None else "HOLD",
+        blocker=blocker,
+        can_execute=False,
+    )
+
+
+def quote_contract_fee(
+    quote: KalshiExecutableQuote,
+    policy: FeePolicySnapshot,
+    *,
+    quantity: Any,
+    liquidity_role: str = "TAKER",
+) -> TradeFeeQuote:
+    """Quote the existing six-decimal Kalshi fee model for a fresh displayed ask.
+
+    This is analytical fee evidence only. It does not include account-specific
+    balance rounding or multi-fill behavior, so it never certifies final net EV.
+    """
+    if quote.status != "PASS" or quote.best_ask is None or quote.ask_size is None:
+        raise KalshiSportsDiscoveryError(
+            "KALSHI_EXECUTABLE_QUOTE_UNRESOLVED",
+            quote.blocker or "quote is not executable",
+        )
+    try:
+        requested_quantity = Decimal(str(quantity))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise KalshiSportsDiscoveryError("KALSHI_QUANTITY_INVALID", str(quantity)) from exc
+    if not requested_quantity.is_finite() or requested_quantity <= 0:
+        raise KalshiSportsDiscoveryError("KALSHI_QUANTITY_INVALID", str(quantity))
+    if requested_quantity > quote.ask_size:
+        raise KalshiSportsDiscoveryError(
+            "KALSHI_DISPLAYED_ASK_SIZE_INSUFFICIENT",
+            f"requested={requested_quantity} available={quote.ask_size}",
+        )
+    try:
+        return quote_trade_fee(
+            policy,
+            price=quote.best_ask,
+            quantity=requested_quantity,
+            liquidity_role=liquidity_role,
+        )
+    except ValueError as exc:
+        code = getattr(exc, "code", "KALSHI_FEE_QUOTE_INVALID")
+        detail = getattr(exc, "blockers", (str(exc),))
+        raise KalshiSportsDiscoveryError(code, ",".join(map(str, detail))) from exc
+
+
+def _parse_aware_timestamp(value: Any, code: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise KalshiSportsDiscoveryError(code, str(value)) from exc
+    if parsed.utcoffset() is None:
+        raise KalshiSportsDiscoveryError(code, "timezone is required")
+    return parsed.astimezone(timezone.utc)
