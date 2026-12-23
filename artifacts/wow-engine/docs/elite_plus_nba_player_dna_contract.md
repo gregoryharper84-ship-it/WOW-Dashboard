@@ -1,93 +1,112 @@
-# Elite-Plus NBA Player DNA Registry Contract
+# Elite-Plus NBA Player DNA — Historical Validation Contract
 
 Status: implementation contract / research-only
 Parent: WOW-Dashboard issue #2922
 Design source: approved Elite-Plus selector design (2026-12-21)
+PR: #3339
 
-## Purpose
+## Decision and scope
 
-Maintain a bounded, refreshable NBA player research universe (initial target: 60 players) and learn each player's strongest statistical markets without treating reputation, historical hit rates, or Elite's selections as probability authority.
+Historical validation comes before expansion. The founding universe remains the original 21 players, not 60:
 
-This is a registry and evidence contract, not a new model, controller, publication path, or execution capability.
+- Scoring / high-usage guards and wings: Shai Gilgeous-Alexander, Luka Dončić, Jalen Brunson, Devin Booker, Anthony Edwards, Donovan Mitchell, Jayson Tatum.
+- Playmakers / combo guards: Trae Young, Tyrese Maxey, Cade Cunningham, LaMelo Ball, James Harden, Nikola Jokić, Josh Giddey.
+- Bigs / rebounders: Victor Wembanyama, Giannis Antetokounmpo, Domantas Sabonis, Rudy Gobert, Nikola Vučević, Ivica Zubac, Evan Mobley.
 
-## Scope
+The first deep replay cohort is the nine recurring NBA players in the 18-slip public review: Luka Dončić (5 visible slips), Giannis Antetokounmpo (3), Victor Wembanyama (3), Shai Gilgeous-Alexander (2), Jalen Brunson (2), Tyrese Maxey (2), LaMelo Ball (1), Trae Young (1), Cade Cunningham (1). These are selection-frequency counts, not wins or probabilities.
 
-1. Seed an initial target universe of approximately 60 active NBA players, with overlapping role tags:
-   - primary scorer
-   - lead playmaker
-   - primary rebounder
-   - high-usage all-around
-2. Keep roster membership dynamic. Players outside the seed universe may enter when role/opportunity evidence warrants; inactive, traded, injured, or role-changed players are re-evaluated rather than silently retained.
-3. Store player-market fingerprints independently for points, rebounds, assists, threes, and PRA (plus supported specialist markets as available).
-4. Evaluate MORE and LESS at each exact listed threshold. Do not infer a PrizePicks line from PropsMadness, a sportsbook, or another platform.
-5. Preserve pregame as-of timestamps and source provenance for every feature and market snapshot.
-6. Feed qualified candidates into the existing Elite-Plus selector only. Do not create a parallel engine or controller.
+No 60-player expansion until the nine-player replay and source coverage audit are complete.
 
-## Minimum data contract
+## Mandatory evidence separation
 
-Each player record:
-- stable player ID (provider IDs plus canonical crosswalk)
-- canonical name, current team, position, active roster status
-- role tags (many-to-many; no exclusive role)
-- eligibility state and explicit eligibility reasons
-- last verified roster timestamp and source receipt
+Maintain three non-combinable datasets:
 
-Each player-market snapshot:
-- player ID, event ID, sport/league, market/stat type
-- exact platform, line, direction, period, price/payout and capture timestamp
-- L3/L5/L10/L15/L30/season game-level observations where available
-- average, median, variance/dispersion, hit counts, pushes, voids, sample size
-- minutes/opportunity per game and teammate-availability context
-- opponent/matchup context with source and as-of timestamp
-- model version, input snapshot ID, missing-data reasons
-- outcome and official settlement reference after the event
+1. ACTUAL_SUBMITTED: exact original entry/position receipt proving the selection was submitted, with pre-event timestamp, exact contract, price/cost, payout terms, and immutable receipt hash. Only this class may establish Elite's actual submitted performance or ROI.
+2. PROPSMADNESS_RESEARCH: candidate/line/history snapshots. These measure research context only and never count as Elite selections or submissions.
+3. RETROSPECTIVE: recreated or hindsight selections that were not submitted. These may support counterfactual research only and never count as actual performance.
 
-Every value must distinguish unknown, unavailable, stale, and observed zero. Never impute missing role, minutes, injury, market, or outcome evidence as zero.
+Additional source labels:
+- PUBLIC_WINNERS_ONLY: visible winning receipts without the complete consecutive submission denominator. Preserve for source-behavior study; exclude from actual hit rate, ROI, model training, and source-reliability scoring.
+- UNVERIFIED_POST_OR_RECAP: result claims or commentary without the exact original submitted contract and receipt. Do not grade as a submitted pick.
+- MISSING / UNRESOLVED: retain explicit coverage states; never silently omit losses, pushes, voids, DNPs, or unsettled positions.
 
-## Player-market fingerprint
+The existing immutable ledger at `artifacts/wow-engine/v17/experiments/elite_source_cohort/pick_ledger.py` is the canonical capture/grading foundation. Reuse it; do not create a second ledger. Its `WINNERS_ONLY` class is not sufficient by itself to prove a submission. Before counting a row as ACTUAL_SUBMITTED, require a separate auditable submission-proof reference bound to the original receipt hash. Extend the existing schema/API only if necessary, with append-only semantics and migration-safe tests.
 
-A fingerprint is conditional, not a permanent label. It summarizes the player's historical distribution for a market under comparable role, minutes, lineup, and opponent conditions. It must:
-- compare all supported markets for the player;
-- compare all exact available thresholds and both directions;
-- quantify uncertainty and sample size;
-- include role/minutes sensitivity and explicit failure paths;
-- avoid L10-first ranking and avoid treating hit rate as next-event probability;
-- remain research-only unless the controlling fitted specialist and V17 terminal governance independently authorize publication.
+## Historical evidence currently known (not a completed audit)
 
-## Candidate and card rules
+- Nov 14–28: 18 distinct visible public winning receipts; winner-biased.
+- Nov 24–Dec 20: 40 reported Discord settled slips / 30–10 claim; at least three later losses were missing. This cohort is separate from the 18-receipt review and must not be pooled with it.
+- Dec 14–23: additional public profile examples and posts, including a reported 0–3 NFL day on Dec 19.
+- Oct 24–Nov 13: no complete consecutive, timestamped Elite pick-and-result ledger established.
+- The 18-slip review showed 17 two-leg combinations, six same-player combinations and a typical multiplier near 1.96x. These describe the visible sample only; they do not establish combination win rate or profitability.
+- The reported 30–10, the 18 visible wins, and any retrospective milestone replay are not model-training targets.
 
-- Registry size target is approximately 60, not a hard whitelist.
-- The daily screening count is an operational workload estimate, not a guaranteed candidate count.
-- The selector may return zero, one, or two plays. Never force two.
-- Each leg must satisfy the existing Elite-Plus calibrated lower-bound requirement (at least 65%) and exact-price qualification.
-- A two-leg combination must pass the existing joint-probability / correlation guard; the joint lower bound must exceed the all-in break-even probability by at least four percentage points.
-- The same shared simulation must represent minutes, usage/opportunities, game script, teammate availability, and common failure paths.
-- If exact market, pregame timestamp, required inputs, price, or valid settlement evidence is missing, fail closed for the affected qualification.
+## Historical milestone hypotheses to replay
 
-## Validation requirements
+Use the exact historical milestone contracts, not the current PropsMadness line:
 
-1. Roster crosswalk: duplicate IDs, traded players, two-way/inactive status, missing team and ambiguous identity.
-2. Role tags: overlapping roles, role changes, no reputation-based auto-eligibility.
-3. Temporal integrity: post-tip data cannot enter pregame features; stale and future timestamps reject.
-4. Market integrity: exact platform/line/side/period; PP and PM thresholds never merge.
-5. Distribution integrity: pushes/voids, small samples, missing games, and monotonic threshold probabilities.
-6. Fingerprint integrity: minutes/role splits, teammate availability splits, sample uncertainty and failure scenarios.
-7. Selection: zero-play day, one-play day, two-play cap, no forced second leg.
-8. Combination: joint probability cannot exceed either leg; same-player and shared-driver pairs use joint simulation.
-9. Ledger: append-only pregame receipt and immutable grading; missing losses are not silently omitted.
-10. Governance: no change to fitted weights, calibration lifecycle, publication authority, certification, or execution controls.
+| Player | Elite milestone | Current research hypothesis |
+|---|---|---|
+| Shai Gilgeous-Alexander | 30+ points | scoring |
+| Luka Dončić | 30+ points | points, assists, threes |
+| Victor Wembanyama | 10+ rebounds | rebounds, points+rebounds, PRA, double-double |
+| Giannis Antetokounmpo | 10+ rebounds (also 12+ in one receipt) | rebounds vs points |
+| Jalen Brunson | 25+ points (also 35+ PRA in one receipt) | points vs rebounds+assists/PRA |
+| Trae Young | 6+ assists | assists vs first-quarter assists and rebounds+assists |
+| Tyrese Maxey | 4+ assists | assists |
+| LaMelo Ball | 4+ assists | assists |
+| Cade Cunningham | 35+ PRA | PRA and component markets |
+
+These are hypotheses and thresholds extracted from historical reports, not claims of exact line-matched grading. Preserve each actual receipt's exact contract, period, side, platform and settlement rule. Do not substitute a current sportsbook/PropsMadness line.
+
+## Replay design
+
+A. Submission reconstruction
+- Deduplicate by immutable original receipt / platform position identity, not by recap text.
+- Capture original submission time, event start, platform, exact player/event/stat/threshold/direction/period, price, fee, cost, max payout and settlement semantics.
+- A capture at or after event start is LIVE, not pregame.
+- Reconcile the full source window, including losses and missing records. A winning-only sample is never the denominator.
+
+B. Official outcome reconstruction
+- Use the existing official NBA history and context-history adapters; bind exact NBA player ID, official event ID, event start, final status, official stat value, and source receipt.
+- Preserve games played separately from DNP/inactive/void/unresolved cases.
+- Compute each historical milestone with the actual contract operator. For an integer milestone “30+”, success is actual value >= 30; a push is only assigned when the actual platform contract specifies one.
+- Do not use cached season totals or rolling hit rates as a substitute for dated game rows.
+- Reconcile conflicting StatMuse/cache counts against official event-by-event records. The previously reported SGA 17/28 versus 18/28 conflict remains unresolved until the dated rows reconcile.
+
+C. Player-market fingerprints
+- For each of the nine players, replay points, rebounds, assists, threes, PRA, points+rebounds, rebounds+assists, double-double and other supported markets where exact official box-score components exist.
+- Evaluate all available integer/half-point thresholds and MORE/LESS directions from the same dated distribution.
+- Report L5/L10/L15/L30/season only when the exact date-bounded game rows exist; include n, mean, median, dispersion, hit count, DNP/missing coverage, and confidence intervals.
+- Split by minutes/role and teammate availability only when those historical features are timestamped and recoverable. Missing role data is not zero.
+- Compare Elite's chosen milestone with adjacent thresholds and the same player's other markets. This is retrospective description, not a prospective probability.
+
+D. Two-leg combination analysis
+- Reconstruct actual slips only from ACTUAL_SUBMITTED records.
+- For every two-leg pair, retain whether legs are same-player, same-game, shared production driver, or unrelated.
+- Compute observed joint hit frequency only from complete submitted-slip outcomes; preserve unresolved and void states.
+- Compare with the independent product only as a diagnostic, never as the true joint probability.
+- Model P(A and B) using conditional/joint historical outcomes and shared minutes, usage, game script, teammate availability and failure scenarios.
+- A winners-only receipt sample cannot establish combination advantage. A higher raw hit rate is not profitability; exact net returns, fees and settlement terms are required.
+
+## Acceptance and output
+
+- Publish separate counts for actual submitted, public winners-only, unverified recap, PropsMadness research, retrospective and missing/unresolved records.
+- Report exact coverage by source and date window before any hit-rate table.
+- Report player/market milestone counts with denominator and missing-game coverage.
+- Report two-leg joint results only for complete actual submitted slips, plus payout/fee-based ROI only where full transaction evidence exists.
+- Keep the existing Elite-Plus thresholds: each calibrated lower bound >=65%; joint lower bound exceeds all-in break-even by >=4 percentage points; minimum 100 graded forward paper-trading plays before first performance review. These are future qualification rules, not retroactive evidence.
+- Keep zero-play eligibility and maximum two selections.
+- No automatic promotion, no model-weight changes, no live trading/orders, no new paid data, no production settings changes. Preserve `can_execute=false` and `V17_TERMINAL_REDUCER`.
 
 ## Build sequence
 
-- Step 1: inspect and reuse existing player identity, roster, prop, pick-ledger, and Elite-Plus modules before adding storage.
-- Step 2: implement the registry schema and canonical player crosswalk with tests.
-- Step 3: implement role-tag eligibility and dynamic roster refresh.
-- Step 4: implement player-market snapshots and exact-line distributions.
-- Step 5: implement fingerprint computation and failure-path evidence.
-- Step 6: connect read-only candidate output to the existing Elite-Plus selector.
-- Step 7: chronological replay and forward paper trading (minimum 100 graded plays as a checkpoint, not proof).
-- Step 8: independent review and existing protected acceptance.
+1. Reuse and independently inspect the existing Elite immutable ledger and NBA official-history adapters.
+2. Add explicit submission-proof classification to the existing ledger if the current schema cannot distinguish a submitted position from a public winning receipt.
+3. Import only rights-approved minimized receipts; do not store private Discord message text, usernames, attachment URLs, or raw private content in GitHub.
+4. Reconcile official game logs for the nine-player cohort and publish a frozen line-matched replay packet with source hashes.
+5. Build the player-market fingerprint and joint-slip analysis from those frozen rows.
+6. Expand the 21-player founding universe only after the nine-player validation and coverage audit pass.
+7. Run chronological forward paper trading and independent review.
 
-## Governance
-
-Research-only. No automatic selection publication, no live trading, no orders, no paid data, no production setting changes. Preserve `can_execute=false` and `V17_TERMINAL_REDUCER` as sole terminal authority. Do not alter model weights or calibration based on retrospective Elite records. Existing single-writer, QA, Release Authority, and protected merge controls remain mandatory.
+Research-only. Documentation and offline tests do not establish that historical source records have been acquired, rights-cleared, loaded, independently settled, or performance-validated.
