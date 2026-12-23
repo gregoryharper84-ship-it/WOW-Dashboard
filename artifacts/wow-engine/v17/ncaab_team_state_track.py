@@ -92,7 +92,7 @@ class NCAABTeamStateChallengerAdapter(NCAABResultFormAdapter):
     cohort_role = "CHALLENGER"
     registration_id = REGISTRATION_ID
     bound_calibrator_id = BOUND_CALIBRATOR_ID
-    bound_calibrator_sha256 = "PENDING"
+    bound_calibrator_sha256 = "7fb0892b4b8b1fec171e850595ed9d8ae0d18699278e2ebf72f855d1f5a17156"
 
     def __init__(self, fetch_schedule: Any = None, fetch_games: Any = None):
         super().__init__(fetch_schedule=fetch_schedule, fetch_games=fetch_games)
