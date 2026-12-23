@@ -152,3 +152,11 @@ def test_perfect_boundary_probabilities_have_finite_zero_log_loss():
     result = evaluate(rows)
     assert result["status"] == "REVIEW_EVIDENCE_COMPUTED"
     assert result["metrics"]["log_loss"] == 0.0
+
+
+def test_different_settlement_contracts_cannot_share_a_cohort():
+    result = evaluate([
+        make_row(1),
+        make_row(2, settlement_identity="REGULATION_ONLY"),
+    ])
+    assert "MIXED_MODEL_COHORT:NCAAB:event-2" in result["blockers"]
