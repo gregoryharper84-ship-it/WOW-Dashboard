@@ -171,6 +171,12 @@ def _kalshi_contract_identity_blocker(
     series = str(identity.get("series_ticker") or "").strip().upper()
     event = str(identity.get("event_ticker") or "").strip().upper()
     source_hash = str(identity.get("source_hash") or "").strip().lower()
+    underlying_count = identity.get("underlying_count")
+    underlying_count_invalid = underlying_count is not None and (
+        isinstance(underlying_count, bool)
+        or not isinstance(underlying_count, int)
+        or underlying_count != 1
+    )
     rules_present = bool(
         str(identity.get("rules_primary") or "").strip()
         or str(identity.get("rules_secondary") or "").strip()
@@ -186,10 +192,7 @@ def _kalshi_contract_identity_blocker(
         or not rules_present
         or identity.get("can_execute") is not False
         or identity.get("combo_market") is True
-        or (
-            identity.get("underlying_count") is not None
-            and int(identity["underlying_count"]) != 1
-        )
+        or underlying_count_invalid
     ):
         return "KALSHI_CONTRACT_IDENTITY_INVALID"
     return None
