@@ -10,7 +10,6 @@ its descriptive metrics were independently recomputed by this evaluator.
 """
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime, timezone
 from math import isfinite, log, sqrt
 from typing import Any, Mapping, Sequence
@@ -79,8 +78,8 @@ def _metrics(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
            for p, y in zip(probabilities, outcomes)):
         log_loss: float | str = "INF"
     else:
-        log_loss = -sum(
-            y * log(p) + (1 - y) * log(1.0 - p)
+        log_loss = sum(
+            -log(p) if y == 1 else -log(1.0 - p)
             for p, y in zip(probabilities, outcomes)
         ) / n
 
@@ -132,7 +131,9 @@ def evaluate_statistical_evidence(
 ) -> dict[str, Any]:
     """Validate and recompute one exact fitted-model cohort; never issue certification."""
     blockers: list[str] = []
-    if not reviewer_identity.strip() or reviewer_identity.strip() == implementation_owner.strip():
+    reviewer_identity = str(reviewer_identity or "").strip()
+    implementation_owner = str(implementation_owner or "").strip()
+    if not reviewer_identity or reviewer_identity == implementation_owner:
         blockers.append("SIRT_REVIEWER_INDEPENDENCE_UNPROVEN")
     for value, code in (
         (source_review_ref, "SIRT_SOURCE_REVIEW_EVIDENCE_MISSING"),
