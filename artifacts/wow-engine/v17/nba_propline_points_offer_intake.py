@@ -57,6 +57,8 @@ MIN_LEAD = timedelta(minutes=20)
 MAX_LOOKAHEAD = timedelta(hours=18)
 MAX_ODDS_CALLS = 2
 MAX_GAME_LOG_CALLS = 2
+MAX_QUOTE_AGE = timedelta(minutes=10)
+OFFICIAL_TIP_SOURCE = "NBA_OFFICIAL_SCHEDULE_V1"
 
 _BASE = f"https://{_probe.PROPLINE_HOST}/v1/sports/basketball_nba"
 EVENTS_URL = f"{_BASE}/events"
@@ -197,6 +199,10 @@ def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str,
         raise _Hold("OFFICIAL_GAME_ID_MISSING", game_keys=_keys(game))
     if str(game.get("game_date") or "")[:10] != _probe._eastern_date(tip).isoformat():
         raise _Hold("LINEUP_GAME_DATE_MISMATCH")
+    official_tip = _utc(game.get("official_start_time_utc"))
+    if (official_tip is None or game.get("official_start_time_source") != OFFICIAL_TIP_SOURCE
+            or abs((official_tip - tip).total_seconds()) > 300):
+        raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED")
     teams = game.get("teams")
     if (not isinstance(teams, list) or len(teams) != 2
             or any(not isinstance(t, Mapping) or not isinstance(t.get("home"), bool) for t in teams)
@@ -220,7 +226,8 @@ def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datet
             if not isinstance(market, Mapping) or market.get("key") != MARKET_KEY or not book_key:
                 continue
             updated = _utc(market.get("last_update"))
-            if updated is None or updated > fetched_at or updated >= tip or market.get("suspended_at"):
+            if (updated is None or updated > fetched_at or updated >= tip
+                    or fetched_at - updated > MAX_QUOTE_AGE or market.get("suspended_at")):
                 continue
             sides: dict[tuple[str, float], dict[str, Mapping[str, Any]]] = {}
             for outcome in market.get("outcomes") or []:
@@ -228,7 +235,8 @@ def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datet
                     continue
                 side, point, price = str(outcome.get("name") or "").strip().upper(), outcome.get("point"), outcome.get("price")
                 player = " ".join(str(outcome.get("description") or "").split())
-                if side not in ("OVER", "UNDER") or not player or _count(point) is None or isinstance(price, bool) or not isinstance(price, int):
+                if (side not in ("OVER", "UNDER") or not player or _count(point) is None
+                        or isinstance(price, bool) or not isinstance(price, int) or abs(price) < 100):
                     continue
                 sides.setdefault((player, float(point)), {})[side] = outcome
             for (player, point), pair in sorted(sides.items()):
@@ -258,6 +266,8 @@ def _lineup_player(game: Mapping[str, Any], offer: Mapping[str, Any]) -> tuple[M
     match = _NBA_PLAYER_ID.fullmatch(pid)
     if match is None:
         raise _Hold("OFFICIAL_PLAYER_ID_MISSING")
+    if _name_key(player.get("player_name")) != _name_key(offer.get("player")):
+        raise _Hold("OFFER_PLAYER_NAME_IDENTITY_CONFLICT")
     if str(player.get("role") or "").strip().lower() != "starter":
         raise _Hold("PLAYER_ROLE_NOT_STARTER")
     if str(player.get("status") or "").strip().lower() not in _STARTER_STATUS_BASIS:
@@ -440,7 +450,8 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
             "confirmation_strength": "PROPLINE_LINEUP_" + status.upper(),
             "player_id": person_id, "team": team_abbr, "team_tricode": team_abbr,
             "opponent": opponent, "opponent_tricode": opponent,
-            "official_game_id": official_game_id, "official_game_start_utc": tip.isoformat(),
+            "official_game_id": official_game_id,
+            "official_game_start_utc": _utc(game.get("official_start_time_utc")).isoformat(),
             "propline_event_id": event_id,
             "availability": {
                 "basis": _STARTER_STATUS_BASIS[status], "source": "PROPLINE_NBA_LINEUPS_V1",
@@ -491,6 +502,13 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
         and _utc(stored.get("captured_at")) == _utc(snapshot.get("captured_at"))
         and _utc(stored.get("event_start_time")) == _utc(snapshot.get("event_start_time"))
         and stored.get("role_status") == snapshot.get("role_status")
+        and stored.get("role_timestamp") == snapshot.get("role_timestamp")
+        and stored.get("game_log") == snapshot.get("game_log")
+        and stored.get("box_score_log") == snapshot.get("box_score_log")
+        and stored.get("source_timestamps") == snapshot.get("source_timestamps")
+        and stored.get("evidence_version") == snapshot.get("evidence_version")
+        and stored.get("rate_provenance") == snapshot.get("rate_provenance")
+        and stored.get("opportunity_ledger") == snapshot.get("opportunity_ledger")
         and stored.get("blockers") == snapshot.get("blockers")
         and stored.get("hydration_status") == "PASS"
         and stored.get("can_execute") is False
@@ -654,7 +672,14 @@ def capture_nba_points_offer(
         out["status"] = f"INTAKE_ERROR_{type(exc).__name__}"
     finally:
         out["holds"] = out["holds"][:12]
-        (log or _log.warning)(f"{LOG_PREFIX} {json.dumps(out, sort_keys=True, default=str)}")
+        try:
+            serialized = json.dumps(out, sort_keys=True, default=str)
+        except Exception:
+            serialized = '{"status":"INTAKE_RESULT_SERIALIZATION_FAILED"}'
+        try:
+            (log or _log.warning)(f"{LOG_PREFIX} {serialized}")
+        except Exception:
+            pass
     return out
 
 
