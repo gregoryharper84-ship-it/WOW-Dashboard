@@ -169,7 +169,8 @@ def evaluate_statistical_evidence(
         seen_events.add(event_id)
 
         identity = (
-            row["sport"], row["market_family"], row["model_family"],
+            row["sport"], row["league"], row["market_family"], row["market_identity"],
+            row["period"], row["settlement_identity"], row["model_family"],
             row["model_version"], row["artifact_sha256"],
             row["calibrator_sha256"], row["dataset_sha256"],
             row["source_manifest_sha256"],
@@ -238,13 +239,17 @@ def evaluate_statistical_evidence(
         "rows_valid_for_metrics": len(normalized),
         "cohort_identity": {
             "sport": cohort_identity[0],
-            "market_family": cohort_identity[1],
-            "model_family": cohort_identity[2],
-            "model_version": cohort_identity[3],
-            "artifact_sha256": cohort_identity[4],
-            "calibrator_sha256": cohort_identity[5],
-            "dataset_sha256": cohort_identity[6],
-            "source_manifest_sha256": cohort_identity[7],
+            "league": cohort_identity[1],
+            "market_family": cohort_identity[2],
+            "market_identity": cohort_identity[3],
+            "period": cohort_identity[4],
+            "settlement_identity": cohort_identity[5],
+            "model_family": cohort_identity[6],
+            "model_version": cohort_identity[7],
+            "artifact_sha256": cohort_identity[8],
+            "calibrator_sha256": cohort_identity[9],
+            "dataset_sha256": cohort_identity[10],
+            "source_manifest_sha256": cohort_identity[11],
         },
         "evidence_refs": {
             "source_review": source_review_ref,
