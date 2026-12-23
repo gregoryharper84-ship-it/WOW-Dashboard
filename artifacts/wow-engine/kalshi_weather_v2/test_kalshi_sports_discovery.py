@@ -115,3 +115,51 @@ def test_missing_ticker_or_event_identity_fails_closed():
             return {"markets": [market(**bad)], "cursor": ""}
         with pytest.raises(KalshiSportsDiscoveryError):
             KalshiSportsMarketDiscovery(get_json).discover_series("KXNBA3PT")
+
+
+def test_market_evidence_reuses_shared_v17_orderbook_adapter(monkeypatch):
+    discovery = KalshiSportsMarketDiscovery(lambda url, params: {})
+    contract = KalshiSportsMarketDiscovery(lambda url, params: {"markets": [market()], "cursor": ""}).discover_series("KXNBA3PT")[0]
+    sentinel = object()
+    calls = []
+
+    def snapshot_from_market(source_market, *, retrieved_at):
+        calls.append((source_market, retrieved_at))
+        return sentinel
+
+    monkeypatch.setattr(discovery.market_adapter, "snapshot_from_market", snapshot_from_market)
+    result = discovery.market_evidence(contract, retrieved_at="2026-12-22T20:00:00Z")
+    assert result is sentinel
+    assert calls == [(contract.source_market, "2026-12-22T20:00:00Z")]
+
+
+def test_fee_policy_uses_exact_series_event_and_historical_change_feeds(monkeypatch):
+    from kalshi_weather_v2 import kalshi_sports_discovery as module
+
+    def get_json(url, params):
+        if "/series/" in url:
+            return {"series": {"ticker": "KXNBA3PT", "fee_type": "quadratic", "fee_multiplier": 1}}
+        if "/events/" in url:
+            return {"event": {"event_ticker": "KXNBA3PT-26DEC22DALGSW", "series_ticker": "KXNBA3PT"}}
+        return {"markets": [market()], "cursor": ""}
+
+    discovery = KalshiSportsMarketDiscovery(get_json)
+    contract = discovery.discover_series("KXNBA3PT")[0]
+    series_changes = ({"series_ticker": "KXNBA3PT", "scheduled_ts": "2026-01-01T00:00:00Z"},)
+    event_changes = ({"event_ticker": contract.event_ticker, "scheduled_ts": "2026-01-01T00:00:00Z"},)
+    monkeypatch.setattr(discovery.market_adapter, "get_series_fee_changes", lambda ticker, show_historical=True: series_changes)
+    monkeypatch.setattr(discovery.market_adapter, "get_event_fee_changes", lambda ticker: event_changes)
+    captured = {}
+
+    def fake_resolve(**kwargs):
+        captured.update(kwargs)
+        return "resolved-fee-policy"
+
+    monkeypatch.setattr(module, "resolve_fee_policy", fake_resolve)
+    result = discovery.fee_policy(contract, resolved_at="2026-12-22T20:00:00Z")
+    assert result == "resolved-fee-policy"
+    assert captured["series"]["ticker"] == "KXNBA3PT"
+    assert captured["event"]["event_ticker"] == contract.event_ticker
+    assert captured["fee_changes"] == series_changes
+    assert captured["event_fee_changes"] == event_changes
+    assert captured["market"] == contract.source_market
