@@ -306,10 +306,15 @@ def _market_quotes_for_scoring(row: PickRequestRow) -> dict[str, Any]:
     sportsbook MORE/LESS market priors. They must be joined only after a
     governed WOW V17 probability receipt exists.
     """
-    provider = " ".join(
-        str(row.platform or "").strip().upper().replace("-", " ").split()
-    )
-    if provider == "KALSHI":
+    provider_candidates = [row.platform]
+    for quote in (row.market_side_a, row.market_side_b):
+        if isinstance(quote, dict):
+            provider_candidates.append(quote.get("provider"))
+    normalized_providers = {
+        " ".join(str(value or "").strip().upper().replace("-", " ").split())
+        for value in provider_candidates
+    }
+    if "KALSHI" in normalized_providers:
         return {}
 
     quotes: dict[str, Any] = {}
