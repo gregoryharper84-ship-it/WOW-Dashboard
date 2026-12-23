@@ -128,6 +128,49 @@ def _aware(value: Any) -> datetime:
         raise NFLPropHydrationError("PROP_EVENT_START_INVALID", "event_start_time requires timezone")
     return parsed.astimezone(timezone.utc)
 
+def _capture_times(
+    *,
+    event_start_time: str,
+    now: Optional[datetime],
+    source_capture_timestamp: Optional[str],
+    source_label: str,
+) -> tuple[datetime, datetime, Optional[datetime]]:
+    """Separate caller board provenance from the trusted hydration clock.
+
+    source_capture_timestamp describes when the caller observed the offer;
+    it must never be reused as the timestamp of newly retrieved provider data.
+    now is the trusted runtime clock (injectable for deterministic tests).
+    """
+    event_start = _aware(event_start_time)
+    if now is None:
+        captured = datetime.now(timezone.utc)
+    else:
+        if now.utcoffset() is None:
+            raise NFLPropHydrationError(
+                "PROP_CAPTURE_CLOCK_INVALID",
+                "trusted hydration clock must be timezone-aware",
+            )
+        captured = now.astimezone(timezone.utc)
+    input_capture = _aware(source_capture_timestamp) if source_capture_timestamp else None
+
+    if captured >= event_start:
+        raise NFLPropHydrationError(
+            "EVENT_ALREADY_STARTED",
+            "NFL prop hydration requires an actual pregame retrieval time",
+            detail={"captured_at": captured.isoformat(), "event_start_time": event_start.isoformat()},
+        )
+    if input_capture is not None and input_capture >= event_start:
+        raise NFLPropHydrationError(
+            "SOURCE_CAPTURE_AFTER_EVENT_START",
+            "the source offer capture timestamp is not pregame",
+            detail={
+                "source_label": str(source_label or "NORMALIZED_PICK_REQUEST"),
+                "source_capture_timestamp": input_capture.isoformat(),
+                "event_start_time": event_start.isoformat(),
+            },
+        )
+    return event_start, captured, input_capture
+
 
 def _request(
     url: str,
@@ -1257,10 +1300,12 @@ def hydrate_nfl_prop_evidence(
     source_label: str = "NORMALIZED_PICK_REQUEST",
     opponent: Optional[str] = None,
 ) -> dict[str, Any]:
-    event_start = _aware(event_start_time)
-    captured = _aware(source_capture_timestamp) if source_capture_timestamp else (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    if captured >= event_start:
-        raise NFLPropHydrationError("EVENT_ALREADY_STARTED", "NFL prop hydration requires a pregame capture")
+    event_start, captured, input_capture = _capture_times(
+        event_start_time=event_start_time,
+        now=now,
+        source_capture_timestamp=source_capture_timestamp,
+        source_label=source_label,
+    )
     canonical = STAT_ALIASES.get(str(stat_type or "").strip().upper(), str(stat_type or "").strip().upper())
     if canonical not in STAT_CONFIG:
         raise NFLPropHydrationError(
@@ -1336,6 +1381,8 @@ def hydrate_nfl_prop_evidence(
         source_timestamps[TEAM_ROSTER_INJURY_SOURCE] = str(availability["captured_at"])
     if opponent_context is not None:
         source_timestamps[OPPONENT_CONTEXT_SOURCE] = captured.isoformat()
+    if input_capture is not None:
+        source_timestamps["INPUT_CAPTURE_" + str(source_label or "NORMALIZED_PICK_REQUEST").strip().upper()] = input_capture.isoformat()
     return {
         "captured_at": captured.isoformat(),
         "game_log": game_log,
