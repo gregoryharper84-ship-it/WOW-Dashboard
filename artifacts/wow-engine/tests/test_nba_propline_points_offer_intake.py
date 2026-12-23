@@ -40,6 +40,7 @@ def _player(pid, name, role="starter", status="expected"):
 
 
 LINEUPS = {"games": [{"event_id": "991179", "game_date": TIP_DATE, "source_game_id": "0022601229",
+                      "official_start_time_utc": _z(TIP), "official_start_time_source": "NBA_OFFICIAL_SCHEDULE_V1",
                       "teams": [{"team_abbr": "ATL", "home": True,
                                  "players": [_player("nba:1630700", "Dyson Daniels")]},
                                 {"team_abbr": "BOS", "home": False,
@@ -398,3 +399,50 @@ def test_write_failure_never_raises():
     assert out["can_execute"] is False
 
 
+
+
+def test_missing_official_tip_attribution_holds_before_odds_fetch():
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0].pop("official_start_time_source")
+    calls = []
+    db, out = _run(lineups=lineups, calls=calls)
+    assert out["holds"][0]["code"] == "OFFICIAL_GAME_START_TIME_UNVERIFIED"
+    assert "ODDS" not in [kind for kind, _query in calls]
+    assert db.snapshots.upserts == 0
+
+
+def test_past_but_too_old_quote_is_held():
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["last_update"] = _z(NOW - timedelta(minutes=11))
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN"
+    assert db.snapshots.upserts == 0
+
+
+@pytest.mark.parametrize("side,index", [("OVER", 0), ("UNDER", 1)])
+def test_invalid_american_price_holds_entire_pair(side, index):
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["outcomes"][index]["price"] = -99
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN"
+    assert db.snapshots.upserts == 0
+
+
+def test_quote_name_must_match_official_player_identity():
+    odds = deepcopy(ODDS)
+    for outcome in odds["bookmakers"][0]["markets"][0]["outcomes"]:
+        outcome["description"] = "Bogus Teammate"
+    db, out = _run(odds=odds)
+    assert any(h["code"] == "OFFER_PLAYER_NAME_IDENTITY_CONFLICT" for h in out["holds"])
+    assert db.snapshots.upserts == 0
+
+
+def test_logging_failure_does_not_mask_successful_capture():
+    def broken_log(_message):
+        raise OSError("log sink unavailable")
+    db = _DB()
+    out = intake.capture_nba_points_offer(
+        db, permit=PERMIT, fetch=_fetcher(), environ={probe.KEY_ENV: KEY},
+        clock=lambda: NOW, log=broken_log)
+    assert out["status"] == "READBACK_VERIFIED"
+    assert db.snapshots.upserts == 1
