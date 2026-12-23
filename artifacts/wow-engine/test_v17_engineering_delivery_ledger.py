@@ -1,6 +1,7 @@
 """A finished Claude worker's outcome reaches the existing ledger exactly once."""
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
 import re
@@ -160,12 +161,56 @@ def test_two_existing_rows_for_one_attempt_are_a_conflict(store):
 
 def test_concurrency_serializes_one_run_and_never_drops_another():
     """A shared group keeps one pending run, so a third outcome would be lost."""
-    group = yaml.load(FLOW.read_text(), Loader=yaml.BaseLoader)["concurrency"]
-    key = "${{ github.event.workflow_run.id || inputs.worker_run_id }}"
-    # Event and manual replays of one run share the key; distinct runs do not.
-    assert group["group"] == "wow-v17-engineering-delivery-ledger-" + key
+    flow = yaml.load(FLOW.read_text(), Loader=yaml.BaseLoader)
+    # Per job, so event, manual and scheduled replays of one run share the key.
+    assert "concurrency" not in flow
+    group = flow["jobs"]["record-delivery"]["concurrency"]
+    assert group["group"] == "wow-v17-engineering-delivery-ledger-${{ matrix.run_id }}"
     assert group["cancel-in-progress"] == "false"
     assert group["queue"] == "max"
+
+
+NOW = dt.datetime(2026, 12, 23, 14, 0, tzinfo=dt.timezone.utc)
+
+
+def test_schedule_selects_every_recent_completed_run():
+    paths = []
+    rows = [{"id": 9, "status": "completed"}, {"id": 8, "status": "in_progress"},
+            {"id": 7, "status": "completed"}]
+
+    def read(path):
+        paths.append(path)
+        return {"total_count": 3, "workflow_runs": rows}
+
+    assert dl.recent_runs(read, NOW) == [7, 9]
+    assert "/wow-v17-claude-engineering-worker.yml/runs?" in paths[0]
+    assert "branch=main&event=workflow_dispatch" in paths[0]
+    assert "created=%3E%3D2026-12-21T14%3A00%3A00Z" in paths[0]
+
+
+@pytest.mark.parametrize("page", [
+    None, {}, {"total_count": 2, "workflow_runs": [{"id": 1, "status": "completed"}]},
+    {"total_count": 1, "workflow_runs": [{"id": "1", "status": "completed"}]},
+])
+def test_incomplete_run_inventory_is_held(page):
+    with pytest.raises(dl.DeliveryError, match="DELIVERY_RUN_INVENTORY_INVALID"):
+        dl.recent_runs(lambda path: page, NOW)
+
+
+@pytest.mark.parametrize("run_id,expected", [("", "run_ids=[7, 9]\n"), ("12", "run_ids=[12]\n")])
+def test_select_prints_one_output_line(monkeypatch, capsys, run_id, expected):
+    monkeypatch.setenv("WORKER_RUN_ID", run_id)
+    monkeypatch.setattr(dl, "recent_runs", lambda read, now: [7, 9])
+    assert dl.main(["select"]) == 0
+    assert capsys.readouterr().out == expected
+
+
+def test_select_failure_never_reaches_the_job_output(monkeypatch, capsys):
+    monkeypatch.setenv("WORKER_RUN_ID", "")
+    monkeypatch.setattr(dl, "_gh", lambda path: {})
+    assert dl.main(["select"]) == 1
+    seen = capsys.readouterr()
+    assert seen.out == "" and "DELIVERY_RUN_INVENTORY_INVALID" in seen.err
 
 
 @pytest.mark.parametrize("name", ["SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SERVICE_KEY"])
@@ -176,7 +221,7 @@ def test_either_service_key_name_is_accepted(monkeypatch, name):
     monkeypatch.setenv("WORKER_RUN_ID", str(RUN))
     seen = []
     monkeypatch.setattr(dl, "record_run", lambda read, run, url, key: seen.append(key) or "OK")
-    assert dl.main() == 0 and seen == ["k"]
+    assert dl.main([]) == 0 and seen == ["k"]
 
 
 def test_missing_credential_is_typed(store):
@@ -206,10 +251,17 @@ def test_workflow_is_agent_free_read_only_and_main_only():
     flow = yaml.load(source, Loader=yaml.BaseLoader)
     assert flow["permissions"] == {"actions": "read", "contents": "read", "issues": "read"}
     assert flow["on"]["workflow_run"]["workflows"] == ["wow-v17-claude-engineering-worker"]
-    job, = flow["jobs"].values()
-    assert "github.ref == 'refs/heads/main'" in job["if"]
-    assert [s.get("uses") for s in job["steps"]] == ["actions/checkout@v6", None]
-    assert job["steps"][0]["with"] == {"ref": "${{ github.sha }}", "persist-credentials": "false"}
+    # Automatic workers start through GITHUB_TOKEN, so workflow_run never fires.
+    assert flow["on"]["schedule"]
+    select, record = flow["jobs"]["select-runs"], flow["jobs"]["record-delivery"]
+    assert "github.ref == 'refs/heads/main'" in select["if"]
+    assert record["needs"] == "select-runs"
+    assert record["if"] == "needs.select-runs.outputs.run_ids != '[]'"
+    assert record["strategy"]["fail-fast"] == "false"
+    for job in (select, record):
+        assert [s.get("uses") for s in job["steps"]] == ["actions/checkout@v6", None]
+        assert job["steps"][0]["with"] == {"ref": "${{ github.sha }}", "persist-credentials": "false"}
+        # Event values reach the shell only through env, never interpolated.
+        assert "${{" not in job["steps"][1]["run"]
+    assert "secrets." not in json.dumps(select)
     assert "ANTHROPIC" not in source and "CLAUDE_CODE" not in source
-    # Event values reach the shell only through env, never interpolated.
-    assert "${{" not in job["steps"][1]["run"]
