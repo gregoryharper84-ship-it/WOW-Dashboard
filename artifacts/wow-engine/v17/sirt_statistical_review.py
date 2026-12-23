@@ -22,12 +22,12 @@ ECE_BIN_COUNT = 10
 WILSON_Z_95_ONE_SIDED = 1.6448536269514722
 
 _REQUIRED = (
-    "prediction_id", "event_id", "sport", "league", "participant", "opponent",
+    "prediction_id", "event_id", "official_event_id", "sport", "league", "participant", "opponent",
     "market_family", "market_identity", "period", "selection_side",
     "line_or_threshold", "settlement_identity", "model_family", "model_version",
     "artifact_sha256", "calibrator_sha256", "dataset_sha256", "source_manifest_sha256",
     "prediction_timestamp", "model_timestamp", "feature_as_of", "event_start_time",
-    "settled_at", "outcome", "calibrated_probability", "calibrated_lower_bound",
+    "event_end_time", "settled_at", "outcome", "calibrated_probability", "calibrated_lower_bound",
     "prediction_receipt_ref", "settlement_source_ref",
 )
 
@@ -160,7 +160,7 @@ def evaluate_statistical_evidence(
             continue
 
         prediction_id = str(row["prediction_id"]).strip()
-        event_id = str(row["event_id"]).strip()
+        event_id = str(row["official_event_id"]).strip()
         if prediction_id in seen_predictions:
             blockers.append(f"DUPLICATE_PREDICTION_ID:{prediction_id}")
         seen_predictions.add(prediction_id)
@@ -188,14 +188,17 @@ def evaluate_statistical_evidence(
         model_time = _aware_time(row["model_timestamp"])
         feature_time = _aware_time(row["feature_as_of"])
         event_time = _aware_time(row["event_start_time"])
+        event_end_time = _aware_time(row["event_end_time"])
         settled_time = _aware_time(row["settled_at"])
-        if None in (prediction_time, model_time, feature_time, event_time, settled_time):
+        if None in (prediction_time, model_time, feature_time, event_time, event_end_time, settled_time):
             blockers.append(f"INVALID_OR_NAIVE_TIMESTAMP:{event_id}")
             continue
         if prediction_time >= event_time or model_time >= event_time or feature_time >= event_time:
             blockers.append(f"PREGAME_TEMPORAL_LEAKAGE:{event_id}")
-        if settled_time < event_time:
-            blockers.append(f"SETTLEMENT_PRECEDES_EVENT:{event_id}")
+        if event_end_time < event_time:
+            blockers.append(f"EVENT_END_PRECEDES_START:{event_id}")
+        if settled_time < event_end_time:
+            blockers.append(f"SETTLEMENT_PRECEDES_EVENT_END:{event_id}")
 
         outcome = row["outcome"]
         if isinstance(outcome, bool):
