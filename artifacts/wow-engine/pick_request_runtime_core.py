@@ -217,6 +217,27 @@ class PickRequestBatch(BaseModel):
     rows: list[PickRequestRow] = Field(min_length=1, max_length=50)
 
 
+def _market_quotes_for_scoring(row: PickRequestRow) -> dict[str, Any]:
+    """Keep Kalshi contract prices out of the independent fitted probability path.
+
+    Kalshi YES/NO bids and asks are binary-contract economics, not matching
+    sportsbook MORE/LESS market priors. They must be joined only after a
+    governed WOW V17 probability receipt exists.
+    """
+    provider = " ".join(
+        str(row.platform or "").strip().upper().replace("-", " ").split()
+    )
+    if provider == "KALSHI":
+        return {}
+
+    quotes: dict[str, Any] = {}
+    if row.market_side_a is not None:
+        quotes["market_side_a"] = row.market_side_a
+    if row.market_side_b is not None:
+        quotes["market_side_b"] = row.market_side_b
+    return quotes
+
+
 def _parse_aware(value: str, field: str) -> datetime:
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -1516,10 +1537,7 @@ def install_pick_request_routes(
                 # Platform identifies which reviewed server rule to hydrate;
                 # it never supplies settlement semantics itself.
                 request_payload["settlement_provider"] = row.platform
-            if row.market_side_a is not None:
-                request_payload["market_side_a"] = row.market_side_a
-            if row.market_side_b is not None:
-                request_payload["market_side_b"] = row.market_side_b
+            request_payload.update(_market_quotes_for_scoring(row))
 
             try:
                 score_req = market_api.ScorePropRequest(**request_payload)
