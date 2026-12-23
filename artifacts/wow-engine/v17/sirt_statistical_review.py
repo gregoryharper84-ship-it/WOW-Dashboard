@@ -22,7 +22,7 @@ ECE_BIN_COUNT = 10
 WILSON_Z_95_ONE_SIDED = 1.6448536269514722
 
 _REQUIRED = (
-    "prediction_id", "event_id", "official_event_id", "sport", "league", "participant", "opponent",
+    "prediction_id", "official_event_id", "sport", "league", "participant", "opponent",
     "market_family", "market_identity", "period", "selection_side",
     "line_or_threshold", "settlement_identity", "model_family", "model_version",
     "artifact_sha256", "calibrator_sha256", "dataset_sha256", "source_manifest_sha256",
@@ -173,7 +173,6 @@ def evaluate_statistical_evidence(
             row["period"], row["settlement_identity"], row["model_family"],
             row["model_version"], row["artifact_sha256"],
             row["calibrator_sha256"], row["dataset_sha256"],
-            row["source_manifest_sha256"],
         )
         if cohort_identity is None:
             cohort_identity = identity
@@ -253,7 +252,6 @@ def evaluate_statistical_evidence(
             "artifact_sha256": cohort_identity[8],
             "calibrator_sha256": cohort_identity[9],
             "dataset_sha256": cohort_identity[10],
-            "source_manifest_sha256": cohort_identity[11],
         },
         "evidence_refs": {
             "source_review": source_review_ref,
