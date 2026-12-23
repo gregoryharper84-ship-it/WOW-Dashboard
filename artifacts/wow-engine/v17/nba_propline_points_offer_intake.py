@@ -345,16 +345,15 @@ def _already_frozen(
     db: Any, event_id: str, player: str, line: float, *,
     book: str, team: str, person_id: str, lineup_status: str,
     lineup_fetched_at: datetime | None, lineup_since: datetime | None,
-) -> bool:
-    """Deduplicate normally, but allow one newer, source-confirmed successor.
+) -> dict[str, Any] | None:
+    """Recover a previously committed snapshot receipt, or permit a confirmed successor.
 
-    A provisional snapshot must not permanently suppress the exact same
-    offer when the starter is subsequently confirmed. Never edit or clear
-    the old row; require the same offer and participant, a strictly newer
-    retrieval and status transition, and leave all unrelated holds intact.
+    Never rewrite an existing immutable row. A valid existing row is read and
+    verified in place; a provisional row can be superseded only by a strictly
+    newer confirmed lineup snapshot under the existing transition rules.
     """
     result = (db.table(SNAPSHOT_TABLE)
-              .select("source_snapshot_id,captured_at,role_status,blockers,opportunity_ledger,hydration_status,can_execute")
+              .select("*")
               .eq("event_id", event_id).eq("stat_type", STAT_TYPE)
               .eq("player", player).eq("line", line)
               .order("captured_at", desc=True).limit(2).execute())
@@ -362,20 +361,23 @@ def _already_frozen(
     if not isinstance(rows, list):
         raise _Hold("SNAPSHOT_DEDUP_READBACK_INVALID")
     if not rows:
-        return False
-    if lineup_status not in {"confirmed", "official"}:
-        return True
-    prior = rows[0]
-    if not isinstance(prior, Mapping):
-        return True
-    prior_at = _utc(prior.get("captured_at"))
-    # Same-time competitors, malformed rows and other holds fail closed.
+        return None
     if len(rows) > 1 and (
         not isinstance(rows[1], Mapping) or
         _utc(rows[1].get("captured_at")) is None or
-        _utc(rows[1].get("captured_at")) == prior_at
+        _utc(rows[1].get("captured_at")) == _utc(rows[0].get("captured_at"))
     ):
-        return True
+        prior = rows[0] if isinstance(rows[0], Mapping) else {}
+        return {"status": "READBACK_MISMATCH", "source_snapshot_id": prior.get("source_snapshot_id"),
+                "event_id": event_id, "player": player, "line": line,
+                "snapshot_blockers": list(prior.get("blockers") or []),
+                "lineup_status": lineup_status, "availability_basis": None,
+                "fingerprint": None}
+    prior = rows[0]
+    if not isinstance(prior, Mapping):
+        return {"status": "READBACK_MISMATCH", "event_id": event_id, "player": player, "line": line,
+                "snapshot_blockers": ["SNAPSHOT_ROW_INVALID"], "lineup_status": lineup_status,
+                "availability_basis": None, "fingerprint": None}
     role = prior.get("role_status")
     role = role if isinstance(role, Mapping) else {}
     availability = role.get("availability")
@@ -384,6 +386,7 @@ def _already_frozen(
     ledger = ledger if isinstance(ledger, Mapping) else {}
     quote = ledger.get("quoted_offer")
     quote = quote if isinstance(quote, Mapping) else {}
+    prior_at = _utc(prior.get("captured_at"))
     previous_lineup_at = _utc(availability.get("captured_at"))
     previous_since = _utc(availability.get("lineup_since"))
     can_refresh = (
@@ -407,8 +410,47 @@ def _already_frozen(
         and previous_lineup_at <= prior_at < lineup_fetched_at
         and previous_lineup_at < lineup_since <= lineup_fetched_at
         and (previous_since is None or previous_since < lineup_since)
+        and lineup_status in {"confirmed", "official"}
     )
-    return not can_refresh
+    if can_refresh:
+        return None
+
+    blockers = list(prior.get("blockers") or [])
+    integrity_ok = (
+        prior.get("event_id") == event_id
+        and prior.get("player") == player
+        and prior.get("stat_type") == STAT_TYPE
+        and _count(prior.get("line")) == line
+        and prior.get("hydration_status") == "PASS"
+        and prior.get("can_execute") is False
+        and role.get("player_id") == person_id
+        and str(role.get("team") or "").upper() == team.upper()
+        and isinstance(prior.get("game_log"), list) and len(prior["game_log"]) >= MIN_PRIOR_GAMES
+        and isinstance(prior.get("box_score_log"), list) and len(prior["box_score_log"]) >= MIN_PRIOR_GAMES
+        and isinstance(prior.get("source_timestamps"), Mapping)
+        and prior.get("evidence_version") == INTAKE_VERSION
+        and ledger.get("status") == "READY"
+        and quote.get("provider") == "PROPLINE"
+        and quote.get("book") == book
+        and quote.get("market_key") == MARKET_KEY
+        and quote.get("side") == "OVER"
+        and _count(quote.get("line")) == line
+        and isinstance(quote.get("over"), Mapping)
+        and isinstance(quote.get("under"), Mapping)
+    )
+    fingerprint = sha256(json.dumps(prior, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest() if integrity_ok else None
+    return {
+        "status": "READBACK_VERIFIED" if integrity_ok else "READBACK_MISMATCH",
+        "source_snapshot_id": prior.get("source_snapshot_id"),
+        "fingerprint": fingerprint,
+        "event_id": event_id,
+        "player": player,
+        "line": line,
+        "lineup_status": lineup_status,
+        "availability_basis": availability.get("basis"),
+        "snapshot_blockers": blockers,
+        "prior_games": len(prior.get("game_log") or []) if isinstance(prior.get("game_log"), list) else 0,
+    }
 
 
 def _price(outcome: Mapping[str, Any]) -> dict[str, Any]:
@@ -621,14 +663,24 @@ def capture_nba_points_offer(
                     break
                 try:
                     team, player, person_id = _lineup_player(game, offer)
-                    if _already_frozen(
+                    existing_capture = _already_frozen(
                         db, f"NBA:{game['source_game_id']}", offer["player"], float(offer["line"]),
                         book=offer["book"], team=str(team.get("team_abbr") or ""),
                         person_id=person_id, lineup_status=str(player.get("status") or "").strip().lower(),
                         lineup_fetched_at=_utc(lineup_receipt["fetched_at"]),
                         lineup_since=_utc(player.get("since")),
-                    ):
-                        continue
+                    )
+                    if existing_capture is not None:
+                        game_outcome.update(status=existing_capture["status"], reason="EXISTING_SNAPSHOT_RECOVERED")
+                        if "capture" not in out or existing_capture["status"] == "READBACK_VERIFIED":
+                            out["capture"] = existing_capture
+                        selected_confirmed = (
+                            existing_capture["status"] == "READBACK_VERIFIED"
+                            and existing_capture.get("lineup_status") == "confirmed"
+                            and existing_capture.get("availability_basis") == "CONFIRMED_STARTER"
+                            and existing_capture.get("snapshot_blockers") == []
+                        )
+                        break
                     game_log_calls += 1
                     payload, games_receipt = _get_json(
                         GAMES_URL.format(player=quote(offer["player"], safe="")), {"limit": GAME_LOG_LIMIT},
