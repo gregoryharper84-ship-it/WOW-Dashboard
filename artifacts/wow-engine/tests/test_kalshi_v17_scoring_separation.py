@@ -173,3 +173,19 @@ def test_kalshi_snapshot_fails_closed_without_contract_identity():
     row = _snapshot_row(None)
     with pytest.raises(ValueError, match="KALSHI_CONTRACT_IDENTITY_REQUIRED"):
         _snapshot_payload(row, _normalized_snapshot_fields())
+
+
+def test_kalshi_contract_rejects_invalid_underlying_count():
+    row = _row("Kalshi")
+    row.kalshi_contract_identity = _kalshi_identity(underlying_count=0)
+    with pytest.raises(ValueError, match="KALSHI_UNDERLYING_COUNT_INVALID"):
+        _kalshi_contract_snapshot(row)
+
+
+def test_kalshi_contract_rejects_future_source_capture():
+    row = _row("Kalshi")
+    row.kalshi_contract_identity = _kalshi_identity(
+        source_captured_at="2030-01-01T00:00:00Z"
+    )
+    with pytest.raises(ValueError, match="KALSHI_CONTRACT_CAPTURE_IN_FUTURE"):
+        _kalshi_contract_snapshot(row)
