@@ -532,7 +532,7 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
     snapshot_id, fingerprint, snapshot = _snapshot_payload(row, normalized)
     db.table(SNAPSHOT_TABLE).upsert(snapshot, on_conflict="source_snapshot_id").execute()
     back = (db.table(SNAPSHOT_TABLE)
-            .select("source_snapshot_id,event_id,event_start_time,player,stat_type,line,captured_at,blockers,opportunity_ledger,role_status,hydration_status,can_execute")
+            .select("*")
             .eq("source_snapshot_id", snapshot_id).limit(1).execute())
     rows = getattr(back, "data", None) or []
     stored = rows[0] if rows and isinstance(rows[0], Mapping) else {}
@@ -557,9 +557,13 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
         and isinstance(stored_offer, Mapping) and stored_offer.get("book") == offer["book"]
         and stored_offer.get("side") == "OVER" and stored_offer.get("market_last_update") == offer["market_last_update"]
     )
+    verified_fingerprint = (
+        sha256(json.dumps(stored, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+        if matches else None
+    )
     return {
         "status": "READBACK_VERIFIED" if matches else "READBACK_MISMATCH",
-        "source_snapshot_id": snapshot_id, "fingerprint": fingerprint,
+        "source_snapshot_id": snapshot_id, "fingerprint": verified_fingerprint,
         "event_id": canonical_event_id, "propline_event_id": event_id, "tip": tip.isoformat(),
         "player": offer["player"], "nba_person_id": person_id, "team": team_abbr, "opponent": opponent,
         "book": offer["book"], "side": "OVER", "line": offer["line"],
