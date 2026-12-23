@@ -15,6 +15,7 @@ from hashlib import sha256
 import logging
 import math
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from time import perf_counter
 from typing import Any, Optional
@@ -235,19 +236,58 @@ def _parse_kalshi_integer_threshold(value: Any) -> Optional[tuple[str, int]]:
     return None
 
 
+def _split_kalshi_named_threshold(value: Any) -> tuple[Optional[str], str]:
+    """Split Kalshi's live ``Player Name: 25+`` wording into name and threshold."""
+    text = str(value or "").strip()
+    name, separator, threshold = text.rpartition(":")
+    if not separator:
+        return None, text
+    return name.strip(), threshold.strip()
+
+
+def _kalshi_player_key(value: Any) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(text.casefold().split())
+
+
 def _kalshi_contract_alignment_lane(
     provider_set: set[str],
     evidence: dict[str, Any],
     *,
     line: Any,
     direction: str,
+    player: Any = None,
 ) -> dict[str, Any]:
     """Map explicit Kalshi YES/NO wording to the exact integer-stat model line."""
     if "KALSHI" not in provider_set:
         return {"status": "NOT_APPLICABLE", "can_execute": False}
     identity = evidence.get("kalshi_contract_identity") or {}
-    yes_bound = _parse_kalshi_integer_threshold(identity.get("yes_sub_title"))
-    no_bound = _parse_kalshi_integer_threshold(identity.get("no_sub_title"))
+    yes_text = str(identity.get("yes_sub_title") or "").strip()
+    no_text = str(identity.get("no_sub_title") or "").strip()
+    contract_player, yes_threshold = _split_kalshi_named_threshold(yes_text)
+    if contract_player is not None and yes_text == no_text:
+        # Live player contracts repeat the YES proposition in both subtitles, so
+        # NO is its binary complement rather than separately worded.
+        if _kalshi_player_key(contract_player) != _kalshi_player_key(player):
+            return {
+                "status": "HOLD",
+                "blocker": "KALSHI_CONTRACT_PLAYER_MISMATCH",
+                "ticker": identity.get("ticker"),
+                "source_hash": identity.get("source_hash"),
+                "can_execute": False,
+            }
+        yes_bound = _parse_kalshi_integer_threshold(yes_threshold)
+        no_bound = None
+        if yes_bound is not None:
+            no_bound = (
+                ("MAX", yes_bound[1] - 1)
+                if yes_bound[0] == "MIN"
+                else ("MIN", yes_bound[1] + 1)
+            )
+    else:
+        yes_bound = _parse_kalshi_integer_threshold(yes_text)
+        no_bound = _parse_kalshi_integer_threshold(no_text)
     if yes_bound is None or no_bound is None:
         return {
             "status": "HOLD",
@@ -280,7 +320,13 @@ def _kalshi_contract_alignment_lane(
         expected_bound = ("MAX", math.ceil(exact_line) - 1)
     else:
         expected_bound = None
-    if mapped_direction != str(direction or "").strip().upper() or yes_bound != expected_bound:
+    if expected_bound is not None and yes_bound == expected_bound:
+        contract_side = "YES"
+    elif expected_bound is not None and no_bound == expected_bound:
+        contract_side = "NO"
+    else:
+        contract_side = None
+    if contract_side is None:
         return {
             "status": "HOLD",
             "blocker": "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH",
@@ -297,6 +343,7 @@ def _kalshi_contract_alignment_lane(
         "ticker": identity.get("ticker"),
         "source_hash": identity.get("source_hash"),
         "mapped_direction": mapped_direction,
+        "contract_side": contract_side,
         "mapped_yes_threshold": yes_bound[1],
         "requested_direction": str(direction or "").strip().upper(),
         "requested_line": str(line),
@@ -1036,7 +1083,8 @@ def score_prop(
         scoring_market_a = None if "KALSHI" in provider_set else raw_market_a
         scoring_market_b = None if "KALSHI" in provider_set else raw_market_b
         contract_alignment_lane = _kalshi_contract_alignment_lane(
-            provider_set, evidence, line=req.line, direction=req.direction
+            provider_set, evidence, line=req.line, direction=req.direction,
+            player=req.player,
         )
         if len(provider_set) > 1:
             settlement_resolution = SettlementRuleResolution(

@@ -694,3 +694,44 @@ def test_kalshi_contract_alignment_holds_on_unsupported_wording():
     )
     assert lane["status"] == "HOLD"
     assert lane["blocker"] == "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"
+
+
+def _live_kalshi_evidence(**overrides):
+    # Wording returned by live GET /markets on 2026-12-23: both subtitles repeat
+    # the YES proposition (139/139 sampled NFL player-yardage contracts).
+    return {"kalshi_contract_identity": {
+        **_kalshi_snapshot_identity(),
+        "ticker": "KXNFLPASSYDS-26DEC24HOUPHI-HOUCSTROUD7-250",
+        "yes_sub_title": "C.J. Stroud: 250+",
+        "no_sub_title": "C.J. Stroud: 250+",
+        **overrides,
+    }}
+
+
+@pytest.mark.parametrize("direction,side", [("MORE", "YES"), ("LESS", "NO")])
+def test_live_kalshi_wording_maps_both_directions_to_contract_side(direction, side):
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, _live_kalshi_evidence(), line=249.5, direction=direction, player="C.J. Stroud"
+    )
+    assert lane["status"] == "PASS"
+    assert lane["contract_side"] == side
+    assert lane["mapped_yes_threshold"] == 250
+    assert lane["can_execute"] is False
+
+
+@pytest.mark.parametrize(
+    "line,player,overrides,blocker",
+    [
+        (246.5, "C.J. Stroud", {}, "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH"),
+        (249.5, "Davis Mills", {}, "KALSHI_CONTRACT_PLAYER_MISMATCH"),
+        (249.5, None, {}, "KALSHI_CONTRACT_PLAYER_MISMATCH"),
+        (249.5, "C.J. Stroud", {"no_sub_title": "C.J. Stroud: 225+"}, "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"),
+        (249.5, "C.J. Stroud", {"yes_sub_title": "C.J. Stroud: most", "no_sub_title": "C.J. Stroud: most"}, "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED"),
+    ],
+)
+def test_live_kalshi_wording_holds_on_any_mismatch(line, player, overrides, blocker):
+    lane = api_prod_market._kalshi_contract_alignment_lane(
+        {"KALSHI"}, _live_kalshi_evidence(**overrides), line=line, direction="MORE", player=player
+    )
+    assert lane["status"] == "HOLD"
+    assert lane["blocker"] == blocker
