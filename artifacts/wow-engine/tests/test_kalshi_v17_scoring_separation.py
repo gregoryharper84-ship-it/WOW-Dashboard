@@ -1,3 +1,4 @@
+import pytest
 from types import SimpleNamespace
 
 from pick_request_runtime_core import (
