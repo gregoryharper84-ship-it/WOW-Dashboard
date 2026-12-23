@@ -1,4 +1,6 @@
-from pick_request_runtime_core import (\n    KalshiContractIdentity,\n    PickRequestRow,\n    _kalshi_contract_snapshot,\n    _market_quotes_for_scoring,\n)
+from types import SimpleNamespace
+
+from pick_request_runtime_core import (\n    KalshiContractIdentity,\n    PickRequestRow,\n    _kalshi_contract_snapshot,\n    _market_quotes_for_scoring,\n    _snapshot_payload,\n)
 
 
 def _row(platform, market_side_a=None, market_side_b=None):
@@ -111,3 +113,63 @@ def test_kalshi_identity_source_hash_changes_when_rules_change():
         rules_primary="A materially different settlement rule."
     )
     assert _kalshi_contract_snapshot(row_a)["source_hash"] != _kalshi_contract_snapshot(row_b)["source_hash"]
+
+
+def _snapshot_row(identity):
+    evidence = SimpleNamespace(
+        game_log=[10.0] * 10,
+        box_score_log=[{} for _ in range(10)],
+        role_status={"status": "starter"},
+        role_timestamp="2026-12-22T19:00:00Z",
+        opportunity_ledger={"attempts": 4},
+        source_timestamps={"stats": "2026-12-22T19:00:00Z"},
+        evidence_version="PROP_EVIDENCE_V1",
+        rate_provenance="official-box-scores",
+        opponent_context=None,
+    )
+    return PickRequestRow.model_construct(
+        platform="Kalshi",
+        line=2.5,
+        evidence=evidence,
+        kalshi_contract_identity=identity,
+    )
+
+
+def _normalized_snapshot_fields():
+    return {
+        "event_id": "NBA-DAL-GSW-2026-12-22",
+        "event_start_time": "2026-12-22T20:30:00Z",
+        "sport": "NBA",
+        "player": "Brandin Podziemski",
+        "stat_type": "THREES",
+        "captured_at": "2026-12-22T19:00:00+00:00",
+        "role_timestamp": "2026-12-22T19:00:00+00:00",
+        "source_timestamps": {"stats": "2026-12-22T19:00:00+00:00"},
+    }
+
+
+def test_exact_kalshi_contract_rules_are_bound_to_immutable_snapshot():
+    row = _snapshot_row(_kalshi_identity())
+    snapshot_id, fingerprint, persisted = _snapshot_payload(
+        row, _normalized_snapshot_fields()
+    )
+    assert persisted["source_snapshot_id"] == snapshot_id
+    assert persisted["kalshi_contract_identity"]["ticker"] == row.kalshi_contract_identity.ticker
+    assert persisted["kalshi_contract_identity"]["source_hash"]
+    assert persisted["kalshi_contract_identity"]["can_execute"] is False
+
+    changed = _snapshot_row(_kalshi_identity(
+        rules_primary="A changed official settlement rule."
+    ))
+    changed_id, changed_fingerprint, changed_payload = _snapshot_payload(
+        changed, _normalized_snapshot_fields()
+    )
+    assert changed_id != snapshot_id
+    assert changed_fingerprint != fingerprint
+    assert changed_payload["kalshi_contract_identity"]["source_hash"] != persisted["kalshi_contract_identity"]["source_hash"]
+
+
+def test_kalshi_snapshot_fails_closed_without_contract_identity():
+    row = _snapshot_row(None)
+    with pytest.raises(ValueError, match="KALSHI_CONTRACT_IDENTITY_REQUIRED"):
+        _snapshot_payload(row, _normalized_snapshot_fields())
