@@ -203,14 +203,20 @@ def _validate_evidence(row: Any, canonical_stat: str) -> dict[str, Any]:
         verified_event_id = str(role_status.get("verified_canonical_event_id") or role_status.get("canonical_event_id") or "").strip()
         if not verified_event_id or verified_event_id != str(normalized.get("event_id") or "").strip():
             raise ValueError("PROPSMADNESS_CANONICAL_EVENT_IDENTITY_UNVERIFIED")
-        canonical_player_id = str(role_status.get("canonical_player_id") or "").strip()
+        canonical_player_id = str(role_status.get("canonical_player_id") or role_status.get("nflverse_player_id") or role_status.get("player_id") or "").strip()
         if not canonical_player_id:
             raise ValueError("PROPSMADNESS_CANONICAL_PLAYER_IDENTITY_UNVERIFIED")
-        role_evidence = dict(role_status)
-        role_evidence.update(opportunity)
-        role_evidence["status"] = role_status.get("propsmadness_stability_status")
-        role_evidence["window"] = str(evidence.evidence_version or "")
-        role_evidence["games"] = evidence.box_score_log
+        role_evidence = envelope.get("role_evidence")
+        if not isinstance(role_evidence, dict):
+            raise ValueError("PROPSMADNESS_ROLE_EVIDENCE_REQUIRED")
+        role_evidence = dict(role_evidence)
+        if role_evidence.get("captured_at_utc") != row.source_capture_timestamp:
+            raise ValueError("PROPSMADNESS_ROLE_CAPTURE_TIMESTAMP_MISMATCH")
+        if not isinstance(role_evidence.get("games"), list) or len(role_evidence["games"]) < 3:
+            raise ValueError("PROPSMADNESS_ROLE_GAME_LOG_INSUFFICIENT")
+        if len(role_evidence["games"]) != len(evidence.box_score_log):
+            raise ValueError("PROPSMADNESS_ROLE_GAME_LOG_COUNT_MISMATCH")
+        role_evidence["window"] = str(role_evidence.get("window") or evidence.evidence_version or "")
         candidate = {
             "event": {
                 "sport": str(row.sport).strip().upper(),
