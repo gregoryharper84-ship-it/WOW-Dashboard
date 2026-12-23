@@ -367,3 +367,66 @@ def test_market_evidence_fetches_exact_ticker_orderbook_and_derives_quote():
     assert quote.status == "PASS"
     assert quote.best_ask == Decimal("0.45")
     assert quote.ask_size == Decimal("7")
+
+
+@pytest.mark.parametrize(
+    ("status", "page_size", "max_pages", "expected_code"),
+    [
+        ("paused", 200, 20, "KALSHI_MARKET_STATUS_INVALID"),
+        ("open", True, 20, "KALSHI_PAGE_SIZE_INVALID"),
+        ("open", 1001, 20, "KALSHI_PAGE_SIZE_INVALID"),
+        ("open", 200, True, "KALSHI_PAGE_BOUND_INVALID"),
+        ("open", 200, 101, "KALSHI_PAGE_BOUND_INVALID"),
+    ],
+)
+def test_discovery_rejects_invalid_status_and_pagination_bounds(
+    status, page_size, max_pages, expected_code
+):
+    with pytest.raises(KalshiSportsDiscoveryError) as exc:
+        KalshiSportsMarketDiscovery(lambda url, params: {}).discover_series(
+            "KXNBA3PT", status=status, page_size=page_size, max_pages=max_pages
+        )
+    assert exc.value.code == expected_code
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_code"),
+    [
+        (None, "KALSHI_MARKET_LIST_PAYLOAD_INVALID"),
+        ({}, "KALSHI_MARKET_LIST_PAYLOAD_INVALID"),
+        ({"markets": "not-an-array"}, "KALSHI_MARKET_LIST_PAYLOAD_INVALID"),
+        ({"markets": [None]}, "KALSHI_MARKET_ROW_INVALID"),
+    ],
+)
+def test_discovery_rejects_malformed_market_list_payloads(payload, expected_code):
+    with pytest.raises(KalshiSportsDiscoveryError) as exc:
+        KalshiSportsMarketDiscovery(lambda url, params: payload).discover_series(
+            "KXNBA3PT"
+        )
+    assert exc.value.code == expected_code
+
+
+@pytest.mark.parametrize(
+    ("method", "payload", "expected_code"),
+    [
+        ("get_series", {}, "KALSHI_SERIES_PAYLOAD_INVALID"),
+        (
+            "get_series",
+            {"series": {"ticker": "KXNBAPTS"}},
+            "KALSHI_SERIES_IDENTITY_MISMATCH",
+        ),
+        ("get_event", {}, "KALSHI_EVENT_PAYLOAD_INVALID"),
+        (
+            "get_event",
+            {"event": {"event_ticker": "KXNBA3PT-WRONG"}},
+            "KALSHI_EVENT_IDENTITY_MISMATCH",
+        ),
+    ],
+)
+def test_exact_series_and_event_lookups_fail_closed(method, payload, expected_code):
+    discovery = KalshiSportsMarketDiscovery(lambda url, params: payload)
+    with pytest.raises(KalshiSportsDiscoveryError) as exc:
+        getattr(discovery, method)(
+            "KXNBA3PT" if method == "get_series" else "KXNBA3PT-26DEC22DALGSW"
+        )
+    assert exc.value.code == expected_code
