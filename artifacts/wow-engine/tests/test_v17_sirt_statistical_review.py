@@ -4,7 +4,6 @@ from v17.sirt_statistical_review import evaluate_statistical_evidence
 def make_row(i, **overrides):
     row = {
         "prediction_id": f"pred-{i}",
-        "event_id": f"candidate-event-{i}",
         "official_event_id": f"NCAAB:event-{i}",
         "sport": "NCAAB",
         "league": "NCAA",
@@ -163,3 +162,11 @@ def test_different_settlement_contracts_cannot_share_a_cohort():
         make_row(2, settlement_identity="REGULATION_ONLY"),
     ])
     assert "MIXED_MODEL_COHORT:NCAAB:event-2" in result["blockers"]
+
+
+def test_event_source_manifest_hashes_are_row_scoped_not_cohort_identity():
+    result = evaluate([
+        make_row(1, source_manifest_sha256="e" * 64),
+        make_row(2, source_manifest_sha256="f" * 64),
+    ])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED"
