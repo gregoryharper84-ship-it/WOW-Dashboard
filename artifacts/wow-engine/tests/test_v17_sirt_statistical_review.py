@@ -4,7 +4,8 @@ from v17.sirt_statistical_review import evaluate_statistical_evidence
 def make_row(i, **overrides):
     row = {
         "prediction_id": f"pred-{i}",
-        "event_id": f"NCAAB:event-{i}",
+        "event_id": f"candidate-event-{i}",
+        "official_event_id": f"NCAAB:event-{i}",
         "sport": "NCAAB",
         "league": "NCAA",
         "participant": f"home-{i}",
@@ -25,6 +26,7 @@ def make_row(i, **overrides):
         "model_timestamp": "2026-11-01T10:00:00Z",
         "feature_as_of": "2026-11-01T09:00:00Z",
         "event_start_time": "2026-11-01T12:00:00Z",
+        "event_end_time": "2026-11-01T14:00:00Z",
         "settled_at": "2026-11-01T15:00:00Z",
         "outcome": i % 2,
         "calibrated_probability": 0.6,
@@ -133,9 +135,9 @@ def test_zero_probability_miss_is_not_clipped_to_finite_log_loss():
     assert result["metrics"]["log_loss"] == "INF"
 
 
-def test_settlement_before_event_is_blocked():
-    result = evaluate([make_row(1, settled_at="2026-11-01T11:59:59Z")])
-    assert "SETTLEMENT_PRECEDES_EVENT:NCAAB:event-1" in result["blockers"]
+def test_settlement_before_event_end_is_blocked():
+    result = evaluate([make_row(1, settled_at="2026-11-01T13:59:59Z")])
+    assert "SETTLEMENT_PRECEDES_EVENT_END:NCAAB:event-1" in result["blockers"]
 
 
 def test_no_rows_is_blocked():
