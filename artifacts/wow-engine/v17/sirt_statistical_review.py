@@ -22,10 +22,12 @@ ECE_BIN_COUNT = 10
 WILSON_Z_95_ONE_SIDED = 1.6448536269514722
 
 _REQUIRED = (
-    "prediction_id", "event_id", "sport", "market_family", "model_family",
-    "model_version", "artifact_sha256", "calibrator_sha256", "dataset_sha256",
-    "model_timestamp", "feature_as_of", "event_start_time", "settled_at",
-    "outcome", "calibrated_probability", "calibrated_lower_bound",
+    "prediction_id", "event_id", "sport", "league", "participant", "opponent",
+    "market_family", "market_identity", "period", "selection_side",
+    "line_or_threshold", "settlement_identity", "model_family", "model_version",
+    "artifact_sha256", "calibrator_sha256", "dataset_sha256", "source_manifest_sha256",
+    "prediction_timestamp", "model_timestamp", "feature_as_of", "event_start_time",
+    "settled_at", "outcome", "calibrated_probability", "calibrated_lower_bound",
     "prediction_receipt_ref", "settlement_source_ref",
 )
 
@@ -133,7 +135,7 @@ def evaluate_statistical_evidence(
     blockers: list[str] = []
     reviewer_identity = str(reviewer_identity or "").strip()
     implementation_owner = str(implementation_owner or "").strip()
-    if not reviewer_identity or reviewer_identity == implementation_owner:
+    if not reviewer_identity or not implementation_owner or reviewer_identity == implementation_owner:
         blockers.append("SIRT_REVIEWER_INDEPENDENCE_UNPROVEN")
     for value, code in (
         (source_review_ref, "SIRT_SOURCE_REVIEW_EVIDENCE_MISSING"),
@@ -170,24 +172,26 @@ def evaluate_statistical_evidence(
             row["sport"], row["market_family"], row["model_family"],
             row["model_version"], row["artifact_sha256"],
             row["calibrator_sha256"], row["dataset_sha256"],
+            row["source_manifest_sha256"],
         )
         if cohort_identity is None:
             cohort_identity = identity
         elif identity != cohort_identity:
             blockers.append(f"MIXED_MODEL_COHORT:{event_id}")
 
-        for key in ("artifact_sha256", "calibrator_sha256", "dataset_sha256"):
+        for key in ("artifact_sha256", "calibrator_sha256", "dataset_sha256", "source_manifest_sha256"):
             if not _sha256(row[key]):
                 blockers.append(f"INVALID_{key.upper()}:{event_id}")
 
+        prediction_time = _aware_time(row["prediction_timestamp"])
         model_time = _aware_time(row["model_timestamp"])
         feature_time = _aware_time(row["feature_as_of"])
         event_time = _aware_time(row["event_start_time"])
         settled_time = _aware_time(row["settled_at"])
-        if None in (model_time, feature_time, event_time, settled_time):
+        if None in (prediction_time, model_time, feature_time, event_time, settled_time):
             blockers.append(f"INVALID_OR_NAIVE_TIMESTAMP:{event_id}")
             continue
-        if model_time >= event_time or feature_time >= event_time:
+        if prediction_time >= event_time or model_time >= event_time or feature_time >= event_time:
             blockers.append(f"PREGAME_TEMPORAL_LEAKAGE:{event_id}")
         if settled_time < event_time:
             blockers.append(f"SETTLEMENT_PRECEDES_EVENT:{event_id}")
@@ -240,6 +244,7 @@ def evaluate_statistical_evidence(
             "artifact_sha256": cohort_identity[4],
             "calibrator_sha256": cohort_identity[5],
             "dataset_sha256": cohort_identity[6],
+            "source_manifest_sha256": cohort_identity[7],
         },
         "evidence_refs": {
             "source_review": source_review_ref,
