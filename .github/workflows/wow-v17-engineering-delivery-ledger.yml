@@ -1,0 +1,55 @@
+name: wow-v17-engineering-delivery-ledger
+run-name: wow-v17-engineering-delivery-ledger worker=${{ github.event.workflow_run.id || inputs.worker_run_id }}
+
+# Copies a finished Claude worker's own delivery receipt into the existing
+# append-only wow_engineering_attempt_receipts ledger (#1021). Separate from the
+# worker so no agent shares a runner with the ledger credential, and so the
+# worker keeps the single-job shape that admission and the daily cap verify.
+on:
+  workflow_run:
+    workflows: [wow-v17-claude-engineering-worker]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      worker_run_id:
+        description: Completed Claude worker run to record (idempotent).
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  issues: read
+
+concurrency:
+  # One group per worker run: replays of a run serialize, and distinct outcomes
+  # cannot replace each other as GitHub's single pending run would.
+  group: wow-v17-engineering-delivery-ledger-${{ github.event.workflow_run.id || inputs.worker_run_id }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  record-delivery:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout protected main
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Append delivery outcome to the existing engineering ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER_RUN_ID: ${{ github.event.workflow_run.id || inputs.worker_run_id }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: PYTHONPATH=artifacts/wow-engine python3 artifacts/wow-engine/v17/engineering_delivery_ledger.py

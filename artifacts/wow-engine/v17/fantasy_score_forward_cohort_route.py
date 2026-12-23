@@ -21,7 +21,10 @@ from v17.fantasy_score_forward_cohort_runtime import (
     run_fantasy_score_forward_cohort,
 )
 from v17.fantasy_score_forward_cohort_schema_repair import install_fantasy_score_forward_schema_repair
-from v17.nba_scalar_candidate_bridge import is_nba_scalar_candidate_request, score_nba_scalar_candidate_research
+from v17.nba_scalar_candidate_persistence_bridge import (
+    is_nba_scalar_candidate_request,
+    score_nba_scalar_candidate_research,
+)
 from v17.nba_scalar_candidate_registry import install_nba_scalar_candidate_registration_route
 from v17.wnba_composite_candidate_bridge import (
     is_wnba_composite_candidate_request,

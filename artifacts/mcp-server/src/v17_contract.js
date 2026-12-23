@@ -9,6 +9,18 @@ const objectOutputSchema = {
 
 const directionSchema = { type: "string", enum: ["MORE", "LESS"] };
 
+// minLength counts characters, so "   " would pass it; the pattern requires at
+// least one non-whitespace character so a blank-vs-whitespace identity fails at
+// the host edge instead of reaching the backend ledger.
+const nonBlankString = { type: "string", minLength: 1, pattern: "\\S" };
+
+export const RECOMMENDATION_ENVELOPE_IDENTITY_FIELDS = Object.freeze([
+  "research_run_id",
+  "host_identity",
+  "model_identity",
+  "source_type",
+]);
+
 const pickRowSchema = {
   type: "object",
   additionalProperties: false,
@@ -36,6 +48,63 @@ const pickRowSchema = {
     money_lane_status: { type: "string", default: "PAYOUT_UNRESOLVED" },
     market_side_a: { type: ["object", "null"], additionalProperties: true },
     market_side_b: { type: ["object", "null"], additionalProperties: true },
+  },
+};
+
+const recommendationRowSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["row_key", "sport", "event_id", "event_start_time", "participant", "selection", "terminal_label"],
+  properties: {
+    row_key: nonBlankString,
+    sport: nonBlankString,
+    league: { type: ["string", "null"] },
+    event_id: nonBlankString,
+    event_start_time: { type: "string", format: "date-time" },
+    participant: nonBlankString,
+    opponent: { type: ["string", "null"] },
+    market_family: { type: "string", default: "OUTRIGHT_WINNER" },
+    selection: nonBlankString,
+    terminal_label: nonBlankString,
+    probability_publishable: { type: "boolean", default: false },
+    model_probability: { type: ["number", "null"], exclusiveMinimum: 0, exclusiveMaximum: 1 },
+    calibrated_probability: { type: ["number", "null"], exclusiveMinimum: 0, exclusiveMaximum: 1 },
+    calibrated_probability_lower_bound: { type: ["number", "null"], exclusiveMinimum: 0, exclusiveMaximum: 1 },
+    governed_prediction_table: { type: ["string", "null"] },
+    governed_prediction_id: { type: ["string", "null"], format: "uuid" },
+    source_snapshot_id: { type: ["string", "null"], format: "uuid" },
+    evidence_fingerprint: { type: ["string", "null"] },
+    blockers: { type: "array", items: { type: "string" }, default: [] },
+    display_payload: { type: "object", additionalProperties: true, default: {} },
+  },
+};
+
+const recommendationSettlementRowSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "recommendation_record_id",
+    "settled_at",
+    "settled_result",
+    "settlement_source",
+    "position_reference",
+    "position_structure",
+    "underlying_market_count",
+  ],
+  properties: {
+    recommendation_record_id: { type: "string", format: "uuid" },
+    settled_at: { type: "string", format: "date-time" },
+    settled_result: { type: "string", enum: ["WIN", "LOSS", "PUSH", "VOID"] },
+    official_result: { type: ["string", "null"] },
+    settlement_source: nonBlankString,
+    settlement_evidence_ref: { type: ["string", "null"] },
+    position_reference: nonBlankString,
+    position_structure: nonBlankString,
+    underlying_market_count: { type: "integer", minimum: 1 },
+    entry_cost: { type: ["number", "null"], minimum: 0 },
+    payout: { type: ["number", "null"], minimum: 0 },
+    profit_loss: { type: ["number", "null"] },
+    displayed_roi: { type: ["number", "null"] },
   },
 };
 
@@ -297,9 +366,17 @@ export const V17_TOOLS = [
     readOnly: false,
     inputSchema: {
       type: "object",
-      additionalProperties: true,
-      required: ["rows"],
-      properties: { rows: { type: "array", items: { type: "object", additionalProperties: true } } },
+      additionalProperties: false,
+      required: [...RECOMMENDATION_ENVELOPE_IDENTITY_FIELDS, "rows"],
+      properties: {
+        research_run_id: nonBlankString,
+        request_id: { type: ["string", "null"] },
+        host_identity: nonBlankString,
+        model_identity: nonBlankString,
+        source_type: nonBlankString,
+        source_conversation_ref: { type: ["string", "null"] },
+        rows: { type: "array", minItems: 1, maxItems: 50, items: recommendationRowSchema },
+      },
     },
   }),
   tool({
@@ -309,9 +386,11 @@ export const V17_TOOLS = [
     readOnly: false,
     inputSchema: {
       type: "object",
-      additionalProperties: true,
+      additionalProperties: false,
       required: ["rows"],
-      properties: { rows: { type: "array", items: { type: "object", additionalProperties: true } } },
+      properties: {
+        rows: { type: "array", minItems: 1, maxItems: 50, items: recommendationSettlementRowSchema },
+      },
     },
   }),
 ];
@@ -337,6 +416,21 @@ export const V17_OPERATIONS = Object.freeze({
 
 export const V17_TOOL_NAMES = Object.freeze(V17_TOOLS.map((entry) => entry.name));
 
+// Stage 3 owner-only scoring surface. It reuses the existing governed operation
+// map and scopes; restricted clients remain limited to the single health tool.
+export const V17_HEALTH_TOOL_NAME = "getWowV17BackendHealth";
+export const V17_HEALTH_ONLY_SCOPES = Object.freeze(["wow.runtime.read"]);
+export const V17_OWNER_SCORING_SCOPES = Object.freeze([
+  "wow.runtime.read",
+  "wow.predictions.score",
+  "wow.predictions.read",
+]);
+export const V17_OWNER_SCORING_TOOLS = Object.freeze([
+  V17_HEALTH_TOOL_NAME,
+  "scoreWowPickRequest",
+  "lookupWowV17PredictionReceipts",
+]);
+
 export function assertV17Contract() {
   const tools = new Set(V17_TOOL_NAMES);
   const ops = new Set(Object.keys(V17_OPERATIONS));
@@ -350,6 +444,17 @@ export function assertV17Contract() {
   const forbidden = /(place|submit|execute|route|approve|cancel).*(bet|wager|order)|(?:bet|wager|order).*(place|submit|execute|route|approve|cancel)/i;
   const unsafe = V17_TOOL_NAMES.filter((name) => forbidden.test(name));
   if (unsafe.length) throw new Error(`WAGER_EXECUTION_TOOL_FORBIDDEN:${unsafe.join(",")}`);
+  if (!V17_OWNER_SCORING_TOOLS.includes(V17_HEALTH_TOOL_NAME)) throw new Error("V17_OWNER_SCORING_HEALTH_MISSING");
+  const ownerScoringTools = new Set(V17_OWNER_SCORING_TOOLS);
+  if (ownerScoringTools.size !== V17_OWNER_SCORING_TOOLS.length) throw new Error("V17_OWNER_SCORING_DUPLICATE_TOOL");
+  for (const name of V17_OWNER_SCORING_TOOLS) {
+    if (!V17_TOOL_NAMES.includes(name) || !V17_OPERATIONS[name]) throw new Error(`V17_OWNER_SCORING_UNKNOWN_TOOL:${name}`);
+  }
+  const ownerScoringScopes = new Set(V17_OWNER_SCORING_TOOLS.map((name) => V17_OPERATIONS[name].scope));
+  const expectedScopes = new Set(V17_OWNER_SCORING_SCOPES);
+  if (ownerScoringScopes.size !== expectedScopes.size || [...expectedScopes].some((scope) => !ownerScoringScopes.has(scope))) {
+    throw new Error("V17_OWNER_SCORING_SCOPE_MISMATCH");
+  }
   return true;
 }
 

@@ -16,7 +16,6 @@ from typing import Any
 
 import pick_request_runtime_core as _runtime_core
 from v17.mlb_prop_evidence_control_plane import install_mlb_prop_forward_evidence_route
-from v17.nfl_prop_evidence_control_plane import install_nfl_prop_forward_evidence_route
 from v17.nba_scalar_candidate_bridge import candidate_preflight as _nba_scalar_candidate_preflight
 from v17.wnba_composite_candidate_bridge import candidate_preflight as _wnba_composite_candidate_preflight
 from v17.prop_capability_manifest import prop_capability as _prop_capability, runtime_prop_stat_aliases
@@ -62,7 +61,15 @@ def _manifest_typed_absence(sport: Any, stat_type: Any, production_route: Any) -
         "can_execute": False,
     })
     typed["capability_manifest"] = capability.as_dict()
-    return typed
+    try:
+        from v17.si_typed_absence_enrichment import enrich_typed_absence_with_si
+    except ImportError:  # pragma: no cover
+        from si_typed_absence_enrichment import enrich_typed_absence_with_si
+    return enrich_typed_absence_with_si(
+        typed,
+        sport=capability.sport,
+        stat_type=capability.stat_type,
+    )
 
 
 def research_candidate_preflight(market_api: Any, sport: Any, stat_type: Any, production_route: Any) -> dict[str, Any] | None:
@@ -131,6 +138,7 @@ def research_candidate_preflight(market_api: Any, sport: Any, stat_type: Any, pr
         "artifact_id": artifact.get("artifact_id"),
         "model_family": artifact.get("model_family"),
         "model_artifact_version": artifact.get("model_artifact_version"),
+        "specialist_version": artifact.get("specialist_version"),
         "controlling_specialist": specialist,
         "probability_publishable": False,
         "rank_eligible": False,
@@ -213,6 +221,9 @@ def _install_wnba_composite_registration_overlay() -> None:
             auth_dependency=auth_dependency,
             db_client_fn=db_client_fn,
         )
+        # Late bind to avoid the NFL evidence -> identity -> runtime -> Fantasy bridge cycle.
+        from v17.nfl_prop_evidence_control_plane import install_nfl_prop_forward_evidence_route
+
         install_nfl_prop_forward_evidence_route(
             app,
             auth_dependency=auth_dependency,

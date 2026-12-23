@@ -1,0 +1,84 @@
+{
+  "auto_parameter_adoption": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "invoked_at_utc": "2026-12-05T22:21:48.227423+00:00",
+  "kind": "WOW_MTCE_001_LEARN_001_TRACE",
+  "probability_publishable": false,
+  "receipt_sha256": "d811785afd02c01d837390539c4c5473f449e492a52670daf180c78f7c3cc0ec",
+  "source_head_sha": "b1fb20ba079f037cb7c169354eaf1631dfd1b996",
+  "trace": {
+    "candidate": {
+      "model_artifact_version": "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+      "prospective_certification_eligible": false,
+      "status": "EMPIRICAL_CANDIDATE_TRAINED",
+      "trainer_receipt_sha256": "fe9c0cee0a84cc1c4d64c649831b5ef7a63795c28a86677c921659dd52060f78"
+    },
+    "continuous_learning": {
+      "auto_parameter_adoption": false,
+      "levels_preserved": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "receipt_sha256": "9aad4e2ca591289bf532f12fcebc315af971539618f61c6bc92afd9bbb05bb16",
+      "status": "CONTINUOUS_LEARNING_WIRING_RECORDED"
+    },
+    "evaluation": {
+      "certification_replay_pass": false,
+      "challenger_runtime_receipt_sha256": "59bb9fc7cd5c3c75d77874e177376542f3eb183d52709e5f22200602cfe5704c",
+      "recommendation": "SHADOW_ONLY_NO_APPROVED_POLICY",
+      "shadow_audit": {
+        "authority": "ADVISORY_ONLY",
+        "automatic_promotion": false,
+        "brier_improvement": 0.06842499999999996,
+        "calibration_not_worse": true,
+        "can_execute": false,
+        "challenger_brier": 0.18982500000000002,
+        "challenger_calibration_error": 0.03249999999999997,
+        "challenger_id": "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+        "challenger_log_loss": 0.5710912233868111,
+        "champion_brier": 0.25825,
+        "champion_calibration_error": 0.03500000000000003,
+        "champion_log_loss": 0.7103496883250513,
+        "holdout_n": 4,
+        "log_loss_improvement": 0.13925846493824023,
+        "probability_publishable": false,
+        "row_ids_unique": true,
+        "target_key": "NBA.TEAM_EVENT.WINNER"
+      },
+      "shadow_row_count": 4,
+      "source_review_pass": false
+    },
+    "proposal": {
+      "note": "PromotionReview remains inert; source_review_pass=false and certification_replay_pass=false",
+      "review": {
+        "authority": "ADVISORY_ONLY",
+        "automatic_promotion": false,
+        "blockers": [
+          "HOLDOUT_TOO_SMALL",
+          "SOURCE_REVIEW_REQUIRED",
+          "CERTIFICATION_REPLAY_REQUIRED"
+        ],
+        "brier_improvement": 0.06842499999999996,
+        "calibration_not_worse": true,
+        "can_execute": false,
+        "challenger_brier": 0.18982500000000002,
+        "challenger_id": "NBA_TEAM_EVENT_FIXED_WINDOW_EMPIRICAL_RESEARCH_V1",
+        "challenger_log_loss": 0.5710912233868111,
+        "champion_brier": 0.25825,
+        "champion_log_loss": 0.7103496883250513,
+        "eligible_for_governed_review": false,
+        "holdout_n": 4,
+        "log_loss_improvement": 0.13925846493824023,
+        "probability_publishable": false,
+        "review_id": "25ac1bb5-8b2e-5ba1-9098-30f8a6cb9280",
+        "status": "SHADOW_OR_REVIEW_BLOCKED",
+        "target_key": "NBA.TEAM_EVENT.WINNER"
+      },
+      "status": "SHADOW_OR_REVIEW_BLOCKED"
+    }
+  }
+}

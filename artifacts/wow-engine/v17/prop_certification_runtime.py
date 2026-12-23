@@ -29,6 +29,7 @@ from v17.prop_calibration_certification import (
     build_calibration_certification_packet,
 )
 from v17.prop_capability_manifest import DECLARED_PROP_LANES, normalize_prop_sport
+from v17.prediction_keyset_pagination import paginate_by_prediction_id
 from v17.prop_route_lifecycle import (
     CALIBRATION_CERTIFIED_PASS,
     FEATURE_SCHEMA_VERSION,
@@ -187,13 +188,14 @@ def _prediction_rows(db: Any, artifact: Mapping[str, Any]) -> list[dict[str, Any
         "feature_schema_version,calibration_version,calibration_status,calibrated_probability,"
         "calibrated_probability_lower_bound,model_provider_identity"
     )
-    return _paginate(
+    return paginate_by_prediction_id(
         lambda: db.table("wow_predictions").select(fields)
         .eq("model_provider_identity", PROVIDER)
         .eq("sport", str(artifact.get("sport")))
         .eq("stat_type", str(artifact.get("stat_type")))
         .eq("model_artifact_version", str(artifact.get("model_artifact_version")))
-        .eq("model_artifact_checksum", str(artifact.get("artifact_checksum")))
+        .eq("model_artifact_checksum", str(artifact.get("artifact_checksum"))),
+        page_size=PAGE_SIZE,
     )
 
 

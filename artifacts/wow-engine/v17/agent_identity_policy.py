@@ -28,10 +28,23 @@ import json
 import re
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+_ENGINE_ROOT = Path(__file__).resolve().parents[1]
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
+
+from github_read_backoff import (  # noqa: E402
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_MAX_SLEEP_SECONDS,
+    DEFAULT_TOTAL_BUDGET_SECONDS,
+    is_rate_limit_response,
+    retry_delay,
+)
 
 ROLES = ("engineering", "qa", "release")
 
@@ -105,7 +118,7 @@ LIVE_ACCEPTANCE_PROBES: dict[str, str] = {
 ALLOWED_DISPOSITIONS = frozenset({"BLOCKED_WITH_EXACT_REASON"})
 TRUST_ROOT_SOURCE = ".github/workflows/wow-v17-existing-pr-governance-review.yml"
 # Governance-workflow seed previously embedded in the existing-PR shell deny list.
-# The receipt classifier treats every .github/ and .agents/ path as a trust root.
+# The receipt classifier treats every .github/, .agents/, and .claude/ path as a trust root.
 # This seed is what governance_trust_roots() scans for files those workflows execute.
 DECLARED_TRUST_ROOT_PATHS = (
     ".github/workflows/wow-verify.yml",
@@ -135,7 +148,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # ----------------------------------------------------------------------------- utils
 
 def trust_root_paths(repo_root: Path) -> list[str]:
-    """Governance-workflow seed paths. Prefix rules cover the rest of .github and .agents."""
+    """Governance-workflow seed paths. Prefixes cover .github, .agents and .claude."""
     source = repo_root / TRUST_ROOT_SOURCE
     if not source.is_file():
         raise ValueError("TRUST_ROOT_SOURCE_MISSING")
@@ -151,8 +164,25 @@ def trust_root_paths(repo_root: Path) -> list[str]:
 GOVERNANCE_WORKFLOWS_EXTRA = (
     ".github/workflows/wow-v17-independent-qa-check.yml",
     ".github/workflows/wow-v17-release-authority-check.yml",
+    ".github/workflows/wow-v17-governance-dispatcher.yml",
+    ".github/workflows/wow-v17-engineering-auto-repair.yml",
+    ".github/workflows/wow-v17-engineering-delivery-ledger.yml",
 )
-TRUST_ROOT_PREFIXES = (".github/", ".agents/")
+TRUST_ROOT_PREFIXES = (".github/", ".agents/", ".claude/")
+# Files agents load as instructions, at any depth (#1779). They tell an agent what
+# it may do, so a change needs the owner even when the file is new.
+AGENT_INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md")
+# Credential verifiers for automation callers. No governance workflow names them
+# directly, so they are declared here rather than reached by the import closure.
+DECLARED_SECURITY_TRUST_ROOTS = (
+    "artifacts/wow-engine/github_actions_oidc.py",
+    "artifacts/wow-engine/mcp_acceptance_auth.py",
+    # Deploy topology, start commands and env-var declarations for both Render
+    # services. It is not referenced by an artifacts/ or scripts/ path, so the
+    # workflow reference scan never discovers it; it is declared here so the
+    # repair gates refuse it instead of treating it as ordinary source.
+    "render.yaml",
+)
 _REF_RE = re.compile(r"((?:artifacts|scripts|\.agents|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|json|md|sh|ya?ml|txt))")
 _V17_IMPORT_RE = re.compile(r"\b(?:from|import)\s+v17\.([A-Za-z_][A-Za-z0-9_]*)")
 
@@ -185,6 +215,9 @@ def governance_trust_roots(repo_root: Path) -> list[str]:
 
     A change to any of these can alter how the gates themselves decide, so it must
     never pass autonomously. Tests are excluded: they gate nothing at decision time.
+    A workflow that runs a test file does not make the code under test a gate, so
+    test files are neither roots nor import-closure seeds. Declared security
+    roots are always included.
     """
     repo_root = repo_root.resolve()
     workflows = [p for p in trust_root_paths(repo_root) if p.startswith(".github/workflows/")]
@@ -196,7 +229,8 @@ def governance_trust_roots(repo_root: Path) -> list[str]:
             found.add((repo_root / ref).resolve())
         for mod in _V17_IMPORT_RE.findall(text):
             found.add((repo_root / "artifacts/wow-engine/v17" / f"{mod}.py").resolve())
-    found = {f for f in found if f.is_file()}
+    found.update((repo_root / p).resolve() for p in DECLARED_SECURITY_TRUST_ROOTS)
+    found = {f for f in found if f.is_file() and not _is_test_path(f.relative_to(repo_root))}
     frontier = [f for f in found if f.suffix == ".py"]
     while frontier:
         nxt = []
@@ -207,11 +241,37 @@ def governance_trust_roots(repo_root: Path) -> list[str]:
                     nxt.append(dep)
         frontier = nxt
     rel = {str(f.relative_to(repo_root)) for f in found}
-    return sorted(r for r in rel if "/test" not in r and not Path(r).name.startswith("test_"))
+    rel -= _untracked_ignored(repo_root, rel)
+    return sorted(r for r in rel if not _is_test_path(Path(r)))
+
+
+def _untracked_ignored(repo_root: Path, rels: set[str]) -> set[str]:
+    """Paths git ignores and does not track, such as the engineering worker's
+    in-run `.agent-handoff` state (#1021). No commit can change them, so they
+    gate no PR. `git check-ignore` never reports a tracked file, so a path a PR
+    force-adds stays a root. Fail closed: any git error drops nothing."""
+    if not rels:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "check-ignore", "--stdin", "-z"],
+            input="\0".join(sorted(rels)) + "\0",
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode not in (0, 1):
+        return set()
+    return {p for p in proc.stdout.split("\0") if p} & rels
+
+
+def _is_test_path(rel: Path) -> bool:
+    return "/test" in str(rel) or rel.name.startswith("test_")
 
 
 def is_trust_root(path: str, governance_files: set[str] | frozenset[str]) -> bool:
-    return path.startswith(TRUST_ROOT_PREFIXES) or path in governance_files
+    return (path.startswith(TRUST_ROOT_PREFIXES) or path in governance_files
+            or path.rsplit("/", 1)[-1] in AGENT_INSTRUCTION_FILES)
 
 
 def _codeowners_regex(pattern: str) -> re.Pattern[str]:
@@ -409,7 +469,10 @@ def evaluate(owner: dict[str, Any], *, principals: list[dict] | None = None,
         # or action is a trust root even though no list names it yet.
         probes = [".github/CODEOWNERS", ".github/workflows/__new_workflow__.yml",
                   ".github/actions/__new_action__/action.yml", ".github/scripts/__new_script__.py",
-                  ".agents/skills/__new_skill__/SKILL.md"]
+                  ".agents/skills/__new_skill__/SKILL.md",
+                  ".claude/skills/__new_skill__/SKILL.md",
+                  ".claude/agents/__new_agent__.md",
+                  ".claude/settings.json", *AGENT_INSTRUCTION_FILES]
         for path in trust_roots + probes:
             if f"@{owner_login}" not in _codeowners_owners(codeowners, path):
                 findings.append(f"PROTECTION_CODEOWNERS_UNCOVERED:{path}")
@@ -476,11 +539,60 @@ def evaluate(owner: dict[str, Any], *, principals: list[dict] | None = None,
 
 Fetch = Callable[[str], tuple[int, Any]]
 
+# Bounded retry for the shared GitHub installation allowance. A rate-limited
+# read is a temporary resource state, not evidence of a bad target, so the read
+# retries only that status and never changes the fail-closed result: when the
+# attempts run out or the shared decision refuses the wait, the original typed
+# failure is returned.
+
+
+def _parse_gh_headers(raw: str) -> dict[str, str]:
+    """Lower-cased response headers from a ``gh api -i`` dump. Never trusted input."""
+    sep = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+    head, _, _body = raw.partition(sep)
+    headers: dict[str, str] = {}
+    for line in head.replace("\r\n", "\n").split("\n")[1:]:
+        name, sep_char, value = line.partition(":")
+        if sep_char and name.strip():
+            headers[name.strip().lower()] = value.strip()
+    return headers
+
+
+def _is_rate_limited(status: int, payload: Any) -> bool:
+    """Classify through the shared helper so every lane uses the same rule."""
+    body = json.dumps(payload, sort_keys=True) if isinstance(payload, (dict, list)) else str(payload or "")
+    return bool(is_rate_limit_response(status, body, {}))
+
 
 def gh_fetch(path: str) -> tuple[int, Any]:
-    """GET via the gh CLI. Returns (HTTP status, parsed JSON or None). Prints nothing."""
-    proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
-    return _parse_gh_response(proc.stdout)
+    """GET via the gh CLI with the shared bounded rate-limit retry.
+
+    Returns (HTTP status, parsed JSON or None). Prints nothing. Only a proven
+    rate-limit response is retried, and only when the same ``retry_delay``
+    decision the CI PR-read helper uses returns a wait inside the shared sleep
+    cap and the remaining job budget. A refused wait (missing, malformed or
+    too long) ends the retry, so the last real status and payload are returned
+    unchanged and callers keep their fail-closed behaviour.
+    """
+    started = time.monotonic()
+    last: tuple[int, Any] = (0, None)
+    for attempt in range(DEFAULT_MAX_ATTEMPTS):
+        proc = subprocess.run(["gh", "api", "-i", path], capture_output=True, text=True)
+        last = _parse_gh_response(proc.stdout)
+        if not _is_rate_limited(last[0], last[1]):
+            return last
+        if attempt == DEFAULT_MAX_ATTEMPTS - 1:
+            return last
+        remaining_budget = DEFAULT_TOTAL_BUDGET_SECONDS - (time.monotonic() - started)
+        delay = retry_delay(
+            _parse_gh_headers(proc.stdout),
+            max_sleep_seconds=DEFAULT_MAX_SLEEP_SECONDS,
+            remaining_budget_seconds=remaining_budget,
+        )
+        if delay is None:
+            return last
+        time.sleep(delay)
+    return last
 
 
 def _parse_gh_response(raw: str) -> tuple[int, Any]:

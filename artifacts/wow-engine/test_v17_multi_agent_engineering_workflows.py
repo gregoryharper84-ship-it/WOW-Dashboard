@@ -195,7 +195,7 @@ def test_non_peer_primary_openai_agent_workflows_remain_openai_only() -> None:
     assert worker.count("uses: ./.github/actions/wow-claude-agent") == 3
 
     action = CHATGPT_ACTION.read_text()
-    assert "openai/codex-action@v1" in action
+    assert "openai/codex-action@bdf19a4a223ec2549a3e2274a0cf61556bc07675" in action
     assert "permission_profile" in action
     assert "safety-strategy: unprivileged-user" in action
     assert 'allow-bots: "true"' in action
@@ -288,7 +288,10 @@ def test_provider_dispatcher_has_typed_failover_and_survival() -> None:
     text = PROVIDER_DISPATCHER.read_text()
     assert "OPENAI_API_QUOTA_EXCEEDED" not in text
     assert "engineering_provider_failover.py classify" in text
-    assert "engineering_provider_failover.py circuit-breaker" in text
+    assert "engineering_provider_routing.py" in text
+    assert "$routing_script\" openai" in text
+    assert "$routing_script\" anthropic" in text
+    assert "engineering_provider_failover.py circuit-breaker" not in text
     assert "wow-v17-chatgpt-engineering-worker.yml" in text
     assert "wow-v17-claude-engineering-worker.yml" in text
     assert "Deterministic survival checks" in text

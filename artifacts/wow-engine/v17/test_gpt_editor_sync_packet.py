@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -66,12 +67,12 @@ def test_packet_contains_single_domain_action_contract_without_secrets():
 
     # Keep this dedicated sync workflow dependency-free. Full YAML/OpenAPI
     # validation runs in the protected backend regression suite.
-    assert schema_text.count("operationId:") == module.REQUIRED_OPERATION_COUNT == 27
-    assert manifest["action_operation_count"] == 27
+    assert schema_text.count("operationId:") == module.REQUIRED_OPERATION_COUNT == 31
+    assert manifest["action_operation_count"] == 31
     assert manifest["action_schema_installation_surface"] == "SINGLE_CUSTOM_ACTION_DOMAIN"
     assert manifest["action_schema_domain"] == "wow-governed-probability-engine.onrender.com"
     assert manifest["run_control_installation_surface"] == "MERGED_INTO_CANONICAL_ACTION_SCHEMA"
-    assert "IMPORT_SINGLE_CANONICAL_ACTION_SCHEMA_WITH_27_OPERATIONS" in manifest["acceptance_required"]
+    assert "IMPORT_SINGLE_CANONICAL_ACTION_SCHEMA_WITH_31_OPERATIONS" in manifest["acceptance_required"]
     assert "FRESH_CHAT_SUBMIT_AND_POLL_DURABLE_WOW_V17_DAILY_SNAPSHOT" in manifest["acceptance_required"]
     assert "scoreWowTeamEventRequest" in manifest["required_operations"]
     assert "FRESH_CHAT_SCORE_WOW_TEAM_EVENT_BATCH" in manifest["acceptance_required"]
@@ -176,7 +177,9 @@ def test_nfl_pickem_action_uses_durable_submit_poll_in_single_canonical_domain()
     request_end = schema_text.index("    NFLPickemBoardRequest:\n", request_start)
     request = schema_text[request_start:request_end]
     assert "additionalProperties: false" in request
-    assert "required: [requested_slate_dates]" in request
+    assert "required: [requested_slate_dates]" not in request
+    assert "requested_season: {type: [integer, 'null'], minimum: 2000, maximum: 2100}" in request
+    assert "requested_week: {type: [integer, 'null'], minimum: 1, maximum: 18}" in request
     assert "maxItems: 7" in request
     assert "enum: [MAX_EXPECTED_CORRECT]" in request
     assert "idempotency_key: {type: [string, 'null'], minLength: 8, maxLength: 128}" in request
@@ -187,3 +190,33 @@ def test_packet_is_deterministic_for_same_repository_content():
     packet_b, manifest_b = module.build_packet()
     assert packet_a == packet_b
     assert manifest_a == manifest_b
+
+def test_research_fallback_actions_are_authenticated_non_predictive_and_contained_in_single_schema():
+    text = SCHEMA.read_text(encoding="utf-8")
+    first = text.index("  /v17/research/web-intelligence-fallback:\n")
+    second = text.index("  /v17/research/web-intelligence-fallback/from-scout:\n", first)
+    end = text.index("  /internal/v17/spread-forward-shadow:\n", second)
+    routes = text[first:end]
+    assert "operationId: scoreV17WebIntelligenceResearchFallback" in routes
+    assert "operationId: scoreV17MultiSportResearchFromScoutEvidence" in routes
+    assert routes.count("security: [{actionBearer: []}]") == 2
+    assert routes.count("x-openai-isConsequential: false") == 2
+    assert "research_score is NOT a sporting probability" in routes
+    assert "No web fetching" in routes
+    assert "WebIntelligenceResearchRequest:" in text
+    assert "WebIntelligenceScoutRequest:" in text
+    assert "additionalProperties: false" in text
+    assert "FRESH_CHAT_SCOUT_RESEARCH_FALLBACK_FAIL_CLOSED" in module.build_packet()[1]["acceptance_required"]
+
+
+
+def test_cli_packages_governance_knowledge_with_three_tier_acceptance(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output-dir", str(tmp_path)])
+    module.main()
+
+    manifest = json.loads((tmp_path / "WOW_V17_GPT_EDITOR_SYNC_MANIFEST.json").read_text())
+    packaged = (tmp_path / manifest["governance_knowledge_output_file"]).read_bytes()
+    assert packaged == module.GOVERNANCE_KNOWLEDGE.read_bytes()
+    assert manifest["governance_knowledge_sha256"] == hashlib.sha256(packaged).hexdigest()
+    assert "ATTACH_CANONICAL_GOVERNANCE_KNOWLEDGE_FILE" in manifest["acceptance_required"]
+    assert "FRESH_CHAT_VERIFY_THREE_SELECTION_EVIDENCE_TIERS_AND_NO_RESEARCH_SLIPS" in manifest["acceptance_required"]

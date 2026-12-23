@@ -130,6 +130,21 @@ def test_render_deployment_pointer_is_governed_by_typed_exact_receipts():
     assert "R20_RENDER_DEPLOYMENT_POINTER_GOVERNED_BY_TYPED_EXACT_RECEIPT" in contract["resolved_phase_a_findings"]
 
 
+def test_single_deploy_writer_is_the_required_checks_deployer():
+    backend = _contract()["backend_contract"]
+
+    # Render's native checksPass trigger was retired on 2026-11-25; every
+    # service declares autoDeployTrigger off, so nothing deploys on its own.
+    assert backend["auto_deploy"] is False
+    assert backend["auto_deploy_trigger"] == "off"
+
+    # The only production writer is the required-checks deployer, which POSTs
+    # one deploy per service once the three ruleset-required checks are green
+    # on the exact current main SHA.
+    assert backend["deploy_writer_workflow"] == ".github/workflows/wow-v17-required-checks-deploy.yml"
+    assert backend["deploy_writer_module"] == "v17.required_checks_deploy"
+
+
 def test_v17_active_backend_uses_existing_governed_team_event_adapter_without_fake_models():
     active = _contract()["v17_active_implementation"]
     assert active["production_entrypoint_changed"] is True

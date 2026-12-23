@@ -21,6 +21,13 @@ from typing import Any
 import requests
 
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
+from v17.d1_candidate_dedupe import register_candidate_row
+from v17.d1_identical_refresh import (
+    IdenticalRefreshError,
+    canonicalize_fit_rows_to_persisted_ledger,
+    payloads_excluding_identical_refreshes,
+    require_aligned_fit_inputs,
+)
 
 CAN_EXECUTE = False
 SPORT = "TENNIS"
@@ -195,20 +202,31 @@ def build_training_rows(matches: list[dict[str, Any]], *, tour: str) -> tuple[li
 
 
 def _persist_rows(client: Any, tour: str, family: str, rows: list[BinaryTrainingRow], metadata: list[dict[str, Any]]) -> None:
-    for offset in range(0, len(rows), 250):
-        payloads = []
-        for row, meta in zip(rows[offset:offset + 250], metadata[offset:offset + 250]):
-            payloads.append({
-                "sport": SPORT, "league": tour, "official_event_id": row.event_id,
-                "event_start_time": row.event_start_time, "feature_as_of": row.feature_as_of,
-                "feature_schema_version": FEATURE_SCHEMA_VERSION, "model_family": family,
-                "features": dict(row.features), "outcome_json": {"player1_win": bool(row.positive_outcome)},
-                "source_manifest": meta["source_manifest"], "source_manifest_sha256": row.source_manifest_sha256,
-                "historical_reconstruction": True, "archived_pregame_snapshot": False,
-                "market_features_used": False, "can_execute": False,
-            })
+    try:
+        require_aligned_fit_inputs(rows, metadata)
+    except IdenticalRefreshError as exc:
+        raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
+    payloads = []
+    for row, meta in zip(rows, metadata):
+        payloads.append({
+            "sport": SPORT, "league": tour, "official_event_id": row.event_id,
+            "event_start_time": row.event_start_time, "feature_as_of": row.feature_as_of,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION, "model_family": family,
+            "features": dict(row.features), "outcome_json": {"player1_win": bool(row.positive_outcome)},
+            "source_manifest": meta["source_manifest"], "source_manifest_sha256": row.source_manifest_sha256,
+            "historical_reconstruction": True, "archived_pregame_snapshot": False,
+            "market_features_used": False, "can_execute": False,
+        })
+    try:
+        payloads = payloads_excluding_identical_refreshes(
+            client, payloads, outcome_conflict_code="TENNIS_TRAINING_ROW_OUTCOME_CONFLICT",
+        )
+    except IdenticalRefreshError as exc:
+        raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
+    for offset in range(0, len(payloads), 250):
         client.table("wow_d1_training_rows").upsert(
-            payloads, on_conflict="sport,official_event_id,feature_schema_version,source_manifest_sha256",
+            payloads[offset:offset + 250],
+            on_conflict="sport,official_event_id,feature_schema_version,source_manifest_sha256",
             ignore_duplicates=True,
         ).execute()
 
@@ -223,6 +241,15 @@ def train_all(client: Any, *, training_code_sha: str) -> dict[str, Any]:
         rows, metadata = build_training_rows(matches, tour=tour)
         family = f"{BASE_MODEL_FAMILY}_{tour}"
         try:
+            rows, metadata = canonicalize_fit_rows_to_persisted_ledger(
+                client, rows, metadata, sport=SPORT, league=tour,
+                schema=FEATURE_SCHEMA_VERSION, model_family=family,
+                outcome_json_for_row=lambda row: {"player1_win": bool(row.positive_outcome)},
+                outcome_conflict_code="TENNIS_TRAINING_ROW_OUTCOME_CONFLICT",
+            )
+        except IdenticalRefreshError as exc:
+            raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
+        try:
             candidate = train_binary_candidate(rows, model_family=family, feature_names=FEATURE_NAMES, min_rows=1000)
         except BinaryCandidateError as exc:
             raise TennisCandidateUnavailable(exc.code, str(exc)) from exc
@@ -235,7 +262,7 @@ def train_all(client: Any, *, training_code_sha: str) -> dict[str, Any]:
             "retirement_rows_excluded": True, "surface_feature_required": True,
             "supported_categories": sorted(SUPPORTED_CATEGORIES),
         }
-        client.table("wow_d1_candidate_artifacts").upsert({
+        version = register_candidate_row(client, {
             "sport": SPORT, "league": tour, "market_family": MARKET_FAMILY,
             "model_family": family, "model_artifact_version": version,
             "feature_schema_version": FEATURE_SCHEMA_VERSION, "source_policy_id": SOURCE_POLICY_ID,
@@ -247,7 +274,7 @@ def train_all(client: Any, *, training_code_sha: str) -> dict[str, Any]:
             "source_review_status": "CC_BY_4_0_PROVENANCE_READY", "lifecycle_state": "CANDIDATE",
             "promoted": False, "active": False, "automatic_certification": False,
             "automatic_promotion": False, "probability_publishable": False, "can_execute": False,
-        }, on_conflict="model_artifact_version", ignore_duplicates=True).execute()
+        })
         output.append({
             "tour": tour, "model_artifact_version": version, "eligible_rows": len(rows),
             "metrics": metrics, "research_screen_pass": candidate.research_screen_pass,

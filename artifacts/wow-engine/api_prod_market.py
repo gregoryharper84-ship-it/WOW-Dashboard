@@ -41,7 +41,7 @@ from prop_settlement_registry import (
     resolve_prop_settlement_rule,
 )
 from qualification_policy_v2 import classify_prop_probability
-from prop_terminal_reducer_v2 import reduce_prop_terminal
+from prop_terminal_reducer_v2 import native_market_blocker, reduce_prop_terminal
 from wolfram_arithmetic_auditor import PASS as WOLFRAM_PASS
 from wolfram_arithmetic_auditor import LEDGER_WRITE_UNPROVEN as WOLFRAM_LEDGER_WRITE_UNPROVEN
 from wolfram_arithmetic_auditor import audit_claims as audit_wolfram_claims
@@ -441,12 +441,29 @@ def _probability_qualification(row: Any, market_lane: dict[str, Any], money_lane
         probability_publishable=bool(getattr(row, "probability_publishable", False)),
     )
     blockers = list(qualification.blockers)
+    stage_blockers: list[str] = []
     if market_lane.get("status") != "PASS":
-        blockers.append("MARKET_DATA_UNAVAILABLE")
+        market_blocker, market_stage_blockers = native_market_blocker(market_lane)
+        blockers.append(market_blocker)
+        stage_blockers.extend(market_stage_blockers)
     if money_lane.get("status") != "PASS":
         blockers.append("PAYOUT_UNRESOLVED")
+        native_money = (
+            money_lane.get("money_lane_status")
+            or money_lane.get("arithmetic_audit_blocker")
+        )
+        stage_blockers.append(
+            str(native_money or "PAYOUT_UNRESOLVED").strip().upper()
+        )
     if settlement_lane.get("status") != "PASS":
         blockers.append("SETTLEMENT_RULE_UNRESOLVED")
+        native_settlement = (
+            settlement_lane.get("blocker")
+            or settlement_lane.get("arithmetic_audit_blocker")
+        )
+        stage_blockers.append(
+            str(native_settlement or "SETTLEMENT_RULE_UNRESOLVED").strip().upper()
+        )
     terminal = reduce_prop_terminal(
         proposed_label=qualification.terminal_label,
         blockers=blockers,
@@ -466,6 +483,7 @@ def _probability_qualification(row: Any, market_lane: dict[str, Any], money_lane
         "downstream_money_evaluation_allowed": qualification.downstream_money_evaluation_allowed,
         "final_approved_allowed": False,
         "blockers": list(terminal.blockers),
+        "stage_blockers": list(dict.fromkeys(stage_blockers)),
         "can_execute": False,
     }
 
@@ -1023,3 +1041,12 @@ _install_recommendation_ledger_routes(
     auth_dependency=Depends(prod._require_action_api_key),
     get_client_fn=prod.get_client,
 )
+
+
+# Preserve the V17 activation boundary while mounting on the shared app.
+import os as _offline_prop_os
+
+if _offline_prop_os.getenv("WOW_V17_ACTIVE", "0") == "1":
+    from v17.offline_prop_routes import install_offline_prop_routes
+
+    install_offline_prop_routes(app, auth_dependency=Depends(prod._require_action_api_key))
