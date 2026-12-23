@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import uuid
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -186,6 +187,25 @@ class RawPropEvidence(BaseModel):
     opponent_context: Optional[dict[str, Any]] = None
 
 
+class KalshiContractIdentity(BaseModel):
+    """Immutable source observation for one exact Kalshi player-stat contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ticker: str
+    series_ticker: str
+    event_ticker: str
+    source_captured_at: str
+    rules_primary: Optional[str] = None
+    rules_secondary: Optional[str] = None
+    market_type: Optional[str] = None
+    yes_sub_title: Optional[str] = None
+    no_sub_title: Optional[str] = None
+    combo_market: bool = False
+    underlying_count: Optional[int] = None
+    can_execute: bool = False
+
+
 class PickRequestRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -207,6 +227,7 @@ class PickRequestRow(BaseModel):
     money_lane_status: str = "PAYOUT_UNRESOLVED"
     market_side_a: Optional[dict[str, Any]] = None
     market_side_b: Optional[dict[str, Any]] = None
+    kalshi_contract_identity: Optional[KalshiContractIdentity] = None
 
 
 class PickRequestBatch(BaseModel):
@@ -215,6 +236,64 @@ class PickRequestBatch(BaseModel):
     request_id: Optional[str] = None
     response_mode: Literal["FULL", "COMPACT"] = "FULL"
     rows: list[PickRequestRow] = Field(min_length=1, max_length=50)
+
+
+def _kalshi_contract_snapshot(row: PickRequestRow) -> Optional[dict[str, Any]]:
+    """Validate and fingerprint the exact contract observation before scoring."""
+    provider = " ".join(
+        str(row.platform or "").strip().upper().replace("-", " ").split()
+    )
+    identity = row.kalshi_contract_identity
+    if provider != "KALSHI":
+        if identity is not None:
+            raise ValueError("KALSHI_CONTRACT_PROVIDER_MISMATCH")
+        return None
+    if identity is None:
+        raise ValueError("KALSHI_CONTRACT_IDENTITY_REQUIRED")
+
+    ticker = str(identity.ticker or "").strip().upper()
+    series = str(identity.series_ticker or "").strip().upper()
+    event = str(identity.event_ticker or "").strip().upper()
+    ticker_pattern = re.compile(r"^[A-Z0-9]+(?:-[A-Z0-9]+)+$")
+    if not all(ticker_pattern.fullmatch(value) for value in (ticker, series, event)):
+        raise ValueError("KALSHI_CONTRACT_TICKER_INVALID")
+    if not event.startswith(series + "-") or not ticker.startswith(event + "-"):
+        raise ValueError("KALSHI_CONTRACT_IDENTITY_MISMATCH")
+    if identity.combo_market or (
+        identity.underlying_count is not None and identity.underlying_count > 1
+    ):
+        raise ValueError("KALSHI_COMBO_CONTRACT_NOT_SUPPORTED")
+    if identity.underlying_count is not None and identity.underlying_count < 1:
+        raise ValueError("KALSHI_UNDERLYING_COUNT_INVALID")
+
+    rules_primary = str(identity.rules_primary or "").strip()
+    rules_secondary = str(identity.rules_secondary or "").strip()
+    if not rules_primary and not rules_secondary:
+        raise ValueError("KALSHI_CONTRACT_RULES_MISSING")
+
+    captured = _parse_aware(identity.source_captured_at, "kalshi_source_captured_at")
+    if captured > datetime.now(timezone.utc):
+        raise ValueError("KALSHI_CONTRACT_CAPTURE_IN_FUTURE")
+
+    observed = {
+        "ticker": ticker,
+        "series_ticker": series,
+        "event_ticker": event,
+        "source_captured_at": captured.isoformat(),
+        "rules_primary": rules_primary or None,
+        "rules_secondary": rules_secondary or None,
+        "market_type": str(identity.market_type or "").strip() or None,
+        "yes_sub_title": str(identity.yes_sub_title or "").strip() or None,
+        "no_sub_title": str(identity.no_sub_title or "").strip() or None,
+        "combo_market": False,
+        "underlying_count": identity.underlying_count,
+        "can_execute": False,
+    }
+    canonical = json.dumps(
+        observed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    observed["source_hash"] = sha256(canonical.encode("utf-8")).hexdigest()
+    return observed
 
 
 def _market_quotes_for_scoring(row: PickRequestRow) -> dict[str, Any]:
@@ -438,6 +517,7 @@ def _snapshot_payload(
         raise ValueError("EVIDENCE_MISSING_AFTER_ACQUISITION")
 
     snapshot_blockers = list(dict.fromkeys([*(blockers or []), *_premodel_availability_blockers(normalized)]))
+    kalshi_contract_snapshot = _kalshi_contract_snapshot(row)
 
     fingerprint_input = {
         "event_id": normalized["event_id"],
@@ -466,6 +546,8 @@ def _snapshot_payload(
     # before this field existed.
     if row.evidence.opponent_context is not None:
         fingerprint_input["opponent_context"] = row.evidence.opponent_context
+    if kalshi_contract_snapshot is not None:
+        fingerprint_input["kalshi_contract_identity"] = kalshi_contract_snapshot
     canonical = json.dumps(
         fingerprint_input,
         sort_keys=True,
@@ -498,6 +580,8 @@ def _snapshot_payload(
     # Same opt-in guard as fingerprint_input above -- see comment there.
     if row.evidence.opponent_context is not None:
         persisted["opponent_context"] = row.evidence.opponent_context
+    if kalshi_contract_snapshot is not None:
+        persisted["kalshi_contract_identity"] = kalshi_contract_snapshot
     return snapshot_id, fingerprint, persisted
 
 
