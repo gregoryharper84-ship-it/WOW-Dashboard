@@ -1,14 +1,20 @@
 name: wow-v17-engineering-delivery-ledger
-run-name: wow-v17-engineering-delivery-ledger worker=${{ github.event.workflow_run.id || inputs.worker_run_id }}
+run-name: wow-v17-engineering-delivery-ledger worker=${{ github.event.workflow_run.id || github.event.client_payload.worker_run_id || inputs.worker_run_id }}
 
 # Copies a finished Claude worker's own delivery receipt into the existing
 # append-only wow_engineering_attempt_receipts ledger (#1021). Separate from the
 # worker so no agent shares a runner with the ledger credential, and so the
 # worker keeps the single-job shape that admission and the daily cap verify.
+# Controller-dispatched Claude workers start with GITHUB_TOKEN, so their
+# workflow_run completion event is suppressed. The worker sends an explicit
+# repository_dispatch instead (an allowed GITHUB_TOKEN exception), and the
+# recorder waits briefly for the worker run to become completed.
 on:
   workflow_run:
     workflows: [wow-v17-claude-engineering-worker]
     types: [completed]
+  repository_dispatch:
+    types: [claude-worker-completed]
   workflow_dispatch:
     inputs:
       worker_run_id:
@@ -23,7 +29,7 @@ permissions:
 concurrency:
   # One group per worker run: replays of a run serialize, and distinct outcomes
   # cannot replace each other as GitHub's single pending run would.
-  group: wow-v17-engineering-delivery-ledger-${{ github.event.workflow_run.id || inputs.worker_run_id }}
+  group: wow-v17-engineering-delivery-ledger-${{ github.event.workflow_run.id || github.event.client_payload.worker_run_id || inputs.worker_run_id }}
   cancel-in-progress: false
   queue: max
 
@@ -33,6 +39,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
       (github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'repository_dispatch' ||
        (github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-latest
@@ -47,7 +54,7 @@ jobs:
       - name: Append delivery outcome to the existing engineering ledger
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKER_RUN_ID: ${{ github.event.workflow_run.id || inputs.worker_run_id }}
+          WORKER_RUN_ID: ${{ github.event.workflow_run.id || github.event.client_payload.worker_run_id || inputs.worker_run_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
           WOW_CAN_EXECUTE: "false"

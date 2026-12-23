@@ -1582,3 +1582,17 @@ jobs:
             echo "- can_execute: false"
             echo "- terminal_authority: V17_TERMINAL_REDUCER"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # workflow_run does not start for runs dispatched with GITHUB_TOKEN.
+      # repository_dispatch is an explicit exception and starts the recorder.
+      - name: Queue delivery ledger recorder
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          payload=$(jq -cn --arg id "$WORKER_RUN_ID" \
+            '{event_type: "claude-worker-completed", client_payload: {worker_run_id: $id}}')
+          gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" --input - <<<"$payload"

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -161,8 +163,9 @@ def test_two_existing_rows_for_one_attempt_are_a_conflict(store):
 def test_concurrency_serializes_one_run_and_never_drops_another():
     """A shared group keeps one pending run, so a third outcome would be lost."""
     group = yaml.load(FLOW.read_text(), Loader=yaml.BaseLoader)["concurrency"]
-    key = "${{ github.event.workflow_run.id || inputs.worker_run_id }}"
-    # Event and manual replays of one run share the key; distinct runs do not.
+    key = ("${{ github.event.workflow_run.id || "
+           "github.event.client_payload.worker_run_id || inputs.worker_run_id }}")
+    # Event, dispatch and manual replays of one run share the key; distinct runs do not.
     assert group["group"] == "wow-v17-engineering-delivery-ledger-" + key
     assert group["cancel-in-progress"] == "false"
     assert group["queue"] == "max"
@@ -175,8 +178,13 @@ def test_either_service_key_name_is_accepted(monkeypatch, name):
     monkeypatch.setenv(name, "k")
     monkeypatch.setenv("WORKER_RUN_ID", str(RUN))
     seen = []
-    monkeypatch.setattr(dl, "record_run", lambda read, run, url, key: seen.append(key) or "OK")
-    assert dl.main() == 0 and seen == ["k"]
+
+    def fake_record(read, run, url, key, **kwargs):
+        seen.append((key, kwargs))
+        return "OK"
+
+    monkeypatch.setattr(dl, "record_run", fake_record)
+    assert dl.main() == 0 and seen == [("k", {"wait_seconds": dl.WAIT_FOR_COMPLETION_SECONDS})]
 
 
 def test_missing_credential_is_typed(store):
@@ -206,10 +214,113 @@ def test_workflow_is_agent_free_read_only_and_main_only():
     flow = yaml.load(source, Loader=yaml.BaseLoader)
     assert flow["permissions"] == {"actions": "read", "contents": "read", "issues": "read"}
     assert flow["on"]["workflow_run"]["workflows"] == ["wow-v17-claude-engineering-worker"]
+    assert flow["on"]["repository_dispatch"]["types"] == ["claude-worker-completed"]
+    assert flow["on"]["workflow_dispatch"]["inputs"]["worker_run_id"]["required"] == "true"
     job, = flow["jobs"].values()
     assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "github.event_name == 'repository_dispatch'" in job["if"]
     assert [s.get("uses") for s in job["steps"]] == ["actions/checkout@v6", None]
     assert job["steps"][0]["with"] == {"ref": "${{ github.sha }}", "persist-credentials": "false"}
-    assert "ANTHROPIC" not in source and "CLAUDE_CODE" not in source
-    # Event values reach the shell only through env, never interpolated.
     assert "${{" not in job["steps"][1]["run"]
+    assert job["steps"][1]["env"]["WORKER_RUN_ID"] == (
+        "${{ github.event.workflow_run.id || github.event.client_payload.worker_run_id "
+        "|| inputs.worker_run_id }}"
+    )
+    assert "ANTHROPIC" not in source and "CLAUDE_CODE" not in source
+
+
+def test_worker_dispatches_recorder_without_actions_write():
+    """GITHUB_TOKEN suppresses workflow_run; repository_dispatch still starts it."""
+    worker = yaml.load(WORKER.read_text(), Loader=yaml.BaseLoader)
+    assert worker["permissions"]["actions"] == "read"
+    assert worker["permissions"]["contents"] == "write"
+    step = worker["jobs"]["multi-agent-engineering"]["steps"][-1]
+    assert step["name"] == "Queue delivery ledger recorder"
+    assert step["if"] == "always()"
+    assert step["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "WORKER_RUN_ID": "${{ github.run_id }}",
+    }
+    assert "${{" not in step["run"]
+    assert "repos/$GITHUB_REPOSITORY/dispatches" in step["run"]
+    assert "claude-worker-completed" in step["run"]
+    assert "client_payload" in step["run"] and "worker_run_id" in step["run"]
+
+
+def test_worker_dispatch_step_posts_exact_repository_dispatch(tmp_path):
+    worker = yaml.load(WORKER.read_text(), Loader=yaml.BaseLoader)
+    step = worker["jobs"]["multi-agent-engineering"]["steps"][-1]
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    gh = fake_bin / "gh"
+    gh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "printf '%s\\n' \"$@\" > \"$CAPTURE_ARGS\"\n"
+        "cat > \"$CAPTURE_STDIN\"\n"
+    )
+    gh.chmod(0o755)
+    args_file = tmp_path / "args"
+    stdin_file = tmp_path / "stdin"
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "gregoryharper84-ship-it/WOW-Dashboard",
+        "WORKER_RUN_ID": str(RUN),
+        "GH_TOKEN": "not-a-secret",
+        "CAPTURE_ARGS": str(args_file),
+        "CAPTURE_STDIN": str(stdin_file),
+    }
+    subprocess.run(["bash", "-c", step["run"]], env=env, cwd=tmp_path, check=True)
+    assert args_file.read_text().splitlines() == [
+        "api", "--method", "POST",
+        "repos/gregoryharper84-ship-it/WOW-Dashboard/dispatches",
+        "--input", "-",
+    ]
+    assert json.loads(stdin_file.read_text()) == {
+        "event_type": "claude-worker-completed",
+        "client_payload": {"worker_run_id": str(RUN)},
+    }
+
+
+def test_find_receipt_waits_for_in_progress_worker_to_complete():
+    completed = reader([(BOT, body())])
+    pending = reader([(BOT, body())], run={"status": "in_progress"})
+    states = iter([pending, completed])
+
+    def read(path):
+        if path.endswith(f"/actions/runs/{RUN}"):
+            return next(states, completed)(path)
+        return completed(path)
+
+    now = [0.0]
+    sleeps = []
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    receipt = dl.find_receipt(read, RUN, wait_seconds=5, sleep=sleep, clock=clock)
+    assert receipt is not None and receipt[1] == 1
+    assert sleeps == [1.0]
+
+
+def test_find_receipt_wait_timeout_is_still_a_typed_hold():
+    pending = reader([(BOT, body())], run={"status": "in_progress"})
+    now = [0.0]
+    sleeps = []
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    with pytest.raises(dl.DeliveryError, match="DELIVERY_RUN_NOT_COMPLETED"):
+        dl.find_receipt(pending, RUN, wait_seconds=2, sleep=sleep, clock=clock)
+    assert sleeps == [1.0, 1.0]
+    assert pending.paths.count(f"repos/{dl.REPO}/actions/runs/{RUN}") == 3

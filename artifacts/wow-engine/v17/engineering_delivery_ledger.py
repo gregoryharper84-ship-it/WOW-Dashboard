@@ -4,7 +4,9 @@ The worker already publishes its own typed outcome as an append-only issue
 comment (`WOW_REPAIR_DELIVERY_RECEIPT`). Only AMRT-owned incidents reached
 `wow_engineering_attempt_receipts`, so every other attempt left the ledger
 silent (#1021). This runs in its own agent-free workflow after the worker ends
-and appends that same outcome through the existing verified writer.
+and appends that same outcome through the existing verified writer. The worker
+dispatches the recorder just before its run ends, so the recorder waits briefly
+for that worker run to become completed before reading its receipt.
 
 Evidence only: it never infers an outcome, approves QA or release, or closes an
 incident. A run without a repair attempt is a no-op; a missing, duplicate or
@@ -17,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -28,7 +31,11 @@ JOB_NAME = "WOW V17 Claude fallback engineering team"
 RECEIPT_STEP = "Append incident delivery receipt"
 RECEIPT_AUTHOR = "github-actions[bot]"
 MAX_PAGES = 10
+WAIT_FOR_COMPLETION_SECONDS = 60
 CAN_EXECUTE = False
+_IN_PROGRESS_STATUSES = frozenset({
+    "queued", "pending", "waiting", "requested", "in_progress",
+})
 _LINE = re.compile(r"^- ([a-z_]+): (.+)$", re.MULTILINE)
 _CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,79}(?::[A-Za-z_]{1,20})?$")
 _TITLE_INCIDENT = re.compile(r"\bincident=([1-9][0-9]*)$")
@@ -45,14 +52,24 @@ def _must(condition: bool, code: str) -> None:
         raise DeliveryError(code)
 
 
-def find_receipt(read: Read, run_id: int) -> tuple[str, int] | None:
+def find_receipt(read: Read, run_id: int, *, wait_seconds: int = 0,
+                 sleep: Callable[[float], None] | None = None,
+                 clock: Callable[[], float] | None = None) -> tuple[str, int] | None:
     """Return (comment body, attempt), or None when no repair was attempted."""
-    run = read(f"repos/{REPO}/actions/runs/{run_id}")
-    _must(isinstance(run, dict) and run.get("id") == run_id
-          and run.get("path") == WORKFLOW_PATH
-          and run.get("event") == "workflow_dispatch"
-          and run.get("head_branch") == "main", "DELIVERY_RUN_IDENTITY_INVALID")
-    _must(run.get("status") == "completed", "DELIVERY_RUN_NOT_COMPLETED")
+    sleep = time.sleep if sleep is None else sleep
+    clock = time.monotonic if clock is None else clock
+    deadline = clock() + wait_seconds
+    while True:
+        run = read(f"repos/{REPO}/actions/runs/{run_id}")
+        _must(isinstance(run, dict) and run.get("id") == run_id
+              and run.get("path") == WORKFLOW_PATH
+              and run.get("event") == "workflow_dispatch"
+              and run.get("head_branch") == "main", "DELIVERY_RUN_IDENTITY_INVALID")
+        if run.get("status") == "completed":
+            break
+        _must(run.get("status") in _IN_PROGRESS_STATUSES and wait_seconds > 0
+              and clock() < deadline, "DELIVERY_RUN_NOT_COMPLETED")
+        sleep(min(1.0, max(0.0, deadline - clock())))
     attempt = run.get("run_attempt")
     _must(type(attempt) is int and attempt > 0, "DELIVERY_RUN_ATTEMPT_INVALID")
 
@@ -155,8 +172,9 @@ def already_recorded(url: str, key: str, row: dict[str, Any]) -> bool:
     return True
 
 
-def record_run(read: Read, run_id: int, url: str, key: str) -> str:
-    receipt = find_receipt(read, run_id)
+def record_run(read: Read, run_id: int, url: str, key: str, *,
+               wait_seconds: int = 0) -> str:
+    receipt = find_receipt(read, run_id, wait_seconds=wait_seconds)
     if receipt is None:
         return "NO_REPAIR_ATTEMPT"
     row = to_ledger_row(receipt[0], run_id=run_id, attempt=receipt[1])
@@ -179,7 +197,8 @@ def main() -> int:
         _must(bool(re.fullmatch(r"[1-9][0-9]{0,19}", run_id)), "DELIVERY_RUN_ID_INVALID")
         result = record_run(
             _gh, int(run_id), os.getenv("SUPABASE_URL", ""),
-            os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY", ""))
+            os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY", ""),
+            wait_seconds=WAIT_FOR_COMPLETION_SECONDS)
     except (DeliveryError, ledger.ReceiptError) as exc:
         print(f"::error::ENGINEERING_DELIVERY_LEDGER_HELD:{exc}")
         return 1
