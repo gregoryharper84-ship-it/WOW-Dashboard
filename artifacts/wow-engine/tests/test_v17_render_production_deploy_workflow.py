@@ -213,8 +213,8 @@ def test_preflight_distinguishes_blueprint_from_live_render_writer_state():
         repo_root / "artifacts/wow-engine/v17/secret_sync.py"
     ).read_text(encoding="utf-8")
 
-    web = render.split("name: wow-governed-probability-engine", 1)[1].split("\\n  - type: worker", 1)[0]
-    worker = render.split("name: wow-agent-worker", 1)[1].split("\\n  # Off-GitHub", 1)[0]
+    web = render.split("name: wow-governed-probability-engine", 1)[1].split("\n  - type: worker", 1)[0]
+    worker = render.split("name: wow-agent-worker", 1)[1].split("\n  # Off-GitHub", 1)[0]
     assert 'plan: 1c-2g' in web
     assert 'autoDeployTrigger: "off"' in web
     assert 'autoDeployTrigger: "checksPass"' in worker
