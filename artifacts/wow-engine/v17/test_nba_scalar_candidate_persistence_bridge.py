@@ -505,6 +505,73 @@ def test_generic_collector_reuses_bridge_receipt_for_non_pra_route(monkeypatch):
     _assert_captured_rows(result, harness.stored)
 
 
+def test_persisted_forward_receipt_is_exact_route_for_non_pra():
+    from v17 import prop_universal_forward_evidence as runtime
+
+    now = datetime.now(timezone.utc)
+    snapshot_id = "00000000-0000-0000-0000-0000000000e1"
+    thesis = ("NBA:00226000e1", "test player", "POINTS", "22.5")
+    artifact = (
+        "PROP_FEATURES_V1",
+        "NBA_PLAYER_PROP_EMPIRICAL_RESIDUAL_JOINT_V1",
+        "POINTS_CANDIDATE_A",
+        "a" * 64,
+        "UNAVAILABLE_FORWARD_EVIDENCE",
+    )
+    event_start = now + timedelta(hours=1)
+    snapshot = {
+        "source_snapshot_id": snapshot_id,
+        "event_id": thesis[0],
+        "player": "Test Player",
+        "stat_type": "POINTS",
+        "line": 22.5,
+        "captured_at": (now - timedelta(minutes=2)).isoformat(),
+        "event_start_time": event_start.isoformat(),
+    }
+    receipt = {
+        "status": "CAPTURED_FORWARD",
+        "prediction_id": runtime._artifact_pinned_prediction_id(
+            "NBA", "POINTS", thesis, "MORE", artifact
+        ),
+        "source_snapshot_id": snapshot_id,
+        "direction": "MORE",
+        "event_id": thesis[0],
+        "player": "Test Player",
+        "stat_type": "POINTS",
+        "line": 22.5,
+        "model_timestamp": now.isoformat(),
+        "locked_at": (now + timedelta(seconds=1)).isoformat(),
+        "feature_schema_version": artifact[0],
+        "model_family": artifact[1],
+        "model_artifact_version": artifact[2],
+        "model_artifact_checksum": artifact[3],
+        "calibration_version": artifact[4],
+        "evidence_source_kind": runtime.EVIDENCE_SOURCE_KIND,
+        "probability_publishable": False,
+        "can_execute": False,
+    }
+    args = {
+        "sport": "NBA", "stat_type": "POINTS", "snapshot": snapshot,
+        "direction": "MORE", "cutoff": None,
+    }
+    assert runtime._nba_pra_forward_cutoff(snapshot, "NBA", "POINTS") is None
+    assert runtime._persisted_forward_receipt({"forward_evidence": receipt}, **args) == receipt
+    assert runtime._persisted_forward_receipt(
+        {"forward_evidence": receipt}, **dict(args, stat_type="REBOUNDS")
+    ) is None
+    pra_thesis = ("NBA:00226000e1", "test player", "PRA", "22.5")
+    cross_route = dict(
+        receipt,
+        stat_type="PRA",
+        prediction_id=runtime._artifact_pinned_prediction_id(
+            "NBA", "PRA", pra_thesis, "MORE", artifact
+        ),
+    )
+    assert runtime._persisted_forward_receipt(
+        {"forward_evidence": cross_route}, **args
+    ) is None
+
+
 def test_generic_collector_falls_back_to_direct_persistence_for_invalid_receipt(monkeypatch):
     harness = _collector_harness(monkeypatch, stat_type="PRA")
     harness.corrupt_receipt = True

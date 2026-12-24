@@ -41,6 +41,10 @@ jobs:
             producer_path: /internal/v17/wnba-prop-forward-evidence/acquire
             max_candidates: 8
             routes_json: '["WNBA:POINTS","WNBA:REBOUNDS","WNBA:ASSISTS","WNBA:THREE_POINTERS_MADE"]'
+          # NBA consumes snapshots already acquired by the existing Daily
+          # acquisition path. No NBA-specific producer is invoked here.
+          - sport: NBA
+            routes_json: '["NBA:POINTS","NBA:REBOUNDS","NBA:ASSISTS","NBA:PRA","NBA:POINTS_REBOUNDS","NBA:POINTS_ASSISTS","NBA:REBOUNDS_ASSISTS"]'
     env:
       WOW_SERVICE_URL: https://wow-governed-probability-engine.onrender.com
       WOW_OIDC_AUDIENCE: wow-v17-multiscout
@@ -195,6 +199,10 @@ jobs:
           seed_date() {
             local slate_date="$1"
             local body request_file
+            if [ "${SPORT}" = "NBA" ]; then
+              echo "NBA forward evidence uses the existing Daily acquisition path; no separate NBA producer is called for ${slate_date}." >&2
+              return 0
+            fi
             case "${SPORT}" in
               NFL)
                 body="$(printf '{"requested_date":"%s","candidate_offset":0,"max_candidates":%s}' "${slate_date}" "${MAX_CANDIDATES}")"
@@ -309,7 +317,8 @@ jobs:
           if payload.get('run_status') not in {'COMPLETED','COMPLETED_WITH_STAGE_BLOCKERS'}:
               raise SystemExit(f"{sport}: unexpected durable audit status {payload.get('run_status')}")
           requested=int(payload.get('routes_requested') or 0)
-          if requested != 4: raise SystemExit(f'{sport}: expected 4 core routes, got {requested}')
+          expected_routes=7 if sport == 'NBA' else 4
+          if requested != expected_routes: raise SystemExit(f'{sport}: expected {expected_routes} core routes, got {requested}')
           persistence=payload.get('health_persistence') or {}
           if persistence.get('status') != 'PASS' or int(persistence.get('persisted_n') or 0) <= 0:
               raise SystemExit(f'{sport}: lifecycle health persistence failed: {persistence}')

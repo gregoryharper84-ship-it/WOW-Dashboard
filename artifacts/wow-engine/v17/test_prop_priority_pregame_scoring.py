@@ -1,5 +1,5 @@
 """Hourly priority audit scores persisted pregame snapshots (DB-first, bounded, inert)."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from v17.prop_priority_lifecycle_runtime import (
     PriorityPropDurableAuditRequest,
@@ -12,6 +12,15 @@ from v17.prop_universal_forward_evidence import COLLECTOR_GENERIC, _collector_fo
 from v17.test_prop_universal_forward_evidence import NOW, _Db, _Market, _snapshot
 
 NFL_ROUTE = "NFL:RECEIVING_YARDS"
+NBA_SCALAR_ROUTES = (
+    "NBA:POINTS",
+    "NBA:REBOUNDS",
+    "NBA:ASSISTS",
+    "NBA:PRA",
+    "NBA:POINTS_REBOUNDS",
+    "NBA:POINTS_ASSISTS",
+    "NBA:REBOUNDS_ASSISTS",
+)
 
 
 def _nfl_snapshot(snapshot_id, *, hours_to_start=2, player="Test Receiver"):
@@ -35,6 +44,99 @@ def _db(*snapshots, active_version="WNBA_POINTS_MODEL_V1", calibrator=CALIBRATOR
 def test_nfl_core_routes_use_the_generic_exact_route_scorer():
     for stat in ("PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"):
         assert _collector_for(route_key("NFL", stat))[0] == COLLECTOR_GENERIC
+
+
+def _nba_snapshot(snapshot_id, *, stat_type="POINTS", hours_to_start=2, now=NOW):
+    row = _snapshot(snapshot_id)
+    row.update({
+        "sport": "NBA", "stat_type": stat_type, "player": "Test NBA Player",
+        "event_id": f"NBA:{snapshot_id[-4:]}",
+        "captured_at": (now - timedelta(minutes=10)).isoformat(),
+        "event_start_time": (now + timedelta(hours=hours_to_start)).isoformat(),
+    })
+    return row
+
+
+def test_all_seven_nba_routes_dispatch_and_absent_snapshots_are_typed_holds():
+    out = run_pregame_forward_scoring(_db(), _Market(), list(NBA_SCALAR_ROUTES), now=NOW)
+    by_route = {row["route"]: row for row in out["routes"]}
+    assert set(by_route) == set(NBA_SCALAR_ROUTES)
+    for token in NBA_SCALAR_ROUTES:
+        route = by_route[token]
+        assert route["collector"] == COLLECTOR_GENERIC
+        assert route["status"] == "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOTS"
+        assert route["blockers"] == ["NO_ELIGIBLE_PREGAME_SNAPSHOTS"]
+        assert route["snapshots_considered"] == 0
+        assert route["captured_forward_predictions"] == 0
+        assert route["can_execute"] is False
+    assert out["can_execute"] is False
+    assert out["acquisition_performed"] is False
+    assert out["calibration_or_certification_performed"] is False
+    assert out["probability_publishable"] is False
+
+
+def test_non_pra_nba_route_scores_without_pra_only_guard():
+    db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e001",
+                           stat_type="POINTS", hours_to_start=0.1))
+    out = run_pregame_forward_scoring(db, _Market(), ["NBA:POINTS"], now=NOW)
+    route = out["routes"][0]
+    assert route["status"] == "COMPLETED"
+    assert route["snapshots_considered"] == 1
+    assert route["captured_forward_predictions"] == 2
+    assert route["held"] == 0
+    assert route["row_reconciliation"]["balanced"] is True
+    assert "NBA_PRA_FORWARD_PREGAME_CUTOFF" not in str(route)
+    rows = db.tables["wow_predictions"]
+    assert len(rows) == 2
+    assert {row["direction"] for row in rows} == {"MORE", "LESS"}
+    assert all(row["sport"] == "NBA" and row["stat_type"] == "POINTS" for row in rows)
+    assert all(row["probability_publishable"] is False for row in rows)
+    assert all(row.get("can_execute") is not True for row in rows)
+    assert out["can_execute"] is False
+
+
+def test_unfresh_nba_snapshot_remains_a_typed_hold():
+    db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e002",
+                           stat_type="REBOUNDS", hours_to_start=-2))
+    out = run_pregame_forward_scoring(db, _Market(), ["NBA:REBOUNDS"], now=NOW)
+    route = out["routes"][0]
+    assert route["status"] == "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOTS"
+    assert route["blockers"] == ["NO_ELIGIBLE_PREGAME_SNAPSHOTS"]
+    assert route["captured_forward_predictions"] == 0
+    assert db.tables["wow_predictions"] == []
+    assert out["can_execute"] is False
+
+
+def test_nba_durable_audit_scores_routes_and_keeps_candidate_only_flags():
+    from v17.prop_capability_manifest import CANDIDATE_ONLY, DECLARED_PROP_LANES
+    audit_now = datetime.now(timezone.utc)
+    db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e003",
+                           stat_type="POINTS", now=audit_now))
+    req = PriorityPropDurableAuditRequest(routes=list(NBA_SCALAR_ROUTES))
+    result = run_priority_durable_audit(req, db=db, market_api=_Market(), now=audit_now)
+    assert result["routes_requested"] == 7
+    assert result["automatic_certification"] is False
+    assert result["automatic_promotion"] is False
+    assert result["can_execute"] is False
+    stage = result["pregame_forward_scoring"]
+    assert stage["status"] == "PASS"
+    scoring = stage["result"]
+    assert scoring["can_execute"] is False
+    assert scoring["probability_publishable"] is False
+    assert scoring["calibration_or_certification_performed"] is False
+    assert scoring["acquisition_performed"] is False
+    by_route = {row["route"]: row for row in scoring["routes"]}
+    assert set(by_route) == set(NBA_SCALAR_ROUTES)
+    assert by_route["NBA:POINTS"]["captured_forward_predictions"] == 2
+    for token in NBA_SCALAR_ROUTES:
+        capability = DECLARED_PROP_LANES[("NBA", token.split(":", 1)[1])]
+        assert capability.lane_status == CANDIDATE_ONLY
+        assert capability.route_active is False
+        assert capability.publication_allowed is False
+        assert capability.can_execute is False
+    for row in db.tables["wow_predictions"]:
+        assert row["probability_publishable"] is False
+        assert row.get("can_execute") is not True
 
 
 def test_pregame_snapshots_become_immutable_forward_predictions_and_past_events_do_not():

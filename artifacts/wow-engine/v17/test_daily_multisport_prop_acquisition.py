@@ -197,11 +197,50 @@ def test_nonempty_stale_daily_manifest_requests_new_evidence_and_reports_source_
     )
     assert len(calls) == 1
     assert calls[0]["include_nfl"] is True
+    assert calls[0]["include_nba"] is True
     assert calls[0]["max_candidates"] >= 1
     assert calls[0]["refresh_targets"][0]["player"] == "Existing Stale NFL"
     assert "NFL_PROP_DISCOVERY_FAILED:TimeoutError" in result["blockers"]
     assert result["rows"][0]["identity"]["sport"] == "NFL"
     assert result["rows"][0]["probability_publishable"] is False
+    assert result["can_execute"] is False
+
+
+def test_daily_runtime_prop_acquisition_reports_nba_source_rights_hold(monkeypatch):
+    from v17 import test_active_season_phase_a_daily_chain as fixtures
+    from v17 import daily_snapshot_runtime as runtime
+    from v17 import nba_prop_auto_hydration as nba_sources
+
+    monkeypatch.setattr(nba_sources, "nba_prop_pregame_sources_ready", lambda: False)
+    monkeypatch.setattr(nfl, "acquire_nfl_forward_evidence_batch", lambda *_a, **_k: _batch())
+    monkeypatch.setattr(daily, "_acquire_mlb_daily_prop_snapshots", lambda **_k: _batch())
+    http_calls = []
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        raise AssertionError("NBA_SOURCE_CALLED_WITHOUT_RIGHTS")
+
+    real_acquire = runtime.acquire_daily_prop_snapshots
+    seen = {}
+
+    def acquire(**kwargs):
+        seen.update(kwargs)
+        kwargs["http_get"] = record_http
+        kwargs["now"] = NOW
+        return real_acquire(**kwargs)
+
+    monkeypatch.setattr(runtime, "acquire_daily_prop_snapshots", acquire)
+    result = runtime._run_daily_snapshot_impl(
+        runtime.DailySnapshotRequest(
+            requested_slate_date=fixtures.SLATE, requested_timezone="America/Chicago",
+            lanes=["PROPS"],
+        ),
+        db=fixtures._DB([]), market_api=fixtures._Market(), event_api=object(),
+    )
+    assert seen["include_nfl"] is True
+    assert seen["include_nba"] is True
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" in result["blockers"]
+    assert http_calls == []
     assert result["can_execute"] is False
 
 
@@ -255,6 +294,7 @@ def test_trusted_forced_acquisition_with_fresh_existing_manifest(monkeypatch):
     assert len(calls) == 1
     assert calls[0]["refresh_targets"] == []
     assert calls[0]["include_nfl"] is True
+    assert calls[0]["include_nba"] is True
     assert len(result["rows"]) == 1
     assert result["rows"][0]["identity"]["player"] == "Already Fresh NFL"
     assert result["can_execute"] is False

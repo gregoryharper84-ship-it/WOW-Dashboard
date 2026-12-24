@@ -637,6 +637,7 @@ def run_generic_forward_route(
         snapshots = _eligible_snapshots(
             db, sport=sport, stat_type=stat_type, limit=max_snapshots + len(skip_theses), now=now
         )
+    eligible_snapshot_count = len(snapshots)
     if skip_theses:
         snapshots = [row for row in snapshots if thesis_key(row) not in skip_theses][:max_snapshots]
     existing = _existing_thesis_directions(db, sport, stat_type)
@@ -778,11 +779,18 @@ def run_generic_forward_route(
     skipped = sum(row["status"] == "SKIPPED_ALREADY_CAPTURED_THESIS" for row in rows)
     held = len(rows) - completed - skipped
     balanced = len(rows) == expected == completed + skipped + held
+    blockers: list[str] = []
+    if eligible_snapshot_count == 0:
+        status = "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOTS"
+        blockers = ["NO_ELIGIBLE_PREGAME_SNAPSHOTS"]
+    else:
+        status = "COMPLETED" if balanced else "RECONCILIATION_FAILED"
     return {
         "sport": sport,
         "stat_type": stat_type,
         "collector": COLLECTOR_GENERIC,
-        "status": "COMPLETED" if balanced else "RECONCILIATION_FAILED",
+        "status": status,
+        "blockers": blockers,
         "snapshots_considered": len(snapshots),
         "directions_considered": expected,
         "captured_forward_predictions": completed,
