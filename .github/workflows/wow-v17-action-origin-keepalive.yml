@@ -3,7 +3,7 @@ name: wow-v17-action-origin-keepalive
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/10 * * * *"
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   keepalive:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
       - name: Keep V17 Action origin warm
         continue-on-error: true
@@ -42,4 +42,3 @@ jobs:
           fi
           echo "ACTION_ORIGIN_KEEPALIVE_OK http=200 can_execute=false" >> "$GITHUB_STEP_SUMMARY"
           echo "V17 Action origin keepalive PASS ($code)"
-
