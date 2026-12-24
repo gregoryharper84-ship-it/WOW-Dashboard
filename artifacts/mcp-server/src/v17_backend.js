@@ -260,7 +260,11 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
 
     ({ payload, wasJson } = await readResponseBody(response));
 
-    if (response.status === 429 && !(wasJson && hasGovernedMarkers(payload))) {
+    // HTTP 429 is authoritative: no WOW V17 backend route returns a governed
+    // terminal envelope with it, so a JSON body carrying a generic status or code
+    // key is still a rate limit, never a model result.
+    if (response.status === 429) {
+      assertNoExecutionAuthority(payload);
       const retryAfterMs = parseRetryAfterMs(response.headers);
       const delayMs = retryAfterMs ?? defaultRetryDelayMs;
       if (canAutoRetry429 && attempt < maxAttempts && delayMs <= maxRetryDelayMs) {
