@@ -18,7 +18,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Keep V17 Action origin warm
-        id: action_origin
         continue-on-error: true
         shell: bash
         run: |
@@ -44,65 +43,3 @@ jobs:
           echo "ACTION_ORIGIN_KEEPALIVE_OK http=200 can_execute=false" >> "$GITHUB_STEP_SUMMARY"
           echo "V17 Action origin keepalive PASS ($code)"
 
-      - name: Keep V17 MCP gateway warm
-        id: mcp_gateway
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Render free-tier instances spin down after 15m idle. A POST /mcp that arrives
-          # while the gateway sleeps can get HTTP 429 from Render's edge (observed
-          # 2026-12-24 15:13Z and 15:25Z). A read-only GET /healthz keeps it warm.
-          mcp_url="https://wow-v17-mcp-candidate-0979556.onrender.com/healthz"
-          curl_status=0
-          code="$(curl \
-            --silent \
-            --show-error \
-            --connect-timeout 15 \
-            --max-time 65 \
-            --retry 2 \
-            --retry-all-errors \
-            --output "$RUNNER_TEMP/wow-v17-mcp-healthz.json" \
-            --write-out '%{http_code}' \
-            "$mcp_url")" || curl_status=$?
-          if [ "$curl_status" -ne 0 ] || [ "$code" != "200" ]; then
-            echo "::error::MCP_GATEWAY_KEEPALIVE_UNREACHABLE: GET /healthz returned ${code:-no-response} (curl exit ${curl_status})."
-            echo "MCP_GATEWAY_KEEPALIVE_UNREACHABLE http=${code:-none} curl_exit=${curl_status} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          if ! python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          payload = json.loads(Path(os.environ["RUNNER_TEMP"], "wow-v17-mcp-healthz.json").read_text(encoding="utf-8"))
-          if payload.get("ok") is not True or payload.get("service") != "wow-v17-mcp" or payload.get("can_execute") is not False:
-              raise SystemExit("MCP_GATEWAY_HEALTH_INVARIANT_FAILED")
-          PY
-          then
-            echo "::error::MCP_GATEWAY_HEALTH_INVARIANT_FAILED: GET /healthz returned 200 with an unexpected body."
-            echo "MCP_GATEWAY_HEALTH_INVARIANT_FAILED http=200 can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "MCP_GATEWAY_KEEPALIVE_OK http=200 can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-          echo "V17 MCP gateway keepalive PASS ($code)"
-
-      # The probes keep continue-on-error so this optional observer cannot put a
-      # failing check on protected main (#2422). This step states the real outcome.
-      - name: Report keepalive outcome
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          ACTION_ORIGIN_OUTCOME: ${{ steps.action_origin.outcome }}
-          MCP_GATEWAY_OUTCOME: ${{ steps.mcp_gateway.outcome }}
-        run: |
-          set -euo pipefail
-          receipt="action_origin=${ACTION_ORIGIN_OUTCOME:-unknown} mcp_gateway=${MCP_GATEWAY_OUTCOME:-unknown} can_execute=false"
-          if [ "$ACTION_ORIGIN_OUTCOME" = "success" ] && [ "$MCP_GATEWAY_OUTCOME" = "success" ]; then
-            echo "V17_KEEPALIVE_OK $receipt" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "::error title=V17 keepalive degraded::V17_KEEPALIVE_DEGRADED $receipt"
-          echo "V17_KEEPALIVE_DEGRADED $receipt" >> "$GITHUB_STEP_SUMMARY"
-          exit 1
