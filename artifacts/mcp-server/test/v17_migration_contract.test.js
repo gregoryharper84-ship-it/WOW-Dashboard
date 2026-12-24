@@ -286,3 +286,62 @@ test("stage 3 owner scoring surface is exact and reuses the governed operation s
   ]);
   assert.throws(() => getV17VisibleTools({ allowedTools: ["placeBet"] }), /MCP_VISIBLE_TOOL_UNKNOWN/);
 });
+
+test("read-only operations perform one bounded Retry-After retry on HTTP 429 while stateful scoring fails closed with receipt recovery", async () => {
+  let healthCalls = 0;
+  const slept = [];
+  const healthResult = await invokeV17Operation(
+    "getWowV17BackendHealth",
+    {},
+    {
+      baseUrl: "https://backend.example",
+      sleepImpl: async (ms) => { slept.push(ms); },
+      fetchImpl: async () => {
+        healthCalls += 1;
+        if (healthCalls === 1) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "2" },
+          });
+        }
+        return new Response(JSON.stringify({ status: "ok", runtime_generation: "V17_ACTIVE", can_execute: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    },
+  );
+  assert.equal(healthCalls, 2);
+  assert.deepEqual(slept, [2000]);
+  assert.equal(healthResult.status, "ok");
+  assert.equal(healthResult.can_execute, false);
+
+  let scoreCalls = 0;
+  await assert.rejects(
+    invokeV17Operation(
+      "scoreWowPickRequest",
+      { request_id: "req-429", rows: [{ row_key: "row-1" }] },
+      {
+        backendKey: "secret",
+        baseUrl: "https://backend.example",
+        sleepImpl: async () => { throw new Error("must not sleep or retry stateful scoring"); },
+        fetchImpl: async () => {
+          scoreCalls += 1;
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "3" },
+          });
+        },
+      },
+    ),
+    (error) => {
+      assert.equal(error instanceof V17GatewayError, true);
+      assert.equal(error.code, "BACKEND_RATE_LIMITED");
+      assert.equal(error.details.upstream_status, 429);
+      assert.equal(error.details.retry_after_ms, 3000);
+      assert.equal(error.details.recovery_operation_id, "lookupWowV17PredictionReceipts");
+      return true;
+    },
+  );
+  assert.equal(scoreCalls, 1);
+});
