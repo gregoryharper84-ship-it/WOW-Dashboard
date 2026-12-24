@@ -71,8 +71,10 @@ WOW_SERVICE_URL                 default https://wow-governed-probability-engine.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -668,8 +670,14 @@ def self_test() -> int:
     module = sys.modules[__name__]
     original_http_json = module.http_json
     canonical_by_alias = {"401999001": "2026_17_CHI_SEA", "401999002": "2026_17_BUF_MIA"}
+    action_secret = "selftest-action-key-7f3c2b9e"
 
-    def drive_run(health_response: dict[str, Any]) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    def drive_run(
+        health_response: dict[str, Any],
+        *,
+        call_main: bool = False,
+        missing_request: bool = False,
+    ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
         stats = {"identity_calls": 0, "identity_rows_sent": 0, "score_calls": 0, "scored_rows": []}
 
         def fake_http_json(url, *, method="GET", headers=None, payload=None, timeout=120):
@@ -740,29 +748,41 @@ def self_test() -> int:
         }
         env = dict(os.environ)
         try:
-            os.environ["WOW_ACTION_API_KEY"] = "offline"
+            os.environ["WOW_ACTION_API_KEY"] = action_secret
             os.environ.pop("WOW_SERVICE_URL", None)
             module.http_json = fake_http_json
             with tempfile.TemporaryDirectory(prefix="wow-replay-selftest-") as work_dir:
                 slate_path = Path(work_dir) / "rows.json"
-                raw_slate = json.dumps(slate).encode("utf-8")
-                slate_path.write_bytes(raw_slate)
-                stats["request_file_sha256"] = hashlib.sha256(raw_slate).hexdigest()
-                stats["request_file_bytes"] = len(raw_slate)
+                request_path = str(slate_path)
+                if missing_request:
+                    request_path = str(Path(work_dir) / "absent.json")
+                else:
+                    raw_slate = json.dumps(slate).encode("utf-8")
+                    slate_path.write_bytes(raw_slate)
+                    stats["request_file_sha256"] = hashlib.sha256(raw_slate).hexdigest()
+                    stats["request_file_bytes"] = len(raw_slate)
                 args = argparse.Namespace(
-                    out_dir=work_dir, request_file=str(slate_path), dry_run=False
+                    out_dir=work_dir, request_file=request_path, dry_run=False
                 )
                 stop = None
-                try:
-                    run(args)
-                except TypedExit as exc:
-                    stop = exc
+                if call_main:
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        stats["exit_code"] = main(
+                            ["--request-file", request_path, "--out-dir", work_dir]
+                        )
+                    stats["printed"] = out.getvalue() + err.getvalue()
+                else:
+                    try:
+                        run(args)
+                    except TypedExit as exc:
+                        stop = exc
                 receipt_file = Path(work_dir) / "replay-receipt.json"
-                receipt = (
-                    json.loads(receipt_file.read_text(encoding="utf-8"))
-                    if receipt_file.is_file()
-                    else {}
+                receipt_text = (
+                    receipt_file.read_text(encoding="utf-8") if receipt_file.is_file() else ""
                 )
+                stats["receipt_text"] = receipt_text
+                receipt = json.loads(receipt_text) if receipt_text else {}
                 return stop, receipt, stats
         finally:
             module.http_json = original_http_json
@@ -829,6 +849,29 @@ def self_test() -> int:
         and reconciliation.get("rows_completed") == 3
         and reconciliation.get("balanced") is True,
         "reconciliation balances all scored rows",
+    )
+
+    # The action key must never leak into receipts or printed output.
+    success_health = {"status": "ok", "deployed_sha": f"  {sha}  "}
+    _, success_receipt, success_run = drive_run(success_health, call_main=True)
+    _, missing_sha_receipt, missing_sha_run = drive_run({"status": "ok"}, call_main=True)
+    _, missing_file_receipt, missing_file_run = drive_run(
+        success_health, call_main=True, missing_request=True
+    )
+    leak_runs = (success_run, missing_sha_run, missing_file_run)
+    check(
+        success_run["exit_code"] == 0
+        and missing_sha_run["exit_code"] == 5
+        and missing_file_run["exit_code"] == 3
+        and success_receipt.get("status") == "EVIDENCE_CAPTURED"
+        and missing_sha_receipt.get("status") == "DEPLOYED_SHA_MISSING"
+        and missing_file_receipt.get("status") == "SLATE_FILE_MISSING"
+        and all(item["printed"].strip() for item in leak_runs)
+        and all(
+            action_secret not in item["printed"] and action_secret not in item["receipt_text"]
+            for item in leak_runs
+        ),
+        "action key never appears in receipt or printed output on success or typed stops",
     )
 
     if failures:
