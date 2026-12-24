@@ -272,3 +272,60 @@ def test_visible_model_evidence_contains_ess_bounds_and_provenance_without_execu
         "probability_publishable": True,
         "can_execute": False,
     }
+
+
+# Stored snapshot c13666b1 (2026_16_GB_CHI, receiving yards), oldest game first.
+_NFL_LOG = [123, 104, 39, 79, 164, 70, 39, 136, 94, 38]
+_NFL_DATES = [
+    "2026-10-11T17:00:00+00:00", "2026-10-19T00:20:00+00:00", "2026-10-25T20:25:00+00:00",
+    "2026-10-30T00:15:00+00:00", "2026-11-08T21:25:00+00:00", "2026-11-15T18:00:00+00:00",
+    "2026-11-26T01:00:00+00:00", "2026-12-06T18:00:00+00:00", "2026-12-14T01:20:00+00:00",
+    "2026-12-20T18:00:00+00:00",
+]
+
+
+def _visible(log, dates, line=29.5):
+    boxes = [{"date": value} if value else {} for value in dates]
+    return api_prod._visible_acquisition_evidence({"game_log": log, "box_score_log": boxes}, line)
+
+
+def test_l5_is_the_latest_five_games_when_history_is_stored_oldest_first():
+    visible = _visible(_NFL_LOG, _NFL_DATES)
+    assert visible["l5_values"] == [70, 39, 136, 94, 38]
+    assert visible["l10_values"] == _NFL_LOG
+    assert visible["history_order"] == "OLDEST_FIRST"
+    assert visible["exact_line_results"] == {"line": 29.5, "more_n": 10, "less_n": 0, "push_n": 0}
+
+
+def test_l5_is_the_latest_five_games_when_history_is_stored_newest_first():
+    """MLB, NBA and WNBA store the newest game first; a plain [-5:] would break them."""
+    dates = [value[:10] for value in reversed(_NFL_DATES)]
+    visible = _visible(list(reversed(_NFL_LOG)), dates)
+    assert visible["l5_values"] == [38, 94, 136, 39, 70]
+    assert visible["history_order"] == "NEWEST_FIRST"
+
+
+def test_displayed_l5_matches_the_nfl_model_l5_feature():
+    import nfl_prop_model_adapter as nfl
+
+    boxes = [{"date": value, "opportunity": 7} for value in _NFL_DATES]
+    evidence = {"game_log": _NFL_LOG, "box_score_log": boxes}
+    visible = api_prod._visible_acquisition_evidence(evidence, 29.5)
+    vector = dict(zip(nfl.FEATURE_NAMES, nfl.feature_vector(evidence)))
+    assert sum(visible["l5_values"]) / 5 == vector["l5_stat_mean"]
+
+
+def test_more_than_ten_games_keeps_the_latest_ten():
+    dates = [f"2026-10-{day:02d}" for day in range(1, 13)]
+    log = list(range(1, 13))
+    assert _visible(log, dates)["l10_values"] == log[-10:]
+    assert _visible(log[::-1], dates[::-1])["l10_values"] == log[::-1][:10]
+
+
+def test_unverifiable_history_order_is_disclosed_not_guessed():
+    shuffled = [_NFL_DATES[1], _NFL_DATES[0], *_NFL_DATES[2:]]
+    mixed = [_NFL_DATES[0][:10], *_NFL_DATES[1:]]
+    for dates in ([None] * 10, shuffled, mixed, ["not a date"] * 10, _NFL_DATES[:9], [_NFL_DATES[0]] * 10):
+        visible = _visible(_NFL_LOG, dates)
+        assert visible["history_order"] == "UNVERIFIED"
+        assert visible["l5_n"] == 5

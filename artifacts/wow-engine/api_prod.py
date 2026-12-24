@@ -16,6 +16,7 @@ No live wager execution is possible here; can_execute is always false.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -138,11 +139,35 @@ def _prop_evidence(req: ScorePropRequest) -> dict[str, Any]:
     return payload
 
 
+def _history_order(log: list[Any], boxes: Any) -> str:
+    """Read the game-log direction from its aligned box-score dates.
+
+    Writers differ: NFL snapshots are stored oldest first, MLB, NBA and WNBA
+    newest first. The direction is never assumed from the sport.
+    """
+    if not isinstance(boxes, list) or len(boxes) != len(log) or len(log) < 2:
+        return "UNVERIFIED"
+    try:
+        dates = [datetime.fromisoformat(str(box["date"]).replace("Z", "+00:00")) for box in boxes]
+        steps = list(zip(dates, dates[1:]))
+        if dates[0] < dates[-1] and all(a <= b for a, b in steps):
+            return "OLDEST_FIRST"
+        if dates[0] > dates[-1] and all(a >= b for a, b in steps):
+            return "NEWEST_FIRST"
+    except (KeyError, TypeError, ValueError):
+        pass
+    return "UNVERIFIED"
+
+
 def _visible_acquisition_evidence(evidence: dict[str, Any], line: float) -> dict[str, Any]:
     """Return auditable non-probability acquisition evidence to the caller."""
     raw_log = evidence.get("game_log")
-    values = list(raw_log[:10]) if isinstance(raw_log, list) else []
-    l5 = values[:5]
+    log = list(raw_log) if isinstance(raw_log, list) else []
+    order = _history_order(log, evidence.get("box_score_log"))
+    if order == "OLDEST_FIRST":
+        values, l5 = log[-10:], log[-5:]
+    else:
+        values, l5 = log[:10], log[:5]
     more = sum(1 for value in values if isinstance(value, (int, float)) and value > line)
     less = sum(1 for value in values if isinstance(value, (int, float)) and value < line)
     pushes = sum(1 for value in values if isinstance(value, (int, float)) and value == line)
@@ -153,6 +178,7 @@ def _visible_acquisition_evidence(evidence: dict[str, Any], line: float) -> dict
         "l5_values": l5,
         "l10_n": len(values),
         "l5_n": len(l5),
+        "history_order": order,
         "exact_line_results": {
             "line": line,
             "more_n": more,
