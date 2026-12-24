@@ -43,39 +43,3 @@ jobs:
           echo "ACTION_ORIGIN_KEEPALIVE_OK http=200 can_execute=false" >> "$GITHUB_STEP_SUMMARY"
           echo "V17 Action origin keepalive PASS ($code)"
 
-      - name: Keep V17 MCP gateway warm
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Render free-tier instances spin down after 15m idle and reject sleeping POST /mcp
-          # tool calls from ChatGPT (openai-mcp/1.0.0) with HTTP 429 instead of waking.
-          # A read-only GET /healthz every 5m keeps the live OAuth MCP gateway warm.
-          mcp_url="https://wow-v17-mcp-candidate-0979556.onrender.com/healthz"
-          curl_status=0
-          code="$(curl \
-            --silent \
-            --show-error \
-            --connect-timeout 15 \
-            --max-time 65 \
-            --retry 2 \
-            --retry-all-errors \
-            --output "$RUNNER_TEMP/wow-v17-mcp-healthz.json" \
-            --write-out '%{http_code}' \
-            "$mcp_url")" || curl_status=$?
-          if [ "$curl_status" -ne 0 ] || [ "$code" != "200" ]; then
-            echo "::error::MCP_GATEWAY_KEEPALIVE_UNREACHABLE: GET /healthz returned ${code:-no-response} (curl exit ${curl_status})."
-            echo "MCP_GATEWAY_KEEPALIVE_UNREACHABLE http=${code:-none} curl_exit=${curl_status} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          payload = json.loads(Path(os.environ["RUNNER_TEMP"], "wow-v17-mcp-healthz.json").read_text(encoding="utf-8"))
-          if payload.get("ok") is not True or payload.get("service") != "wow-v17-mcp" or payload.get("can_execute") is not False:
-              raise SystemExit("MCP_GATEWAY_HEALTH_INVARIANT_FAILED")
-          PY
-          echo "MCP_GATEWAY_KEEPALIVE_OK http=200 can_execute=false" >> "$GITHUB_STEP_SUMMARY"
-          echo "V17 MCP gateway keepalive PASS ($code)"
