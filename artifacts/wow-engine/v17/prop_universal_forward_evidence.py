@@ -318,6 +318,17 @@ def _prediction_id(sport: str, stat_type: str, thesis: tuple[str, str, str, str]
     return str(uuid5(NAMESPACE_URL, f"wow-v17-universal-forward:{identity}"))
 
 
+def _artifact_pinned_prediction_id(
+    sport: str,
+    stat_type: str,
+    thesis: tuple[str, str, str, str],
+    direction: str,
+    artifact: tuple[str, str, str, str, str],
+) -> str:
+    identity = "|".join((sport, stat_type, *thesis, direction, *artifact))
+    return str(uuid5(NAMESPACE_URL, f"wow-v17-prop-forward-artifact:{identity}"))
+
+
 def _prediction_payload(
     *,
     sport: str,
@@ -430,6 +441,70 @@ def _prediction_payload(
         if output.get(key) is not None:
             payload[key] = output[key]
     return payload, ()
+
+
+def _persisted_forward_receipt(
+    scored: dict[str, Any],
+    *,
+    sport: str,
+    stat_type: str,
+    snapshot: dict[str, Any],
+    direction: str,
+    cutoff: datetime | None,
+) -> dict[str, Any] | None:
+    """Return a validated already-persisted bridge receipt, if one exists.
+
+    Persistence bridges write the immutable forward row during scoring. A
+    receipt that does not prove the exact snapshot, thesis, direction, artifact
+    cohort, identity, and pregame timing is ignored so the collector keeps its
+    normal direct-persistence path instead of trusting it.
+    """
+    if not isinstance(scored, dict):
+        return None
+    evidence = scored.get("forward_evidence")
+    if not isinstance(evidence, dict) or evidence.get("status") != "CAPTURED_FORWARD":
+        return None
+    prediction_id = str(evidence.get("prediction_id") or "").strip()
+    snapshot_id = str(snapshot.get("source_snapshot_id") or "").strip()
+    direction = str(direction or "").strip().upper()
+    if (
+        not prediction_id
+        or not snapshot_id
+        or str(evidence.get("source_snapshot_id") or "").strip() != snapshot_id
+        or str(evidence.get("direction") or "").strip().upper() != direction
+        or evidence.get("evidence_source_kind") != EVIDENCE_SOURCE_KIND
+        or evidence.get("probability_publishable") is not False
+        or evidence.get("can_execute") is not False
+    ):
+        return None
+    thesis = thesis_key(snapshot)
+    if thesis is None or thesis_key(evidence) != thesis:
+        return None
+    artifact = tuple(
+        str(evidence.get(key) or "").strip()
+        for key in (
+            "feature_schema_version",
+            "model_family",
+            "model_artifact_version",
+            "model_artifact_checksum",
+            "calibration_version",
+        )
+    )
+    if not all(artifact):
+        return None
+    if prediction_id != _artifact_pinned_prediction_id(sport, stat_type, thesis, direction, artifact):
+        return None
+    captured_at = _aware(snapshot.get("captured_at"))
+    event_start = _aware(snapshot.get("event_start_time"))
+    model_at = _aware(evidence.get("model_timestamp"))
+    locked_at = _aware(evidence.get("locked_at"))
+    if any(value is None for value in (captured_at, event_start, model_at, locked_at)):
+        return None
+    if not (captured_at <= model_at <= locked_at < event_start):
+        return None
+    if cutoff is not None and locked_at >= cutoff:
+        return None
+    return evidence
 
 
 def _persist_prediction(db: Any, payload: dict[str, Any]) -> None:
@@ -625,6 +700,25 @@ def run_generic_forward_route(
                     "direction": direction,
                     "status": "HELD_SCORER_EXCEPTION",
                     "error_type": type(exc).__name__,
+                    "probability_publishable": False,
+                    "can_execute": False,
+                })
+                continue
+            receipt = _persisted_forward_receipt(
+                scored,
+                sport=sport,
+                stat_type=stat_type,
+                snapshot=snapshot,
+                direction=direction,
+                cutoff=cutoff,
+            )
+            if receipt is not None:
+                existing.add(key)
+                rows.append({
+                    "source_snapshot_id": snapshot["source_snapshot_id"],
+                    "direction": direction,
+                    "prediction_id": receipt["prediction_id"],
+                    "status": "CAPTURED_FORWARD",
                     "probability_publishable": False,
                     "can_execute": False,
                 })

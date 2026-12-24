@@ -308,8 +308,14 @@ def test_same_pass_pra_bridge_and_collector_share_artifact_pinned_identity(monke
         writes.append(payload.copy())
         stored.setdefault(payload["prediction_id"], payload.copy())
 
+    payload_builds = []
+
+    def build_payload(**kwargs):
+        payload_builds.append(kwargs["direction"])
+        return schema._prediction_payload_live_schema(**kwargs)
+
     monkeypatch.setattr(persistence, "_score_nba_scalar_candidate_research", score)
-    monkeypatch.setattr(runtime, "_prediction_payload", schema._prediction_payload_live_schema)
+    monkeypatch.setattr(runtime, "_prediction_payload", build_payload)
     monkeypatch.setattr(runtime, "_existing_thesis_directions", schema._existing_thesis_directions)
     monkeypatch.setattr(runtime, "_route_readiness", lambda *_a: {})
     monkeypatch.setattr(runtime, "_persist_prediction", persist)
@@ -327,10 +333,100 @@ def test_same_pass_pra_bridge_and_collector_share_artifact_pinned_identity(monke
     assert all(r["source_snapshot_id"] == snapshot_id and
                r["calibration_version"] == "UNAVAILABLE_FORWARD_EVIDENCE" and
                r["probability_publishable"] is False for r in stored.values())
+    # The collector reuses the bridge receipt: one persisted write per direction
+    # and no second payload build or upsert by the outer collector.
+    assert len(writes) == 2
+    assert sorted(row["direction"] for row in writes) == ["LESS", "MORE"]
+    assert sorted(payload_builds) == ["LESS", "MORE"]
+    assert {row["prediction_id"] for row in result["rows"]} == set(stored)
     assert all(len({r["prediction_id"] for r in writes if r["direction"] == direction}) == 1
                for direction in ("MORE", "LESS"))
     run()
     assert len(stored) == 2
+    assert len(writes) == 4
+    assert sorted(row["direction"] for row in writes) == ["LESS", "LESS", "MORE", "MORE"]
     model_version = "PRA_CANDIDATE_B"
     run()
     assert len(stored) == 4
+    assert len(writes) == 6
+
+
+def test_persisted_forward_receipt_requires_exact_identity_and_cutoff():
+    from v17 import prop_universal_forward_evidence as runtime
+
+    now = datetime.now(timezone.utc)
+    snapshot_id = "00000000-0000-0000-0000-0000000000d1"
+    thesis = ("NBA:00226000d1", "test player", "PRA", "22.5")
+    artifact = (
+        "PROP_FEATURES_V1",
+        "NBA_PLAYER_PROP_EMPIRICAL_RESIDUAL_JOINT_V1",
+        "PRA_CANDIDATE_A",
+        "a" * 64,
+        "UNAVAILABLE_FORWARD_EVIDENCE",
+    )
+    event_start = now + timedelta(hours=1)
+    cutoff = event_start - timedelta(minutes=20)
+    snapshot = {
+        "source_snapshot_id": snapshot_id,
+        "event_id": thesis[0],
+        "player": "Test Player",
+        "stat_type": "PRA",
+        "line": 22.5,
+        "captured_at": (now - timedelta(minutes=2)).isoformat(),
+        "event_start_time": event_start.isoformat(),
+    }
+    receipt = {
+        "status": "CAPTURED_FORWARD",
+        "prediction_id": runtime._artifact_pinned_prediction_id(
+            "NBA", "PRA", thesis, "MORE", artifact
+        ),
+        "source_snapshot_id": snapshot_id,
+        "direction": "MORE",
+        "event_id": thesis[0],
+        "player": "Test Player",
+        "stat_type": "PRA",
+        "line": 22.5,
+        "model_timestamp": now.isoformat(),
+        "locked_at": (now + timedelta(seconds=1)).isoformat(),
+        "feature_schema_version": artifact[0],
+        "model_family": artifact[1],
+        "model_artifact_version": artifact[2],
+        "model_artifact_checksum": artifact[3],
+        "calibration_version": artifact[4],
+        "evidence_source_kind": runtime.EVIDENCE_SOURCE_KIND,
+        "probability_publishable": False,
+        "can_execute": False,
+    }
+    args = {
+        "sport": "NBA",
+        "stat_type": "PRA",
+        "snapshot": snapshot,
+        "direction": "MORE",
+        "cutoff": cutoff,
+    }
+    assert runtime._persisted_forward_receipt({"forward_evidence": receipt}, **args) == receipt
+    assert runtime._persisted_forward_receipt({}, **args) is None
+    assert runtime._persisted_forward_receipt(
+        {"forward_evidence": receipt}, **dict(args, direction="LESS")
+    ) is None
+    invalid = [
+        ("prediction_id", "legacy-id"),
+        ("source_snapshot_id", "other-snapshot"),
+        ("direction", "LESS"),
+        ("status", "HELD_FORWARD_PACKAGE_INVALID"),
+        ("event_id", "NBA:other"),
+        ("line", 23.5),
+        ("model_artifact_checksum", "b" * 64),
+        ("calibration_version", ""),
+        ("evidence_source_kind", "OTHER"),
+        ("probability_publishable", True),
+        ("can_execute", True),
+        ("model_timestamp", (now - timedelta(minutes=3)).isoformat()),
+        ("locked_at", cutoff.isoformat()),
+        ("locked_at", event_start.isoformat()),
+    ]
+    for key, value in invalid:
+        candidate = dict(receipt, **{key: value})
+        assert runtime._persisted_forward_receipt(
+            {"forward_evidence": candidate}, **args
+        ) is None, key
