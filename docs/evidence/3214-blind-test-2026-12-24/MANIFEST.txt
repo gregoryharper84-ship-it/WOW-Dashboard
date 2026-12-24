@@ -1,0 +1,16 @@
+#3214 blind test evidence, graded 2026-12-24 ~23:05Z by the author (Claude). Not independent.
+Rule: PR #3214 comment 7919896805. Cohort and forecasts: comment 7920558938 (option B). Pins accepted: comment 7922442473.
+PR head under test: 2f8cc5d5929f67564d7f575619d0863aaf1c55cb. can_execute=false.
+
+Reproduce: python3 -I ncaab_blind_test_grader.py ncaab_blind_cohort_frozen.json ncaab_blind_settlements_2026-12-24.json ncaab_selected_wilson_lb_v1.json
+Settlements file = output of outcomes_query.sql as [[official_event_id, outcome], ...]. captures_query.sql checks the frozen forecasts.
+ncaab_selected_wilson_lb_v1.json is a copy of artifacts/wow-engine/data/forward_bound_calibrators/ncaab_selected_wilson_lb_v1.json (identical on main 9aec3aa0 and at 2f8cc5d5).
+
+sha256:
+346d93889314c77b32233022583eeb73a58ce51018efc30c8746190b4fea426a  ncaab_blind_test_grader.py
+68c9f47d56dcdd98f7e5f7b8fd68869b20473fee06413f6c8556499595ebe054  ncaab_blind_cohort_frozen.json
+a2d83fda91c84d80caf191fb241c18e19971a7f2d3d73ca6a79795a472efbe1d  ncaab_selected_wilson_lb_v1.json
+2be776ba25c8d95a483f0405431c8cfd28eb31da409d1267fb7190eaa991be5b  ncaab_blind_settlements_2026-12-24.json
+f0a7ac4cddd6d70732194b85b9c25189089230047b054d91cfec27461963ffc3  ncaab_blind_result_2026-12-24.json
+f302651937bebbad432043f876ae4e09f9d8a1a1dfafcf7e1256e22afaae33e8  captures_query.sql
+397046097ac4a734535be126bc95e77579ae1a79c738665e63b3b02971080eae  outcomes_query.sql

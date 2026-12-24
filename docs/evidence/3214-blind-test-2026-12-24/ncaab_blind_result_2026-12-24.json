@@ -1,0 +1,123 @@
+{
+ "cohort": 137,
+ "settled": 136,
+ "void": [],
+ "missing": [
+  "401918985"
+ ],
+ "stored_bound_mismatches": 0,
+ "containment_violations": 0,
+ "wins": 111,
+ "hit_rate": 0.8161764705882353,
+ "mean_forecast": 0.763642508299764,
+ "gap": 0.10110356156708178,
+ "hoeffding_limit": -0.003842717995123257,
+ "brier_selected_side": 0.14135755338525327,
+ "dates": {
+  "2026-12-22": 68,
+  "2026-12-23": 45,
+  "2026-12-21": 23
+ },
+ "bins": [
+  {
+   "bin": 0,
+   "n": 14,
+   "wins": 10,
+   "mean_lower": 0.4978,
+   "gap": 0.2165,
+   "wilson_upper": 0.8647,
+   "fails": false
+  },
+  {
+   "bin": 1,
+   "n": 10,
+   "wins": 8,
+   "mean_lower": 0.5131,
+   "gap": 0.2869,
+   "wilson_upper": 0.9314,
+   "fails": false
+  },
+  {
+   "bin": 2,
+   "n": 8,
+   "wins": 3,
+   "mean_lower": 0.5479,
+   "gap": -0.1729,
+   "wilson_upper": 0.652,
+   "fails": false
+  },
+  {
+   "bin": 3,
+   "n": 11,
+   "wins": 9,
+   "mean_lower": 0.595,
+   "gap": 0.2232,
+   "wilson_upper": 0.9379,
+   "fails": false
+  },
+  {
+   "bin": 4,
+   "n": 12,
+   "wins": 7,
+   "mean_lower": 0.6031,
+   "gap": -0.0198,
+   "wilson_upper": 0.78,
+   "fails": false
+  },
+  {
+   "bin": 5,
+   "n": 5,
+   "wins": 4,
+   "mean_lower": 0.6784,
+   "gap": 0.1216,
+   "wilson_upper": 0.954,
+   "fails": false
+  },
+  {
+   "bin": 6,
+   "n": 12,
+   "wins": 10,
+   "mean_lower": 0.7036,
+   "gap": 0.1297,
+   "wilson_upper": 0.9432,
+   "fails": false
+  },
+  {
+   "bin": 7,
+   "n": 15,
+   "wins": 14,
+   "mean_lower": 0.7612,
+   "gap": 0.1721,
+   "wilson_upper": 0.985,
+   "fails": false
+  },
+  {
+   "bin": 8,
+   "n": 17,
+   "wins": 15,
+   "mean_lower": 0.819,
+   "gap": 0.0633,
+   "wilson_upper": 0.9603,
+   "fails": false
+  },
+  {
+   "bin": 9,
+   "n": 32,
+   "wins": 31,
+   "mean_lower": 0.9315,
+   "gap": 0.0373,
+   "wilson_upper": 0.993,
+   "fails": false
+  }
+ ],
+ "checks": {
+  "settled_at_least_120": true,
+  "gap_at_least_zero": true,
+  "hoeffding_limit_at_least_floor": true,
+  "no_stored_bound_mismatch": true,
+  "no_containment_violation": true,
+  "no_failing_bin": true
+ },
+ "failed": [],
+ "verdict": "PASS"
+}
