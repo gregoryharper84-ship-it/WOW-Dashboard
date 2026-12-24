@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +11,8 @@ from v17.binary_candidate_lifecycle import BinaryTrainingRow, train_binary_candi
 from v17 import ncaab_moneyline_replay as replay
 from v17.ncaab_moneyline_replay import NCAABReplayInputError, _json_hash, load_frozen_inputs, verify_frozen_replay
 from v17.ncaab_sportsdataverse_candidate import (
-    FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY, SOURCE_POLICY_ID,
+    BASE_URL, FEATURE_NAMES, FEATURE_SCHEMA_VERSION, MODEL_FAMILY,
+    SOURCE_LICENSE, SOURCE_POLICY_ID,
 )
 
 SHA = "a" * 40
@@ -28,7 +30,11 @@ def frozen(n=600):
         feats = {name: float(((i * (k + 3)) % 17) / 17.0) for k, name in enumerate(FEATURE_NAMES)}
         feats["home_recent_point_diff"] = 6.0 * edge
         feats["away_recent_point_diff"] = -2.0 * edge
-        manifest = {"policy": SOURCE_POLICY_ID, "game_id": f"{400000000 + i}", "market_features_used": False}
+        manifest = {
+            "policy": SOURCE_POLICY_ID, "license": SOURCE_LICENSE,
+            "source_url": f"{BASE_URL}/team_box_2026.csv", "source_sha256": "f" * 64,
+            "game_id": f"{400000000 + i}", "market_features_used": False,
+        }
         out.append({
             "training_row_id": f"00000000-0000-0000-0000-{i + 1:012d}",
             "sport": "NCAAB", "official_event_id": f"NCAAB:{400000000 + i}",
@@ -49,11 +55,13 @@ def candidate_for(payloads):
     c = train_binary_candidate(rows, model_family=MODEL_FAMILY, feature_names=FEATURE_NAMES, min_rows=500)
     artifact = dict(c.artifact_payload)
     return {
-        "candidate_id": CID, "training_code_sha": TRAIN_SHA, "created_at": CREATED, "sport": "NCAAB", "model_family": MODEL_FAMILY,
+        "candidate_id": CID, "training_code_sha": TRAIN_SHA, "created_at": CREATED, "sport": "NCAAB", "league": "NCAAB", "model_family": MODEL_FAMILY,
+        "model_artifact_version": f"{MODEL_FAMILY}_{c.dataset_hash[:16]}_{TRAIN_SHA[:12]}",
         "feature_schema_version": FEATURE_SCHEMA_VERSION, "source_policy_id": SOURCE_POLICY_ID,
         "training_dataset_hash": c.dataset_hash, "artifact_checksum": _json_hash(artifact),
         "artifact_payload": artifact, "validation_metrics": asdict(c.metrics),
         "training_rows": c.metrics.train_n, "calibration_rows": c.metrics.calibration_n, "test_rows": c.metrics.test_n,
+        "calibrator_payload": dict(c.calibrator_payload),
         "promoted": False, "active": False, "probability_publishable": False, "can_execute": False,
     }
 
@@ -106,6 +114,28 @@ def test_tampered_stored_coefficients_detected(base):
     assert "NCAAB_REPLAY_STORED_ARTIFACT_TAMPERED" in codes(verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA))
 
 
+def test_tampered_stored_calibrator_detected(base):
+    rows, cand = base
+    cand = copy.deepcopy(cand)
+    cand["calibrator_payload"]["method"] = "PLATT_TIME_SPLIT_V1"
+    assert "NCAAB_REPLAY_CALIBRATOR_MISMATCH" in codes(verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA))
+
+
+def test_non_ncaab_source_policy_manifest_rejected(base):
+    rows, cand = base
+    rows = copy.deepcopy(rows)
+    rows[5]["source_manifest"]["policy"] = "SPORTSDATAVERSE_ESPN"
+    rows[5]["source_manifest_sha256"] = _json_hash(rows[5]["source_manifest"])
+    assert "NCAAB_REPLAY_SOURCE_POLICY_MISMATCH" in codes(verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA))
+
+
+def test_naive_event_clock_is_rejected(base):
+    rows, cand = base
+    rows = copy.deepcopy(rows)
+    rows[3]["event_start_time"] = datetime.fromisoformat(rows[3]["event_start_time"]).replace(tzinfo=None).isoformat()
+    assert "NCAAB_REPLAY_EVENT_TIME_INVALID" in codes(verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA))
+
+
 def test_truncated_expected_dataset_hash_is_typed_hold(base):
     rows, cand = base
     cand = dict(cand, training_dataset_hash=cand["training_dataset_hash"][:52])
@@ -133,6 +163,23 @@ def test_negative_row_paths(base, mutate, code):
     rows, cand = base
     rows = copy.deepcopy(rows)
     mutate(rows[42])
+    r = verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA)
+    assert code in codes(r) and r["status"] == "REPLAY_MISMATCH_HOLD"
+
+
+@pytest.mark.parametrize("field,value,code", [
+    ("license", "CC-BY-NC-4.0", "NCAAB_REPLAY_SOURCE_LICENSE_MISMATCH"),
+    ("source_sha256", "f" * 63, "NCAAB_REPLAY_SOURCE_ASSET_HASH_INVALID"),
+    ("source_url", "https://example.com/team_box_2026.csv", "NCAAB_REPLAY_SOURCE_URL_INVALID"),
+    ("source_url", f"{BASE_URL}/team_box_2026.parquet", "NCAAB_REPLAY_SOURCE_URL_INVALID"),
+    ("market_features_used", None, "NCAAB_REPLAY_MARKET_FEATURES_USED"),
+])
+def test_rehashed_manifest_still_checked_field_by_field(base, field, value, code):
+    """A consistently re-hashed manifest is not trusted: each source field is checked."""
+    rows, cand = base
+    rows = copy.deepcopy(rows)
+    rows[7]["source_manifest"][field] = value
+    rows[7]["source_manifest_sha256"] = _json_hash(rows[7]["source_manifest"])
     r = verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA)
     assert code in codes(r) and r["status"] == "REPLAY_MISMATCH_HOLD"
 
@@ -312,6 +359,127 @@ def test_cli_typed_failure_on_missing_candidate(monkeypatch, capsys):
     monkeypatch.setattr(supabase, "create_client", lambda *_: _Client([], []))
     assert replay.main([CID, SHA]) == 3
     assert "NCAAB_REPLAY_CANDIDATE_MISSING" in capsys.readouterr().out
+
+
+class _EvidenceQuery:
+    def __init__(self, db, table):
+        self.db, self.table = db, table
+        self.rows = list(db.tables.get(table, []))
+        self.payload = None
+        self.order_field = None
+        self.limit_n = None
+
+    def select(self, *_a, **_k):
+        return self
+
+    def eq(self, key, value):
+        self.rows = [row for row in self.rows if row.get(key) == value]
+        return self
+
+    def lte(self, key, value):
+        self.rows = [row for row in self.rows if str(row.get(key) or "") <= str(value)]
+        return self
+
+    def gt(self, key, value):
+        self.rows = [row for row in self.rows if str(row.get(key) or "") > str(value)]
+        return self
+
+    def order(self, field, *args):
+        self.order_field = field
+        return self
+
+    def limit(self, value):
+        self.limit_n = int(value)
+        return self
+
+    def insert(self, payload):
+        self.payload = payload
+        return self
+
+    def execute(self):
+        if self.payload is not None:
+            self.db.inserted.append(self.payload)
+            return SimpleNamespace(data=[{**self.payload, "receipt_id": "receipt-1"}])
+        rows = list(self.rows)
+        if self.order_field:
+            rows.sort(key=lambda row: str(row.get(self.order_field) or ""))
+        if self.limit_n is not None:
+            rows = rows[:self.limit_n]
+        return SimpleNamespace(data=rows)
+
+
+class _EvidenceDB:
+    def __init__(self, candidate, rows):
+        self.tables = {
+            "wow_d1_candidate_artifacts": [candidate],
+            "wow_d1_training_rows": list(rows),
+            "wow_d1_certification_evidence_receipts": [],
+        }
+        self.inserted = []
+
+    def table(self, name):
+        return _EvidenceQuery(self, name)
+
+
+def _pinned_candidate(rows, cand):
+    """Expected identity from a fit in the pinned runtime, as certification requires."""
+    from v17.ncaab_replay_runtime import refit_in_pinned_runtime
+
+    training = [BinaryTrainingRow(p["official_event_id"], p["event_start_time"], p["feature_as_of"],
+                                  p["outcome_json"]["home_win"], p["features"], p["source_manifest_sha256"])
+                for p in rows]
+    done = refit_in_pinned_runtime(training, model_family=MODEL_FAMILY, feature_names=FEATURE_NAMES)
+    return dict(cand, training_dataset_hash=done["dataset_hash"], artifact_checksum=_json_hash(done["artifact_payload"]),
+                artifact_payload=done["artifact_payload"], calibrator_payload=done["calibrator_payload"],
+                validation_metrics=done["metrics"])
+
+
+def _runtime_pinnable():
+    from v17.ncaab_replay_runtime import ReplayRuntimeUnsupported, refit_in_pinned_runtime
+
+    try:
+        refit_in_pinned_runtime([], model_family=MODEL_FAMILY, feature_names=FEATURE_NAMES)
+    except ReplayRuntimeUnsupported as exc:
+        return exc.code != "NCAAB_REPLAY_RUNTIME_UNSUPPORTED"
+    return True
+
+
+def test_certification_adapter_holds_on_unpinned_runtime(base, monkeypatch):
+    """Where the pinned runtime cannot be established, certification holds; it never falls back."""
+    from v17 import ncaab_replay_runtime as runtime
+
+    rows, cand = base
+    monkeypatch.setattr(runtime, "PROFILE", dict(runtime.PROFILE, numpy="0.0.0"))
+    monkeypatch.setattr(runtime, "profile_violations",
+                        lambda identity, profile=None: ["NUMPY:forced-for-test"])
+    db = _EvidenceDB(cand, rows)
+    result = replay.verify_ncaab_candidate_certification_evidence(db, CID)
+    assert result["replay_status"] == "FAIL"
+    assert result["canonical_replay_status"] == "REPLAY_MISMATCH_HOLD"
+    assert "NCAAB_REPLAY_ARTIFACT_CHECKSUM_MISMATCH" not in result["blockers"]
+    assert result["can_execute"] is False and result["probability_publishable"] is False
+
+
+def test_canonical_certification_adapter_reproduces_and_persists(base):
+    rows, cand = base
+    if not _runtime_pinnable():
+        db = _EvidenceDB(cand, rows)
+        result = replay.verify_ncaab_candidate_certification_evidence(db, CID)
+        assert "NCAAB_REPLAY_RUNTIME_UNSUPPORTED" in result["blockers"], result
+        assert result["replay_status"] == "FAIL"
+        return
+    cand = _pinned_candidate(rows, cand)
+    db = _EvidenceDB(cand, rows)
+    result = replay.verify_ncaab_candidate_certification_evidence(db, CID)
+    assert result["canonical_replay_status"] == "REPLAY_REPRODUCED", result
+    assert result["replay_status"] == "PASS"
+    assert result["source_review_status"] == "FAIL"
+    assert result["status"] == "CERTIFICATION_EVIDENCE_FAILED"
+    assert "SOURCE_REVIEW_REQUIRED" in result["blockers"]
+    assert len(result["replay_receipt_sha256"]) == 64
+    assert result["can_execute"] is False and result["probability_publishable"] is False
+    assert db.inserted and db.inserted[-1]["replay_status"] == "PASS"
+    assert db.inserted[-1]["can_execute"] is False
 
 
 def test_cli_typed_failure_on_provider_read_error(monkeypatch, capsys):
