@@ -12,13 +12,14 @@ import asyncio
 import logging
 import os
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from v17 import cross_sport_discovery_feed as discovery_feed
 from v17 import free_core_source_policy as source_policy
@@ -60,6 +61,8 @@ from v17.full_model_card_promotion import attach_full_model_card_promotion
 
 TeamEventRequest = team_event_runtime.TeamEventRequest
 
+from v17.daily_prop_scope import DailyPropScope, select_prop_scope, validate_scope_request
+
 
 class DailySnapshotRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -71,6 +74,13 @@ class DailySnapshotRequest(BaseModel):
     # COMPACT is the normal client contract: full per-row evidence is persisted
     # and read back through the paged retrieval route instead of being inlined.
     response_mode: Literal["COMPACT", "FULL"] = "COMPACT"
+    prop_scope: DailyPropScope | None = None
+
+    @model_validator(mode="after")
+    def validate_prop_page(self):
+        validate_scope_request(self)
+        return self
+
 
 
 def _render_deployed_sha() -> str | None:
@@ -956,6 +966,78 @@ def _prop_handoff_reconciliation(
     }
 
 
+def _canonical_prop_sport_coverage(
+    manifest: list[dict[str, Any]],
+    terminal_rows: list[dict[str, Any]],
+    *,
+    read_complete: bool,
+    requested_limit: int | None,
+    scoped_selection: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Account for canonical eligible rows, including sports excluded by the cap.
+
+    This is not external market-board discovery or a confidence/optimizer pass.
+    It adds coverage evidence without modifying model selection or any terminal.
+    """
+    def sport_of(row: dict[str, Any]) -> str:
+        return str(row.get("sport") or "UNKNOWN").upper().strip() or "UNKNOWN"
+
+    def key(row: dict[str, Any]) -> tuple[str, str]:
+        return sport_of(row), str(row.get("source_snapshot_id") or "")
+
+    manifest_keys = Counter(key(row) for row in manifest)
+    terminal_keys = Counter(key(row.get("identity") or {}) for row in terminal_rows)
+    identity_balanced = (
+        all(sport != "UNKNOWN" and snapshot and count == 1
+            for (sport, snapshot), count in manifest_keys.items())
+        and all(count == 1 and manifest_keys.get(identity) == 1
+                for identity, count in terminal_keys.items())
+    )
+    sports = sorted({sport for sport, _ in manifest_keys} | {sport for sport, _ in terminal_keys})
+    by_sport = {}
+    for sport in sports:
+        eligible = sum(count for (s, _), count in manifest_keys.items() if s == sport)
+        scored = [row for row in terminal_rows if sport_of(row.get("identity") or {}) == sport]
+        counts = _reconcile(scored)
+        by_sport[sport] = {
+            "eligible_rows": eligible,
+            "scored_rows": len(scored),
+            "unscored_rows": max(eligible - len(scored), 0),
+            "completed_rows": counts["rows_completed"],
+            "held_rows": counts["rows_held"],
+            "rejected_rows": counts["rows_rejected"],
+            "balanced": counts["balanced"] and len(scored) <= eligible,
+        }
+    # Verify that the actual terminal identities equal the bounded selection.
+    # A missing selected row is an accounting fault, not an ordinary cap hold.
+    selected_keys = Counter(key(row) for row in (manifest[:requested_limit] if scoped_selection is None else scoped_selection))
+    selection_balanced = selected_keys == terminal_keys
+    balanced = (
+        read_complete is True and identity_balanced and selection_balanced
+        and all(entry["balanced"] for entry in by_sport.values())
+    )
+    unscored = sum(entry["unscored_rows"] for entry in by_sport.values())
+    return {
+        "scope": "CANONICAL_ELIGIBLE_PROP_MANIFEST",
+        "status": (
+            "INCOMPLETE_ACCOUNTING" if not balanced
+            else "PARTIAL_SCOPED_SELECTION" if unscored and scoped_selection is not None
+            else "PARTIAL_ROW_LIMIT" if unscored
+            else "CANONICAL_ELIGIBLE_ROWS_ACCOUNTED"
+        ),
+        "requested_global_row_limit": requested_limit,
+        "eligible_rows": len(manifest),
+        "scored_rows": len(terminal_rows),
+        "unscored_rows": unscored,
+        "balanced": balanced,
+        "identity_balanced": identity_balanced,
+        "selection_balanced": selection_balanced,
+        "full_board_claim_allowed": False,
+        "by_sport": by_sport,
+        "can_execute": False,
+    }
+
+
 def _lane_reconciliation(
     rows: list[dict[str, Any]],
     lane: str,
@@ -964,6 +1046,8 @@ def _lane_reconciliation(
     canonical_manifest: list[dict[str, Any]] | None = None,
     requested_limit: int | None = None,
     exclusions: list[dict[str, Any]] | None = None,
+    canonical_read_complete: bool = False,
+    scoped_selection: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     blockers = blockers or []
     lane_rows = [row for row in rows if row.get("lane") == lane]
@@ -1009,6 +1093,11 @@ def _lane_reconciliation(
     result["scoring_run_status"] = _compute_scoring_run_status(lane_rows, lane_progression)
     result["stage_progression"] = lane_progression
     if lane == "PROPS":
+        result["canonical_sport_coverage"] = _canonical_prop_sport_coverage(
+            canonical_manifest or [], lane_rows,
+            read_complete=canonical_read_complete, requested_limit=requested_limit,
+            scoped_selection=scoped_selection,
+        )
         result["handoff_reconciliation"] = _prop_handoff_reconciliation(
             acquisition=acquisition,
             canonical_manifest=canonical_manifest or [],
@@ -1380,6 +1469,8 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     prop_exclusions: list[dict[str, Any]] = []
     prop_read_stats: dict[str, Any] = {}
     prop_candidate_accounting: dict[str, Any] | None = None
+    prop_scope_receipt: dict[str, Any] | None = None
+    prop_scope = getattr(req, "prop_scope", None)  # legacy internal requests have no scope
 
     if "PROPS" in requested_lanes:
         try:
@@ -1392,6 +1483,16 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             prop_rows = []
             prop_manifest = []
             blockers.append(f"PROP_SNAPSHOT_QUERY_FAILED:{type(exc).__name__}")
+        if prop_scope is not None:
+            prop_rows, prop_scope_receipt = select_prop_scope(
+                prop_manifest, prop_scope, slate_date=req.requested_slate_date,
+                timezone=req.requested_timezone, limit=req.max_props,
+                read_complete=prop_read_stats.get("read_complete") is True and not blockers,
+            )
+            if prop_scope_receipt["status"] != "PAGE_SELECTED":
+                blockers.append(prop_scope_receipt["status"])
+            request_context["prop_scope"] = prop_scope.model_dump(mode="json")
+            request_context["prop_scope_manifest_hash"] = prop_scope_receipt["manifest_hash"]
         # A trusted orchestration context can require a fresh acquisition
         # even when the canonical slate is populated. Keep the initial manifest
         # to prioritize exact stale NFL identities; never infer market offers.
@@ -1403,7 +1504,8 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         ]
         # max_props=0 is an explicit no-acquisition request, not an empty slate.
         if (
-            req.max_props > 0
+            prop_scope is None
+            and req.max_props > 0
             and not any(str(x).startswith("PROP_SNAPSHOT_QUERY_FAILED") for x in blockers)
             and (
                 not prop_manifest
@@ -1513,9 +1615,19 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         reason_counts = dict(prop_read_stats.get("excluded_by_reason") or {})
         excluded_rows = int(prop_read_stats.get("excluded_rows") or 0)
         if eligible_not_scored:
-            reason_counts["MAX_PROPS_LIMIT"] = (
-                reason_counts.get("MAX_PROPS_LIMIT", 0) + eligible_not_scored
-            )
+            if prop_scope_receipt is None:
+                reason_counts["MAX_PROPS_LIMIT"] = (
+                    reason_counts.get("MAX_PROPS_LIMIT", 0) + eligible_not_scored
+                )
+            else:
+                outside = prop_scope_receipt["outside_scope_rows"]
+                if outside:
+                    reason_counts["OUTSIDE_REQUESTED_PROP_SCOPE"] = outside
+                in_scope_unscored = eligible_not_scored - outside
+                if in_scope_unscored:
+                    code = ("OUTSIDE_REQUESTED_PROP_PAGE" if prop_scope_receipt["status"] == "PAGE_SELECTED"
+                            else prop_scope_receipt["status"])
+                    reason_counts[code] = in_scope_unscored
         seen = int(prop_read_stats.get("raw_rows_read") or 0)
         merged_rows = int(prop_read_stats.get("canonical_merged_rows") or 0)
         accounted = scored_prop_rows + eligible_not_scored + excluded_rows + merged_rows
@@ -1650,15 +1762,30 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             prop_manifest if lane == "PROPS" else None,
             requested_limit=requested_limits.get(lane),
             exclusions=prop_exclusions if lane == "PROPS" else None,
+            canonical_read_complete=bool(prop_candidate_accounting and prop_candidate_accounting.get("balanced") is True),
+            scoped_selection=prop_rows if lane == "PROPS" and prop_scope is not None else None,
         )
         for lane in requested_lanes
     }
+    if prop_scope_receipt is not None and not rows:
+        lane_reconciliation["PROPS"]["zero_row_reason"] = prop_scope_receipt["status"]
     # Full per-row evidence is persisted before the response is compacted, so
     # compact transport relocates evidence rather than discarding it.
     detail_persistence = persist_row_detail(
         db, run_id=run_id, rows=rows, request_context=request_context
     )
     blockers.extend(detail_persistence.get("blockers") or [])
+    if prop_scope_receipt is not None:
+        if prop_scope_receipt["status"] == "PAGE_SELECTED":
+            coverage = lane_reconciliation["PROPS"]["canonical_sport_coverage"]
+            page_ok = (coverage["balanced"] is True and not blockers
+                       and detail_persistence.get("detail_available") is True
+                       and detail_persistence.get("rows_persisted") == prop_scope_receipt["selected_rows"])
+            prop_scope_receipt["page_reconciled"] = page_ok
+            prop_scope_receipt["status"] = "PAGE_RECONCILED" if page_ok else "SCOPE_PAGE_RECONCILIATION_FAILED"
+            if not page_ok:
+                blockers.append("SCOPE_PAGE_RECONCILIATION_FAILED")
+                prop_scope_receipt["next_offset"] = None
 
     run_status = "COMPLETED"
     if "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE" in blockers:
@@ -1666,9 +1793,11 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     elif blockers:
         run_status = "COMPLETED_WITH_ACQUISITION_BLOCKERS"
 
-    # Independent evidence lane: runs on every pass, including the hourly
-    # team-event pass (max_props=0), because it never adds Daily rows.
-    _run_nba_pra_offer_intake(db, market_api)
+    # Independent offer intake stays on the existing unscoped runs (including
+    # hourly team-event passes). Scoped reads must not refresh the manifest
+    # behind a page-continuation fingerprint.
+    if prop_scope is None:
+        _run_nba_pra_offer_intake(db, market_api)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]
@@ -1697,6 +1826,8 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         "blockers": list(dict.fromkeys(blockers)),
         "can_execute": False,
     }
+    if prop_scope_receipt is not None:
+        response["prop_scope_receipt"] = prop_scope_receipt
     if req.response_mode == "FULL":
         response["response_mode"] = "FULL"
         return response
