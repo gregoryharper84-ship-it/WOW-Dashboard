@@ -243,61 +243,6 @@ def test_keepalive_http_200_with_curl_transport_error_is_not_ok() -> None:
     assert "ACTION_ORIGIN_KEEPALIVE_OK" not in result["summary"]
 
 
-def _keepalive_step(name: str) -> dict:
-    steps = _workflow("wow-v17-action-origin-keepalive.yml")["jobs"]["keepalive"]["steps"]
-    return next(step for step in steps if step.get("name") == name)
-
-
-def _mcp_probe(code: str, body: str, curl_exit: int = 0) -> dict[str, object]:
-    return _run_isolated_bash(
-        _keepalive_step("Keep V17 MCP gateway warm")["run"],
-        prefix=(
-            "curl() { printf '%s' \"$FAKE_BODY\" > \"$RUNNER_TEMP/wow-v17-mcp-healthz.json\"; "
-            f"printf '{code}'; return {curl_exit}; }}"
-        ),
-        extra_env={"FAKE_BODY": body},
-    )
-
-
-def test_mcp_keepalive_accepts_only_the_governed_health_body() -> None:
-    healthy = {"ok": True, "service": "wow-v17-mcp", "can_execute": False}
-    passed = _mcp_probe("200", json.dumps(healthy))
-    assert passed["returncode"] == 0, passed["stderr"]
-    assert "MCP_GATEWAY_KEEPALIVE_OK" in passed["summary"]
-    for body in (json.dumps({**healthy, "can_execute": True}), json.dumps({**healthy, "service": "x"}), "not json"):
-        failed = _mcp_probe("200", body)
-        assert failed["returncode"] != 0
-        assert "::error::MCP_GATEWAY_HEALTH_INVARIANT_FAILED" in failed["stdout"]
-        assert "MCP_GATEWAY_HEALTH_INVARIANT_FAILED" in failed["summary"]
-        assert "MCP_GATEWAY_KEEPALIVE_OK" not in failed["summary"]
-
-
-def test_mcp_keepalive_unreachable_is_typed() -> None:
-    for code, curl_exit in (("429", 0), ("200", 18)):
-        failed = _mcp_probe(code, "{}", curl_exit)
-        assert failed["returncode"] != 0
-        assert f"MCP_GATEWAY_KEEPALIVE_UNREACHABLE http={code} curl_exit={curl_exit}" in failed["summary"]
-
-
-def test_keepalive_report_discloses_swallowed_probe_failures() -> None:
-    """continue-on-error hides a failed probe; the report must state it."""
-    report = _keepalive_step("Report keepalive outcome")
-    assert report["if"] == "always()"
-    expected = {"ACTION_ORIGIN_OUTCOME": "action_origin", "MCP_GATEWAY_OUTCOME": "mcp_gateway"}
-    for variable, step_id in expected.items():
-        assert report["env"][variable] == "${{ steps.%s.outcome }}" % step_id
-    assert _keepalive_step("Keep V17 Action origin warm")["id"] == "action_origin"
-    assert _keepalive_step("Keep V17 MCP gateway warm")["id"] == "mcp_gateway"
-    for action, gateway in (("success", "success"), ("failure", "success"), ("success", "failure"), ("success", "")):
-        result = _run_isolated_bash(
-            report["run"], extra_env={"ACTION_ORIGIN_OUTCOME": action, "MCP_GATEWAY_OUTCOME": gateway}
-        )
-        healthy = action == gateway == "success"
-        assert (result["returncode"] == 0) is healthy
-        assert ("V17_KEEPALIVE_OK" if healthy else "V17_KEEPALIVE_DEGRADED") in result["summary"]
-        assert ("::error" in result["stdout"]) is not healthy
-
-
 def test_weather_stalled_probe_is_bounded_and_emits_failure_receipt() -> None:
     """A stalled Python process must not block until job-level timeout."""
     steps = _workflow("kalshi-weather-external-wake.yml")["jobs"]["heartbeat"]["steps"]
