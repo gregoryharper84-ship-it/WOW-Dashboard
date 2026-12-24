@@ -26,7 +26,8 @@ row needs ``row_key``, ``player``, ``event_id``,
 ``event_start_time``, ``stat_type``, ``line`` and ``direction``. ``row_key``
 must end with ``-MORE`` or ``-LESS`` to match ``direction``. ``event_id`` may
 be an ESPN provider alias (digits) or a canonical NFL id. Extra row fields are
-forwarded unchanged to the scorer.
+forwarded unchanged to the scorer. The receipt stores the SHA-256 hash and
+byte count of the request file, plus the deployed SHA and service URL used.
 
 Fail-closed design
 ------------------
@@ -71,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -185,13 +187,14 @@ def credential_gate() -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # Phase 1 - scoring-ready rows from the request file
 # ---------------------------------------------------------------------------
-def load_rows(request_file: str) -> dict[str, Any]:
+def load_rows_with_fingerprint(request_file: str) -> tuple[dict[str, Any], dict[str, Any]]:
     path = Path(request_file)
     if not path.is_file():
         raise TypedExit("SLATE_FILE_MISSING", f"request file not found: {request_file}", 3)
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        raw = path.read_bytes()
+        document = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise TypedExit("SLATE_FILE_INVALID", f"{request_file}: {exc}", 3) from exc
     if not isinstance(document, dict):
         raise TypedExit("SLATE_FILE_INVALID", "request file must be a JSON object", 3)
@@ -229,7 +232,16 @@ def load_rows(request_file: str) -> dict[str, Any]:
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: line must be a number", 3)
         if row.get("can_execute") not in (None, False):
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: row can_execute must be false", 3)
-    return document
+    fingerprint = {
+        "request_file": str(path),
+        "request_file_bytes": len(raw),
+        "request_file_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    return document, fingerprint
+
+
+def load_rows(request_file: str) -> dict[str, Any]:
+    return load_rows_with_fingerprint(request_file)[0]
 
 
 def is_canonical_nfl_event_id(value: Any) -> bool:
@@ -520,8 +532,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise
     receipt["health"]["deployed_sha"] = deployed_sha
 
-    document = load_rows(args.request_file)
+    document, fingerprint = load_rows_with_fingerprint(args.request_file)
     rows = document["rows"]
+    receipt["inputs"] = {
+        **fingerprint,
+        "deployed_sha": deployed_sha,
+        "service_url": service_url,
+    }
     receipt["slate"] = {
         "request_id": document.get("request_id"),
         "rows": len(rows),
@@ -728,7 +745,10 @@ def self_test() -> int:
             module.http_json = fake_http_json
             with tempfile.TemporaryDirectory(prefix="wow-replay-selftest-") as work_dir:
                 slate_path = Path(work_dir) / "rows.json"
-                slate_path.write_text(json.dumps(slate), encoding="utf-8")
+                raw_slate = json.dumps(slate).encode("utf-8")
+                slate_path.write_bytes(raw_slate)
+                stats["request_file_sha256"] = hashlib.sha256(raw_slate).hexdigest()
+                stats["request_file_bytes"] = len(raw_slate)
                 args = argparse.Namespace(
                     out_dir=work_dir, request_file=str(slate_path), dry_run=False
                 )
@@ -778,6 +798,16 @@ def self_test() -> int:
     check(
         receipt.get("health", {}).get("deployed_sha") == sha,
         "receipt stores the trimmed deployed SHA",
+    )
+    inputs = receipt.get("inputs") or {}
+    check(
+        inputs.get("request_file_sha256") == stats["request_file_sha256"]
+        and inputs.get("request_file_bytes") == stats["request_file_bytes"],
+        "receipt fingerprints the request file with SHA-256 and byte count",
+    )
+    check(
+        inputs.get("deployed_sha") == sha and inputs.get("service_url") == DEFAULT_SERVICE_URL,
+        "receipt records the deployed SHA and service URL inputs",
     )
     check(
         receipt.get("disposition") == "PRODUCTION_NOT_VERIFIED"
