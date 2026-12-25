@@ -14,12 +14,19 @@ from v17.nba_scalar_candidate_bridge import (
     is_nba_scalar_candidate_request,
     score_nba_scalar_candidate_research as _score_nba_scalar_candidate_research,
 )
+from v17 import prop_universal_forward_evidence as forward_runtime
 from v17.prop_universal_forward_evidence import (
     _aware,
     _nba_pra_forward_cutoff,
     _persist_prediction,
-    _prediction_payload,
 )
+
+
+def _prediction_payload(**kwargs: Any):
+    # The live-schema installer may replace the builder after this bridge
+    # imports. Resolve it at call time so both collectors use the same
+    # artifact-pinned immutable prediction identity.
+    return forward_runtime._prediction_payload(**kwargs)
 
 
 def _snapshot_for_prediction(db: Any, source_snapshot_id: str) -> dict[str, Any] | None:
