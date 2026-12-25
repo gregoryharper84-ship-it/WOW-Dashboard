@@ -67,6 +67,7 @@ from v17.provisional_availability_recheck import (
     resolve_provisional_recheck,
 )
 from v17.portfolio_exposure_gate import evaluate_portfolio_qualification
+from v17.reused_snapshot_binding import original_fingerprint_for_reuse, stored_snapshot_for_reuse
 from v17.slip_portfolio_optimizer import optimize_portfolio, thesis_identity
 
 # Exact-route registry codes that mean the lookup itself failed (infrastructure),
@@ -657,7 +658,7 @@ def _completed_scored_outcome(
     row_key: str,
     scored: dict[str, Any],
     snapshot_id: str,
-    fingerprint: str,
+    fingerprint: Optional[str],
     acquisition: dict[str, Any],
     premodel_blockers: Iterable[str] = (),
 ) -> dict[str, Any]:
@@ -1544,10 +1545,30 @@ def install_pick_request_routes(
                     )
                     continue
             try:
-                market_api.prod.get_client().table("wow_prop_evidence_snapshots").upsert(
-                    snapshot,
-                    on_conflict="source_snapshot_id",
-                ).execute()
+                snapshot_db = market_api.prod.get_client()
+                stored = stored_snapshot_for_reuse(
+                    snapshot_db,
+                    rate_provenance=row.evidence.rate_provenance,
+                    snapshot=snapshot,
+                )
+                if stored is not None:
+                    # Already frozen: a second ID at the same capture instant
+                    # would make the latest snapshot ambiguous.
+                    snapshot_id = str(stored["source_snapshot_id"])
+                    snapshot["source_snapshot_id"] = snapshot_id
+                    acquisition["snapshot_reuse"] = "STORED_SNAPSHOT"
+                    # The newly computed marker hash names a different ID.
+                    # Only a durable, UUID-bound original can describe reuse.
+                    fingerprint = original_fingerprint_for_reuse(snapshot_db, snapshot_id=snapshot_id)
+                    acquisition["snapshot_fingerprint_status"] = (
+                        "ORIGINAL_FINGERPRINT_VERIFIED" if fingerprint is not None
+                        else "ORIGINAL_FINGERPRINT_UNVERIFIED"
+                    )
+                else:
+                    snapshot_db.table("wow_prop_evidence_snapshots").upsert(
+                        snapshot,
+                        on_conflict="source_snapshot_id",
+                    ).execute()
             except Exception as exc:
                 acquisition["status"] = "FAILED_PERSISTENCE"
                 outcomes.append(
