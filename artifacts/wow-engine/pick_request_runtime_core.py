@@ -644,11 +644,17 @@ def _terminal(
 
 
 def _auto_hydration_hold(code: str) -> bool:
-    return code in {
-        "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
-        "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
-        "MLB_STARTER_STATUS_UNRESOLVED",
-    }
+    # Sport-scoped NBA source/identity/phase failures are data holds, not model
+    # rejections. This includes provider 403/transport failures after the
+    # non-required permit-registry gate has been removed.
+    return (
+        code in {
+            "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
+            "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
+            "MLB_STARTER_STATUS_UNRESOLVED",
+        }
+        or code.startswith("NBA_")
+    )
 
 
 def _completed_scored_outcome(
