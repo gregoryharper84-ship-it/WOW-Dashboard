@@ -206,6 +206,35 @@ def _latest(log: list[Any], order: str, keys: list[Any], count: int) -> list[Any
     return log[cut:] if order == "OLDEST_FIRST" else log[:cut]
 
 
+def _history_basis(log: list[Any], boxes: Any) -> dict[str, Any]:
+    """Say which games the history holds, so L5 is not read as "last five played".
+
+    The NFL writer records ``opportunity`` (targets, carries or attempts) for each
+    game and leaves out games without any. Other writers do not record it, so
+    their basis is not claimed here.
+    """
+    recorded = (
+        isinstance(boxes, list)
+        and 0 < len(boxes) == len(log)
+        and all(
+            isinstance(box, dict)
+            and isinstance(box.get("opportunity"), (int, float))
+            and not isinstance(box["opportunity"], bool)
+            and box["opportunity"] > 0
+            for box in boxes
+        )
+    )
+    if not recorded:
+        return {"history_basis": "UNSPECIFIED", "history_basis_note": None}
+    return {
+        "history_basis": "GAMES_WITH_RECORDED_OPPORTUNITY",
+        "history_basis_note": (
+            "L5 and L10 count only games with at least one target, carry or attempt for this stat. "
+            "Games played without one are left out, so these may not be the last games played."
+        ),
+    }
+
+
 def _visible_acquisition_evidence(evidence: dict[str, Any], line: float) -> dict[str, Any]:
     """Return auditable non-probability acquisition evidence to the caller."""
     raw_log = evidence.get("game_log")
@@ -224,6 +253,7 @@ def _visible_acquisition_evidence(evidence: dict[str, Any], line: float) -> dict
         "l5_n": len(l5),
         "history_order": order,
         "history_n": len(log),
+        **_history_basis(log, evidence.get("box_score_log")),
         "exact_line_results": {
             "line": line,
             "more_n": more,

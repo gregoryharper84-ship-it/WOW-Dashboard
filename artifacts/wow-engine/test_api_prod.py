@@ -405,3 +405,25 @@ def test_same_date_games_across_the_l5_boundary_withhold_only_l5():
     assert visible["l10_values"] == _NFL_LOG
     inside = [f"2026-12-{day:02d}" for day in (20, 18, 18, 14, 12, 11, 9, 7, 5, 3)]
     assert _visible(_NFL_LOG, inside)["l5_values"] == _NFL_LOG[:5]
+
+
+def _basis(opportunities):
+    boxes = [{"date": day, "opportunity": value} for day, value in zip(_NFL_DATES, opportunities)]
+    return api_prod._visible_acquisition_evidence({"game_log": _NFL_LOG, "box_score_log": boxes}, 29.5)
+
+
+def test_history_basis_says_that_games_without_an_opportunity_are_left_out():
+    visible = _basis([7.0] * 10)
+    assert visible["history_basis"] == "GAMES_WITH_RECORDED_OPPORTUNITY"
+    assert "may not be the last games played" in visible["history_basis_note"]
+    plain = _visible(_NFL_LOG, _NFL_DATES)
+    for key in ("l5_values", "l10_values", "history_order", "exact_line_results"):
+        assert visible[key] == plain[key]
+
+
+def test_history_basis_is_not_claimed_without_a_positive_opportunity_for_every_game():
+    for bad in (0, None, "7", True, float("nan")):
+        assert _basis([7.0] * 9 + [bad])["history_basis"] == "UNSPECIFIED"
+    for evidence in ({}, {"game_log": _NFL_LOG}, {"game_log": _NFL_LOG, "box_score_log": [None] * 10}):
+        visible = api_prod._visible_acquisition_evidence(evidence, 29.5)
+        assert visible["history_basis"] == "UNSPECIFIED" and visible["history_basis_note"] is None
