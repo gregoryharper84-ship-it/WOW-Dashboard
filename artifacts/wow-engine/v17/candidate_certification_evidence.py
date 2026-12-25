@@ -17,15 +17,6 @@ PROBABILITY_PUBLISHABLE = False
 VERIFIER_VERSION = "V17_CANDIDATE_BOUND_BINARY_REPLAY_V2"
 RECEIPT_TABLE = "wow_d1_certification_evidence_receipts"
 
-# Exact NCAAB candidate contracts (#1391). Family, source policy and feature
-# schema must all match; a family match alone never grants replay entitlement.
-NCAAB_RESULT_FORM_MODEL_FAMILY = "NCAAB_RESULT_FORM_LOGIT_V1"
-NCAAB_TEAM_BOX_SOURCE_POLICY = "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1"
-NCAAB_RESULT_FORM_FEATURE_SCHEMA = "NCAAB_TEAM_FORM_PRIOR_V1"
-NCAAB_TEAM_STATE_V3_MODEL_FAMILY = "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V3"
-NCAAB_TEAM_STATE_V3_SOURCE_POLICY = "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1"
-NCAAB_TEAM_STATE_V3_FEATURE_SCHEMA = "NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V3"
-
 
 def _hash(value: Any) -> str:
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
@@ -150,6 +141,16 @@ def _persist(db: Any, candidate: Mapping[str, Any], source_pass: bool, replay_pa
     result = db.table(RECEIPT_TABLE).insert(record).execute()
     inserted = list(getattr(result, "data", None) or [])
     return dict(inserted[0]) if inserted else record
+
+
+# Exact NCAAB candidate contracts (#1391). Family, source policy and feature
+# schema must all match; a family match alone never grants replay entitlement.
+NCAAB_RESULT_FORM_MODEL_FAMILY = "NCAAB_RESULT_FORM_LOGIT_V1"
+NCAAB_TEAM_BOX_SOURCE_POLICY = "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1"
+NCAAB_RESULT_FORM_FEATURE_SCHEMA = "NCAAB_TEAM_FORM_PRIOR_V1"
+NCAAB_TEAM_STATE_V3_MODEL_FAMILY = "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V3"
+NCAAB_TEAM_STATE_V3_SOURCE_POLICY = "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1"
+NCAAB_TEAM_STATE_V3_FEATURE_SCHEMA = "NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V3"
 
 
 def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[str, Any]:
