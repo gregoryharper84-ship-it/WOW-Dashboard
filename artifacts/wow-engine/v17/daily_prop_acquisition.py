@@ -624,7 +624,7 @@ def _acquire_nba_daily_prop_snapshots(
                 )
                 box_game = _require_pregame_boxscore_game(box_payload, game_id)
             except NBAPropHydrationError as exc:
-                if exc.code in ("PROP_EVENT_IDENTITY_CONFLICT", "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"):
+                if exc.code != "EVENT_ALREADY_STARTED":
                     result["blockers"].append(f"{game_id}:{exc.code}")
                 continue
             for side in ("home", "away"):
