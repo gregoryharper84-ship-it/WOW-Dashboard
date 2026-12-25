@@ -32,7 +32,7 @@ def test_recovers_original_ignoring_repeat_marker():
     db = ReadOnly([record(MARKER), record(ORIGINAL), record(ORIGINAL)])
     assert original_fingerprint_for_reuse(db, snapshot_id=SNAPSHOT) == ORIGINAL
     assert ("eq", "source_snapshot_id", SNAPSHOT) in db.called
-    assert ("limit", 16) in db.called
+    assert ("limit", 17) in db.called
 
 def test_missing_or_unbound_original_returns_none():
     for rows in ([], [record(MARKER)], [record(None)], [record("a" * 64)], [record(ORIGINAL, "other")], [{"source_snapshot_id": SNAPSHOT, "outcome": "malformed"}]):
