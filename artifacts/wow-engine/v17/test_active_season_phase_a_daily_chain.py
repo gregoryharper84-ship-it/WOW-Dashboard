@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from unittest.mock import patch
 
 from v17.daily_response_contract import read_row_detail_page
 from v17.daily_snapshot_runtime import DailySnapshotRequest, run_daily_snapshot
@@ -150,17 +151,26 @@ class _Market:
         }
 
 
-def _run(db, market):
-    return run_daily_snapshot(
-        DailySnapshotRequest(
-            requested_slate_date=SLATE,
-            requested_timezone="America/Chicago",
-            lanes=["PROPS"],
-        ),
-        db=db,
-        market_api=market,
-        event_api=object(),
+def _run(db, market, *, acquire_snapshots=True):
+    request = DailySnapshotRequest(
+        requested_slate_date=SLATE,
+        requested_timezone="America/Chicago",
+        lanes=["PROPS"],
     )
+    if acquire_snapshots:
+        return run_daily_snapshot(
+            request, db=db, market_api=market, event_api=object(),
+        )
+    # These tests supply their own manifest rows. Keep production acquisition
+    # out of the fake-DB unit boundary; acquisition behavior is tested explicitly
+    # in the cases that replace this function with a controlled receipt.
+    with patch(
+        "v17.daily_snapshot_runtime.acquire_daily_prop_snapshots",
+        return_value={"status": "COMPLETED", "attempted": 0, "persisted": 0},
+    ):
+        return run_daily_snapshot(
+            request, db=db, market_api=market, event_api=object(),
+        )
 
 
 def test_every_acquired_candidate_gets_one_explicit_disposition():
@@ -172,7 +182,7 @@ def test_every_acquired_candidate_gets_one_explicit_disposition():
         _snapshot("Other Slate Player", start=OFF_SLATE, index=5),
     ]
     db = _DB(snapshots)
-    payload = _run(db, _Market(publishable={"Eligible Player"}))
+    payload = _run(db, _Market(publishable={"Eligible Player"}), acquire_snapshots=False)
 
     accounting = payload["prop_candidate_accounting"]
     assert accounting["manifest_rows_seen"] == 5
@@ -208,7 +218,7 @@ def test_large_slate_reconciles_scored_and_unscored_rows_without_claiming_qualif
     publishable = {f"Player {index}" for index in range(12)}
     snapshots = [_snapshot(f"Player {index}", index=index) for index in range(total)]
     db = _DB(snapshots)
-    payload = _run(db, _Market(publishable=publishable))
+    payload = _run(db, _Market(publishable=publishable), acquire_snapshots=False)
 
     accounting = payload["prop_candidate_accounting"]
     assert accounting["manifest_rows_seen"] == total
@@ -247,7 +257,7 @@ def test_durable_row_detail_agrees_with_the_compact_response_and_pages():
     total = 30
     snapshots = [_snapshot(f"Player {index}", index=index) for index in range(total)]
     db = _DB(snapshots)
-    payload = _run(db, _Market(publishable={f"Player {index}" for index in range(5)}))
+    payload = _run(db, _Market(publishable={f"Player {index}" for index in range(5)}), acquire_snapshots=False)
     run_id = payload["run_id"]
 
     available = payload["row_detail_retrieval"]["rows_available"]
@@ -296,8 +306,8 @@ def test_repeated_runs_have_consistent_terminals_and_ruled_out_stays_purged():
 
     db = _DB([_snapshot("Late Scratch", index=1), _snapshot("Steady Player", index=2)])
     market = RuledOutMarket(publishable={"Steady Player"})
-    first = _run(db, market)
-    second = _run(db, market)
+    first = _run(db, market, acquire_snapshots=False)
+    second = _run(db, market, acquire_snapshots=False)
 
     def terminals(payload):
         return {
@@ -326,12 +336,16 @@ def test_purged_publication_flags_are_false_in_full_and_persisted_detail():
             }
 
     db = _DB([_snapshot("Late Scratch", index=1)])
-    payload = run_daily_snapshot(
-        DailySnapshotRequest(requested_slate_date=SLATE,
-                             requested_timezone="America/Chicago",
-                             lanes=["PROPS"], response_mode="FULL"),
-        db=db, market_api=ContradictoryMarket(), event_api=object(),
-    )
+    with patch(
+        "v17.daily_snapshot_runtime.acquire_daily_prop_snapshots",
+        return_value={"status": "COMPLETED", "attempted": 0, "persisted": 0},
+    ):
+        payload = run_daily_snapshot(
+            DailySnapshotRequest(requested_slate_date=SLATE,
+                                 requested_timezone="America/Chicago",
+                                 lanes=["PROPS"], response_mode="FULL"),
+            db=db, market_api=ContradictoryMarket(), event_api=object(),
+        )
     row = payload["rows"][0]
     assert row["row_status"] == "PURGED"
     for effective in (row["result"], db.row_detail[0]["detail"]["result"], row):
@@ -420,7 +434,7 @@ def test_history_is_processed_in_start_groups_with_bounded_exclusion_detail(monk
     monkeypatch.setattr(runtime, "canonicalize_prop_manifest", canonicalize)
     historical = [_snapshot(f"Past {i}", start=(NOW - timedelta(days=3) + timedelta(minutes=i)).isoformat(), index=i)
                   for i in range(1000)]
-    payload = _run(_DB(historical + [_snapshot("Current", index=1001)]), _Market())
+    payload = _run(_DB(historical + [_snapshot("Current", index=1001)]), _Market(), acquire_snapshots=False)
     accounting = payload["prop_candidate_accounting"]
     assert largest_group <= 250
     assert accounting["raw_rows_read"] == 1001
