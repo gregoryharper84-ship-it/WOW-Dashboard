@@ -45,7 +45,7 @@ from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provi
 from v17.nba_prop_auto_hydration import (
     NBAPropHydrationError,
     NBAPregameSourceTrace,
-    require_nba_pregame_snapshot_rights,
+    validate_nba_pregame_snapshot_trace,
 )
 from qualification_policy_v2 import classify_prop_probability
 from prop_terminal_reducer_v2 import EVENT_BLOCKERS, TRUE_MODEL_REJECTION_LABELS, reduce_prop_terminal
@@ -1537,7 +1537,7 @@ def install_pick_request_routes(
             )
             if nba_sources is not None:
                 try:
-                    require_nba_pregame_snapshot_rights(nba_sources)
+                    validate_nba_pregame_snapshot_trace(nba_sources)
                 except NBAPropHydrationError as exc:
                     acquisition["status"] = "FAILED_SOURCE_RIGHTS"
                     outcomes.append(
