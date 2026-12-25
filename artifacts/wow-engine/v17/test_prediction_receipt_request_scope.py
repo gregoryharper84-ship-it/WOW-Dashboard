@@ -9,13 +9,14 @@ from v17.test_prediction_receipt_durable_fallback import _Db
 
 EVENT, PLAYER = "2026_16_GB_CHI", "Caleb Williams"
 REQUEST = "wow718-18cc5523-20261225-B"
+SNAPSHOT = "176e4786-6044-5132-850a-a77c20f09fe9"
 OURS = {"MORE": "965fb1df-cbbd-5602-87d5-eb181029d3ae", "LESS": "8a88197a-ad84-5602-b8c4-bfb7a282252f"}
 IDENTITY = {"event_id": EVENT, "sport": "NFL", "player": PLAYER, "stat_type": "PASSING_YARDS", "line": 263.5}
 
 
 def _prediction(pid, direction, hour, **overrides):
     stamp = f"2026-12-24T{hour:02d}:00:00+00:00"
-    return {**IDENTITY, "prediction_id": pid, "direction": direction, "created_at": stamp, "locked_at": stamp,
+    return {**IDENTITY, "source_snapshot_id": SNAPSHOT, "prediction_id": pid, "direction": direction, "created_at": stamp, "locked_at": stamp,
             "model_timestamp": stamp, "event_start_time": "2026-12-25T18:00:00+00:00",
             "calibrated_probability": 0.5, "calibrated_probability_lower_bound": 0.45, **overrides}
 
@@ -25,7 +26,7 @@ def _state(direction, *, key=None, request_id=REQUEST, **overrides):
             "event_id": EVENT, "event_start_time": "2026-12-25T18:00:00+00:00", "sport": "NFL",
             "player": PLAYER, "stat_type": "PASSING_YARDS", "exact_line": 263.5, "direction": direction,
             "terminal_status": "REJECTED", "terminal_code": "NO_LOW_PROBABILITY", "model_evaluated": True,
-            "prediction_id": OURS[direction], "can_execute": False, **overrides}
+            "prediction_id": OURS[direction], "source_snapshot_id": SNAPSHOT, "can_execute": False, **overrides}
 
 
 def _history():
@@ -138,3 +139,32 @@ def test_unreadable_ledger_falls_back_without_claiming_request_scope(lookup):
     assert row["status"] == "MATCHED" and row["receipt_scope"] == "IDENTITY"
     (row,) = lookup(_NoLedger(_history()), _asked("MORE"))
     assert row["code"] == "MULTIPLE_PREDICTION_RECEIPTS_MATCH"
+
+
+def test_explicit_positional_key_remains_exact(lookup):
+    db = _Db(_history(), [_state("MORE", key="row-1"), _state("LESS", key="row-2")])
+    (row,) = lookup(db, _asked("LESS", row_key="row-1"))
+    assert row["status"] == "BLOCKED"
+    assert row["code"] == "DURABLE_ROW_IDENTITY_CONFLICT"
+    assert row["matches"] == []
+
+
+@pytest.mark.parametrize("change", [
+    {"source_snapshot_id": "00000000-0000-5000-8000-000000000001"},
+    {"source_snapshot_id": None},
+    {"event_start_time": "2026-12-25T19:00:00+00:00"},
+])
+def test_request_scope_requires_durable_source_and_start_binding(lookup, change):
+    db = _Db(_history(), [_state("MORE", **change)])
+    (row,) = lookup(db, _asked("MORE"))
+    assert row["status"] == "BLOCKED"
+    assert row["code"] == "PREDICTION_RECEIPT_IDENTITY_CONFLICT"
+    assert row["matches"] == []
+
+
+def test_same_prediction_with_conflicting_durable_source_stays_held(lookup):
+    db = _Db(_history(), [_state("MORE"), _state("MORE", key="again", source_snapshot_id="other")])
+    (row,) = lookup(db, _asked("MORE"))
+    assert row["status"] == "BLOCKED"
+    assert row["code"] == "PREDICTION_RECEIPT_IDENTITY_CONFLICT"
+    assert row["matches"] == []
