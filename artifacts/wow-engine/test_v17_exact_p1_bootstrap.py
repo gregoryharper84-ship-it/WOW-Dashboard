@@ -162,6 +162,59 @@ def test_worker_route_shell_execution_is_fail_closed(
         assert decision["terminal_authority"] == "V17_TERMINAL_REDUCER"
 
 
+@pytest.mark.parametrize("workflow", [PRIMARY, FALLBACK])
+def test_controller_eligible_p0_token_controls_worker_standard_fence(workflow, tmp_path):
+    import json
+    import os
+    import re
+    import subprocess
+
+    doc = yaml.safe_load((WORKFLOW_DIR / workflow).read_text())
+    job = doc["jobs"]["multi-agent-engineering"]
+    step = next(s for s in job["steps"] if s.get("name") == "Build live dual-stream dispatch plan")
+    source = step["run"]
+    begin = source.index('if [ -n "${TARGET_INCIDENT:-}" ]; then')
+    rest = source[begin:]
+    branch = re.search(r"\n\s*else\n\s+python artifacts/wow-engine/v17/engineering_dispatch_queue[.]py standard ", rest)
+    assert branch is not None
+    actual_shell = rest[:branch.start()] + '\nfi\nprintf "%s\\n" "$decision"\n'
+    queue = tmp_path / "wow-dispatch-queue.json"
+    queue.write_text(json.dumps({
+        "records": [
+            {"incident_id": "1388", "severity": "P0", "execution_lane": "RAPID",
+             "lease_group": "P0_LLP_RESTORE", "state": "OPEN", "labels": [],
+             "labels_verified": True, "conflict_keys": ["SHARED_ROOT_KEY"]},
+            {"incident_id": "823", "severity": "P1", "execution_lane": "STANDARD",
+             "lease_group": "GLOBAL", "state": "OPEN", "labels": [],
+             "labels_verified": True, "conflict_keys": ["SHARED_ROOT_KEY"]},
+        ],
+        "can_execute": False, "terminal_authority": "V17_TERMINAL_REDUCER",
+    }))
+    output = tmp_path / "github-output"
+    for token, allowed in ((None, False), ("UNVERIFIED", False), ("NONE", True), ("1388", False)):
+        output.write_text("")
+        environment = {
+            **os.environ, "TARGET_INCIDENT": "823", "REQUESTED_LEASE_GROUP": "GLOBAL",
+            "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output),
+        }
+        environment.pop("ELIGIBLE_P0_INCIDENTS", None)
+        if token is not None:
+            environment["ELIGIBLE_P0_INCIDENTS"] = token
+        result = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", actual_shell],
+            text=True, capture_output=True, env=environment, check=False,
+            cwd=WORKFLOW_DIR.parents[1], timeout=10,
+        )
+        if allowed:
+            assert result.returncode == 0, (token, result.stderr)
+            assert json.loads(result.stdout)["restoration"]["incident_id"] == "823"
+        else:
+            assert result.returncode != 0, token
+            assert "STANDARD_TARGET_CONFLICTS_WITH_OPEN_RAPID_P0:823" in (
+                result.stdout + result.stderr)
+            assert "OPEN_P0_CONFLICT_KEYS:SHARED_ROOT_KEY" in result.stderr
+
+
 def test_bootstrap_typed_codes_are_registered():
     """Process Addendum section 4: every code this change emits is registered."""
     import re

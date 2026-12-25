@@ -39,8 +39,22 @@ def test_claude_requires_exact_bound_app_pr_and_same_head():
         '.draft == false',
         'git switch --detach "$REPAIR_SHA"',
         '--force-with-lease="refs/heads/$branch:$REPAIR_SHA"',
+        'CLAUDE_REPAIR_REMOTE_HEAD_MOVED',
+        'CLAUDE_REPAIR_REMOTE_HEAD_UNVERIFIED',
+        'CLAUDE_REPAIR_GUARDED_PUSH_FAILED',
+        'CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH',
     ):
         assert item in s, item
+
+
+def test_claude_resume_requires_exact_head_failed_check_evidence():
+    s = CLAUDE.read_text()
+    assert 'Require exact-head failed-check repair evidence' in s
+    assert 'amrt_repair_binding.py verify-evidence' in s
+    assert "if: steps.repair_target.outputs.bound == 'true'" in s
+    # Re-check before the push, using the protected main checkout.
+    assert s.count('verify-evidence') >= 2
+    assert '.wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_repair_binding.py' in s
 
 
 def test_claude_cannot_create_second_pr_for_targeted_repair():

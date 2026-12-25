@@ -176,3 +176,27 @@ def test_claude_worker_records_scoped_refusals_as_needs_owner():
     assert "-f 'labels[]=needs-owner'" in text
     # The label call can never suppress the typed delivery error that follows.
     assert "|| echo \"::warning::AUTOMATION_HOLD_LABEL_NOT_APPLIED" in text
+
+
+def test_check_hold_reevaluates_recoverable_holds_but_preserves_owner_holds(tmp_path):
+    tool = ENGINE / "v17" / "engineering_dispatch_queue.py"
+    manifest_path = ENGINE / "v17" / "engineering_dispatch_manifest.json"
+    first = int(standard_ids(issues())[0])
+    path = tmp_path / "queue.json"
+    for label, held in (("blocked", False), ("no-autobuild", False),
+                        ("no-auto-build", False), ("wontfix", True),
+                        ("security-hold", True), ("needs-owner", True)):
+        path.write_text(json.dumps(build_queue(MANIFEST, issues({first: [label]}))))
+        proc = subprocess.run(
+            [sys.executable, str(tool), "check-hold", "--manifest", str(manifest_path),
+             "--queue", str(path), "--incident", str(first)],
+            capture_output=True, text=True, check=False,
+        )
+        if held:
+            assert proc.returncode != 0, label
+            assert f"AUTOMATION_HOLD_LABEL:{label}" in proc.stderr
+        else:
+            assert proc.returncode == 0, (label, proc.stderr)
+            payload = json.loads(proc.stdout)
+            assert payload["held"] is False
+            assert payload["recoverable_holds_reevaluated"] == [label]

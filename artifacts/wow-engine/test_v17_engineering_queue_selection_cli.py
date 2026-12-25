@@ -4,6 +4,7 @@ Covers EMPTY_QUEUE output, P1 RAPID lane, and bare P0_ lease handling.
 """
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -119,11 +120,13 @@ def test_cli_select_returns_typed_result_for_empty_and_malformed_queues(
 
 def _run_selection_step(
     case_dir: Path, issues: list[dict], *, manifest_path: Path | None = None,
+    prs: list[dict] | None = None,
 ) -> tuple[subprocess.CompletedProcess, dict, dict[str, str]]:
     case_dir.mkdir(parents=True, exist_ok=True)
     fixture = case_dir / "fixture"
     fixture.mkdir()
     (fixture / "issues.json").write_text(json.dumps(issues))
+    (fixture / "prs.json").write_text(json.dumps(prs or []))
     bin_dir = case_dir / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -134,7 +137,7 @@ def _run_selection_step(
         if args[:2] == ["issue", "list"]:
             print(open({str(fixture / 'issues.json')!r}, encoding="utf-8").read()); raise SystemExit(0)
         if args[:2] == ["pr", "list"]:
-            print("[]"); raise SystemExit(0)
+            print(open({str(fixture / 'prs.json')!r}, encoding="utf-8").read()); raise SystemExit(0)
         if args[:1] == ["api"]:
             print(json.dumps({{"total_count": 0, "workflow_runs": []}})); raise SystemExit(0)
         raise SystemExit(9)
@@ -238,3 +241,112 @@ def test_selection_step_returns_typed_result_for_empty_and_malformed_queues(
     assert receipt["queue_state"] == expected_state
     assert receipt["can_execute"] is False
     assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
+
+def test_selection_step_gates_existing_pr_resume_on_failed_check_evidence(tmp_path):
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    passing = {
+        "__typename": "CheckRun", "name": "WOW Independent QA exact-head",
+        "status": "completed", "conclusion": "success",
+    }
+    green_dir = tmp_path / "green"
+    green_dir.mkdir()
+    green_manifest = green_dir / "manifest.json"
+    green_manifest.write_text(json.dumps(doc))
+    result, selection, outputs = _run_selection_step(
+        green_dir, [issue(1988)], manifest_path=green_manifest,
+        prs=[base.pr(3300, incident=1988, checks=(passing,))],
+    )
+    assert result.returncode == 0, result.stderr
+    assert selection["state"] == "BLOCKED_QUEUE"
+    assert outputs["selection_state"] == "BLOCKED_QUEUE"
+    assert "EXISTING_PR_NO_REPAIR_EVIDENCE" in selection["reason"]
+    assert outputs["selected_incident"] == ""
+
+    failed_dir = tmp_path / "failed"
+    failed_dir.mkdir()
+    failed_manifest = failed_dir / "manifest.json"
+    failed_manifest.write_text(json.dumps(doc))
+    result, selection, outputs = _run_selection_step(
+        failed_dir, [issue(1988)], manifest_path=failed_manifest,
+        prs=[base.pr(3300, incident=1988)],
+    )
+    assert result.returncode == 0, result.stderr
+    assert selection["state"] == "TARGET_SELECTED"
+    assert outputs["selected_incident"] == "1988"
+    assert outputs["selected_reason"] == "RESUME_EXISTING_PR"
+    assert outputs["selected_repair_pr"] == "3300"
+    assert outputs["selected_repair_head_sha"] == base.HEAD_A
+    assert selection["selected"]["repair_evidence"] == [
+        "WOW required-three regression",
+    ]
+
+
+def test_cli_select_publishes_blocked_failover_for_failed_attempt_only(tmp_path):
+    doc = manifest(
+        entry(1988, rank=1, keys=("NBA_PROPS",), lease="P0_NBA_RESTORE"),
+        entry(1021, rank=2, keys=("ENG_AUTOMATION",), lease="P0_ENGINEERING_AUTONOMY",
+              stream="AUTONOMY_RESTORE"),
+    )
+    failed = base.run(970, incident=1988, lease="P0_NBA_RESTORE", conclusion="failure",
+                      updated=NOW - timedelta(minutes=20))
+    case_dir = tmp_path / "select"
+    case_dir.mkdir()
+    files = {
+        "manifest": doc,
+        "issues": [issue(1988, updated=NOW - timedelta(minutes=60)),
+                   issue(1021, updated=NOW - timedelta(minutes=60))],
+        "prs": [],
+        "runs": [failed],
+    }
+    for name, payload in files.items():
+        (case_dir / f"{name}.json").write_text(json.dumps(payload))
+    output = case_dir / "github-output"
+    script = ENGINE / "v17" / "engineering_autonomous_dispatch.py"
+
+    def run_select():
+        output.write_text("")
+        proc = subprocess.run(
+            [sys.executable, str(script), "select",
+             "--manifest", str(case_dir / "manifest.json"),
+             "--issues", str(case_dir / "issues.json"),
+             "--prs", str(case_dir / "prs.json"),
+             "--runs", str(case_dir / "runs.json"),
+             "--now", iso(NOW), "--output", str(case_dir / "selection.json"),
+             "--github-output", str(output)],
+            capture_output=True, text=True, env=dict(os.environ), check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return dict(line.split("=", 1) for line in output.read_text().splitlines()
+                    if "=" in line)
+
+    outputs = run_select()
+    assert outputs["selection_state"] == "TARGET_SELECTED"
+    assert outputs["selected_incident"] == "1021"
+    assert outputs["eligible_p0_incidents"] == "1021"
+    assert json.loads(outputs["blocked_failover"]) == [{
+        "incident_id": "1988", "latest_conclusion": "failure",
+        "latest_run_id": 970, "lease_group": "P0_NBA_RESTORE",
+    }]
+
+    # An owner hold keeps the blocked incident out of failover.
+    (case_dir / "issues.json").write_text(json.dumps([
+        issue(1988, updated=NOW - timedelta(minutes=60), labels=("needs-owner",)),
+        issue(1021, updated=NOW - timedelta(minutes=60)),
+    ]))
+    outputs = run_select()
+    assert json.loads(outputs["blocked_failover"]) == []
+
+    # A failed attempt with new PR evidence resumes that PR, not a new one.
+    (case_dir / "issues.json").write_text(json.dumps([
+        issue(1988, updated=NOW - timedelta(minutes=60)),
+        issue(1021, updated=NOW - timedelta(minutes=60)),
+    ]))
+    (case_dir / "runs.json").write_text("[]")
+    (case_dir / "prs.json").write_text(json.dumps([base.pr(3300, incident=1988)]))
+    outputs = run_select()
+    assert json.loads(outputs["blocked_failover"]) == []
+    assert outputs["selected_incident"] == "1988"
+    assert outputs["selected_reason"] == "RESUME_EXISTING_PR"
+    assert outputs["selected_repair_pr"] == "3300"
+    assert outputs["selected_repair_head_sha"] == base.HEAD_A
