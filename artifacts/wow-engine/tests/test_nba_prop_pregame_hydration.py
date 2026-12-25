@@ -1382,7 +1382,7 @@ def test_daily_nba_only_acquisition_forwards_next_slate_date(monkeypatch):
             "status": "DATA_UNOBTAINABLE",
             "attempted": 0,
             "receipts": [],
-            "blockers": ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"],
+            "blockers": ["NBA_SCHEDULE_UNAVAILABLE"],
             "slate_dates": [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE],
             "can_execute": False,
         }
