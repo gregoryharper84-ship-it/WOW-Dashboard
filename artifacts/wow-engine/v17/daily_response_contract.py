@@ -53,6 +53,21 @@ MAX_COMPACT_BLOCKERS = 4
 MAX_COMPACT_BLOCKER_CHARS = 100
 MAX_COMPACT_IDENTITY_ITEMS = 50
 MAX_COMPACT_AUDIT_ITEMS = 4
+MAX_COMPACT_NBA_ROUTES = 7
+_COMPACT_NBA_ROUTE_COUNT_FIELDS = ("attempted", "persisted", "readback_verified")
+_COMPACT_NBA_READBACK_FIELDS = (
+    "status",
+    "scope",
+    "expected_rows",
+    "verified_rows",
+    "duplicate_receipt_count",
+    "missing_count",
+    "routes_expected",
+    "routes_persisted",
+    "routes_readback_verified",
+    "all_seven_routes_persisted",
+    "balanced",
+)
 
 DETAIL_PAGE_DEFAULT_LIMIT = 5
 DETAIL_PAGE_MAX_LIMIT = 25
@@ -252,9 +267,51 @@ def _moneyline_model_probability_available(result: dict[str, Any]) -> bool:
     return any(_finite_probability(result.get(field)) for field in _MONEYLINE_PROBABILITY_FIELDS)
 
 
+def _compact_nba_readback(readback: dict[str, Any]) -> dict[str, Any]:
+    """Keep bounded canonical readback proof while capping any ID array."""
+    compact = _pick(readback, _COMPACT_NBA_READBACK_FIELDS)
+    missing = readback.get("missing_snapshot_ids")
+    if isinstance(missing, (list, tuple)):
+        kept = [str(item) for item in missing[:MAX_COMPACT_IDENTITY_ITEMS]]
+        compact["missing_snapshot_ids"] = kept
+        compact["missing_snapshot_ids_count"] = len(missing)
+        truncated = max(len(missing) - len(kept), 0)
+        if truncated:
+            compact["missing_snapshot_ids_truncated"] = truncated
+    else:
+        compact["missing_snapshot_ids"] = []
+        compact["missing_snapshot_ids_count"] = 0
+    compact["can_execute"] = False
+    return compact
+
+
+def _compact_nba_route_counts(
+    route_counts: dict[str, Any],
+) -> dict[str, dict[str, int]]:
+    """Keep at most seven bounded per-route NBA counts."""
+    compact: dict[str, dict[str, int]] = {}
+    for route, counts in list(route_counts.items())[:MAX_COMPACT_NBA_ROUTES]:
+        if not isinstance(counts, dict):
+            continue
+        entry: dict[str, int] = {}
+        for field in _COMPACT_NBA_ROUTE_COUNT_FIELDS:
+            value = counts.get(field)
+            if type(value) is int and value >= 0:
+                entry[field] = value
+        if entry:
+            compact[str(route)] = entry
+    return compact
+
+
 def compact_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
     """Summarize an acquisition packet without inlining per-candidate receipts."""
     compact = _pick(acquisition, _COMPACT_ACQUISITION_FIELDS)
+    readback = acquisition.get("canonical_readback")
+    if isinstance(readback, dict):
+        compact["canonical_readback"] = _compact_nba_readback(readback)
+    route_counts = acquisition.get("route_counts")
+    if isinstance(route_counts, dict):
+        compact["route_counts"] = _compact_nba_route_counts(route_counts)
     receipts = acquisition.get("receipts")
     compact["receipts_count"] = len(receipts) if isinstance(receipts, list) else 0
     compact["receipts_inlined"] = False

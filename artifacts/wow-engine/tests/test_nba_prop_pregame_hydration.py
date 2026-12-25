@@ -62,25 +62,106 @@ class _FakeResponse:
         return self._payload
 
 
+class _FakeResult:
+    def __init__(self, data: list[dict[str, Any]]) -> None:
+        self.data = data
+
+
+class _FakeQuery:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        query_log: list[tuple[str, list[Any]]] | None,
+    ) -> None:
+        self._rows = list(rows)
+        self._query_log = query_log
+
+    def in_(self, field: str, values: list[Any]) -> "_FakeQuery":
+        if self._query_log is not None:
+            self._query_log.append((field, list(values)))
+        allowed = {str(value) for value in values}
+        self._rows = [
+            row for row in self._rows if str(row.get(field)) in allowed
+        ]
+        return self
+
+    def execute(self) -> _FakeResult:
+        return _FakeResult([dict(row) for row in self._rows])
+
+
 class _FakeTable:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        hidden_read_stat_types: set[str] | None = None,
+        fail_readback: bool = False,
+        fail_write_stat_types: set[str] | None = None,
+        read_stat_type_overrides: dict[str, str] | None = None,
+        query_log: list[tuple[str, list[Any]]] | None = None,
+    ) -> None:
         self._rows = rows
+        self._hidden_read_stat_types = hidden_read_stat_types or set()
+        self._fail_readback = fail_readback
+        self._fail_write_stat_types = fail_write_stat_types or set()
+        self._read_stat_type_overrides = read_stat_type_overrides or {}
+        self._query_log = query_log
 
     def upsert(self, row: dict[str, Any], on_conflict: str | None = None) -> "_FakeTable":
+        if str(row.get("stat_type") or "") in self._fail_write_stat_types:
+            raise RuntimeError("write refused")
+        snapshot_id = row.get("source_snapshot_id")
+        for index, current in enumerate(self._rows):
+            if snapshot_id and current.get("source_snapshot_id") == snapshot_id:
+                self._rows[index] = dict(row)
+                return self
         self._rows.append(dict(row))
         return self
 
-    def execute(self) -> dict[str, Any]:
-        return {"data": self._rows}
+    def select(self, *_args: Any) -> _FakeQuery:
+        if self._fail_readback:
+            raise RuntimeError("readback unavailable")
+        rows: list[dict[str, Any]] = []
+        for row in self._rows:
+            stat_type = str(row.get("stat_type") or "")
+            if stat_type in self._hidden_read_stat_types:
+                continue
+            copied = dict(row)
+            if stat_type in self._read_stat_type_overrides:
+                copied["stat_type"] = self._read_stat_type_overrides[stat_type]
+            rows.append(copied)
+        return _FakeQuery(rows, self._query_log)
+
+    def execute(self) -> _FakeResult:
+        return _FakeResult(self._rows)
 
 
 class _FakeDB:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        hidden_read_stat_types: set[str] | None = None,
+        fail_readback: bool = False,
+        fail_write_stat_types: set[str] | None = None,
+        read_stat_type_overrides: dict[str, str] | None = None,
+    ) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.hidden_read_stat_types = hidden_read_stat_types or set()
+        self.fail_readback = fail_readback
+        self.fail_write_stat_types = fail_write_stat_types or set()
+        self.read_stat_type_overrides = read_stat_type_overrides or {}
+        self.readback_queries: list[tuple[str, list[Any]]] = []
 
     def table(self, name: str) -> _FakeTable:
         assert name == "wow_prop_evidence_snapshots"
-        return _FakeTable(self.rows)
+        return _FakeTable(
+            self.rows,
+            hidden_read_stat_types=self.hidden_read_stat_types,
+            fail_readback=self.fail_readback,
+            fail_write_stat_types=self.fail_write_stat_types,
+            read_stat_type_overrides=self.read_stat_type_overrides,
+            query_log=self.readback_queries,
+        )
 
 
 def _schedule_payload(*, game_status: int = 1) -> dict[str, Any]:
@@ -325,6 +406,26 @@ def test_acquire_daily_prop_snapshots_includes_nba_with_can_execute_false():
     assert {row["stat_type"] for row in db.rows} == set(FITTED_7_ROUTES)
     assert all(row["sport"] == "NBA" for row in db.rows)
     assert all(r["can_execute"] is False for r in result["receipts"])
+    readback = result["canonical_readback"]
+    assert readback["status"] == "PASS"
+    assert readback["scope"] == "RECEIPT_SNAPSHOT_IDS_ONLY"
+    assert readback["expected_rows"] == readback["verified_rows"] == 7
+    assert readback["missing_count"] == 0
+    assert readback["missing_snapshot_ids"] == []
+    assert readback["routes_expected"] == 7
+    assert readback["routes_persisted"] == readback["routes_readback_verified"] == 7
+    assert readback["all_seven_routes_persisted"] is True
+    assert readback["balanced"] is True
+    assert readback["can_execute"] is False
+    assert result["route_counts"] == {
+        route: {"attempted": 1, "persisted": 1, "readback_verified": 1}
+        for route in FITTED_7_ROUTES
+    }
+    assert len(db.readback_queries) == 1
+    assert db.readback_queries[0][0] == "source_snapshot_id"
+    assert set(db.readback_queries[0][1]) == {
+        receipt["source_snapshot_id"] for receipt in result["receipts"]
+    }
 
 
 def _failing_http_get(failing_fragment: str, *, status_code: int = 503, raise_exc: bool = False):
@@ -536,6 +637,14 @@ def test_scheduled_internal_daily_acquires_all_seven_nba_routes(monkeypatch):
     assert acquisition_result["persisted"] == 7
     assert acquisition_result["receipts_count"] == 7
     assert acquisition_result["receipts_inlined"] is False
+    assert acquisition_result["canonical_readback"]["status"] == "PASS"
+    assert acquisition_result["canonical_readback"]["verified_rows"] == 7
+    assert acquisition_result["canonical_readback"]["all_seven_routes_persisted"] is True
+    assert acquisition_result["canonical_readback"]["can_execute"] is False
+    assert acquisition_result["route_counts"] == {
+        route: {"attempted": 1, "persisted": 1, "readback_verified": 1}
+        for route in FITTED_7_ROUTES
+    }
     assert {row["stat_type"] for row in db.rows} == set(FITTED_7_ROUTES)
     assert all(row["sport"] == "NBA" for row in db.rows)
     assert result["prop_acquisition"] is None
@@ -602,6 +711,242 @@ def test_daily_nba_acquisition_deadline_during_discovery_stops_before_boxscore()
     assert "NBA_DAILY_ACQUISITION_DEADLINE" in result["blockers"]
     assert len(urls) == 1
     assert "scheduleLeagueV2.json" in urls[0]
+
+
+def test_daily_nba_canonical_readback_detects_missing_route_row():
+    db = _FakeDB(hidden_read_stat_types={"ASSISTS"})
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_make_http_get(),
+    )
+    readback = result["canonical_readback"]
+    assert result["persisted"] == result["snapshot_write_succeeded"] == 7
+    assert readback["status"] == "MISMATCH"
+    assert readback["expected_rows"] == 7
+    assert readback["verified_rows"] == 6
+    assert readback["missing_count"] == 1
+    assert readback["missing_snapshot_ids"] == [
+        next(
+            receipt["source_snapshot_id"]
+            for receipt in result["receipts"]
+            if receipt["stat_type"] == "ASSISTS"
+        )
+    ]
+    assert readback["routes_persisted"] == 7
+    assert readback["routes_readback_verified"] == 6
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is False
+    assert readback["can_execute"] is False
+    assert result["route_counts"]["ASSISTS"] == {
+        "attempted": 1, "persisted": 1, "readback_verified": 0,
+    }
+    assert result["route_counts"]["POINTS"] == {
+        "attempted": 1, "persisted": 1, "readback_verified": 1,
+    }
+    assert "NBA_DAILY_CANONICAL_READBACK_MISMATCH" in result["blockers"]
+    assert result["status"] == "COMPLETED_WITH_SOURCE_BLOCKERS"
+
+
+def test_daily_nba_canonical_readback_failure_is_typed_and_unbalanced():
+    db = _FakeDB(fail_readback=True)
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_make_http_get(),
+    )
+    readback = result["canonical_readback"]
+    assert readback["status"] == "READBACK_FAILED"
+    assert readback["expected_rows"] == 7
+    assert readback["verified_rows"] == 0
+    assert readback["missing_count"] == 7
+    assert len(readback["missing_snapshot_ids"]) == 7
+    assert readback["routes_readback_verified"] == 0
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is False
+    assert result["route_counts"]["PRA"] == {
+        "attempted": 1, "persisted": 1, "readback_verified": 0,
+    }
+    assert result["blockers"] == ["NBA_DAILY_CANONICAL_READBACK_FAILED:RuntimeError"]
+    assert result["status"] == "COMPLETED_WITH_SOURCE_BLOCKERS"
+
+
+def test_daily_nba_canonical_readback_queries_are_chunk_bounded():
+    receipts = [
+        {
+            "sport": "NBA",
+            "stat_type": acquisition.NBA_DAILY_STAT_TYPES[index % 7],
+            "write_status": "SNAPSHOT_WRITE_SUCCEEDED",
+            "source_snapshot_id": f"snap-{index:03d}",
+        }
+        for index in range(120)
+    ]
+    db = _FakeDB()
+    db.rows.extend(
+        {
+            "source_snapshot_id": receipt["source_snapshot_id"],
+            "sport": "NBA",
+            "stat_type": receipt["stat_type"],
+        }
+        for receipt in receipts
+    )
+    readback, route_counts, blocker = acquisition._nba_daily_canonical_readback(
+        db, receipts, acquisition.NBA_DAILY_STAT_TYPES
+    )
+    assert blocker is None
+    assert acquisition.NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE == 50
+    assert readback["status"] == "PASS"
+    assert readback["expected_rows"] == readback["verified_rows"] == 120
+    assert readback["all_seven_routes_persisted"] is True
+    assert readback["balanced"] is True
+    assert all(
+        counts["attempted"] == counts["persisted"] == counts["readback_verified"] > 0
+        for counts in route_counts.values()
+    )
+    assert [len(ids) for _, ids in db.readback_queries] == [50, 50, 20]
+    assert all(field == "source_snapshot_id" for field, _ in db.readback_queries)
+
+
+def test_daily_nba_readback_requires_canonical_row_route_match():
+    db = _FakeDB(read_stat_type_overrides={"ASSISTS": "REBOUNDS"})
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_make_http_get(),
+    )
+    readback = result["canonical_readback"]
+    assert result["persisted"] == 7
+    assert readback["status"] == "MISMATCH"
+    assert readback["verified_rows"] == 6
+    assert readback["missing_count"] == 1
+    assert readback["missing_snapshot_ids"] == [
+        next(
+            receipt["source_snapshot_id"]
+            for receipt in result["receipts"]
+            if receipt["stat_type"] == "ASSISTS"
+        )
+    ]
+    assert readback["routes_readback_verified"] == 6
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is False
+    assert result["route_counts"]["ASSISTS"] == {
+        "attempted": 1, "persisted": 1, "readback_verified": 0,
+    }
+    assert result["route_counts"]["REBOUNDS"] == {
+        "attempted": 1, "persisted": 1, "readback_verified": 1,
+    }
+    assert "NBA_DAILY_CANONICAL_READBACK_MISMATCH" in result["blockers"]
+
+
+def test_daily_nba_readback_rejects_duplicate_snapshot_identity():
+    db = _FakeDB()
+    db.rows.append({
+        "source_snapshot_id": "dup-snap",
+        "sport": "NBA",
+        "stat_type": "POINTS",
+    })
+    receipts = [
+        {
+            "sport": "NBA",
+            "stat_type": "POINTS",
+            "write_status": "SNAPSHOT_WRITE_SUCCEEDED",
+            "source_snapshot_id": "dup-snap",
+        }
+        for _ in range(2)
+    ]
+    readback, route_counts, blocker = acquisition._nba_daily_canonical_readback(
+        db, receipts, acquisition.NBA_DAILY_STAT_TYPES
+    )
+    assert readback["status"] == "MISMATCH"
+    assert readback["expected_rows"] == readback["verified_rows"] == 1
+    assert readback["duplicate_receipt_count"] == 1
+    assert readback["missing_count"] == 0
+    assert readback["routes_persisted"] == 1
+    assert readback["routes_readback_verified"] == 0
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is False
+    assert route_counts["POINTS"] == {
+        "attempted": 2, "persisted": 2, "readback_verified": 1,
+    }
+    assert blocker == "NBA_DAILY_CANONICAL_READBACK_MISMATCH"
+
+
+def test_daily_nba_readback_is_bounded_to_successful_receipts():
+    db = _FakeDB(fail_write_stat_types={"ASSISTS"})
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=_make_http_get(),
+    )
+    readback = result["canonical_readback"]
+    assert result["persisted"] == 6
+    assert result["snapshot_write_failed"] == result["held"] == 1
+    assert readback["status"] == "PASS"
+    assert readback["expected_rows"] == readback["verified_rows"] == 6
+    assert readback["routes_persisted"] == readback["routes_readback_verified"] == 6
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is True
+    assert result["route_counts"]["ASSISTS"] == {
+        "attempted": 1, "persisted": 0, "readback_verified": 0,
+    }
+    assert result["status"] == "COMPLETED_WITH_ROW_BLOCKERS"
+    assert len(db.readback_queries) == 1
+    assert db.readback_queries[0][0] == "source_snapshot_id"
+    queried_ids = set(db.readback_queries[0][1])
+    assert len(queried_ids) == 6
+    assert queried_ids == {
+        receipt["source_snapshot_id"]
+        for receipt in result["receipts"]
+        if receipt["write_status"] == "SNAPSHOT_WRITE_SUCCEEDED"
+    }
+
+
+def test_scheduled_internal_daily_reports_nba_readback_mismatch(monkeypatch):
+    from v17 import daily_snapshot_runtime as daily_runtime
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+
+    db = _FakeDB(hidden_read_stat_types={"ASSISTS"})
+    real_acquire = daily_runtime.acquire_daily_prop_snapshots
+
+    def acquire(**kwargs):
+        return real_acquire(http_get=_make_http_get(), now=NOW, **kwargs)
+
+    monkeypatch.setattr(daily_runtime, "acquire_daily_prop_snapshots", acquire)
+    monkeypatch.setattr(daily_runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(daily_runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(daily_runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    result = daily_runtime._run_daily_snapshot_impl(
+        InternalDailySnapshotRequest(
+            requested_slate_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago",
+            lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+            response_mode="COMPACT", include_nba=True,
+        ),
+        db=db, market_api=object(), event_api=object(),
+    )
+    nba = result["nba_forward_acquisition"]
+    assert nba["canonical_readback"]["status"] == "MISMATCH"
+    assert nba["canonical_readback"]["verified_rows"] == 6
+    assert nba["canonical_readback"]["all_seven_routes_persisted"] is False
+    assert nba["route_counts"]["ASSISTS"]["readback_verified"] == 0
+    assert "NBA_DAILY_CANONICAL_READBACK_MISMATCH" in nba["blockers"]
+    assert "NBA_DAILY_CANONICAL_READBACK_MISMATCH" in result["blockers"]
+    assert result["run_status"] == "COMPLETED_WITH_ACQUISITION_BLOCKERS"
+    assert result["can_execute"] is False
+    assert len(db.readback_queries) == 1
+    assert len(db.readback_queries[0][1]) == 7
 
 
 def test_daily_nba_acquisition_reuses_player_sources_across_seven_routes():
@@ -813,6 +1158,15 @@ def test_daily_nba_helper_blocks_before_http_without_rights(monkeypatch):
     assert result["blockers"] == ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"]
     assert result["attempted"] == result["persisted"] == 0
     assert result["receipts"] == []
+    assert result["canonical_readback"]["status"] == "NO_PERSISTED_ROWS"
+    assert result["canonical_readback"]["balanced"] is True
+    assert result["canonical_readback"]["all_seven_routes_persisted"] is False
+    assert set(result["route_counts"]) == set(FITTED_7_ROUTES)
+    assert all(
+        counts == {"attempted": 0, "persisted": 0, "readback_verified": 0}
+        for counts in result["route_counts"].values()
+    )
+    assert db.readback_queries == []
     assert http_calls == []
     assert db.rows == []
 

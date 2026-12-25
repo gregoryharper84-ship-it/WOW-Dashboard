@@ -543,6 +543,61 @@ def test_legacy_unproven_offer_also_cannot_authorize_a_card():
     assert result["can_execute"] is False
 
 
+def test_compact_acquisition_bounds_nba_readback_and_route_counts():
+    from v17.daily_response_contract import compact_acquisition
+
+    route_counts = {
+        f"ROUTE_{index}": {
+            "attempted": index + 1,
+            "persisted": index,
+            "readback_verified": index,
+            "extra": "drop",
+        }
+        for index in range(20)
+    }
+    compact = compact_acquisition({
+        "status": "COMPLETED_WITH_SOURCE_BLOCKERS",
+        "attempted": 7,
+        "persisted": 2,
+        "held": 5,
+        "receipts": [],
+        "blockers": ["NBA_DAILY_CANONICAL_READBACK_MISMATCH"],
+        "route_counts": route_counts,
+        "canonical_readback": {
+            "status": "MISMATCH",
+            "scope": "RECEIPT_SNAPSHOT_IDS_ONLY",
+            "expected_rows": 100,
+            "verified_rows": 0,
+            "missing_count": 100,
+            "missing_snapshot_ids": [f"missing-{index}" for index in range(100)],
+            "routes_expected": 7,
+            "routes_persisted": 7,
+            "routes_readback_verified": 0,
+            "all_seven_routes_persisted": False,
+            "balanced": False,
+            "can_execute": True,
+            "extra": "drop",
+        },
+        "can_execute": False,
+    })
+    assert len(compact["route_counts"]) == 7
+    assert all(
+        set(counts) == {"attempted", "persisted", "readback_verified"}
+        for counts in compact["route_counts"].values()
+    )
+    readback = compact["canonical_readback"]
+    assert readback["status"] == "MISMATCH"
+    assert readback["missing_count"] == 100
+    assert len(readback["missing_snapshot_ids"]) == 50
+    assert readback["missing_snapshot_ids_count"] == 100
+    assert readback["missing_snapshot_ids_truncated"] == 50
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is False
+    assert readback["can_execute"] is False
+    assert "extra" not in readback
+    assert compact["can_execute"] is False
+
+
 def test_compact_mode_preserves_unquoted_market_no_card_ceiling():
     from v17 import test_active_season_phase_a_daily_chain as fixtures
     from v17 import daily_snapshot_runtime as runtime

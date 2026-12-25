@@ -210,6 +210,72 @@ jobs:
               raise AssertionError("DAILY_SNAPSHOT_NBA_ACQUISITION_RECEIPT_MISSING")
           if nba_acquisition.get("can_execute") is not False:
               raise AssertionError("DAILY_SNAPSHOT_NBA_ACQUISITION_CAN_EXECUTE_INVARIANT_FAILED")
+          nba_route_names = {
+              "POINTS", "REBOUNDS", "ASSISTS", "PRA",
+              "POINTS_REBOUNDS", "POINTS_ASSISTS", "REBOUNDS_ASSISTS",
+          }
+          nba_route_counts = nba_acquisition.get("route_counts")
+          if not isinstance(nba_route_counts, dict) or set(nba_route_counts) != nba_route_names:
+              raise AssertionError("DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_MISSING")
+          for route_counts in nba_route_counts.values():
+              if not isinstance(route_counts, dict):
+                  raise AssertionError("DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_INVALID")
+              for field in ("attempted", "persisted", "readback_verified"):
+                  value = route_counts.get(field)
+                  if type(value) is not int or value < 0:
+                      raise AssertionError("DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_INVALID")
+          if (
+              sum(row["attempted"] for row in nba_route_counts.values())
+              != int(nba_acquisition.get("attempted") or 0)
+              or sum(row["persisted"] for row in nba_route_counts.values())
+              != int(nba_acquisition.get("persisted") or 0)
+          ):
+              raise AssertionError("DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_INCONSISTENT")
+          nba_readback = nba_acquisition.get("canonical_readback")
+          if not isinstance(nba_readback, dict):
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_MISSING")
+          if nba_readback.get("can_execute") is not False:
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_CAN_EXECUTE_INVARIANT_FAILED")
+          if nba_readback.get("balanced") is not True:
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED")
+          nba_persisted = int(nba_acquisition.get("persisted") or 0)
+          if nba_persisted > 0 and (
+              nba_readback.get("expected_rows") != nba_persisted
+              or nba_readback.get("verified_rows") != nba_persisted
+              or int(nba_readback.get("missing_count") or 0) != 0
+          ):
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED")
+          if nba_persisted == 0 and (
+              int(nba_readback.get("expected_rows") or 0) != 0
+              or int(nba_readback.get("verified_rows") or 0) != 0
+          ):
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED")
+          if int(nba_readback.get("duplicate_receipt_count") or 0) != 0:
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED")
+          expected_all_seven = bool(
+              nba_readback.get("balanced") is True
+              and all(
+                  row["persisted"] > 0 and row["readback_verified"] == row["persisted"]
+                  for row in nba_route_counts.values()
+              )
+          )
+          if (
+              nba_readback.get("routes_expected") != len(nba_route_names)
+              or nba_readback.get("routes_persisted") != sum(
+                  1 for row in nba_route_counts.values() if row["persisted"] > 0
+              )
+              or nba_readback.get("routes_readback_verified") != sum(
+                  1
+                  for row in nba_route_counts.values()
+                  if row["persisted"] > 0
+                  and row["readback_verified"] == row["persisted"]
+              )
+              or sum(
+                  row["readback_verified"] for row in nba_route_counts.values()
+              ) != int(nba_readback.get("verified_rows") or 0)
+              or nba_readback.get("all_seven_routes_persisted") is not expected_all_seven
+          ):
+              raise AssertionError("DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_INCONSISTENT")
 
           # Attribute run_id to the server-owned deployed_sha from the successful POST.
           # Never trust request-supplied identity; reject omitted/nonhex POST SHA.
@@ -267,6 +333,8 @@ jobs:
                   "attempted": nba_acquisition.get("attempted"),
                   "persisted": nba_acquisition.get("persisted"),
                   "held": nba_acquisition.get("held"),
+                  "route_counts": nba_acquisition.get("route_counts") or {},
+                  "canonical_readback": nba_acquisition.get("canonical_readback") or {},
                   "stopped_early": nba_acquisition.get("stopped_early") is True,
                   "stop_reason": nba_acquisition.get("stop_reason"),
                   "blockers": nba_acquisition.get("blockers") or [],

@@ -43,6 +43,16 @@ STAT_TYPES = (
 )
 SOURCE_TYPE = "AUTONOMOUS_DISCOVERY"
 PLATFORM = "MLB_STATS_API_OFFICIAL_V1"
+NBA_DAILY_STAT_TYPES = (
+    "POINTS",
+    "REBOUNDS",
+    "ASSISTS",
+    "PRA",
+    "POINTS_REBOUNDS",
+    "POINTS_ASSISTS",
+    "REBOUNDS_ASSISTS",
+)
+NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE = 50
 
 
 def _aware(value: Any) -> datetime | None:
@@ -264,6 +274,175 @@ def _acquire_mlb_daily_prop_snapshots(
     return result
 
 
+def _nba_daily_route_counts(
+    receipts: list[dict[str, Any]],
+    stat_types: tuple[str, ...],
+    *,
+    verified_ids_by_route: dict[str, set[str]] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Count attempted/written rows per route and verified canonical IDs."""
+    counts = {
+        stat_type: {"attempted": 0, "persisted": 0, "readback_verified": 0}
+        for stat_type in stat_types
+    }
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("sport") != "NBA":
+            continue
+        stat_type = str(receipt.get("stat_type") or "").strip()
+        if stat_type not in counts:
+            continue
+        counts[stat_type]["attempted"] += 1
+        snapshot_id = str(receipt.get("source_snapshot_id") or "").strip()
+        if receipt.get("write_status") == "SNAPSHOT_WRITE_SUCCEEDED" and snapshot_id:
+            counts[stat_type]["persisted"] += 1
+    for stat_type, snapshot_ids in (verified_ids_by_route or {}).items():
+        if stat_type in counts:
+            counts[stat_type]["readback_verified"] = len(snapshot_ids)
+    return counts
+
+
+def _nba_daily_readback_summary(
+    *,
+    stat_types: tuple[str, ...],
+    route_counts: dict[str, dict[str, int]],
+    status: str,
+    expected_ids: list[str],
+    verified_ids: set[str],
+    duplicate_receipt_count: int = 0,
+) -> dict[str, Any]:
+    """Build the bounded canonical readback proof for one NBA pass."""
+    missing_ids = sorted(set(expected_ids) - verified_ids)
+    routes_persisted = sum(
+        1 for counts in route_counts.values() if counts["persisted"] > 0
+    )
+    routes_readback_verified = sum(
+        1
+        for counts in route_counts.values()
+        if counts["persisted"] > 0
+        and counts["readback_verified"] == counts["persisted"]
+    )
+    balanced = status in {"PASS", "NO_PERSISTED_ROWS"} and duplicate_receipt_count == 0
+    return {
+        "status": status,
+        "scope": "RECEIPT_SNAPSHOT_IDS_ONLY",
+        "expected_rows": len(expected_ids),
+        "verified_rows": len(set(expected_ids) & verified_ids),
+        "duplicate_receipt_count": duplicate_receipt_count,
+        "missing_count": len(missing_ids),
+        "missing_snapshot_ids": missing_ids,
+        "routes_expected": len(stat_types),
+        "routes_persisted": routes_persisted,
+        "routes_readback_verified": routes_readback_verified,
+        "all_seven_routes_persisted": bool(
+            balanced
+            and len(stat_types) == 7
+            and routes_persisted == len(stat_types)
+            and routes_readback_verified == len(stat_types)
+        ),
+        "balanced": balanced,
+        "can_execute": False,
+    }
+
+
+def _nba_daily_canonical_readback(
+    db: Any,
+    receipts: list[dict[str, Any]],
+    stat_types: tuple[str, ...],
+) -> tuple[dict[str, Any], dict[str, dict[str, int]], str | None]:
+    """Read back this pass's written receipt IDs in bounded chunks."""
+    expected_route_by_id: dict[str, str] = {}
+    persisted_receipt_count = 0
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("sport") != "NBA":
+            continue
+        if receipt.get("write_status") != "SNAPSHOT_WRITE_SUCCEEDED":
+            continue
+        stat_type = str(receipt.get("stat_type") or "").strip()
+        if stat_type not in stat_types:
+            continue
+        snapshot_id = str(receipt.get("source_snapshot_id") or "").strip()
+        if not snapshot_id:
+            continue
+        persisted_receipt_count += 1
+        expected_route_by_id.setdefault(snapshot_id, stat_type)
+    expected_ids = sorted(expected_route_by_id)
+    duplicate_receipt_count = max(persisted_receipt_count - len(expected_ids), 0)
+    if not expected_ids:
+        route_counts = _nba_daily_route_counts(receipts, stat_types)
+        return (
+            _nba_daily_readback_summary(
+                stat_types=stat_types,
+                route_counts=route_counts,
+                status="NO_PERSISTED_ROWS",
+                expected_ids=[],
+                verified_ids=set(),
+            ),
+            route_counts,
+            None,
+        )
+    verified_ids_by_route: dict[str, set[str]] = {}
+    try:
+        for offset in range(0, len(expected_ids), NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE):
+            chunk = expected_ids[offset:offset + NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE]
+            rows = (
+                db.table("wow_prop_evidence_snapshots")
+                .select("source_snapshot_id,sport,stat_type")
+                .in_("source_snapshot_id", chunk)
+                .execute()
+                .data
+                or []
+            )
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                snapshot_id = str(row.get("source_snapshot_id") or "").strip()
+                expected_route = expected_route_by_id.get(snapshot_id)
+                if expected_route is None:
+                    continue
+                if str(row.get("sport") or "").strip().upper() != "NBA":
+                    continue
+                canonical_route = str(row.get("stat_type") or "").strip()
+                if canonical_route != expected_route:
+                    continue
+                verified_ids_by_route.setdefault(canonical_route, set()).add(snapshot_id)
+    except Exception as exc:
+        route_counts = _nba_daily_route_counts(receipts, stat_types)
+        return (
+            _nba_daily_readback_summary(
+                stat_types=stat_types,
+                route_counts=route_counts,
+                status="READBACK_FAILED",
+                expected_ids=expected_ids,
+                verified_ids=set(),
+                duplicate_receipt_count=duplicate_receipt_count,
+            ),
+            route_counts,
+            f"NBA_DAILY_CANONICAL_READBACK_FAILED:{type(exc).__name__}",
+        )
+    verified_ids = {
+        snapshot_id
+        for snapshot_ids in verified_ids_by_route.values()
+        for snapshot_id in snapshot_ids
+    }
+    route_counts = _nba_daily_route_counts(
+        receipts, stat_types, verified_ids_by_route=verified_ids_by_route
+    )
+    missing = set(expected_ids) - verified_ids
+    unbalanced = bool(missing) or duplicate_receipt_count > 0
+    return (
+        _nba_daily_readback_summary(
+            stat_types=stat_types,
+            route_counts=route_counts,
+            status="MISMATCH" if unbalanced else "PASS",
+            expected_ids=expected_ids,
+            verified_ids=verified_ids,
+            duplicate_receipt_count=duplicate_receipt_count,
+        ),
+        route_counts,
+        "NBA_DAILY_CANONICAL_READBACK_MISMATCH" if unbalanced else None,
+    )
+
+
 def _acquire_nba_daily_prop_snapshots(
     *,
     db: Any,
@@ -295,15 +474,7 @@ def _acquire_nba_daily_prop_snapshots(
         nba_prop_pregame_sources_ready,
     )
 
-    nba_stat_types = (
-        "POINTS",
-        "REBOUNDS",
-        "ASSISTS",
-        "PRA",
-        "POINTS_REBOUNDS",
-        "POINTS_ASSISTS",
-        "REBOUNDS_ASSISTS",
-    )
+    nba_stat_types = NBA_DAILY_STAT_TYPES
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     result: dict[str, Any] = {
         "status": "COMPLETED",
@@ -322,6 +493,14 @@ def _acquire_nba_daily_prop_snapshots(
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "can_execute": False,
     }
+    result["route_counts"] = _nba_daily_route_counts([], nba_stat_types)
+    result["canonical_readback"] = _nba_daily_readback_summary(
+        stat_types=nba_stat_types,
+        route_counts=result["route_counts"],
+        status="NO_PERSISTED_ROWS",
+        expected_ids=[],
+        verified_ids=set(),
+    )
     if not nba_prop_pregame_sources_ready():
         result["status"] = "DATA_UNOBTAINABLE"
         result["blockers"] = [NBA_OFFICIAL_SOURCE_RIGHTS_MISSING]
@@ -567,6 +746,13 @@ def _acquire_nba_daily_prop_snapshots(
                 f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
             )
 
+    readback, route_counts, readback_blocker = _nba_daily_canonical_readback(
+        db, result["receipts"], nba_stat_types
+    )
+    result["canonical_readback"] = readback
+    result["route_counts"] = route_counts
+    if readback_blocker:
+        result["blockers"].append(readback_blocker)
     result["blockers"] = list(dict.fromkeys(result["blockers"]))
     if result["snapshot_write_failed"] > 0 and result["snapshot_write_succeeded"] == 0:
         result["status"] = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
@@ -776,6 +962,9 @@ def acquire_daily_prop_snapshots(
         )),
         "can_execute": False,
     })
+    if nba_result is not None:
+        combined["route_counts"] = nba_result.get("route_counts")
+        combined["canonical_readback"] = nba_result.get("canonical_readback")
     stopped_sources = [source for source in sources if source.get("stopped_early")]
     if stopped_sources:
         combined["stopped_early"] = True
@@ -787,8 +976,11 @@ def acquire_daily_prop_snapshots(
         combined["status"] = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
     elif "DATA_UNOBTAINABLE" in statuses and not combined["attempted"]:
         combined["status"] = "DATA_UNOBTAINABLE"
-    elif combined["held"] or "DATA_UNOBTAINABLE" in statuses or (
-        "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE" in statuses
+    elif (
+        combined["held"]
+        or "DATA_UNOBTAINABLE" in statuses
+        or "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE" in statuses
+        or "COMPLETED_WITH_SOURCE_BLOCKERS" in statuses
     ):
         combined["status"] = "COMPLETED_WITH_SOURCE_BLOCKERS"
     # No receipt can certify a market, model, calibration, or publication.
