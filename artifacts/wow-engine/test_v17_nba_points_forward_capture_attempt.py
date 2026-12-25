@@ -70,7 +70,7 @@ def test_each_prop_route_attempts_source_without_permit(monkeypatch, offline_tra
     with pytest.raises(hydration.NBAPropHydrationError) as caught:
         hydration.hydrate_nba_prop_evidence(
             player="Nikola Jokic", stat_type=stat,
-            event_start_time=(NOW + timedelta(hours=6)).isoformat(), now=NOW,
+            event_start_time=(NOW + timedelta(hours=6)).isoformat(), now=NOW, http_get=httpx.get,
         )
     assert caught.value.code != "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
     assert offline_transport
