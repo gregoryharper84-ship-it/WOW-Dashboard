@@ -1,0 +1,1536 @@
+{
+ "can_execute": false,
+ "coefficients": {
+  "challenger": [
+   [
+    -1.260045,
+    1.725852
+   ],
+   [
+    -0.619949,
+    1.299635
+   ],
+   [
+    -0.137804,
+    1.055218
+   ],
+   [
+    -0.04259,
+    0.798421
+   ]
+  ],
+  "incumbent": [
+   [
+    -0.371804,
+    1.653144
+   ],
+   [
+    -0.442884,
+    1.102074
+   ],
+   [
+    -0.119475,
+    1.035502
+   ],
+   [
+    -0.045716,
+    0.787441
+   ]
+  ]
+ },
+ "evaluation_seasons_inspected_before": true,
+ "fit": {
+  "player_games": 4530,
+  "zero_target_games": 1025
+ },
+ "fit_season": 2024,
+ "identity_audit": {
+  "snap_rows_linked": 28454,
+  "snap_rows_without_unique_player_id": 0,
+  "targeted_rows_dropped_player_never_linked": 7
+ },
+ "outcome_rule": "RECEIVING_YARDS_IN_EVERY_GAME_WITH_AN_OFFENSIVE_SNAP;NO_TARGET=0",
+ "probability_publishable": false,
+ "prospective_test": {
+  "high_confidence_more": {
+   "minimum_picks": 100,
+   "pass_when": "one-sided 95% Wilson lower limit of the MORE hit rate at p>=0.90 is at or above the mean served lower bound of those picks",
+   "until_then": "HOLD"
+  },
+  "kickoff_at_or_after": "2026-12-27T00:00:00Z",
+  "one_look": true,
+  "primary": {
+   "minimum_player_games": 400,
+   "pass_when": "upper 95% limit of the paired Brier change (challenger minus incumbent), bootstrapped by player, is below 0"
+  },
+  "sportsbook_lines": "separate test; needs stored sportsbook offers, which do not exist for these props",
+  "unit": "one internal line per player-game, chosen by the replay line rule"
+ },
+ "seasons": {
+  "2025": {
+   "challenger": {
+    "all": {
+     "brier": 0.195901,
+     "calibration_bias": 0.006027,
+     "ece": 0.020249,
+     "log_loss": 0.575544,
+     "n": 4409
+    },
+    "by_side": {
+     "LESS": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.5465,
+        "hit_rate_95": [
+         0.5066,
+         0.5859
+        ],
+        "mean_p": 0.5522,
+        "n": 602
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.6596,
+        "hit_rate_95": [
+         0.6239,
+         0.6936
+        ],
+        "mean_p": 0.6509,
+        "n": 708
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.7733,
+        "hit_rate_95": [
+         0.7425,
+         0.8015
+        ],
+        "mean_p": 0.7492,
+        "n": 772
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.8291,
+        "hit_rate_95": [
+         0.8032,
+         0.8522
+        ],
+        "mean_p": 0.8561,
+        "n": 907
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.9278,
+        "hit_rate_95": [
+         0.8825,
+         0.9565
+        ],
+        "mean_p": 0.9217,
+        "n": 194
+       }
+      ],
+      "favoured": {
+       "brier": 0.183672,
+       "calibration_bias": 0.000624,
+       "ece": 0.016939,
+       "log_loss": 0.548146,
+       "n": 3183
+      },
+      "hit_rate": 0.7304,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6733,
+        "hit_rate_95": [
+         0.6186,
+         0.7236
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5254,
+        "n": 303
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7169,
+        "hit_rate_95": [
+         0.6661,
+         0.7626
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5747,
+        "n": 332
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7573,
+        "hit_rate_95": [
+         0.7065,
+         0.8017
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6252,
+        "n": 309
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7864,
+        "hit_rate_95": [
+         0.7373,
+         0.8284
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6748,
+        "n": 309
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.795,
+        "hit_rate_95": [
+         0.7581,
+         0.8275
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7471,
+        "n": 517
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8863,
+        "hit_rate_95": [
+         0.8583,
+         0.9093
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.854,
+        "n": 598
+       }
+      ],
+      "mean_p": 0.7311
+     },
+     "MORE": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.5449,
+        "hit_rate_95": [
+         0.5011,
+         0.588
+        ],
+        "mean_p": 0.5479,
+        "n": 501
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.6597,
+        "hit_rate_95": [
+         0.6074,
+         0.7084
+        ],
+        "mean_p": 0.6496,
+        "n": 335
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.642,
+        "hit_rate_95": [
+         0.5817,
+         0.6981
+        ],
+        "mean_p": 0.7438,
+        "n": 257
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.8067,
+        "hit_rate_95": [
+         0.7266,
+         0.8676
+        ],
+        "mean_p": 0.843,
+        "n": 119
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.9286,
+        "hit_rate_95": [
+         0.6853,
+         0.9873
+        ],
+        "mean_p": 0.9277,
+        "n": 14
+       }
+      ],
+      "favoured": {
+       "brier": 0.227651,
+       "calibration_bias": 0.023295,
+       "ece": 0.028843,
+       "log_loss": 0.646676,
+       "n": 1226
+      },
+      "hit_rate": 0.6264,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7091,
+        "hit_rate_95": [
+         0.6357,
+         0.773
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5222,
+        "n": 165
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6612,
+        "hit_rate_95": [
+         0.573,
+         0.7394
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5742,
+        "n": 121
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7143,
+        "hit_rate_95": [
+         0.6143,
+         0.7969
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6233,
+        "n": 91
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7368,
+        "hit_rate_95": [
+         0.6102,
+         0.8335
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6705,
+        "n": 57
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8286,
+        "hit_rate_95": [
+         0.6732,
+         0.919
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.742,
+        "n": 35
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 1.0,
+        "hit_rate_95": [
+         0.4385,
+         1.0
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8228,
+        "n": 3
+       }
+      ],
+      "mean_p": 0.6497
+     }
+    }
+   },
+   "incumbent": {
+    "all": {
+     "brier": 0.210299,
+     "calibration_bias": 0.109247,
+     "ece": 0.109247,
+     "log_loss": 0.610098,
+     "n": 4409
+    },
+    "by_side": {
+     "LESS": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.7035,
+        "hit_rate_95": [
+         0.6603,
+         0.7433
+        ],
+        "mean_p": 0.5473,
+        "n": 462
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.7074,
+        "hit_rate_95": [
+         0.6677,
+         0.7442
+        ],
+        "mean_p": 0.6542,
+        "n": 540
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.8179,
+        "hit_rate_95": [
+         0.7889,
+         0.8438
+        ],
+        "mean_p": 0.7511,
+        "n": 758
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.8819,
+        "hit_rate_95": [
+         0.853,
+         0.9058
+        ],
+        "mean_p": 0.8383,
+        "n": 576
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 1.0,
+        "hit_rate_95": [
+         0.7225,
+         1.0
+        ],
+        "mean_p": 0.9055,
+        "n": 10
+       }
+      ],
+      "favoured": {
+       "brier": 0.169921,
+       "calibration_bias": -0.075724,
+       "ece": 0.075724,
+       "log_loss": 0.519029,
+       "n": 2346
+      },
+      "hit_rate": 0.7864,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.749,
+        "hit_rate_95": [
+         0.6914,
+         0.799
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.524,
+        "n": 247
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7388,
+        "hit_rate_95": [
+         0.6804,
+         0.7898
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5746,
+        "n": 245
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7946,
+        "hit_rate_95": [
+         0.7411,
+         0.8394
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6243,
+        "n": 258
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8022,
+        "hit_rate_95": [
+         0.7509,
+         0.8451
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6741,
+        "n": 273
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.861,
+        "hit_rate_95": [
+         0.8287,
+         0.8879
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7468,
+        "n": 525
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.9459,
+        "hit_rate_95": [
+         0.9034,
+         0.9704
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8244,
+        "n": 185
+       }
+      ],
+      "mean_p": 0.7107
+     },
+     "MORE": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.4181,
+        "hit_rate_95": [
+         0.3781,
+         0.4594
+        ],
+        "mean_p": 0.5524,
+        "n": 562
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.5043,
+        "hit_rate_95": [
+         0.4638,
+         0.5448
+        ],
+        "mean_p": 0.6499,
+        "n": 581
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.5828,
+        "hit_rate_95": [
+         0.5381,
+         0.6262
+        ],
+        "mean_p": 0.7482,
+        "n": 477
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.6806,
+        "hit_rate_95": [
+         0.6289,
+         0.7282
+        ],
+        "mean_p": 0.8477,
+        "n": 335
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.8426,
+        "hit_rate_95": [
+         0.7623,
+         0.8993
+        ],
+        "mean_p": 0.9266,
+        "n": 108
+       }
+      ],
+      "favoured": {
+       "brier": 0.256217,
+       "calibration_bias": 0.147369,
+       "ece": 0.147369,
+       "log_loss": 0.713661,
+       "n": 2063
+      },
+      "hit_rate": 0.5453,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.4859,
+        "hit_rate_95": [
+         0.4246,
+         0.5478
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5277,
+        "n": 249
+       },
+       {
+        "clearly_fails": true,
+        "hit_rate": 0.4274,
+        "hit_rate_95": [
+         0.3772,
+         0.4791
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5741,
+        "n": 358
+       },
+       {
+        "clearly_fails": true,
+        "hit_rate": 0.5487,
+        "hit_rate_95": [
+         0.4899,
+         0.6063
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6242,
+        "n": 277
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6875,
+        "hit_rate_95": [
+         0.6216,
+         0.7466
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6717,
+        "n": 208
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7164,
+        "hit_rate_95": [
+         0.6597,
+         0.767
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7442,
+        "n": 268
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7766,
+        "hit_rate_95": [
+         0.6825,
+         0.849
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8332,
+        "n": 94
+       }
+      ],
+      "mean_p": 0.6927
+     }
+    }
+   },
+   "more_rate": 0.3688,
+   "paired_challenger_minus_incumbent": {
+    "brier": {
+     "change": -0.014399,
+     "ci95": [
+      -0.019078,
+      -0.009864
+     ]
+    },
+    "clusters": 400,
+    "log_loss": {
+     "change": -0.034554,
+     "ci95": [
+      -0.045409,
+      -0.02413
+     ]
+    }
+   },
+   "player_games": 4409,
+   "players": 400,
+   "zero_target_games": 930
+  },
+  "2026": {
+   "challenger": {
+    "all": {
+     "brier": 0.193355,
+     "calibration_bias": -0.009785,
+     "ece": 0.015449,
+     "log_loss": 0.568762,
+     "n": 3619
+    },
+    "by_side": {
+     "LESS": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.5467,
+        "hit_rate_95": [
+         0.503,
+         0.5897
+        ],
+        "mean_p": 0.5497,
+        "n": 503
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.6311,
+        "hit_rate_95": [
+         0.5908,
+         0.6697
+        ],
+        "mean_p": 0.6509,
+        "n": 572
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.7235,
+        "hit_rate_95": [
+         0.6879,
+         0.7565
+        ],
+        "mean_p": 0.7505,
+        "n": 651
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.8529,
+        "hit_rate_95": [
+         0.8254,
+         0.8767
+        ],
+        "mean_p": 0.8572,
+        "n": 734
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.9257,
+        "hit_rate_95": [
+         0.8771,
+         0.9561
+        ],
+        "mean_p": 0.9246,
+        "n": 175
+       }
+      ],
+      "favoured": {
+       "brier": 0.185559,
+       "calibration_bias": 0.012672,
+       "ece": 0.012825,
+       "log_loss": 0.550824,
+       "n": 2635
+      },
+      "hit_rate": 0.7192,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6654,
+        "hit_rate_95": [
+         0.6067,
+         0.7194
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5254,
+        "n": 266
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6739,
+        "hit_rate_95": [
+         0.6166,
+         0.7265
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5752,
+        "n": 276
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7094,
+        "hit_rate_95": [
+         0.6482,
+         0.7638
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6239,
+        "n": 234
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7458,
+        "hit_rate_95": [
+         0.6872,
+         0.7967
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6746,
+        "n": 240
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7981,
+        "hit_rate_95": [
+         0.7577,
+         0.8333
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7484,
+        "n": 431
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.9033,
+        "hit_rate_95": [
+         0.8748,
+         0.9259
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8547,
+        "n": 517
+       }
+      ],
+      "mean_p": 0.7318
+     },
+     "MORE": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.569,
+        "hit_rate_95": [
+         0.517,
+         0.6195
+        ],
+        "mean_p": 0.5478,
+        "n": 355
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.6175,
+        "hit_rate_95": [
+         0.5599,
+         0.672
+        ],
+        "mean_p": 0.6483,
+        "n": 285
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.7667,
+        "hit_rate_95": [
+         0.7092,
+         0.8157
+        ],
+        "mean_p": 0.7488,
+        "n": 240
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.8256,
+        "hit_rate_95": [
+         0.732,
+         0.8914
+        ],
+        "mean_p": 0.8405,
+        "n": 86
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.9444,
+        "hit_rate_95": [
+         0.7424,
+         0.9901
+        ],
+        "mean_p": 0.9312,
+        "n": 18
+       }
+      ],
+      "favoured": {
+       "brier": 0.214231,
+       "calibration_bias": -0.002054,
+       "ece": 0.022475,
+       "log_loss": 0.616798,
+       "n": 984
+      },
+      "hit_rate": 0.6606,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6975,
+        "hit_rate_95": [
+         0.6098,
+         0.7728
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5231,
+        "n": 119
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7788,
+        "hit_rate_95": [
+         0.69,
+         0.8479
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5748,
+        "n": 104
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8116,
+        "hit_rate_95": [
+         0.7039,
+         0.8865
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6224,
+        "n": 69
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8235,
+        "hit_rate_95": [
+         0.6975,
+         0.9043
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6749,
+        "n": 51
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.9286,
+        "hit_rate_95": [
+         0.7735,
+         0.9802
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7427,
+        "n": 28
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 1.0,
+        "hit_rate_95": [
+         0.4385,
+         1.0
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8234,
+        "n": 3
+       }
+      ],
+      "mean_p": 0.6585
+     }
+    }
+   },
+   "incumbent": {
+    "all": {
+     "brier": 0.208445,
+     "calibration_bias": 0.094854,
+     "ece": 0.096153,
+     "log_loss": 0.605023,
+     "n": 3619
+    },
+    "by_side": {
+     "LESS": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.6196,
+        "hit_rate_95": [
+         0.571,
+         0.666
+        ],
+        "mean_p": 0.5505,
+        "n": 397
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.678,
+        "hit_rate_95": [
+         0.6314,
+         0.7212
+        ],
+        "mean_p": 0.6544,
+        "n": 413
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.8057,
+        "hit_rate_95": [
+         0.773,
+         0.8348
+        ],
+        "mean_p": 0.7526,
+        "n": 628
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.8918,
+        "hit_rate_95": [
+         0.8612,
+         0.9164
+        ],
+        "mean_p": 0.8388,
+        "n": 490
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.625,
+        "hit_rate_95": [
+         0.3057,
+         0.8632
+        ],
+        "mean_p": 0.9188,
+        "n": 8
+       }
+      ],
+      "favoured": {
+       "brier": 0.172783,
+       "calibration_bias": -0.048656,
+       "ece": 0.051084,
+       "log_loss": 0.525136,
+       "n": 1936
+      },
+      "hit_rate": 0.7614,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7016,
+        "hit_rate_95": [
+         0.6332,
+         0.762
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5253,
+        "n": 191
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7263,
+        "hit_rate_95": [
+         0.6589,
+         0.7848
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5753,
+        "n": 190
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.77,
+        "hit_rate_95": [
+         0.709,
+         0.8214
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6238,
+        "n": 213
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8268,
+        "hit_rate_95": [
+         0.7728,
+         0.8702
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6769,
+        "n": 231
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.85,
+        "hit_rate_95": [
+         0.8136,
+         0.8803
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7477,
+        "n": 440
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.9503,
+        "hit_rate_95": [
+         0.905,
+         0.9746
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8283,
+        "n": 161
+       }
+      ],
+      "mean_p": 0.7127
+     },
+     "MORE": {
+      "bands": [
+       {
+        "band": [
+         0.5,
+         0.6
+        ],
+        "hit_rate": 0.4014,
+        "hit_rate_95": [
+         0.3562,
+         0.4483
+        ],
+        "mean_p": 0.5524,
+        "n": 431
+       },
+       {
+        "band": [
+         0.6,
+         0.7
+        ],
+        "hit_rate": 0.4582,
+        "hit_rate_95": [
+         0.4136,
+         0.5036
+        ],
+        "mean_p": 0.6504,
+        "n": 467
+       },
+       {
+        "band": [
+         0.7,
+         0.8
+        ],
+        "hit_rate": 0.63,
+        "hit_rate_95": [
+         0.5799,
+         0.6775
+        ],
+        "mean_p": 0.7474,
+        "n": 373
+       },
+       {
+        "band": [
+         0.8,
+         0.9
+        ],
+        "hit_rate": 0.7099,
+        "hit_rate_95": [
+         0.6582,
+         0.7566
+        ],
+        "mean_p": 0.8484,
+        "n": 324
+       },
+       {
+        "band": [
+         0.9,
+         1.0
+        ],
+        "hit_rate": 0.8636,
+        "hit_rate_95": [
+         0.7766,
+         0.9202
+        ],
+        "mean_p": 0.9277,
+        "n": 88
+       }
+      ],
+      "favoured": {
+       "brier": 0.249467,
+       "calibration_bias": 0.147997,
+       "ece": 0.147997,
+       "log_loss": 0.696919,
+       "n": 1683
+      },
+      "hit_rate": 0.5514,
+      "lower_bound_coverage": [
+       {
+        "clearly_fails": true,
+        "hit_rate": 0.4391,
+        "hit_rate_95": [
+         0.3765,
+         0.5037
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.5,
+         0.55
+        ],
+        "mean_lb": 0.5266,
+        "n": 230
+       },
+       {
+        "clearly_fails": true,
+        "hit_rate": 0.4797,
+        "hit_rate_95": [
+         0.418,
+         0.5419
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.55,
+         0.6
+        ],
+        "mean_lb": 0.5767,
+        "n": 246
+       },
+       {
+        "clearly_fails": true,
+        "hit_rate": 0.5451,
+        "hit_rate_95": [
+         0.4809,
+         0.6078
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.6,
+         0.65
+        ],
+        "mean_lb": 0.6239,
+        "n": 233
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.6609,
+        "hit_rate_95": [
+         0.5878,
+         0.7271
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.65,
+         0.7
+        ],
+        "mean_lb": 0.6734,
+        "n": 174
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.7556,
+        "hit_rate_95": [
+         0.6954,
+         0.8071
+        ],
+        "holds": true,
+        "lb_bin": [
+         0.7,
+         0.8
+        ],
+        "mean_lb": 0.7477,
+        "n": 225
+       },
+       {
+        "clearly_fails": false,
+        "hit_rate": 0.8293,
+        "hit_rate_95": [
+         0.7336,
+         0.8955
+        ],
+        "holds": false,
+        "lb_bin": [
+         0.8,
+         1.0
+        ],
+        "mean_lb": 0.8338,
+        "n": 82
+       }
+      ],
+      "mean_p": 0.6994
+     }
+    }
+   },
+   "more_rate": 0.3841,
+   "paired_challenger_minus_incumbent": {
+    "brier": {
+     "change": -0.01509,
+     "ci95": [
+      -0.020522,
+      -0.009755
+     ]
+    },
+    "clusters": 388,
+    "log_loss": {
+     "change": -0.036261,
+     "ci95": [
+      -0.049059,
+      -0.023769
+     ]
+    }
+   },
+   "player_games": 3619,
+   "players": 388,
+   "zero_target_games": 741
+  }
+ },
+ "sources_sha256": {
+  "players.csv": "740f88067f767541ad5bba5eca5834c38e54d38ca21303cb373eefcccb8a4ece",
+  "snap_counts_2024.csv": "a2aa58efe093f8aa0ad5aadf09f81d8ec690a1183bd2dde68d20e7f109a9c335",
+  "snap_counts_2025.csv": "3fc2deb0e9ad86d34d4578cb80bb21c95253e088ee22ca028adf46f7485eff1f",
+  "snap_counts_2026.csv": "a28930026f202acbb5279d85e7b8c078aa289158a90bc18cb8be7e27f7cda034",
+  "stats_player_week_2021.csv": "9eb5bbeb70aba94878e19c9aba24700ec269b2b50bb87b9f8fad4ee3bea0ff46",
+  "stats_player_week_2022.csv": "b6ccf847fe1aba3b4dae9af502a734c66a0b410a30dfd6acb62bdc6a84199f4e",
+  "stats_player_week_2023.csv": "fb8918dfbfe11e39250f3a053abafb5f91377cb945da9ca73a1b755e53433587",
+  "stats_player_week_2024.csv": "c5157f045df4dfefe25ebe915f54980d712299551fa27e4c8cd48a2be5d0518e",
+  "stats_player_week_2025.csv": "a188e8e99a825beb9c7a4f54b56c02cb224ecb9e9cb371f62bb85d2feb97d861",
+  "stats_player_week_2026.csv": "74bed36e0600318e48b2f6a4216e6deb900fd6ca4d403c73ae9454792c87e246"
+ },
+ "sportsbook_lines_used": false,
+ "status": "RESEARCH_ONLY_NOT_PROMOTED",
+ "threshold_kind": "INTERNAL_PLAYER_MEDIAN_WITH_OFFSET"
+}
