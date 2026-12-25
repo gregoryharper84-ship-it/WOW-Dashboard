@@ -9,6 +9,8 @@ Fail-closed rules:
 - any identity supplied with prediction_id must agree with the persisted row;
 - without prediction_id, exact event/player/stat/line/direction is required;
 - ambiguous matches are never guessed;
+- with a request_id and no prediction_id, the durable row that request wrote
+  selects the prediction; older predictions of the same prop do not compete;
 - only rows proving a persisted pregame lock are marked immutable;
 - if the prediction ledger has no receipt, an exact request_id + row_key may be
   reconciled against the durable pick-request row ledger;
@@ -20,6 +22,7 @@ Fail-closed rules:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any, Optional
 import uuid
 
@@ -31,6 +34,10 @@ import pick_request_runtime_core as pick_runtime
 
 PREDICTION_TABLE = "wow_predictions"
 ROW_STATE_TABLE = "wow_pick_request_row_states"
+# Keys the scorer and this lookup assign by position when none is supplied. They
+# do not identify a prop, so they never outrank the identity in the request.
+_POSITIONAL_ROW_KEY = re.compile(r"row-\d+")
+_MAX_LEDGER_ROWS = 50
 _REQUIRED_FALLBACK_IDENTITY = ("event_id", "player", "stat_type", "line", "direction")
 _SELECT_FIELDS = ",".join(
     [
@@ -422,6 +429,121 @@ def _durable_recovery_outcome(
     }
 
 
+def _blocked(row_key: str, code: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "row_key": row_key,
+        "status": "BLOCKED",
+        "code": code,
+        "match_count": 0,
+        "matches": [],
+        "can_execute": False,
+        **extra,
+    }
+
+
+def _request_ledger_rows(
+    db: Any, request_id: str, requested: PredictionReceiptLookupRow, row_key: str
+) -> list[dict[str, Any]]:
+    """Rows this request wrote for this row_key or, failing that, this exact prop."""
+    if not _POSITIONAL_ROW_KEY.fullmatch(row_key):
+        return _durable_state_for(db, request_id=request_id, row_key=row_key)
+    result = (
+        db.table(ROW_STATE_TABLE)
+        .select(_STATE_SELECT_FIELDS)
+        .eq("run_id", _run_id(request_id))
+        .eq("event_id", _text(requested.event_id))
+        .eq("player", _text(requested.player))
+        .limit(_MAX_LEDGER_ROWS + 1)
+        .execute()
+    )
+    rows = [dict(row) for row in (getattr(result, "data", None) or []) if isinstance(row, dict)]
+    if len(rows) > _MAX_LEDGER_ROWS:
+        raise ValueError("DURABLE_ROW_STATE_TRUNCATED")
+    return [row for row in rows if not _durable_identity_conflicts(row, requested)]
+
+
+def _request_scoped_outcome(
+    db: Any, *, request_id: str | None, requested: PredictionReceiptLookupRow, row_key: str
+) -> dict[str, Any] | None:
+    """Answer from the request's own durable row, or None to use prop identity.
+
+    None is returned when the request wrote no such row, when the ledger cannot
+    be read, and for pending or model-complete rows without a prediction_id, whose recovery is unchanged.
+    """
+    if not _text(request_id) or _text(requested.prediction_id):
+        return None
+    if any(not _has_value(requested, field) for field in _REQUIRED_FALLBACK_IDENTITY):
+        return None
+    try:
+        states = _request_ledger_rows(db, _text(request_id), requested, _text(row_key))
+    except Exception:
+        # Prop identity still answers; its receipt_scope says it is not tied to
+        # this request, and several matches stay ambiguous.
+        return None
+    if not states:
+        return None
+
+    prediction_ids = {_text(state.get("prediction_id")) for state in states}
+    if len(prediction_ids) > 1:
+        return _blocked(row_key, "DURABLE_ROW_STATE_AMBIGUOUS")
+    state = states[0]
+    prediction_id = prediction_ids.pop()
+    terminal = _text(state.get("terminal_status")).upper() not in {"", "PENDING"}
+    if not prediction_id:
+        if not terminal or state.get("model_evaluated") is True:
+            return None
+        durable = _durable_recovery_outcome(
+            db, request_id=request_id, requested=requested, row_key=_text(state.get("row_key"))
+        )
+        return None if durable is None else {**durable, "row_key": row_key}
+
+    conflicts = _durable_identity_conflicts(state, requested)
+    if conflicts:
+        return _blocked(row_key, "DURABLE_ROW_IDENTITY_CONFLICT", detail={"conflicting_fields": conflicts})
+    try:
+        result = (
+            db.table(PREDICTION_TABLE).select(_SELECT_FIELDS).eq("prediction_id", prediction_id).limit(2).execute()
+        )
+        rows = [dict(row) for row in (getattr(result, "data", None) or [])]
+    except Exception as exc:
+        return _blocked(row_key, "PREDICTION_RECEIPT_LOOKUP_FAILED", error_type=type(exc).__name__)
+    if len(rows) != 1:
+        return _blocked(
+            row_key,
+            "PREDICTION_RECEIPT_INTEGRITY_MISMATCH",
+            detail={"durable_prediction_id": prediction_id, "durable_status": state.get("durable_status")},
+            retry_allowed=False,
+            durable_row_state=state,
+        )
+    conflicts = _identity_conflicts(rows[0], requested)
+    if conflicts:
+        return _blocked(
+            row_key,
+            "PREDICTION_RECEIPT_IDENTITY_CONFLICT",
+            detail={"prediction_id": prediction_id, "conflicting_fields": conflicts},
+        )
+    return {
+        **_matched(row_key, _receipt(rows[0])),
+        "receipt_scope": "REQUEST",
+        "ledger_row_key": state.get("row_key"),
+    }
+
+
+def _matched(row_key: str, receipt: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "row_key": row_key,
+        "status": "MATCHED",
+        "code": (
+            "IMMUTABLE_PREGAME_PREDICTION_MATCHED"
+            if receipt["is_immutable_pregame"]
+            else "PREDICTION_MATCHED_NOT_PROVEN_IMMUTABLE_PREGAME"
+        ),
+        "match_count": 1,
+        "matches": [receipt],
+        "can_execute": False,
+    }
+
+
 def lookup_prediction_receipts(
     db: Any, batch: PredictionReceiptLookupBatch
 ) -> dict[str, Any]:
@@ -430,6 +552,18 @@ def lookup_prediction_receipts(
 
     for index, requested in enumerate(batch.rows):
         row_key = requested.row_key or f"row-{index + 1}"
+        scoped = _request_scoped_outcome(
+            db, request_id=batch.request_id, requested=requested, row_key=row_key
+        )
+        if scoped is not None:
+            if scoped["status"] == "MATCHED":
+                matched += 1
+            elif scoped["status"] in {"DURABLE_MODEL_COMPLETE", "DURABLE_TERMINAL"}:
+                durable_terminal += 1
+            else:
+                blocked += 1
+            outcomes.append(scoped)
+            continue
         try:
             result = _query_for(db, requested).execute()
             rows = list(getattr(result, "data", None) or [])
@@ -509,12 +643,8 @@ def lookup_prediction_receipts(
             code = "MULTIPLE_PREDICTION_RECEIPTS_MATCH"
         else:
             matched += 1
-            status = "MATCHED"
-            code = (
-                "IMMUTABLE_PREGAME_PREDICTION_MATCHED"
-                if receipts[0]["is_immutable_pregame"]
-                else "PREDICTION_MATCHED_NOT_PROVEN_IMMUTABLE_PREGAME"
-            )
+            outcomes.append({**_matched(row_key, receipts[0]), "receipt_scope": "IDENTITY"})
+            continue
 
         outcomes.append(
             {
