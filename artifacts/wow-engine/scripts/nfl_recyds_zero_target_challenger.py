@@ -61,21 +61,31 @@ HIGH_MORE_HOLD = 0.90
 BANDS = (0.50, 0.60, 0.70, 0.80, 0.90, 1.0)
 BOOTSTRAPS = 2000
 
-# Fixed before any of these games is graded. Do not edit after the first kickoff.
+# Fixed before the first kickoff below. Do not edit after it. Forecasts are frozen, and
+# later graded, by nfl_recyds_prospective_test.py.
 PROSPECTIVE_TEST = {
+    "version": "NFL_RECYDS_ZERO_TARGET_PROSPECTIVE_V2",
     "kickoff_at_or_after": "2026-12-27T00:00:00Z",
+    "last_event_week": "2026_18",
     "unit": "one internal line per player-game, chosen by the replay line rule",
+    "eligible": "every rostered player with ten earlier targeted games whose team plays; graded only with a "
+                "confirmed offensive snap in a final game, otherwise void",
+    "freeze": "one immutable file per week, committed before the first included kickoff; a game without a "
+              "frozen forecast is not in the test",
     "primary": {
         "minimum_player_games": 400,
-        "pass_when": "upper 95% limit of the paired Brier change (challenger minus incumbent), "
-                     "bootstrapped by player, is below 0",
+        "pass_when": "upper 95% limit of the paired Brier change (challenger minus incumbent) is below 0 under "
+                     "every resampling scheme: by player, by game, and crossed player and game",
     },
     "high_confidence_more": {
         "minimum_picks": 100,
-        "pass_when": "one-sided 95% Wilson lower limit of the MORE hit rate at p>=0.90 is at or above "
-                     "the mean served lower bound of those picks",
+        "pass_when": "one-sided 95% lower limit of the challenger MORE hit rate at p>=0.90 is at or above the mean "
+                     "served lower bound of those picks, by Wilson and by game-block bootstrap",
         "until_then": "HOLD",
+        "expected": "about 15 to 20 picks a season, so this will not be answered in 2026",
     },
+    "out_of_distribution": "raw probability outside the range of the line bucket's 2024 fit rows: held, reported apart, "
+                           "not in the primary test",
     "one_look": True,
     "sportsbook_lines": "separate test; needs stored sportsbook offers, which do not exist for these props",
 }
@@ -83,15 +93,25 @@ PROSPECTIVE_TEST = {
 
 # --- small pure rules (tested directly) -------------------------------------
 
-def settle_receiving_yards(snap_row: Mapping[str, Any] | None, stat_row: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Research-only grading. A missing stat row is 0 yards only with proof that the player played."""
-    if stat_row is not None:
-        return {"status": "GRADED", "receiving_yards": float(stat_row["receiving_yards"]), "basis": "OFFICIAL_STAT_ROW"}
+def settle_receiving_yards(snap_row: Mapping[str, Any] | None, stat_row: Mapping[str, Any] | None,
+                           *, stat_source_final: bool) -> dict[str, Any]:
+    """Research-only grading. A missing stat row is 0 yards only with proof of play in a final, complete game."""
+    held = lambda basis: {"status": "HELD", "receiving_yards": None, "basis": basis}  # noqa: E731
+    if not stat_source_final:
+        return held("OFFICIAL_STAT_SOURCE_NOT_FINAL")
     if snap_row is None:
-        return {"status": "HELD", "receiving_yards": None, "basis": "PARTICIPATION_UNPROVEN"}
-    if int(snap_row.get("offense_snaps") or 0) <= 0:
-        return {"status": "HELD", "receiving_yards": None, "basis": "NO_OFFENSIVE_SNAP"}
-    return {"status": "GRADED", "receiving_yards": 0.0, "basis": "PLAYED_WITHOUT_STAT_ROW"}
+        return held("PARTICIPATION_UNPROVEN")
+    snaps = pd.to_numeric(snap_row.get("offense_snaps"), errors="coerce")
+    if pd.isna(snaps):
+        return held("PARTICIPATION_UNPROVEN")
+    if snaps <= 0:
+        return held("NO_OFFENSIVE_SNAP")
+    if stat_row is None:
+        return {"status": "GRADED", "receiving_yards": 0.0, "basis": "PLAYED_WITHOUT_STAT_ROW"}
+    yards = pd.to_numeric(stat_row.get("receiving_yards"), errors="coerce")
+    if pd.isna(yards):
+        return held("OFFICIAL_STAT_INVALID")
+    return {"status": "GRADED", "receiving_yards": float(yards), "basis": "OFFICIAL_STAT_ROW"}
 
 
 def research_disposition(side: str, probability: float) -> str:
@@ -114,17 +134,34 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def require_numeric(frame: pd.DataFrame, columns, source: str) -> pd.DataFrame:
+    """A missing or unreadable official value stops the build; it is never read as 0."""
+    frame = frame.copy()
+    for col in columns:
+        values = pd.to_numeric(frame[col], errors="coerce")
+        if values.isna().any():
+            raise SystemExit(f"{source}: {int(values.isna().sum())} missing or unreadable values in {col}; refusing to build")
+        frame[col] = values.astype(float)
+    return frame
+
+
+def complete_games(stats: pd.DataFrame) -> set[str]:
+    """Games with official stat rows for both teams. Only there does an absent row mean no stat."""
+    teams = stats.groupby("game_id").team.nunique()
+    return set(teams[teams.eq(2)].index.astype(str))
+
+
 def load_sources(data_dir: Path):
     seasons = (2021, 2022, 2023, 2024, 2025, 2026)
     names = [f"stats_player_week_{s}.csv" for s in seasons]
     snaps_names = [f"snap_counts_{s}.csv" for s in (FIT_SEASON, *EVALUATION_SEASONS)]
     stats = pd.concat([pd.read_csv(data_dir / n, low_memory=False) for n in names], ignore_index=True)
     stats = stats[stats.season_type.eq("REG") & stats.player_id.notna()].copy()
-    for col in ("receiving_yards", "targets"):
-        stats[col] = pd.to_numeric(stats[col], errors="coerce").fillna(0.0)
+    stats = require_numeric(stats, ("receiving_yards", "targets"), "weekly stats")
     stats["event_index"] = stats.season.astype(int) * 100 + stats.week.astype(int)
     snaps = pd.concat([pd.read_csv(data_dir / n, low_memory=False) for n in snaps_names], ignore_index=True)
-    snaps = snaps[snaps.game_type.eq("REG") & snaps.offense_snaps.gt(0)].copy()
+    snaps = require_numeric(snaps[snaps.game_type.eq("REG")], ("offense_snaps",), "snap counts")
+    snaps = snaps[snaps.offense_snaps.gt(0)].copy()
     ids = pd.read_csv(data_dir / "players.csv", low_memory=False)[["gsis_id", "pfr_id"]].dropna().drop_duplicates()
     ids = ids[~ids.pfr_id.duplicated(keep=False) & ~ids.gsis_id.duplicated(keep=False)]
     snaps = snaps.merge(ids, left_on="pfr_player_id", right_on="pfr_id", how="left")
@@ -139,21 +176,12 @@ def player_games(stats: pd.DataFrame, snaps: pd.DataFrame) -> tuple[pd.DataFrame
         history[str(pid)] = list(zip(g.event_index.astype(int), g.receiving_yards.astype(float), g.targets.astype(float)))
     actual = {(str(r.player_id), str(r.game_id)): (float(r.receiving_yards), float(r.targets))
               for r in stats.itertuples(index=False)}
-    linked = snaps[snaps.gsis_id.notna()]
-    known = set(linked.gsis_id.astype(str))
+    linked, final = snaps[snaps.gsis_id.notna()], complete_games(stats)
     seen: dict[tuple[str, str], tuple[int, int]] = {
-        (str(r.gsis_id), str(r.game_id)): (int(r.season), int(r.week)) for r in linked.itertuples(index=False)}
-    from_snaps = len(seen)
+        (str(r.gsis_id), str(r.game_id)): (int(r.season), int(r.week))
+        for r in linked.itertuples(index=False) if str(r.game_id) in final}
     targeted = stats[stats.season.ge(FIT_SEASON) & stats.targets.gt(0)]
-    unlinked = 0
-    for r in targeted.itertuples(index=False):
-        key = (str(r.player_id), str(r.game_id))
-        if key in seen:
-            continue
-        if key[0] in known:
-            seen[key] = (int(r.season), int(r.week))
-        else:
-            unlinked += 1
+    unproven = sum((str(r.player_id), str(r.game_id)) not in seen for r in targeted.itertuples(index=False))
     rows = []
     for (pid, gid), (season, week) in seen.items():
         prior = [(y, t) for e, y, t in history.get(pid, []) if e < season * 100 + week]
@@ -164,8 +192,9 @@ def player_games(stats: pd.DataFrame, snaps: pd.DataFrame) -> tuple[pd.DataFrame
                      "targets": targets, "prior_games": len(prior), "pairs": tuple(prior[-10:])})
     columns = ["player_id", "game_id", "season", "week", "target", "targets", "prior_games", "pairs"]
     frame = pd.DataFrame(rows, columns=columns).sort_values(["season", "week", "game_id", "player_id"]).reset_index(drop=True)
-    audit = {"snap_rows_linked": from_snaps, "snap_rows_without_unique_player_id": int(snaps.gsis_id.isna().sum()),
-             "targeted_rows_dropped_player_never_linked": unlinked}
+    audit = {"snap_rows_linked": int(len(linked)), "snap_rows_without_unique_player_id": int(snaps.gsis_id.isna().sum()),
+             "snap_rows_dropped_game_stats_incomplete": int((~linked.game_id.astype(str).isin(final)).sum()),
+             "targeted_rows_dropped_without_confirmed_offensive_snap": unproven}
     return frame, audit
 
 
@@ -216,20 +245,32 @@ def band_table(p_more: np.ndarray, y: np.ndarray, side: str) -> list[dict[str, A
     return out
 
 
+def cluster_weights(rows: pd.DataFrame, scheme: str, rng):
+    """Row weights for one bootstrap draw. Crossed: independent player and game draws, multiplied."""
+    keys = {"player": ["player_id"], "game": ["game_id"], "crossed": ["player_id", "game_id"]}[scheme]
+    codes = [pd.factorize(rows[k])[0] for k in keys]
+    sizes = [c.max() + 1 for c in codes]
+    for _ in range(BOOTSTRAPS):
+        w = np.ones(len(rows))
+        for c, size in zip(codes, sizes):
+            w = w * np.bincount(rng.integers(0, size, size), minlength=size)[c]
+        yield w
+
+
 def paired_change(rows: pd.DataFrame, new: np.ndarray, old: np.ndarray, seed: int = 1939) -> dict[str, Any]:
-    """Challenger minus incumbent, resampled by player because one player's games are related."""
+    """Challenger minus incumbent. Rows of one player and of one game are related, so both are resampled."""
     y = rows.y.to_numpy(float)
     clip = lambda p: np.clip(p, 1e-12, 1 - 1e-12)  # noqa: E731
     ll = lambda p: -(y * np.log(clip(p)) + (1 - y) * np.log(1 - clip(p)))  # noqa: E731
     deltas = {"brier": (new - y) ** 2 - (old - y) ** 2, "log_loss": ll(new) - ll(old)}
-    codes, _ = pd.factorize(rows.player_id)
-    size, counts = codes.max() + 1, np.bincount(codes)
-    rng, out = np.random.default_rng(seed), {"clusters": int(size)}
-    draws = rng.integers(0, size, (BOOTSTRAPS, size))
+    out: dict[str, Any] = {"players": int(rows.player_id.nunique()), "games": int(rows.game_id.nunique())}
     for name, d in deltas.items():
-        sums = np.bincount(codes, weights=d)
-        boot = sums[draws].sum(1) / counts[draws].sum(1)
-        out[name] = {"change": round(float(d.mean()), 6), "ci95": [round(float(v), 6) for v in np.percentile(boot, [2.5, 97.5])]}
+        out[name] = {"change": round(float(d.mean()), 6)}
+    for scheme in ("player", "game", "crossed"):
+        boot = np.array([[w @ d / w.sum() for d in deltas.values()]
+                         for w in cluster_weights(rows, scheme, np.random.default_rng(seed)) if w.sum()])
+        for k, name in enumerate(deltas):
+            out[name][f"ci95_by_{scheme}"] = [round(float(v), 6) for v in np.percentile(boot[:, k], [2.5, 97.5])]
     return out
 
 

@@ -45,26 +45,33 @@
  },
  "fit_season": 2024,
  "identity_audit": {
+  "snap_rows_dropped_game_stats_incomplete": 0,
   "snap_rows_linked": 28454,
   "snap_rows_without_unique_player_id": 0,
-  "targeted_rows_dropped_player_never_linked": 7
+  "targeted_rows_dropped_without_confirmed_offensive_snap": 8
  },
  "outcome_rule": "RECEIVING_YARDS_IN_EVERY_GAME_WITH_AN_OFFENSIVE_SNAP;NO_TARGET=0",
  "probability_publishable": false,
  "prospective_test": {
+  "eligible": "every rostered player with ten earlier targeted games whose team plays; graded only with a confirmed offensive snap in a final game, otherwise void",
+  "freeze": "one immutable file per week, committed before the first included kickoff; a game without a frozen forecast is not in the test",
   "high_confidence_more": {
+   "expected": "about 15 to 20 picks a season, so this will not be answered in 2026",
    "minimum_picks": 100,
-   "pass_when": "one-sided 95% Wilson lower limit of the MORE hit rate at p>=0.90 is at or above the mean served lower bound of those picks",
+   "pass_when": "one-sided 95% lower limit of the challenger MORE hit rate at p>=0.90 is at or above the mean served lower bound of those picks, by Wilson and by game-block bootstrap",
    "until_then": "HOLD"
   },
   "kickoff_at_or_after": "2026-12-27T00:00:00Z",
+  "last_event_week": "2026_18",
   "one_look": true,
+  "out_of_distribution": "raw probability outside the range of the line bucket's 2024 fit rows: held, reported apart, not in the primary test",
   "primary": {
    "minimum_player_games": 400,
-   "pass_when": "upper 95% limit of the paired Brier change (challenger minus incumbent), bootstrapped by player, is below 0"
+   "pass_when": "upper 95% limit of the paired Brier change (challenger minus incumbent) is below 0 under every resampling scheme: by player, by game, and crossed player and game"
   },
   "sportsbook_lines": "separate test; needs stored sportsbook offers, which do not exist for these props",
-  "unit": "one internal line per player-game, chosen by the replay line rule"
+  "unit": "one internal line per player-game, chosen by the replay line rule",
+  "version": "NFL_RECYDS_ZERO_TARGET_PROSPECTIVE_V2"
  },
  "seasons": {
   "2025": {
@@ -774,19 +781,36 @@
    "paired_challenger_minus_incumbent": {
     "brier": {
      "change": -0.014399,
-     "ci95": [
+     "ci95_by_crossed": [
+      -0.021328,
+      -0.007607
+     ],
+     "ci95_by_game": [
+      -0.018087,
+      -0.010639
+     ],
+     "ci95_by_player": [
       -0.019078,
       -0.009864
      ]
     },
-    "clusters": 400,
+    "games": 272,
     "log_loss": {
      "change": -0.034554,
-     "ci95": [
+     "ci95_by_crossed": [
+      -0.050505,
+      -0.018491
+     ],
+     "ci95_by_game": [
+      -0.043302,
+      -0.025582
+     ],
+     "ci95_by_player": [
       -0.045409,
       -0.02413
      ]
-    }
+    },
+    "players": 400
    },
    "player_games": 4409,
    "players": 400,
@@ -1499,19 +1523,36 @@
    "paired_challenger_minus_incumbent": {
     "brier": {
      "change": -0.01509,
-     "ci95": [
+     "ci95_by_crossed": [
+      -0.022703,
+      -0.007617
+     ],
+     "ci95_by_game": [
+      -0.019075,
+      -0.011092
+     ],
+     "ci95_by_player": [
       -0.020522,
       -0.009755
      ]
     },
-    "clusters": 388,
+    "games": 224,
     "log_loss": {
      "change": -0.036261,
-     "ci95": [
+     "ci95_by_crossed": [
+      -0.053579,
+      -0.018701
+     ],
+     "ci95_by_game": [
+      -0.045606,
+      -0.026921
+     ],
+     "ci95_by_player": [
       -0.049059,
       -0.023769
      ]
-    }
+    },
+    "players": 388
    },
    "player_games": 3619,
    "players": 388,

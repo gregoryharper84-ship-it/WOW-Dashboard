@@ -66,6 +66,11 @@ def _frames():
               "event_index": 202300 + w} for w in range(1, 12)]
     stats.append({**base, "season": 2024, "player_id": "A", "week": 2, "game_id": "2024_02_X_Y", "receiving_yards": 999.0,
                   "targets": 5.0, "event_index": 202402})
+    # The other team's rows make every game's official stats complete.
+    games = {(r["season"], r["week"], r["game_id"]) for r in stats} | {(2024, w, f"2024_0{w}_X_Y") for w in (1, 3)}
+    stats = [{**r, "team": "X"} for r in stats]
+    stats += [{**base, "season": s, "player_id": f"K{t}", "week": w, "game_id": g, "receiving_yards": 0.0, "targets": 0.0,
+               "event_index": s * 100 + w, "team": t} for s, w, g in sorted(games) for t in "XY"]
     snaps = [{"gsis_id": p, "game_id": f"2024_0{w}_X_Y", "season": 2024, "week": w} for p, w in (("A", 1), ("A", 2), ("A", 3), ("B", 1))]
     return pd.DataFrame(stats), pd.DataFrame(snaps)
 
@@ -80,21 +85,49 @@ def test_zero_target_game_counts_as_zero_and_history_stays_strictly_earlier():
     assert Z.add_lines(games, PAYLOAD).y.tolist()[0] == 0
 
 
-def test_player_never_linked_to_snap_counts_is_dropped_not_half_counted():
+def test_targeted_row_without_a_confirmed_snap_is_dropped_and_counted():
     stats, snaps = _frames()
-    games, audit = Z.player_games(stats, snaps[snaps.gsis_id.eq("B")])
-    assert games.empty
-    assert audit["targeted_rows_dropped_player_never_linked"] == 1
+    games, audit = Z.player_games(stats, snaps[~(snaps.gsis_id.eq("A") & snaps.week.eq(2))])
+    assert list(games.week) == [1, 3]  # the player is known, but week 2 has no snap row
+    assert audit["targeted_rows_dropped_without_confirmed_offensive_snap"] == 1
 
 
-@pytest.mark.parametrize("snap,stat,status,yards,basis", [
-    ({"offense_snaps": 11}, None, "GRADED", 0.0, "PLAYED_WITHOUT_STAT_ROW"),
-    ({"offense_snaps": 40}, {"receiving_yards": 57}, "GRADED", 57.0, "OFFICIAL_STAT_ROW"),
-    ({"offense_snaps": 0}, None, "HELD", None, "NO_OFFENSIVE_SNAP"),
-    (None, None, "HELD", None, "PARTICIPATION_UNPROVEN"),
+def test_absent_stat_row_is_not_zero_when_the_games_stats_are_incomplete():
+    stats, snaps = _frames()
+    games, audit = Z.player_games(stats[~(stats.game_id.eq("2024_03_X_Y") & stats.team.eq("Y"))], snaps)
+    assert list(games.week) == [1, 2]
+    assert audit["snap_rows_dropped_game_stats_incomplete"] == 1
+
+
+@pytest.mark.parametrize("bad", [None, "", "n/a"])
+def test_missing_or_unreadable_official_value_stops_the_build(bad):
+    with pytest.raises(SystemExit, match="receiving_yards"):
+        Z.require_numeric(pd.DataFrame({"receiving_yards": [12, bad]}), ("receiving_yards",), "weekly stats")
+
+
+@pytest.mark.parametrize("snap,stat,final,status,yards,basis", [
+    ({"offense_snaps": 11}, None, True, "GRADED", 0.0, "PLAYED_WITHOUT_STAT_ROW"),
+    ({"offense_snaps": 40}, {"receiving_yards": 57}, True, "GRADED", 57.0, "OFFICIAL_STAT_ROW"),
+    ({"offense_snaps": 40}, {"receiving_yards": None}, True, "HELD", None, "OFFICIAL_STAT_INVALID"),
+    ({"offense_snaps": 0}, None, True, "HELD", None, "NO_OFFENSIVE_SNAP"),
+    ({"offense_snaps": None}, None, True, "HELD", None, "PARTICIPATION_UNPROVEN"),
+    (None, None, True, "HELD", None, "PARTICIPATION_UNPROVEN"),
+    (None, {"receiving_yards": 57}, True, "HELD", None, "PARTICIPATION_UNPROVEN"),
+    ({"offense_snaps": 11}, None, False, "HELD", None, "OFFICIAL_STAT_SOURCE_NOT_FINAL"),
 ])
-def test_missing_stat_row_is_zero_only_with_proof_of_play(snap, stat, status, yards, basis):
-    assert Z.settle_receiving_yards(snap, stat) == {"status": status, "receiving_yards": yards, "basis": basis}
+def test_missing_stat_row_is_zero_only_with_proof_of_play_in_a_final_game(snap, stat, final, status, yards, basis):
+    got = Z.settle_receiving_yards(snap, stat, stat_source_final=final)
+    assert got == {"status": status, "receiving_yards": yards, "basis": basis}
+
+
+def test_game_resampling_is_wider_when_one_games_rows_move_together():
+    rows = pd.DataFrame({"player_id": [f"p{i}" for i in range(200)], "game_id": [f"g{i // 20}" for i in range(200)], "y": 1})
+    old = np.full(200, 0.5)
+    new = np.where(np.arange(200) // 20 % 2 == 0, 0.7, 0.4)  # whole games better or worse
+    ci = Z.paired_change(rows, new, old)["brier"]
+    width = {k: v[1] - v[0] for k, v in ci.items() if k != "change"}
+    assert width["ci95_by_game"] > 2 * width["ci95_by_player"]
+    assert width["ci95_by_crossed"] >= width["ci95_by_game"] * 0.95
 
 
 def test_recovered_zero_target_props_are_all_less_wins():
@@ -142,7 +175,8 @@ def test_report_shows_both_sides_and_does_not_claim_blind_evidence():
     for season in map(str, Z.EVALUATION_SEASONS):
         block = REPORT["seasons"][season]
         assert block["zero_target_games"] > 0
-        assert block["paired_challenger_minus_incumbent"]["brier"]["ci95"][1] < 0
+        paired = block["paired_challenger_minus_incumbent"]["brier"]
+        assert all(paired[f"ci95_by_{k}"][1] < 0 for k in ("player", "game", "crossed"))
         for name in ("incumbent", "challenger"):
             assert set(block[name]["by_side"]) == {"MORE", "LESS"}
             for side in block[name]["by_side"].values():
