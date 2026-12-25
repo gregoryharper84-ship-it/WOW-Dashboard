@@ -57,6 +57,7 @@ from pick_request_runtime_core import PickRequestBatch, PickRequestRow, RawPropE
 from prop_auto_hydration_router import auto_hydrate_prop_evidence
 from v17.top10_model_reconciliation import enforce_top10_completion
 from v17.entity_alias_gateway import EntityAliasGateway
+from v17.reused_snapshot_binding import REUSED_SNAPSHOT_MARKER
 
 LOGGER = logging.getLogger("wow.v17.interactive_latency")
 _STATE_KEY = "wow_interactive_pick_hydration_installed"
@@ -334,6 +335,10 @@ def _cached_evidence(row: PickRequestRow, *, market_api: Any) -> Optional[RawPro
     max_age = _cache_max_age_seconds()
     if max_age <= 0:
         return None
+    if row.kalshi_contract_identity is not None:
+        # The contract observation is part of the snapshot identity, so a stored
+        # row cannot be reused as is; capture fresh evidence at its own time.
+        return None
     now = datetime.now(timezone.utc)
     event_start = _aware_or_none(row.event_start_time)
     if event_start is None or event_start <= now:
@@ -384,7 +389,7 @@ def _cached_evidence(row: PickRequestRow, *, market_api: Any) -> Optional[RawPro
         "source_timestamps": record.get("source_timestamps"),
         "evidence_version": record.get("evidence_version") or "PROP_EVIDENCE_V1",
         "rate_provenance": record.get("rate_provenance")
-        or f"REUSED_IMMUTABLE_SNAPSHOT:{record.get('source_snapshot_id') or 'UNKNOWN'}",
+        or f"{REUSED_SNAPSHOT_MARKER}{record.get('source_snapshot_id') or 'UNKNOWN'}",
     }
     if record.get("lineup_evidence") is not None:
         raw["lineup_evidence"] = record.get("lineup_evidence")
