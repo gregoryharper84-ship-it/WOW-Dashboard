@@ -5,10 +5,13 @@ grade:  one look, after the last week is final. The rules are PROSPECTIVE_TEST
         in nfl_recyds_zero_target_challenger.py.
 
 Forecasts go to a file in the repository, never to production tables. The
-file's own clock is not proof: the commit time on GitHub is.
+file's own clock is not proof. manifest.json lists every week and game that must
+be frozen, each file's sha256, and the GitHub comment that published that sha256
+before kickoff. Grading stops if any of them is missing or does not match.
+RECEIPTS is a JSON list of those comments as the GitHub API returns them.
 
     python -I scripts/nfl_recyds_prospective_test.py freeze --data-dir DIR --week 16
-    python -I scripts/nfl_recyds_prospective_test.py grade --data-dir DIR
+    python -I scripts/nfl_recyds_prospective_test.py grade --data-dir DIR --receipts RECEIPTS
 can_execute=false
 """
 from __future__ import annotations
@@ -30,6 +33,7 @@ import pandas as pd  # noqa: E402
 import nfl_recyds_zero_target_challenger as Z  # noqa: E402
 
 FREEZE_DIR = Z.DATA / "nfl_recyds_prospective"
+MANIFEST_NAME = "manifest.json"
 SEASON = 2026
 PINNED = {"incumbent": Z.INCUMBENT_PATH, "challenger": Z.CHALLENGER_PATH}
 Z95_ONE_SIDED = 1.644854
@@ -128,6 +132,10 @@ def forecast(rows: pd.DataFrame, payload, cals) -> list[dict[str, Any]]:
     return out
 
 
+def load_manifest(out_dir: Path = FREEZE_DIR) -> dict[str, Any]:
+    return json.loads((out_dir / MANIFEST_NAME).read_text())
+
+
 def freeze(data_dir: Path, week: int, now: datetime, out_dir: Path = FREEZE_DIR) -> Path:
     path = out_dir / f"{SEASON}_{week:02d}.json"
     if path.exists():
@@ -136,6 +144,8 @@ def freeze(data_dir: Path, week: int, now: datetime, out_dir: Path = FREEZE_DIR)
     roster = pd.read_csv(data_dir / f"roster_weekly_{SEASON}.csv", low_memory=False)
     assets.update({n: Z._sha(data_dir / n) for n in ("games.csv", f"roster_weekly_{SEASON}.csv")})
     rows, audit = eligible_rows(stats, load_schedule(data_dir), roster, week, now)
+    if audit["games"] != sorted(load_manifest()["weeks"][str(week)]["games"]):
+        raise SystemExit("the open games are not the games the manifest requires for this week")
     forecasts = forecast(rows, load_payload(), calibrators())
     record = {
         "status": "RESEARCH_ONLY_NOT_PROMOTED", "can_execute": False, "probability_publishable": False,
@@ -155,21 +165,65 @@ def freeze(data_dir: Path, week: int, now: datetime, out_dir: Path = FREEZE_DIR)
 
 # --- grade --------------------------------------------------------------------
 
-def load_freezes(out_dir: Path = FREEZE_DIR) -> pd.DataFrame:
+def published_at(week: dict[str, Any], receipts: list[dict[str, Any]]) -> datetime:
+    """GitHub's own time for the comment that published this file's sha256."""
+    found = [r for r in receipts if r["id"] == week["receipt_comment_id"]]
+    if len(found) != 1 or week["file_sha256"] not in found[0]["body"]:
+        raise SystemExit("no GitHub receipt publishes this freeze's sha256")
+    if found[0]["created_at"] != found[0]["updated_at"]:
+        raise SystemExit("the GitHub receipt was edited after it was posted")
+    return _utc(found[0]["created_at"])
+
+
+def load_freezes(receipts: list[dict[str, Any]], schedule: pd.DataFrame, out_dir: Path = FREEZE_DIR) -> pd.DataFrame:
+    """All required weeks, or nothing."""
+    official = {str(g.game_id): g for g in schedule.itertuples(index=False)}
+    weeks = load_manifest(out_dir)["weeks"]
+    names = {f"{SEASON}_{int(w):02d}.json" for w in weeks}
+    if {p.name for p in out_dir.glob(f"{SEASON}_*.json")} != names:
+        raise SystemExit("the frozen weeks are not exactly the weeks the manifest requires")
     rows = []
-    for path in sorted(out_dir.glob(f"{SEASON}_*.json")):
+    for key, week in weeks.items():
+        path = out_dir / f"{SEASON}_{int(key):02d}.json"
+        if Z._sha(path) != week["file_sha256"]:
+            raise SystemExit(f"{path.name}: file does not match the manifest sha256")
         record = json.loads(path.read_text())
         if rows_digest(record["rows"]) != record["rows_sha256"] or len(record["rows"]) != record["row_count"]:
             raise SystemExit(f"{path.name}: rows do not match their checksum")
         if record["prospective_test"] != Z.PROSPECTIVE_TEST:
             raise SystemExit(f"{path.name}: the test rules changed after the freeze")
+        if record["model_artifact_checksum"] != Z.B.ARTIFACT_CHECKSUM:
+            raise SystemExit(f"{path.name}: the model changed after the freeze")
         if record["calibrator_sha256"] != {n: Z._sha(p) for n, p in PINNED.items()}:
             raise SystemExit(f"{path.name}: a calibrator changed after the freeze")
+        if {r["game_id"] for r in record["rows"]} != set(week["games"]):
+            raise SystemExit(f"{path.name}: frozen games are not exactly the required games")
+        published = published_at(week, receipts)
+        for r in record["rows"]:
+            game = official.get(r["game_id"])
+            if game is None or [game.away_team, game.home_team] != week["games"][r["game_id"]] \
+                    or r["team"] not in week["games"][r["game_id"]] or not int(game.week) == r["week"] == int(key):
+                raise SystemExit(f"{path.name}: {r['game_id']} does not match the official schedule")
+            if published >= min(game.kickoff, _utc(r["kickoff_utc"])):
+                raise SystemExit(f"{path.name}: published after the kickoff of {r['game_id']}")
         rows += [{**r, "created_at": record["created_at"]} for r in record["rows"]]
     frame = pd.DataFrame(rows)
-    if frame.empty or frame.duplicated(["player_id", "game_id"]).any():
-        raise SystemExit("no frozen forecasts, or a player-game frozen twice")
+    if frame.duplicated(["player_id", "game_id"]).any():
+        raise SystemExit("a player-game was frozen twice")
     return frame
+
+
+def require_explained(graded: pd.DataFrame, stats: pd.DataFrame, linked_ids: set[str]) -> pd.DataFrame:
+    """Void is allowed only for a proven non-participant. Any other held row stops the grading."""
+    targeted = set(zip(stats[stats.targets.gt(0)].player_id.astype(str), stats[stats.targets.gt(0)].game_id.astype(str)))
+    graded = graded.copy()
+    void = graded.basis.isin(["NO_OFFENSIVE_SNAP", "PARTICIPATION_UNPROVEN"]) & graded.player_id.isin(linked_ids) \
+        & [(p, g) not in targeted for p, g in zip(graded.player_id, graded.game_id)]
+    graded.loc[void, "grade"] = "VOID_DID_NOT_PLAY"
+    held = graded[graded.grade.eq("HELD")]
+    if len(held):
+        raise SystemExit(f"{len(held)} frozen rows have no explained outcome: {held.basis.value_counts().to_dict()}; nothing is graded")
+    return graded
 
 
 def attach_outcomes(frozen: pd.DataFrame, stats: pd.DataFrame, snaps: pd.DataFrame, schedule: pd.DataFrame) -> pd.DataFrame:
@@ -205,7 +259,8 @@ def one_sided_lower(rows: pd.DataFrame, hit: np.ndarray, lower: np.ndarray) -> d
 def decide(graded: pd.DataFrame) -> dict[str, Any]:
     ok = graded[graded.grade.eq("GRADED")]
     test = ok[ok.status.eq("IN_TEST")].reset_index(drop=True)
-    rules, out = Z.PROSPECTIVE_TEST, {"graded": len(ok), "in_test": len(test), "basis": graded.basis.value_counts().to_dict(),
+    rules, out = Z.PROSPECTIVE_TEST, {"graded": len(ok), "in_test": len(test), "frozen": len(graded),
+                                      "grade_counts": graded.grade.value_counts().to_dict(),
                                       "out_of_distribution_held": int(ok.status.ne("IN_TEST").sum())}
     if len(test) < rules["primary"]["minimum_player_games"]:
         out["primary"] = {"verdict": "INSUFFICIENT_SAMPLE"}
@@ -225,7 +280,7 @@ def decide(graded: pd.DataFrame) -> dict[str, Any]:
     return out
 
 
-def grade(data_dir: Path) -> dict[str, Any]:
+def grade(data_dir: Path, receipts: list[dict[str, Any]]) -> dict[str, Any]:
     schedule = load_schedule(data_dir)
     if schedule.home_score.isna().any():
         raise SystemExit("ONE_LOOK: the regular season is not final; nothing is graded early")
@@ -234,9 +289,8 @@ def grade(data_dir: Path) -> dict[str, Any]:
     ids = pd.read_csv(data_dir / "players.csv", low_memory=False)[["gsis_id", "pfr_id"]].dropna().drop_duplicates()
     ids = ids[~ids.pfr_id.duplicated(keep=False) & ~ids.gsis_id.duplicated(keep=False)]
     snaps = snaps.merge(ids, left_on="pfr_player_id", right_on="pfr_id", how="left")
-    graded = attach_outcomes(load_freezes(), stats, snaps, schedule)
-    if graded.basis.eq("OFFICIAL_STAT_SOURCE_NOT_FINAL").any():
-        raise SystemExit("ONE_LOOK: official stats or snap counts are incomplete; nothing is graded early")
+    graded = attach_outcomes(load_freezes(receipts, schedule), stats, snaps, schedule)
+    graded = require_explained(graded, stats, set(ids.gsis_id.astype(str)))
     return {"can_execute": False, "probability_publishable": False, **decide(graded)}
 
 
@@ -245,9 +299,12 @@ def main() -> int:
     ap.add_argument("command", choices=("freeze", "grade"))
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--week", type=int)
+    ap.add_argument("--receipts", type=Path)
     args = ap.parse_args()
     if args.command == "grade":
-        print(json.dumps(grade(args.data_dir), indent=1))
+        if args.receipts is None:
+            ap.error("grade needs --receipts")
+        print(json.dumps(grade(args.data_dir, json.loads(args.receipts.read_text())), indent=1))
         return 0
     if args.week is None:
         ap.error("freeze needs --week")

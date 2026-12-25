@@ -100,11 +100,18 @@ def test_high_more_stays_on_hold_until_one_hundred_picks_and_can_fail():
     assert P.decide(_graded(200, 0.92, 0.95, 82))["high_confidence_more"]["verdict"] == "FAIL"
 
 
+MANIFEST = P.load_manifest()
 FILES = sorted(P.FREEZE_DIR.glob("2026_*.json"))
 
 
-def test_a_freeze_is_committed():
-    assert FILES
+def test_manifest_requires_weeks_16_to_18_and_matches_every_committed_freeze():
+    weeks = MANIFEST["weeks"]
+    assert {w: len(v["games"]) for w, v in weeks.items()} == {"16": 11, "17": 16, "18": 16}
+    frozen = {f"2026_{w}.json" for w, v in weeks.items() if v["file_sha256"]}
+    assert "2026_16.json" in frozen and frozen == {p.name for p in FILES}
+    for p in FILES:
+        week = weeks[p.stem[-2:]]
+        assert Z._sha(p) == week["file_sha256"] and week["receipt_comment_id"]
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
@@ -112,8 +119,10 @@ def test_committed_freeze_is_intact_pregame_and_research_only(path):
     record = json.loads(path.read_text())
     assert record["can_execute"] is record["probability_publishable"] is record["written_to_production"] is False
     assert record["model_artifact_checksum"] == Z.B.ARTIFACT_CHECKSUM
+    assert record["prospective_test"] == Z.PROSPECTIVE_TEST and P.rows_digest(record["rows"]) == record["rows_sha256"]
     start = Z.PROSPECTIVE_TEST["kickoff_at_or_after"]
     week = int(record["week"][-2:])
+    assert {r["game_id"] for r in record["rows"]} == set(MANIFEST["weeks"][str(week)]["games"])
     for r in record["rows"]:
         assert record["created_at"] < r["kickoff_utc"] >= start
         assert r["history_last_event_index"] < 202600 + week
@@ -122,10 +131,90 @@ def test_committed_freeze_is_intact_pregame_and_research_only(path):
             assert r[name]["more_lower_bound"] <= r[name]["probability_more"] <= 1 - r[name]["less_lower_bound"]
 
 
-def test_freezes_load_and_a_changed_row_is_refused(tmp_path):
-    assert not P.load_freezes().duplicated(["player_id", "game_id"]).any()
+def test_the_real_test_cannot_be_graded_while_a_required_week_is_missing():
+    if len(FILES) == len(MANIFEST["weeks"]):
+        pytest.skip("all weeks are frozen")
+    with pytest.raises(SystemExit, match="exactly the weeks"):
+        P.load_freezes([], pd.DataFrame())
+
+
+def _complete(tmp_path):
+    """The committed week 16 as a one-week test that is complete."""
     record = json.loads(FILES[0].read_text())
-    record["rows"][0]["line"] += 1
-    (tmp_path / FILES[0].name).write_text(json.dumps(record))
-    with pytest.raises(SystemExit, match="checksum"):
-        P.load_freezes(tmp_path)
+    manifest = {"weeks": {"16": dict(MANIFEST["weeks"]["16"])}}
+    kick = {r["game_id"]: P._utc(r["kickoff_utc"]) for r in record["rows"]}
+    schedule = pd.DataFrame([{"game_id": g, "week": 16, "away_team": a, "home_team": h, "kickoff": kick[g]}
+                             for g, (a, h) in manifest["weeks"]["16"]["games"].items()])
+
+    def write(rehash=True):
+        path = tmp_path / FILES[0].name
+        record["rows_sha256"], record["row_count"] = P.rows_digest(record["rows"]), len(record["rows"])
+        path.write_text(json.dumps(record, sort_keys=True, indent=1) + "\n")
+        if rehash:
+            manifest["weeks"]["16"]["file_sha256"] = Z._sha(path)
+        (tmp_path / P.MANIFEST_NAME).write_text(json.dumps(manifest))
+        receipt = {"id": manifest["weeks"]["16"]["receipt_comment_id"], "body": f"sha256 {manifest['weeks']['16']['file_sha256']}",
+                   "created_at": "2026-12-25T00:51:06Z", "updated_at": "2026-12-25T00:51:06Z"}
+        return [receipt], schedule
+    return record, write
+
+
+def test_complete_published_freeze_loads(tmp_path):
+    record, write = _complete(tmp_path)
+    receipts, schedule = write(rehash=False)  # the committed file, byte for byte
+    assert len(P.load_freezes(receipts, schedule, tmp_path)) == record["row_count"] == 293
+
+
+def _drop_game(record):
+    record["rows"] = [r for r in record["rows"] if r["game_id"] != "2026_16_ARI_NO"]
+
+
+@pytest.mark.parametrize("edit,rehash,message", [
+    (lambda r: r["rows"].pop(), False, "manifest sha256"),
+    (_drop_game, True, "required games"),
+    (lambda r: r.update(model_artifact_checksum="x"), True, "model changed"),
+    (lambda r: r["rows"][0].update(team="GB"), True, "official schedule"),
+])
+def test_changed_or_partial_freeze_is_refused_even_when_rehashed(tmp_path, edit, rehash, message):
+    record, write = _complete(tmp_path)
+    edit(record)
+    receipts, schedule = write(rehash)
+    with pytest.raises(SystemExit, match=message):
+        P.load_freezes(receipts, schedule, tmp_path)
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"body": "no digest"}, "no GitHub receipt"),
+    ({"id": 1}, "no GitHub receipt"),
+    ({"updated_at": "2026-12-28T00:00:00Z"}, "edited"),
+    ({"created_at": "2026-12-27T18:30:00Z", "updated_at": "2026-12-27T18:30:00Z"}, "published after"),
+])
+def test_github_receipt_must_exist_be_unedited_and_precede_kickoff(tmp_path, change, message):
+    _, write = _complete(tmp_path)
+    receipts, schedule = write(rehash=False)
+    receipts[0].update(change)
+    with pytest.raises(SystemExit, match=message):
+        P.load_freezes(receipts, schedule, tmp_path)
+
+
+def test_a_game_moved_before_publication_is_refused(tmp_path):
+    _, write = _complete(tmp_path)
+    receipts, schedule = write(rehash=False)
+    schedule.loc[0, "kickoff"] = P._utc("2026-12-25T00:00:00Z")
+    with pytest.raises(SystemExit, match="published after"):
+        P.load_freezes(receipts, schedule, tmp_path)
+
+
+def test_only_a_proven_non_participant_is_void():
+    stats, snaps, schedule = _final()
+    stats["targets"] = 6.0
+    graded = P.attach_outcomes(_frozen(), stats, snaps, schedule)
+    ids = {"P1", "P2", "P9"}
+    assert list(P.require_explained(graded, stats, ids).grade) == ["GRADED", "GRADED", "VOID_DID_NOT_PLAY"]
+    with pytest.raises(SystemExit, match="no explained outcome"):  # id not linked, so absence proves nothing
+        P.require_explained(graded, stats, ids - {"P9"})
+    with pytest.raises(SystemExit, match="no explained outcome"):  # targeted, yet no offensive snap
+        P.require_explained(graded, pd.concat([stats, stats.head(1).assign(player_id="P9")]), ids)
+    late = P.attach_outcomes(_frozen(), stats, snaps, schedule.assign(home_score=np.nan))
+    with pytest.raises(SystemExit, match="NOT_FINAL"):
+        P.require_explained(late, stats, ids)

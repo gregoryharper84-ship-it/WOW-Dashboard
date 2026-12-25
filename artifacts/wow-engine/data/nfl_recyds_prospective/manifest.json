@@ -1,0 +1,202 @@
+{
+ "can_execute": false,
+ "repository": "gregoryharper84-ship-it/WOW-Dashboard",
+ "rules": [
+  "every listed week and game must be frozen, or nothing is graded",
+  "each file must match its sha256 here and in a GitHub comment that was created before the first kickoff and never edited",
+  "players are void only when their id is linked, the game is final and they had no offensive snap; any other held row stops the grading"
+ ],
+ "season": 2026,
+ "weeks": {
+  "16": {
+   "file_sha256": "fc8c3a606e0e0cd9b78c3e2f7f5e6d21fe877eef3fb951a7728b8c6beac2f356",
+   "games": {
+    "2026_16_ARI_NO": [
+     "ARI",
+     "NO"
+    ],
+    "2026_16_CAR_PIT": [
+     "CAR",
+     "PIT"
+    ],
+    "2026_16_CLE_BAL": [
+     "CLE",
+     "BAL"
+    ],
+    "2026_16_JAX_DAL": [
+     "JAX",
+     "DAL"
+    ],
+    "2026_16_LAC_MIA": [
+     "LAC",
+     "MIA"
+    ],
+    "2026_16_NE_NYJ": [
+     "NE",
+     "NYJ"
+    ],
+    "2026_16_NYG_DET": [
+     "NYG",
+     "DET"
+    ],
+    "2026_16_SF_KC": [
+     "SF",
+     "KC"
+    ],
+    "2026_16_TB_ATL": [
+     "TB",
+     "ATL"
+    ],
+    "2026_16_TEN_LV": [
+     "TEN",
+     "LV"
+    ],
+    "2026_16_WAS_MIN": [
+     "WAS",
+     "MIN"
+    ]
+   },
+   "receipt_comment_id": 8051356859
+  },
+  "17": {
+   "file_sha256": null,
+   "games": {
+    "2026_17_BAL_CIN": [
+     "BAL",
+     "CIN"
+    ],
+    "2026_17_BUF_MIA": [
+     "BUF",
+     "MIA"
+    ],
+    "2026_17_DEN_NE": [
+     "DEN",
+     "NE"
+    ],
+    "2026_17_DET_CHI": [
+     "DET",
+     "CHI"
+    ],
+    "2026_17_HOU_GB": [
+     "HOU",
+     "GB"
+    ],
+    "2026_17_IND_CLE": [
+     "IND",
+     "CLE"
+    ],
+    "2026_17_KC_LAC": [
+     "KC",
+     "LAC"
+    ],
+    "2026_17_LA_TB": [
+     "LA",
+     "TB"
+    ],
+    "2026_17_LV_ARI": [
+     "LV",
+     "ARI"
+    ],
+    "2026_17_MIN_NYJ": [
+     "MIN",
+     "NYJ"
+    ],
+    "2026_17_NO_ATL": [
+     "NO",
+     "ATL"
+    ],
+    "2026_17_NYG_DAL": [
+     "NYG",
+     "DAL"
+    ],
+    "2026_17_PHI_SF": [
+     "PHI",
+     "SF"
+    ],
+    "2026_17_PIT_TEN": [
+     "PIT",
+     "TEN"
+    ],
+    "2026_17_SEA_CAR": [
+     "SEA",
+     "CAR"
+    ],
+    "2026_17_WAS_JAX": [
+     "WAS",
+     "JAX"
+    ]
+   },
+   "receipt_comment_id": null
+  },
+  "18": {
+   "file_sha256": null,
+   "games": {
+    "2026_18_ATL_CAR": [
+     "ATL",
+     "CAR"
+    ],
+    "2026_18_CHI_MIN": [
+     "CHI",
+     "MIN"
+    ],
+    "2026_18_CLE_CIN": [
+     "CLE",
+     "CIN"
+    ],
+    "2026_18_DAL_WAS": [
+     "DAL",
+     "WAS"
+    ],
+    "2026_18_DET_GB": [
+     "DET",
+     "GB"
+    ],
+    "2026_18_JAX_IND": [
+     "JAX",
+     "IND"
+    ],
+    "2026_18_LAC_DEN": [
+     "LAC",
+     "DEN"
+    ],
+    "2026_18_LV_KC": [
+     "LV",
+     "KC"
+    ],
+    "2026_18_MIA_NE": [
+     "MIA",
+     "NE"
+    ],
+    "2026_18_NYJ_BUF": [
+     "NYJ",
+     "BUF"
+    ],
+    "2026_18_PHI_NYG": [
+     "PHI",
+     "NYG"
+    ],
+    "2026_18_PIT_BAL": [
+     "PIT",
+     "BAL"
+    ],
+    "2026_18_SEA_LA": [
+     "SEA",
+     "LA"
+    ],
+    "2026_18_SF_ARI": [
+     "SF",
+     "ARI"
+    ],
+    "2026_18_TB_NO": [
+     "TB",
+     "NO"
+    ],
+    "2026_18_TEN_HOU": [
+     "TEN",
+     "HOU"
+    ]
+   },
+   "receipt_comment_id": null
+  }
+ }
+}
