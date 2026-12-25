@@ -527,7 +527,7 @@ def _valid_daily(**overrides) -> dict:
             },
             "route_counts": _nba_route_counts(),
             "canonical_readback": _nba_readback(),
-            "blockers": ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"],
+            "blockers": ["NBA_SCHEDULE_UNAVAILABLE"],
             "can_execute": False,
         },
         "blockers": [],

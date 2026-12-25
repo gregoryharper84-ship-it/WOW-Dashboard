@@ -43,10 +43,9 @@ from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
 from prop_auto_hydration import PITCHER_STRIKEOUT_MIN_REQUIRED_STARTS, PropAutoHydrationError
 from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provisional_participation
 from v17.nba_prop_auto_hydration import (
-    NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
     NBAPropHydrationError,
     NBAPregameSourceTrace,
-    require_nba_pregame_snapshot_rights,
+    validate_nba_pregame_snapshot_trace,
 )
 from qualification_policy_v2 import classify_prop_probability
 from prop_terminal_reducer_v2 import EVENT_BLOCKERS, TRUE_MODEL_REJECTION_LABELS, reduce_prop_terminal
@@ -645,12 +644,17 @@ def _terminal(
 
 
 def _auto_hydration_hold(code: str) -> bool:
-    return code in {
-        "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
-        "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
-        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
-        "MLB_STARTER_STATUS_UNRESOLVED",
-    }
+    # Sport-scoped NBA source/identity/phase failures are data holds, not model
+    # rejections. This includes provider 403/transport failures after the
+    # non-required permit-registry gate has been removed.
+    return (
+        code in {
+            "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
+            "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
+            "MLB_STARTER_STATUS_UNRESOLVED",
+        }
+        or code.startswith("NBA_")
+    )
 
 
 def _completed_scored_outcome(
@@ -1533,7 +1537,7 @@ def install_pick_request_routes(
             )
             if nba_sources is not None:
                 try:
-                    require_nba_pregame_snapshot_rights(nba_sources)
+                    validate_nba_pregame_snapshot_trace(nba_sources)
                 except NBAPropHydrationError as exc:
                     acquisition["status"] = "FAILED_SOURCE_RIGHTS"
                     outcomes.append(
