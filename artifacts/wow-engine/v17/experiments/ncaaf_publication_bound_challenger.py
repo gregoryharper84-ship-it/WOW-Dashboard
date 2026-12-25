@@ -57,6 +57,39 @@ def _candidate_bound_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[st
     return candidate_certification_evidence._all_rows(db, candidate)
 
 
+def _exact_candidate(db: Any, candidate_id: str) -> dict[str, Any]:
+    result = (
+        db.table("wow_d1_candidate_artifacts")
+        .select("*")
+        .eq("candidate_id", candidate_id)
+        .limit(2)
+        .execute()
+    )
+    rows = [dict(row) for row in (getattr(result, "data", None) or [])]
+    if len(rows) != 1:
+        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_CANDIDATE_NOT_FOUND")
+    candidate = rows[0]
+    if str(candidate.get("model_family") or "") != SUPPORTED_MODEL_FAMILY:
+        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_MODEL_FAMILY_UNSUPPORTED")
+    if str(candidate.get("lifecycle_state") or "").upper() != "CANDIDATE":
+        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_CANDIDATE_NOT_INERT")
+    for flag in (
+        "promoted",
+        "active",
+        "automatic_certification",
+        "automatic_promotion",
+        "probability_publishable",
+    ):
+        if candidate.get(flag) is True:
+            raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_CANDIDATE_INERTNESS_VIOLATION")
+    if candidate.get("can_execute") is not False:
+        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_CANDIDATE_EXECUTION_VIOLATION")
+    calibrator = candidate.get("calibrator_payload") or {}
+    if str(calibrator.get("method") or "") != SUPPORTED_CALIBRATOR:
+        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_CALIBRATOR_UNSUPPORTED")
+    return candidate
+
+
 def _receipt_fingerprint(receipt: Mapping[str, Any]) -> str:
     # Receipt ID and creation time identify the row, not its evidence content.
     # Every other field participates so same-time contradictory evidence holds.
@@ -138,6 +171,7 @@ def _verified_receipt(db: Any, candidate: Mapping[str, Any]) -> dict[str, Any]:
             "Candidate-bound evidence must remain non-publishable and non-executable.",
         )
     return receipt
+
 
 def _sigmoid(value: np.ndarray | float) -> np.ndarray:
     clipped = np.clip(np.asarray(value, dtype=float), -40.0, 40.0)
