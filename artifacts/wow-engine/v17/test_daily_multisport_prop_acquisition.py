@@ -197,6 +197,7 @@ def test_nonempty_stale_daily_manifest_requests_new_evidence_and_reports_source_
     )
     assert len(calls) == 1
     assert calls[0]["include_nfl"] is True
+    assert calls[0]["include_nba"] is True
     assert calls[0]["max_candidates"] >= 1
     assert calls[0]["refresh_targets"][0]["player"] == "Existing Stale NFL"
     assert "NFL_PROP_DISCOVERY_FAILED:TimeoutError" in result["blockers"]
@@ -255,6 +256,7 @@ def test_trusted_forced_acquisition_with_fresh_existing_manifest(monkeypatch):
     assert len(calls) == 1
     assert calls[0]["refresh_targets"] == []
     assert calls[0]["include_nfl"] is True
+    assert calls[0]["include_nba"] is True
     assert len(result["rows"]) == 1
     assert result["rows"][0]["identity"]["player"] == "Already Fresh NFL"
     assert result["can_execute"] is False

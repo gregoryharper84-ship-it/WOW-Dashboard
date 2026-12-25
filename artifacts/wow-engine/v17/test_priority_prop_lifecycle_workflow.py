@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 
@@ -46,6 +47,37 @@ def test_priority_prop_lifecycle_is_bounded_fail_closed_and_sport_scoped():
     assert '"WNBA:REBOUNDS"' in text
     assert '"WNBA:ASSISTS"' in text
     assert '"WNBA:THREE_POINTERS_MADE"' in text
+    for token in (
+        '"NBA:POINTS"', '"NBA:REBOUNDS"', '"NBA:ASSISTS"', '"NBA:PRA"',
+        '"NBA:POINTS_REBOUNDS"', '"NBA:POINTS_ASSISTS"', '"NBA:REBOUNDS_ASSISTS"',
+    ):
+        assert token in text
+    assert '/internal/v17/nba-prop-forward-evidence/acquire' not in text
+    assert 'NBA_FORWARD_SEED_SKIPPED_EXISTING_BOUNDED_DAILY_SNAPSHOTS_ONLY' in text
+    assert 'EXPECTED_ROUTES' in text
+
+
+def test_priority_workflow_matrix_covers_nba_audit_only_without_a_separate_producer():
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "wow-v17-priority-prop-lifecycle.yml").read_text()
+    )
+    matrix = workflow["jobs"]["priority-lifecycle"]["strategy"]["matrix"]["include"]
+    by_sport = {entry["sport"]: entry for entry in matrix}
+
+    assert set(by_sport) == {"NFL", "MLB", "WNBA", "NBA"}
+    assert "producer_path" not in by_sport["NBA"]
+    assert "max_candidates" not in by_sport["NBA"]
+    assert json.loads(by_sport["NBA"]["routes_json"]) == [
+        "NBA:POINTS", "NBA:REBOUNDS", "NBA:ASSISTS", "NBA:PRA",
+        "NBA:POINTS_REBOUNDS", "NBA:POINTS_ASSISTS", "NBA:REBOUNDS_ASSISTS",
+    ]
+    for sport, entry in by_sport.items():
+        routes = json.loads(entry["routes_json"])
+        assert entry["expected_routes"] == len(routes)
+        assert all(route.startswith(f"{sport}:") for route in routes)
 
 
 def test_priority_workflow_release_handoff_health_preflight_is_bounded_and_retryable():

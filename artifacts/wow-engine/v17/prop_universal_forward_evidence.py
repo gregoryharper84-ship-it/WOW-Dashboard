@@ -17,7 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Iterable
+import re
+from typing import Any, Callable, Iterable, Mapping
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
@@ -56,6 +57,16 @@ NO_CURRENT_PROP_CATEGORY_DECLARED = "NO_CURRENT_PROP_CATEGORY_DECLARED"
 
 STRIKEOUT_ROUTE = ("MLB", "PITCHER_STRIKEOUTS")
 SEPARATE_ROUTES = {("MLB", "1ST_INNING_PITCHES_THROWN")}
+EXACT_NBA_PRA_ROUTE = ("NBA", "PRA")
+EXACT_NBA_SCALAR_ROUTES = frozenset({
+    ("NBA", "POINTS"),
+    ("NBA", "REBOUNDS"),
+    ("NBA", "ASSISTS"),
+})
+_OFFICIAL_NBA_TIMING_SOURCES = frozenset({
+    "NBA_OFFICIAL_SCHEDULE_V1",
+    "NBA_CDN_SCHEDULE_V2",
+})
 FANTASY_ROUTE_TO_LANE = {
     (spec.sport, spec.stat_type): lane for lane, spec in LANE_SPECS.items()
 }
@@ -505,6 +516,155 @@ def _nba_pra_forward_cutoff(snapshot: dict[str, Any], sport: str, stat_type: str
     return tip - timedelta(minutes=20) if tip is not None else None
 
 
+def _exact_nba_official_timing_verified(
+    row: Mapping[str, Any],
+    role: Mapping[str, Any],
+    *,
+    event_start: datetime,
+    now: datetime,
+) -> bool:
+    """Require proof that the snapshot carries independently verified official timing."""
+    if now >= event_start:
+        return False
+    official_start = _aware(role.get("official_game_start_utc"))
+    if official_start is None:
+        official_start = _aware(row.get("official_start_time_utc"))
+    receipt = role.get("official_tip_receipt")
+    if not isinstance(receipt, Mapping):
+        receipt = row.get("official_tip_receipt")
+    receipt_verified = False
+    if isinstance(receipt, Mapping):
+        receipt_start = _aware(receipt.get("official_start"))
+        observed_at = _aware(receipt.get("observed_at"))
+        receipt_verified = (
+            receipt.get("verification_status") == "PASS"
+            and receipt.get("source_kind") == "INDEPENDENT_OFFICIAL_SCHEDULE"
+            and receipt.get("event_id") == row.get("event_id")
+            and receipt_start is not None
+            and observed_at is not None
+            and observed_at <= now
+        )
+        if receipt_verified:
+            if official_start is not None and official_start != receipt_start:
+                return False
+            official_start = official_start or receipt_start
+    if official_start is None or official_start != event_start or now >= official_start:
+        return False
+    declared_source = role.get("official_start_time_source") or row.get("official_start_time_source")
+    if str(declared_source or "").strip() in _OFFICIAL_NBA_TIMING_SOURCES:
+        return True
+    source_timestamps = row.get("source_timestamps")
+    cdn_observed = (
+        _aware(source_timestamps.get("NBA_CDN_SCHEDULE_V2"))
+        if isinstance(source_timestamps, Mapping) else None
+    )
+    if cdn_observed is not None and cdn_observed <= now:
+        return True
+    availability = role.get("availability")
+    if (
+        isinstance(availability, Mapping)
+        and availability.get("basis") == "OFFICIAL_NBA_CDN_PREGAME_BOXSCORE"
+        and availability.get("source") == "NBA_CDN_LIVEDATA_BOXSCORE"
+    ):
+        return True
+    return receipt_verified
+
+
+def _exact_nba_availability_confirmed(
+    role: Mapping[str, Any],
+    *,
+    captured: datetime,
+) -> bool:
+    """Require a confirmed, fresh availability record for the exact NBA player/event."""
+    availability = role.get("availability")
+    if not isinstance(availability, Mapping) or availability.get("fresh") is not True:
+        return False
+    available_at = _aware(availability.get("captured_at"))
+    if available_at is None or available_at > captured:
+        return False
+    basis = str(availability.get("basis") or "").strip()
+    source = str(availability.get("source") or "").strip()
+    if basis == "CONFIRMED_STARTER" and source == "PROPLINE_NBA_LINEUPS_V1":
+        confirmed_since = _aware(availability.get("lineup_since"))
+        return (
+            availability.get("lineup_status") == "confirmed"
+            and confirmed_since is not None
+            and confirmed_since <= available_at <= captured
+        )
+    if basis == "OFFICIAL_NBA_CDN_PREGAME_BOXSCORE" and source == "NBA_CDN_LIVEDATA_BOXSCORE":
+        return (
+            availability.get("status") == "AVAILABLE"
+            and availability.get("designation") == "ACTIVE"
+        )
+    return False
+
+
+def _eligible_exact_nba_scalar_snapshot(
+    db: Any, source_snapshot_id: str, sport: str, stat_type: str, now: datetime
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Re-read one exact NBA scalar snapshot with official timing and confirmed availability."""
+    rows = _db_call(
+        f"wow_prop_evidence_snapshots.select_exact_{stat_type.lower()}",
+        lambda: db.table("wow_prop_evidence_snapshots")
+        .select("source_snapshot_id,captured_at,event_id,event_start_time,sport,player,stat_type,line,hydration_status,blockers,role_status,source_timestamps,can_execute")
+        .eq("source_snapshot_id", source_snapshot_id)
+        .eq("sport", "NBA").eq("stat_type", stat_type).limit(2).execute().data or [],
+    )
+    if not rows:
+        return [], "EXACT_NBA_SNAPSHOT_NOT_FOUND"
+    if len(rows) != 1 or not isinstance(rows[0], Mapping):
+        return [], "EXACT_NBA_SNAPSHOT_NOT_UNIQUE"
+    row = dict(rows[0])
+    if (
+        str(row.get("source_snapshot_id")) != source_snapshot_id
+        or row.get("sport") != "NBA"
+        or row.get("stat_type") != stat_type
+    ):
+        return [], "EXACT_NBA_SNAPSHOT_IDENTITY_MISMATCH"
+    if (
+        row.get("hydration_status") != "PASS"
+        or row.get("blockers") != []
+        or row.get("can_execute") is not False
+    ):
+        return [], "EXACT_NBA_SNAPSHOT_NOT_CLEARED"
+    captured = _aware(row.get("captured_at"))
+    event_start = _aware(row.get("event_start_time"))
+    if captured is None or event_start is None or thesis_key(row) is None:
+        return [], "EXACT_NBA_SNAPSHOT_CHRONOLOGY_INVALID"
+    if not captured <= now < event_start:
+        return [], "EXACT_NBA_SNAPSHOT_NOT_PREGAME"
+    role = row.get("role_status")
+    if not isinstance(role, Mapping):
+        return [], "EXACT_NBA_OFFICIAL_TIMING_UNVERIFIED"
+    availability = role.get("availability")
+    if not isinstance(availability, Mapping):
+        return [], "EXACT_NBA_AVAILABILITY_UNCONFIRMED"
+    role_game_id = role.get("official_game_id")
+    availability_game_id = availability.get("event_id")
+    official_game_id = role_game_id if role_game_id is not None else availability_game_id
+    if (
+        not isinstance(official_game_id, str)
+        or re.fullmatch(r"[0-9]{10}", official_game_id) is None
+        or row.get("event_id") != f"NBA:{official_game_id}"
+        or str(availability_game_id or "") != official_game_id
+    ):
+        return [], "EXACT_NBA_SNAPSHOT_IDENTITY_MISMATCH"
+    player_id = str(role.get("player_id") or "").strip()
+    team = str(role.get("team") or "").strip()
+    if (
+        not player_id
+        or str(availability.get("athlete_id") or "").strip() != player_id
+        or not team
+        or str(availability.get("team") or "").strip() != team
+    ):
+        return [], "EXACT_NBA_SNAPSHOT_IDENTITY_MISMATCH"
+    if not _exact_nba_official_timing_verified(row, role, event_start=event_start, now=now):
+        return [], "EXACT_NBA_OFFICIAL_TIMING_UNVERIFIED"
+    if not _exact_nba_availability_confirmed(role, captured=captured):
+        return [], "EXACT_NBA_AVAILABILITY_UNCONFIRMED"
+    return [row], None
+
+
 def _eligible_exact_pra_snapshot(db: Any, source_snapshot_id: str, now: datetime) -> list[dict[str, Any]]:
     """Re-read only the just-confirmed immutable NBA:PRA snapshot, fail closed."""
     rows = _db_call(
@@ -539,6 +699,58 @@ def _eligible_exact_pra_snapshot(db: Any, source_snapshot_id: str, now: datetime
     return [row]
 
 
+def _exact_snapshot_hold_result(
+    *, sport: str, stat_type: str, source_snapshot_id: str, hold_code: str
+) -> dict[str, Any]:
+    rows = [
+        {
+            "source_snapshot_id": source_snapshot_id,
+            "direction": direction,
+            "status": "HELD_FORWARD_PACKAGE_INVALID",
+            "blockers": [hold_code],
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+        for direction in DIRECTIONS
+    ]
+    expected = len(rows)
+    return {
+        "sport": sport,
+        "stat_type": stat_type,
+        "collector": COLLECTOR_GENERIC,
+        "status": "HELD_EXACT_SNAPSHOT_INELIGIBLE",
+        "blockers": [hold_code],
+        "snapshots_considered": 0,
+        "directions_considered": expected,
+        "captured_forward_predictions": 0,
+        "skipped_already_captured": 0,
+        "held": expected,
+        "rows": rows,
+        "row_reconciliation": {
+            "rows_in": expected,
+            "rows_completed": 0,
+            "rows_skipped": 0,
+            "rows_held": expected,
+            "balanced": True,
+            "can_execute": False,
+        },
+        "calibration_readiness": {
+            "sport": sport,
+            "stat_type": stat_type,
+            "forward_prediction_n": 0,
+            "forward_settled_n": 0,
+            "forward_unsettled_n": 0,
+            "counting_basis": "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS",
+            "calibration_or_certification_performed": False,
+            "can_execute": False,
+        },
+        "settlement_adapter": "BACKEND_DERIVED_SCALAR_FROM_FROZEN_LINE_DIRECTION_V1",
+        "settlement_actual_stat_source": "OFFICIAL_STAT_REQUIRED",
+        "calibration_or_certification_performed": False,
+        "can_execute": False,
+    }
+
+
 def run_generic_forward_route(
     *,
     sport: str,
@@ -555,9 +767,29 @@ def run_generic_forward_route(
     # artifact, so a bounded run moves on to unscored theses instead of
     # rescoring the soonest ones. Empty by default (unchanged behaviour).
     if source_snapshot_id is not None:
-        if (sport, stat_type) != ("NBA", "PRA") or not source_snapshot_id or max_snapshots != 1 or skip_theses:
+        exact_key = (sport, stat_type)
+        in_scope = (
+            isinstance(source_snapshot_id, str)
+            and bool(source_snapshot_id.strip())
+            and max_snapshots == 1
+            and not skip_theses
+            and (exact_key == EXACT_NBA_PRA_ROUTE or exact_key in EXACT_NBA_SCALAR_ROUTES)
+        )
+        if not in_scope:
             raise ValueError("EXACT_NBA_PRA_SCOPE_REQUIRED")
-        snapshots = _eligible_exact_pra_snapshot(db, source_snapshot_id, now)
+        if exact_key == EXACT_NBA_PRA_ROUTE:
+            snapshots = _eligible_exact_pra_snapshot(db, source_snapshot_id, now)
+        else:
+            snapshots, hold_code = _eligible_exact_nba_scalar_snapshot(
+                db, source_snapshot_id, sport, stat_type, now
+            )
+            if not snapshots:
+                return _exact_snapshot_hold_result(
+                    sport=sport,
+                    stat_type=stat_type,
+                    source_snapshot_id=source_snapshot_id,
+                    hold_code=hold_code or "EXACT_NBA_SNAPSHOT_INELIGIBLE",
+                )
     else:
         snapshots = _eligible_snapshots(
             db, sport=sport, stat_type=stat_type, limit=max_snapshots + len(skip_theses), now=now
@@ -663,9 +895,14 @@ def run_generic_forward_route(
                 # The run-start timestamp is not the actual prediction lock time.
                 payload["locked_at"] = lock_now.isoformat()
             if source_snapshot_id is not None and payload.get("probability_publishable") is not False:
+                authority_blocker = (
+                    "NBA_PRA_RESEARCH_AUTHORITY_REQUIRED"
+                    if (sport, stat_type) == EXACT_NBA_PRA_ROUTE
+                    else "NBA_EXACT_SNAPSHOT_RESEARCH_AUTHORITY_REQUIRED"
+                )
                 rows.append({"source_snapshot_id": source_snapshot_id, "direction": direction,
                              "status": "HELD_FORWARD_PACKAGE_INVALID",
-                             "blockers": ["NBA_PRA_RESEARCH_AUTHORITY_REQUIRED"],
+                             "blockers": [authority_blocker],
                              "probability_publishable": False, "can_execute": False})
                 continue
             _persist_prediction(db, payload)
