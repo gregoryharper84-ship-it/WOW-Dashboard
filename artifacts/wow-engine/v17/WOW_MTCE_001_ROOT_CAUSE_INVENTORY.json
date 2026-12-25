@@ -16,7 +16,7 @@
       ],
       "smallest_corrective_action": "AUTH-001 dissolved via GraphQL ready-for-review. Remaining governance: human/release-authority merge only; do not invent merge workarounds. App REST user/collaborator endpoints still 403.",
       "status": "DISSOLVED",
-      "topic": "GitHub draft\\u2192ready 403",
+      "topic": "GitHub draft\u2192ready 403",
       "mtce_002_evidence": {
         "dissolved_at_utc": "2026-12-05T22:43:16.951161+00:00",
         "ready_via": "GraphQL markPullRequestReadyForReview",
@@ -91,11 +91,11 @@
         "code_accepts_either_alias": true,
         "health_database_provider": "SUPABASE",
         "health_status": "ok",
-        "note": "ChatGPT MCP/local green \\u2260 agent VM service client; Render production service client present by key name only (values never read)."
+        "note": "ChatGPT MCP/local green \u2260 agent VM service client; Render production service client present by key name only (values never read)."
       }
     },
     {
-      "cause": "Committed application database is wow-engine-validation / iczfhsmjrrafhvcpmqhr (not a separate prod project). Render /health reports database_provider=SUPABASE, deployed_sha=84c42ec\\u2026. wow_release_control table absent (null regclass).",
+      "cause": "Committed application database is wow-engine-validation / iczfhsmjrrafhvcpmqhr (not a separate prod project). Render /health reports database_provider=SUPABASE, deployed_sha=84c42ec\u2026. wow_release_control table absent (null regclass).",
       "dissolved": true,
       "id": "DB-002",
       "owner": "production_release_admission.COMMITTED_APPLICATION_DATABASE_PROJECT_REF",
@@ -200,7 +200,7 @@
       "topic": "NBA personnel evidence completeness"
     },
     {
-      "cause": "Native nba_team_event_certification_replay invoked with registry-seeded FakeDB; empirical candidate \\u2260 registered pair => CERT bind fail-closed. Full numerical PASS blocked by empty corpus / no service client. Challenger evaluator runtime receipt exists (shadow-only).",
+      "cause": "Native nba_team_event_certification_replay invoked with registry-seeded FakeDB; empirical candidate \u2260 registered pair => CERT bind fail-closed. Full numerical PASS blocked by empty corpus / no service client. Challenger evaluator runtime receipt exists (shadow-only).",
       "dissolved": false,
       "id": "INT-001",
       "owner": "mtce_native_certification_bridge + independent_certification_runner",
@@ -209,12 +209,12 @@
         "receipts/WOW_MTCE_001_CHALLENGER_EVALUATOR_RUNTIME_RECEIPT.json",
         "prospective_certification_eligible=false"
       ],
-      "smallest_corrective_action": "Service-role DB + exact candidate corpus binding for numerical PASS; keep research\\u2260eligibility.",
+      "smallest_corrective_action": "Service-role DB + exact candidate corpus binding for numerical PASS; keep research\u2260eligibility.",
       "status": "PARTIAL_RUNTIME_RECEIPTS",
       "topic": "Native certification integration E2E"
     },
     {
-      "cause": "Trainer hooks attach to learning_capture_guard/postmortem/L0\\u2013L4. Shadow lab evaluate_shadow_package with source_review_pass=false and certification_replay_pass=false => SHADOW_OR_REVIEW_BLOCKED. Challenger recommendation SHADOW_ONLY_NO_APPROVED_POLICY. No auto parameter adoption.",
+      "cause": "Trainer hooks attach to learning_capture_guard/postmortem/L0\u2013L4. Shadow lab evaluate_shadow_package with source_review_pass=false and certification_replay_pass=false => SHADOW_OR_REVIEW_BLOCKED. Challenger recommendation SHADOW_ONLY_NO_APPROVED_POLICY. No auto parameter adoption.",
       "dissolved": false,
       "id": "LEARN-001",
       "owner": "mtce_continuous_learning_bridge + core_intelligence_shadow_lab + #2164",
@@ -224,7 +224,7 @@
       ],
       "smallest_corrective_action": "Continue advisory grading; promote only via governed review when evidence earns it.",
       "status": "TRACE_RECORDED_NO_AUTO_ADOPT",
-      "topic": "Continuous-learning proposal\\u2192candidate\\u2192evaluation"
+      "topic": "Continuous-learning proposal\u2192candidate\u2192evaluation"
     }
   ],
   "issue": 433,
