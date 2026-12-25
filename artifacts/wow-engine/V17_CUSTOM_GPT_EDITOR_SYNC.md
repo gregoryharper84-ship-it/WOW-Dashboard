@@ -14,9 +14,9 @@ The production `WOW_BETTING_ENGINE` editor was historically saved/reloaded and A
 - Custom GPT Instructions field hard limit: **8,000 characters**; repository safety ceiling: **7,500 UTF-8 bytes**.
 - The canonical host-instructions file must satisfy both limits and is pasted into the Instructions field verbatim.
 - The PrizePicks addendum is installed as a **Knowledge file**, not appended to the Instructions field.
-- The deterministic editor-sync builder must fail if the canonical Instructions field exceeds either limit, if the canonical Action operation count is not exactly **24**, or if a required Action operation is missing.
+- The deterministic editor-sync builder must fail if the canonical Instructions field exceeds either limit, if the canonical Action operation count is not exactly **31**, or if a required Action operation is missing.
 - ChatGPT Custom GPT editor constraint observed 2026-09-24: **Action sets cannot have duplicate domains**. Therefore the production WOW Render domain may appear in only one Action group.
-- The canonical live Action schema exposes all **24** WOW operations under `https://wow-governed-probability-engine.onrender.com`, including the three run-control operations:
+- The canonical live Action schema exposes all **31** WOW operations under `https://wow-governed-probability-engine.onrender.com`, including the three run-control operations:
   - `getWowV17PickRequestRunState`
   - `runWowV17ResumablePickRequest`
   - `closeWowV17PickRequestRun`
@@ -24,14 +24,16 @@ The production `WOW_BETTING_ENGINE` editor was historically saved/reloaded and A
   - `/v17/daily-snapshot-submit` -> `submitWowV17DailySnapshot`
   - `/v17/daily-snapshot-run/{run_id}` -> `getWowV17DailySnapshotRun`
 - Full current-board/all-sport scans use durable Daily submit/poll; synchronous Daily remains bounded diagnostic transport.
-- The same single Action group exposes the research-only NCAAF spread forward-shadow operation:
+- The same single Action group exposes the research-only NCAAF spread, NFL spread, and MLB run-line forward-shadow operations:
   - `/internal/v17/spread-forward-shadow` -> `scoreWowV17SpreadForwardShadow`
+  - `/internal/v17/nfl-spread-forward-shadow` -> `scoreWowV17NFLSpreadForwardShadow`
+  - `/internal/v17/mlb-run-line-forward-shadow` -> `scoreWowV17MLBRunLineForwardShadow`
 - The same single Action group exposes durable governed NFL Pick'em transport:
   - `/v17/nfl-pickem-submit` -> `submitWowV17NFLPickemBoard`
   - `/v17/nfl-pickem-run/{run_id}` -> `getWowV17NFLPickemRun`
 - The long-running synchronous `/v17/nfl-pickem-board` backend route is intentionally **not exposed to the live Custom GPT Action surface**. Full 16-game Pick'em work must use submit/poll so Action transport never waits for the complete scoring run.
 - Durable Pick'em delegates to the existing governed NFL outright-win specialist, preserves source terminals, never substitutes sportsbook/pool popularity for sporting probability, and keeps `can_execute=false`.
-- `scoreWowV17SpreadForwardShadow` accepts only the closed `NCAAF` request contract with event identity/time, home/away teams, exact home spread, and season. It is research-only and does not certify, promote, publish, or execute a spread probability.
+- `scoreWowV17SpreadForwardShadow` accepts only the closed `NCAAF` request contract with event identity/time, home/away teams, exact home spread, and season. It is research-only and does not certify, promote, publish, or execute a spread probability. The NFL spread and MLB run-line operations use closed request schemas, are equally research-only and non-publishable, and never substitute market-implied probability. The live editor remains fail-closed (`live_editor_verified=false`) until this schema is imported and fresh-chat NCAAF/NFL/MLB acceptance is recorded.
 - `artifacts/wow-engine/v17/openapi.wow-betting-engine.v17.run-control.yaml` remains a repository/reference contract only. It is **not** installed as a second Custom GPT Action because the editor rejects two Action sets for the same domain.
 - Canonical prop operations include:
   - `/score-prop` -> `scoreWowProp`
@@ -50,7 +52,7 @@ The PrizePicks Knowledge contract requires the live host to:
 - treat unreadable source pages as source-ingestion blockers, not `MODEL_UNAVAILABLE`; and
 - render distinct `Player`, `Matchup`, `PrizePicks line`, `Offer`, `Available side(s)`, and `Current/live note` columns.
 
-Repository merge/CI does not itself update the OpenAI Custom GPT editor. Current live editor parity therefore remains fail closed until the canonical instructions are saved, the PrizePicks addendum is attached as Knowledge, the single canonical 24-operation Action schema is imported with Bearer authentication, the editor is saved/reloaded, and acceptance succeeds from a fresh production WOW chat.
+Repository merge/CI does not itself update the OpenAI Custom GPT editor. Current live editor parity therefore remains fail closed until the canonical instructions are saved, the PrizePicks addendum is attached as Knowledge, the single canonical 31-operation Action schema is imported with Bearer authentication, the editor is saved/reloaded, and acceptance succeeds from a fresh production WOW chat.
 
 ## Acceptance required to re-attest VERIFIED
 
@@ -58,7 +60,7 @@ The production WOW editor must be saved/reloaded with:
 
 1. `WOW_V17_CUSTOM_GPT_INSTRUCTIONS.txt` in the Instructions field;
 2. the PrizePicks addendum attached as Knowledge (`WOW_V17_PRIZEPICKS_HOST_CONTRACT_KNOWLEDGE.txt` from the sync artifact, or the byte-identical canonical addendum source);
-3. exactly one WOW Action group for `wow-governed-probability-engine.onrender.com`, imported from `openapi.wow-betting-engine.v17.yaml`, exposing all 24 operations with existing Bearer authentication preserved.
+3. exactly one WOW Action group for `wow-governed-probability-engine.onrender.com`, imported from `openapi.wow-betting-engine.v17.yaml`, exposing all 31 operations with existing Bearer authentication preserved.
 
 Then a fresh production WOW chat must prove:
 
