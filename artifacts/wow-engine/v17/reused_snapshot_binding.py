@@ -31,6 +31,7 @@ _CONTENT_FIELDS = (
     "opponent_context",
     "kalshi_contract_identity",
     "detailed_evidence",
+    "detailed_evidence_fingerprint",
     "evidence_version",
     "hydration_status",
     "can_execute",
@@ -91,4 +92,43 @@ def stored_snapshot_for_reuse(
     return stored if _same_evidence(stored, snapshot) else None
 
 
-__all__ = ["REUSED_SNAPSHOT_MARKER", "stored_snapshot_for_reuse"]
+def original_fingerprint_for_reuse(client: Any, *, snapshot_id: str) -> Optional[str]:
+    """Recover only a durable hash that cryptographically names this stored ID.
+
+    Legacy snapshots can lack a request outcome. A bounded read that cannot
+    establish the original fingerprint produces None, not a fabricated digest
+    of the cache marker. The separately verified snapshot identity is unchanged.
+    """
+    try:
+        if str(uuid.UUID(snapshot_id)) != snapshot_id:
+            return None
+        result = (
+            client.table("wow_pick_request_row_states")
+            .select("source_snapshot_id,outcome")
+            .eq("source_snapshot_id", snapshot_id)
+            .order("created_at")
+            .limit(16)
+            .execute()
+        )
+        rows = getattr(result, "data", None)
+        if not isinstance(rows, list) or len(rows) > 16:
+            return None
+    except Exception:
+        return None
+
+    proven: set[str] = set()
+    for record in rows:
+        if not isinstance(record, dict) or record.get("source_snapshot_id") != snapshot_id:
+            continue
+        outcome = record.get("outcome")
+        value = outcome.get("evidence_fingerprint") if isinstance(outcome, dict) else None
+        if (
+            isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value)
+            and str(uuid.uuid5(uuid.NAMESPACE_URL, f"wow-prop-evidence:{value}")) == snapshot_id
+        ):
+            proven.add(value)
+    return next(iter(proven)) if len(proven) == 1 else None
+
+
+__all__ = ["REUSED_SNAPSHOT_MARKER", "stored_snapshot_for_reuse", "original_fingerprint_for_reuse"]
