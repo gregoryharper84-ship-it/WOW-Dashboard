@@ -1441,7 +1441,7 @@ def test_empty_permit_registry_does_not_block_fixed_source_adapter(monkeypatch):
     monkeypatch.setattr(rights, "nba_official_source_url_allowed", lambda purpose, url: False)
     traces = []
     result = _hydrate(_make_http_get(), record_nba_pregame_sources=traces.append)
-    assert result["role_status"]["canonical_event_id"] == f"NBA:{GAME_ID}"
+    assert result["role_status"]["official_game_id"] == GAME_ID
     assert len(traces) == 1
     nba_hydrator.validate_nba_pregame_snapshot_trace(traces)
     assert nba_hydrator.nba_prop_pregame_sources_ready() is True
