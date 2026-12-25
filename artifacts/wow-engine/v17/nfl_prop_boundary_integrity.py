@@ -426,13 +426,12 @@ def _install_receipt_semantics() -> None:
         outcomes: list[dict[str, Any]] = []
         for index, requested in enumerate(batch.rows):
             row_key = requested.row_key or f"row-{index + 1}"
-            normalized_request = requested.model_copy(update={"row_key": row_key})
             durable: Optional[dict[str, Any]] = None
-            if _text(batch.request_id) and not _text(requested.prediction_id):
+            if requested.row_key is not None and _text(batch.request_id) and not _text(requested.prediction_id):
                 durable = receipt_runtime._durable_recovery_outcome(
                     db,
                     request_id=batch.request_id,
-                    requested=normalized_request,
+                    requested=requested,
                     row_key=row_key,
                 )
                 if (
@@ -446,7 +445,7 @@ def _install_receipt_semantics() -> None:
 
             single = receipt_runtime.PredictionReceiptLookupBatch(
                 request_id=batch.request_id,
-                rows=[normalized_request],
+                rows=[requested],
             )
             original_result = _ORIGINAL_RECEIPT_LOOKUP(db, single)
             original_rows = original_result.get("rows") if isinstance(original_result, dict) else None
@@ -470,6 +469,13 @@ def _install_receipt_semantics() -> None:
                     outcome = _typed_no_prediction(durable)
                 elif durable.get("status") != "BLOCKED":
                     outcome = durable
+            if (
+                outcome.get("status") == "DURABLE_TERMINAL"
+                and (outcome.get("durable_row_state") or {}).get("model_evaluated") is not True
+                and not _text((outcome.get("durable_row_state") or {}).get("prediction_id"))
+            ):
+                outcome = _typed_no_prediction(outcome)
+            outcome["row_key"] = row_key
             outcomes.append(outcome)
 
         matched = sum(row.get("status") == "MATCHED" for row in outcomes)
