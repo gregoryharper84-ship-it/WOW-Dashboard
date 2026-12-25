@@ -184,6 +184,49 @@ def test_rehashed_manifest_still_checked_field_by_field(base, field, value, code
     assert code in codes(r) and r["status"] == "REPLAY_MISMATCH_HOLD"
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), None, True, "0.19"])
+def test_stored_metric_must_be_a_finite_number(base, bad):
+    rows, cand = base
+    cand = dict(cand, validation_metrics=dict(cand["validation_metrics"], ece=bad))
+    r = verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA)
+    assert "NCAAB_REPLAY_METRIC_INVALID" in codes(r) and r["status"] == "REPLAY_MISMATCH_HOLD"
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda m: m.update(ece=float("nan")),          # NaN compares False with any tolerance
+    lambda m: m.update(calibrated_brier=float("-inf")),
+    lambda m: m.pop("calibrated_brier"),
+    lambda m: m.update(ece="0.03"),
+    lambda m: m.update(ece=None),
+])
+def test_refit_metric_must_be_present_and_finite(base, monkeypatch, mutate):
+    rows, cand = base
+    real = replay._refit
+
+    def refit(*args, **kwargs):
+        done = real(*args, **kwargs)
+        mutate(done.metrics)
+        return done
+
+    monkeypatch.setattr(replay, "_refit", refit)
+    r = verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA)
+    assert "NCAAB_REPLAY_METRIC_INVALID" in codes(r) and r["status"] == "REPLAY_MISMATCH_HOLD"
+
+
+def test_missing_refit_split_is_a_split_mismatch_not_a_crash(base, monkeypatch):
+    rows, cand = base
+    real = replay._refit
+
+    def refit(*args, **kwargs):
+        done = real(*args, **kwargs)
+        done.metrics.pop("test_n")
+        return done
+
+    monkeypatch.setattr(replay, "_refit", refit)
+    r = verify_frozen_replay(cand, rows, expected_candidate_id=CID, verifier_sha=SHA)
+    assert "NCAAB_REPLAY_SPLIT_MISMATCH" in codes(r)
+
+
 def test_duplicate_game_version_rejected(base):
     rows, cand = base
     assert "NCAAB_REPLAY_DUPLICATE_EVENT" in codes(verify_frozen_replay(cand, rows + [copy.deepcopy(rows[5])], expected_candidate_id=CID, verifier_sha=SHA))

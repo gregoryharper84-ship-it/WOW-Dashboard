@@ -197,6 +197,27 @@ def corpus_identity(frozen_rows: Iterable[Mapping[str, Any]]) -> str:
     ))
 
 
+def _finite_number(value: Any) -> float | None:
+    """A present, real, finite number; bools, strings, None, NaN and inf are not."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if isfinite(number) else None
+
+
+def _int_or_none(value: Any) -> int | None:
+    """A stored row count: an int, an integral float or a digit string; nothing else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
 class _Refit:
     """Uniform view of an in-process or pinned-process refit (plain JSON values)."""
 
@@ -299,8 +320,8 @@ def verify_frozen_replay(candidate: Mapping[str, Any], frozen_rows: Iterable[Map
         checksum = _json_hash(dict(refit.artifact_payload))
         metrics = refit.metrics
         observed.update(dataset_hash=refit.dataset_hash, artifact_checksum=checksum,
-                        splits={k: metrics[k] for k in ("train_n", "calibration_n", "test_n")},
-                        test_metrics={k: metrics[k] for k in ("calibrated_brier", "ece", "raw_brier", "baseline_brier")},
+                        splits={k: metrics.get(k) for k in ("train_n", "calibration_n", "test_n")},
+                        test_metrics={k: metrics.get(k) for k in ("calibrated_brier", "ece", "raw_brier", "baseline_brier")},
                         calibrator_method=refit.calibrator_payload.get("method"),
                         calibrator_sha256=_json_hash(dict(refit.calibrator_payload)),
                         test_window=list(refit.test_window),
@@ -320,11 +341,20 @@ def verify_frozen_replay(candidate: Mapping[str, Any], frozen_rows: Iterable[Map
         elif _json_hash(dict(stored_calibrator)) != _json_hash(dict(refit.calibrator_payload)):
             mismatches.append({"code": "NCAAB_REPLAY_CALIBRATOR_MISMATCH", "detail": "calibrator_payload"})
         for key, col in (("train_n", "training_rows"), ("calibration_n", "calibration_rows"), ("test_n", "test_rows")):
-            if candidate.get(col) is not None and int(candidate[col]) != metrics[key]:
-                mismatches.append({"code": "NCAAB_REPLAY_SPLIT_MISMATCH", "detail": f"{col}={candidate[col]}!={metrics[key]}"})
+            got = metrics.get(key)
+            if candidate.get(col) is not None and (isinstance(got, bool) or not isinstance(got, int)
+                                                   or _int_or_none(candidate[col]) != got):
+                mismatches.append({"code": "NCAAB_REPLAY_SPLIT_MISMATCH", "detail": f"{col}={candidate[col]}!={got}"})
         stored = dict(candidate.get("validation_metrics") or {})
         for key in ("calibrated_brier", "ece"):
-            if key not in stored or abs(float(stored[key]) - metrics[key]) > METRIC_TOLERANCE:
+            if key not in stored:
+                mismatches.append({"code": "NCAAB_REPLAY_METRIC_MISMATCH", "detail": key})
+                continue
+            want, got = _finite_number(stored[key]), _finite_number(metrics.get(key))
+            # NaN never compares greater than a tolerance, so validity is checked first.
+            if want is None or got is None:
+                mismatches.append({"code": "NCAAB_REPLAY_METRIC_INVALID", "detail": key})
+            elif abs(want - got) > METRIC_TOLERANCE:
                 mismatches.append({"code": "NCAAB_REPLAY_METRIC_MISMATCH", "detail": key})
 
     body = {

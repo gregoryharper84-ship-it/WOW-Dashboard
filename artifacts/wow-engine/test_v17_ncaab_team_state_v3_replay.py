@@ -136,6 +136,65 @@ def test_refit_output_must_match_exactly(change, code):
     assert code in codes(r) and r["status"] == "SOURCE_PINNED_REPLAY_MISMATCH_HOLD"
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), None, "0.02", True])
+def test_refit_metric_must_be_present_and_finite(bad):
+    metrics = dict(FROZEN["candidate"]["validation_metrics"], ece=bad)
+    r = v3.verify_v3_replay(candidate(), fetch_games=fetch(), refit=good_refit(metrics=metrics))
+    assert "NCAAB_V3_METRIC_INVALID" in codes(r) and r["status"] == "SOURCE_PINNED_REPLAY_MISMATCH_HOLD"
+
+
+def test_missing_refit_metric_is_invalid():
+    metrics = {k: v for k, v in FROZEN["candidate"]["validation_metrics"].items() if k != "raw_log_loss"}
+    r = v3.verify_v3_replay(candidate(), fetch_games=fetch(), refit=good_refit(metrics=metrics))
+    assert "NCAAB_V3_METRIC_INVALID" in codes(r)
+
+
+def test_non_finite_stored_metric_is_invalid(monkeypatch):
+    doc = copy.deepcopy(FROZEN)
+    doc["candidate"]["validation_metrics"]["calibrated_brier"] = float("nan")
+    monkeypatch.setattr(v3.track, "frozen", lambda: doc)
+    r = v3.verify_v3_replay(candidate(), fetch_games=fetch(), refit=good_refit())
+    assert "NCAAB_V3_METRIC_INVALID" in codes(r)
+
+
+def test_malformed_runtime_output_is_a_typed_v3_hold(monkeypatch):
+    import subprocess
+    from pathlib import Path
+    from v17 import ncaab_replay_runtime as runtime
+
+    def run(cmd, **kwargs):
+        Path(cmd[-1]).write_text('{"status": "REFIT_COMPLETED", "dataset_ha')
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+    r = v3.verify_v3_replay(candidate(), fetch_games=fetch())
+    assert codes(r) == {"NCAAB_REPLAY_RUNTIME_RESULT_INVALID"}
+
+
+@pytest.mark.parametrize("state,blocker", [
+    ("REQUIRED", "SOURCE_REVIEW_REQUIRED"), ("FAIL", "SOURCE_REVIEW_FAILED"),
+    ("pass", "SOURCE_REVIEW_STATE_INVALID"), (None, "SOURCE_REVIEW_STATE_INVALID"),
+    ({"x": 1}, "SOURCE_REVIEW_STATE_INVALID"), ("", "SOURCE_REVIEW_STATE_INVALID"),
+])
+def test_v3_adapter_review_states(monkeypatch, state, blocker):
+    monkeypatch.setattr(v3, "verify_v3_replay", lambda cand, fetch_games=None: v3._freeze({
+        "status": "SOURCE_PINNED_REPLAY_REPRODUCED", "mismatches": [], "receipt_sha256": "a" * 64}))
+    result = v3.verify_v3_candidate_certification_evidence(_DB(candidate(source_review_status=state), []),
+                                                           FROZEN["candidate"]["candidate_id"])
+    assert blocker in result["blockers"] and result["status"] == "CERTIFICATION_EVIDENCE_FAILED"
+    assert result["can_execute"] is False and result["probability_publishable"] is False
+
+
+def test_v3_replay_identity_ignores_review_state_only():
+    """The review decision may change after the freeze; nothing else in the identity may."""
+    for state in ("REQUIRED", "PASS", "FAIL"):
+        r = v3.verify_v3_replay(candidate(source_review_status=state), fetch_games=fetch(), refit=good_refit())
+        assert r["status"] == "SOURCE_PINNED_REPLAY_REPRODUCED"
+    r = v3.verify_v3_replay(candidate(source_review_status="PASS", lifecycle_state="ACTIVE"),
+                            fetch_games=fetch(), refit=good_refit())
+    assert "NCAAB_V3_CANDIDATE_IDENTITY_MISMATCH" in codes(r)
+
+
 @pytest.mark.parametrize("exc,code", [
     (ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_UNSUPPORTED", ["NUMPY:2.3.0"]), "NCAAB_REPLAY_RUNTIME_UNSUPPORTED"),
     (ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_TIMEOUT", 600), "NCAAB_REPLAY_RUNTIME_TIMEOUT"),

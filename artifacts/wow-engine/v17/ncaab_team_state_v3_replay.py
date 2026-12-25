@@ -26,6 +26,7 @@ from typing import Any, Callable, Mapping
 
 from v17 import ncaab_team_state_track as track
 from v17 import team_state_challenger_training as team_state
+from v17.ncaab_moneyline_replay import _finite_number
 
 CAN_EXECUTE = False
 PROBABILITY_PUBLISHABLE = False
@@ -128,7 +129,14 @@ def verify_v3_replay(candidate: Mapping[str, Any], *, fetch_games: Callable[...,
                 mismatches.append({"code": "NCAAB_V3_SPLIT_MISMATCH", "detail": key})
         stored_metrics = frozen.get("validation_metrics") or {}
         for key in METRIC_KEYS:
-            if key not in stored_metrics or abs(float(stored_metrics[key]) - float(metrics.get(key, "nan"))) > METRIC_TOLERANCE:
+            if key not in stored_metrics:
+                mismatches.append({"code": "NCAAB_V3_METRIC_MISMATCH", "detail": key})
+                continue
+            want, got = _finite_number(stored_metrics[key]), _finite_number(metrics.get(key))
+            # NaN never compares greater than a tolerance, so validity is checked first.
+            if want is None or got is None:
+                mismatches.append({"code": "NCAAB_V3_METRIC_INVALID", "detail": key})
+            elif abs(want - got) > METRIC_TOLERANCE:
                 mismatches.append({"code": "NCAAB_V3_METRIC_MISMATCH", "detail": key})
     elif not mismatches:
         mismatches.append({"code": "NCAAB_V3_REFIT_NOT_RUN", "detail": "no refit result"})
@@ -175,9 +183,12 @@ def verify_v3_candidate_certification_evidence(db: Any, candidate_id: str, *,
     source_blockers = sorted(set(readiness.blockers or ()))
     if not readiness.ready_for_candidate_training and not source_blockers:
         source_blockers = ["MODEL_SOURCE_UNCLASSIFIED"]
-    governed_review = str(candidate.get("source_review_status") or "REQUIRED").strip().upper()
-    review_blockers = [] if governed_review == "PASS" else [
-        "SOURCE_REVIEW_FAILED" if governed_review == "FAIL" else "SOURCE_REVIEW_REQUIRED"]
+    # Same states as the forward lane (track.SOURCE_REVIEW_STATES); exact values only.
+    governed_review = candidate.get("source_review_status")
+    if not isinstance(governed_review, str) or governed_review not in track.SOURCE_REVIEW_STATES:
+        review_blockers = ["SOURCE_REVIEW_STATE_INVALID"]
+    else:
+        review_blockers = {"PASS": [], "FAIL": ["SOURCE_REVIEW_FAILED"]}.get(governed_review, ["SOURCE_REVIEW_REQUIRED"])
     replay_pass = receipt.get("status") == "SOURCE_PINNED_REPLAY_REPRODUCED" and not source_blockers
     source_pass = replay_pass and governed_review == "PASS"
     blockers = sorted(set(mismatches + source_blockers + review_blockers))

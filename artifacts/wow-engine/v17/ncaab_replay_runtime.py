@@ -136,14 +136,54 @@ def refit_in_pinned_runtime(rows: Sequence[Any], *, model_family: str, feature_n
             raise ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_START_FAILED", type(exc).__name__) from exc
         if not output.exists():
             raise ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_NO_RESULT", f"exit={done.returncode}")
-        result = json.loads(output.read_text())
+        try:
+            result = json.loads(output.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            # Truncated or malformed child output is a typed hold, never a raw parse error.
+            raise ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_RESULT_INVALID",
+                                           f"UNPARSEABLE:{type(exc).__name__}") from exc
+    return _checked_result(result, done.returncode)
+
+
+_SHA256_HEX = frozenset("0123456789abcdef")
+
+
+def _result_invalid(detail: str) -> ReplayRuntimeUnsupported:
+    return ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_RESULT_INVALID", detail)
+
+
+def _checked_result(result: Any, returncode: int) -> dict[str, Any]:
+    """Accept only the exact result shapes the child writes; anything else is RESULT_INVALID."""
+    if not isinstance(result, dict):
+        raise _result_invalid(f"NOT_AN_OBJECT:{type(result).__name__}")
     status = result.get("status")
     if status == "RUNTIME_UNSUPPORTED":
-        raise ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_UNSUPPORTED", result.get("violations"))
+        violations = result.get("violations")
+        if not isinstance(violations, list) or not violations or not all(isinstance(v, str) for v in violations):
+            raise _result_invalid("RUNTIME_UNSUPPORTED_WITHOUT_VIOLATIONS")
+        raise ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_UNSUPPORTED", violations)
     if status == "REFIT_FAILED":
-        raise ReplayRuntimeUnsupported(f"REFIT_FAILED:{result.get('code')}", result.get("code"))
-    if status != "REFIT_COMPLETED" or profile_violations(result.get("runtime") or {}):
-        raise ReplayRuntimeUnsupported("NCAAB_REPLAY_RUNTIME_RESULT_INVALID", status)
+        code = result.get("code")
+        if not isinstance(code, str) or not code:
+            raise _result_invalid("REFIT_FAILED_WITHOUT_CODE")
+        raise ReplayRuntimeUnsupported(f"REFIT_FAILED:{code}", code)
+    if status != "REFIT_COMPLETED":
+        raise _result_invalid(f"STATUS:{status!r}"[:120])
+    if returncode != 0:
+        raise _result_invalid(f"COMPLETED_WITH_EXIT:{returncode}")
+    dataset_hash = result.get("dataset_hash")
+    if not (isinstance(dataset_hash, str) and len(dataset_hash) == 64 and set(dataset_hash) <= _SHA256_HEX):
+        raise _result_invalid("DATASET_HASH")
+    for key in ("artifact_payload", "calibrator_payload", "metrics", "runtime"):
+        if not isinstance(result.get(key), dict) or not result[key]:
+            raise _result_invalid(key.upper())
+    window = result.get("test_window")
+    if not isinstance(window, list) or len(window) != 2:
+        raise _result_invalid("TEST_WINDOW")
+    if not isinstance(result.get("research_screen_pass"), bool):
+        raise _result_invalid("RESEARCH_SCREEN_PASS")
+    if profile_violations(result["runtime"]):
+        raise _result_invalid("RUNTIME_PROFILE")
     return result
 
 
@@ -152,8 +192,15 @@ def _child(inputs_path: str, output_path: str) -> int:
     identity = runtime_identity()
     violations = profile_violations(identity)
     out = Path(output_path)
+
+    def write(payload: Mapping[str, Any]) -> None:
+        # Written whole and then renamed, so the parent never reads half a result.
+        tmp = out.with_name(out.name + ".partial")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, out)
+
     if violations:
-        out.write_text(json.dumps({"status": "RUNTIME_UNSUPPORTED", "violations": violations, "runtime": identity}))
+        write({"status": "RUNTIME_UNSUPPORTED", "violations": violations, "runtime": identity})
         return 2
     from v17.binary_candidate_lifecycle import BinaryCandidateError, train_binary_candidate
 
@@ -162,9 +209,9 @@ def _child(inputs_path: str, output_path: str) -> int:
         fit = train_binary_candidate(job["rows"], model_family=job["model_family"],
                                      feature_names=tuple(job["feature_names"]), min_rows=job["min_rows"])
     except BinaryCandidateError as exc:
-        out.write_text(json.dumps({"status": "REFIT_FAILED", "code": exc.code, "runtime": identity}))
+        write({"status": "REFIT_FAILED", "code": exc.code, "runtime": identity})
         return 3
-    out.write_text(json.dumps({
+    write({
         "status": "REFIT_COMPLETED",
         "dataset_hash": fit.dataset_hash,
         "artifact_payload": json.loads(json.dumps(dict(fit.artifact_payload))),
@@ -173,7 +220,7 @@ def _child(inputs_path: str, output_path: str) -> int:
         "test_window": [fit.test_start_event, fit.test_end_event],
         "research_screen_pass": fit.research_screen_pass,
         "runtime": identity,
-    }))
+    })
     return 0
 
 
