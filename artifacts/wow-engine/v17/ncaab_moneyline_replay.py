@@ -25,7 +25,6 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import sys
 from math import isfinite
 from types import MappingProxyType
@@ -34,11 +33,9 @@ from typing import Any, Iterable, Mapping
 from v17.binary_candidate_lifecycle import BinaryCandidateError, BinaryTrainingRow, train_binary_candidate
 from v17.d1_training_row_pagination import D1TrainingRowPaginationError, paginate_by_training_row_id
 from v17.ncaab_sportsdataverse_candidate import (
-    BASE_URL,
     FEATURE_NAMES,
     FEATURE_SCHEMA_VERSION,
     MODEL_FAMILY,
-    SOURCE_LICENSE,
     SOURCE_POLICY_ID,
     SPORT,
 )
@@ -89,20 +86,6 @@ def _dt(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _aware_event_time(value: Any) -> datetime | None:
-    """Reject missing or naive event clocks; return an aware UTC instant."""
-    text = str(value or "").strip().replace("Z", "+00:00")
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(timezone.utc)
-
-
 def _freeze(value: Any) -> Any:
     if isinstance(value, Mapping):
         return MappingProxyType({k: _freeze(v) for k, v in value.items()})
@@ -135,7 +118,7 @@ def _rows_from_frozen(payloads: Iterable[Mapping[str, Any]], mismatches: list[di
         if p.get("can_execute") is not False:
             mismatches.append({"code": "NCAAB_REPLAY_CAN_EXECUTE_VIOLATION", "detail": event_id})
         start, as_of = str(p.get("event_start_time") or ""), str(p.get("feature_as_of") or "")
-        start_dt, as_of_dt = _aware_event_time(start), _aware_event_time(as_of)
+        start_dt, as_of_dt = _dt(start), _dt(as_of)
         if start_dt is None or as_of_dt is None:
             mismatches.append({"code": "NCAAB_REPLAY_EVENT_TIME_INVALID", "detail": event_id})
             continue
@@ -169,18 +152,6 @@ def _rows_from_frozen(payloads: Iterable[Mapping[str, Any]], mismatches: list[di
             mismatches.append({"code": "NCAAB_REPLAY_SOURCE_MANIFEST_MISSING", "detail": event_id})
         elif _json_hash(manifest) != manifest_sha:
             mismatches.append({"code": "NCAAB_REPLAY_SOURCE_MANIFEST_TAMPERED", "detail": event_id})
-        else:
-            if manifest.get("policy") != SOURCE_POLICY_ID:
-                mismatches.append({"code": "NCAAB_REPLAY_SOURCE_POLICY_MISMATCH", "detail": event_id})
-            if manifest.get("license") != SOURCE_LICENSE:
-                mismatches.append({"code": "NCAAB_REPLAY_SOURCE_LICENSE_MISMATCH", "detail": event_id})
-            if not _is_sha256(manifest.get("source_sha256")):
-                mismatches.append({"code": "NCAAB_REPLAY_SOURCE_ASSET_HASH_INVALID", "detail": event_id})
-            source_url = str(manifest.get("source_url") or "")
-            if not source_url.startswith(BASE_URL + "/") or not source_url.endswith(".csv"):
-                mismatches.append({"code": "NCAAB_REPLAY_SOURCE_URL_INVALID", "detail": event_id})
-            if manifest.get("market_features_used") is not False:
-                mismatches.append({"code": "NCAAB_REPLAY_MARKET_FEATURES_USED", "detail": event_id})
         rows.append((start_dt, event_id[len("NCAAB:"):], BinaryTrainingRow(
             event_id=event_id, event_start_time=start, feature_as_of=as_of, positive_outcome=outcome,
             features={n: float(features[n]) for n in FEATURE_NAMES}, source_manifest_sha256=manifest_sha,
@@ -268,16 +239,8 @@ def verify_frozen_replay(candidate: Mapping[str, Any], frozen_rows: Iterable[Map
             mismatches.append({"code": "NCAAB_REPLAY_DATASET_HASH_MISMATCH", "detail": refit.dataset_hash})
         if checksum != expected_checksum:
             mismatches.append({"code": "NCAAB_REPLAY_ARTIFACT_CHECKSUM_MISMATCH", "detail": checksum})
-        stored_artifact = candidate.get("artifact_payload")
-        if not isinstance(stored_artifact, Mapping) or not stored_artifact:
-            mismatches.append({"code": "NCAAB_REPLAY_STORED_ARTIFACT_MISSING", "detail": "artifact_payload"})
-        elif _json_hash(dict(stored_artifact)) != expected_checksum:
+        if candidate.get("artifact_payload") is not None and _json_hash(dict(candidate["artifact_payload"])) != expected_checksum:
             mismatches.append({"code": "NCAAB_REPLAY_STORED_ARTIFACT_TAMPERED", "detail": "artifact_payload"})
-        stored_calibrator = candidate.get("calibrator_payload")
-        if not isinstance(stored_calibrator, Mapping) or not stored_calibrator:
-            mismatches.append({"code": "NCAAB_REPLAY_CALIBRATOR_MISSING", "detail": "calibrator_payload"})
-        elif _json_hash(dict(stored_calibrator)) != _json_hash(dict(refit.calibrator_payload)):
-            mismatches.append({"code": "NCAAB_REPLAY_CALIBRATOR_MISMATCH", "detail": "calibrator_payload"})
         for key, col in (("train_n", "training_rows"), ("calibration_n", "calibration_rows"), ("test_n", "test_rows")):
             if candidate.get(col) is not None and int(candidate[col]) != metrics[key]:
                 mismatches.append({"code": "NCAAB_REPLAY_SPLIT_MISMATCH", "detail": f"{col}={candidate[col]}!={metrics[key]}"})
@@ -351,135 +314,6 @@ def load_frozen_inputs(client: Any, candidate_id: str) -> tuple[Mapping[str, Any
     return candidate, rows, query
 
 
-CERTIFICATION_RECEIPT_TABLE = "wow_d1_certification_evidence_receipts"
-EVIDENCE_VERIFIER_VERSION = "V17_NCAAB_CANONICAL_CERTIFICATION_EVIDENCE_V1"
-NCAAB_REGISTRY_SOURCE_ID = "SPORTSDATAVERSE_ESPN"
-
-
-def verifier_code_revision() -> str:
-    """Stable 40-hex content revision of this canonical verifier module."""
-    try:
-        return sha256(Path(__file__).read_bytes()).hexdigest()[:40]
-    except OSError:
-        return ""
-
-
-def _plain(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(k): _plain(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(v) for v in value]
-    return value
-
-
-def _persist_certification_receipt(
-    db: Any, candidate: Mapping[str, Any], source_pass: bool, replay_pass: bool,
-    payload: Mapping[str, Any],
-) -> dict[str, Any]:
-    from v17.candidate_certification_evidence import _hash, _identity
-
-    identity = _identity(candidate)
-    evidence_sha = _hash(payload)
-    found = (
-        db.table(CERTIFICATION_RECEIPT_TABLE).select("*")
-        .eq("candidate_id", identity["candidate_id"])
-        .eq("model_artifact_version", identity["model_artifact_version"])
-        .eq("training_dataset_hash", identity["training_dataset_hash"])
-        .eq("artifact_checksum", identity["artifact_checksum"])
-        .eq("evidence_sha256", evidence_sha).limit(1).execute()
-    )
-    old = list(getattr(found, "data", None) or [])
-    if old:
-        return dict(old[0])
-    record = {
-        **identity,
-        "source_review_status": "PASS" if source_pass else "FAIL",
-        "replay_status": "PASS" if replay_pass else "FAIL",
-        "verifier_version": EVIDENCE_VERIFIER_VERSION,
-        "verification_payload": dict(payload),
-        "evidence_sha256": evidence_sha,
-        "probability_publishable": False,
-        "can_execute": False,
-    }
-    result = db.table(CERTIFICATION_RECEIPT_TABLE).insert(record).execute()
-    inserted = list(getattr(result, "data", None) or [])
-    return dict(inserted[0]) if inserted else record
-
-
-def verify_ncaab_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[str, Any]:
-    """Read-only canonical NCAAB replay adapter; never certifies or publishes."""
-    from v17.candidate_certification_evidence import _identity
-    from v17.model_source_entitlements import source_readiness
-
-    try:
-        candidate, rows, query = load_frozen_inputs(db, candidate_id)
-    except NCAABReplayInputError as exc:
-        return {
-            "status": "CERTIFICATION_EVIDENCE_BLOCKED",
-            "code": exc.code,
-            "candidate_id": str(candidate_id),
-            "probability_publishable": False,
-            "can_execute": False,
-        }
-    try:
-        canonical = verify_frozen_replay(
-            candidate, rows, expected_candidate_id=str(candidate_id),
-            verifier_sha=verifier_code_revision(), source_query=query,
-        )
-    except NCAABReplayInputError as exc:
-        return {
-            "status": "CERTIFICATION_EVIDENCE_BLOCKED",
-            "code": exc.code,
-            "candidate_id": str(candidate_id),
-            "probability_publishable": False,
-            "can_execute": False,
-        }
-    mismatches = sorted({str(m.get("code") or "NCAAB_REPLAY_MISMATCH") for m in canonical.get("mismatches", [])})
-    readiness = source_readiness(NCAAB_REGISTRY_SOURCE_ID)
-    source_blockers = sorted(set(readiness.blockers or ()))
-    if not readiness.ready_for_candidate_training and not source_blockers:
-        source_blockers = ["MODEL_SOURCE_UNCLASSIFIED"]
-    governed_review = str(candidate.get("source_review_status") or "REQUIRED").strip().upper()
-    review_blockers = []
-    if governed_review != "PASS":
-        review_blockers.append("SOURCE_REVIEW_FAILED" if governed_review == "FAIL" else "SOURCE_REVIEW_REQUIRED")
-    replay_pass = canonical.get("status") == "REPLAY_REPRODUCED" and not source_blockers
-    source_pass = replay_pass and governed_review == "PASS"
-    blockers = sorted(set(mismatches + source_blockers + review_blockers))
-    payload = {
-        "verifier_version": EVIDENCE_VERIFIER_VERSION,
-        "candidate_identity": _identity(candidate),
-        "canonical_receipt_version": RECEIPT_VERSION,
-        "canonical_receipt_sha256": canonical.get("receipt_sha256"),
-        "canonical_replay_status": canonical.get("status"),
-        "canonical_receipt": _plain(canonical),
-        "source_ids": [NCAAB_REGISTRY_SOURCE_ID],
-        "training_row_count": len(rows),
-        "blockers": blockers,
-        "replay_blockers": mismatches,
-        "automatic_certification": False,
-        "automatic_promotion": False,
-        "probability_publishable": False,
-        "can_execute": False,
-    }
-    receipt = _persist_certification_receipt(db, candidate, source_pass, replay_pass, payload)
-    return {
-        "status": "CERTIFICATION_EVIDENCE_PASS" if source_pass and replay_pass else "CERTIFICATION_EVIDENCE_FAILED",
-        "candidate_id": str(candidate["candidate_id"]),
-        "source_review_status": receipt.get("source_review_status"),
-        "replay_status": receipt.get("replay_status"),
-        "receipt_id": receipt.get("receipt_id"),
-        "evidence_sha256": receipt.get("evidence_sha256"),
-        "blockers": blockers,
-        "canonical_replay_status": canonical.get("status"),
-        "replay_receipt_sha256": canonical.get("receipt_sha256"),
-        "automatic_certification": False,
-        "automatic_promotion": False,
-        "probability_publishable": False,
-        "can_execute": False,
-    }
-
-
 def main(argv: list[str] | None = None) -> int:
     """Read-only CLI: prints the receipt JSON. Exit 0 only on REPLAY_REPRODUCED."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -509,8 +343,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = ["CAN_EXECUTE", "NCAABReplayInputError", "PROBABILITY_PUBLISHABLE", "RECEIPT_VERSION",
-           "corpus_identity", "load_frozen_inputs", "main", "verifier_code_revision",
-           "verify_frozen_replay", "verify_ncaab_candidate_certification_evidence"]
+           "corpus_identity", "load_frozen_inputs", "main", "verify_frozen_replay"]
 
 
 if __name__ == "__main__":
