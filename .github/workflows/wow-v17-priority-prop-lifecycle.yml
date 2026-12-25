@@ -304,7 +304,10 @@ jobs:
           fi
 
           audit_body="$(printf '{"routes":%s}' "${ROUTES_JSON}")"
-          post_oidc_json "/v17/prop-priority-durable-audit-run" "${audit_body}" "/tmp/${SPORT}-priority-audit.json" 120
+          # Durable audit includes bounded PREGAME_FORWARD_SCORING (≤45s) plus
+          # DB-first certification/registration stages. NFL regularly exceeds the
+          # prior 120s client ceiling even when the server persists health.
+          post_oidc_json "/v17/prop-priority-durable-audit-run" "${audit_body}" "/tmp/${SPORT}-priority-audit.json" 300
 
           python - <<'PY'
           import json, os
@@ -325,6 +328,22 @@ jobs:
           kpi=(payload.get('dashboard') or {}).get('kpi') or {}
           if int(kpi.get('improperly_promoted_route_n') or 0) != 0:
               raise SystemExit(f'{sport}: improperly promoted route detected')
+          scoring=payload.get('pregame_forward_scoring_receipt')
+          if scoring is None:
+              stage=payload.get('pregame_forward_scoring') or {}
+              result=stage.get('result') if isinstance(stage.get('result'), dict) else {}
+              scoring={
+                  'present': bool(stage),
+                  'status': stage.get('status') or ('SKIPPED_NO_MARKET_API' if not stage else 'UNKNOWN'),
+                  'captured_forward_predictions': int(result.get('captured_forward_predictions') or 0),
+                  'routes': [
+                      {k: r.get(k) for k in ('route','status','captured_forward_predictions','held','blocker','error_type') if r.get(k) is not None}
+                      for r in (result.get('routes') or []) if isinstance(r, dict)
+                  ],
+                  'can_execute': False,
+              }
+          if scoring.get('can_execute') is not False:
+              raise SystemExit(f'{sport}: pregame scoring can_execute invariant failed')
           print(json.dumps({
               'sport':sport,'run_status':payload.get('run_status'),'cycle_id':payload.get('cycle_id'),
               'routes_requested':requested,'failed_stages':payload.get('failed_stages') or [],
@@ -333,7 +352,9 @@ jobs:
               'artifact_eligible_n':kpi.get('artifact_eligible_n'),
               'calibrator_review_packet_ready_n':kpi.get('calibrator_review_packet_ready_n'),
               'improperly_promoted_route_n':kpi.get('improperly_promoted_route_n'),
-              'persisted_health_n':persistence.get('persisted_n'),'can_execute':False,
+              'persisted_health_n':persistence.get('persisted_n'),
+              'pregame_forward_scoring':scoring,
+              'can_execute':False,
           }, sort_keys=True))
           PY
 

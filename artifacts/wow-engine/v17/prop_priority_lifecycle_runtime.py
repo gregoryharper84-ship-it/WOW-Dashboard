@@ -68,7 +68,8 @@ PAGE_SIZE = 1000
 OUTCOME_CHUNK_SIZE = 150
 COUNTING_BASIS = "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS"
 # Pregame scoring of already persisted snapshots (DB-first, no acquisition).
-# Bounded so the hourly audit stays inside the caller's 120 s deadline.
+# Bounded so scoring cannot starve the remaining durable-audit stages; the
+# hourly caller must allow enough wall time for scoring plus the DB-first stages.
 PREGAME_SCORING_MAX_SNAPSHOTS = 8
 PREGAME_SCORING_DEADLINE_SECONDS = 45.0
 
@@ -486,12 +487,84 @@ def run_priority_durable_audit(req: PriorityPropDurableAuditRequest, *, db: Any,
     result["automatic_certification"] = False
     result["automatic_promotion"] = False
     result["can_execute"] = False
+    try:
+        receipt = pregame_scoring_receipt(scoring_stage)
+        result["pregame_forward_scoring_receipt"] = receipt
+        _log.warning(
+            "%s %s",
+            PREGAME_SCORING_SUMMARY_LOG_PREFIX,
+            json.dumps(
+                {
+                    "cycle_id": cycle_id,
+                    "run_status": result["run_status"],
+                    **receipt,
+                    "can_execute": False,
+                },
+                sort_keys=True,
+                default=str,
+            ),
+        )
+    except Exception:  # noqa: BLE001 - observability never changes the audit response
+        pass
     return result
 
 
 _log = logging.getLogger("wow.v17.prop_priority_lifecycle_runtime")
 SETTLEMENT_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_SUMMARY"
 SETTLEMENT_FAILURE_LOG_PREFIX = "WOW_PRIORITY_SETTLEMENT_PERSISTENCE_FAILURE"
+PREGAME_SCORING_SUMMARY_LOG_PREFIX = "WOW_PRIORITY_PREGAME_SCORING_SUMMARY"
+
+
+def pregame_scoring_receipt(scoring_stage: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Compact, fail-closed receipt for the hourly durable-audit caller.
+
+    Observability only: never alters scoring, certification, publication, or
+    execution. Missing stage means the installer did not wire ``market_api``.
+    """
+    if scoring_stage is None:
+        return {
+            "present": False,
+            "status": "SKIPPED_NO_MARKET_API",
+            "captured_forward_predictions": 0,
+            "routes": [],
+            "can_execute": False,
+        }
+    result = scoring_stage.get("result") if isinstance(scoring_stage.get("result"), Mapping) else {}
+    routes = []
+    for row in result.get("routes") or []:
+        if not isinstance(row, Mapping):
+            continue
+        routes.append({
+            key: row.get(key)
+            for key in (
+                "route",
+                "status",
+                "captured_forward_predictions",
+                "skipped_already_captured",
+                "skipped_captured_for_active_artifact",
+                "snapshots_considered",
+                "held",
+                "held_by_code",
+                "blocker",
+                "error_type",
+            )
+            if row.get(key) is not None
+        })
+    return {
+        "present": True,
+        "stage": scoring_stage.get("stage") or "PREGAME_FORWARD_SCORING",
+        "status": scoring_stage.get("status"),
+        "captured_forward_predictions": int(result.get("captured_forward_predictions") or 0),
+        "elapsed_seconds": result.get("elapsed_seconds"),
+        "max_snapshots_per_route": result.get("max_snapshots_per_route"),
+        "routes": routes,
+        "acquisition_performed": bool(result.get("acquisition_performed")),
+        "calibration_or_certification_performed": bool(
+            result.get("calibration_or_certification_performed")
+        ),
+        "probability_publishable": False,
+        "can_execute": False,
+    }
 
 
 def settlement_held_summary(result: Mapping[str, Any], *, sample_limit: int = 12) -> dict[str, Any]:
@@ -578,8 +651,10 @@ def install_priority_prop_lifecycle_runtime(
 
 __all__ = [
     "CAN_EXECUTE",
+    "PREGAME_SCORING_SUMMARY_LOG_PREFIX",
     "PriorityPropDurableAuditRequest",
     "PriorityPropSettlementRequest",
     "install_priority_prop_lifecycle_runtime",
+    "pregame_scoring_receipt",
     "run_priority_durable_audit",
 ]
