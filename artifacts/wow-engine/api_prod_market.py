@@ -13,6 +13,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import logging
+import math
+import re
+import unicodedata
+from decimal import Decimal, InvalidOperation
 from time import perf_counter
 from typing import Any, Optional
 import uuid
@@ -28,6 +32,7 @@ from prop_evidence_repair import repair_prop_evidence
 from prop_fitted_provider import PropFittedProviderUnavailable
 from prop_market_audit import audit_candidate_market
 from prop_settlement import (
+    CONTRACT_PRICE_CONTEXT_REQUIRED,
     LINEUP_PAYOUT_CONTEXT_REQUIRED,
     NO_VIG_UNAVAILABLE,
     SETTLEMENT_RULE_UNRESOLVED,
@@ -158,6 +163,195 @@ def _to_settlement_rule(value: Optional[SettlementRuleInput]) -> Optional[Settle
     return SettlementRule(**value.model_dump())
 
 
+def _kalshi_contract_identity_blocker(
+    provider_set: set[str], evidence: dict[str, Any]
+) -> Optional[str]:
+    """Require the immutable server-hashed Kalshi contract evidence on direct scoring."""
+    if "KALSHI" not in provider_set:
+        return None
+    identity = evidence.get("kalshi_contract_identity")
+    if not isinstance(identity, dict):
+        return "KALSHI_CONTRACT_IDENTITY_MISSING"
+    ticker = str(identity.get("ticker") or "").strip().upper()
+    series = str(identity.get("series_ticker") or "").strip().upper()
+    event = str(identity.get("event_ticker") or "").strip().upper()
+    source_hash = str(identity.get("source_hash") or "").strip().lower()
+    underlying_count = identity.get("underlying_count")
+    underlying_count_invalid = underlying_count is not None and (
+        isinstance(underlying_count, bool)
+        or not isinstance(underlying_count, int)
+        or underlying_count != 1
+    )
+    rules_present = bool(
+        str(identity.get("rules_primary") or "").strip()
+        or str(identity.get("rules_secondary") or "").strip()
+    )
+    if (
+        not ticker
+        or not series
+        or not event
+        or not event.startswith(series + "-")
+        or not ticker.startswith(event + "-")
+        or len(source_hash) != 64
+        or any(ch not in "0123456789abcdef" for ch in source_hash)
+        or not rules_present
+        or identity.get("can_execute") is not False
+        or identity.get("combo_market") is True
+        or underlying_count_invalid
+    ):
+        return "KALSHI_CONTRACT_IDENTITY_INVALID"
+    return None
+
+
+def _parse_kalshi_integer_threshold(value: Any) -> Optional[tuple[str, int]]:
+    """Parse only explicit one-sided integer-stat contract thresholds."""
+    text = re.sub(r"\s+", " ", str(value or "").strip().lower().replace(",", ""))
+    text = text.rstrip(".")
+    number = r"(-?\d+(?:\.\d+)?)"
+    patterns = (
+        ("GE", rf"^(?:at least|no less than) {number}$"),
+        ("GE", rf"^{number} (?:or more|or greater|or higher)$"),
+        ("GE", rf"^{number}\+$"),
+        ("GT", rf"^(?:more than|greater than|over|above) {number}$"),
+        ("LE", rf"^(?:at most|no more than|up to) {number}$"),
+        ("LE", rf"^{number} (?:or fewer|or less|or lower|or below)$"),
+        ("LT", rf"^(?:less than|under|below) {number}$"),
+    )
+    for operator, pattern in patterns:
+        match = re.fullmatch(pattern, text)
+        if not match:
+            continue
+        try:
+            threshold = Decimal(match.group(1))
+        except InvalidOperation:
+            return None
+        if not threshold.is_finite():
+            return None
+        if operator == "GE":
+            return ("MIN", math.ceil(threshold))
+        if operator == "GT":
+            return ("MIN", math.floor(threshold) + 1)
+        if operator == "LE":
+            return ("MAX", math.floor(threshold))
+        return ("MAX", math.ceil(threshold) - 1)
+    return None
+
+
+def _split_kalshi_named_threshold(value: Any) -> tuple[Optional[str], str]:
+    """Split Kalshi's live ``Player Name: 25+`` wording into name and threshold."""
+    text = str(value or "").strip()
+    name, separator, threshold = text.rpartition(":")
+    if not separator:
+        return None, text
+    return name.strip(), threshold.strip()
+
+
+def _kalshi_player_key(value: Any) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(text.casefold().split())
+
+
+def _kalshi_contract_alignment_lane(
+    provider_set: set[str],
+    evidence: dict[str, Any],
+    *,
+    line: Any,
+    direction: str,
+    player: Any = None,
+) -> dict[str, Any]:
+    """Map explicit Kalshi YES/NO wording to the exact integer-stat model line."""
+    if "KALSHI" not in provider_set:
+        return {"status": "NOT_APPLICABLE", "can_execute": False}
+    identity = evidence.get("kalshi_contract_identity") or {}
+    yes_text = str(identity.get("yes_sub_title") or "").strip()
+    no_text = str(identity.get("no_sub_title") or "").strip()
+    contract_player, yes_threshold = _split_kalshi_named_threshold(yes_text)
+    if contract_player is not None and yes_text == no_text:
+        # Live player contracts repeat the YES proposition in both subtitles, so
+        # NO is its binary complement rather than separately worded.
+        if _kalshi_player_key(contract_player) != _kalshi_player_key(player):
+            return {
+                "status": "HOLD",
+                "blocker": "KALSHI_CONTRACT_PLAYER_MISMATCH",
+                "ticker": identity.get("ticker"),
+                "source_hash": identity.get("source_hash"),
+                "can_execute": False,
+            }
+        yes_bound = _parse_kalshi_integer_threshold(yes_threshold)
+        no_bound = None
+        if yes_bound is not None:
+            no_bound = (
+                ("MAX", yes_bound[1] - 1)
+                if yes_bound[0] == "MIN"
+                else ("MIN", yes_bound[1] + 1)
+            )
+    else:
+        yes_bound = _parse_kalshi_integer_threshold(yes_text)
+        no_bound = _parse_kalshi_integer_threshold(no_text)
+    if yes_bound is None or no_bound is None:
+        return {
+            "status": "HOLD",
+            "blocker": "KALSHI_CONTRACT_THRESHOLD_WORDING_UNSUPPORTED",
+            "ticker": identity.get("ticker"),
+            "source_hash": identity.get("source_hash"),
+            "can_execute": False,
+        }
+    if yes_bound[0] == "MIN" and no_bound == ("MAX", yes_bound[1] - 1):
+        mapped_direction = "MORE"
+    elif yes_bound[0] == "MAX" and no_bound == ("MIN", yes_bound[1] + 1):
+        mapped_direction = "LESS"
+    else:
+        return {
+            "status": "HOLD",
+            "blocker": "KALSHI_CONTRACT_YES_NO_NOT_COMPLEMENTARY",
+            "ticker": identity.get("ticker"),
+            "source_hash": identity.get("source_hash"),
+            "can_execute": False,
+        }
+    try:
+        exact_line = Decimal(str(line))
+    except (InvalidOperation, TypeError, ValueError):
+        exact_line = Decimal("NaN")
+    if not exact_line.is_finite():
+        expected_bound = None
+    elif str(direction or "").strip().upper() == "MORE":
+        expected_bound = ("MIN", math.floor(exact_line) + 1)
+    elif str(direction or "").strip().upper() == "LESS":
+        expected_bound = ("MAX", math.ceil(exact_line) - 1)
+    else:
+        expected_bound = None
+    if expected_bound is not None and yes_bound == expected_bound:
+        contract_side = "YES"
+    elif expected_bound is not None and no_bound == expected_bound:
+        contract_side = "NO"
+    else:
+        contract_side = None
+    if contract_side is None:
+        return {
+            "status": "HOLD",
+            "blocker": "KALSHI_CONTRACT_THRESHOLD_LINE_MISMATCH",
+            "ticker": identity.get("ticker"),
+            "source_hash": identity.get("source_hash"),
+            "mapped_direction": mapped_direction,
+            "mapped_yes_threshold": yes_bound[1],
+            "requested_direction": str(direction or "").strip().upper(),
+            "requested_line": str(line),
+            "can_execute": False,
+        }
+    return {
+        "status": "PASS",
+        "ticker": identity.get("ticker"),
+        "source_hash": identity.get("source_hash"),
+        "mapped_direction": mapped_direction,
+        "contract_side": contract_side,
+        "mapped_yes_threshold": yes_bound[1],
+        "requested_direction": str(direction or "").strip().upper(),
+        "requested_line": str(line),
+        "can_execute": False,
+    }
+
+
 def _candidate_american_odds(direction: str, side_a: Optional[MarketQuote], side_b: Optional[MarketQuote]) -> Optional[float]:
     target = str(direction or "").upper()
     aliases = {"MORE": {"MORE", "OVER"}, "LESS": {"LESS", "UNDER"}}
@@ -216,7 +410,11 @@ def _effective_money_lane(row: Any, settlement_lane: dict[str, Any]) -> dict[str
     elif settlement_lane.get("money_context_required") is True:
         lane = dict(lane)
         lane["status"] = "HOLD"
-        lane["settlement_blocker"] = LINEUP_PAYOUT_CONTEXT_REQUIRED
+        lane["settlement_blocker"] = (
+            CONTRACT_PRICE_CONTEXT_REQUIRED
+            if settlement_lane.get("money_semantics") == "CONTRACT_PRICE_CONTEXT_REQUIRED"
+            else LINEUP_PAYOUT_CONTEXT_REQUIRED
+        )
     return lane
 
 
@@ -875,12 +1073,52 @@ def score_prop(
             normalize_provider(getattr(raw_market_b, "provider", None)),
         ]
         provider_set = {value for value in provider_candidates if value}
+        kalshi_identity_blocker = _kalshi_contract_identity_blocker(provider_set, evidence)
+        if kalshi_identity_blocker:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": kalshi_identity_blocker,
+                    "probability_publishable": False,
+                    "can_execute": False,
+                },
+            )
+        # Kalshi YES/NO prices are binary-contract economics, not matching
+        # sportsbook MORE/LESS odds. Never pass them into the model market prior.
+        scoring_market_a = None if "KALSHI" in provider_set else raw_market_a
+        scoring_market_b = None if "KALSHI" in provider_set else raw_market_b
+        contract_alignment_lane = _kalshi_contract_alignment_lane(
+            provider_set, evidence, line=req.line, direction=req.direction,
+            player=req.player,
+        )
+        if (
+            contract_alignment_lane.get("status") == "PASS"
+            and str(req.stat_type or "").strip().upper() == "ANYTIME_TD"
+            and contract_alignment_lane.get("mapped_yes_threshold") != 1
+        ):
+            # ANYTIME_TD is a scored-at-least-once model. On a 2+ contract it
+            # would report NO as near certain without modelling that outcome.
+            contract_alignment_lane = {
+                **contract_alignment_lane,
+                "status": "HOLD",
+                "blocker": "KALSHI_CONTRACT_STAT_DEFINITION_MISMATCH",
+            }
         if len(provider_set) > 1:
             settlement_resolution = SettlementRuleResolution(
                 status="HOLD", blocker=SETTLEMENT_RULE_CONFLICT, rule=None,
                 authority=None, provider=None, rule_id=None, rule_version=None,
                 source_ref=None, source_hash=None, money_semantics=None,
                 observed_rule_status="NOT_EVALUATED_PROVIDER_CONFLICT", can_execute=False,
+            )
+        elif "KALSHI" in provider_set and contract_alignment_lane.get("status") != "PASS":
+            # A certified rule describes the exact contract. Never apply it to a
+            # model line, side or player that this contract does not settle.
+            settlement_resolution = SettlementRuleResolution(
+                status="HOLD",
+                blocker=contract_alignment_lane.get("blocker") or SETTLEMENT_RULE_UNRESOLVED,
+                rule=None, authority=None, provider="KALSHI", rule_id=None, rule_version=None,
+                source_ref=None, source_hash=None, money_semantics=None,
+                observed_rule_status="NOT_EVALUATED_CONTRACT_MISMATCH", can_execute=False,
             )
         else:
             settlement_resolution = resolve_prop_settlement_rule(
@@ -981,6 +1219,7 @@ def score_prop(
         "terminal_label": probability_qualification["terminal_label"],
         "pick_rejected": probability_qualification["pick_rejected"],
         "evidence": evidence,
+        "kalshi_contract_identity": evidence.get("kalshi_contract_identity") if "KALSHI" in provider_set else None,
         "objective_lanes": {
             "MODEL": {
                 "status": "PASS",
@@ -989,6 +1228,7 @@ def score_prop(
             },
             "MARKET": market_lane,
             "SETTLEMENT": settlement_lane,
+            "CONTRACT": contract_alignment_lane,
             "MONEY": money_lane,
             "ARITHMETIC_AUDIT": arithmetic_audit,
         },

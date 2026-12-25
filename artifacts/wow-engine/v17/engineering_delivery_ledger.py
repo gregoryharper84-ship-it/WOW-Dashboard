@@ -12,6 +12,7 @@ malformed receipt is a typed failure. can_execute=false.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -28,6 +29,7 @@ JOB_NAME = "WOW V17 Claude fallback engineering team"
 RECEIPT_STEP = "Append incident delivery receipt"
 RECEIPT_AUTHOR = "github-actions[bot]"
 MAX_PAGES = 10
+LOOKBACK = dt.timedelta(hours=48)
 CAN_EXECUTE = False
 _LINE = re.compile(r"^- ([a-z_]+): (.+)$", re.MULTILINE)
 _CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,79}(?::[A-Za-z_]{1,20})?$")
@@ -43,6 +45,19 @@ class DeliveryError(Exception):
 def _must(condition: bool, code: str) -> None:
     if not condition:
         raise DeliveryError(code)
+
+
+def recent_runs(read: Read, now: dt.datetime) -> list[int]:
+    """Completed main worker runs in the lookback, oldest first, never truncated."""
+    since = (now - LOOKBACK).strftime("%Y-%m-%dT%H:%M:%SZ")
+    page = read(f"repos/{REPO}/actions/workflows/{WORKFLOW_PATH.rsplit('/', 1)[1]}/runs"
+                f"?branch=main&event=workflow_dispatch&created=%3E%3D{quote(since, safe='')}"
+                "&per_page=100")
+    rows = page.get("workflow_runs") if isinstance(page, dict) else None
+    _must(isinstance(rows, list) and page.get("total_count") == len(rows)
+          and all(isinstance(r, dict) and type(r.get("id")) is int for r in rows),
+          "DELIVERY_RUN_INVENTORY_INVALID")
+    return sorted(r["id"] for r in rows if r.get("status") == "completed")
 
 
 def find_receipt(read: Read, run_id: int) -> tuple[str, int] | None:
@@ -173,18 +188,26 @@ def _gh(path: str) -> Any:
         ["gh", "api", path], check=True, capture_output=True, text=True, timeout=30).stdout)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    select = (sys.argv[1:] if argv is None else argv) == ["select"]
     try:
         run_id = os.getenv("WORKER_RUN_ID", "")
+        if select and not run_id:
+            print("run_ids=" + json.dumps(recent_runs(_gh, dt.datetime.now(dt.timezone.utc))))
+            return 0
         _must(bool(re.fullmatch(r"[1-9][0-9]{0,19}", run_id)), "DELIVERY_RUN_ID_INVALID")
+        if select:
+            print("run_ids=" + json.dumps([int(run_id)]))
+            return 0
         result = record_run(
             _gh, int(run_id), os.getenv("SUPABASE_URL", ""),
             os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY", ""))
     except (DeliveryError, ledger.ReceiptError) as exc:
-        print(f"::error::ENGINEERING_DELIVERY_LEDGER_HELD:{exc}")
+        print(f"::error::ENGINEERING_DELIVERY_LEDGER_HELD:{exc}", file=sys.stderr if select else sys.stdout)
         return 1
     except Exception as exc:  # upstream text may carry URLs; log only the type
-        print(f"::error::ENGINEERING_DELIVERY_LEDGER_HELD:{type(exc).__name__.upper()}")
+        print(f"::error::ENGINEERING_DELIVERY_LEDGER_HELD:{type(exc).__name__.upper()}",
+              file=sys.stderr if select else sys.stdout)
         return 1
     print("ENGINEERING_DELIVERY_LEDGER:" + result)
     return 0

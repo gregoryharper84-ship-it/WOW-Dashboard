@@ -9,7 +9,6 @@ never satisfy certification thresholds.
 from __future__ import annotations
 
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
 
 import v17.prop_universal_forward_evidence as runtime
 
@@ -88,14 +87,9 @@ def _prediction_payload_live_schema(**kwargs: Any):
     if thesis is None or artifact is None:
         return None, tuple([*blockers, "FORWARD_ARTIFACT_PINNED_IDENTITY_INCOMPLETE"])
 
-    identity = "|".join((
-        kwargs["sport"],
-        kwargs["stat_type"],
-        *thesis,
-        direction,
-        *artifact,
-    ))
-    payload["prediction_id"] = str(uuid5(NAMESPACE_URL, f"wow-v17-prop-forward-artifact:{identity}"))
+    payload["prediction_id"] = runtime._artifact_pinned_prediction_id(
+        kwargs["sport"], kwargs["stat_type"], thesis, direction, artifact
+    )
     return payload, blockers
 
 

@@ -311,7 +311,14 @@ def install_first_six_open_data_maintenance_routes(app: FastAPI, *, auth_depende
             except Exception as exc:  # noqa: BLE001
                 forward = {"status":"FAILED","code":f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
                            "probability_publishable":False,"can_execute":False}
-            return {**result,"forward_evidence":forward}
+            # Second research track (team state V3). Isolated from the track above.
+            try:
+                from v17.ncaab_team_state_track import ncaab_challenger_evidence_after_maintenance
+                challenger = ncaab_challenger_evidence_after_maintenance(db)
+            except Exception as exc:  # noqa: BLE001
+                challenger = {"status":"FAILED","code":f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
+                              "probability_publishable":False,"can_execute":False}
+            return {**result,"forward_evidence":forward,"forward_evidence_challenger":challenger}
 
     if "/internal/v17/soccer-model-maintenance" not in routes:
         @app.post("/internal/v17/soccer-model-maintenance",dependencies=[dependency],operation_id="runWowV17SoccerModelMaintenance")

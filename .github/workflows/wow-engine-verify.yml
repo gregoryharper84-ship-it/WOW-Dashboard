@@ -691,6 +691,30 @@ jobs:
               raise SystemExit("SCOUT_PROBE_RLS_DB_CONTRACT_NOT_PROVEN")
           PY
 
+      - name: Execute search_path pin migration and rollback against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_search_path_pin_postgres.py --junitxml="$RUNNER_TEMP/search-path-pin.xml"
+          python - "$RUNNER_TEMP/search-path-pin.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"SEARCH_PATH_PIN_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 4 or skipped or failures or errors:
+              raise SystemExit("SEARCH_PATH_PIN_DB_CONTRACT_NOT_PROVEN")
+          PY
+
   deployment-truth:
     name: WOW live deployed-SHA ancestry (observation, never a deploy gate)
     # Protected-main only: a pull_request head can never be live, and asserting
@@ -754,3 +778,58 @@ jobs:
           test "$SCOPED_DB_RESULT" = "success"
           echo "can_execute=false"
           echo "terminal_authority=V17_TERMINAL_REDUCER"
+
+  wake-deployer:
+    name: Wake required-checks deployer after dispatched main CI
+    # The auto-merge lane merges with GITHUB_TOKEN, so GitHub emits no push run
+    # and the lane dispatches both verify workflows instead. Runs started that
+    # way emit no workflow_run event either, so the deployer never sees them.
+    # Wake it here once wow-verify's required checks finish at this SHA. The
+    # deployer keeps every gate: exact current main, all three required checks
+    # green, and no deploy of that SHA already present. wow-verify itself must
+    # stay free of write permission, so the only wake lives here.
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    needs: [governed-probability-backend]
+    permissions:
+      actions: write
+      checks: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Wait for the other required checks, then dispatch without force
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          finished() {
+            local state
+            state=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+              -f check_name="$1" -F per_page=100 \
+              --jq '[.check_runs[] | select(.app.id == 15368)] | max_by(.id) | .status // "missing"') || return 1
+            [ "$state" = completed ]
+          }
+          # wow-verify's longest required shard is limited to 25 minutes.
+          ready=false
+          for _ in $(seq 1 70); do
+            if finished "WOW required-three regression" && finished "WOW additional required regression"; then
+              ready=true
+              break
+            fi
+            sleep 30
+          done
+          if [ "$ready" != true ]; then
+            echo "::error::DEPLOYER_WAKE_CHECKS_TIMEOUT: wow-verify did not finish at $GITHUB_SHA."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh workflow run wow-v17-required-checks-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main; then
+              echo "DEPLOYER_WOKEN tested_sha=${GITHUB_SHA} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((attempt * 20))
+          done
+          echo "::error::DEPLOYER_WAKE_FAILED: dispatch wow-v17-required-checks-deploy on main by hand."
+          exit 1

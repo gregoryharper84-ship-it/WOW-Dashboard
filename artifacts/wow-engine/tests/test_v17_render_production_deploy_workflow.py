@@ -278,6 +278,27 @@ def test_render_deploy_no_deploy_paths_emit_typed_receipts_before_exit():
     assert '"RELEASE_JOURNAL_PREFLIGHT_HOLD_NO_DEPLOY"' in text
 
 
+def test_daily_snapshot_scheduled_request_opts_into_bounded_nba_acquisition():
+    repo_root = Path(__file__).resolve().parents[3]
+    text = (repo_root / ".github" / "workflows" / "wow-v17-daily-snapshot.yml").read_text(
+        encoding="utf-8"
+    )
+    scheduled = text[
+        text.index("Run server-owned Daily snapshot"):
+        text.index("nfl-full-slate-exact-once-acceptance:")
+    ]
+    assert '"lanes": ["MONEYLINE"]' in scheduled
+    assert '"max_props": 0' in scheduled
+    assert '"include_nba": True' in scheduled
+    assert '"include_nba_next_slate": True' in scheduled
+    assert "DAILY_SNAPSHOT_NBA_SLATE_DATES_INVALID" in scheduled
+    assert "DAILY_SNAPSHOT_NBA_SLATE_COUNTS_INVALID" in scheduled
+    assert "nba_forward_acquisition" in scheduled
+    assert '"stopped_early"' in scheduled
+    assert 'WOW_CAN_EXECUTE: "false"' in text
+    assert 'WOW_DRY_RUN_ONLY: "true"' in text
+
+
 def test_daily_snapshot_has_deploy_handoff_runway_and_network_retries():
     repo_root = Path(__file__).resolve().parents[3]
     text = (repo_root / ".github" / "workflows" / "wow-v17-daily-snapshot.yml").read_text(
@@ -436,6 +457,46 @@ def _valid_governance(**overrides) -> dict:
     return payload
 
 
+_NBA_DAILY_ROUTES = (
+    "POINTS",
+    "REBOUNDS",
+    "ASSISTS",
+    "PRA",
+    "POINTS_REBOUNDS",
+    "POINTS_ASSISTS",
+    "REBOUNDS_ASSISTS",
+)
+
+
+def _nba_route_counts(**overrides) -> dict:
+    counts = {
+        route: {"attempted": 0, "persisted": 0, "readback_verified": 0}
+        for route in _NBA_DAILY_ROUTES
+    }
+    counts.update(overrides)
+    return counts
+
+
+def _nba_readback(**overrides) -> dict:
+    payload = {
+        "status": "NO_PERSISTED_ROWS",
+        "scope": "RECEIPT_SNAPSHOT_IDS_ONLY",
+        "expected_rows": 0,
+        "verified_rows": 0,
+        "duplicate_receipt_count": 0,
+        "missing_count": 0,
+        "missing_snapshot_ids": [],
+        "routes_expected": 7,
+        "routes_persisted": 0,
+        "routes_readback_verified": 0,
+        "all_seven_routes_persisted": False,
+        "balanced": True,
+        "can_execute": False,
+    }
+    payload.update(overrides)
+    return payload
+
+
 def _valid_daily(**overrides) -> dict:
     payload = {
         "run_id": "v17-daily-exec-1",
@@ -457,6 +518,21 @@ def _valid_daily(**overrides) -> dict:
         },
         "cross_sport_discovery_audit": {
             "reconciliation": {"row_reconciliation": "PASS"}
+        },
+        "nba_forward_acquisition": {
+            "status": "DATA_UNOBTAINABLE",
+            "attempted": 0,
+            "persisted": 0,
+            "held": 0,
+            "slate_dates": ["2026-11-10", "2026-11-11"],
+            "slate_counts": {
+                "2026-11-10": {"attempted": 0, "persisted": 0, "readback_verified": 0},
+                "2026-11-11": {"attempted": 0, "persisted": 0, "readback_verified": 0},
+            },
+            "route_counts": _nba_route_counts(),
+            "canonical_readback": _nba_readback(),
+            "blockers": ["NBA_SCHEDULE_UNAVAILABLE"],
+            "can_execute": False,
         },
         "blockers": [],
     }
@@ -493,6 +569,102 @@ def test_daily_workflow_python_attributes_distinct_post_sha():
     assert summary["serving_sha_preflight_matches_post"] is False
     assert summary["run_id"] == "v17-daily-exec-1"
     assert summary["can_execute"] is False
+
+
+def test_daily_workflow_summary_reports_nba_deadline_stop():
+    route_counts = _nba_route_counts(
+        POINTS={"attempted": 1, "persisted": 1, "readback_verified": 1},
+        REBOUNDS={"attempted": 1, "persisted": 1, "readback_verified": 1},
+        ASSISTS={"attempted": 1, "persisted": 0, "readback_verified": 0},
+    )
+    readback = _nba_readback(
+        status="PASS",
+        expected_rows=2,
+        verified_rows=2,
+        routes_persisted=2,
+        routes_readback_verified=2,
+    )
+    out = _run_daily_snapshot_workflow_python(
+        governance=_valid_governance(),
+        daily=_valid_daily(
+            nba_forward_acquisition={
+                "status": "COMPLETED",
+                "attempted": 3,
+                "persisted": 2,
+                "held": 1,
+                "slate_dates": ["2026-11-10", "2026-11-11"],
+                "slate_counts": {
+                    "2026-11-10": {"attempted": 3, "persisted": 2, "readback_verified": 2},
+                    "2026-11-11": {"attempted": 0, "persisted": 0, "readback_verified": 0},
+                },
+                "route_counts": route_counts,
+                "canonical_readback": readback,
+                "stopped_early": True,
+                "stop_reason": "NBA_DAILY_ACQUISITION_DEADLINE",
+                "blockers": [],
+                "can_execute": False,
+            }
+        ),
+    )
+    summary = json.loads(out.strip().splitlines()[-1])
+    nba = summary["nba_forward_acquisition"]
+    assert nba["stopped_early"] is True
+    assert nba["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    assert nba["route_counts"] == route_counts
+    assert nba["slate_dates"] == ["2026-11-10", "2026-11-11"]
+    assert nba["slate_counts"]["2026-11-10"] == {
+        "attempted": 3, "persisted": 2, "readback_verified": 2,
+    }
+    assert nba["slate_counts"]["2026-11-11"] == {
+        "attempted": 0, "persisted": 0, "readback_verified": 0,
+    }
+    assert nba["canonical_readback"]["verified_rows"] == 2
+    assert nba["canonical_readback"]["all_seven_routes_persisted"] is False
+
+
+def test_daily_workflow_summary_reports_all_seven_nba_route_readback():
+    route_counts = _nba_route_counts(**{
+        route: {"attempted": 1, "persisted": 1, "readback_verified": 1}
+        for route in _NBA_DAILY_ROUTES
+    })
+    readback = _nba_readback(
+        status="PASS",
+        expected_rows=7,
+        verified_rows=7,
+        routes_persisted=7,
+        routes_readback_verified=7,
+        all_seven_routes_persisted=True,
+    )
+    out = _run_daily_snapshot_workflow_python(
+        governance=_valid_governance(),
+        daily=_valid_daily(
+            nba_forward_acquisition={
+                "status": "COMPLETED",
+                "attempted": 7,
+                "persisted": 7,
+                "held": 0,
+                "slate_dates": ["2026-11-10", "2026-11-11"],
+                "slate_counts": {
+                    "2026-11-10": {"attempted": 7, "persisted": 7, "readback_verified": 7},
+                    "2026-11-11": {"attempted": 0, "persisted": 0, "readback_verified": 0},
+                },
+                "route_counts": route_counts,
+                "canonical_readback": readback,
+                "blockers": [],
+                "can_execute": False,
+            }
+        ),
+    )
+    summary = json.loads(out.strip().splitlines()[-1])
+    nba = summary["nba_forward_acquisition"]
+    assert nba["route_counts"] == route_counts
+    assert nba["slate_dates"] == ["2026-11-10", "2026-11-11"]
+    assert nba["slate_counts"]["2026-11-10"] == {
+        "attempted": 7, "persisted": 7, "readback_verified": 7,
+    }
+    assert nba["canonical_readback"]["all_seven_routes_persisted"] is True
+    assert nba["canonical_readback"]["balanced"] is True
+    assert nba["canonical_readback"]["can_execute"] is False
 
 
 def test_daily_workflow_python_rejects_missing_post_sha_and_logs_run_id():
@@ -554,6 +726,198 @@ def test_daily_workflow_python_rejects_missing_post_sha_and_logs_run_id():
             _valid_governance(global_terminal_authority="OTHER"),
             _valid_daily(),
             "DAILY_SNAPSHOT_GOVERNANCE_TERMINAL_AUTHORITY_MISMATCH",
+        ),
+        (
+            _valid_governance(),
+            {key: value for key, value in _valid_daily().items() if key != "nba_forward_acquisition"},
+            "DAILY_SNAPSHOT_NBA_ACQUISITION_RECEIPT_MISSING",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={"can_execute": True}),
+            "DAILY_SNAPSHOT_NBA_ACQUISITION_CAN_EXECUTE_INVARIANT_FAILED",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "route_counts": {
+                    key: value
+                    for key, value in _nba_route_counts().items()
+                    if key != "ASSISTS"
+                },
+            }),
+            "DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_MISSING",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "route_counts": _nba_route_counts(
+                    POINTS={
+                        "attempted": 1, "persisted": -1, "readback_verified": 0,
+                    }
+                ),
+            }),
+            "DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_INVALID",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "route_counts": _nba_route_counts(
+                    POINTS={
+                        "attempted": 1, "persisted": 0, "readback_verified": 0,
+                    }
+                ),
+            }),
+            "DAILY_SNAPSHOT_NBA_ROUTE_COUNTS_INCONSISTENT",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                key: value
+                for key, value in _valid_daily()["nba_forward_acquisition"].items()
+                if key != "canonical_readback"
+            }),
+            "DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_MISSING",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "canonical_readback": _nba_readback(can_execute=True),
+            }),
+            "DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_CAN_EXECUTE_INVARIANT_FAILED",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "canonical_readback": _nba_readback(
+                    status="MISMATCH",
+                    missing_count=1,
+                    missing_snapshot_ids=["snapshot-missing"],
+                    balanced=False,
+                ),
+            }),
+            "DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                "status": "COMPLETED",
+                "attempted": 7,
+                "persisted": 7,
+                "held": 0,
+                "route_counts": _nba_route_counts(**{
+                    route: {
+                        "attempted": 1, "persisted": 1, "readback_verified": 1,
+                    }
+                    for route in _NBA_DAILY_ROUTES
+                }),
+                "canonical_readback": _nba_readback(
+                    status="PASS",
+                    expected_rows=7,
+                    verified_rows=6,
+                    missing_count=1,
+                    missing_snapshot_ids=["snapshot-missing"],
+                    routes_persisted=7,
+                    routes_readback_verified=7,
+                    balanced=True,
+                ),
+                "blockers": [],
+                "can_execute": False,
+            }),
+            "DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                "status": "COMPLETED",
+                "attempted": 7,
+                "persisted": 7,
+                "held": 0,
+                "route_counts": _nba_route_counts(**{
+                    route: {
+                        "attempted": 1, "persisted": 1, "readback_verified": 0,
+                    }
+                    for route in _NBA_DAILY_ROUTES
+                }),
+                "canonical_readback": _nba_readback(
+                    status="PASS",
+                    expected_rows=7,
+                    verified_rows=7,
+                    routes_persisted=7,
+                    routes_readback_verified=7,
+                    all_seven_routes_persisted=True,
+                    balanced=True,
+                ),
+                "blockers": [],
+                "can_execute": False,
+            }),
+            "DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_INCONSISTENT",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                "status": "COMPLETED",
+                "attempted": 1,
+                "persisted": 1,
+                "held": 0,
+                "route_counts": _nba_route_counts(
+                    POINTS={
+                        "attempted": 1, "persisted": 1, "readback_verified": 1,
+                    }
+                ),
+                "canonical_readback": _nba_readback(
+                    status="PASS",
+                    expected_rows=1,
+                    verified_rows=1,
+                    duplicate_receipt_count=1,
+                    routes_persisted=1,
+                    routes_readback_verified=1,
+                    balanced=True,
+                ),
+                "blockers": [],
+                "can_execute": False,
+            }),
+            "DAILY_SNAPSHOT_NBA_CANONICAL_READBACK_NOT_BALANCED",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "slate_dates": ["2026-11-10"],
+            }),
+            "DAILY_SNAPSHOT_NBA_SLATE_DATES_INVALID",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "slate_counts": {
+                    "2026-11-10": {
+                        "attempted": 0, "persisted": 0, "readback_verified": 0,
+                    }
+                },
+            }),
+            "DAILY_SNAPSHOT_NBA_SLATE_COUNTS_INVALID",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={
+                **_valid_daily()["nba_forward_acquisition"],
+                "slate_counts": {
+                    "2026-11-10": {
+                        "attempted": 1, "persisted": 0, "readback_verified": 0,
+                    },
+                    "2026-11-11": {
+                        "attempted": 0, "persisted": 0, "readback_verified": 0,
+                    },
+                },
+            }),
+            "DAILY_SNAPSHOT_NBA_SLATE_COUNTS_INCONSISTENT",
         ),
     ],
 )

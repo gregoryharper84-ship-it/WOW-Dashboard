@@ -20,6 +20,10 @@ name: wow-v17-required-checks-deploy
 # wow-v17-render-production-deploy.yml stays in the tree, disabled, with its
 # journal code and fail-closed tests intact; nothing dispatches it. A governed
 # secret change dispatches this workflow with force_redeploy=true.
+#
+# A PR merged by the auto-merge lane has no push event, so its main CI is
+# dispatched and emits no workflow_run. The wake-deployer job in
+# wow-engine-verify dispatches this workflow for that case, without force.
 on:
   workflow_run:
     workflows: [wow-verify, wow-engine-verify]
