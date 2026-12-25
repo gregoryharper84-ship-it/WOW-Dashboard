@@ -562,6 +562,18 @@ def test_compact_acquisition_bounds_nba_readback_and_route_counts():
         "held": 5,
         "receipts": [],
         "blockers": ["NBA_DAILY_CANONICAL_READBACK_MISMATCH"],
+        "slate_dates": ["2026-11-22", "2026-11-23", "2026-11-24"],
+        "slate_counts": {
+            "2026-11-22": {
+                "attempted": 4, "persisted": 2, "readback_verified": 1, "extra": "drop",
+            },
+            "2026-11-23": {
+                "attempted": 4, "persisted": 2, "readback_verified": 1,
+            },
+            "2026-11-24": {
+                "attempted": 1, "persisted": 0, "readback_verified": 0,
+            },
+        },
         "route_counts": route_counts,
         "canonical_readback": {
             "status": "MISMATCH",
@@ -585,6 +597,11 @@ def test_compact_acquisition_bounds_nba_readback_and_route_counts():
         set(counts) == {"attempted", "persisted", "readback_verified"}
         for counts in compact["route_counts"].values()
     )
+    assert compact["slate_dates"] == ["2026-11-22", "2026-11-23"]
+    assert set(compact["slate_counts"]) == {"2026-11-22", "2026-11-23"}
+    assert compact["slate_counts"]["2026-11-22"] == {
+        "attempted": 4, "persisted": 2, "readback_verified": 1,
+    }
     readback = compact["canonical_readback"]
     assert readback["status"] == "MISMATCH"
     assert readback["missing_count"] == 100

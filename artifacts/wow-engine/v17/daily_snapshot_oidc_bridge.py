@@ -58,6 +58,13 @@ class InternalDailySnapshotRequest(BaseModel):
             "through Daily even when max_props is zero."
         ),
     )
+    include_nba_next_slate: bool = Field(
+        default=False,
+        description=(
+            "When include_nba is true, also seed the next local calendar-date "
+            "NBA slate inside the same bounded candidate budget and deadline."
+        ),
+    )
 
 
 def _authorize(authorization: str | None) -> str:

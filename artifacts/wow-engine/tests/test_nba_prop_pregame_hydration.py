@@ -11,7 +11,7 @@ Covers:
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -38,9 +38,38 @@ NOW = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
 EVENT_START_DT = NOW + timedelta(hours=6)
 EVENT_START = EVENT_START_DT.isoformat()
 SLATE_DATE_CHICAGO = EVENT_START_DT.astimezone(ZoneInfo("America/Chicago")).date().isoformat()
+NEXT_SLATE_DATE = (date.fromisoformat(SLATE_DATE_CHICAGO) + timedelta(days=1)).isoformat()
+NEXT_EVENT_START_DT = (
+    datetime.combine(
+        date.fromisoformat(NEXT_SLATE_DATE),
+        datetime.min.time(),
+        tzinfo=ZoneInfo("America/Chicago"),
+    )
+    + timedelta(hours=20)
+)
+NEXT_EVENT_START = NEXT_EVENT_START_DT.astimezone(timezone.utc).isoformat()
 GAME_ID = "0022600311"
+NEXT_GAME_ID = "0022600321"
 PLAYER_ID = "203999"
 PLAYER_NAME = "Nikola Jokic"
+
+
+def _active_roster(
+    names: tuple[str, ...], *, start_person_id: int = 203999
+) -> list[dict[str, Any]]:
+    return [
+        {"personId": str(start_person_id + idx), "name": name, "status": "ACTIVE"}
+        for idx, name in enumerate(names)
+    ]
+
+
+PRIMARY_ROSTER = _active_roster(("Nikola Jokic", "Jamal Murray", "Aaron Gordon"))
+NEXT_ROTATION_ROSTER = _active_roster(
+    tuple(f"Next Player {idx}" for idx in range(4)), start_person_id=204010
+)
+NEXT_TWO_PLAYER_ROSTER = _active_roster(
+    ("Next Player 0", "Next Player 1"), start_person_id=204020
+)
 
 FITTED_7_ROUTES = (
     "POINTS",
@@ -225,14 +254,16 @@ def _boxscore_payload(
     }
 
 
-def _gamelog_payload(*, games: int = 10, minutes_value: Any = "34:15") -> dict[str, Any]:
+def _gamelog_payload(
+    *, games: int = 10, minutes_value: Any = "34:15", player_id: Any = PLAYER_ID
+) -> dict[str, Any]:
     headers = ["Player_ID", "Game_ID", "GAME_DATE", "MATCHUP", "MIN", "PTS", "REB", "AST"]
     rows = []
     for idx in range(games):
         game_day = (EVENT_START_DT - timedelta(days=idx + 2)).date().isoformat()
         rows.append(
             [
-                int(PLAYER_ID),
+                int(player_id),
                 f"0022600{200 + idx:03d}",
                 game_day,
                 "DEN vs. OPP",
@@ -600,6 +631,50 @@ def test_unrelated_boxscore_failure_without_opponent_still_fails_closed():
     assert exc.value.code == "NBA_BOXSCORE_UNAVAILABLE"
 
 
+def _two_slate_http_get(
+    *,
+    primary_roster: list[dict[str, Any]] | None = None,
+    next_roster: list[dict[str, Any]] | None = None,
+    include_primary: bool = True,
+):
+    schedule = _schedule_payload()
+    next_game = {
+        "gameId": NEXT_GAME_ID,
+        "gameStatus": 1,
+        "gameDateTimeUTC": NEXT_EVENT_START,
+        "homeTeam": {"teamId": 1610612743, "teamCity": "Denver", "teamName": "Nuggets", "teamTricode": "DEN"},
+        "awayTeam": {"teamId": 1610612747, "teamCity": "Los Angeles", "teamName": "Lakers", "teamTricode": "LAL"},
+    }
+    games = schedule["leagueSchedule"]["gameDates"][0]["games"]
+    if include_primary:
+        games.append(next_game)
+    else:
+        games[:] = [next_game]
+    primary_box = _boxscore_payload()
+    if primary_roster is not None:
+        primary_box["game"]["homeTeam"]["players"] = primary_roster
+    next_box = _boxscore_payload()
+    next_box["game"]["gameId"] = NEXT_GAME_ID
+    next_box["game"]["gameTimeUTC"] = NEXT_EVENT_START
+    if next_roster is not None:
+        next_box["game"]["homeTeam"]["players"] = next_roster
+    base_get = _make_http_get(schedule=schedule, boxscore=primary_box)
+
+    def _http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        if f"boxscore_{NEXT_GAME_ID}.json" in url:
+            return _FakeResponse(next_box)
+        if "playergamelog" in url:
+            params = kwargs.get("params")
+            player_id = (
+                params.get("PlayerID", PLAYER_ID)
+                if isinstance(params, dict) else PLAYER_ID
+            )
+            return _FakeResponse(_gamelog_payload(player_id=player_id))
+        return base_get(url, **kwargs)
+
+    return _http_get
+
+
 def test_scheduled_internal_daily_acquires_all_seven_nba_routes(monkeypatch):
     from v17 import daily_snapshot_runtime as daily_runtime
     from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
@@ -629,11 +704,18 @@ def test_scheduled_internal_daily_acquires_all_seven_nba_routes(monkeypatch):
     assert calls[0]["include_nba"] is True
     assert calls[0]["include_nfl"] is False
     assert calls[0]["include_mlb"] is False
+    assert calls[0]["nba_next_slate_date"] is None
     assert calls[0]["max_candidates"] == daily_runtime.NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES
     assert callable(calls[0]["nba_should_stop"])
     assert calls[0]["nba_should_stop"]() is False
     acquisition_result = result["nba_forward_acquisition"]
     assert acquisition_result["status"] == "COMPLETED"
+    assert acquisition_result["slate_dates"] == [SLATE_DATE_CHICAGO]
+    assert acquisition_result["slate_counts"] == {
+        SLATE_DATE_CHICAGO: {
+            "attempted": 7, "persisted": 7, "readback_verified": 7,
+        }
+    }
     assert acquisition_result["persisted"] == 7
     assert acquisition_result["receipts_count"] == 7
     assert acquisition_result["receipts_inlined"] is False
@@ -651,6 +733,258 @@ def test_scheduled_internal_daily_acquires_all_seven_nba_routes(monkeypatch):
     assert result["rows"] == []
     assert result["can_execute"] is False
     assert acquisition_result["can_execute"] is False
+
+
+def test_scheduled_internal_daily_seeds_next_local_nba_slate_within_shared_budget(monkeypatch):
+    from v17 import daily_snapshot_runtime as daily_runtime
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+
+    roster = [
+        {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}
+        for idx, name in enumerate(("Nikola Jokic", "Jamal Murray", "Aaron Gordon"))
+    ]
+    db = _FakeDB()
+    calls = []
+    real_acquire = daily_runtime.acquire_daily_prop_snapshots
+
+    def acquire(**kwargs):
+        calls.append(kwargs)
+        return real_acquire(
+            http_get=_two_slate_http_get(primary_roster=roster), now=NOW, **kwargs
+        )
+
+    monkeypatch.setattr(daily_runtime, "acquire_daily_prop_snapshots", acquire)
+    monkeypatch.setattr(daily_runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(daily_runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(daily_runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    result = daily_runtime._run_daily_snapshot_impl(
+        InternalDailySnapshotRequest(
+            requested_slate_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago",
+            lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+            response_mode="COMPACT", include_nba=True,
+            include_nba_next_slate=True,
+        ),
+        db=db, market_api=object(), event_api=object(),
+    )
+    assert len(calls) == 1
+    assert calls[0]["include_nba"] is True
+    assert calls[0]["include_nfl"] is False
+    assert calls[0]["include_mlb"] is False
+    assert calls[0]["nba_next_slate_date"] == NEXT_SLATE_DATE
+    assert calls[0]["max_candidates"] == daily_runtime.NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES
+    assert callable(calls[0]["nba_should_stop"])
+    acquisition_result = result["nba_forward_acquisition"]
+    assert acquisition_result["status"] == "COMPLETED"
+    assert acquisition_result["slate_dates"] == [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE]
+    assert acquisition_result["slate_counts"] == {
+        SLATE_DATE_CHICAGO: {"attempted": 7, "persisted": 7, "readback_verified": 7},
+        NEXT_SLATE_DATE: {"attempted": 7, "persisted": 7, "readback_verified": 7},
+    }
+    assert acquisition_result["attempted"] == acquisition_result["persisted"] == 14
+    assert acquisition_result["route_counts"] == {
+        route: {"attempted": 2, "persisted": 2, "readback_verified": 2}
+        for route in FITTED_7_ROUTES
+    }
+    readback = acquisition_result["canonical_readback"]
+    assert readback["status"] == "PASS"
+    assert readback["expected_rows"] == readback["verified_rows"] == 14
+    assert readback["routes_persisted"] == readback["routes_readback_verified"] == 7
+    assert readback["all_seven_routes_persisted"] is True
+    assert readback["balanced"] is True
+    assert readback["can_execute"] is False
+    assert acquisition_result["can_execute"] is False
+    assert len(db.rows) == 14
+    assert result["prop_acquisition"] is None
+    assert result["rows"] == []
+    assert result["can_execute"] is False
+
+
+def test_daily_nba_acquisition_seeds_next_local_slate_within_shared_budget():
+    roster = [
+        {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}
+        for idx, name in enumerate(("Nikola Jokic", "Jamal Murray", "Aaron Gordon"))
+    ]
+    db = _FakeDB()
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        http_get=_two_slate_http_get(primary_roster=roster),
+        secondary_requested_date=NEXT_SLATE_DATE,
+    )
+    assert result["slate_dates"] == [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE]
+    assert result["slate_counts"] == {
+        SLATE_DATE_CHICAGO: {"attempted": 7, "persisted": 7, "readback_verified": 7},
+        NEXT_SLATE_DATE: {"attempted": 7, "persisted": 7, "readback_verified": 7},
+    }
+    assert result["primary_candidate_budget"] == 7
+    assert result["secondary_candidate_budget"] == 7
+    assert result["total_candidate_routes"] == 28
+    assert result["attempted"] == result["persisted"] == 14
+    assert result["held"] == 0
+    assert result["can_execute"] is False
+    readback = result["canonical_readback"]
+    assert readback["status"] == "PASS"
+    assert readback["expected_rows"] == readback["verified_rows"] == 14
+    assert readback["routes_persisted"] == readback["routes_readback_verified"] == 7
+    assert readback["all_seven_routes_persisted"] is True
+    assert readback["balanced"] is True
+    assert readback["can_execute"] is False
+    assert result["route_counts"] == {
+        route: {"attempted": 2, "persisted": 2, "readback_verified": 2}
+        for route in FITTED_7_ROUTES
+    }
+    current = [r for r in result["receipts"] if r["event_id"] == f"NBA:{GAME_ID}"]
+    next_slate = [r for r in result["receipts"] if r["event_id"] == f"NBA:{NEXT_GAME_ID}"]
+    assert len(current) == len(next_slate) == 7
+    assert {r["stat_type"] for r in current} == set(FITTED_7_ROUTES)
+    assert {r["stat_type"] for r in next_slate} == set(FITTED_7_ROUTES)
+    assert len(db.readback_queries) == 1
+    assert db.readback_queries[0][0] == "source_snapshot_id"
+    assert len(db.readback_queries[0][1]) == 14
+
+
+def test_daily_nba_next_slate_shares_one_deadline_guard():
+    urls: list[str] = []
+    base_get = _two_slate_http_get()
+
+    def http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        urls.append(url)
+        return base_get(url, **kwargs)
+
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=_FakeDB(),
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        http_get=http_get,
+        should_stop=lambda: True,
+        secondary_requested_date=NEXT_SLATE_DATE,
+    )
+    assert result["slate_dates"] == [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE]
+    assert result["attempted"] == result["persisted"] == 0
+    assert result["stopped_early"] is True
+    assert result["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    assert "NBA_DAILY_ACQUISITION_DEADLINE" in result["blockers"]
+    assert result["canonical_readback"]["status"] == "NO_PERSISTED_ROWS"
+    assert result["canonical_readback"]["balanced"] is True
+    assert len(urls) == 1
+    assert "scheduleLeagueV2.json" in urls[0]
+
+
+def test_daily_nba_next_slate_rotation_reaches_every_candidate():
+    seen_next_players: set[str] = set()
+    for hour in range(4):
+        db = _FakeDB()
+        result = acquisition._acquire_nba_daily_prop_snapshots(
+            db=db,
+            requested_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago",
+            max_candidates=14,
+            now=NOW - timedelta(hours=6) + timedelta(hours=hour),
+            http_get=_two_slate_http_get(
+                primary_roster=PRIMARY_ROSTER,
+                next_roster=NEXT_ROTATION_ROSTER,
+            ),
+            secondary_requested_date=NEXT_SLATE_DATE,
+        )
+        assert result["attempted"] == result["persisted"] == 14
+        assert result["secondary_candidate_budget"] == 7
+        assert result["canonical_readback"]["verified_rows"] == 14
+        assert result["canonical_readback"]["all_seven_routes_persisted"] is True
+        next_receipts = [
+            receipt
+            for receipt in result["receipts"]
+            if receipt["event_id"] == f"NBA:{NEXT_GAME_ID}"
+        ]
+        assert len(next_receipts) == 7
+        assert {receipt["stat_type"] for receipt in next_receipts} == set(FITTED_7_ROUTES)
+        seen_next_players |= {receipt["player"] for receipt in next_receipts}
+    assert seen_next_players == {f"Next Player {idx}" for idx in range(4)}
+
+
+def test_daily_nba_next_slate_stops_when_deadline_expires_after_primary():
+    checks = {"n": 0}
+
+    def should_stop() -> bool:
+        checks["n"] += 1
+        return checks["n"] > 9
+
+    db = _FakeDB()
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        http_get=_two_slate_http_get(
+            primary_roster=PRIMARY_ROSTER,
+            next_roster=NEXT_ROTATION_ROSTER,
+        ),
+        should_stop=should_stop,
+        secondary_requested_date=NEXT_SLATE_DATE,
+    )
+    assert result["attempted"] == result["persisted"] == 7
+    assert result["stopped_early"] is True
+    assert result["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    assert "NBA_DAILY_ACQUISITION_DEADLINE" in result["blockers"]
+    assert {receipt["event_id"] for receipt in result["receipts"]} == {f"NBA:{GAME_ID}"}
+    assert {receipt["stat_type"] for receipt in result["receipts"]} == set(FITTED_7_ROUTES)
+    assert result["slate_counts"] == {
+        SLATE_DATE_CHICAGO: {"attempted": 7, "persisted": 7, "readback_verified": 7},
+        NEXT_SLATE_DATE: {"attempted": 0, "persisted": 0, "readback_verified": 0},
+    }
+    assert result["canonical_readback"]["status"] == "PASS"
+    assert result["canonical_readback"]["expected_rows"] == 7
+    assert result["canonical_readback"]["verified_rows"] == 7
+    assert result["canonical_readback"]["all_seven_routes_persisted"] is True
+    assert len(db.rows) == 7
+
+
+def test_daily_nba_next_slate_uses_unused_primary_budget():
+    db = _FakeDB()
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        http_get=_two_slate_http_get(
+            next_roster=NEXT_TWO_PLAYER_ROSTER,
+            include_primary=False,
+        ),
+        secondary_requested_date=NEXT_SLATE_DATE,
+    )
+    assert result["slate_dates"] == [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE]
+    assert result["primary_candidate_budget"] == 7
+    assert result["secondary_candidate_budget"] == 14
+    assert result["total_candidate_routes"] == 14
+    assert result["attempted"] == result["persisted"] == 14
+    assert {receipt["event_id"] for receipt in result["receipts"]} == {
+        f"NBA:{NEXT_GAME_ID}"
+    }
+    assert {receipt["player"] for receipt in result["receipts"]} == {
+        "Next Player 0", "Next Player 1",
+    }
+    assert result["slate_counts"] == {
+        SLATE_DATE_CHICAGO: {"attempted": 0, "persisted": 0, "readback_verified": 0},
+        NEXT_SLATE_DATE: {"attempted": 14, "persisted": 14, "readback_verified": 14},
+    }
+    assert result["route_counts"] == {
+        route: {"attempted": 2, "persisted": 2, "readback_verified": 2}
+        for route in FITTED_7_ROUTES
+    }
+    readback = result["canonical_readback"]
+    assert readback["status"] == "PASS"
+    assert readback["expected_rows"] == readback["verified_rows"] == 14
+    assert readback["all_seven_routes_persisted"] is True
+    assert readback["balanced"] is True
+    assert readback["can_execute"] is False
+    assert len(db.rows) == 14
 
 
 def test_daily_nba_acquisition_stops_at_deadline_guard():
@@ -1039,6 +1373,37 @@ def test_daily_nba_only_acquisition_propagates_and_compacts_deadline_stop(monkey
     assert compact["can_execute"] is False
 
 
+def test_daily_nba_only_acquisition_forwards_next_slate_date(monkeypatch):
+    captured = {}
+
+    def fake_nba(**kwargs):
+        captured.update(kwargs)
+        return {
+            "status": "DATA_UNOBTAINABLE",
+            "attempted": 0,
+            "receipts": [],
+            "blockers": ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"],
+            "slate_dates": [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE],
+            "can_execute": False,
+        }
+
+    monkeypatch.setattr(acquisition, "_acquire_nba_daily_prop_snapshots", fake_nba)
+    result = acquisition.acquire_daily_prop_snapshots(
+        db=object(),
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        include_nba=True,
+        include_mlb=False,
+        nba_next_slate_date=NEXT_SLATE_DATE,
+    )
+    assert captured["secondary_requested_date"] == NEXT_SLATE_DATE
+    assert captured["max_candidates"] == 14
+    assert result["slate_dates"] == [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE]
+    assert result["can_execute"] is False
+
+
 def test_daily_nba_rotation_covers_a_slate_larger_than_the_budget():
     roster = [
         {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}
@@ -1154,7 +1519,13 @@ def test_daily_nba_helper_blocks_before_http_without_rights(monkeypatch):
     result = acquisition._acquire_nba_daily_prop_snapshots(
         db=db, requested_date=SLATE_DATE_CHICAGO, requested_timezone="America/Chicago",
         max_candidates=7, now=NOW, http_get=record_http,
+        secondary_requested_date=NEXT_SLATE_DATE,
     )
+    assert result["slate_dates"] == [SLATE_DATE_CHICAGO, NEXT_SLATE_DATE]
+    assert result["slate_counts"] == {
+        SLATE_DATE_CHICAGO: {"attempted": 0, "persisted": 0, "readback_verified": 0},
+        NEXT_SLATE_DATE: {"attempted": 0, "persisted": 0, "readback_verified": 0},
+    }
     assert result["blockers"] == ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"]
     assert result["attempted"] == result["persisted"] == 0
     assert result["receipts"] == []

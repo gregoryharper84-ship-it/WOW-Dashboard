@@ -443,6 +443,36 @@ def _nba_daily_canonical_readback(
     )
 
 
+def _nba_slate_counts(
+    receipts: list[dict[str, Any]],
+    requested_dates: list[str],
+    zone: Any,
+    missing_snapshot_ids: set[str],
+) -> dict[str, dict[str, int]]:
+    """Derive per-slate attempted/persisted/readback counts from receipts."""
+    slate_counts: dict[str, dict[str, int]] = {
+        slate_date: {"attempted": 0, "persisted": 0, "readback_verified": 0}
+        for slate_date in requested_dates
+    }
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("sport") != "NBA":
+            continue
+        event_start = _aware(receipt.get("event_start_time"))
+        if event_start is None:
+            continue
+        slate_date = event_start.astimezone(zone).date().isoformat()
+        counts = slate_counts.get(slate_date)
+        if counts is None:
+            continue
+        counts["attempted"] += 1
+        snapshot_id = str(receipt.get("source_snapshot_id") or "").strip()
+        if receipt.get("write_status") == "SNAPSHOT_WRITE_SUCCEEDED" and snapshot_id:
+            counts["persisted"] += 1
+            if snapshot_id not in missing_snapshot_ids:
+                counts["readback_verified"] += 1
+    return slate_counts
+
+
 def _acquire_nba_daily_prop_snapshots(
     *,
     db: Any,
@@ -452,8 +482,13 @@ def _acquire_nba_daily_prop_snapshots(
     now: datetime | None = None,
     http_get: Any = httpx.get,
     should_stop: Callable[[], bool] | None = None,
+    secondary_requested_date: str | None = None,
 ) -> dict[str, Any]:
-    """Persist a bounded set of official NBA pregame discovery snapshots for the 7 fitted routes."""
+    """Persist bounded official NBA pregame snapshots for the 7 fitted routes.
+
+    An optional secondary local date (the next slate) shares the same candidate
+    budget, deadline callback, schedule fetch and canonical readback proof.
+    """
     from v17.nba_prop_auto_hydration import (
         CDN_HEADERS,
         FEATURE_SCHEMA_VERSION,
@@ -476,6 +511,9 @@ def _acquire_nba_daily_prop_snapshots(
 
     nba_stat_types = NBA_DAILY_STAT_TYPES
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    requested_dates = [requested_date]
+    if secondary_requested_date and secondary_requested_date not in requested_dates:
+        requested_dates.append(secondary_requested_date)
     result: dict[str, Any] = {
         "status": "COMPLETED",
         "attempted": 0,
@@ -491,6 +529,15 @@ def _acquire_nba_daily_prop_snapshots(
         "line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
         "stat_types": list(nba_stat_types),
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "slate_dates": list(requested_dates),
+        "slate_counts": {
+            slate_date: {
+                "attempted": 0,
+                "persisted": 0,
+                "readback_verified": 0,
+            }
+            for slate_date in requested_dates
+        },
         "can_execute": False,
     }
     result["route_counts"] = _nba_daily_route_counts([], nba_stat_types)
@@ -509,7 +556,8 @@ def _acquire_nba_daily_prop_snapshots(
         return result
     try:
         zone = ZoneInfo(requested_timezone)
-        date.fromisoformat(requested_date)
+        for slate_date in requested_dates:
+            date.fromisoformat(slate_date)
     except Exception:
         return result
 
@@ -553,7 +601,10 @@ def _acquire_nba_daily_prop_snapshots(
 
     league = schedule_payload.get("leagueSchedule")
     game_dates = league.get("gameDates") if isinstance(league, dict) else []
-    candidates: list[dict[str, Any]] = []
+    requested_date_set = set(requested_dates)
+    candidates_by_date: dict[str, list[dict[str, Any]]] = {
+        slate_date: [] for slate_date in requested_dates
+    }
     discovery_stopped = False
     for block in game_dates or []:
         if not isinstance(block, dict):
@@ -567,11 +618,10 @@ def _acquire_nba_daily_prop_snapshots(
             if int(game.get("gameStatus") or 0) != 1:
                 continue
             event_start = _aware(game.get("gameDateTimeUTC") or game.get("gameDateUTC"))
-            if (
-                event_start is None
-                or event_start <= now
-                or event_start.astimezone(zone).date().isoformat() != requested_date
-            ):
+            if event_start is None or event_start <= now:
+                continue
+            local_date = event_start.astimezone(zone).date().isoformat()
+            if local_date not in requested_date_set:
                 continue
             game_id = game.get("gameId")
             if type(game_id) is not str or not re.fullmatch(r"[0-9]{10}", game_id):
@@ -613,7 +663,7 @@ def _acquire_nba_daily_prop_snapshots(
                     )
                     if not player:
                         continue
-                    candidates.append(
+                    candidates_by_date[local_date].append(
                         {
                             "event_id": f"NBA:{game_id}",
                             "event_start_time": event_start.isoformat(),
@@ -624,22 +674,59 @@ def _acquire_nba_daily_prop_snapshots(
         if discovery_stopped:
             break
 
-    route_rotation = int(now.timestamp() // 3600) % len(nba_stat_types)
+    hour_index = int(now.timestamp() // 3600)
+    route_rotation = hour_index % len(nba_stat_types)
     rotated_stat_types = nba_stat_types[route_rotation:] + nba_stat_types[:route_rotation]
-    pairs = [
-        (candidate, stat_type)
-        for candidate in candidates
-        for stat_type in rotated_stat_types
-        if stat_type in NBA_SUPPORTED_STATS
-    ]
-    # A deterministic hourly offset advances a slate larger than the budget across
-    # successive scheduled passes without mutable state, as NFL discovery does.
-    rotation_offset = 0
-    if pairs and len(pairs) > max_candidates:
-        rotation_offset = (int(now.timestamp() // 3600) * max_candidates) % len(pairs)
-    result["candidate_rotation_offset"] = rotation_offset
-    result["total_candidate_routes"] = len(pairs)
-    for candidate, stat_type in (pairs[rotation_offset:] + pairs[:rotation_offset])[:max_candidates]:
+
+    def _route_pairs(slate_date: str) -> list[tuple[dict[str, Any], str]]:
+        return [
+            (candidate, stat_type)
+            for candidate in candidates_by_date.get(slate_date, [])
+            for stat_type in rotated_stat_types
+            if stat_type in NBA_SUPPORTED_STATS
+        ]
+
+    def _rotated_pairs(
+        pairs: list[tuple[dict[str, Any], str]], limit: int
+    ) -> tuple[int, list[tuple[dict[str, Any], str]]]:
+        # A deterministic hourly offset advances a slate larger than its budget
+        # across successive scheduled passes without mutable state, as NFL
+        # discovery does.
+        offset = 0
+        if pairs and len(pairs) > limit:
+            offset = (hour_index * limit) % len(pairs)
+        return offset, pairs[offset:] + pairs[:offset]
+
+    primary_pairs = _route_pairs(requested_dates[0])
+    if len(requested_dates) == 1:
+        rotation_offset, rotated = _rotated_pairs(primary_pairs, max_candidates)
+        selected_pairs = rotated[:max_candidates]
+        result["candidate_rotation_offset"] = rotation_offset
+        result["total_candidate_routes"] = len(primary_pairs)
+    else:
+        # Reserve about half the shared budget for the next local slate so a
+        # larger current slate cannot consume every candidate. Unused primary
+        # budget flows to the next slate; the total remains max_candidates.
+        primary_budget = max(1, max_candidates - max_candidates // 2)
+        rotation_offset, rotated_primary = _rotated_pairs(primary_pairs, primary_budget)
+        primary_selected = rotated_primary[:primary_budget]
+        secondary_pairs = _route_pairs(requested_dates[1])
+        secondary_budget = max_candidates - len(primary_selected)
+        secondary_offset = 0
+        rotated_secondary: list[tuple[dict[str, Any], str]] = []
+        if secondary_budget > 0:
+            # Rotate by the actual secondary slot count so successive passes
+            # advance across every next-slate candidate, not just every other one.
+            secondary_offset, rotated_secondary = _rotated_pairs(
+                secondary_pairs, secondary_budget
+            )
+        selected_pairs = (primary_selected + rotated_secondary)[:max_candidates]
+        result["candidate_rotation_offset"] = rotation_offset
+        result["secondary_candidate_rotation_offset"] = secondary_offset
+        result["primary_candidate_budget"] = primary_budget
+        result["secondary_candidate_budget"] = secondary_budget
+        result["total_candidate_routes"] = len(primary_pairs) + len(secondary_pairs)
+    for candidate, stat_type in selected_pairs:
         if deadline_stop():
             break
         result["attempted"] += 1
@@ -751,6 +838,12 @@ def _acquire_nba_daily_prop_snapshots(
     )
     result["canonical_readback"] = readback
     result["route_counts"] = route_counts
+    missing_snapshot_ids = set(readback.get("missing_snapshot_ids") or [])
+    # zone is guaranteed non-None here: an invalid timezone returned early.
+    assert zone is not None
+    result["slate_counts"] = _nba_slate_counts(
+        result["receipts"], requested_dates, zone, missing_snapshot_ids
+    )
     if readback_blocker:
         result["blockers"].append(readback_blocker)
     result["blockers"] = list(dict.fromkeys(result["blockers"]))
@@ -779,6 +872,7 @@ def acquire_daily_prop_snapshots(
     refresh_targets: list[dict[str, Any]] | None = None,
     nfl_rotation: int | None = None,
     nba_should_stop: Callable[[], bool] | None = None,
+    nba_next_slate_date: str | None = None,
 ) -> dict[str, Any]:
     """Acquire official future NFL, NBA, and MLB evidence with one bounded candidate budget.
 
@@ -871,6 +965,7 @@ def acquire_daily_prop_snapshots(
             now=now,
             http_get=http_get,
             should_stop=nba_should_stop,
+            secondary_requested_date=nba_next_slate_date,
         )
         nba_attempted = int(nba_result.get("attempted") or 0)
 
@@ -965,6 +1060,8 @@ def acquire_daily_prop_snapshots(
     if nba_result is not None:
         combined["route_counts"] = nba_result.get("route_counts")
         combined["canonical_readback"] = nba_result.get("canonical_readback")
+        combined["slate_dates"] = nba_result.get("slate_dates")
+        combined["slate_counts"] = nba_result.get("slate_counts")
     stopped_sources = [source for source in sources if source.get("stopped_early")]
     if stopped_sources:
         combined["stopped_early"] = True

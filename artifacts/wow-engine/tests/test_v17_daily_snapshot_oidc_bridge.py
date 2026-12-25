@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
@@ -40,6 +42,7 @@ def test_internal_contract_covers_full_mlb_slate_without_widening_public_contrac
     )
     assert internal.max_team_events == 24
     assert internal.include_nba is False
+    assert internal.include_nba_next_slate is False
     assert bridge.INTERNAL_MAX_TEAM_EVENTS == 32
     opted_in = bridge.InternalDailySnapshotRequest(
         requested_slate_date="2026-09-15",
@@ -47,8 +50,10 @@ def test_internal_contract_covers_full_mlb_slate_without_widening_public_contrac
         lanes=["MONEYLINE"],
         max_props=0,
         include_nba=True,
+        include_nba_next_slate=True,
     )
     assert opted_in.include_nba is True
+    assert opted_in.include_nba_next_slate is True
 
     with pytest.raises(ValidationError):
         bridge.InternalDailySnapshotRequest(
@@ -111,6 +116,7 @@ def test_installed_bridge_endpoint_runs_scheduled_nba_forward_evidence_opt_in(mo
         max_team_events=0,
         response_mode="COMPACT",
         include_nba=True,
+        include_nba_next_slate=True,
     )
     result = _route(app).endpoint(req, authorization="Bearer oidc-token")
 
@@ -118,6 +124,9 @@ def test_installed_bridge_endpoint_runs_scheduled_nba_forward_evidence_opt_in(mo
     assert calls[0]["include_nba"] is True
     assert calls[0]["include_nfl"] is False
     assert calls[0]["include_mlb"] is False
+    assert calls[0]["nba_next_slate_date"] == (
+        date.fromisoformat(fixtures.SLATE) + timedelta(days=1)
+    ).isoformat()
     assert calls[0]["max_candidates"] == daily_runtime.NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES
     assert result["nba_forward_acquisition"]["attempted"] == 7
     assert result["nba_forward_acquisition"]["can_execute"] is False

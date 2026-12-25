@@ -54,6 +54,7 @@ MAX_COMPACT_BLOCKER_CHARS = 100
 MAX_COMPACT_IDENTITY_ITEMS = 50
 MAX_COMPACT_AUDIT_ITEMS = 4
 MAX_COMPACT_NBA_ROUTES = 7
+MAX_COMPACT_NBA_SLATES = 2
 _COMPACT_NBA_ROUTE_COUNT_FIELDS = ("attempted", "persisted", "readback_verified")
 _COMPACT_NBA_READBACK_FIELDS = (
     "status",
@@ -285,12 +286,11 @@ def _compact_nba_readback(readback: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
-def _compact_nba_route_counts(
-    route_counts: dict[str, Any],
+def _compact_nba_count_map(
+    count_map: dict[str, Any], limit: int,
 ) -> dict[str, dict[str, int]]:
-    """Keep at most seven bounded per-route NBA counts."""
     compact: dict[str, dict[str, int]] = {}
-    for route, counts in list(route_counts.items())[:MAX_COMPACT_NBA_ROUTES]:
+    for key, counts in list(count_map.items())[:limit]:
         if not isinstance(counts, dict):
             continue
         entry: dict[str, int] = {}
@@ -299,8 +299,15 @@ def _compact_nba_route_counts(
             if type(value) is int and value >= 0:
                 entry[field] = value
         if entry:
-            compact[str(route)] = entry
+            compact[str(key)] = entry
     return compact
+
+
+def _compact_nba_route_counts(
+    route_counts: dict[str, Any],
+) -> dict[str, dict[str, int]]:
+    """Keep at most seven bounded per-route NBA counts."""
+    return _compact_nba_count_map(route_counts, MAX_COMPACT_NBA_ROUTES)
 
 
 def compact_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
@@ -312,6 +319,16 @@ def compact_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
     route_counts = acquisition.get("route_counts")
     if isinstance(route_counts, dict):
         compact["route_counts"] = _compact_nba_route_counts(route_counts)
+    slate_dates = acquisition.get("slate_dates")
+    if isinstance(slate_dates, (list, tuple)):
+        compact["slate_dates"] = [
+            str(slate_date) for slate_date in slate_dates[:MAX_COMPACT_NBA_SLATES]
+        ]
+    slate_counts = acquisition.get("slate_counts")
+    if isinstance(slate_counts, dict):
+        compact["slate_counts"] = _compact_nba_count_map(
+            slate_counts, MAX_COMPACT_NBA_SLATES
+        )
     receipts = acquisition.get("receipts")
     compact["receipts_count"] = len(receipts) if isinstance(receipts, list) else 0
     compact["receipts_inlined"] = False

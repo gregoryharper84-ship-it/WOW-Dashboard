@@ -1352,11 +1352,12 @@ def _guard_moneyline_result(result: dict[str, Any]) -> tuple[dict[str, Any], str
 
 
 # Bounded scheduled Daily NBA forward-evidence pass: seven exact scalar/composite
-# routes x two candidate players per call. The existing acquisition helper's
-# deterministic hourly rotation advances across a larger slate. The wall-clock
-# guard checks the deadline between discovery and hydration requests so a slow
-# NBA source truncates the pass instead of running toward the scheduled Daily
-# client's 240 s POST timeout.
+# routes x two candidate players per call, optionally split across the current
+# and next local slate within the same total candidate budget. The existing
+# acquisition helper's deterministic hourly rotation advances across a larger
+# slate. The wall-clock guard checks the deadline between discovery and
+# hydration requests so a slow NBA source truncates the pass instead of running
+# toward the scheduled Daily client's 240 s POST timeout.
 NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES = 14
 NBA_FORWARD_EVIDENCE_DAILY_MAX_SECONDS = 45.0
 
@@ -1367,13 +1368,21 @@ def _acquire_nba_daily_forward_evidence(
     """Seed bounded NBA snapshots through the existing Daily acquisition path.
 
     Called only when the Daily request opts in. It seeds all seven fitted
-    routes without scoring Daily rows or adding a second producer or scheduler;
-    source-rights and pregame gates stay inside the existing acquisition helper.
+    routes, optionally across the next local slate, within one shared candidate
+    budget and deadline without scoring Daily rows or adding a second producer
+    or scheduler; source-rights and pregame gates stay inside the existing
+    acquisition helper.
     """
     deadline = time.monotonic() + NBA_FORWARD_EVIDENCE_DAILY_MAX_SECONDS
 
     def past_deadline() -> bool:
         return time.monotonic() >= deadline
+
+    next_slate_date = None
+    if bool(getattr(req, "include_nba_next_slate", False)):
+        next_slate_date = (
+            date.fromisoformat(req.requested_slate_date) + timedelta(days=1)
+        ).isoformat()
 
     acquisition = acquire_daily_prop_snapshots(
         db=db,
@@ -1384,6 +1393,7 @@ def _acquire_nba_daily_forward_evidence(
         include_nba=True,
         include_mlb=False,
         nba_should_stop=past_deadline,
+        nba_next_slate_date=next_slate_date,
     )
     if acquisition.get("can_execute") is not False:
         raise RuntimeError("NBA_FORWARD_EVIDENCE_CAN_EXECUTE_INVARIANT_FAILED")
