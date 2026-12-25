@@ -188,7 +188,7 @@ class NBAPregameSourceTrace:
         )
 
 
-def require_nba_pregame_snapshot_rights(traces: list[NBAPregameSourceTrace]) -> None:
+def validate_nba_pregame_snapshot_trace(traces: list[NBAPregameSourceTrace]) -> None:
     """Validate the server-observed source trace and pregame phase, not a permit registry."""
     if len(traces) != 1 or not isinstance(traces[0], NBAPregameSourceTrace):
         raise NBAPropHydrationError(
@@ -204,6 +204,11 @@ def require_nba_pregame_snapshot_rights(traces: list[NBAPregameSourceTrace]) -> 
                 "NBA pregame snapshot source URL is outside the fixed source adapter",
                 detail={"purpose": purpose},
             )
+
+
+def require_nba_pregame_snapshot_rights(traces: list[NBAPregameSourceTrace]) -> None:
+    """Deprecated compatibility alias for source-trace validation."""
+    validate_nba_pregame_snapshot_trace(traces)
 
 
 def _wire_url(url: str, params: Optional[Mapping[str, Any]] = None) -> str:
