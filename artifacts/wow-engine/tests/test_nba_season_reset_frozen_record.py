@@ -91,7 +91,8 @@ def _fitted_db():
     fit = pipeline.fit_and_persist("NBA", client=db, provenance_complete=True)
     version = fit["model_artifact_version"]
     assert version.startswith(frozen.VERSION_PREFIX)
-    assert producer.persist_candidate_corpus_binding(db, version)["status"] == "BINDING_PERSISTED"
+    assert fit["candidate_corpus_binding"]["status"] == "BINDING_PERSISTED", fit
+    assert producer.persist_candidate_corpus_binding(db, version)["status"] == "BINDING_ALREADY_PERSISTED"
     out = _DB(db.tables)
     out.tables[challenger.TABLE] = []
     out.tables[frozen.BOUND_TABLE] = []
