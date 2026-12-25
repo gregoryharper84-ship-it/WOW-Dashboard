@@ -58,6 +58,7 @@ import prop_model_adapters
 import prop_model_adapters_pitching_outs
 import prop_model_adapters_pitch_composition
 import prop_model_adapters_plate_appearances
+from v17.interactive_latency_telemetry import stage_timer
 
 # Production adapter registration is code-controlled: these are the only
 # WOW_PROP_FITTED_MODEL_V1 model-family/calibrator adapters this process
@@ -73,6 +74,8 @@ prop_calibration_adapters.register()
 PROP_FEATURE_SCHEMA_VERSION = "PROP_FEATURES_V1"
 
 _SCORE_STAGE_LOG = logging.getLogger("wow.v17.prop_score.stage")
+# Only non-nested stages are mapped so request-level sums never double count.
+_INTERACTIVE_STAGE_FOR_SCORE_STAGE = {"prediction_persistence": "persistence"}
 
 
 @contextmanager
@@ -80,7 +83,10 @@ def _score_stage_timer(stage: str, *, sport: str, stat_type: str, direction: str
     """Time one scorer stage without logging player/market payloads or changing errors."""
     started = perf_counter()
     try:
-        yield
+        # Observability-only forward into the request-level interactive record;
+        # no-op outside an instrumented request and never alters exceptions.
+        with stage_timer(_INTERACTIVE_STAGE_FOR_SCORE_STAGE.get(stage, "")):
+            yield
     except Exception:
         _SCORE_STAGE_LOG.warning(
             "WOW_V17_PROP_SCORE_STAGE sport=%s stat_type=%s direction=%s stage=%s status=FAILED stage_ms=%.3f can_execute=false",
