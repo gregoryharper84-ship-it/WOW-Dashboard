@@ -394,7 +394,7 @@ def run_exact_route_settlement(
         outcome = result.get("outcome") if isinstance(result.get("outcome"), dict) else None
         if outcome is not None:
             if key in NBA_SUPPORTED and not nba_final_boxscore_outcome_allowed(snapshot, outcome):
-                result = nba_final_boxscore_rights_hold()
+                result = nba_final_boxscore_source_hold()
             else:
                 settlement._persist_outcome(db, outcome)
         results.append({
