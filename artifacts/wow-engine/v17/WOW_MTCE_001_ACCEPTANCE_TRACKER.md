@@ -113,7 +113,7 @@ CONSOLE_REPUBLISH_PARENT_PUBLISH_APP
 
 ## NBA source-gate correction
 
-`NBA_OFFICIAL_SOURCE_RIGHTS_MISSING` is not a required NBA acquisition prerequisite and is removed from the active blocker list. The pregame adapter now attempts the fixed, purpose-scoped NBA endpoints without a permit-registry check; it still validates exact URL/host/query, disables redirects, and validates provider HTTP status, game identity, pregame phase, player availability, timestamps, and persisted source trace. A provider `403` is reported as `NBA_SCHEDULE_UNAVAILABLE` (or the corresponding boxscore/gamelog provider failure), not a rights blocker. No authentic book line, model calibration, or certification is inferred.
+`NBA_OFFICIAL_SOURCE_RIGHTS_MISSING` is not a required NBA acquisition prerequisite and is removed from the active blocker list. The pregame adapter now attempts the fixed, purpose-scoped NBA endpoints without a permit-registry check; it still validates exact URL/host/query, disables redirects, and validates provider HTTP status, game identity, pregame phase, player availability, timestamps, and persisted source trace. A provider `403` is reported as `NBA_SCHEDULE_UNAVAILABLE` (or the corresponding boxscore/gamelog provider failure), not a rights blocker. The known NBA CDN `403` remains a genuine provider-availability issue; this correction does not claim that endpoint is healthy or that an ESPN scoreboard is an official boxscore/roster. No authentic book line, model calibration, or certification is inferred.
 
 ## States separation
 
