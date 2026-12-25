@@ -43,7 +43,6 @@ from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
 from prop_auto_hydration import PITCHER_STRIKEOUT_MIN_REQUIRED_STARTS, PropAutoHydrationError
 from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provisional_participation
 from v17.nba_prop_auto_hydration import (
-    NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
     NBAPropHydrationError,
     NBAPregameSourceTrace,
     require_nba_pregame_snapshot_rights,
@@ -648,7 +647,6 @@ def _auto_hydration_hold(code: str) -> bool:
     return code in {
         "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
         "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
-        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
         "MLB_STARTER_STATUS_UNRESOLVED",
     }
 
