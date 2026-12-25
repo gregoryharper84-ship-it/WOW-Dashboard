@@ -505,7 +505,6 @@ def _acquire_nba_daily_prop_snapshots(
         _require_pregame_boxscore_game,
         _team_full_name,
         require_nba_pregame_snapshot_rights,
-        nba_prop_pregame_sources_ready,
     )
 
     nba_stat_types = NBA_DAILY_STAT_TYPES
@@ -887,9 +886,8 @@ def acquire_daily_prop_snapshots(
             "receipts": [], "blockers": [], "can_execute": False,
         }
 
-    from v17.nba_prop_auto_hydration import nba_prop_pregame_sources_ready
 
-    nba_budget_eligible = include_nba and nba_prop_pregame_sources_ready()
+    nba_budget_eligible = include_nba
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     budget = max(1, int(max_candidates))
     nfl_pages: list[dict[str, Any]] = []
