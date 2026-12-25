@@ -42,6 +42,11 @@ class _Query:
     def eq(self, *_args, **_kwargs):
         return self
 
+    def in_(self, field, values):
+        allowed = {str(value) for value in values}
+        self._rows = [row for row in self._rows if str(row.get(field)) in allowed]
+        return self
+
     def gte(self, *_args, **_kwargs): return self
     def lt(self, *_args, **_kwargs): return self
     def order(self, *_args, **_kwargs):
@@ -57,6 +62,18 @@ class _Query:
 
     def upsert(self, payload, *_args, **_kwargs):
         incoming = payload if isinstance(payload, list) else [payload]
+        if incoming and all(
+            isinstance(row, dict) and row.get("source_snapshot_id") for row in incoming
+        ):
+            keyed = {
+                row.get("source_snapshot_id"): row
+                for row in self._rows
+                if row.get("source_snapshot_id")
+            }
+            for row in incoming:
+                keyed[row["source_snapshot_id"]] = dict(row)
+            self._rows[:] = list(keyed.values())
+            return self
         keyed = {(row.get("run_id"), row.get("row_index")): row for row in self._rows}
         for row in incoming:
             keyed[(row.get("run_id"), row.get("row_index"))] = dict(row)

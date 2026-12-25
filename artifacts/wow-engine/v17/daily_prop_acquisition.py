@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import re
 from statistics import median
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -43,6 +43,16 @@ STAT_TYPES = (
 )
 SOURCE_TYPE = "AUTONOMOUS_DISCOVERY"
 PLATFORM = "MLB_STATS_API_OFFICIAL_V1"
+NBA_DAILY_STAT_TYPES = (
+    "POINTS",
+    "REBOUNDS",
+    "ASSISTS",
+    "PRA",
+    "POINTS_REBOUNDS",
+    "POINTS_ASSISTS",
+    "REBOUNDS_ASSISTS",
+)
+NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE = 50
 
 
 def _aware(value: Any) -> datetime | None:
@@ -264,6 +274,205 @@ def _acquire_mlb_daily_prop_snapshots(
     return result
 
 
+def _nba_daily_route_counts(
+    receipts: list[dict[str, Any]],
+    stat_types: tuple[str, ...],
+    *,
+    verified_ids_by_route: dict[str, set[str]] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Count attempted/written rows per route and verified canonical IDs."""
+    counts = {
+        stat_type: {"attempted": 0, "persisted": 0, "readback_verified": 0}
+        for stat_type in stat_types
+    }
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("sport") != "NBA":
+            continue
+        stat_type = str(receipt.get("stat_type") or "").strip()
+        if stat_type not in counts:
+            continue
+        counts[stat_type]["attempted"] += 1
+        snapshot_id = str(receipt.get("source_snapshot_id") or "").strip()
+        if receipt.get("write_status") == "SNAPSHOT_WRITE_SUCCEEDED" and snapshot_id:
+            counts[stat_type]["persisted"] += 1
+    for stat_type, snapshot_ids in (verified_ids_by_route or {}).items():
+        if stat_type in counts:
+            counts[stat_type]["readback_verified"] = len(snapshot_ids)
+    return counts
+
+
+def _nba_daily_readback_summary(
+    *,
+    stat_types: tuple[str, ...],
+    route_counts: dict[str, dict[str, int]],
+    status: str,
+    expected_ids: list[str],
+    verified_ids: set[str],
+    duplicate_receipt_count: int = 0,
+) -> dict[str, Any]:
+    """Build the bounded canonical readback proof for one NBA pass."""
+    missing_ids = sorted(set(expected_ids) - verified_ids)
+    routes_persisted = sum(
+        1 for counts in route_counts.values() if counts["persisted"] > 0
+    )
+    routes_readback_verified = sum(
+        1
+        for counts in route_counts.values()
+        if counts["persisted"] > 0
+        and counts["readback_verified"] == counts["persisted"]
+    )
+    balanced = status in {"PASS", "NO_PERSISTED_ROWS"} and duplicate_receipt_count == 0
+    return {
+        "status": status,
+        "scope": "RECEIPT_SNAPSHOT_IDS_ONLY",
+        "expected_rows": len(expected_ids),
+        "verified_rows": len(set(expected_ids) & verified_ids),
+        "duplicate_receipt_count": duplicate_receipt_count,
+        "missing_count": len(missing_ids),
+        "missing_snapshot_ids": missing_ids,
+        "routes_expected": len(stat_types),
+        "routes_persisted": routes_persisted,
+        "routes_readback_verified": routes_readback_verified,
+        "all_seven_routes_persisted": bool(
+            balanced
+            and len(stat_types) == 7
+            and routes_persisted == len(stat_types)
+            and routes_readback_verified == len(stat_types)
+        ),
+        "balanced": balanced,
+        "can_execute": False,
+    }
+
+
+def _nba_daily_canonical_readback(
+    db: Any,
+    receipts: list[dict[str, Any]],
+    stat_types: tuple[str, ...],
+) -> tuple[dict[str, Any], dict[str, dict[str, int]], str | None]:
+    """Read back this pass's written receipt IDs in bounded chunks."""
+    expected_route_by_id: dict[str, str] = {}
+    persisted_receipt_count = 0
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("sport") != "NBA":
+            continue
+        if receipt.get("write_status") != "SNAPSHOT_WRITE_SUCCEEDED":
+            continue
+        stat_type = str(receipt.get("stat_type") or "").strip()
+        if stat_type not in stat_types:
+            continue
+        snapshot_id = str(receipt.get("source_snapshot_id") or "").strip()
+        if not snapshot_id:
+            continue
+        persisted_receipt_count += 1
+        expected_route_by_id.setdefault(snapshot_id, stat_type)
+    expected_ids = sorted(expected_route_by_id)
+    duplicate_receipt_count = max(persisted_receipt_count - len(expected_ids), 0)
+    if not expected_ids:
+        route_counts = _nba_daily_route_counts(receipts, stat_types)
+        return (
+            _nba_daily_readback_summary(
+                stat_types=stat_types,
+                route_counts=route_counts,
+                status="NO_PERSISTED_ROWS",
+                expected_ids=[],
+                verified_ids=set(),
+            ),
+            route_counts,
+            None,
+        )
+    verified_ids_by_route: dict[str, set[str]] = {}
+    try:
+        for offset in range(0, len(expected_ids), NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE):
+            chunk = expected_ids[offset:offset + NBA_DAILY_CANONICAL_READBACK_CHUNK_SIZE]
+            rows = (
+                db.table("wow_prop_evidence_snapshots")
+                .select("source_snapshot_id,sport,stat_type")
+                .in_("source_snapshot_id", chunk)
+                .execute()
+                .data
+                or []
+            )
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                snapshot_id = str(row.get("source_snapshot_id") or "").strip()
+                expected_route = expected_route_by_id.get(snapshot_id)
+                if expected_route is None:
+                    continue
+                if str(row.get("sport") or "").strip().upper() != "NBA":
+                    continue
+                canonical_route = str(row.get("stat_type") or "").strip()
+                if canonical_route != expected_route:
+                    continue
+                verified_ids_by_route.setdefault(canonical_route, set()).add(snapshot_id)
+    except Exception as exc:
+        route_counts = _nba_daily_route_counts(receipts, stat_types)
+        return (
+            _nba_daily_readback_summary(
+                stat_types=stat_types,
+                route_counts=route_counts,
+                status="READBACK_FAILED",
+                expected_ids=expected_ids,
+                verified_ids=set(),
+                duplicate_receipt_count=duplicate_receipt_count,
+            ),
+            route_counts,
+            f"NBA_DAILY_CANONICAL_READBACK_FAILED:{type(exc).__name__}",
+        )
+    verified_ids = {
+        snapshot_id
+        for snapshot_ids in verified_ids_by_route.values()
+        for snapshot_id in snapshot_ids
+    }
+    route_counts = _nba_daily_route_counts(
+        receipts, stat_types, verified_ids_by_route=verified_ids_by_route
+    )
+    missing = set(expected_ids) - verified_ids
+    unbalanced = bool(missing) or duplicate_receipt_count > 0
+    return (
+        _nba_daily_readback_summary(
+            stat_types=stat_types,
+            route_counts=route_counts,
+            status="MISMATCH" if unbalanced else "PASS",
+            expected_ids=expected_ids,
+            verified_ids=verified_ids,
+            duplicate_receipt_count=duplicate_receipt_count,
+        ),
+        route_counts,
+        "NBA_DAILY_CANONICAL_READBACK_MISMATCH" if unbalanced else None,
+    )
+
+
+def _nba_slate_counts(
+    receipts: list[dict[str, Any]],
+    requested_dates: list[str],
+    zone: Any,
+    missing_snapshot_ids: set[str],
+) -> dict[str, dict[str, int]]:
+    """Derive per-slate attempted/persisted/readback counts from receipts."""
+    slate_counts: dict[str, dict[str, int]] = {
+        slate_date: {"attempted": 0, "persisted": 0, "readback_verified": 0}
+        for slate_date in requested_dates
+    }
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("sport") != "NBA":
+            continue
+        event_start = _aware(receipt.get("event_start_time"))
+        if event_start is None:
+            continue
+        slate_date = event_start.astimezone(zone).date().isoformat()
+        counts = slate_counts.get(slate_date)
+        if counts is None:
+            continue
+        counts["attempted"] += 1
+        snapshot_id = str(receipt.get("source_snapshot_id") or "").strip()
+        if receipt.get("write_status") == "SNAPSHOT_WRITE_SUCCEEDED" and snapshot_id:
+            counts["persisted"] += 1
+            if snapshot_id not in missing_snapshot_ids:
+                counts["readback_verified"] += 1
+    return slate_counts
+
+
 def _acquire_nba_daily_prop_snapshots(
     *,
     db: Any,
@@ -272,8 +481,14 @@ def _acquire_nba_daily_prop_snapshots(
     max_candidates: int,
     now: datetime | None = None,
     http_get: Any = httpx.get,
+    should_stop: Callable[[], bool] | None = None,
+    secondary_requested_date: str | None = None,
 ) -> dict[str, Any]:
-    """Persist a bounded set of official NBA pregame discovery snapshots for the 7 fitted routes."""
+    """Persist bounded official NBA pregame snapshots for the 7 fitted routes.
+
+    An optional secondary local date (the next slate) shares the same candidate
+    budget, deadline callback, schedule fetch and canonical readback proof.
+    """
     from v17.nba_prop_auto_hydration import (
         CDN_HEADERS,
         FEATURE_SCHEMA_VERSION,
@@ -294,16 +509,11 @@ def _acquire_nba_daily_prop_snapshots(
         nba_prop_pregame_sources_ready,
     )
 
-    nba_stat_types = (
-        "POINTS",
-        "REBOUNDS",
-        "ASSISTS",
-        "PRA",
-        "POINTS_REBOUNDS",
-        "POINTS_ASSISTS",
-        "REBOUNDS_ASSISTS",
-    )
+    nba_stat_types = NBA_DAILY_STAT_TYPES
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    requested_dates = [requested_date]
+    if secondary_requested_date and secondary_requested_date not in requested_dates:
+        requested_dates.append(secondary_requested_date)
     result: dict[str, Any] = {
         "status": "COMPLETED",
         "attempted": 0,
@@ -319,8 +529,25 @@ def _acquire_nba_daily_prop_snapshots(
         "line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
         "stat_types": list(nba_stat_types),
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "slate_dates": list(requested_dates),
+        "slate_counts": {
+            slate_date: {
+                "attempted": 0,
+                "persisted": 0,
+                "readback_verified": 0,
+            }
+            for slate_date in requested_dates
+        },
         "can_execute": False,
     }
+    result["route_counts"] = _nba_daily_route_counts([], nba_stat_types)
+    result["canonical_readback"] = _nba_daily_readback_summary(
+        stat_types=nba_stat_types,
+        route_counts=result["route_counts"],
+        status="NO_PERSISTED_ROWS",
+        expected_ids=[],
+        verified_ids=set(),
+    )
     if not nba_prop_pregame_sources_ready():
         result["status"] = "DATA_UNOBTAINABLE"
         result["blockers"] = [NBA_OFFICIAL_SOURCE_RIGHTS_MISSING]
@@ -329,13 +556,31 @@ def _acquire_nba_daily_prop_snapshots(
         return result
     try:
         zone = ZoneInfo(requested_timezone)
-        date.fromisoformat(requested_date)
+        for slate_date in requested_dates:
+            date.fromisoformat(slate_date)
     except Exception:
         return result
 
+    # One bounded pass reuses schedule, boxscore and player game-log responses
+    # across the seven routes so a slow source does not multiply the work.
+    raw_http_get = http_get
+    response_cache: dict[tuple[Any, ...], Any] = {}
+
+    def cached_http_get(url: str, **kwargs: Any) -> Any:
+        params = kwargs.get("params")
+        headers = kwargs.get("headers")
+        key = (
+            str(url),
+            tuple(sorted((params or {}).items())) if isinstance(params, dict) else (),
+            tuple(sorted((headers or {}).items())) if isinstance(headers, dict) else (),
+        )
+        if key not in response_cache:
+            response_cache[key] = raw_http_get(url, **kwargs)
+        return response_cache[key]
+
     try:
         schedule_payload = _request_json(
-            NBA_SCHEDULE_URL, purpose=PREGAME_SCHEDULE, http_get=http_get,
+            NBA_SCHEDULE_URL, purpose=PREGAME_SCHEDULE, http_get=cached_http_get,
             headers=CDN_HEADERS, error_code="NBA_SCHEDULE_UNAVAILABLE",
         )
     except NBAPropHydrationError as exc:
@@ -346,23 +591,37 @@ def _acquire_nba_daily_prop_snapshots(
         ]
         return result
 
+    def deadline_stop() -> bool:
+        if should_stop is None or not should_stop():
+            return False
+        result["stopped_early"] = True
+        result["stop_reason"] = "NBA_DAILY_ACQUISITION_DEADLINE"
+        result["blockers"].append("NBA_DAILY_ACQUISITION_DEADLINE")
+        return True
+
     league = schedule_payload.get("leagueSchedule")
     game_dates = league.get("gameDates") if isinstance(league, dict) else []
-    candidates: list[dict[str, Any]] = []
+    requested_date_set = set(requested_dates)
+    candidates_by_date: dict[str, list[dict[str, Any]]] = {
+        slate_date: [] for slate_date in requested_dates
+    }
+    discovery_stopped = False
     for block in game_dates or []:
         if not isinstance(block, dict):
             continue
         for game in block.get("games") or []:
             if not isinstance(game, dict):
                 continue
+            if deadline_stop():
+                discovery_stopped = True
+                break
             if int(game.get("gameStatus") or 0) != 1:
                 continue
             event_start = _aware(game.get("gameDateTimeUTC") or game.get("gameDateUTC"))
-            if (
-                event_start is None
-                or event_start <= now
-                or event_start.astimezone(zone).date().isoformat() != requested_date
-            ):
+            if event_start is None or event_start <= now:
+                continue
+            local_date = event_start.astimezone(zone).date().isoformat()
+            if local_date not in requested_date_set:
                 continue
             game_id = game.get("gameId")
             if type(game_id) is not str or not re.fullmatch(r"[0-9]{10}", game_id):
@@ -370,7 +629,7 @@ def _acquire_nba_daily_prop_snapshots(
             try:
                 box_payload = _request_json(
                     NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id), purpose=PREGAME_BOXSCORE,
-                    http_get=http_get, headers=CDN_HEADERS, error_code="NBA_BOXSCORE_UNAVAILABLE",
+                    http_get=cached_http_get, headers=CDN_HEADERS, error_code="NBA_BOXSCORE_UNAVAILABLE",
                 )
                 box_game = _require_pregame_boxscore_game(box_payload, game_id)
             except NBAPropHydrationError as exc:
@@ -404,7 +663,7 @@ def _acquire_nba_daily_prop_snapshots(
                     )
                     if not player:
                         continue
-                    candidates.append(
+                    candidates_by_date[local_date].append(
                         {
                             "event_id": f"NBA:{game_id}",
                             "event_start_time": event_start.isoformat(),
@@ -412,21 +671,64 @@ def _acquire_nba_daily_prop_snapshots(
                             "opponent": opponent,
                         }
                     )
+        if discovery_stopped:
+            break
 
-    pairs = [
-        (candidate, stat_type)
-        for candidate in candidates
-        for stat_type in nba_stat_types
-        if stat_type in NBA_SUPPORTED_STATS
-    ]
-    # A deterministic hourly offset advances a slate larger than the budget across
-    # successive scheduled passes without mutable state, as NFL discovery does.
-    rotation_offset = 0
-    if pairs and len(pairs) > max_candidates:
-        rotation_offset = (int(now.timestamp() // 3600) * max_candidates) % len(pairs)
-    result["candidate_rotation_offset"] = rotation_offset
-    result["total_candidate_routes"] = len(pairs)
-    for candidate, stat_type in (pairs[rotation_offset:] + pairs[:rotation_offset])[:max_candidates]:
+    hour_index = int(now.timestamp() // 3600)
+    route_rotation = hour_index % len(nba_stat_types)
+    rotated_stat_types = nba_stat_types[route_rotation:] + nba_stat_types[:route_rotation]
+
+    def _route_pairs(slate_date: str) -> list[tuple[dict[str, Any], str]]:
+        return [
+            (candidate, stat_type)
+            for candidate in candidates_by_date.get(slate_date, [])
+            for stat_type in rotated_stat_types
+            if stat_type in NBA_SUPPORTED_STATS
+        ]
+
+    def _rotated_pairs(
+        pairs: list[tuple[dict[str, Any], str]], limit: int
+    ) -> tuple[int, list[tuple[dict[str, Any], str]]]:
+        # A deterministic hourly offset advances a slate larger than its budget
+        # across successive scheduled passes without mutable state, as NFL
+        # discovery does.
+        offset = 0
+        if pairs and len(pairs) > limit:
+            offset = (hour_index * limit) % len(pairs)
+        return offset, pairs[offset:] + pairs[:offset]
+
+    primary_pairs = _route_pairs(requested_dates[0])
+    if len(requested_dates) == 1:
+        rotation_offset, rotated = _rotated_pairs(primary_pairs, max_candidates)
+        selected_pairs = rotated[:max_candidates]
+        result["candidate_rotation_offset"] = rotation_offset
+        result["total_candidate_routes"] = len(primary_pairs)
+    else:
+        # Reserve about half the shared budget for the next local slate so a
+        # larger current slate cannot consume every candidate. Unused primary
+        # budget flows to the next slate; the total remains max_candidates.
+        primary_budget = max(1, max_candidates - max_candidates // 2)
+        rotation_offset, rotated_primary = _rotated_pairs(primary_pairs, primary_budget)
+        primary_selected = rotated_primary[:primary_budget]
+        secondary_pairs = _route_pairs(requested_dates[1])
+        secondary_budget = max_candidates - len(primary_selected)
+        secondary_offset = 0
+        rotated_secondary: list[tuple[dict[str, Any], str]] = []
+        if secondary_budget > 0:
+            # Rotate by the actual secondary slot count so successive passes
+            # advance across every next-slate candidate, not just every other one.
+            secondary_offset, rotated_secondary = _rotated_pairs(
+                secondary_pairs, secondary_budget
+            )
+        selected_pairs = (primary_selected + rotated_secondary)[:max_candidates]
+        result["candidate_rotation_offset"] = rotation_offset
+        result["secondary_candidate_rotation_offset"] = secondary_offset
+        result["primary_candidate_budget"] = primary_budget
+        result["secondary_candidate_budget"] = secondary_budget
+        result["total_candidate_routes"] = len(primary_pairs) + len(secondary_pairs)
+    for candidate, stat_type in selected_pairs:
+        if deadline_stop():
+            break
         result["attempted"] += 1
         receipt = {
             "event_id": candidate.get("event_id"),
@@ -452,7 +754,7 @@ def _acquire_nba_daily_prop_snapshots(
                 player=candidate["player"],
                 stat_type=stat_type,
                 event_start_time=candidate["event_start_time"],
-                http_get=http_get,
+                http_get=cached_http_get,
                 now=now,
                 source_capture_timestamp=now.isoformat(),
                 source_label="V17_DAILY_AUTONOMOUS_DISCOVERY",
@@ -531,6 +833,19 @@ def _acquire_nba_daily_prop_snapshots(
                 f"{candidate['player']}:{stat_type}:{receipt['terminal_reason']}"
             )
 
+    readback, route_counts, readback_blocker = _nba_daily_canonical_readback(
+        db, result["receipts"], nba_stat_types
+    )
+    result["canonical_readback"] = readback
+    result["route_counts"] = route_counts
+    missing_snapshot_ids = set(readback.get("missing_snapshot_ids") or [])
+    # zone is guaranteed non-None here: an invalid timezone returned early.
+    assert zone is not None
+    result["slate_counts"] = _nba_slate_counts(
+        result["receipts"], requested_dates, zone, missing_snapshot_ids
+    )
+    if readback_blocker:
+        result["blockers"].append(readback_blocker)
     result["blockers"] = list(dict.fromkeys(result["blockers"]))
     if result["snapshot_write_failed"] > 0 and result["snapshot_write_succeeded"] == 0:
         result["status"] = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
@@ -553,21 +868,36 @@ def acquire_daily_prop_snapshots(
     http_get: Any = httpx.get,
     include_nfl: bool = False,
     include_nba: bool = False,
+    include_mlb: bool = True,
     refresh_targets: list[dict[str, Any]] | None = None,
     nfl_rotation: int | None = None,
+    nba_should_stop: Callable[[], bool] | None = None,
+    nba_next_slate_date: str | None = None,
 ) -> dict[str, Any]:
     """Acquire official future NFL, NBA, and MLB evidence with one bounded candidate budget.
 
     Legacy direct callers retain MLB-only behavior unless `include_nfl` or
     `include_nba` is explicit. Daily and its autonomous scheduler opt in.
+    Callers may set `include_mlb=False` for a bounded NBA- or NFL-only pass.
     Discovery-only half-point lines are *not* sportsbook offers.
     """
     if (not include_nfl and not include_nba) or max_candidates <= 0:
-        return _acquire_mlb_daily_prop_snapshots(
-            db=db, requested_date=requested_date,
-            requested_timezone=requested_timezone,
-            max_candidates=max_candidates, now=now, http_get=http_get,
-        )
+        if include_mlb:
+            return _acquire_mlb_daily_prop_snapshots(
+                db=db, requested_date=requested_date,
+                requested_timezone=requested_timezone,
+                max_candidates=max_candidates, now=now, http_get=http_get,
+            )
+        return {
+            "status": "COMPLETED",
+            "attempted": 0, "hydrated": 0, "persisted": 0, "held": 0,
+            "snapshot_write_succeeded": 0, "snapshot_write_failed": 0,
+            "explicit_prewrite_exclusions": 0,
+            "candidate_source": "NO_PROP_DISCOVERY_SELECTED",
+            "line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
+            "stat_types": [], "source_results": {},
+            "receipts": [], "blockers": [], "can_execute": False,
+        }
 
     from v17.nba_prop_auto_hydration import nba_prop_pregame_sources_ready
 
@@ -634,15 +964,19 @@ def acquire_daily_prop_snapshots(
             max_candidates=nba_budget,
             now=now,
             http_get=http_get,
+            should_stop=nba_should_stop,
+            secondary_requested_date=nba_next_slate_date,
         )
         nba_attempted = int(nba_result.get("attempted") or 0)
 
-    mlb = _acquire_mlb_daily_prop_snapshots(
-        db=db, requested_date=requested_date,
-        requested_timezone=requested_timezone,
-        max_candidates=max(0, budget - nfl_attempted - nba_attempted),
-        now=now, http_get=http_get,
-    )
+    mlb: dict[str, Any] = {}
+    if include_mlb:
+        mlb = _acquire_mlb_daily_prop_snapshots(
+            db=db, requested_date=requested_date,
+            requested_timezone=requested_timezone,
+            max_candidates=max(0, budget - nfl_attempted - nba_attempted),
+            now=now, http_get=http_get,
+        )
     if include_nfl:
         remaining = max(0, budget - nfl_attempted - nba_attempted - int(mlb.get("attempted") or 0))
         next_offset = first.get("next_offset")
@@ -661,7 +995,8 @@ def acquire_daily_prop_snapshots(
     sources: list[dict[str, Any]] = [*nfl_pages]
     if nba_result is not None:
         sources.append(nba_result)
-    sources.append(mlb)
+    if include_mlb:
+        sources.append(mlb)
     fields = (
         "attempted", "hydrated", "persisted", "held",
         "snapshot_write_succeeded", "snapshot_write_failed",
@@ -671,7 +1006,7 @@ def acquire_daily_prop_snapshots(
         key: sum(int(source.get(key) or 0) for source in sources)
         for key in fields
     }
-    stat_types = set(STAT_TYPES)
+    stat_types = set(STAT_TYPES) if include_mlb else set()
     if include_nfl:
         stat_types |= {"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"}
     if include_nba:
@@ -693,15 +1028,21 @@ def acquire_daily_prop_snapshots(
             "status": nba_result.get("status"), "attempted": nba_result.get("attempted"),
             "persisted": nba_result.get("persisted"), "held": nba_result.get("held"),
         }]
-    source_results["MLB"] = [{
-        "status": mlb.get("status"), "attempted": mlb.get("attempted"),
-        "persisted": mlb.get("persisted"), "held": mlb.get("held"),
-    }]
-    candidate_source = (
-        "OFFICIAL_NFL_NBA_AND_MLB_DISCOVERY"
-        if include_nfl and include_nba
-        else ("OFFICIAL_NBA_AND_MLB_DISCOVERY" if include_nba else "OFFICIAL_NFL_AND_MLB_DISCOVERY")
-    )
+    if include_mlb:
+        source_results["MLB"] = [{
+            "status": mlb.get("status"), "attempted": mlb.get("attempted"),
+            "persisted": mlb.get("persisted"), "held": mlb.get("held"),
+        }]
+    if include_mlb:
+        candidate_source = (
+            "OFFICIAL_NFL_NBA_AND_MLB_DISCOVERY" if include_nfl and include_nba
+            else ("OFFICIAL_NBA_AND_MLB_DISCOVERY" if include_nba else "OFFICIAL_NFL_AND_MLB_DISCOVERY")
+        )
+    else:
+        candidate_source = (
+            "OFFICIAL_NFL_AND_NBA_DISCOVERY" if include_nfl and include_nba
+            else ("OFFICIAL_NBA_DISCOVERY" if include_nba else "OFFICIAL_NFL_DISCOVERY")
+        )
     combined.update({
         "status": "COMPLETED",
         "candidate_source": candidate_source,
@@ -716,13 +1057,27 @@ def acquire_daily_prop_snapshots(
         )),
         "can_execute": False,
     })
+    if nba_result is not None:
+        combined["route_counts"] = nba_result.get("route_counts")
+        combined["canonical_readback"] = nba_result.get("canonical_readback")
+        combined["slate_dates"] = nba_result.get("slate_dates")
+        combined["slate_counts"] = nba_result.get("slate_counts")
+    stopped_sources = [source for source in sources if source.get("stopped_early")]
+    if stopped_sources:
+        combined["stopped_early"] = True
+        stop_reason = stopped_sources[0].get("stop_reason")
+        if stop_reason:
+            combined["stop_reason"] = stop_reason
     statuses = {str(source.get("status") or "") for source in sources}
     if combined["snapshot_write_failed"] and not combined["persisted"]:
         combined["status"] = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"
     elif "DATA_UNOBTAINABLE" in statuses and not combined["attempted"]:
         combined["status"] = "DATA_UNOBTAINABLE"
-    elif combined["held"] or "DATA_UNOBTAINABLE" in statuses or (
-        "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE" in statuses
+    elif (
+        combined["held"]
+        or "DATA_UNOBTAINABLE" in statuses
+        or "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE" in statuses
+        or "COMPLETED_WITH_SOURCE_BLOCKERS" in statuses
     ):
         combined["status"] = "COMPLETED_WITH_SOURCE_BLOCKERS"
     # No receipt can certify a market, model, calibration, or publication.
