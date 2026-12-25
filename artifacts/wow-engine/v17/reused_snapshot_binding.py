@@ -107,7 +107,7 @@ def original_fingerprint_for_reuse(client: Any, *, snapshot_id: str) -> Optional
             .select("source_snapshot_id,outcome")
             .eq("source_snapshot_id", snapshot_id)
             .order("created_at")
-            .limit(16)
+            .limit(17)
             .execute()
         )
         rows = getattr(result, "data", None)
