@@ -323,6 +323,45 @@ def test_generic_exact_scalar_verified_official_snapshot_scores_non_publishable(
     assert result["can_execute"] is False
 
 
+def test_generic_exact_scalar_verified_snapshot_persists_team_and_opponent(monkeypatch):
+    candidate = scalar_row("POINTS")
+    candidate["role_status"]["opponent"] = "BOS"
+    writes, score_calls = [], []
+    now = CAPTURE + timedelta(seconds=1)
+    monkeypatch.setattr(runtime, "_route_readiness", lambda *_a: {})
+    monkeypatch.setattr(runtime, "_existing_thesis_directions", lambda *_a: set())
+    monkeypatch.setattr(runtime, "_persist_prediction", lambda db, payload: writes.append(dict(payload)))
+
+    def score_prop(req, identity):
+        score_calls.append(req.direction)
+        return {
+            "research_only": True, "probability_publishable": False,
+            "research_model_output": {
+                "raw_specialist_probability": 0.6 if req.direction == "MORE" else 0.4,
+                "provider_identity": runtime.PROVIDER,
+                "model_family": "NBA_POINTS_TEST_V1",
+                "model_artifact_version": "v1",
+                "model_artifact_checksum": "a" * 64,
+                "model_timestamp": now.isoformat(),
+            },
+        }
+
+    market_api = SimpleNamespace(
+        ScorePropRequest=lambda **kwargs: SimpleNamespace(**kwargs),
+        score_prop=score_prop,
+    )
+    result = runtime.run_generic_forward_route(
+        sport="NBA", stat_type="POINTS", max_snapshots=1,
+        db=Query([candidate]), market_api=market_api,
+        now=now, source_snapshot_id=SID,
+    )
+    assert result["status"] == "COMPLETED" and result["captured_forward_predictions"] == 2
+    assert set(score_calls) == {"MORE", "LESS"} and len(writes) == 2
+    assert all(write["team"] == "DEN" and write["opponent"] == "BOS" for write in writes)
+    assert all(write["probability_publishable"] is False for write in writes)
+    assert result["can_execute"] is False
+
+
 @pytest.mark.parametrize("stat_type", ["POINTS", "REBOUNDS", "ASSISTS"])
 def test_daily_confirmed_offer_handoff_dispatches_nba_scalar_exact_path(monkeypatch, stat_type):
     from v17 import daily_snapshot_runtime as daily

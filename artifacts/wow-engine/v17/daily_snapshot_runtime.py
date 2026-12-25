@@ -899,6 +899,24 @@ def _score_just_confirmed_pra(
     return _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type=stat_type)
 
 
+def _run_nba_points_offer_intake(db: Any, market_api: Any = None) -> None:
+    """#1988: select at most one confirmed pregame NBA POINTS offer per Daily pass."""
+    try:
+        from v17.nba_propline_points_offer_intake import capture_nba_points_offer
+
+        receipt = capture_nba_points_offer(db)
+        try:
+            scored = _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type="POINTS")
+            _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD %s", scored)
+        except Exception as exc:
+            _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD status=SCORING_FAILED error_type=%s can_execute=false", type(exc).__name__)
+    except Exception as exc:  # the intake never raises; an import failure must not break Daily
+        _ACQUISITION_LOGGER.warning(
+            "WOW_NBA_POINTS_OFFER_INTAKE status=INTAKE_UNAVAILABLE error_type=%s can_execute=false",
+            type(exc).__name__,
+        )
+
+
 def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
     """#1988: select at most one confirmed pregame NBA PRA offer per Daily pass.
 
@@ -1690,6 +1708,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     # Independent evidence lane: runs on every pass, including the hourly
     # team-event pass (max_props=0), because it never adds Daily rows.
     _run_nba_pra_offer_intake(db, market_api)
+    _run_nba_points_offer_intake(db, market_api)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]

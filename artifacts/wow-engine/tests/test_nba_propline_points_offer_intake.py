@@ -1,0 +1,560 @@
+"""PropLine NBA POINTS offer intake (#1988): one exact pregame offer -> immutable snapshot + readback."""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+import v17.nba_propline_lineup_probe as probe
+import v17.nba_propline_points_offer_intake as intake
+import v17.prop_universal_forward_evidence as forward
+from v17.interactive_runtime_optimizations import clear_interactive_runtime_caches
+
+# The V17 evidence validator checks chronology against the real clock, so the
+# fixture slate is anchored a minute in the past with the tip four hours ahead.
+NOW = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=1)
+TIP = NOW + timedelta(hours=4)
+
+
+def _z(value):
+    return value.isoformat().replace("+00:00", "Z")
+
+
+TIP_DATE = probe._eastern_date(TIP).isoformat()
+KEY = "test-secret-key-123"
+PERMIT = intake.PropLineSourceUsePermit(
+    owner_decision_receipt="test:owner-decision", decided_at=NOW - timedelta(hours=1),
+    purposes=frozenset({"ODDS_PLAYER_PROPS", "PLAYER_GAME_LOG", "LINEUPS"}),
+    automated_fetch=True, retention=True, derived_modeling=True, republication=False)
+
+EVENTS = [{"id": "991179", "commence_time": _z(TIP),
+           "home_team": "Atlanta Hawks", "away_team": "Boston Celtics"}]
+
+
+def _player(pid, name, role="starter", status="expected"):
+    return {"player_id": pid, "player_name": name, "position": "G", "role": role,
+            "status": status, "since": _z(NOW - timedelta(hours=2))}
+
+
+LINEUPS = {"games": [{"event_id": "991179", "game_date": TIP_DATE, "source_game_id": "0022601229",
+                      "official_start_time_utc": _z(TIP), "official_start_time_source": "NBA_OFFICIAL_SCHEDULE_V1",
+                      "teams": [{"team_abbr": "ATL", "home": True,
+                                 "players": [_player("nba:1630700", "Dyson Daniels")]},
+                                {"team_abbr": "BOS", "home": False,
+                                 "players": [_player("nba:1628369", "Jayson Tatum")]}]}]}
+
+
+def _outcome(side, price, point=24.5, name="Dyson Daniels", pid="nba:1630700"):
+    return {"name": side, "description": name, "price": price, "point": point, "player_id": pid}
+
+
+ODDS = {"id": "991179", "commence_time": _z(TIP),
+        "bookmakers": [{"key": "draftkings", "title": "DraftKings",
+                        "markets": [{"key": intake.MARKET_KEY, "last_update": _z(NOW - timedelta(minutes=5)),
+                                     "outcomes": [_outcome("Over", -115), _outcome("Under", -105)]}]}]}
+
+
+def _games(n=12, team="ATL"):
+    rows = []
+    for i in range(n):
+        start = TIP - timedelta(days=2 * (i + 1))
+        rows.append({"event_id": f"e{i}", "commence_time": _z(start),
+                     "status": "final", "player_team": team, "opponent": "NYK", "season": "2026-27",
+                     "stats": {"points": 10 + i, "rebounds": 5, "assists": 4, "minutes": 32.5}})
+    return {"player_name": "Dyson Daniels", "games": rows}
+
+
+class _Result:
+    def __init__(self, data):
+        self.data = data
+
+
+class _Query:
+    def __init__(self, table, op, payload=None):
+        self.table, self.op, self.payload, self.filters = table, op, payload, []
+        self._order, self._limit = None, None
+
+    def select(self, _cols):
+        return self
+
+    def eq(self, column, value):
+        self.filters.append((column, value))
+        return self
+
+    def order(self, column, desc=False):
+        self._order = (column, desc)
+        return self
+
+    def limit(self, n):
+        self._limit = n
+        return self
+
+    def execute(self):
+        if (self.op == "select" and self.table.readback_failures > 0
+                and any(column == "source_snapshot_id" for column, _value in self.filters)):
+            self.table.readback_failures -= 1
+            raise OSError("transient readback interruption")
+        if self.op == "upsert":
+            self.table.rows[self.payload["source_snapshot_id"]] = deepcopy(self.payload)
+            self.table.upserts += 1
+            return _Result([self.payload])
+        rows = [r for r in self.table.rows.values() if all(r.get(c) == v for c, v in self.filters)]
+        if self._order:
+            key, desc = self._order
+            rows.sort(key=lambda row: row[key], reverse=desc)
+        if self._limit is not None:
+            rows = rows[:self._limit]
+        if self.table.corrupt_readback and ("source_snapshot_id", rows[0]["source_snapshot_id"] if rows else None) in self.filters:
+            field = self.table.corrupt_readback if isinstance(self.table.corrupt_readback, str) else "line"
+            corrupted = deepcopy(rows[0])
+            if field == "game_log":
+                corrupted["game_log"] = [999.0]
+            elif field == "quoted_offer":
+                ledger = deepcopy(corrupted.get("opportunity_ledger") or {})
+                quote = deepcopy(ledger.get("quoted_offer") or {})
+                over = deepcopy(quote.get("over") or {})
+                over["price_american"] = 999
+                quote["over"] = over
+                ledger["quoted_offer"] = quote
+                corrupted["opportunity_ledger"] = ledger
+            else:
+                corrupted["line"] = 99.5
+            rows = [corrupted]
+        return _Result(deepcopy(rows))
+
+
+class _Table:
+    def __init__(self):
+        self.rows, self.upserts, self.corrupt_readback = {}, 0, False
+        self.readback_failures = 0
+
+    def select(self, cols):
+        return _Query(self, "select").select(cols)
+
+    def upsert(self, payload, on_conflict=None):
+        assert on_conflict == "source_snapshot_id"
+        return _Query(self, "upsert", payload)
+
+
+class _DB:
+    def __init__(self):
+        self.snapshots = _Table()
+
+    def table(self, name):
+        assert name == intake.SNAPSHOT_TABLE
+        return self.snapshots
+
+
+def _fetcher(*, events=EVENTS, lineups=LINEUPS, odds=ODDS, games=None, status=None, calls=None):
+    games = _games() if games is None else games
+    status = status or {}
+
+    def fetch(url, _timeout):
+        parts = urlsplit(url)
+        assert parts.hostname == probe.PROPLINE_HOST and parts.scheme == "https"
+        assert parse_qs(parts.query)["apiKey"] == [KEY]
+        path = parts.path
+        kind = ("ODDS" if path.endswith("/odds") else "LINEUPS" if path.endswith("/lineups")
+                else "GAMES" if path.endswith("/games") else "EVENTS")
+        if calls is not None:
+            calls.append((kind, parse_qs(parts.query)))
+        body = {"EVENTS": events, "LINEUPS": lineups, "ODDS": odds, "GAMES": games}[kind]
+        return status.get(kind, 200), {"x-daily-remaining": "900", "x-daily-used": "100",
+                                       "Date": "Tue, 08 Dec 2026 20:00:00 GMT"}, json.dumps(body).encode()
+    return fetch
+
+
+@pytest.fixture(autouse=True)
+def _fresh_state():
+    clear_interactive_runtime_caches()
+    probe._QUOTA.update(remaining=None, observed_at=None)
+    yield
+    clear_interactive_runtime_caches()
+    probe._QUOTA.update(remaining=None, observed_at=None)
+
+
+def _run(db=None, *, permit=PERMIT, logs=None, clock_at=NOW, **kw):
+    db = db or _DB()
+    out = intake.capture_nba_points_offer(
+        db, permit=permit, fetch=kw.pop("fetch", None) or _fetcher(**kw), environ={probe.KEY_ENV: KEY},
+        clock=lambda: clock_at, log=(logs.append if logs is not None else lambda _s: None))
+    return db, out
+
+
+def test_committed_permit_records_the_owner_decision():
+    permit = intake.SOURCE_USE_PERMIT
+    assert intake.source_use_authorized(permit)
+    assert permit.owner_decision_receipt.endswith("#1988:issuecomment-7522600338")
+    assert permit.republication is False and permit.purposes == intake.REQUIRED_PURPOSES
+
+
+def test_without_a_permit_denies_without_any_call(monkeypatch):
+    monkeypatch.setattr(intake, "SOURCE_USE_PERMIT", None)
+    calls, logs = [], []
+    db = _DB()
+    out = intake.capture_nba_points_offer(db, fetch=_fetcher(calls=calls), environ={probe.KEY_ENV: KEY},
+                                       clock=lambda: NOW, log=logs.append)
+    assert out["status"] == "PROPLINE_NBA_PROP_SOURCE_USE_NOT_AUTHORIZED"
+    assert calls == [] and db.snapshots.upserts == 0 and out["can_execute"] is False
+
+
+@pytest.mark.parametrize("change", [{"republication": True}, {"retention": False}, {"derived_modeling": False},
+                                    {"automated_fetch": False}, {"owner_decision_receipt": " "},
+                                    {"purposes": frozenset({"ODDS_PLAYER_PROPS", "LINEUPS"})},
+                                    {"decided_at": datetime(2026, 12, 8)}])
+def test_incomplete_permit_denies(change):
+    permit = replace(PERMIT, **change)
+    calls = []
+    _db, out = _run(permit=permit, calls=calls)
+    assert out["status"] == "PROPLINE_NBA_PROP_SOURCE_USE_NOT_AUTHORIZED" and calls == []
+
+
+def test_missing_key_holds():
+    out = intake.capture_nba_points_offer(_DB(), permit=PERMIT, fetch=_fetcher(), environ={},
+                                       clock=lambda: NOW, log=lambda _s: None)
+    assert out["status"] == "PROPLINE_KEY_MISSING"
+
+
+def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
+    calls, logs = [], []
+    db, out = _run(calls=calls, logs=logs)
+    capture = out["capture"]
+    assert out["status"] == capture["status"] == "READBACK_VERIFIED"
+    assert [k for k, _q in calls] == ["EVENTS", "LINEUPS", "ODDS", "GAMES"]
+    assert calls[2][1]["markets"] == [intake.MARKET_KEY]
+    assert db.snapshots.upserts == 1
+    row = db.snapshots.rows[capture["source_snapshot_id"]]
+    assert (row["event_id"], row["sport"], row["stat_type"], row["player"], row["line"]) == (
+        "NBA:0022601229", "NBA", "POINTS", "Dyson Daniels", 24.5)
+    assert row["event_start_time"] == TIP.isoformat() and row["can_execute"] is False
+    offer = row["opportunity_ledger"]["quoted_offer"]
+    assert (offer["book"], offer["side"], offer["direction"], offer["market_key"]) == (
+        "draftkings", "OVER", "MORE", intake.MARKET_KEY)
+    assert offer["over"]["price_american"] == -115 and offer["under"]["price_american"] == -105
+    assert offer["market_last_update"] == (NOW - timedelta(minutes=5)).isoformat()
+    assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 20)
+    assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == "0022601229"
+    assert row["role_status"]["official_start_time_source"] == intake.OFFICIAL_TIP_SOURCE
+    assert row["role_status"]["official_tip_receipt"] == {
+        "verification_status": "PASS", "source_kind": "INDEPENDENT_OFFICIAL_SCHEDULE",
+        "event_id": "NBA:0022601229", "official_start": TIP.isoformat(),
+        "observed_at": NOW.isoformat(),
+    }
+    # Expected (not confirmed) starters are provisional and never read as clearance.
+    assert row["role_status"]["availability"]["basis"] == "PROBABLE_STARTER"
+    assert "PLAYER_AVAILABILITY_RECHECK_REQUIRED" in row["blockers"]
+    # Ten most recent completed games before tip, most recent first, PTS.
+    assert row["game_log"] == [float(10 + i) for i in range(10)]
+    assert all(b["components"] == {"PTS": 10 + i} for i, b in enumerate(row["box_score_log"]))
+    assert KEY not in logs[-1] and logs[-1].startswith(intake.LOG_PREFIX)
+
+
+def test_confirmed_starter_clears_availability_and_passes_exact_timing_check():
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0]["teams"][0]["players"][0]["status"] = "confirmed"
+    db, out = _run(lineups=lineups)
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    assert row["role_status"]["availability"]["basis"] == "CONFIRMED_STARTER" and row["blockers"] == []
+    assert row["role_status"]["official_start_time_source"] == intake.OFFICIAL_TIP_SOURCE
+    assert row["role_status"]["official_tip_receipt"]["event_id"] == "NBA:0022601229"
+    rows, code = forward._eligible_exact_nba_scalar_snapshot(
+        db, out["capture"]["source_snapshot_id"], "NBA", "POINTS", NOW + timedelta(seconds=1))
+    assert rows == [row] and code is None
+
+
+def test_one_sided_offer_is_not_used():
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["outcomes"] = [_outcome("Over", -115)]
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 0
+    assert out["holds"][0]["code"] == "NO_TWO_SIDED_POINTS_OFFER"
+
+
+@pytest.mark.parametrize("market_change", [{"last_update": _z(TIP + timedelta(minutes=5))},
+                                           {"last_update": _z(NOW).rstrip("Z")},
+                                           {"suspended_at": _z(NOW - timedelta(minutes=4))},
+                                           {"key": "player_rebounds"}])
+def test_stale_unsuspended_and_exact_market_only(market_change):
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0].update(market_change)
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 0
+
+
+def test_game_log_excludes_post_tip_and_unplayed_games():
+    games = _games(10)
+    games["games"].append({"event_id": "late", "commence_time": _z(TIP), "status": "final",
+                           "player_team": "ATL", "stats": {"points": 99, "rebounds": 0, "assists": 0, "minutes": 30}})
+    games["games"].append({"event_id": "dnp", "commence_time": _z(TIP - timedelta(days=1)), "status": "final",
+                           "player_team": "ATL", "stats": {"points": 0, "rebounds": 0, "assists": 0, "minutes": 0}})
+    db, out = _run(games=games)
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    assert row["game_log"] == [float(10 + i) for i in range(10)]  # no post-tip or 0-minute game
+
+
+def test_insufficient_history_holds_without_write():
+    db, out = _run(games=_games(9))
+    assert out["status"] == "NO_OFFER_FROZEN" and db.snapshots.upserts == 0
+    assert out["holds"][0]["code"] == "PROPLINE_RECENT_GAMES_INSUFFICIENT"
+
+
+def test_missing_minutes_or_component_is_not_a_game():
+    games = _games()
+    for g in games["games"]:
+        g["stats"].pop("minutes")
+    db, out = _run(games=games)
+    assert out["holds"][0]["code"] == "PROPLINE_RECENT_GAMES_INSUFFICIENT"
+    assert out["holds"][0]["stats_keys"] == ["assists", "points", "rebounds"]
+
+
+def test_current_team_must_match_lineup_team():
+    db, out = _run(games=_games(team="NYK"))
+    hold = out["holds"][0]
+    assert hold["code"] == "PLAYER_CURRENT_TEAM_UNVERIFIED" and db.snapshots.upserts == 0
+    assert hold["lineup_team"] == "ATL" and hold["latest_game_team_fields"] == {"team_abbr": "", "player_team": "NYK"}
+
+
+def test_team_abbr_field_verifies_when_player_team_is_a_full_name():
+    # Production 2026-12-08 17:47Z: offers for ATL starters held on PLAYER_CURRENT_TEAM_UNVERIFIED.
+    games = _games(team="Atlanta Hawks")
+    for g in games["games"]:
+        g["team_abbr"] = "ATL"
+    db, out = _run(games=games)
+    assert out["status"] == "READBACK_VERIFIED" and db.snapshots.upserts == 1
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    assert {b["team"] for b in row["box_score_log"]} == {"ATL"}
+
+
+def test_neither_team_field_matching_still_holds():
+    games = _games(team="Atlanta Hawks")
+    for g in games["games"]:
+        g["team_abbr"] = "NYK"
+    db, out = _run(games=games)
+    assert out["holds"][0]["code"] == "PLAYER_CURRENT_TEAM_UNVERIFIED" and db.snapshots.upserts == 0
+
+
+def test_game_log_identity_must_match_offer_player():
+    games = _games()
+    games["player_name"] = "Daniel Dyson"
+    _db, out = _run(games=games)
+    assert out["holds"][0]["code"] == "GAME_LOG_PLAYER_IDENTITY_CONFLICT"
+
+
+@pytest.mark.parametrize("player_change,code", [({"role": "bench"}, "PLAYER_ROLE_NOT_STARTER"),
+                                                ({"status": "out"}, "PLAYER_LINEUP_STATUS_NOT_PLAYABLE"),
+                                                ({"player_id": "espn:4432"}, "PLAYER_NOT_IN_LINEUP")])
+def test_lineup_role_and_identity_gates(player_change, code):
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0]["teams"][0]["players"][0].update(player_change)
+    db, out = _run(lineups=lineups)
+    assert out["holds"][0]["code"] == code and db.snapshots.upserts == 0
+
+
+def test_name_match_requires_namespaced_official_player_id():
+    lineups, odds = deepcopy(LINEUPS), deepcopy(ODDS)
+    lineups["games"][0]["teams"][0]["players"][0]["player_id"] = None
+    for o in odds["bookmakers"][0]["markets"][0]["outcomes"]:
+        o.pop("player_id")
+    _db, out = _run(lineups=lineups, odds=odds)
+    assert out["holds"][0]["code"] == "OFFICIAL_PLAYER_ID_MISSING"
+
+
+@pytest.mark.parametrize("odds_change,code", [({"commence_time": _z(TIP + timedelta(minutes=30))}, "ODDS_EVENT_TIME_CONFLICT"),
+                                              ({"id": "991180"}, "ODDS_EVENT_IDENTITY_CONFLICT")])
+def test_odds_event_must_match_events_list(odds_change, code):
+    odds = deepcopy(ODDS)
+    odds.update(odds_change)
+    _db, out = _run(odds=odds)
+    assert out["holds"][0]["code"] == code
+
+
+@pytest.mark.parametrize("game_change,code", [({"source_game_id": None}, "OFFICIAL_GAME_ID_MISSING"),
+                                              ({"game_date": "2000-01-01"}, "LINEUP_GAME_DATE_MISMATCH"),
+                                              ({"event_id": "1"}, "LINEUP_EVENT_NOT_LISTED")])
+def test_official_game_identity_gates(game_change, code):
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0].update(game_change)
+    calls = []
+    db, out = _run(lineups=lineups, calls=calls)
+    assert out["holds"][0]["code"] == code and db.snapshots.upserts == 0
+    assert "ODDS" not in [k for k, _q in calls]
+
+
+# Book scheduled starts can trail the official tip by ~10 minutes, so the lead is 20.
+@pytest.mark.parametrize("clock_at", [TIP - timedelta(minutes=19), TIP - timedelta(minutes=10), TIP,
+                                      TIP + timedelta(minutes=1)])
+def test_no_capture_at_or_near_tip(clock_at):
+    db, out = _run(clock_at=clock_at)
+    assert out["status"] == "NO_UPCOMING_NBA_EVENT" and db.snapshots.upserts == 0
+
+
+def test_already_frozen_offer_is_not_recaptured():
+    calls = []
+    db, first = _run()
+    _db, second = _run(db, calls=calls)
+    assert first["status"] == "READBACK_VERIFIED" and second["status"] == "READBACK_VERIFIED"
+    assert second["capture"]["source_snapshot_id"] == first["capture"]["source_snapshot_id"]
+    assert db.snapshots.upserts == 1 and "GAMES" not in [k for k, _q in calls]
+
+
+def test_readback_mismatch_is_reported():
+    db = _DB()
+    db.snapshots.corrupt_readback = True
+    _db, out = _run(db)
+    assert out["status"] == "READBACK_MISMATCH"
+
+@pytest.mark.parametrize("corrupt_field", ["game_log", "quoted_offer"])
+def test_readback_verifies_full_history_and_both_quote_prices(corrupt_field):
+    db = _DB()
+    db.snapshots.corrupt_readback = corrupt_field
+    _db, out = _run(db)
+    assert out["status"] == "READBACK_MISMATCH"
+
+
+def test_committed_snapshot_readback_recovers_without_duplicate_write():
+    db = _DB()
+    db.snapshots.readback_failures = 1
+    _db, first = _run(db)
+    assert first["status"].startswith("INTAKE_ERROR_")
+    assert db.snapshots.upserts == 1
+    calls = []
+    _db, second = _run(db, calls=calls)
+    assert second["status"] == "READBACK_VERIFIED"
+    assert second["capture"]["source_snapshot_id"]
+    assert db.snapshots.upserts == 1
+    assert "GAMES" not in [kind for kind, _query in calls]
+
+
+def test_provider_http_failure_is_typed():
+    db, out = _run(status={"ODDS": 401})
+    assert out["holds"][0]["code"] == "PROPLINE_ODDS_HTTP_401" and db.snapshots.upserts == 0
+    _db, out = _run(status={"EVENTS": 429})
+    assert out["status"] == "PROPLINE_EVENTS_HTTP_429"
+
+
+def test_quota_floor_stops_before_any_call():
+    probe._QUOTA.update(remaining=probe.DAILY_REMAINING_FLOOR - 1, observed_at=datetime.now(timezone.utc).date())
+    calls = []
+    _db, out = _run(calls=calls)
+    assert out["status"] == "QUOTA_FLOOR_REACHED" and calls == []
+
+
+def test_write_failure_never_raises():
+    class _Broken(_DB):
+        def table(self, name):
+            raise RuntimeError("db down")
+    _db, out = _run(_Broken())
+    assert out["status"] == "NO_OFFER_FROZEN" or out["status"].startswith("INTAKE_ERROR_")
+    assert out["can_execute"] is False
+
+
+
+
+def test_missing_official_tip_attribution_holds_before_odds_fetch():
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0].pop("official_start_time_source")
+    calls = []
+    db, out = _run(lineups=lineups, calls=calls)
+    assert out["holds"][0]["code"] == "OFFICIAL_GAME_START_TIME_UNVERIFIED"
+    assert "ODDS" not in [kind for kind, _query in calls]
+    assert db.snapshots.upserts == 0
+    from v17 import daily_snapshot_runtime as daily
+    result = daily._score_just_confirmed_nba_offer(db, object(), out)
+    assert result == {"status": "NO_VERIFIED_CAPTURE", "can_execute": False}
+
+
+def test_daily_pass_points_same_pass_routes_verified_snapshot_to_exact_path(monkeypatch, caplog):
+    from v17 import daily_snapshot_runtime as daily
+    from v17 import prop_forward_cohort_market_adapter as adapter
+
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0]["teams"][0]["players"][0]["status"] = "confirmed"
+    db, out = _run(lineups=lineups)
+    calls, checks = [], []
+    monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
+
+    def route(**kwargs):
+        calls.append(kwargs)
+        rows, code = forward._eligible_exact_nba_scalar_snapshot(
+            db, kwargs["source_snapshot_id"], "NBA", "POINTS", kwargs["now"])
+        checks.append((len(rows), code))
+        return {"status": "COMPLETED", "snapshots_considered": 1,
+                "captured_forward_predictions": 0, "held": 2,
+                "blockers": [], "row_reconciliation": {"balanced": True}}
+
+    monkeypatch.setattr(forward, "run_generic_forward_route", route)
+    monkeypatch.setattr(intake, "capture_nba_points_offer", lambda _db: out)
+    daily._run_nba_points_offer_intake(db, object())
+    assert checks == [(1, None)] and len(calls) == 1
+    assert (calls[0]["sport"], calls[0]["stat_type"], calls[0]["max_snapshots"],
+            calls[0]["source_snapshot_id"]) == (
+        "NBA", "POINTS", 1, out["capture"]["source_snapshot_id"])
+    assert "COMPLETED" in caplog.text
+
+
+def test_daily_pass_points_wiring_is_isolated(monkeypatch, caplog):
+    import inspect
+
+    import v17.daily_snapshot_runtime as daily
+
+    def boom(_db):
+        raise ImportError("missing")
+    monkeypatch.setattr(intake, "capture_nba_points_offer", boom)
+    daily._run_nba_points_offer_intake(_DB(), object())  # must not raise into Daily
+    assert "WOW_NBA_POINTS_OFFER_INTAKE status=INTAKE_UNAVAILABLE error_type=ImportError" in caplog.text
+    source = inspect.getsource(daily._run_daily_snapshot_impl)
+    pra = source.index("_run_nba_pra_offer_intake(db, market_api)")
+    call = source.index("_run_nba_points_offer_intake(db, market_api)")
+    assert pra < call < source.index("response = {")
+    line = source[source.rindex("\n", 0, call) + 1:call]
+    assert line == "    ", repr(line)  # top level of the function body: not under any condition
+
+
+def test_past_but_too_old_quote_is_held():
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["last_update"] = _z(NOW - timedelta(minutes=11))
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN"
+    assert db.snapshots.upserts == 0
+
+
+@pytest.mark.parametrize("side,index", [("OVER", 0), ("UNDER", 1)])
+def test_invalid_american_price_holds_entire_pair(side, index):
+    odds = deepcopy(ODDS)
+    odds["bookmakers"][0]["markets"][0]["outcomes"][index]["price"] = -99
+    db, out = _run(odds=odds)
+    assert out["status"] == "NO_OFFER_FROZEN"
+    assert db.snapshots.upserts == 0
+
+
+def test_quote_name_must_match_official_player_identity():
+    odds = deepcopy(ODDS)
+    for outcome in odds["bookmakers"][0]["markets"][0]["outcomes"]:
+        outcome["description"] = "Bogus Teammate"
+    db, out = _run(odds=odds)
+    assert any(h["code"] == "OFFER_PLAYER_NAME_IDENTITY_CONFLICT" for h in out["holds"])
+    assert db.snapshots.upserts == 0
+
+
+def test_logging_failure_does_not_mask_successful_capture():
+    def broken_log(_message):
+        raise OSError("log sink unavailable")
+    db = _DB()
+    out = intake.capture_nba_points_offer(
+        db, permit=PERMIT, fetch=_fetcher(), environ={probe.KEY_ENV: KEY},
+        clock=lambda: NOW, log=broken_log)
+    assert out["status"] == "READBACK_VERIFIED"
+    assert db.snapshots.upserts == 1
+
+
+def test_capture_cutoff_uses_official_tip_not_later_book_tip():
+    lineups = deepcopy(LINEUPS)
+    official_tip = TIP - timedelta(minutes=4)
+    lineups["games"][0]["official_start_time_utc"] = _z(official_tip)
+    db, out = _run(lineups=lineups, clock_at=TIP - timedelta(minutes=23))
+    assert out["game_outcomes"][0]["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
+    assert db.snapshots.upserts == 0

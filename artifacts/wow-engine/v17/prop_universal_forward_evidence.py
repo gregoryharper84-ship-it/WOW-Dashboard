@@ -794,6 +794,15 @@ def run_generic_forward_route(
         snapshots = _eligible_snapshots(
             db, sport=sport, stat_type=stat_type, limit=max_snapshots + len(skip_theses), now=now
         )
+    if source_snapshot_id is not None and (sport, stat_type) in EXACT_NBA_SCALAR_ROUTES:
+        # The exact scalar read selects no team/opponent columns. Preserve the
+        # verified participant identity on the prediction payload without
+        # changing the PRA path or its eligibility return shape.
+        for snapshot in snapshots:
+            role = snapshot.get("role_status")
+            if isinstance(role, Mapping):
+                snapshot["team"] = snapshot.get("team") or role.get("team")
+                snapshot["opponent"] = snapshot.get("opponent") or role.get("opponent")
     if skip_theses:
         snapshots = [row for row in snapshots if thesis_key(row) not in skip_theses][:max_snapshots]
     existing = _existing_thesis_directions(db, sport, stat_type)
