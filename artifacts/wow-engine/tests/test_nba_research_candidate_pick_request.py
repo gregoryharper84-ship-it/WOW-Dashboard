@@ -14,6 +14,7 @@ import pytest
 import pick_request_runtime
 from v17 import nba_official_source_rights
 from v17 import nba_prop_auto_hydration
+import prop_auto_hydration_router
 from v17.fantasy_score_forward_cohort_route import install_fantasy_score_candidate_runtime_bridge
 from v17.nba_scalar_candidate_registry import build_candidate_rows as build_nba_rows
 
@@ -481,9 +482,11 @@ def test_score_pick_request_nba_auto_hydration_reports_provider_failure_without_
     monkeypatch: pytest.MonkeyPatch,
 ):
     assert nba_official_source_rights._REVIEWED_PERMITS == ()
-    def unavailable(*_args, **_kwargs):
-        raise RuntimeError("provider unavailable fixture")
-    monkeypatch.setattr(nba_prop_auto_hydration.httpx, "get", unavailable)
+    def unavailable(**_kwargs):
+        raise nba_prop_auto_hydration.NBAPropHydrationError(
+            "NBA_SCHEDULE_UNAVAILABLE", "provider unavailable fixture",
+        )
+    monkeypatch.setattr(prop_auto_hydration_router, "_hydrate_nba", unavailable)
     monkeypatch.setattr(
         pick_request_runtime._core,
         "_run_mandatory_scout_research",
