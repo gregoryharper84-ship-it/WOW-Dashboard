@@ -310,33 +310,6 @@ def test_replay_contract_rejects_wrong_source_policy_even_when_family_matches():
         assert "CANDIDATE_REPLAY_CONTRACT_UNSUPPORTED" in res["blockers"], (sport, res)
 
 
-def test_ncaab_replay_contract_routes_only_exact_family_and_source_policy(monkeypatch):
-    from v17 import ncaab_moneyline_replay as nmr
-
-    calls = []
-
-    def _fake_canonical(db, candidate_id):
-        calls.append(candidate_id)
-        return {
-            "status": "CANONICAL_ROUTE_TEST",
-            "candidate_id": candidate_id,
-            "blockers": [],
-            "probability_publishable": False,
-            "can_execute": False,
-        }
-
-    monkeypatch.setattr(nmr, "verify_ncaab_candidate_certification_evidence", _fake_canonical)
-    candidate = _contract_candidate(
-        "cid-ncaab-exact", "NCAAB", "NCAAB", "NCAAB_RESULT_FORM_LOGIT_V1",
-        "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1",
-    )
-    db = _FakeDB({"wow_d1_candidate_artifacts": [candidate], "wow_d1_training_rows": []})
-    res = cce.verify_candidate_certification_evidence(db, "cid-ncaab-exact")
-    assert calls == ["cid-ncaab-exact"]
-    assert res["status"] == "CANONICAL_ROUTE_TEST"
-    assert res["can_execute"] is False
-
-
 def test_exact_replay_contract_requires_row_source_policy_match(monkeypatch):
     cases = (
         ("NCAAF", "NCAAF", "NCAAF_RESULT_FORM_LOGIT_V1",

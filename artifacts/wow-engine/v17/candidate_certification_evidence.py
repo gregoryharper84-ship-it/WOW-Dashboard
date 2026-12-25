@@ -18,11 +18,10 @@ VERIFIER_VERSION = "V17_CANDIDATE_BOUND_BINARY_REPLAY_V2"
 RECEIPT_TABLE = "wow_d1_certification_evidence_receipts"
 
 # Exact candidate-family + source-policy contracts. A model-family match alone
-# never grants replay entitlement.
+# never grants replay entitlement. NCAAB contracts and their verifiers are
+# canonical in #3355 (#1391) and are not duplicated here.
 NCAAF_RESULT_FORM_SOURCE_POLICY = "NCAAF_SETTLED_PRIOR_RESULTS_RECONSTRUCTION_V1"
 TENNIS_MAIN_TOUR_SOURCE_POLICY = "VALUEBETENNIS_CC_BY_4_SETTLED_MAIN_TOUR_SINGLES_V1"
-NCAAB_RESULT_FORM_MODEL_FAMILY = "NCAAB_RESULT_FORM_LOGIT_V1"
-NCAAB_TEAM_BOX_SOURCE_POLICY = "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1"
 
 
 def _hash(value: Any) -> str:
@@ -176,16 +175,6 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
     if str(c.get("sport") or "").upper() == "NHL" and str(c.get("model_family") or "") == "NHL_REGULAR_SEASON_LOGISTIC_V1":
         from v17.nhl_certification_evidence import verify_nhl_candidate_certification_evidence
         return verify_nhl_candidate_certification_evidence(db, candidate_id)
-    # NCAAB result-form replay has its own candidate-specific verifier (#1644).
-    # Delegate only the exact family + source-policy pair; never widen the
-    # generic prior-only path or silently grant a family-only match.
-    if (
-        str(c.get("sport") or "").upper() == "NCAAB"
-        and str(c.get("model_family") or "") == NCAAB_RESULT_FORM_MODEL_FAMILY
-        and str(c.get("source_policy_id") or "") == NCAAB_TEAM_BOX_SOURCE_POLICY
-    ):
-        from v17.ncaab_moneyline_replay import verify_ncaab_candidate_certification_evidence
-        return verify_ncaab_candidate_certification_evidence(db, candidate_id)
     blockers: list[str] = []
     for flag in ("promoted", "active", "automatic_certification", "automatic_promotion", "probability_publishable"):
         if bool(c.get(flag)):
