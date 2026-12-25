@@ -1460,6 +1460,29 @@ def test_daily_nba_acquisition_attempts_fixed_source_without_permit(monkeypatch)
     assert result["status"] in {"COMPLETED", "COMPLETED_WITH_SOURCE_BLOCKERS", "DATA_UNOBTAINABLE"}
 
 
+def test_daily_nba_boxscore_provider_failure_is_reported_not_silently_skipped():
+    db = _FakeDB()
+    calls = []
+
+    def provider_failure(url, **kwargs):
+        calls.append(url)
+        if "scheduleLeagueV2.json" in url:
+            return _FakeResponse(_schedule_payload())
+        if f"boxscore_{GAME_ID}.json" in url:
+            return _FakeResponse({}, status_code=403)
+        raise AssertionError(f"unexpected URL: {url}")
+
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db, requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago", max_candidates=7,
+        now=NOW, http_get=provider_failure,
+    )
+    assert result["attempted"] == 0
+    assert f"{GAME_ID}:NBA_BOXSCORE_UNAVAILABLE" in result["blockers"]
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" not in result["blockers"]
+    assert db.rows == []
+
+
 def test_last_mile_purpose_and_full_query_match_the_get(monkeypatch):
     checked = []
     requested = []
