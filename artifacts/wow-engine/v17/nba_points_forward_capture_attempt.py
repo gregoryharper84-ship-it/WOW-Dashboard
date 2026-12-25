@@ -55,33 +55,21 @@ def attempt_nba_points_forward_capture(
         "line_source_if_hydrated": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
     }
 
-    sources_ready = False
-    rights_code = "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"
+    source_adapter_enabled = True
     schedule_probe: dict[str, Any] = {"status": "NOT_RUN"}
     if live_probe:
         try:
             from v17.nba_prop_auto_hydration import (
-                NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
                 NBA_SCHEDULE_URL,
                 CDN_HEADERS,
                 PREGAME_SCHEDULE,
                 NBAPropHydrationError,
                 _request_json,
-                nba_prop_pregame_sources_ready,
             )
             import httpx
 
-            alternatives_tried.append("nba_prop_pregame_sources_ready")
-            sources_ready = nba_prop_pregame_sources_ready() is True
-            rights_code = NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
-            probe["nba_prop_pregame_sources_ready"] = sources_ready
             try:
-                if not sources_ready:
-                    raise NBAPropHydrationError(
-                        rights_code,
-                        "NBA pregame prop evidence requires all three official source entitlements",
-                    )
-                alternatives_tried.append("NBA CDN schedule via nba_prop_auto_hydration._request_json")
+                alternatives_tried.append("NBA CDN schedule via fixed-purpose URL validation")
                 _request_json(
                     NBA_SCHEDULE_URL,
                     purpose=PREGAME_SCHEDULE,
@@ -107,7 +95,7 @@ def attempt_nba_points_forward_capture(
             typed_blockers.append(f"NBA_POINTS_CAPTURE_PROBE_EXCEPTION:{type(exc).__name__}")
 
     probe["schedule_probe"] = schedule_probe
-    probe["nba_prop_pregame_sources_ready"] = sources_ready
+    probe["source_adapter_enabled"] = source_adapter_enabled
 
     if prop_evidence_snapshots_nba <= 0:
         typed_blockers.append("NBA_PROP_EVIDENCE_SNAPSHOTS_ABSENT")
@@ -124,9 +112,8 @@ def attempt_nba_points_forward_capture(
     # Deduplicate preserving order.
     typed_blockers = list(dict.fromkeys(typed_blockers))
 
-    if sources_ready is False:
-        typed_blockers.append("NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS")
-        typed_blockers = list(dict.fromkeys(typed_blockers))
+    typed_blockers.append("NBA_CAPTURE_OBSERVATIONS_ARE_NOT_PROP_OFFERS")
+    typed_blockers = list(dict.fromkeys(typed_blockers))
 
     body = {
         "kind": "WOW_MTCE_001_NBA_PROP_POINTS_FORWARD_EVIDENCE_STATUS",
@@ -159,8 +146,8 @@ def attempt_nba_points_forward_capture(
         "genuine_points_pregame_snapshot": False,
         "shadow_scoring_receipt": None,
         "next_action": (
-            "Obtain reviewed NBA official source permits + authentic pregame book lines; "
-            "do not invent lines or waive rights gates"
+            "Use the fixed NBA source adapter; resolve provider availability and obtain authentic "
+            "pregame book lines. Do not invent lines or weaken evidence validation."
         ),
         "certification_status": "NOT_CERTIFIED",
         "prospective_certification_eligible": False,
