@@ -21,13 +21,21 @@ from v17 import team_event_bridge_runtime as bridges
 from v17.daily_response_contract import compact_row
 from v17.forward_evidence import bound_lower_bound
 from v17.forward_evidence_adapters import NCAABResultFormAdapter
+from v17.ncaab_served_interval import served_interval
 from v17.team_event_official_publication_guard import evaluate_team_event_official_publication
 from v17.team_event_probability_preservation import _annotate_probability_visibility
 
 isolated = base.isolated  # the serving suite's autouse isolation
 NOT_CERTIFIED = "TEAM_EVENT_SPECIALIST_ARTIFACT_NOT_CERTIFIED"
-IN_RANGE = 0.64  # inside its bin's reviewed interval; the serving fixture's 0.690 is above it
+IN_RANGE = 0.64  # inside its frozen bin's own interval; the serving fixture's 0.690 is above it
 UNCERTIFIED_BLOCKERS = ["NCAAB_MODEL_CANDIDATE_UNCERTIFIED", "OFFICIAL_PUBLICATION_NOT_CERTIFIED"]
+
+
+def _frozen_bin_interval(probabilities, bins):
+    """The V1 input contract: the frozen bin's own interval, unchanged."""
+    side, lower = bound_lower_bound(probabilities, bins)
+    (row,) = [item for item in bins if item["wilson_lower"] == lower]
+    return side, lower, row["wilson_upper"]
 
 
 def _certificate(**changes):
@@ -131,11 +139,17 @@ def test_reader_never_changes_a_probability_or_lower_bound():
             assert certified[key] == plain[key], key
 
 
-def test_upper_bound_is_the_reviewed_one_for_the_same_bin():
-    bins = base._bins("NCAAB")
+def test_both_bounds_come_from_the_same_reviewed_interval():
     row, _ = _score(_certificate())
-    (bin_,) = [b for b in bins if b["wilson_lower"] == row["selected_calibrated_lower_bound"]]
-    assert row["selected_calibrated_upper_bound"] == bin_["wilson_upper"]
+    _, lower, upper = served_interval({"HOME": IN_RANGE, "AWAY": 1.0 - IN_RANGE}, base._bins("NCAAB"))
+    assert (row["selected_calibrated_lower_bound"], row["selected_calibrated_upper_bound"]) == (lower, upper)
+
+
+def test_a_lower_bound_from_another_rule_is_refused(monkeypatch):
+    monkeypatch.setattr(serving, "served_interval", _frozen_bin_interval)
+    row, _ = _score(_certificate())
+    _assert_research_hold(row, "NCAAB_CERTIFIED_PACKAGE_INVALID")
+    assert "CALIBRATED_BOUNDS_BIN_MISMATCH" in row["blockers"]
 
 
 @pytest.mark.parametrize("field,value", [
@@ -169,21 +183,29 @@ def test_unusable_certificates_keep_the_forecast_held(certificate, status):
 
 
 @pytest.mark.parametrize("p", [0.69, 0.5001])
-def test_probability_outside_the_reviewed_range_is_held_not_stretched(p):
-    """28% of recent captures look like this; the interval must not be widened to fit."""
+def test_probability_outside_its_interval_is_still_held(p, monkeypatch):
+    """The reviewed rule contains every forecast. If an interval ever does not, the
+    shared rules hold the game: the reader never fits an interval to a probability."""
+    monkeypatch.setattr(serving, "served_interval", _frozen_bin_interval)
+    monkeypatch.setattr(reader, "served_interval", _frozen_bin_interval)
     row, _ = _score(_certificate(), _tables(p))
     _assert_research_hold(row, "NCAAB_CERTIFIED_PACKAGE_INVALID")
     assert "CALIBRATED_PROBABILITY_BOUNDS_INVALID" in row["blockers"]
 
 
 def test_a_certificate_never_restores_a_withheld_bound():
-    """Serving withholds a frozen bound above its own probability (#3212)."""
-    row, _ = _score(_certificate(), _tables(0.5001))
+    """A forecast that arrives without a bound stays held, whatever the certificate says (#3212)."""
+    tables = _tables()
+    served, db = _score({"ok": False, "code": NOT_CERTIFIED}, tables)
+    serving.reset_cache()
+    db.certificate = _certificate()
+    withheld = {key: value for key, value in served.items() if not key.endswith("_lower_bound")}
+    row = reader.apply_ncaab_certificate(
+        db, withheld, registration=tables["wow_v17_forward_evidence_registrations"][0], bins=base._bins("NCAAB"))
     _assert_research_hold(row, "NCAAB_CERTIFIED_PACKAGE_INVALID")
-    assert row["lower_bound_status"] == "WITHHELD_EXCEEDS_PROBABILITY"
     assert not any(key.endswith("_lower_bound") for key in row)
-    assert row["blockers"] == [*UNCERTIFIED_BLOCKERS, "FORWARD_CAPTURE_BOUND_EXCEEDS_PROBABILITY",
-                               "NCAAB_CERTIFIED_PACKAGE_INVALID", "CALIBRATED_PROBABILITY_BOUNDS_INVALID"]
+    assert row["blockers"] == [*UNCERTIFIED_BLOCKERS, "NCAAB_CERTIFIED_PACKAGE_INVALID",
+                               "CALIBRATED_PROBABILITY_BOUNDS_INVALID"]
 
 
 @pytest.mark.parametrize("value,blocker", [
