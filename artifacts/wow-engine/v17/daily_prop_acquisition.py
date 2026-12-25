@@ -504,7 +504,7 @@ def _acquire_nba_daily_prop_snapshots(
         _request_json,
         _require_pregame_boxscore_game,
         _team_full_name,
-        require_nba_pregame_snapshot_rights,
+        validate_nba_pregame_snapshot_trace,
     )
 
     nba_stat_types = NBA_DAILY_STAT_TYPES
@@ -782,7 +782,7 @@ def _acquire_nba_daily_prop_snapshots(
                 }
             )
             try:
-                require_nba_pregame_snapshot_rights(nba_sources)
+                validate_nba_pregame_snapshot_trace(nba_sources)
             except NBAPropHydrationError as exc:
                 # Treat lost source scope as an explicit prewrite exclusion,
                 # never a database failure or a persisted receipt.
