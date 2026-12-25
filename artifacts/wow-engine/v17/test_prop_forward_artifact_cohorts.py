@@ -185,3 +185,102 @@ def test_generic_readiness_exposes_artifact_cohorts_instead_of_mixed_certificati
     assert sorted(row["forward_settled_n"] for row in readiness["artifact_cohorts"]) == [3, 4]
     assert readiness["certification_counting_basis"] == "EXACT_ARTIFACT_COHORT_ONLY"
     assert readiness["can_execute"] is False
+
+
+def test_readiness_buckets_are_disjoint_typed_and_additive():
+    def pred(pid, event, direction="MORE"):
+        row = _generic_prediction(0, "A")
+        row.update({"prediction_id": pid, "event_id": event, "direction": direction})
+        return row
+
+    predictions = [
+        pred("p-settled", "E1"), pred("p-void", "E2"), pred("p-incomplete", "E3"),
+        pred("p-none", "E4"), pred("p-twin-more", "E5"), pred("p-twin-less", "E5", "LESS"),
+    ]
+    outcomes = [
+        {"prediction_id": "p-settled", "actual_stat": 22.0, "settlement_timestamp": NOW.isoformat(), "void": False},
+        {"prediction_id": "p-void", "actual_stat": None, "settlement_timestamp": NOW.isoformat(), "void": True},
+        {"prediction_id": "p-incomplete", "actual_stat": None, "settlement_timestamp": None, "void": False},
+    ]
+    db = _Db({"wow_predictions": predictions, "wow_outcomes": outcomes})
+    readiness = universal._route_readiness(db, "WNBA", "POINTS")
+    assert readiness["forward_prediction_n"] == 5
+    assert readiness["forward_settled_n"] == 1
+    assert readiness["forward_unsettled_n"] == 4
+    assert readiness["settlement_error_n"] == 1
+    assert readiness["unresolved_n"] == 3
+    assert readiness["duplicate_independent_thesis_n"] == 1
+    assert readiness["forward_prediction_n"] == (
+        readiness["forward_settled_n"] + readiness["unresolved_n"] + readiness["settlement_error_n"]
+    )
+    assert readiness["can_execute"] is False
+
+
+def test_thesis_accounting_settled_twin_and_void_incomplete_rows():
+    # Review gaps on #3175: a thesis with one settled and one incomplete
+    # prediction is settled, and a void row is unresolved even if incomplete.
+    def pred(pid, event, direction="MORE"):
+        row = _generic_prediction(0, "A")
+        row.update({"prediction_id": pid, "event_id": event, "direction": direction})
+        return row
+
+    predictions = [pred("p-ok", "E1"), pred("p-bad", "E1", "LESS"), pred("p-void-inc", "E2")]
+    outcomes = [
+        {"prediction_id": "p-ok", "actual_stat": 22.0, "settlement_timestamp": NOW.isoformat(), "void": False},
+        {"prediction_id": "p-bad", "actual_stat": None, "settlement_timestamp": None, "void": False},
+        {"prediction_id": "p-void-inc", "actual_stat": None, "settlement_timestamp": None, "void": True},
+    ]
+    db = _Db({"wow_predictions": predictions, "wow_outcomes": outcomes})
+    accounting = universal._thesis_accounting(db, predictions, {"p-ok"})
+    assert accounting == {"unresolved_n": 1, "settlement_error_n": 0,
+                          "duplicate_independent_thesis_n": 1}
+
+
+def test_unsettled_classification_ignores_out_of_scope_outcome_rows():
+    # Defensive path in _unsettled_outcome_classes: an outcome adapter that
+    # returns an extra prediction_id must not classify an unrelated row.
+    class _UnfilteredOutcomeDb(_Db):
+        def table(self, name):
+            query = super().table(name)
+            if name == "wow_outcomes":
+                query.in_ = lambda field, values: query
+            return query
+
+    prediction = _generic_prediction(0, "A")
+    prediction["prediction_id"] = "p-in-scope"
+    prediction["event_id"] = "WNBA:SCOPE"
+    outcomes = [
+        {"prediction_id": "p-in-scope", "actual_stat": None, "settlement_timestamp": None, "void": False},
+        {"prediction_id": "p-extraneous", "actual_stat": None, "settlement_timestamp": None, "void": False},
+    ]
+    db = _UnfilteredOutcomeDb({"wow_predictions": [prediction], "wow_outcomes": outcomes})
+    classes = universal._unsettled_outcome_classes(db, ["p-in-scope"])
+    assert classes == {"p-in-scope": "SETTLEMENT_INCOMPLETE"}
+    assert "p-extraneous" not in classes
+    accounting = universal._thesis_accounting(db, [prediction], set())
+    assert accounting == {"unresolved_n": 0, "settlement_error_n": 1,
+                          "duplicate_independent_thesis_n": 0}
+
+
+def test_thesis_accounting_excludes_prediction_without_thesis_key():
+    # Defensive path in _thesis_accounting: a row with an incomplete thesis
+    # identity must be excluded from every thesis bucket and duplicate count.
+    valid = _generic_prediction(0, "A")
+    invalid = _generic_prediction(1, "A")
+    invalid["prediction_id"] = "p-invalid-key"
+    invalid["event_id"] = ""
+    predictions = [valid, invalid]
+    outcomes = [
+        {"prediction_id": valid["prediction_id"], "actual_stat": None,
+         "settlement_timestamp": None, "void": False},
+    ]
+    db = _Db({"wow_predictions": predictions, "wow_outcomes": outcomes})
+    accounting = universal._thesis_accounting(db, predictions, set())
+    assert accounting == {"unresolved_n": 0, "settlement_error_n": 1,
+                          "duplicate_independent_thesis_n": 0}
+    readiness = universal._route_readiness(db, "WNBA", "POINTS")
+    assert readiness["forward_prediction_n"] == 1
+    assert readiness["forward_unsettled_n"] == 1
+    assert readiness["unresolved_n"] == 0
+    assert readiness["settlement_error_n"] == 1
+    assert readiness["duplicate_independent_thesis_n"] == 0

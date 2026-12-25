@@ -547,6 +547,63 @@ def _settled_ids(db: Any, prediction_ids: list[str]) -> set[str]:
     return settled
 
 
+def _unsettled_outcome_classes(db: Any, unsettled_ids: list[str]) -> dict[str, str]:
+    """Typed, evidence-only classification of predictions that are not settled.
+
+    SETTLEMENT_INCOMPLETE: a backend outcome row exists, is not void, but lacks
+    the official stat or settlement timestamp (settlement error).
+    VOID_OUTCOME / NO_OUTCOME_ROW: unresolved. Read-only; never feeds probability.
+    """
+    classes = {pid: "NO_OUTCOME_ROW" for pid in unsettled_ids}
+    for chunk in _chunks(unsettled_ids, IN_FILTER_CHUNK_SIZE):
+        rows = _paginate(
+            "wow_outcomes.select_universal_unsettled_classification",
+            lambda chunk=chunk: db.table("wow_outcomes")
+            .select("prediction_id,actual_stat,settlement_timestamp,void")
+            .in_("prediction_id", chunk),
+        )
+        for row in rows:
+            pid = str(row.get("prediction_id") or "")
+            if pid not in classes:
+                continue
+            if row.get("void") is True:
+                classes[pid] = "VOID_OUTCOME"
+            elif row.get("actual_stat") is None or row.get("settlement_timestamp") is None:
+                classes[pid] = "SETTLEMENT_INCOMPLETE"
+    return classes
+
+
+def _thesis_accounting(
+    db: Any, predictions: list[dict[str, Any]], settled: set[str]
+) -> dict[str, Any]:
+    """Disjoint thesis-level buckets: settled + unresolved + settlement_error.
+
+    A thesis is settled if any of its predictions is settled (existing rule),
+    else a settlement error if any prediction has an incomplete outcome row,
+    else unresolved. forward_settled_n/forward_unsettled_n are unchanged.
+    duplicate_independent_thesis_n counts extra prediction rows that share a
+    thesis (for example a MORE/LESS twin), not distinct theses.
+    """
+    pred_ids = {str(r["prediction_id"]) for r in predictions if r.get("prediction_id")}
+    classes = _unsettled_outcome_classes(db, sorted(pred_ids - settled)) if pred_ids else {}
+    by_thesis: dict[Any, set[str]] = {}
+    for row in predictions:
+        key = thesis_key(row)
+        if key is None:
+            continue
+        pid = str(row.get("prediction_id"))
+        by_thesis.setdefault(key, set()).add("SETTLED" if pid in settled else classes.get(pid, "NO_OUTCOME_ROW"))
+    settled_n = sum(1 for v in by_thesis.values() if "SETTLED" in v)
+    error_n = sum(1 for v in by_thesis.values() if "SETTLED" not in v and "SETTLEMENT_INCOMPLETE" in v)
+    keyed_ids = {str(r.get("prediction_id")) for r in predictions
+                 if r.get("prediction_id") and thesis_key(r) is not None}
+    return {
+        "unresolved_n": len(by_thesis) - settled_n - error_n,
+        "settlement_error_n": error_n,
+        "duplicate_independent_thesis_n": max(0, len(keyed_ids) - len(by_thesis)),
+    }
+
+
 def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
     predictions = _route_predictions(db, sport, stat_type)
     ids = [str(row["prediction_id"]) for row in predictions if row.get("prediction_id")]
@@ -564,6 +621,7 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
         "forward_prediction_n": len(theses),
         "forward_settled_n": len(settled_theses),
         "forward_unsettled_n": max(0, len(theses) - len(settled_theses)),
+        **_thesis_accounting(db, predictions, settled),
         "counting_basis": "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS",
         "calibration_or_certification_performed": False,
         "can_execute": False,

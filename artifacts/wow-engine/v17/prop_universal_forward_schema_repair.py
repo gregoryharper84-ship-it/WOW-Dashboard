@@ -160,6 +160,7 @@ def _route_readiness(db: Any, sport: str, stat_type: str) -> dict[str, Any]:
         "forward_prediction_n": len(all_theses),
         "forward_settled_n": len(all_settled_theses),
         "forward_unsettled_n": max(0, len(all_theses) - len(all_settled_theses)),
+        **runtime._thesis_accounting(db, predictions, settled),
         "artifact_cohorts": cohorts,
         "counting_basis": "UNIQUE_EVENT_PLAYER_STAT_LINE_THESIS",
         "certification_counting_basis": "EXACT_ARTIFACT_COHORT_ONLY",
