@@ -494,7 +494,6 @@ def _acquire_nba_daily_prop_snapshots(
         FEATURE_SCHEMA_VERSION,
         INACTIVE_STATUSES,
         NBA_BOXSCORE_URL_TEMPLATE,
-        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
         NBA_SCHEDULE_URL,
         NBAPropHydrationError,
         NBAPregameSourceTrace,
@@ -548,10 +547,6 @@ def _acquire_nba_daily_prop_snapshots(
         expected_ids=[],
         verified_ids=set(),
     )
-    if not nba_prop_pregame_sources_ready():
-        result["status"] = "DATA_UNOBTAINABLE"
-        result["blockers"] = [NBA_OFFICIAL_SOURCE_RIGHTS_MISSING]
-        return result
     if max_candidates <= 0:
         return result
     try:
@@ -630,10 +625,6 @@ def _acquire_nba_daily_prop_snapshots(
                 )
                 box_game = _require_pregame_boxscore_game(box_payload, game_id)
             except NBAPropHydrationError as exc:
-                if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING:
-                    result["status"] = "DATA_UNOBTAINABLE"
-                    result["blockers"] = [exc.code]
-                    return result
                 if exc.code in ("PROP_EVENT_IDENTITY_CONFLICT", "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"):
                     result["blockers"].append(f"{game_id}:{exc.code}")
                 continue
