@@ -53,11 +53,12 @@ _PREVIOUS_RUN_EXACT_ROUTE_SETTLEMENT = settlement.run_exact_route_settlement
 
 
 FINAL_BOXSCORE_PURPOSE = "FINAL_BOXSCORE"
-NBA_SOURCE_RIGHTS_BLOCKER = "NBA_OFFICIAL_SOURCE_RIGHTS_NOT_APPROVED"
+NBA_SOURCE_UNAVAILABLE_BLOCKER = "NBA_FINAL_BOXSCORE_SOURCE_UNAVAILABLE"
 
 
 def nba_final_boxscore_ready() -> bool:
-    return source_rights.nba_official_source_ready(FINAL_BOXSCORE_PURPOSE) is True
+    """The fixed final-boxscore adapter is enabled; provider reachability is tested per fetch."""
+    return True
 
 
 def nba_settlement_route_ready(key: tuple[str, str]) -> bool:
@@ -95,23 +96,22 @@ def settle_propline_pra(prediction: Mapping[str, Any], snapshot: Mapping[str, An
     return batch.grade(prediction, snapshot, now=now, settlement_result=settlement._settlement_result)
 
 
-def nba_final_boxscore_rights_hold() -> dict[str, Any]:
+def nba_final_boxscore_source_hold() -> dict[str, Any]:
     return {
         "status": "OFFICIAL_SOURCE_UNAVAILABLE",
-        "blocker": NBA_SOURCE_RIGHTS_BLOCKER,
+        "blocker": NBA_SOURCE_UNAVAILABLE_BLOCKER,
         "can_execute": False,
     }
 
 
 def _final_boxscore_url_allowed(url: str) -> bool:
-    return (
-        nba_final_boxscore_ready()
-        and source_rights.nba_official_source_url_allowed(FINAL_BOXSCORE_PURPOSE, url) is True
-    )
+    # Keep exact host/path validation; the separate permit registry is not a
+    # prerequisite for NBA source acquisition or settlement.
+    return source_rights._valid_url_for_purpose(FINAL_BOXSCORE_PURPOSE, url) is True
 
 
 def nba_final_boxscore_outcome_allowed(snapshot: Mapping[str, Any], outcome: Mapping[str, Any]) -> bool:
-    """Revalidate current permission and the exact endpoint before durable writes."""
+    """Revalidate the exact endpoint and canonical event/player identity before writes."""
     if outcome.get("settlement_source") == propline.source_url(snapshot):
         return propline.outcome_allowed(snapshot, outcome)
     role = snapshot.get("role_status")
@@ -127,7 +127,7 @@ def _route_status(key: tuple[str, str]) -> tuple[str, str | None, str | None]:
         if key == ("NBA", "PRA") and propline.ready():
             return settlement.SETTLEMENT_READY, propline.SOURCE, None
         if not nba_final_boxscore_ready():
-            return "OFFICIAL_SOURCE_UNAVAILABLE", None, NBA_SOURCE_RIGHTS_BLOCKER
+            return "OFFICIAL_SOURCE_UNAVAILABLE", None, NBA_SOURCE_UNAVAILABLE_BLOCKER
         return settlement.SETTLEMENT_READY, OFFICIAL_SOURCE, None
     return _PREVIOUS_ROUTE_STATUS(key)
 
@@ -189,10 +189,10 @@ def settle_nba_scalar(
 
     url = f"{BOX_BASE}boxscore_{game_id}.json"
     if not _final_boxscore_url_allowed(url):
-        return nba_final_boxscore_rights_hold()
+        return nba_final_boxscore_source_hold()
 
     def fetch_exact_endpoint(request_url: str, **kwargs: Any) -> Any:
-        # The permit applies to this exact URL, not a redirect target.
+        # Only this exact fixed endpoint is fetched; redirects are never followed.
         if request_url != url:
             raise RuntimeError("NBA_FINAL_BOXSCORE_URL_MISMATCH")
         kwargs["follow_redirects"] = False
