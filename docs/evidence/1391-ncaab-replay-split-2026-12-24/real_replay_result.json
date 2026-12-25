@@ -35,7 +35,7 @@
    }
   ]
  },
- "seconds": 129.4,
+ "seconds": 164.3,
  "v1_certification_dispatch": {
   "blockers": [
    "SOURCE_REVIEW_REQUIRED"
@@ -49,13 +49,14 @@
   "artifact_checksum": "c57b95fd02795fc45a8de2240af16d22da4cb93de706a1c90a460b3fe22d1589",
   "blas_kernel": [],
   "calibrator_sha256": "9e08358a7b4fecbcc9c85cb41b87e6c3ff92ce987603cec6d7ed9e3718559daa",
+  "child_runtime_identity": null,
   "dataset_hash": "c5e99b10dbb4b676670feb3af943fa4666349fb396ec5ef344f966ec04239033",
   "mismatch_codes": [
    "NCAAB_REPLAY_ARTIFACT_CHECKSUM_MISMATCH",
    "NCAAB_REPLAY_CALIBRATOR_MISMATCH"
   ],
   "numeric_runtime_profile": "IN_PROCESS_UNPINNED",
-  "receipt_sha256": "63cc2cb0b3caf32d149bec38db046ea8079f72c01bbd0dded6e3aa0ac3ed65ec",
+  "receipt_sha256": "bd7257cb04d2d37aac2fde492f8afa1b174c3ff07d8bc5d51289ac22dad85c3a",
   "rows": 28142,
   "source_hashes": null,
   "splits": {
@@ -83,10 +84,46 @@
    "Haswell"
   ],
   "calibrator_sha256": "31845f68c734ab797d00b0b4f4070e5bd04cc0b50c9748b04553f2a092238ad2",
+  "child_runtime_identity": {
+   "env": {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_CORETYPE": "Haswell",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": "0"
+   },
+   "numpy": "2.4.6",
+   "python": "3.11.15",
+   "scikit_learn": "1.9.1",
+   "scipy": "1.17.1",
+   "threadpools": [
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.30"
+    },
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.31.188.0"
+    },
+    {
+     "architecture": null,
+     "internal_api": "openmp",
+     "num_threads": 1,
+     "user_api": "openmp",
+     "version": null
+    }
+   ]
+  },
   "dataset_hash": "c5e99b10dbb4b676670feb3af943fa4666349fb396ec5ef344f966ec04239033",
   "mismatch_codes": [],
   "numeric_runtime_profile": "NCAAB_REPLAY_RUNTIME_PY311_OPENBLAS_HASWELL_1T_V1",
-  "receipt_sha256": "3b735b5e9725f84f9fb5a32eca11e675a2f67e3ecb3d5811a586d7f378b44594",
+  "receipt_sha256": "657394193bce4c28bf3a48377f37a0e6cd09a2b881511ec61246e163fd18066e",
   "rows": 28142,
   "source_hashes": null,
   "splits": {
@@ -124,13 +161,49 @@
    "SkylakeX"
   ],
   "calibrator_sha256": "779f3212f0339e043ce20b90623b88c85c30e47c59e2aeba7664a80d34b14f3e",
+  "child_runtime_identity": {
+   "env": {
+    "MKL_NUM_THREADS": null,
+    "OMP_NUM_THREADS": null,
+    "OPENBLAS_CORETYPE": null,
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": null
+   },
+   "numpy": "2.4.6",
+   "python": "3.11.15",
+   "scikit_learn": "1.9.1",
+   "scipy": "1.17.1",
+   "threadpools": [
+    {
+     "architecture": "SkylakeX",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.30"
+    },
+    {
+     "architecture": "SkylakeX",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.31.188.0"
+    },
+    {
+     "architecture": null,
+     "internal_api": "openmp",
+     "num_threads": 2,
+     "user_api": "openmp",
+     "version": null
+    }
+   ]
+  },
   "dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323",
   "mismatch_codes": [
    "NCAAB_V3_ARTIFACT_CHECKSUM_MISMATCH",
    "NCAAB_V3_CALIBRATOR_MISMATCH"
   ],
   "numeric_runtime_profile": "INJECTED_FOR_TEST",
-  "receipt_sha256": "cb8e0ab94141cdd8d1d06f0cdb2bf817e7de97ae73da35024bc637f4a1d8a365",
+  "receipt_sha256": "259d3eafaa61be02847675556a008310ff81b1357e43db2b1b19f09a10b83e6d",
   "rows": 28142,
   "source_hashes": {
    "2022": "c7cbbb2db7a94fce24f1e928ce43a83e56d15be1ed99cb037e39056d70d2f5ca",
@@ -167,10 +240,46 @@
    "Haswell"
   ],
   "calibrator_sha256": "c8c329de8ea3981206038ffe36bf5699b5c9a5b612a6e0872094f889c07b9285",
+  "child_runtime_identity": {
+   "env": {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_CORETYPE": "Haswell",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": "0"
+   },
+   "numpy": "2.4.6",
+   "python": "3.11.15",
+   "scikit_learn": "1.9.1",
+   "scipy": "1.17.1",
+   "threadpools": [
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.30"
+    },
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.31.188.0"
+    },
+    {
+     "architecture": null,
+     "internal_api": "openmp",
+     "num_threads": 1,
+     "user_api": "openmp",
+     "version": null
+    }
+   ]
+  },
   "dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323",
   "mismatch_codes": [],
   "numeric_runtime_profile": "NCAAB_REPLAY_RUNTIME_PY311_OPENBLAS_HASWELL_1T_V1",
-  "receipt_sha256": "10566b2ba0e79170150f69bd34a55712f6075888dbc51da48067f6f582dcb136",
+  "receipt_sha256": "f44f274f9f7e8413290d6ced11c64d12929a442b61f1af3a58b678726c6396bd",
   "rows": 28142,
   "source_hashes": {
    "2022": "c7cbbb2db7a94fce24f1e928ce43a83e56d15be1ed99cb037e39056d70d2f5ca",

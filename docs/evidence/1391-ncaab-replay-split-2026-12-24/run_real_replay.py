@@ -45,6 +45,7 @@ def summary(receipt):
     return {
         "status": rec["status"], "mismatch_codes": sorted({m["code"] for m in rec["mismatches"]}),
         "numeric_runtime_profile": o.get("numeric_runtime_profile"), "blas_kernel": blas(o.get("numeric_runtime")),
+        "child_runtime_identity": o.get("numeric_runtime"),
         "rows": o.get("rows_replayed") or o.get("training_rows"), "dataset_hash": o.get("dataset_hash"),
         "artifact_checksum": o.get("artifact_checksum"), "calibrator_sha256": o.get("calibrator_sha256"),
         "splits": o.get("splits"), "test_metrics": o.get("test_metrics"), "source_hashes": o.get("source_hashes"),

@@ -54,11 +54,33 @@ Both candidates route to their own verifier and return `replay_status=PASS`,
 `status=CERTIFICATION_EVIDENCE_FAILED`, blocker `SOURCE_REVIEW_REQUIRED`. The V3 receipt
 carries `forward_gate_not_evaluated: true`; the 200-game forward gate is not touched.
 
+## Re-run after the #3355 review repairs (2026-12-25)
+
+Repairs from review comment 8050302457: V3 source review separated from frozen identity,
+present/finite metric checks, typed runtime-output validation. Re-run on that code (verifier
+file revisions V1 `8ac85eab3ef567acc9611e52d13bfb0a3c69ee83`, V3
+`51b4496ca3e4d54f123d8bf3c38f30283b536c43`) and on a local merge of #3355 with the
+reconciled #3258 (`5d16438c`, which drops #3258's own NCAAB replay paths):
+
+| | V1 receipt | V3 receipt | Checksums |
+|---|---|---|---|
+| #3355 | `657394193bce…` | `f44f274f9f7e…` | all six exact, as above |
+| #3355 + reconciled #3258 | `657394193bce…` | `f44f274f9f7e…` | all six exact, as above |
+
+Pinned child runtime (recorded in each receipt): Python 3.11.15, numpy 2.4.6, scipy 1.17.1,
+scikit-learn 1.9.1; OpenBLAS `Haswell`, 1 thread (numpy's 0.3.30 and scipy's 0.3.31.188.0
+builds); OpenMP 1 thread; `OPENBLAS_CORETYPE=Haswell`, `OPENBLAS_NUM_THREADS=1`,
+`OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `PYTHONHASHSEED=0`. The parent process ran on the
+default `SkylakeX` kernel. The default-kernel rows are unchanged (V1 `c57b95fd…`, V3 `c7ffb4ed…`).
+
+`real_replay_result.json` is the #3355 run; `real_replay_result_combined_with_3258_reconciled.json`
+is the combined run. Both used the same 28,142 exported rows (row-set sha256 `c94d8e54…`).
+
 ## Reproduce
 
 From `artifacts/wow-engine`, Python 3.11, after exporting the rows into a directory:
 
     python ../../docs/evidence/1391-ncaab-replay-split-2026-12-24/run_real_replay.py <rows_dir> out.json
 
-`real_replay_result.json` is the output of that script for this run (including the parent
-runtime identity). `MANIFEST.txt` lists the sha256 of every file here.
+Each result file is that script's output, including the parent and child runtime identity.
+`MANIFEST.txt` lists the sha256 of every file here.
