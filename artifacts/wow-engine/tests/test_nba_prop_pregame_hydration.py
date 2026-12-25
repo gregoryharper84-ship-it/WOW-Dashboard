@@ -499,6 +499,201 @@ def test_unrelated_boxscore_failure_without_opponent_still_fails_closed():
     assert exc.value.code == "NBA_BOXSCORE_UNAVAILABLE"
 
 
+def test_scheduled_internal_daily_acquires_all_seven_nba_routes(monkeypatch):
+    from v17 import daily_snapshot_runtime as daily_runtime
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+
+    db = _FakeDB()
+    calls = []
+    real_acquire = daily_runtime.acquire_daily_prop_snapshots
+
+    def acquire(**kwargs):
+        calls.append(kwargs)
+        return real_acquire(http_get=_make_http_get(), now=NOW, **kwargs)
+
+    monkeypatch.setattr(daily_runtime, "acquire_daily_prop_snapshots", acquire)
+    monkeypatch.setattr(daily_runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(daily_runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(daily_runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    result = daily_runtime._run_daily_snapshot_impl(
+        InternalDailySnapshotRequest(
+            requested_slate_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago",
+            lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+            response_mode="COMPACT", include_nba=True,
+        ),
+        db=db, market_api=object(), event_api=object(),
+    )
+    assert len(calls) == 1
+    assert calls[0]["include_nba"] is True
+    assert calls[0]["include_nfl"] is False
+    assert calls[0]["include_mlb"] is False
+    assert calls[0]["max_candidates"] == daily_runtime.NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES
+    assert callable(calls[0]["nba_should_stop"])
+    assert calls[0]["nba_should_stop"]() is False
+    acquisition_result = result["nba_forward_acquisition"]
+    assert acquisition_result["status"] == "COMPLETED"
+    assert acquisition_result["persisted"] == 7
+    assert acquisition_result["receipts_count"] == 7
+    assert acquisition_result["receipts_inlined"] is False
+    assert {row["stat_type"] for row in db.rows} == set(FITTED_7_ROUTES)
+    assert all(row["sport"] == "NBA" for row in db.rows)
+    assert result["prop_acquisition"] is None
+    assert result["rows"] == []
+    assert result["can_execute"] is False
+    assert acquisition_result["can_execute"] is False
+
+
+def test_daily_nba_acquisition_stops_at_deadline_guard():
+    roster = [
+        {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}
+        for idx, name in enumerate(("Nikola Jokic", "Jamal Murray", "Aaron Gordon"))
+    ]
+    box = _boxscore_payload()
+    box["game"]["homeTeam"]["players"] = roster
+    http_get = _make_http_get(boxscore=box)
+    checks = {"n": 0}
+
+    # One deadline check runs during discovery, then before each hydration attempt.
+    def should_stop():
+        checks["n"] += 1
+        return checks["n"] > 4
+
+    db = _FakeDB()
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        http_get=http_get,
+        should_stop=should_stop,
+    )
+    assert result["attempted"] == 3
+    assert result["persisted"] + result["held"] == 3
+    assert len(result["receipts"]) == 3
+    assert len(db.rows) == result["persisted"]
+    assert result["stopped_early"] is True
+    assert result["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    assert "NBA_DAILY_ACQUISITION_DEADLINE" in result["blockers"]
+
+
+def test_daily_nba_acquisition_deadline_during_discovery_stops_before_boxscore():
+    urls: list[str] = []
+    base_get = _make_http_get()
+
+    def http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        urls.append(url)
+        return base_get(url, **kwargs)
+
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=_FakeDB(),
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        http_get=http_get,
+        should_stop=lambda: True,
+    )
+    assert result["attempted"] == 0
+    assert result["persisted"] == 0
+    assert result["stopped_early"] is True
+    assert result["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    assert "NBA_DAILY_ACQUISITION_DEADLINE" in result["blockers"]
+    assert len(urls) == 1
+    assert "scheduleLeagueV2.json" in urls[0]
+
+
+def test_daily_nba_acquisition_reuses_player_sources_across_seven_routes():
+    urls: list[str] = []
+    base_get = _make_http_get()
+
+    def http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        urls.append(url)
+        return base_get(url, **kwargs)
+
+    db = _FakeDB()
+    result = acquisition._acquire_nba_daily_prop_snapshots(
+        db=db,
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=7,
+        now=NOW,
+        http_get=http_get,
+    )
+    assert result["persisted"] == 7
+    assert len(db.rows) == 7
+    assert sum("scheduleLeagueV2.json" in url for url in urls) == 1
+    assert sum(f"boxscore_{GAME_ID}.json" in url for url in urls) == 1
+    assert sum("playergamelog" in url for url in urls) == 1
+    assert len(urls) == 3
+
+
+def test_truncated_daily_nba_passes_rotate_through_all_seven_routes():
+    roster = [
+        {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}
+        for idx, name in enumerate(("Nikola Jokic", "Jamal Murray", "Aaron Gordon"))
+    ]
+    box = _boxscore_payload()
+    box["game"]["homeTeam"]["players"] = roster
+    http_get = _make_http_get(boxscore=box)
+    seen: set[str] = set()
+    for hour in range(7):
+        checks = {"n": 0}
+
+        def should_stop() -> bool:
+            checks["n"] += 1
+            return checks["n"] > 4
+
+        result = acquisition._acquire_nba_daily_prop_snapshots(
+            db=_FakeDB(),
+            requested_date=SLATE_DATE_CHICAGO,
+            requested_timezone="America/Chicago",
+            max_candidates=14,
+            now=NOW - timedelta(hours=6) + timedelta(hours=hour),
+            http_get=http_get,
+            should_stop=should_stop,
+        )
+        assert result["attempted"] == 3
+        assert result["stopped_early"] is True
+        seen |= {receipt["stat_type"] for receipt in result["receipts"]}
+    assert seen == set(FITTED_7_ROUTES)
+
+
+def test_daily_nba_only_acquisition_propagates_and_compacts_deadline_stop(monkeypatch):
+    from v17.daily_response_contract import compact_acquisition
+
+    stopped = {
+        "status": "COMPLETED_WITH_SOURCE_BLOCKERS",
+        "attempted": 3, "hydrated": 2, "persisted": 2, "held": 1,
+        "snapshot_write_succeeded": 2, "snapshot_write_failed": 0,
+        "explicit_prewrite_exclusions": 0,
+        "receipts": [], "blockers": ["NBA_DAILY_ACQUISITION_DEADLINE"],
+        "stopped_early": True,
+        "stop_reason": "NBA_DAILY_ACQUISITION_DEADLINE",
+        "can_execute": False,
+    }
+    monkeypatch.setattr(
+        acquisition, "_acquire_nba_daily_prop_snapshots", lambda **_k: dict(stopped)
+    )
+    result = acquisition.acquire_daily_prop_snapshots(
+        db=object(),
+        requested_date=SLATE_DATE_CHICAGO,
+        requested_timezone="America/Chicago",
+        max_candidates=14,
+        now=NOW,
+        include_nba=True,
+        include_mlb=False,
+    )
+    assert result["blockers"] == ["NBA_DAILY_ACQUISITION_DEADLINE"]
+    assert result["stopped_early"] is True
+    assert result["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    compact = compact_acquisition(result)
+    assert compact["stopped_early"] is True
+    assert compact["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
+    assert compact["can_execute"] is False
+
+
 def test_daily_nba_rotation_covers_a_slate_larger_than_the_budget():
     roster = [
         {"personId": str(203999 + idx), "name": name, "status": "ACTIVE"}

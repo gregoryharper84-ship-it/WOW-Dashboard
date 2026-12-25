@@ -274,6 +274,24 @@ def test_render_deploy_no_deploy_paths_emit_typed_receipts_before_exit():
     assert '"RELEASE_JOURNAL_PREFLIGHT_HOLD_NO_DEPLOY"' in text
 
 
+def test_daily_snapshot_scheduled_request_opts_into_bounded_nba_acquisition():
+    repo_root = Path(__file__).resolve().parents[3]
+    text = (repo_root / ".github" / "workflows" / "wow-v17-daily-snapshot.yml").read_text(
+        encoding="utf-8"
+    )
+    scheduled = text[
+        text.index("Run server-owned Daily snapshot"):
+        text.index("nfl-full-slate-exact-once-acceptance:")
+    ]
+    assert '"lanes": ["MONEYLINE"]' in scheduled
+    assert '"max_props": 0' in scheduled
+    assert '"include_nba": True' in scheduled
+    assert "nba_forward_acquisition" in scheduled
+    assert '"stopped_early"' in scheduled
+    assert 'WOW_CAN_EXECUTE: "false"' in text
+    assert 'WOW_DRY_RUN_ONLY: "true"' in text
+
+
 def test_daily_snapshot_has_deploy_handoff_runway_and_network_retries():
     repo_root = Path(__file__).resolve().parents[3]
     text = (repo_root / ".github" / "workflows" / "wow-v17-daily-snapshot.yml").read_text(
@@ -454,6 +472,14 @@ def _valid_daily(**overrides) -> dict:
         "cross_sport_discovery_audit": {
             "reconciliation": {"row_reconciliation": "PASS"}
         },
+        "nba_forward_acquisition": {
+            "status": "DATA_UNOBTAINABLE",
+            "attempted": 0,
+            "persisted": 0,
+            "held": 0,
+            "blockers": ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"],
+            "can_execute": False,
+        },
         "blockers": [],
     }
     payload.update(overrides)
@@ -489,6 +515,30 @@ def test_daily_workflow_python_attributes_distinct_post_sha():
     assert summary["serving_sha_preflight_matches_post"] is False
     assert summary["run_id"] == "v17-daily-exec-1"
     assert summary["can_execute"] is False
+
+
+def test_daily_workflow_summary_reports_nba_deadline_stop():
+    out = _run_daily_snapshot_workflow_python(
+        governance=_valid_governance(),
+        daily=_valid_daily(
+            nba_forward_acquisition={
+                "status": "COMPLETED",
+                "attempted": 3,
+                "persisted": 2,
+                "held": 1,
+                "stopped_early": True,
+                "stop_reason": "NBA_DAILY_ACQUISITION_DEADLINE",
+                "blockers": [],
+                "can_execute": False,
+            }
+        ),
+    )
+    summary = json.loads(out.strip().splitlines()[-1])
+    assert summary["nba_forward_acquisition"]["stopped_early"] is True
+    assert (
+        summary["nba_forward_acquisition"]["stop_reason"]
+        == "NBA_DAILY_ACQUISITION_DEADLINE"
+    )
 
 
 def test_daily_workflow_python_rejects_missing_post_sha_and_logs_run_id():
@@ -550,6 +600,16 @@ def test_daily_workflow_python_rejects_missing_post_sha_and_logs_run_id():
             _valid_governance(global_terminal_authority="OTHER"),
             _valid_daily(),
             "DAILY_SNAPSHOT_GOVERNANCE_TERMINAL_AUTHORITY_MISMATCH",
+        ),
+        (
+            _valid_governance(),
+            {key: value for key, value in _valid_daily().items() if key != "nba_forward_acquisition"},
+            "DAILY_SNAPSHOT_NBA_ACQUISITION_RECEIPT_MISSING",
+        ),
+        (
+            _valid_governance(),
+            _valid_daily(nba_forward_acquisition={"can_execute": True}),
+            "DAILY_SNAPSHOT_NBA_ACQUISITION_CAN_EXECUTE_INVARIANT_FAILED",
         ),
     ],
 )

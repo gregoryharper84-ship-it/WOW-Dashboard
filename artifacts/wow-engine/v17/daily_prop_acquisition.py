@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import re
 from statistics import median
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -272,6 +272,7 @@ def _acquire_nba_daily_prop_snapshots(
     max_candidates: int,
     now: datetime | None = None,
     http_get: Any = httpx.get,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Persist a bounded set of official NBA pregame discovery snapshots for the 7 fitted routes."""
     from v17.nba_prop_auto_hydration import (
@@ -333,9 +334,26 @@ def _acquire_nba_daily_prop_snapshots(
     except Exception:
         return result
 
+    # One bounded pass reuses schedule, boxscore and player game-log responses
+    # across the seven routes so a slow source does not multiply the work.
+    raw_http_get = http_get
+    response_cache: dict[tuple[Any, ...], Any] = {}
+
+    def cached_http_get(url: str, **kwargs: Any) -> Any:
+        params = kwargs.get("params")
+        headers = kwargs.get("headers")
+        key = (
+            str(url),
+            tuple(sorted((params or {}).items())) if isinstance(params, dict) else (),
+            tuple(sorted((headers or {}).items())) if isinstance(headers, dict) else (),
+        )
+        if key not in response_cache:
+            response_cache[key] = raw_http_get(url, **kwargs)
+        return response_cache[key]
+
     try:
         schedule_payload = _request_json(
-            NBA_SCHEDULE_URL, purpose=PREGAME_SCHEDULE, http_get=http_get,
+            NBA_SCHEDULE_URL, purpose=PREGAME_SCHEDULE, http_get=cached_http_get,
             headers=CDN_HEADERS, error_code="NBA_SCHEDULE_UNAVAILABLE",
         )
     except NBAPropHydrationError as exc:
@@ -346,15 +364,27 @@ def _acquire_nba_daily_prop_snapshots(
         ]
         return result
 
+    def deadline_stop() -> bool:
+        if should_stop is None or not should_stop():
+            return False
+        result["stopped_early"] = True
+        result["stop_reason"] = "NBA_DAILY_ACQUISITION_DEADLINE"
+        result["blockers"].append("NBA_DAILY_ACQUISITION_DEADLINE")
+        return True
+
     league = schedule_payload.get("leagueSchedule")
     game_dates = league.get("gameDates") if isinstance(league, dict) else []
     candidates: list[dict[str, Any]] = []
+    discovery_stopped = False
     for block in game_dates or []:
         if not isinstance(block, dict):
             continue
         for game in block.get("games") or []:
             if not isinstance(game, dict):
                 continue
+            if deadline_stop():
+                discovery_stopped = True
+                break
             if int(game.get("gameStatus") or 0) != 1:
                 continue
             event_start = _aware(game.get("gameDateTimeUTC") or game.get("gameDateUTC"))
@@ -370,7 +400,7 @@ def _acquire_nba_daily_prop_snapshots(
             try:
                 box_payload = _request_json(
                     NBA_BOXSCORE_URL_TEMPLATE.format(game_id=game_id), purpose=PREGAME_BOXSCORE,
-                    http_get=http_get, headers=CDN_HEADERS, error_code="NBA_BOXSCORE_UNAVAILABLE",
+                    http_get=cached_http_get, headers=CDN_HEADERS, error_code="NBA_BOXSCORE_UNAVAILABLE",
                 )
                 box_game = _require_pregame_boxscore_game(box_payload, game_id)
             except NBAPropHydrationError as exc:
@@ -412,11 +442,15 @@ def _acquire_nba_daily_prop_snapshots(
                             "opponent": opponent,
                         }
                     )
+        if discovery_stopped:
+            break
 
+    route_rotation = int(now.timestamp() // 3600) % len(nba_stat_types)
+    rotated_stat_types = nba_stat_types[route_rotation:] + nba_stat_types[:route_rotation]
     pairs = [
         (candidate, stat_type)
         for candidate in candidates
-        for stat_type in nba_stat_types
+        for stat_type in rotated_stat_types
         if stat_type in NBA_SUPPORTED_STATS
     ]
     # A deterministic hourly offset advances a slate larger than the budget across
@@ -427,6 +461,8 @@ def _acquire_nba_daily_prop_snapshots(
     result["candidate_rotation_offset"] = rotation_offset
     result["total_candidate_routes"] = len(pairs)
     for candidate, stat_type in (pairs[rotation_offset:] + pairs[:rotation_offset])[:max_candidates]:
+        if deadline_stop():
+            break
         result["attempted"] += 1
         receipt = {
             "event_id": candidate.get("event_id"),
@@ -452,7 +488,7 @@ def _acquire_nba_daily_prop_snapshots(
                 player=candidate["player"],
                 stat_type=stat_type,
                 event_start_time=candidate["event_start_time"],
-                http_get=http_get,
+                http_get=cached_http_get,
                 now=now,
                 source_capture_timestamp=now.isoformat(),
                 source_label="V17_DAILY_AUTONOMOUS_DISCOVERY",
@@ -553,21 +589,35 @@ def acquire_daily_prop_snapshots(
     http_get: Any = httpx.get,
     include_nfl: bool = False,
     include_nba: bool = False,
+    include_mlb: bool = True,
     refresh_targets: list[dict[str, Any]] | None = None,
     nfl_rotation: int | None = None,
+    nba_should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Acquire official future NFL, NBA, and MLB evidence with one bounded candidate budget.
 
     Legacy direct callers retain MLB-only behavior unless `include_nfl` or
     `include_nba` is explicit. Daily and its autonomous scheduler opt in.
+    Callers may set `include_mlb=False` for a bounded NBA- or NFL-only pass.
     Discovery-only half-point lines are *not* sportsbook offers.
     """
     if (not include_nfl and not include_nba) or max_candidates <= 0:
-        return _acquire_mlb_daily_prop_snapshots(
-            db=db, requested_date=requested_date,
-            requested_timezone=requested_timezone,
-            max_candidates=max_candidates, now=now, http_get=http_get,
-        )
+        if include_mlb:
+            return _acquire_mlb_daily_prop_snapshots(
+                db=db, requested_date=requested_date,
+                requested_timezone=requested_timezone,
+                max_candidates=max_candidates, now=now, http_get=http_get,
+            )
+        return {
+            "status": "COMPLETED",
+            "attempted": 0, "hydrated": 0, "persisted": 0, "held": 0,
+            "snapshot_write_succeeded": 0, "snapshot_write_failed": 0,
+            "explicit_prewrite_exclusions": 0,
+            "candidate_source": "NO_PROP_DISCOVERY_SELECTED",
+            "line_source": "PRIOR10_MEDIAN_HALF_POINT_DISCOVERY_ONLY",
+            "stat_types": [], "source_results": {},
+            "receipts": [], "blockers": [], "can_execute": False,
+        }
 
     from v17.nba_prop_auto_hydration import nba_prop_pregame_sources_ready
 
@@ -634,15 +684,18 @@ def acquire_daily_prop_snapshots(
             max_candidates=nba_budget,
             now=now,
             http_get=http_get,
+            should_stop=nba_should_stop,
         )
         nba_attempted = int(nba_result.get("attempted") or 0)
 
-    mlb = _acquire_mlb_daily_prop_snapshots(
-        db=db, requested_date=requested_date,
-        requested_timezone=requested_timezone,
-        max_candidates=max(0, budget - nfl_attempted - nba_attempted),
-        now=now, http_get=http_get,
-    )
+    mlb: dict[str, Any] = {}
+    if include_mlb:
+        mlb = _acquire_mlb_daily_prop_snapshots(
+            db=db, requested_date=requested_date,
+            requested_timezone=requested_timezone,
+            max_candidates=max(0, budget - nfl_attempted - nba_attempted),
+            now=now, http_get=http_get,
+        )
     if include_nfl:
         remaining = max(0, budget - nfl_attempted - nba_attempted - int(mlb.get("attempted") or 0))
         next_offset = first.get("next_offset")
@@ -661,7 +714,8 @@ def acquire_daily_prop_snapshots(
     sources: list[dict[str, Any]] = [*nfl_pages]
     if nba_result is not None:
         sources.append(nba_result)
-    sources.append(mlb)
+    if include_mlb:
+        sources.append(mlb)
     fields = (
         "attempted", "hydrated", "persisted", "held",
         "snapshot_write_succeeded", "snapshot_write_failed",
@@ -671,7 +725,7 @@ def acquire_daily_prop_snapshots(
         key: sum(int(source.get(key) or 0) for source in sources)
         for key in fields
     }
-    stat_types = set(STAT_TYPES)
+    stat_types = set(STAT_TYPES) if include_mlb else set()
     if include_nfl:
         stat_types |= {"PASSING_YARDS", "RUSHING_YARDS", "RECEIVING_YARDS", "ANYTIME_TD"}
     if include_nba:
@@ -693,15 +747,21 @@ def acquire_daily_prop_snapshots(
             "status": nba_result.get("status"), "attempted": nba_result.get("attempted"),
             "persisted": nba_result.get("persisted"), "held": nba_result.get("held"),
         }]
-    source_results["MLB"] = [{
-        "status": mlb.get("status"), "attempted": mlb.get("attempted"),
-        "persisted": mlb.get("persisted"), "held": mlb.get("held"),
-    }]
-    candidate_source = (
-        "OFFICIAL_NFL_NBA_AND_MLB_DISCOVERY"
-        if include_nfl and include_nba
-        else ("OFFICIAL_NBA_AND_MLB_DISCOVERY" if include_nba else "OFFICIAL_NFL_AND_MLB_DISCOVERY")
-    )
+    if include_mlb:
+        source_results["MLB"] = [{
+            "status": mlb.get("status"), "attempted": mlb.get("attempted"),
+            "persisted": mlb.get("persisted"), "held": mlb.get("held"),
+        }]
+    if include_mlb:
+        candidate_source = (
+            "OFFICIAL_NFL_NBA_AND_MLB_DISCOVERY" if include_nfl and include_nba
+            else ("OFFICIAL_NBA_AND_MLB_DISCOVERY" if include_nba else "OFFICIAL_NFL_AND_MLB_DISCOVERY")
+        )
+    else:
+        candidate_source = (
+            "OFFICIAL_NFL_AND_NBA_DISCOVERY" if include_nfl and include_nba
+            else ("OFFICIAL_NBA_DISCOVERY" if include_nba else "OFFICIAL_NFL_DISCOVERY")
+        )
     combined.update({
         "status": "COMPLETED",
         "candidate_source": candidate_source,
@@ -716,6 +776,12 @@ def acquire_daily_prop_snapshots(
         )),
         "can_execute": False,
     })
+    stopped_sources = [source for source in sources if source.get("stopped_early")]
+    if stopped_sources:
+        combined["stopped_early"] = True
+        stop_reason = stopped_sources[0].get("stop_reason")
+        if stop_reason:
+            combined["stop_reason"] = stop_reason
     statuses = {str(source.get("status") or "") for source in sources}
     if combined["snapshot_write_failed"] and not combined["persisted"]:
         combined["status"] = "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE"

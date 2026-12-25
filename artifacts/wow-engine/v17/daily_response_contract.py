@@ -186,6 +186,8 @@ _COMPACT_ACQUISITION_FIELDS = (
     "explicit_prewrite_exclusions",
     "candidate_source",
     "line_source",
+    "stopped_early",
+    "stop_reason",
 )
 
 _FATAL_MONEYLINE_MODEL_STATUSES = {
@@ -555,6 +557,10 @@ def compact_response(response: dict[str, Any], *, detail_available: bool) -> dic
     acquisition = response.get("prop_acquisition")
     if isinstance(acquisition, dict):
         compacted["prop_acquisition"] = compact_acquisition(acquisition)
+
+    nba_acquisition = response.get("nba_forward_acquisition")
+    if isinstance(nba_acquisition, dict):
+        compacted["nba_forward_acquisition"] = compact_acquisition(nba_acquisition)
 
     cross_sport = response.get("cross_sport_discovery_audit")
     if isinstance(cross_sport, dict):

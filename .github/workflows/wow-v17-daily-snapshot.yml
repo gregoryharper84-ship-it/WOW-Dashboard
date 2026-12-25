@@ -159,6 +159,10 @@ jobs:
               "max_props": 0,
               "max_team_events": 24,
               "response_mode": "COMPACT",
+              # Opt scheduled Daily into the bounded NBA forward-evidence
+              # acquisition pass even though max_props stays 0. The existing
+              # hourly priority lifecycle audit scores the persisted snapshots.
+              "include_nba": True,
           }
           body = json.dumps(payload).encode("utf-8")
           endpoint = origin + "/internal/v17/daily-snapshot"
@@ -201,6 +205,11 @@ jobs:
               raise AssertionError("DAILY_SNAPSHOT_TERMINAL_AUTHORITY_MISMATCH")
           if result.get("automation_auth") != "GITHUB_ACTIONS_OIDC":
               raise AssertionError("DAILY_SNAPSHOT_OIDC_AUTH_NOT_PROVEN")
+          nba_acquisition = result.get("nba_forward_acquisition")
+          if not isinstance(nba_acquisition, dict):
+              raise AssertionError("DAILY_SNAPSHOT_NBA_ACQUISITION_RECEIPT_MISSING")
+          if nba_acquisition.get("can_execute") is not False:
+              raise AssertionError("DAILY_SNAPSHOT_NBA_ACQUISITION_CAN_EXECUTE_INVARIANT_FAILED")
 
           # Attribute run_id to the server-owned deployed_sha from the successful POST.
           # Never trust request-supplied identity; reject omitted/nonhex POST SHA.
@@ -253,6 +262,15 @@ jobs:
               "rows_rejected": reconciliation.get("rows_rejected"),
               "canonical_moneyline_rows": lane.get("canonicalized_count"),
               "cross_sport_row_reconciliation": cross_reconciliation.get("row_reconciliation"),
+              "nba_forward_acquisition": {
+                  "status": nba_acquisition.get("status"),
+                  "attempted": nba_acquisition.get("attempted"),
+                  "persisted": nba_acquisition.get("persisted"),
+                  "held": nba_acquisition.get("held"),
+                  "stopped_early": nba_acquisition.get("stopped_early") is True,
+                  "stop_reason": nba_acquisition.get("stop_reason"),
+                  "blockers": nba_acquisition.get("blockers") or [],
+              },
               "blockers": result.get("blockers") or [],
               "probability_values_logged": False,
               "global_terminal_authority": "V17_TERMINAL_REDUCER",

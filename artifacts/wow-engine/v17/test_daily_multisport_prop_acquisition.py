@@ -206,6 +206,108 @@ def test_nonempty_stale_daily_manifest_requests_new_evidence_and_reports_source_
     assert result["can_execute"] is False
 
 
+def test_nba_only_daily_acquisition_skips_mlb_source_and_keeps_budget(monkeypatch):
+    from v17 import nba_prop_auto_hydration as nba_sources
+
+    monkeypatch.setattr(nba_sources, "nba_prop_pregame_sources_ready", lambda: True)
+    nba_calls = []
+    monkeypatch.setattr(
+        daily, "_acquire_nba_daily_prop_snapshots",
+        lambda **kwargs: nba_calls.append(kwargs) or _batch(attempted=7, persisted=7),
+    )
+    monkeypatch.setattr(
+        daily, "_acquire_mlb_daily_prop_snapshots",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("MLB_CALLED")),
+    )
+    result = daily.acquire_daily_prop_snapshots(
+        db=object(), requested_date="2026-11-22",
+        requested_timezone="America/Chicago", max_candidates=21,
+        include_nba=True, include_mlb=False, now=NOW,
+    )
+    assert nba_calls[0]["max_candidates"] == 21
+    assert set(result["source_results"]) == {"NBA"}
+    assert result["candidate_source"] == "OFFICIAL_NBA_DISCOVERY"
+    assert result["attempted"] == result["persisted"] == 7
+    assert result["can_execute"] is False
+
+
+def test_scheduled_internal_daily_nba_acquisition_can_execute_true_is_rejected(monkeypatch):
+    from v17 import test_active_season_phase_a_daily_chain as fixtures
+    from v17 import daily_snapshot_runtime as runtime
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+    import pytest
+
+    monkeypatch.setattr(
+        runtime,
+        "acquire_daily_prop_snapshots",
+        lambda **_k: {
+            "status": "COMPLETED", "attempted": 1, "hydrated": 1,
+            "persisted": 1, "held": 0, "blockers": [], "receipts": [],
+            "can_execute": True,
+        },
+    )
+    monkeypatch.setattr(runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError, match="NBA_FORWARD_EVIDENCE_CAN_EXECUTE_INVARIANT_FAILED"):
+        runtime._run_daily_snapshot_impl(
+            InternalDailySnapshotRequest(
+                requested_slate_date=fixtures.SLATE,
+                requested_timezone="America/Chicago",
+                lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+                response_mode="COMPACT", include_nba=True,
+            ),
+            db=fixtures._DB([]), market_api=fixtures._Market(), event_api=object(),
+        )
+
+
+def test_scheduled_internal_daily_nba_acquisition_reports_source_rights_hold(monkeypatch):
+    from v17 import test_active_season_phase_a_daily_chain as fixtures
+    from v17 import daily_snapshot_runtime as runtime
+    from v17 import nba_prop_auto_hydration as nba_sources
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+
+    monkeypatch.setattr(nba_sources, "nba_prop_pregame_sources_ready", lambda: False)
+    monkeypatch.setattr(
+        daily, "_acquire_mlb_daily_prop_snapshots",
+        lambda **_k: (_ for _ in ()).throw(AssertionError("MLB_CALLED")),
+    )
+    http_calls = []
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        raise AssertionError("NBA_SOURCE_CALLED_WITHOUT_RIGHTS")
+
+    real_acquire = runtime.acquire_daily_prop_snapshots
+
+    def acquire(**kwargs):
+        kwargs["http_get"] = record_http
+        kwargs["now"] = NOW
+        return real_acquire(**kwargs)
+
+    monkeypatch.setattr(runtime, "acquire_daily_prop_snapshots", acquire)
+    monkeypatch.setattr(runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    result = runtime._run_daily_snapshot_impl(
+        InternalDailySnapshotRequest(
+            requested_slate_date=fixtures.SLATE,
+            requested_timezone="America/Chicago",
+            lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+            response_mode="COMPACT", include_nba=True,
+        ),
+        db=fixtures._DB([]), market_api=fixtures._Market(), event_api=object(),
+    )
+    acquisition = result["nba_forward_acquisition"]
+    assert acquisition["status"] == "DATA_UNOBTAINABLE"
+    assert acquisition["attempted"] == acquisition["persisted"] == 0
+    assert acquisition["blockers"] == ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"]
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" in result["blockers"]
+    assert http_calls == []
+    assert result["can_execute"] is False
+    assert acquisition["can_execute"] is False
+
+
 def test_daily_runtime_prop_acquisition_reports_nba_source_rights_hold(monkeypatch):
     from v17 import test_active_season_phase_a_daily_chain as fixtures
     from v17 import daily_snapshot_runtime as runtime

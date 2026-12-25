@@ -51,6 +51,13 @@ class InternalDailySnapshotRequest(BaseModel):
     max_props: int = Field(default=0, ge=0, le=12)
     max_team_events: int = Field(default=24, ge=0, le=INTERNAL_MAX_TEAM_EVENTS)
     response_mode: Literal["COMPACT", "FULL"] = "COMPACT"
+    include_nba: bool = Field(
+        default=False,
+        description=(
+            "Run the bounded seven-route NBA forward-evidence acquisition pass "
+            "through Daily even when max_props is zero."
+        ),
+    )
 
 
 def _authorize(authorization: str | None) -> str:

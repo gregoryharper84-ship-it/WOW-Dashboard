@@ -1351,6 +1351,49 @@ def _guard_moneyline_result(result: dict[str, Any]) -> tuple[dict[str, Any], str
     return guarded, "COMPLETED"
 
 
+# Bounded scheduled Daily NBA forward-evidence pass: seven exact scalar/composite
+# routes x two candidate players per call. The existing acquisition helper's
+# deterministic hourly rotation advances across a larger slate. The wall-clock
+# guard checks the deadline between discovery and hydration requests so a slow
+# NBA source truncates the pass instead of running toward the scheduled Daily
+# client's 240 s POST timeout.
+NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES = 14
+NBA_FORWARD_EVIDENCE_DAILY_MAX_SECONDS = 45.0
+
+
+def _acquire_nba_daily_forward_evidence(
+    db: Any, req: Any
+) -> tuple[dict[str, Any], list[str]]:
+    """Seed bounded NBA snapshots through the existing Daily acquisition path.
+
+    Called only when the Daily request opts in. It seeds all seven fitted
+    routes without scoring Daily rows or adding a second producer or scheduler;
+    source-rights and pregame gates stay inside the existing acquisition helper.
+    """
+    deadline = time.monotonic() + NBA_FORWARD_EVIDENCE_DAILY_MAX_SECONDS
+
+    def past_deadline() -> bool:
+        return time.monotonic() >= deadline
+
+    acquisition = acquire_daily_prop_snapshots(
+        db=db,
+        requested_date=req.requested_slate_date,
+        requested_timezone=req.requested_timezone,
+        max_candidates=NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES,
+        include_nfl=False,
+        include_nba=True,
+        include_mlb=False,
+        nba_should_stop=past_deadline,
+    )
+    if acquisition.get("can_execute") is not False:
+        raise RuntimeError("NBA_FORWARD_EVIDENCE_CAN_EXECUTE_INVARIANT_FAILED")
+    blockers: list[str] = []
+    if acquisition.get("status") == "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE":
+        blockers.append("RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE")
+    blockers.extend(acquisition.get("blockers") or [])
+    return acquisition, blockers
+
+
 def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: Any, event_api: Any) -> dict[str, Any]:
     try:
         date.fromisoformat(req.requested_slate_date)
@@ -1380,6 +1423,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     prop_exclusions: list[dict[str, Any]] = []
     prop_read_stats: dict[str, Any] = {}
     prop_candidate_accounting: dict[str, Any] | None = None
+    nba_forward_acquisition: dict[str, Any] | None = None
 
     if "PROPS" in requested_lanes:
         try:
@@ -1625,6 +1669,10 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             if cross_sport_audit["reconciliation"]["row_reconciliation"] != "PASS":
                 blockers.append("RUN_INVALID_CROSS_SPORT_ROW_RECONCILIATION")
 
+    if bool(getattr(req, "include_nba", False)):
+        nba_forward_acquisition, nba_blockers = _acquire_nba_daily_forward_evidence(db, req)
+        blockers.extend(nba_blockers)
+
     prop_counts = _acquisition_counts(prop_acquisition)
     true_zero_upstream = (
         "PROPS" in requested_lanes
@@ -1693,6 +1741,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         "lane_reconciliation": lane_reconciliation,
         "cross_sport_discovery_audit": cross_sport_audit,
         "prop_acquisition": prop_acquisition,
+        "nba_forward_acquisition": nba_forward_acquisition,
         "prop_candidate_accounting": prop_candidate_accounting,
         "row_detail_persistence": detail_persistence,
         "blockers": list(dict.fromkeys(blockers)),
