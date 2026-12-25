@@ -585,10 +585,7 @@ def _acquire_nba_daily_prop_snapshots(
         )
     except NBAPropHydrationError as exc:
         result["status"] = "DATA_UNOBTAINABLE"
-        result["blockers"] = [
-            exc.code if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
-            else f"NBA_PROP_SCHEDULE_ACQUISITION_FAILED:{exc.detail.get('error_type', 'RuntimeError')}"
-        ]
+        result["blockers"] = [exc.code]
         return result
 
     def deadline_stop() -> bool:
