@@ -23,11 +23,13 @@ Request file
 ``--request-file`` is JSON with ``can_execute: false`` and a non-empty
 ``rows`` list; ``request_id`` is optional and names the score batches. Each
 row needs ``row_key``, ``player``, ``event_id``,
-``event_start_time``, ``stat_type``, ``line`` and ``direction``. ``row_key``
-must end with ``-MORE`` or ``-LESS`` to match ``direction``. ``event_id`` may
-be an ESPN provider alias (digits) or a canonical NFL id. Extra row fields are
-forwarded unchanged to the scorer. The receipt stores the SHA-256 hash and
-byte count of the request file, plus the deployed SHA and service URL used.
+``event_start_time``, ``sport``, ``stat_type``, ``line`` and ``direction``.
+``row_key`` must end with ``-MORE`` or ``-LESS`` to match ``direction``.
+``event_id`` may be an ESPN provider alias (digits) or a canonical NFL id.
+Rows may use only fields accepted by the governed ``PickRequestRow`` model;
+unknown fields stop with ``SLATE_FILE_INVALID`` before any identity or score
+request. The receipt stores the SHA-256 hash and byte count of the request
+file, plus the deployed SHA and service URL used.
 
 Fail-closed design
 ------------------
@@ -100,11 +102,35 @@ IDENTITY_BATCH_SIZE = 50
 CANONICAL_NFL_EVENT_RE = re.compile(r"^\d{4}_\d{2}_[A-Z0-9]{2,3}_[A-Z0-9]{2,3}$")
 TERMINAL_STATES = frozenset({"COMPLETED", "HELD", "REJECTED"})
 MINIMAL_DIRECTIONS = frozenset({"MORE", "LESS"})
+# Top-level fields accepted by PickRequestRow (model_config extra="forbid").
+SCORING_ROW_FIELDS = frozenset(
+    {
+        "row_key",
+        "event_id",
+        "event_start_time",
+        "sport",
+        "player",
+        "stat_type",
+        "line",
+        "direction",
+        "evidence",
+        "source_type",
+        "platform",
+        "league",
+        "opponent",
+        "source_capture_timestamp",
+        "seed",
+        "money_lane_status",
+        "market_side_a",
+        "market_side_b",
+    }
+)
 REQUIRED_ROW_KEYS = (
     "row_key",
     "player",
     "event_id",
     "event_start_time",
+    "sport",
     "stat_type",
     "line",
     "direction",
@@ -214,6 +240,13 @@ def load_rows_with_fingerprint(request_file: str) -> tuple[dict[str, Any], dict[
             value = row.get(key)
             if value is None or (isinstance(value, str) and not value.strip()):
                 raise TypedExit("SLATE_FILE_INVALID", f"{where}: {key} is required", 3)
+        unknown_fields = sorted(set(row) - SCORING_ROW_FIELDS)
+        if unknown_fields:
+            raise TypedExit(
+                "SLATE_FILE_INVALID",
+                f"{where}: fields not accepted by PickRequestRow: {', '.join(unknown_fields)}",
+                3,
+            )
         direction = row.get("direction")
         if direction not in MINIMAL_DIRECTIONS:
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: direction must be MORE or LESS", 3)
@@ -227,7 +260,7 @@ def load_rows_with_fingerprint(request_file: str) -> tuple[dict[str, Any], dict[
         if row_key in seen_row_keys:
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: duplicate row_key {row_key}", 3)
         seen_row_keys.add(row_key)
-        for key in ("player", "event_id", "event_start_time", "stat_type"):
+        for key in ("sport", "player", "event_id", "event_start_time", "stat_type"):
             if not isinstance(row[key], str):
                 raise TypedExit("SLATE_FILE_INVALID", f"{where}: {key} must be a string", 3)
         if isinstance(row["line"], bool) or not isinstance(row["line"], (int, float)):
@@ -365,18 +398,7 @@ def resolve_event_identities(
             }
         )
         if receipt.get("status") == "PASS" and is_canonical_nfl_event_id(canonical):
-            identity_status = str(
-                receipt.get("identity_binding_status") or "VERIFIED_PROVIDER_TO_CANONICAL"
-            )
-            resolved.extend(
-                {
-                    **row,
-                    "source_event_id_alias": row.get("event_id"),
-                    "event_id": canonical,
-                    "event_identity_status": identity_status,
-                }
-                for row in group
-            )
+            resolved.extend({**row, "event_id": canonical} for row in group)
             continue
         holds.extend(
             {
@@ -843,6 +865,13 @@ def self_test() -> int:
         and len(stats["scored_rows"]) == 3,
         "scored rows carry canonical event ids",
     )
+    check(
+        all(
+            set(row).issubset(SCORING_ROW_FIELDS) and row.get("sport") == "NFL"
+            for row in stats["scored_rows"]
+        ),
+        "scored rows carry only PickRequestRow fields and sport",
+    )
     reconciliation = receipt.get("reconciliation") or {}
     check(
         reconciliation.get("rows_in") == 3
@@ -850,6 +879,35 @@ def self_test() -> int:
         and reconciliation.get("balanced") is True,
         "reconciliation balances all scored rows",
     )
+
+    # The loader must stop rows that the deployed PickRequestRow model rejects.
+    schema_row = {
+        "row_key": "SCHEMA-01-MORE",
+        "event_id": "2026_17_CHI_SEA",
+        "event_start_time": "2026-12-27T18:00:00Z",
+        "sport": "NFL",
+        "player": "Test Player",
+        "stat_type": "PASSING_YARDS",
+        "line": 250.5,
+        "direction": "MORE",
+    }
+    with tempfile.TemporaryDirectory(prefix="wow-replay-schema-") as schema_dir:
+        for label, candidate in (
+            ("missing sport", {k: v for k, v in schema_row.items() if k != "sport"}),
+            ("unknown scoring field", {**schema_row, "source_event_id_alias": "401999001"}),
+        ):
+            schema_path = Path(schema_dir) / f"{label.replace(' ', '_')}.json"
+            schema_path.write_text(
+                json.dumps({"can_execute": False, "rows": [candidate]}), encoding="utf-8"
+            )
+            try:
+                load_rows(str(schema_path))
+                check(False, f"loader must reject row with {label}")
+            except TypedExit as exc:
+                check(
+                    exc.code == "SLATE_FILE_INVALID" and exc.exit_code == 3,
+                    f"loader rejects row with {label} before network",
+                )
 
     # The action key must never leak into receipts or printed output.
     success_health = {"status": "ok", "deployed_sha": f"  {sha}  "}

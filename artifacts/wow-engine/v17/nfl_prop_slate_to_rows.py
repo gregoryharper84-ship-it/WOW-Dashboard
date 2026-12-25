@@ -31,9 +31,10 @@ Team values are compared only after removing case and punctuation
 list uses a different form (for example full names where the lines use
 codes), put ``event_id`` and ``event_start_time`` on each line instead.
 A missing event, an ambiguous team match, or a duplicate event id stops the
-conversion. No match is guessed and no network request is made. The finished
-file is validated with the probe's ``load_rows()`` and only then moved into
-place.
+conversion. No match is guessed and no network request is made. Every row
+carries ``sport: "NFL"`` and only fields accepted by the governed
+``PickRequestRow`` model. The finished file is validated with the probe's
+``load_rows()`` and only then moved into place.
 """
 from __future__ import annotations
 
@@ -205,6 +206,7 @@ def build_rows(document: dict[str, Any], events: list[dict[str, Any]]) -> list[d
                     "row_key": f"{base_key}-{direction}",
                     "event_id": event_id,
                     "event_start_time": start_time,
+                    "sport": "NFL",
                     "player": player,
                     "stat_type": stat_type,
                     "line": line_value,
@@ -325,6 +327,10 @@ def self_test() -> int:
         check(
             written.get("can_execute") is False and written.get("request_id") == "selftest",
             "rows document stays can_execute false and keeps request_id",
+        )
+        check(
+            all(row.get("sport") == "NFL" for row in rows),
+            "conversion emits sport NFL on every row",
         )
 
         out_events = root / "rows_from_events.json"
