@@ -475,3 +475,16 @@ def test_close_epoch_invalid_identity_never_contacts_store(identity, monkeypatch
     monkeypatch.setattr(store, "_rpc", lambda *args: pytest.fail("unexpected RPC"))
     with pytest.raises(FencingHold, match="EPOCH_CLOSE_IDENTITY_INVALID"):
         store.close_epoch(*identity)
+
+
+def test_writer_migration_has_no_postgres_invalid_regex_repetition_count():
+    """PostgreSQL POSIX regex rejects repetition counts above 255 (#3376)."""
+    import re
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[1] / "migrations" /
+           "20261027_writer_mutation_fence_REVIEW_ONLY.sql").read_text()
+    for low, high in re.findall(r"\{(\d+),(\d+)\}", sql):
+        assert int(high) <= 255, f"invalid PostgreSQL repetition count {{{low},{high}}}"
+    assert "p_owner_id ~ '^[A-Za-z0-9:._/-]+$'" in sql
+    assert "length(p_owner_id) BETWEEN 8 AND 256" in sql
+    assert "{8,256}" not in sql

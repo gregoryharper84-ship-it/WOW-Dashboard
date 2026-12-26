@@ -456,3 +456,77 @@ def test_close_and_release_rpc_are_retry_safe_and_still_deny_new_epoch():
         assert close(db, incident=1811, owner=OWNER, epoch=1) == "DENIED"
         assert release_rpc(db, 1811, OWNER, 1) is False
         assert claim_rpc(db, incident=1811, owner="github-actions:new-worker")["ok"] is False
+
+
+@pytest.mark.parametrize("length,allowed", [(7, False), (8, True), (255, True),
+                                            (256, True), (257, False)])
+def test_claim_rpc_owner_id_length_boundaries(length, allowed):
+    owner = ("github-actions:" + "a" * 300)[:length]
+    assert len(owner) == length
+    with connection() as db:
+        claimed = claim_rpc(db, incident=1820, owner=owner)
+        assert claimed["ok"] is allowed
+        if not allowed:
+            assert claimed == {"ok": False, "reason": "BAD_PROVENANCE"}
+            assert begin(db, incident=1820, owner=owner, epoch=1,
+                         mutation=str(uuid4())) == "DENIED"
+            return
+        mutation = str(uuid4())
+        assert begin(db, incident=1820, owner=owner, epoch=1,
+                     mutation=mutation) == "STARTED"
+        assert db.execute(
+            "SELECT public.wow_engineering_confirm_writer_mutation(%s,1820,%s,1,%s)",
+            (mutation, owner, "b" * 64)).fetchone()[0] is True
+        assert close(db, incident=1820, owner=owner, epoch=1) == "DRAINED"
+        assert release_rpc(db, 1820, owner, 1) is True
+
+
+@pytest.mark.parametrize("length,allowed", [(7, False), (8, True), (255, True),
+                                            (256, True), (257, False)])
+def test_renew_and_close_rpc_accept_the_same_owner_id_bounds(length, allowed):
+    owner = ("github-actions:" + "b" * 300)[:length]
+    with connection() as db:
+        assert claim_rpc(db, incident=1821, owner=owner)["ok"] is allowed
+        assert check_rpc(db, 1821, owner, 1) is allowed
+        assert renew_rpc(db, 1821, owner, 1) is allowed
+        assert (close(db, incident=1821, owner=owner, epoch=1) == "DRAINED") is allowed
+
+
+@pytest.mark.parametrize("owner", [
+    "github-actions:bad owner", "github-actions:bad;drop", "github-actions:bad'quote",
+    "github-actions:worker|pipe", "github actions:worker", "github-actions:worker\n",
+    "github-actions:worker*", "github-actions:worker%", "github-actions:worker#1",
+])
+def test_claim_rpc_rejects_invalid_owner_characters(owner):
+    with connection() as db:
+        denied = claim_rpc(db, incident=1822, owner=owner)
+        assert denied == {"ok": False, "reason": "BAD_PROVENANCE"}
+        assert begin(db, incident=1822, owner=owner, epoch=1,
+                     mutation=str(uuid4())) == "DENIED"
+        assert db.execute("SELECT count(*) FROM public.wow_engineering_incident_writer_leases"
+                          ).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("parameter", ["owner", "group", "incident", "ttl"])
+def test_claim_rpc_null_or_invalid_inputs_deny(parameter):
+    values = {"incident": 1823, "owner": OWNER, "group": "GLOBAL", "ttl": 900}
+    values[parameter] = None
+    with connection() as db:
+        result = db.execute(
+            "SELECT public.wow_engineering_claim_writer_lease(%s,%s,%s,'',NULL,%s)",
+            (values["incident"], values["owner"], values["group"],
+             values["ttl"])).fetchone()[0]
+        assert result == {"ok": False, "reason": "BAD_PROVENANCE"}
+        assert db.execute("SELECT count(*) FROM public.wow_engineering_incident_writer_leases"
+                          ).fetchone()[0] == 0
+
+
+def test_owner_id_null_does_not_match_begin_or_claim():
+    with connection() as db:
+        assert claim_rpc(db, incident=1824, owner=OWNER)["ok"] is True
+        assert db.execute(
+            "SELECT public.wow_engineering_check_writer_lease(%s,NULL,%s)",
+            (1824, 1)).fetchone()[0] is False
+        assert db.execute(
+            "SELECT public.wow_engineering_claim_writer_lease(%s,NULL,%s,'',NULL,900)",
+            (1824, "GLOBAL")).fetchone()[0] == {"ok": False, "reason": "BAD_PROVENANCE"}

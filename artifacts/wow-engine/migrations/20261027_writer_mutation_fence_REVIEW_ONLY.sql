@@ -332,7 +332,8 @@ CREATE OR REPLACE FUNCTION public.wow_engineering_claim_writer_lease(
 DECLARE result_row public.wow_engineering_incident_writer_leases%rowtype;
 BEGIN
  IF (p_incident_id IS NOT NULL AND p_incident_id>0
-     AND p_owner_id ~ '^[A-Za-z0-9:._/-]{8,256}$'
+     AND p_owner_id ~ '^[A-Za-z0-9:._/-]+$'
+     AND length(p_owner_id) BETWEEN 8 AND 256
      AND p_lease_group ~ '^(GLOBAL|P0_[A-Z0-9_]+)$'
      AND (p_branch IS NOT NULL AND length(p_branch)<=255)
      AND (p_pr_number IS NULL OR p_pr_number>0)
