@@ -829,7 +829,18 @@ def select_target(
     ))
     selected = None
     if eligible:
-        chosen = eligible[0]
+        p0_eligible = [item for item in eligible if item["severity"] == "P0"]
+        standard_eligible = [item for item in eligible if item["severity"] != "P0"]
+        if (p0_eligible and p0_eligible[0].get("resume_target") is None):
+            chosen = p0_eligible[0]
+        elif standard_eligible:
+            # A P0 that only resumes its own open PR must not hold independent
+            # STANDARD work behind it; the standard incident stays dispatchable.
+            chosen = standard_eligible[0]
+        elif p0_eligible:
+            chosen = p0_eligible[0]
+        else:
+            chosen = eligible[0]
         attempt = chosen["attempts"]
         resume = chosen.get("resume_target")
         selected_lane_reason = "ELIGIBLE_RAPID_P0" if chosen["severity"] == "P0" else "ELIGIBLE_STANDARD"
@@ -860,7 +871,9 @@ def select_target(
             recoverable_holds_reevaluated=list(chosen.get("recoverable_holds_reevaluated") or []),
             single_writer=True,
         )
-        for item in eligible[1:]:
+        for item in eligible:
+            if item is chosen:
+                continue
             blocked.append({
                 **item,
                 "reasons": [f"DEFERRED_BEHIND_SELECTED:{chosen['incident_id']}"],
