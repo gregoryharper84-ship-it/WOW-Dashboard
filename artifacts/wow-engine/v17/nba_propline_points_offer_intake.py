@@ -774,8 +774,12 @@ def capture_nba_points_offer(
     environ: Mapping[str, str] = os.environ,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     log: Callable[[str], None] | None = None,
+    event_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    """Visit eligible games within existing shared caps, selecting at most one confirmed offer."""
+    """Visit eligible games within existing shared caps, selecting at most one confirmed offer.
+
+    ``event_ids`` limits the visit to those PropLine events; every rule still applies.
+    """
     out: dict[str, Any] = {"intake": INTAKE_VERSION, "sport": SPORT, "stat_type": STAT_TYPE,
                            "market_key": MARKET_KEY, "can_execute": False, "holds": [], "game_outcomes": []}
     try:
@@ -787,6 +791,8 @@ def capture_nba_points_offer(
         now = clock().astimezone(timezone.utc)
         events, events_receipt = _get_json(EVENTS_URL, {}, key, fetch, clock, "EVENTS")
         upcoming = _upcoming_events(events, now)
+        if event_ids is not None:
+            upcoming = [event for event in upcoming if event[1] in event_ids]
         out["upcoming_events"] = len(upcoming)
         if not upcoming:
             raise _Hold("NO_UPCOMING_NBA_EVENT")
@@ -875,13 +881,17 @@ def capture_nba_points_offer(
                         lineup_fetched_at=_utc(lineup_receipt["fetched_at"]),
                         lineup_since=_utc(player.get("since")),
                     )
+                    if existing_capture is not None and existing_capture["status"] != "READBACK_VERIFIED":
+                        # The stored row is not this offer (for example another book's
+                        # quote of the same line). Leave it alone and try the next offer.
+                        game_outcome.update(status=existing_capture["status"], reason="EXISTING_SNAPSHOT_MISMATCH")
+                        out.setdefault("capture", existing_capture)
+                        continue
                     if existing_capture is not None:
                         game_outcome.update(status=existing_capture["status"], reason="EXISTING_SNAPSHOT_RECOVERED")
-                        if "capture" not in out or existing_capture["status"] == "READBACK_VERIFIED":
-                            out["capture"] = existing_capture
+                        out["capture"] = existing_capture
                         selected_confirmed = (
-                            existing_capture["status"] == "READBACK_VERIFIED"
-                            and existing_capture.get("lineup_status") == "confirmed"
+                            existing_capture.get("lineup_status") == "confirmed"
                             and existing_capture.get("availability_basis") == "CONFIRMED_STARTER"
                             and existing_capture.get("snapshot_blockers") == []
                         )
@@ -910,7 +920,7 @@ def capture_nba_points_offer(
                         status=capture["status"], reason=capture["availability_basis"],
                         source_snapshot_id=capture["source_snapshot_id"],
                     )
-                    if "capture" not in out or confirmed:
+                    if confirmed or out.get("capture", {}).get("status") != "READBACK_VERIFIED":
                         out["capture"] = capture
                     selected_confirmed = confirmed
                     break

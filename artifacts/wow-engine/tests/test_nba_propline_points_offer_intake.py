@@ -459,6 +459,41 @@ def test_readback_verifies_full_history_and_both_quote_prices(corrupt_field):
     assert out["status"] == "READBACK_MISMATCH"
 
 
+def _odds_with_first_book(book):
+    """The fixture odds with the same quotes also offered by a book that sorts first."""
+    odds = deepcopy(ODDS)
+    extra = deepcopy(next(b for b in odds["bookmakers"]
+                          if any(m["key"] == intake.MARKET_KEY for m in b["markets"])))
+    odds["bookmakers"].append({**extra, "key": book, "title": book})
+    return odds
+
+
+def test_another_book_listed_first_does_not_block_the_confirmed_capture():
+    # Production 2026-12-26 15:21Z: CHA@ATL was frozen from bet99, then bet105 sorted
+    # first, read as READBACK_MISMATCH, and the whole game was skipped.
+    db, first = _run(clock_at=NOW - timedelta(minutes=2))
+    assert first["status"] == "READBACK_VERIFIED"
+    book = first["capture"]["book"]
+    assert "000" < book
+    lineups = _confirmed_lineups_since((NOW - timedelta(minutes=1)).isoformat())
+    clear_interactive_runtime_caches()
+    _db, out = _run(db, odds=_odds_with_first_book("000"), lineups=lineups)
+    assert out["status"] == "READBACK_VERIFIED"
+    assert out["capture"]["availability_basis"] == "CONFIRMED_STARTER" and out["capture"]["book"] == book
+    assert db.snapshots.upserts == 2
+
+
+def test_a_mismatched_stored_row_is_never_rewritten_or_reported_as_verified():
+    db, first = _run()
+    stored = db.snapshots.rows[first["capture"]["source_snapshot_id"]]
+    stored["game_log"] = [1.0]
+    before = deepcopy(stored)
+    _db, out = _run(db)
+    assert out["status"] == "READBACK_MISMATCH" and db.snapshots.upserts == 1
+    assert db.snapshots.rows[first["capture"]["source_snapshot_id"]] == before
+    assert out["game_outcomes"][0]["reason"] == "EXISTING_SNAPSHOT_MISMATCH"
+
+
 def _confirmed_lineups_since(since):
     lineups = deepcopy(LINEUPS)
     player = lineups["games"][0]["teams"][0]["players"][0]

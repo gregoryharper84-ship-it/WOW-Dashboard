@@ -47,6 +47,10 @@ _ODDS_PATH = re.compile(r"/v1/sports/basketball_nba/events/[A-Za-z0-9_-]{1,32}/o
 LOG_PREFIX = "WOW_NBA_PROPLINE_LINEUP_OBSERVATION"
 CACHE_NAMESPACE = "propline_nba_lineups_probe"
 DAILY_REMAINING_FLOOR = 200
+# Lineups are confirmed within about an hour of tip. For a game further away than
+# this, one slate response serves every read for FAR_SLATE_TTL_SECONDS.
+FAR_TIP_MINUTES = 180.0
+FAR_SLATE_TTL_SECONDS = 2700.0
 FEED_WINDOW_DAYS = 1  # today and tomorrow, Eastern dates (observed 12-07: 11-game slate)
 _RATE_HEADERS = ("x-daily-limit", "x-daily-used", "x-daily-remaining", "x-daily-reset")
 _EASTERN = ZoneInfo("America/New_York")
@@ -229,9 +233,22 @@ def _record_quota(headers: Mapping[str, str]) -> None:
         _QUOTA.update(remaining=remaining, observed_at=datetime.now(timezone.utc).date())
 
 
-def _fetch_slate(key: str, fetch: Fetch, clock: Callable[[], datetime]) -> dict[str, Any]:
-    """One upstream call for the whole slate, shared via the existing single-flight TTL cache."""
-    from v17.interactive_runtime_optimizations import _positive_cached_call
+def _fetch_slate(key: str, fetch: Fetch, clock: Callable[[], datetime], *,
+                 tip: datetime | None = None) -> dict[str, Any]:
+    """One upstream call for the whole slate, shared via the existing single-flight TTL cache.
+
+    A caller that names a far-away ``tip`` may get an older response, with its
+    real ``fetched_at``. Callers without ``tip`` always use the short cache.
+    """
+    from v17.interactive_runtime_optimizations import _cache_get, _cache_put, _positive_cached_call
+
+    if tip is not None and (tip - clock()).total_seconds() / 60.0 > FAR_TIP_MINUTES:
+        shared = _cache_get(CACHE_NAMESPACE, "basketball_nba_far")
+        if shared is not None:
+            return shared
+
+    def usable(v: dict[str, Any]) -> bool:
+        return v.get("status") == 200 and 0 < len(v.get("body", b"")) <= MAX_BYTES
 
     def load() -> dict[str, Any]:
         status, headers, body = fetch(f"{NBA_LINEUPS_URL}?{urlencode({'apiKey': key})}", TIMEOUT_SECONDS)
@@ -242,8 +259,10 @@ def _fetch_slate(key: str, fetch: Fetch, clock: Callable[[], datetime]) -> dict[
                 "source_http_date": str(lower["date"])[:64] if lower.get("date") else None,  # not logged
                 "fetched_at": clock().astimezone(timezone.utc).isoformat()}
 
-    return _positive_cached_call(CACHE_NAMESPACE, "basketball_nba", load,
-                                 lambda v: v.get("status") == 200 and 0 < len(v.get("body", b"")) <= MAX_BYTES)
+    slate = _positive_cached_call(CACHE_NAMESPACE, "basketball_nba", load, usable)
+    if usable(slate):
+        _cache_put(CACHE_NAMESPACE, "basketball_nba_far", slate, ttl_seconds=FAR_SLATE_TTL_SECONDS)
+    return slate
 
 
 def observe_nba_propline_lineups(
@@ -274,7 +293,7 @@ def observe_nba_propline_lineups(
         if not _quota_allows():
             out["status"] = "QUOTA_FLOOR_REACHED"
             return out
-        slate = _fetch_slate(key, fetch, clock)
+        slate = _fetch_slate(key, fetch, clock, tip=tip)
         fetched_at = datetime.fromisoformat(slate["fetched_at"])
         out.update(http_status=slate["status"], rate=slate["rate"], fetched_at=slate["fetched_at"],
                    minutes_before_tip=round((tip - fetched_at).total_seconds() / 60.0, 1))

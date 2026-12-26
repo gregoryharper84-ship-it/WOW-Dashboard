@@ -899,12 +899,15 @@ def _score_just_confirmed_pra(
     return _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type=stat_type)
 
 
-def _run_nba_points_offer_intake(db: Any, market_api: Any = None) -> None:
+def _run_nba_points_offer_intake(
+    db: Any, market_api: Any = None, *, event_ids: frozenset[str] | None = None
+) -> None:
     """#1988: select at most one confirmed pregame NBA POINTS offer per Daily pass."""
     try:
         from v17.nba_propline_points_offer_intake import capture_nba_points_offer
 
-        receipt = capture_nba_points_offer(db)
+        receipt = (capture_nba_points_offer(db) if event_ids is None
+                   else capture_nba_points_offer(db, event_ids=event_ids))
         try:
             scored = _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type="POINTS")
             _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD %s", scored)
@@ -917,7 +920,9 @@ def _run_nba_points_offer_intake(db: Any, market_api: Any = None) -> None:
         )
 
 
-def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
+def _run_nba_pra_offer_intake(
+    db: Any, market_api: Any = None, *, event_ids: frozenset[str] | None = None
+) -> None:
     """#1988: select at most one confirmed pregame NBA PRA offer per Daily pass.
 
     Runs after this pass has selected and scored its rows, so it never changes
@@ -929,7 +934,8 @@ def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
     try:
         from v17.nba_propline_pra_offer_intake import capture_nba_pra_offer
 
-        receipt = capture_nba_pra_offer(db)
+        receipt = (capture_nba_pra_offer(db) if event_ids is None
+                   else capture_nba_pra_offer(db, event_ids=event_ids))
         try:
             scored = _score_just_confirmed_pra(db, market_api, receipt)
             _ACQUISITION_LOGGER.warning("WOW_NBA_PRA_SAME_PASS_FORWARD %s", scored)
@@ -1892,6 +1898,9 @@ def install_daily_snapshot_route(app: FastAPI, *, auth_dependency: Any, db_clien
     install_v17_detailed_evidence(app, auth_dependency=auth_dependency, market_api=market_api)
     install_prop_forward_cohort_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn, market_api=market_api)
     _install_prop_evidence_acquisition_scheduler(app, db_client_fn=db_client_fn)
+    from v17.nba_pretip_prop_intake import install_nba_pretip_prop_intake
+
+    install_nba_pretip_prop_intake(app, db_client_fn=db_client_fn, market_api=market_api)
     # Additive LLP read-only readback is OFF unless explicitly enabled. It
     # consumes durable Daily row details; it never calls the NFL Pick'em runtime,
     # changes the existing /rows contract, or performs any scoring.
