@@ -9,6 +9,7 @@ from ncaaf_feature_compiler import (
     NCAAFFeatureCompileBlocked,
     REQUIRED_SCOPED_KEYS,
     compile_training_feature_row,
+    _paged,
 )
 from ncaaf_feature_transform import model_features_from_snapshot
 
@@ -161,3 +162,213 @@ def test_invalid_numeric_payload_is_typed_and_never_persistable():
         compile_training_feature_row(game(), rows)
     assert caught.value.code == "NCAAF_MODEL_FEATURE_PAYLOAD_INVALID"
     assert "QB_CERTAINTY:HOME:OUT_OF_RANGE" in caught.value.blockers
+
+
+class _PagedQuery:
+    def __init__(self, db, table):
+        self.db = db
+        self.table_name = table
+        self.order_key = None
+        self.columns = ""
+        self.start = self.end = 0
+
+    def select(self, columns):
+        self.columns = columns
+        return self
+
+    def order(self, column):
+        self.order_key = column
+        self.db.order_calls.append((self.table_name, column))
+        return self
+
+    def range(self, start, end):
+        self.start, self.end = start, end
+        return self
+
+    def execute(self):
+        from types import SimpleNamespace
+        if self.order_key is None:
+            raise AssertionError("All NCAAF pagination must use an explicit total order")
+        rows = sorted(self.db.rows[self.table_name], key=lambda row: str(row.get(self.order_key) or ""))
+        return SimpleNamespace(data=rows[self.start:self.end + 1])
+
+
+class _PagedDB:
+    def __init__(self, rows):
+        self.rows = rows
+        self.order_calls = []
+
+    def table(self, table):
+        return _PagedQuery(self, table)
+
+
+@pytest.mark.parametrize("table,key", [
+    ("wow_ncaaf_training_games", "training_game_id"),
+    ("wow_ncaaf_pregame_evidence", "evidence_id"),
+    ("wow_ncaaf_training_features", "feature_row_id"),
+])
+def test_feature_source_pages_have_stable_total_order_and_no_omissions(table, key):
+    db = _PagedDB({table: [{key: "c"}, {key: "a"}, {key: "b"}]})
+    rows = _paged(db, table, "value", page_size=2)
+    assert [row[key] for row in rows] == ["a", "b", "c"]
+    assert db.order_calls == [(table, key), (table, key)]
+    assert all(row[key] for row in rows)
+
+
+@pytest.mark.parametrize("rows,reason", [
+    ([{"training_game_id": "a"}, {"training_game_id": "a"}], "ROW_ID_DUPLICATED"),
+    ([{"training_game_id": "a"}, {"bad_key": "b"}], "ROW_ID_MISSING"),
+])
+def test_feature_source_pagination_rejects_duplicate_or_missing_identity(rows, reason):
+    table = "wow_ncaaf_training_games"
+    with pytest.raises(NCAAFFeatureCompileBlocked) as caught:
+        _paged(_PagedDB({table: rows}), table, "training_game_id", page_size=1)
+    assert caught.value.code == "NCAAF_FEATURE_PAGINATION_INVALID"
+    assert f"{table}:{reason}" in caught.value.blockers
+
+
+def test_feature_source_pagination_does_not_accept_unknown_table_or_zero_page_size():
+    table = "wow_ncaaf_training_games"
+    db = _PagedDB({table: []})
+    with pytest.raises(ValueError):
+        _paged(db, "other_table", "training_game_id")
+    with pytest.raises(ValueError):
+        _paged(db, table, "training_game_id", page_size=0)
+
+
+class _MaterializeQuery:
+    def __init__(self, db, table):
+        self.db = db
+        self.table_name = table
+        self.order_key = None
+        self.start = 0
+        self.end = 999
+        self.payload = None
+        self.filters = {}
+
+    def select(self, _columns):
+        return self
+
+    def order(self, column):
+        self.order_key = column
+        return self
+
+    def range(self, start, end):
+        self.start, self.end = start, end
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, n):
+        self.end = n - 1
+        return self
+
+    def insert(self, payload):
+        self.payload = dict(payload)
+        return self
+
+    def execute(self):
+        from types import SimpleNamespace
+        if self.payload is not None:
+            row = dict(self.payload)
+            row.setdefault("feature_row_id", f"feat-{len(self.db.rows[self.table_name]) + 1}")
+            if self.db.persist_insert:
+                self.db.rows[self.table_name].append(row)
+            if self.db.insert_representation == "empty":
+                return SimpleNamespace(data=[])
+            return SimpleNamespace(data=[row])
+        rows = list(self.db.rows[self.table_name])
+        if self.filters:
+            rows = [row for row in rows if all(row.get(k) == v for k, v in self.filters.items())]
+        if self.order_key:
+            rows.sort(key=lambda row: str(row.get(self.order_key) or ""))
+        return SimpleNamespace(data=rows[self.start:self.end + 1])
+
+
+class _MaterializeDB:
+    def __init__(self, rows, *, insert_representation="row", persist_insert=True):
+        self.rows = rows
+        self.insert_representation = insert_representation
+        self.persist_insert = persist_insert
+
+    def table(self, table):
+        return _MaterializeQuery(self, table)
+
+
+def _settled_game():
+    row = game()
+    row["season"] = 2026
+    return row
+
+
+def test_empty_pregame_evidence_does_not_persist_or_impute_v1_features():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": [],
+        "wow_ncaaf_training_features": [],
+    })
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "BLOCKED"
+    assert report["features_persisted"] == 0
+    assert report["evidence_rows_seen"] == 0
+    assert report["empty_evidence_blocker"] == "NCAAF_PREGAME_EVIDENCE_EMPTY"
+    assert report["blocker_counts"]["NCAAF_MODEL_FEATURE_EVIDENCE_INCOMPLETE"] == 1
+    assert db.rows["wow_ncaaf_training_features"] == []
+    assert report["can_execute"] is False
+
+
+def test_complete_pregame_evidence_persists_disposable_v1_feature_row():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": complete_evidence(),
+        "wow_ncaaf_training_features": [],
+    })
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "COMPLETE"
+    assert report["features_persisted"] == 1
+    assert report["empty_evidence_blocker"] is None
+    stored = db.rows["wow_ncaaf_training_features"][0]
+    assert stored["training_game_id"] == game()["training_game_id"]
+    assert stored["feature_schema_version"] == "NCAAF_FEATURES_V1"
+    assert stored["can_execute"] is False
+    assert stored["market_home_no_vig"] is None
+
+
+def test_minimal_insert_readback_counts_a_confirmed_v1_feature_row():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": complete_evidence(),
+        "wow_ncaaf_training_features": [],
+    }, insert_representation="empty")
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "COMPLETE"
+    assert report["features_persisted"] == 1
+    assert report["blocked_games"] == 0
+    assert len(db.rows["wow_ncaaf_training_features"]) == 1
+    assert report["can_execute"] is False
+
+
+def test_unconfirmed_insert_does_not_count_as_a_persisted_v1_feature_row():
+    from ncaaf_feature_compiler import materialize_complete_training_features
+
+    db = _MaterializeDB({
+        "wow_ncaaf_training_games": [_settled_game()],
+        "wow_ncaaf_pregame_evidence": complete_evidence(),
+        "wow_ncaaf_training_features": [],
+    }, insert_representation="empty", persist_insert=False)
+    report = materialize_complete_training_features(db)
+    assert report["status"] == "BLOCKED"
+    assert report["features_persisted"] == 0
+    assert report["blocked_games"] == 1
+    assert report["blocker_counts"]["NCAAF_FEATURE_PERSIST_UNCONFIRMED"] == 1
+    assert report["blocker_samples"][0]["code"] == "NCAAF_FEATURE_PERSIST_UNCONFIRMED"
+    assert db.rows["wow_ncaaf_training_features"] == []
+    assert report["can_execute"] is False

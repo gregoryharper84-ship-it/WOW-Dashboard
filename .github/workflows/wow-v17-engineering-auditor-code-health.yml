@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: read
+  checks: read
+  pull-requests: read
 
 concurrency:
   group: wow-v17-engineering-auditor-code-health-${{ github.ref }}
@@ -17,13 +19,18 @@ concurrency:
 jobs:
   code-health:
     name: Continuous code-health audit
+    # No environment here: this job also runs on pull_request, whose GITHUB_REF
+    # is refs/pull/<n>/merge, and the wow-qa environment only admits main. The
+    # read below keeps its own backoff and fails closed on exhaustion.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -44,18 +51,14 @@ jobs:
       - name: Run engineering-team self-check
         run: python artifacts/wow-engine/v17/engineering_agent_team.py self-check
 
-      - name: Enforce lifecycle change-class boundary
+      - name: Prove PR-read backoff helper contract
         if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          PR_BODY: ${{ github.event.pull_request.body || '' }}
+        run: python -m unittest discover -s .github/scripts/tests -p test_github_pr_read_with_backoff.py -q
+
+      - name: Defer lifecycle change-class gate to protected Independent QA
+        if: github.event_name == 'pull_request'
         run: |
-          set -euo pipefail
-          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/lifecycle-pr-body.md"
-          git diff --name-only HEAD^1 HEAD^2 > "$RUNNER_TEMP/lifecycle-changed-paths.txt"
-          python artifacts/wow-engine/v17/engineering_agent_team.py lifecycle-classify \
-            --pr-body-file "$RUNNER_TEMP/lifecycle-pr-body.md" \
-            --changed-paths-file "$RUNNER_TEMP/lifecycle-changed-paths.txt"
+          echo "Lifecycle change-class classification runs from protected main in Independent QA; this PR workflow does not receive App credentials."
 
       - name: Run continuous-auditor focused tests
         run: >-
@@ -63,6 +66,7 @@ jobs:
           artifacts/wow-engine/test_v17_engineering_auditor.py
           artifacts/wow-engine/test_v17_engineering_auditor_worker_db_client.py
           artifacts/wow-engine/test_v17_engineering_auditor_backlog_constraints.py
+          artifacts/wow-engine/test_v17_release_truth_preflight.py
           artifacts/wow-engine/test_v17_sirt_assurance.py
 
       - name: Run adjacent engineering closure regressions
@@ -70,6 +74,39 @@ jobs:
           python -m pytest -q
           artifacts/wow-engine/test_v17_24h_completion_loop.py
           artifacts/wow-engine/test_v17_lifecycle_closure_cell.py
+
+      - name: Read protected main Release Truth classifier
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          path: _release_truth_main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Report live release truth without gating this PR
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          classifier=_release_truth_main/artifacts/wow-engine/v17/release_truth_preflight.py
+          if [ ! -f "$classifier" ]; then
+            echo 'RELEASE_TRUTH_UNVERIFIED: protected main classifier not yet available' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          result=$(python "$classifier" --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER") || {
+            echo 'RELEASE_TRUTH_UNVERIFIED: live diagnostic unavailable' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          echo '## Live Release Truth Preflight (advisory; no merge/deploy authority)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Preserve non-execution governance receipt
         if: always()

@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: wow-engine-verify-${{ github.event_name }}-${{ github.ref }}
@@ -19,6 +20,13 @@ jobs:
     name: WOW governed backend shard / ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Disposable service-container database for real PostgreSQL migration
+    # contracts. These credentials are CI-only and never target Supabase.
+    env:
+      WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+      WOW_TEST_POSTGRES_DISPOSABLE: "1"
+      WOW_CAN_EXECUTE: "false"
+      WOW_DRY_RUN_ONLY: "true"
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +36,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -41,7 +52,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 6379:6379
         options: >-
@@ -50,7 +64,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       postgrest:
-        image: postgrest/postgrest:v12.2.3
+        image: ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401
         env:
           PGRST_DB_URI: postgres://wow_agent_ci:wow_agent_ci@postgres:5432/wow_agent_ci
           PGRST_DB_SCHEMAS: public
@@ -72,6 +86,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install PyYAML openapi-spec-validator PyJWT
+      - name: Retrieve pinned NBA TEAM_EVENT empirical corpus
+        run: |
+          python -m v17.nba_team_event_empirical_corpus_retrieve
+          test "$(sha256sum v17/datasets/nba_team_event_fixed_window_2024_2026_settled.json | awk '{print $1}')" = "b4b104bf50fd65c11055bcd50be7066df2389f829e68b03247caa2c17f71899e"
       - name: Build deterministic isolated shard
         run: |
           python scripts/wow_rapid.py shard-files \
@@ -99,7 +117,10 @@ jobs:
         working-directory: artifacts/wow-engine
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: wow_agent_ci
           POSTGRES_PASSWORD: wow_agent_ci
@@ -112,7 +133,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 6379:6379
         options: >-
@@ -121,7 +145,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       postgrest:
-        image: postgrest/postgrest:v12.2.3
+        image: ghcr.io/supabase/postgrest:v12.2.3@sha256:729bf65c733b73f5b52777f0e4b853f22ed73aa67a22d38269d289779b0a8401
         env:
           PGRST_DB_URI: postgres://wow_agent_ci:wow_agent_ci@postgres:5432/wow_agent_ci
           PGRST_DB_SCHEMAS: public
@@ -185,11 +209,11 @@ jobs:
           http.server.ThreadingHTTPServer(("127.0.0.1", 3000), ProxyHandler).serve_forever()
           PY
           PROXY_PID=$!
-          celery -A agent_runtime.celery_app:celery_app worker --loglevel=WARNING --pool=solo --concurrency=1 > "$RUNNER_TEMP/wow-agent-worker.log" 2>&1 &
+          python -m celery -A agent_runtime.celery_app:celery_app worker --loglevel=WARNING --pool=solo --concurrency=1 > "$RUNNER_TEMP/wow-agent-worker.log" 2>&1 &
           WORKER_PID=$!
           trap 'kill "$WORKER_PID" "$PROXY_PID" 2>/dev/null || true; cat "$RUNNER_TEMP/wow-agent-worker.log" || true; cat "$RUNNER_TEMP/rest-v1-proxy.log" || true' EXIT
           sleep 3
-          python -m pytest -q test_agent_runtime_postgres_integration.py
+          python -m pytest -q test_agent_runtime_postgres_integration.py test_prop_snapshot_min3_postgres.py
           kill "$WORKER_PID" "$PROXY_PID" 2>/dev/null || true
           wait "$WORKER_PID" 2>/dev/null || true
           wait "$PROXY_PID" 2>/dev/null || true
@@ -222,7 +246,8 @@ jobs:
           assert isinstance(render, dict)
           services = render.get("services", [])
           by_name = {item["name"]: item for item in services}
-          assert set(by_name) == {"wow-jobs", "wow-governed-probability-engine", "wow-agent-worker"}
+          assert len(services) == 5
+          assert set(by_name) == {"wow-jobs", "wow-governed-probability-engine", "wow-agent-worker", "wow-sirt-external-sentinel", "wow-v17-dispatcher-slot-recovery"}
 
           queue = by_name["wow-jobs"]
           assert queue["type"] == "keyvalue"
@@ -232,11 +257,11 @@ jobs:
           service = by_name["wow-governed-probability-engine"]
           assert service["type"] == "web"
           assert service["runtime"] == "python"
-          assert service["plan"] == "free"
+          assert service["plan"] == "1c-2g"
           assert service["rootDir"] == "artifacts/wow-engine"
           assert service["healthCheckPath"] == "/health/live"
           assert service["startCommand"] == "uvicorn api_ncaaf_acceptance:app --host 0.0.0.0 --port $PORT"
-          assert service["autoDeployTrigger"] == "checksPass"
+          assert service["autoDeployTrigger"] == "off"
           secret_vars = {item["key"]: item for item in service["envVars"] if item["key"] in {"SUPABASE_URL", "SUPABASE_SERVICE_KEY", "WOW_ACTION_API_KEY"}}
           assert set(secret_vars) == {"SUPABASE_URL", "SUPABASE_SERVICE_KEY", "WOW_ACTION_API_KEY"}
           assert all(item.get("sync") is False for item in secret_vars.values())
@@ -251,14 +276,60 @@ jobs:
           assert worker["type"] == "worker"
           assert worker["runtime"] == "python"
           assert worker["rootDir"] == "artifacts/wow-engine"
-          assert worker["autoDeployTrigger"] == "off"
-          assert "agent_runtime.celery_app:celery_app" in worker["startCommand"]
+          # Worker remains non-executing and follows protected-main CI admission.
+          assert worker["autoDeployTrigger"] == "checksPass"
+          assert worker["startCommand"] == "python -m celery -A agent_runtime.celery_app:celery_app worker --loglevel=INFO --concurrency=2"
           worker_env_by_key = {item["key"]: item for item in worker["envVars"]}
           assert worker_env_by_key["WOW_CAN_EXECUTE"]["value"] == "false"
           assert worker_env_by_key["WOW_DRY_RUN_ONLY"]["value"] == "true"
           assert worker_env_by_key["WOLFRAM_ALPHA_APP_ID"]["sync"] is False
           assert worker_env_by_key["WOW_WOLFRAM_ARITHMETIC_AUDIT_ENABLED"]["value"] == "1"
           assert worker_env_by_key["WOW_WOLFRAM_TIMEOUT_SECONDS"]["value"] == "5"
+
+          # New off-GitHub SIRT cron is read-only and manually promoted.
+          sentinel = by_name["wow-sirt-external-sentinel"]
+          assert sentinel["type"] == "cron"
+          assert sentinel["runtime"] == "python"
+          assert sentinel["plan"] == "starter"
+          assert sentinel["rootDir"] == "artifacts/wow-engine"
+          assert sentinel["schedule"] == "*/15 * * * *"
+          assert sentinel["buildCommand"] == "pip install -r requirements.txt"
+          assert sentinel["startCommand"] == "python -m v17.sirt_external_sentinel"
+          assert sentinel["autoDeployTrigger"] == "off"
+          sentinel_env = {item["key"]: item for item in sentinel["envVars"]}
+          assert set(sentinel_env) == {
+              "PYTHON_VERSION", "SUPABASE_URL", "SUPABASE_SERVICE_KEY",
+              "WOW_CAN_EXECUTE", "WOW_DRY_RUN_ONLY", "WOW_ENVIRONMENT",
+          }
+          assert sentinel_env["PYTHON_VERSION"]["value"] == "3.11.11"
+          assert sentinel_env["SUPABASE_URL"]["sync"] is False
+          assert sentinel_env["SUPABASE_SERVICE_KEY"]["sync"] is False
+          assert sentinel_env["WOW_CAN_EXECUTE"]["value"] == "false"
+          assert sentinel_env["WOW_DRY_RUN_ONLY"]["value"] == "true"
+          assert sentinel_env["WOW_ENVIRONMENT"]["value"] == "production"
+
+          # Off-GitHub dispatcher slot recovery (#1021) is wake-only and manually promoted:
+          # one repo-scoped GitHub token, no Supabase or provider credentials.
+          recovery = by_name["wow-v17-dispatcher-slot-recovery"]
+          assert recovery["type"] == "cron"
+          assert recovery["runtime"] == "python"
+          assert recovery["plan"] == "starter"
+          assert recovery["rootDir"] == "artifacts/wow-engine"
+          assert recovery["schedule"] == "*/15 * * * *"
+          assert recovery["buildCommand"] == "pip install -r requirements.txt"
+          assert recovery["startCommand"] == "python -m v17.engineering_dispatch_slot_recovery"
+          assert recovery["autoDeployTrigger"] == "off"
+          recovery_env = {item["key"]: item for item in recovery["envVars"]}
+          assert set(recovery_env) == {
+              "PYTHON_VERSION", "WOW_DISPATCH_GITHUB_TOKEN",
+              "WOW_CAN_EXECUTE", "WOW_DRY_RUN_ONLY", "WOW_ENVIRONMENT",
+          }
+          assert recovery_env["PYTHON_VERSION"]["value"] == "3.11.11"
+          assert recovery_env["WOW_DISPATCH_GITHUB_TOKEN"]["sync"] is False
+          assert "value" not in recovery_env["WOW_DISPATCH_GITHUB_TOKEN"]
+          assert recovery_env["WOW_CAN_EXECUTE"]["value"] == "false"
+          assert recovery_env["WOW_DRY_RUN_ONLY"]["value"] == "true"
+          assert recovery_env["WOW_ENVIRONMENT"]["value"] == "production"
 
           event_schema = Path("event_schema.sql").read_text()
           assert "create table if not exists wow_event_predictions" in event_schema.lower()
@@ -302,10 +373,390 @@ jobs:
           print("release contracts valid")
           PY
 
+  # Reviewable, test-only proof of NBA calibrator SQL; no production credentials.
+  # Other branches without this feature are NOT_APPLICABLE. If either the
+  # migration or its tests exist, require BOTH and a real Postgres run.
+  nba-calibrator-db-contract:
+    name: WOW NBA calibrator real PostgreSQL contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: artifacts/wow-engine
+    services:
+      postgres:
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: wow_agent_ci
+          POSTGRES_PASSWORD: wow_agent_ci
+          POSTGRES_DB: wow_agent_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U wow_agent_ci -d wow_agent_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: artifacts/wow-engine/requirements.txt
+      - name: Install backend validation dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Execute all NBA calibrator DB tests against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          migration="migrations/20261102_basketball_certified_calibrator_artifact_rpc.sql"
+          contract="tests/test_v17_basketball_calibrator_rpc_postgres.py"
+          # Fail closed: deleting both files must not silently skip the proof.
+          if [ ! -f "$migration" ] || [ ! -f "$contract" ]; then
+            echo "NBA_CALIBRATOR_DB_CONTRACT_INCOMPLETE: migration and tests must both be present"
+            exit 1
+          fi
+          python -m pytest -q -ra "$contract" --junitxml="$RUNNER_TEMP/nba-calibrator-db-junit.xml"
+          python - "$RUNNER_TEMP/nba-calibrator-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"NBA_CALIBRATOR_REAL_POSTGRES_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 19 or skipped or failures or errors:
+              raise SystemExit("NBA_CALIBRATOR_DB_CONTRACT_NOT_PROVEN")
+          print("NBA_CALIBRATOR_DB_CONTRACT_VERIFIED")
+          PY
+      - name: Execute candidate corpus binding migration and rollback contract (when present)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          migration="migrations/20261207_nba_candidate_corpus_manifest_binding.sql"
+          rollback="migrations/20261207_nba_candidate_corpus_manifest_binding_rollback.sql"
+          contract="tests/test_v17_nba_candidate_binding_migration_postgres.py"
+          present=0
+          for file in "$migration" "$rollback" "$contract"; do
+            if [ -f "$file" ]; then present=$((present + 1)); fi
+          done
+          if [ "$present" -eq 0 ]; then
+            echo "NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_NOT_APPLICABLE"
+            exit 0
+          fi
+          if [ "$present" -ne 3 ]; then
+            echo "NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_INCOMPLETE"
+            exit 1
+          fi
+          python -m pytest -q -ra "$contract" --junitxml="$RUNNER_TEMP/nba-candidate-binding-db-junit.xml"
+          python - "$RUNNER_TEMP/nba-candidate-binding-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"NBA_CANDIDATE_BINDING_REAL_POSTGRES_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 1 or skipped or failures or errors:
+              raise SystemExit("NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_NOT_PROVEN")
+          print("NBA_CANDIDATE_BINDING_POSTGRES_CONTRACT_VERIFIED")
+          PY
+
+  # Reviewable, test-only proof of the NBA shadow-receipt timestamp boundary.
+  # The migration is not applied here; PostgreSQL 16 is ephemeral CI only.
+  nba-shadow-receipt-db-contract:
+    name: WOW NBA shadow receipt real PostgreSQL contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: artifacts/wow-engine
+    services:
+      postgres:
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: wow_agent_ci
+          POSTGRES_PASSWORD: wow_agent_ci
+          POSTGRES_DB: wow_agent_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U wow_agent_ci -d wow_agent_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: artifacts/wow-engine/requirements.txt
+      - name: Install backend validation dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Execute NBA shadow receipt DB tests against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          migration="migrations/20261103_nba_event_shadow_prediction_receipts.sql"
+          contract="tests/test_v17_nba_event_shadow_prediction_receipts_postgres.py"
+          # Fail closed: deleting both files must not silently skip the proof.
+          if [ ! -f "$migration" ] || [ ! -f "$contract" ]; then
+            echo "NBA_SHADOW_DB_CONTRACT_INCOMPLETE: migration and tests must both be present"
+            exit 1
+          fi
+          python -m pytest -q -ra "$contract" --junitxml="$RUNNER_TEMP/nba-shadow-db-junit.xml"
+          python - "$RUNNER_TEMP/nba-shadow-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"NBA_SHADOW_REAL_POSTGRES_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 9 or skipped or failures or errors:
+              raise SystemExit("NBA_SHADOW_DB_CONTRACT_NOT_PROVEN")
+          print("NBA_SHADOW_DB_CONTRACT_VERIFIED")
+          PY
+      - name: Prove NBA capture observation chronology and role bounds in disposable PostgreSQL
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_nba_capture_observation_postgres.py --junitxml="$RUNNER_TEMP/nba-observation-db.xml"
+          python - "$RUNNER_TEMP/nba-observation-db.xml" <<'PYTEST_XML'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          tests, skipped, failures, errors = (
+              sum(int(s.get(k, "0")) for s in suites)
+              for k in ("tests", "skipped", "failures", "errors")
+          )
+          if tests < 6 or skipped or failures or errors:
+              raise SystemExit("NBA_CAPTURE_OBSERVATION_REAL_POSTGRES_CONTRACT_NOT_PROVEN")
+          print(f"NBA_CAPTURE_OBSERVATION_REAL_POSTGRES_VERIFIED tests={tests}")
+          PYTEST_XML
+
+  scoped-probability-lane-db-contract:
+    name: WOW scoped probability lane authority real PostgreSQL contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: artifacts/wow-engine
+    services:
+      postgres:
+        image: ghcr.io/gregoryharper84-ship-it/wow-ci-postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: wow_agent_ci
+          POSTGRES_PASSWORD: wow_agent_ci
+          POSTGRES_DB: wow_agent_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U wow_agent_ci -d wow_agent_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: artifacts/wow-engine/requirements.txt
+      - name: Install backend validation dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Execute probability lane authority tests against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          contracts=(
+            tests/test_v17_scoped_probability_capability_lane_authority.py
+            tests/test_v17_governed_probability_preflight_prop_lane_evidence.py
+          )
+          for contract in "${contracts[@]}"; do
+            if [ ! -f "$contract" ]; then
+              echo "PROBABILITY_LANE_CONTRACT_INCOMPLETE: missing $contract"
+              exit 1
+            fi
+          done
+          python -m pytest -q -ra "${contracts[@]}" --junitxml="$RUNNER_TEMP/scoped-probability-db-junit.xml"
+          python - "$RUNNER_TEMP/scoped-probability-db-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"PROBABILITY_LANE_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 3 or skipped or failures or errors:
+              raise SystemExit("PROBABILITY_LANE_DB_CONTRACT_NOT_PROVEN")
+          PY
+
+      - name: Execute forward grade chronology and rollback against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_v17_forward_grade_chronology_postgres.py --junitxml="$RUNNER_TEMP/forward-grade-chronology.xml"
+          python - "$RUNNER_TEMP/forward-grade-chronology.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"FORWARD_GRADE_CHRONOLOGY_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 1 or skipped or failures or errors:
+              raise SystemExit("FORWARD_GRADE_CHRONOLOGY_DB_CONTRACT_NOT_PROVEN")
+          PY
+
+      - name: Execute Scout/probe RLS migration and rollback against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_scout_probe_rls_postgres.py --junitxml="$RUNNER_TEMP/scout-probe-rls.xml"
+          python - "$RUNNER_TEMP/scout-probe-rls.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"SCOUT_PROBE_RLS_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 8 or skipped or failures or errors:
+              raise SystemExit("SCOUT_PROBE_RLS_DB_CONTRACT_NOT_PROVEN")
+          PY
+
+      - name: Execute search_path pin migration and rollback against PostgreSQL 16 (zero skips)
+        shell: bash
+        env:
+          WOW_TEST_POSTGRES_DSN: postgresql://wow_agent_ci:wow_agent_ci@localhost:5432/wow_agent_ci
+          WOW_TEST_POSTGRES_DISPOSABLE: "1"
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/test_search_path_pin_postgres.py --junitxml="$RUNNER_TEMP/search-path-pin.xml"
+          python - "$RUNNER_TEMP/search-path-pin.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.get("tests", "0")) for s in suites)
+          skipped = sum(int(s.get("skipped", "0")) for s in suites)
+          failures = sum(int(s.get("failures", "0")) for s in suites)
+          errors = sum(int(s.get("errors", "0")) for s in suites)
+          print(f"SEARCH_PATH_PIN_RECEIPT tests={total} skipped={skipped} failures={failures} errors={errors}")
+          if total < 4 or skipped or failures or errors:
+              raise SystemExit("SEARCH_PATH_PIN_DB_CONTRACT_NOT_PROVEN")
+          PY
+
+  deployment-truth:
+    name: WOW live deployed-SHA ancestry (observation, never a deploy gate)
+    # Protected-main only: a pull_request head can never be live, and asserting
+    # otherwise here would deny the deploy this workflow authorises.
+    if: github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: artifacts/wow-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Assert live web/worker SHA is contained in protected main
+        id: ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          ANCESTRY_RECEIPT: live-deploy-ancestry.json
+          WOW_CAN_EXECUTE: "false"
+          WOW_DRY_RUN_ONLY: "true"
+        run: |
+          # Render's native checksPass trigger, which used to deploy this very
+          # commit, was retired 2026-11-25; wow-v17-required-checks-deploy is the
+          # single writer now. A lagging production SHA is therefore expected and
+          # reported, never a failure: the check asserts containment in main, not
+          # equality.
+          if [ -z "${RENDER_API_KEY:-}" ]; then
+            echo "::notice::LIVE_SHA_ANCESTRY_UNVERIFIED: RENDER_API_KEY is not configured; no live readback was performed."
+            exit 0
+          fi
+          python -m v17.live_deploy_ancestry
+          python -c 'import json; b=json.load(open("live-deploy-ancestry.json")); print("live_ancestry", b["status"], "lag", b.get("observed_lag_commits"), "production_verified", b["production_verified"])'
+
   governed-probability-backend:
     name: WOW governed probability backend
     if: always()
-    needs: [regression-shards, agent-runtime-integration, release-contracts]
+    needs: [regression-shards, agent-runtime-integration, release-contracts, nba-calibrator-db-contract, nba-shadow-receipt-db-contract, scoped-probability-lane-db-contract]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -314,10 +765,71 @@ jobs:
           REGRESSION_RESULT: ${{ needs.regression-shards.result }}
           INTEGRATION_RESULT: ${{ needs.agent-runtime-integration.result }}
           CONTRACT_RESULT: ${{ needs.release-contracts.result }}
+          NBA_DB_RESULT: ${{ needs.nba-calibrator-db-contract.result }}
+          NBA_SHADOW_DB_RESULT: ${{ needs.nba-shadow-receipt-db-contract.result }}
+          SCOPED_DB_RESULT: ${{ needs.scoped-probability-lane-db-contract.result }}
         run: |
-          echo "regression=$REGRESSION_RESULT integration=$INTEGRATION_RESULT contracts=$CONTRACT_RESULT"
+          echo "regression=$REGRESSION_RESULT integration=$INTEGRATION_RESULT contracts=$CONTRACT_RESULT nba_calibrator_real_db=$NBA_DB_RESULT nba_shadow_real_db=$NBA_SHADOW_DB_RESULT scoped_real_db=$SCOPED_DB_RESULT"
           test "$REGRESSION_RESULT" = "success"
           test "$INTEGRATION_RESULT" = "success"
           test "$CONTRACT_RESULT" = "success"
+          test "$NBA_DB_RESULT" = "success"
+          test "$NBA_SHADOW_DB_RESULT" = "success"
+          test "$SCOPED_DB_RESULT" = "success"
           echo "can_execute=false"
           echo "terminal_authority=V17_TERMINAL_REDUCER"
+
+  wake-deployer:
+    name: Wake required-checks deployer after dispatched main CI
+    # The auto-merge lane merges with GITHUB_TOKEN, so GitHub emits no push run
+    # and the lane dispatches both verify workflows instead. Runs started that
+    # way emit no workflow_run event either, so the deployer never sees them.
+    # Wake it here once wow-verify's required checks finish at this SHA. The
+    # deployer keeps every gate: exact current main, all three required checks
+    # green, and no deploy of that SHA already present. wow-verify itself must
+    # stay free of write permission, so the only wake lives here.
+    if: >-
+      github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    needs: [governed-probability-backend]
+    permissions:
+      actions: write
+      checks: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Wait for the other required checks, then dispatch without force
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          finished() {
+            local state
+            state=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+              -f check_name="$1" -F per_page=100 \
+              --jq '[.check_runs[] | select(.app.id == 15368)] | max_by(.id) | .status // "missing"') || return 1
+            [ "$state" = completed ]
+          }
+          # wow-verify's longest required shard is limited to 25 minutes.
+          ready=false
+          for _ in $(seq 1 70); do
+            if finished "WOW required-three regression" && finished "WOW additional required regression"; then
+              ready=true
+              break
+            fi
+            sleep 30
+          done
+          if [ "$ready" != true ]; then
+            echo "::error::DEPLOYER_WAKE_CHECKS_TIMEOUT: wow-verify did not finish at $GITHUB_SHA."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh workflow run wow-v17-required-checks-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main; then
+              echo "DEPLOYER_WOKEN tested_sha=${GITHUB_SHA} can_execute=false" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((attempt * 20))
+          done
+          echo "::error::DEPLOYER_WAKE_FAILED: dispatch wow-v17-required-checks-deploy on main by hand."
+          exit 1

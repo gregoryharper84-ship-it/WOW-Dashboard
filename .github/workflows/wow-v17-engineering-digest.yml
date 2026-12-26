@@ -2,16 +2,23 @@ name: wow-v17-engineering-digest
 
 # Daily, read-only "WOW autonomy digest" pinned issue (#1550/#1663 item 4): PRs merged
 # in the last 24h, PRs on HOLD with reasons, PRs waiting on the owner (trust root),
-# stale/conflicted PRs, last main SHA, last Render deployed SHA.
+# owner-held incidents excluded from AUTO selection, stale/conflicted PRs, last
+# main SHA, last Render deployed SHA.
 #
 # All reads use the ambient read-only GITHUB_TOKEN; only the issue write at the end
 # uses the wow-engineering App token. can_execute=false; never merges or deploys.
 
 on:
   workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Optional exact PR for live release-truth preflight; otherwise scan recent open PRs
+        required: false
+        type: string
 
 permissions:
   contents: read
+  checks: read
   pull-requests: read
   deployments: read
   issues: read
@@ -77,6 +84,17 @@ jobs:
           open_bot_prs=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" \
             --jq --arg bot "wow-engineering[bot]" '[.[] | select(.user.login == $bot) | {number, title, mergeable_state}]')
 
+          # Read-only owner-held incident inventory. Any API or parse failure
+          # exits the job; a missing page never renders as "none held".
+          owner_held_raw="$RUNNER_TEMP/owner-held-issues.json"
+          gh api --paginate --slurp \
+            "/repos/${GITHUB_REPOSITORY}/issues?state=open&labels=needs-owner&per_page=100" \
+            > "$owner_held_raw"
+          owner_held_incidents=$(jq -c '
+            [.[][] | select(.pull_request == null)
+             | {number, title, reason: "needs-owner", evidence_at: .updated_at}]
+          ' "$owner_held_raw")
+
           hold_prs='[]'
           waiting_on_owner='[]'
           stale_or_conflicted='[]'
@@ -87,10 +105,14 @@ jobs:
 
             checks=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${number}" --jq '.head.sha' | \
               xargs -I{} gh api --paginate "/repos/${GITHUB_REPOSITORY}/commits/{}/check-runs?per_page=100" --jq '.check_runs')
-            summary=$(jq -r '
-              [.[] | select(.name == "WOW Independent QA exact-head" or .name == "WOW Release Authority exact-head")
-                   | select(.conclusion == "failure")]
-              | sort_by(.started_at // .created_at) | last // {} | .output.summary // ""
+            # Newest authenticated App check per name wins. Old failed receipts
+            # must not create a waiting-on-owner claim after the current PASS.
+            summary=$(jq -sr '
+              add | [.[] | select((.name == "WOW Independent QA exact-head" and .app.id == 5245832)
+                         or (.name == "WOW Release Authority exact-head" and .app.id == 5245853))]
+              | group_by(.name) | map(max_by(.id))
+              | map(select(.conclusion == "failure"))
+              | sort_by(.id) | last // {} | .output.summary // ""
             ' <<<"$checks")
 
             if [ -n "$summary" ]; then
@@ -117,9 +139,10 @@ jobs:
             --argjson hold_prs "$hold_prs" \
             --argjson waiting_on_owner "$waiting_on_owner" \
             --argjson stale_or_conflicted "$stale_or_conflicted" \
+            --argjson owner_held_incidents "$owner_held_incidents" \
             --arg last_main_sha "$last_main_sha" \
             --arg last_render_deployed_sha "$last_render_deployed_sha" \
-            '{generated_at:$generated_at,merged_last_24h:$merged_last_24h,hold_prs:$hold_prs,waiting_on_owner:$waiting_on_owner,stale_or_conflicted:$stale_or_conflicted,last_main_sha:$last_main_sha,last_render_deployed_sha:$last_render_deployed_sha}' \
+            '{generated_at:$generated_at,merged_last_24h:$merged_last_24h,hold_prs:$hold_prs,waiting_on_owner:$waiting_on_owner,stale_or_conflicted:$stale_or_conflicted,owner_held_incidents:$owner_held_incidents,last_main_sha:$last_main_sha,last_render_deployed_sha:$last_render_deployed_sha}' \
             > "$RUNNER_TEMP/digest-evidence.json"
 
       - name: Render digest body
@@ -130,6 +153,51 @@ jobs:
           python artifacts/wow-engine/v17/engineering_digest.py \
             --evidence-json "$RUNNER_TEMP/digest-evidence.json" > "$RUNNER_TEMP/digest-body.md"
 
+      - name: Report live ruleset and exact-head truth (non-gating)
+        # This is an informational diagnostic, not a required check or semantic review.
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_PR: ${{ inputs.pr_number || '' }}
+        run: |
+          set -euo pipefail
+          {
+            printf '\n## Live release truth (read-only; NOT merge or deploy authorization)\n'
+            printf 'Observed ruleset/PR/check evidence only. Branch protection, semantic review, production and model acceptance are separate.\n'
+          } >> "$RUNNER_TEMP/digest-body.md"
+          if [ -n "$TARGET_PR" ]; then
+            [[ "$TARGET_PR" =~ ^[1-9][0-9]*$ ]] || {
+              echo '- UNVERIFIED: invalid requested PR number' >> "$RUNNER_TEMP/digest-body.md"
+              exit 0
+            }
+            numbers="$TARGET_PR"
+            scope="explicit PR #$TARGET_PR"
+          else
+            # Bounded observability scope: never imply unseen PRs are clean.
+            numbers=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&sort=updated&direction=desc&per_page=30" --jq '.[].number') || {
+              echo '- UNVERIFIED: open-PR discovery API unavailable' >> "$RUNNER_TEMP/digest-body.md"
+              exit 0
+            }
+            scope="30 most recently updated open main-targeted PRs (not exhaustive)"
+          fi
+          echo "- Scan scope: $scope" >> "$RUNNER_TEMP/digest-body.md"
+          if [ -z "$numbers" ]; then
+            echo '- No PRs in selected scope' >> "$RUNNER_TEMP/digest-body.md"
+          fi
+          for number in $numbers; do
+            result=$(python artifacts/wow-engine/v17/release_truth_preflight.py \
+              --repo "$GITHUB_REPOSITORY" --pr-number "$number") || {
+              echo "- PR #$number: UNVERIFIED (preflight unavailable)" >> "$RUNNER_TEMP/digest-body.md"
+              continue
+            }
+            printf '%s\n' "$result" | jq -r \
+              '"- PR #\(.pr): ruleset_human_review=\(.ruleset_human_review // "UNVERIFIED"); merge_evidence=\(.merge_evidence // "UNVERIFIED"); exact-head findings=\([.findings[]?.finding] | join(", ") | if . == "" then "none observed" else . end); head=\(.head_sha // "UNKNOWN"); can_execute=false"' \
+              >> "$RUNNER_TEMP/digest-body.md" || {
+              echo "- PR #$number: UNVERIFIED (invalid preflight output)" >> "$RUNNER_TEMP/digest-body.md"
+            }
+          done
+          echo '- NOTE: A zero-review active ruleset rejects the obsolete ruleset-based human-approval claim; it does not prove any other unseen protection absent.' >> "$RUNNER_TEMP/digest-body.md"
       - name: Create or update the pinned digest issue
         shell: bash
         env:

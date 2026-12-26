@@ -16,6 +16,8 @@ No live wager execution is possible here; can_execute is always false.
 """
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -138,11 +140,107 @@ def _prop_evidence(req: ScorePropRequest) -> dict[str, Any]:
     return payload
 
 
+_ISO_GAME_TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:T.+)?")
+_NFL_GAME_ID = re.compile(r"(\d{4})_(\d{2})_([A-Z]{2,3})_([A-Z]{2,3})")
+
+
+def _nfl_week(box: dict[str, Any]) -> tuple[int, int]:
+    """Season and week, only when label, fields and canonical game id all agree.
+
+    ``2025-W10`` is NFL week 10. Python would read it as an ISO calendar week.
+    """
+    match = _NFL_GAME_ID.fullmatch(str(box["game_id"]))
+    if match is None or match[3] == match[4]:
+        raise ValueError("game id is not a canonical NFL game id")
+    season, week = int(match[1]), int(match[2])
+    if (box["season"], box["week"]) != (season, week) or box["date"] != f"{season}-W{week:02d}":
+        raise ValueError("NFL season/week identity disagrees")
+    if not 1 <= week <= 22:
+        raise ValueError("NFL week is out of range")
+    return season, week
+
+
+def _chronology(log: list[Any], boxes: Any) -> tuple[str, list[Any]]:
+    """Return the game-log direction and one sort key per game.
+
+    Writers differ: NFL snapshots are stored oldest first, MLB, NBA and WNBA
+    newest first. The direction is read from the aligned box scores, never
+    assumed from the sport. Anything ambiguous is UNVERIFIED.
+    """
+    unverified: tuple[str, list[Any]] = ("UNVERIFIED", [])
+    if not isinstance(boxes, list) or len(boxes) != len(log) or len(log) < 2:
+        return unverified
+    try:
+        labels = [str(box["date"]) for box in boxes]
+        weekly = any("W" in label for label in labels)
+        if weekly:
+            keys: list[Any] = [_nfl_week(box) for box in boxes]
+        elif all(_ISO_GAME_TIME.fullmatch(label) for label in labels):
+            if len({"T" in label for label in labels}) != 1:
+                return unverified
+            keys = [datetime.fromisoformat(label.replace("Z", "+00:00")) for label in labels]
+        else:
+            return unverified
+        ids = [str(box[name]) for box in boxes for name in ("game_id", "official_game_pk") if box.get(name)]
+        if len(set(ids)) != len(ids) or (weekly and len(set(keys)) != len(keys)):
+            return unverified
+        steps = list(zip(keys, keys[1:]))
+        if keys[0] < keys[-1] and all(x <= y for x, y in steps):
+            return "OLDEST_FIRST", keys
+        if keys[0] > keys[-1] and all(x >= y for x, y in steps):
+            return "NEWEST_FIRST", keys
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return unverified
+
+
+def _latest(log: list[Any], order: str, keys: list[Any], count: int) -> list[Any]:
+    """The latest ``count`` games in stored order, or [] when that set is ambiguous."""
+    if order == "UNVERIFIED":
+        return []
+    if len(log) <= count:
+        return list(log)
+    cut = len(log) - count if order == "OLDEST_FIRST" else count
+    if keys[cut - 1] == keys[cut]:
+        return []
+    return log[cut:] if order == "OLDEST_FIRST" else log[:cut]
+
+
+def _history_basis(log: list[Any], boxes: Any) -> dict[str, Any]:
+    """Say which games the history holds, so L5 is not read as "last five played".
+
+    The NFL writer records ``opportunity`` (targets, carries or attempts) for each
+    game and leaves out games without any. Other writers do not record it, so
+    their basis is not claimed here.
+    """
+    recorded = (
+        isinstance(boxes, list)
+        and 0 < len(boxes) == len(log)
+        and all(
+            isinstance(box, dict)
+            and isinstance(box.get("opportunity"), (int, float))
+            and not isinstance(box["opportunity"], bool)
+            and box["opportunity"] > 0
+            for box in boxes
+        )
+    )
+    if not recorded:
+        return {"history_basis": "UNSPECIFIED", "history_basis_note": None}
+    return {
+        "history_basis": "GAMES_WITH_RECORDED_OPPORTUNITY",
+        "history_basis_note": (
+            "L5 and L10 count only games with at least one target, carry or attempt for this stat. "
+            "Games played without one are left out, so these may not be the last games played."
+        ),
+    }
+
+
 def _visible_acquisition_evidence(evidence: dict[str, Any], line: float) -> dict[str, Any]:
     """Return auditable non-probability acquisition evidence to the caller."""
     raw_log = evidence.get("game_log")
-    values = list(raw_log[:10]) if isinstance(raw_log, list) else []
-    l5 = values[:5]
+    log = list(raw_log) if isinstance(raw_log, list) else []
+    order, keys = _chronology(log, evidence.get("box_score_log"))
+    values, l5 = _latest(log, order, keys, 10), _latest(log, order, keys, 5)
     more = sum(1 for value in values if isinstance(value, (int, float)) and value > line)
     less = sum(1 for value in values if isinstance(value, (int, float)) and value < line)
     pushes = sum(1 for value in values if isinstance(value, (int, float)) and value == line)
@@ -153,6 +251,9 @@ def _visible_acquisition_evidence(evidence: dict[str, Any], line: float) -> dict
         "l5_values": l5,
         "l10_n": len(values),
         "l5_n": len(l5),
+        "history_order": order,
+        "history_n": len(log),
+        **_history_basis(log, evidence.get("box_score_log")),
         "exact_line_results": {
             "line": line,
             "more_n": more,
@@ -233,6 +334,7 @@ def governance():
         "calibration_health": calibration_health,
         "compute_provider": "RENDER",
         "database_provider": "SUPABASE",
+        "deployed_sha": base_api._render_deployed_sha(),
         "lane_capabilities": {
             MLB_EVENT_CAPABILITY_KEY: {
                 "status": event_lane.get("capability_status", "UNAVAILABLE"),

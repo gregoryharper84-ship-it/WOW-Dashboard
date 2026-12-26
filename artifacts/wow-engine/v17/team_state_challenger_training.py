@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 from typing import Any, Mapping, Sequence
 
+from v17.d1_candidate_dedupe import register_candidate_row
 from v17.team_state_intelligence import FEATURE_FAMILY_VERSION, build_team_state, champion_challenger_metrics, paired_matchup_features
 
 CAN_EXECUTE = False
@@ -205,6 +206,45 @@ def build_dynamic_multiclass_rows(events: Sequence[Mapping[str, Any]], *, expect
     return rows,metadata,names
 
 
+def _can_read_ncaab_ledger(client: Any, *, sport: str, model_family: str) -> bool:
+    """True when this NCAAB fit can look up the persisted ledger.
+
+    Runner captures cannot read the database. There the incoming rows are both
+    fitted and handed to persistence unchanged, so provenance still matches.
+    """
+    return (
+        sport.upper() == "NCAAB"
+        and model_family == "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V2"
+        and getattr(client, "write_capture_only", False) is not True
+    )
+
+
+def _existing_family_rows(client: Any, *, sport: str, schema: str, model_family: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = (
+            client.table("wow_d1_training_rows")
+            .select(
+                "training_row_id,created_at,official_event_id,event_start_time,feature_as_of,feature_schema_version,"
+                "model_family,features,outcome_json,source_manifest,source_manifest_sha256,"
+                "market_features_used,can_execute,sport,league"
+            )
+            .eq("sport", sport)
+            .eq("model_family", model_family)
+            .eq("feature_schema_version", schema)
+            .order("created_at")
+            .order("training_row_id")
+            .range(offset, offset + 999)
+            .execute()
+        )
+        batch = [dict(row) for row in (getattr(page, "data", None) or [])]
+        rows.extend(batch)
+        if len(batch) < 1000:
+            return rows
+        offset += 1000
+
+
 def _persist_rows(client: Any, *, sport: str, league: str, schema: str, model_family: str,
                   rows: Sequence[Any], metadata: Sequence[Mapping[str, Any]], multiclass: bool) -> None:
     payloads=[]
@@ -215,6 +255,10 @@ def _persist_rows(client: Any, *, sport: str, league: str, schema: str, model_fa
                          "features":dict(row.features),"outcome_json":outcome,"source_manifest":dict(meta["source_manifest"]),
                          "source_manifest_sha256":row.source_manifest_sha256,"historical_reconstruction":True,
                          "archived_pregame_snapshot":False,"market_features_used":False,"can_execute":False})
+    if _can_read_ncaab_ledger(client, sport=sport, model_family=model_family):
+        from v17.ncaab_training_row_identity import payloads_excluding_identical_refreshes
+        existing = _existing_family_rows(client, sport=sport, schema=schema, model_family=model_family)
+        payloads = payloads_excluding_identical_refreshes(existing, payloads)
     for offset in range(0,len(payloads),250):
         client.table("wow_d1_training_rows").upsert(
             payloads[offset:offset+250],
@@ -228,7 +272,7 @@ def _persist_artifact(client: Any, *, sport: str, league: str, family: str, sche
                       research_screen_pass: bool | None = None) -> str:
     artifact=dict(candidate.artifact_payload); version=f"{family}_{candidate.dataset_hash[:16]}_{training_code_sha[:12]}"
     screen_pass = candidate.research_screen_pass if research_screen_pass is None else bool(research_screen_pass)
-    client.table("wow_d1_candidate_artifacts").upsert({
+    return register_candidate_row(client, {
         "sport":sport,"league":league,"market_family":"OUTRIGHT_WINNER","model_family":family,
         "model_artifact_version":version,"feature_schema_version":schema,"source_policy_id":"TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1",
         "training_dataset_hash":candidate.dataset_hash,"training_code_sha":training_code_sha,"artifact_checksum":_hash(artifact),
@@ -236,9 +280,7 @@ def _persist_artifact(client: Any, *, sport: str, league: str, family: str, sche
         "training_rows":candidate.metrics.train_n,"calibration_rows":candidate.metrics.calibration_n,"test_rows":candidate.metrics.test_n,
         "research_screen_pass":screen_pass,"source_review_status":"REQUIRED",
         "lifecycle_state":"CANDIDATE","promoted":False,"active":False,"automatic_certification":False,
-        "automatic_promotion":False,"probability_publishable":False,"can_execute":False},
-        on_conflict="model_artifact_version", ignore_duplicates=True).execute()
-    return version
+        "automatic_promotion":False,"probability_publishable":False,"can_execute":False})
 
 
 def train_binary_challenger(client: Any, *, sport: str, league: str, events: Sequence[Mapping[str,Any]],
@@ -247,6 +289,14 @@ def train_binary_challenger(client: Any, *, sport: str, league: str, events: Seq
 
     rows,metadata,names=build_dynamic_binary_rows(events,expected_season_games=expected_season_games)
     family=f"{sport}_DYNAMIC_TEAM_STATE_LOGIT_V2"; schema=f"{sport}_DYNAMIC_TEAM_STATE_FEATURES_V2"
+    # Hash-only NCAAB refreshes keep the persisted ledger row. Fit and register
+    # that same persisted provenance so replay dataset hashes still match.
+    if _can_read_ncaab_ledger(client, sport=sport, model_family=family):
+        from v17.ncaab_training_row_identity import canonicalize_fit_rows_to_persisted_ledger
+        existing = _existing_family_rows(client, sport=sport, schema=schema, model_family=family)
+        rows, metadata = canonicalize_fit_rows_to_persisted_ledger(
+            existing, rows, metadata, sport=sport, league=league, schema=schema, model_family=family,
+        )
     # NCAAF spread serving consumes these prior-only rows independently of the
     # moneyline candidate fit. A failed candidate fit must not strand the
     # persisted spread feature ledger behind newly settled eligible games.

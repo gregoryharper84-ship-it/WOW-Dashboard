@@ -429,14 +429,24 @@ def compute_predictive_bounds(
     n = len(eligible)
     calibrated_realizations: list[float] = []
     fit_failures = 0
+    # Columnar views of the eligible cohort, built once per call. A stable
+    # argsort over the rank of each row's timestamp string reproduces
+    # sorted(resample, key=lambda r: r.timestamp) exactly (Python's sort is
+    # stable: ties keep resample order), so raw/y below are bit-identical to
+    # the per-object construction, at a fraction of the cost.
+    ts_keys = [r.timestamp for r in eligible]
+    rank_of = {t: k for k, t in enumerate(sorted(set(ts_keys)))}
+    ts_rank = np.fromiter((rank_of[t] for t in ts_keys), dtype=np.int64, count=n)
+    raw_all = np.array([r.raw_probability for r in eligible])
+    y_all = np.array([r.outcome for r in eligible])
 
     for _ in range(bootstrap_realizations):
         idx = rng.integers(0, n, size=n)
         # Step 3b: reconstruct chronological order in the resample before
         # refitting.
-        resampled = sorted((eligible[i] for i in idx), key=lambda r: r.timestamp)
-        raw = np.array([r.raw_probability for r in resampled])
-        y = np.array([r.outcome for r in resampled])
+        order = idx[np.argsort(ts_rank[idx], kind="stable")]
+        raw = raw_all[order]
+        y = y_all[order]
 
         try:
             if method == CalibrationStatus.PLATT_TIME_SPLIT_V1:

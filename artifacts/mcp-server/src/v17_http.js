@@ -1,10 +1,18 @@
+import { consent, ownerConfig, assertVerifiedOwner } from "./v17_consent.js";
 import http from "node:http";
+import {extensionConfig} from "./extension_session.js";
+import {extensionRequest} from "./extension_http.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 
-import { CAN_EXECUTE, TERMINAL_AUTHORITY } from "./v17_contract.js";
+import {
+  CAN_EXECUTE,
+  TERMINAL_AUTHORITY,
+  V17_HEALTH_ONLY_SCOPES,
+  V17_OWNER_SCORING_SCOPES,
+} from "./v17_contract.js";
 import {
   V17OAuthError,
   assertOAuthPermissions,
@@ -20,10 +28,16 @@ import { createV17McpServer } from "./v17_server.js";
 const PORT = Number(process.env.PORT || "3000");
 const AUTH_MODE = (process.env.WOW_MCP_AUTH_MODE || "shared-token").toLowerCase();
 const SHARED_TOKEN = process.env.WOW_MCP_SHARED_TOKEN || "";
+const HEALTH_ONLY = process.env.WOW_MCP_HEALTH_ONLY === "1";
+// Disabled authentication exists only for local tests. Never expose it on all interfaces.
+const LISTEN_HOST = AUTH_MODE === "disabled" ? "127.0.0.1" : "0.0.0.0";
 const BACKEND_CREDENTIAL_MODE = (process.env.WOW_MCP_BACKEND_CREDENTIAL_MODE || "action").toLowerCase();
 const MAX_BODY_BYTES = Number(process.env.WOW_MCP_MAX_BODY_BYTES || String(2 * 1024 * 1024));
 const OAUTH_CONFIG = oauthConfig();
+const owner = AUTH_MODE === "oauth" ? ownerConfig(OAUTH_CONFIG) : null;
 
+let extension = null;
+try { extension = extensionConfig(owner); } catch { console.warn("WOW extension configuration rejected; existing MCP surface unchanged"); }
 const sessions = new Map();
 
 function json(res, status, payload, extraHeaders = {}) {
@@ -110,7 +124,8 @@ async function authenticate(req, res, origin) {
       return null;
     }
     try {
-      return await verifyOAuthAccessToken(token, OAUTH_CONFIG);
+      const verifiedContext = await verifyOAuthAccessToken(token, { ...OAUTH_CONFIG, clockSkewSeconds: 0 });
+      return assertVerifiedOwner(verifiedContext, OAUTH_CONFIG, owner);
     } catch (error) {
       oauthFailure(res, error, origin);
       return null;
@@ -125,9 +140,28 @@ async function authenticate(req, res, origin) {
   return null;
 }
 
+function assertAllowedOAuthTools(authContext, body) {
+  if (authContext?.mode !== "oauth" || !authContext.allowedTools) return;
+  const messages = Array.isArray(body) ? body : [body];
+  for (const message of messages) {
+    if (message?.method !== "tools/call") continue;
+    const toolName = message?.params?.name;
+    if (!authContext.allowedTools.has(toolName)) {
+      throw new V17OAuthError("MCP_OAUTH_PERMISSION_DENIED", "OAuth token is not authorized for this WOW MCP tool.", {
+        status: 403,
+        details: {
+          tool: String(toolName || ""),
+          allowed_tools: [...authContext.allowedTools],
+        },
+      });
+    }
+  }
+}
+
 function authorizeBody(authContext, body, res, origin) {
   try {
     assertOAuthPermissions(authContext, requiredPermissionsForMcpBody(body));
+    assertAllowedOAuthTools(authContext, body);
     return true;
   } catch (error) {
     oauthFailure(res, error, origin);
@@ -135,8 +169,16 @@ function authorizeBody(authContext, body, res, origin) {
   }
 }
 
+function sessionSurface(authContext) {
+  if (authContext?.mode === "oauth") return authContext.toolSurface || "health_only";
+  return authContext?.mode || "unknown";
+}
+
 function authorizeSession(authContext, session, res, origin) {
-  if (session?.authFingerprint !== oauthSessionFingerprint(authContext)) {
+  if (
+    session?.authFingerprint !== oauthSessionFingerprint(authContext)
+    || session?.toolSurface !== sessionSurface(authContext)
+  ) {
     oauthFailure(
       res,
       new V17OAuthError("MCP_OAUTH_SESSION_IDENTITY_MISMATCH", "MCP session is bound to a different authenticated identity.", { status: 403 }),
@@ -172,12 +214,16 @@ async function readJsonBody(req) {
 
 async function createSession(authContext) {
   let transport;
-  const server = createV17McpServer();
+  const serverOptions = authContext?.mode === "oauth"
+    ? { allowedTools: [...authContext.allowedTools] }
+    : { healthOnly: HEALTH_ONLY };
+  const server = createV17McpServer(serverOptions);
   const authFingerprint = oauthSessionFingerprint(authContext);
+  const toolSurface = sessionSurface(authContext);
   transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (sessionId) => {
-      sessions.set(sessionId, { transport, server, authFingerprint });
+      sessions.set(sessionId, { transport, server, authFingerprint, toolSurface });
     },
   });
   transport.onclose = () => {
@@ -240,18 +286,26 @@ async function handleMcp(req, res, origin) {
 }
 
 function protectedResourceMetadata(origin) {
-  return buildProtectedResourceMetadata({
+  const metadata = buildProtectedResourceMetadata({
     resourceUrl: oauthResourceUrl(origin),
     authorizationServers: OAUTH_CONFIG.authorizationServers,
     scopesSupported: OAUTH_CONFIG.scopesSupported,
   });
+  if (!owner) return metadata;
+  return {
+    ...metadata,
+    wow_permissions_supported: owner.scoring
+      ? [...V17_OWNER_SCORING_SCOPES]
+      : [...V17_HEALTH_ONLY_SCOPES],
+  };
 }
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-    const origin = forwardedProto ? `${forwardedProto}://${url.host}` : url.origin;
+    if (owner && url.pathname === "/oauth/consent") return consent(req, res, url, owner, extension);
+    const origin = owner ? new URL(OAUTH_CONFIG.resourceUrl).origin : forwardedProto ? `${forwardedProto}://${url.host}` : url.origin;
 
     if (
       (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp")
@@ -275,10 +329,17 @@ const server = http.createServer(async (req, res) => {
         terminal_authority: TERMINAL_AUTHORITY,
         can_execute: CAN_EXECUTE,
         auth_mode: AUTH_MODE,
+        health_only: HEALTH_ONLY,
+        owner_scoring: Boolean(owner?.scoring),
         oauth_configured: Boolean(OAUTH_CONFIG.issuer && OAUTH_CONFIG.jwksUrl && OAUTH_CONFIG.allowedClientIds.size),
         backend_credential_mode: BACKEND_CREDENTIAL_MODE,
         backend_key_present: backendKeyPresent,
       });
+    }
+    if (url.pathname.startsWith("/v1/extension/")) {
+      const result = await extensionRequest({method:req.method,path:url.pathname,origin:req.headers.origin,
+        bearer:bearerToken(req),readBody:()=>readJsonBody(req)},extension);
+      return json(res,result.status,result.body);
     }
     if (url.pathname === "/mcp") return await handleMcp(req, res, origin);
     return json(res, 404, { error: "NOT_FOUND" });
@@ -291,6 +352,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`wow-v17-mcp listening on :${PORT}; can_execute=false; terminal_authority=${TERMINAL_AUTHORITY}`);
+server.listen(PORT, LISTEN_HOST, () => {
+  console.log(`wow-v17-mcp listening on ${LISTEN_HOST}:${PORT}; can_execute=false; terminal_authority=${TERMINAL_AUTHORITY}`);
 });
+

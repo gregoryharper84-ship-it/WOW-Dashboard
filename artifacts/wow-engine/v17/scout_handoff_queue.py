@@ -30,6 +30,20 @@ CAN_EXECUTE = False
 WORKER_VERSION = "V17_SCOUT_DURABLE_HANDOFF_V1"
 LEASE_SECONDS = 900
 POLL_SECONDS = 2.0
+MAX_IDLE_POLL_SECONDS = 30.0
+
+
+def _idle_wait_seconds(empty_claims: int) -> float:
+    """Bounded exponential backoff after consecutive empty handoff claims."""
+    exponent = min(max(int(empty_claims) - 1, 0), 4)
+    return float(min(MAX_IDLE_POLL_SECONDS, POLL_SECONDS * (2 ** exponent)))
+
+
+async def _wait_for_next_claim(stop_event: asyncio.Event, timeout: float) -> None:
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        pass
 
 def _release_process_memory() -> None:
     """Best-effort RSS reclamation after an in-process specialist job.
@@ -549,19 +563,41 @@ def process_claimed_job(
 
 
 
+_READ_PAGE_SIZE = 1000  # PostgREST caps one response at 1,000 rows; never read a run unpaginated.
+
+
+def _read_all_rows(build_query: Any) -> list[dict[str, Any]]:
+    """Read every row of a run, paging with a deterministic order.
+
+    ``build_query`` returns a fresh query already ordered by (created_at, unique id). An unpaginated
+    read silently truncates at the server row cap, hiding later-stage state events and making a
+    terminal run look unproven.
+    """
+    rows: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        page = (
+            build_query().range(start, start + _READ_PAGE_SIZE - 1).execute()
+        )
+        batch = [dict(row) for row in (getattr(page, "data", None) or [])]
+        rows.extend(batch)
+        if len(batch) < _READ_PAGE_SIZE:
+            return rows
+        start += _READ_PAGE_SIZE
+
+
 def read_run_status(db: Any, source_run_id: str) -> dict[str, Any]:
     """Read a lightweight terminal/progress receipt without large row payloads."""
-    result = (
-        db.table("wow_scout_handoff_jobs")
+    rows = _read_all_rows(
+        lambda: db.table("wow_scout_handoff_jobs")
         .select(
-            "research_run_id,candidate_id,target_lane,research_priority,"
+            "job_id,research_run_id,candidate_id,target_lane,research_priority,"
             "current_state,terminal,last_error_code,can_execute,created_at"
         )
         .eq("source_run_id", source_run_id)
         .order("created_at")
-        .execute()
+        .order("job_id")
     )
-    rows = [dict(row) for row in (getattr(result, "data", None) or [])]
     counts: dict[str, int] = {}
     lane_counts: dict[str, dict[str, int]] = {}
     priority_counts: dict[str, dict[str, int]] = {}
@@ -605,22 +641,20 @@ def read_run_status(db: Any, source_run_id: str) -> dict[str, Any]:
 
 
 def read_run_summary(db: Any, source_run_id: str, *, include_receipts: bool = False) -> dict[str, Any]:
-    result = (
-        db.table("wow_scout_handoff_jobs")
+    rows = _read_all_rows(
+        lambda: db.table("wow_scout_handoff_jobs")
         .select("*")
         .eq("source_run_id", source_run_id)
         .order("created_at")
-        .execute()
+        .order("job_id")
     )
-    rows = [dict(row) for row in (getattr(result, "data", None) or [])]
-    event_result = (
-        db.table("wow_scout_handoff_state_events")
-        .select("candidate_id,target_lane,state,code,can_execute,created_at")
+    events = _read_all_rows(
+        lambda: db.table("wow_scout_handoff_state_events")
+        .select("event_id,candidate_id,target_lane,state,code,can_execute,created_at")
         .eq("source_run_id", source_run_id)
         .order("created_at")
-        .execute()
+        .order("event_id")
     )
-    events = [dict(row) for row in (getattr(event_result, "data", None) or [])]
 
     counts: dict[str, int] = {}
     lane_counts: dict[str, dict[str, int]] = {}
@@ -728,6 +762,7 @@ async def worker_loop(
     worker_id: str,
     stop_event: asyncio.Event,
 ) -> None:
+    idle_claims = 0
     while not stop_event.is_set():
         permit = None
         try:
@@ -747,12 +782,13 @@ async def worker_loop(
             if job is None:
                 permit.release()
                 permit = None
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
-                except asyncio.TimeoutError:
-                    pass
+                # Idle workers poll with bounded backoff instead of hammering
+                # the claim RPC every two seconds while the queue is empty.
+                idle_claims += 1
+                await _wait_for_next_claim(stop_event, _idle_wait_seconds(idle_claims))
                 continue
 
+            idle_claims = 0
             try:
                 await asyncio.to_thread(
                     process_claimed_job,

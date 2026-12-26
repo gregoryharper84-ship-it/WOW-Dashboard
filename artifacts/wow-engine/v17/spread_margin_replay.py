@@ -376,23 +376,85 @@ def _execute_read_with_retry(build_query: Any, *, retries: int = 0) -> Any:
             sleep(NCAAF_PERSISTED_READ_TIMEOUT_BACKOFF_SECONDS * attempt)
 
 
-def _paged_select(client: Any, table: str, fields: str, *, filters: Sequence[tuple[str, str, Any]] = (), order: str, read_timeout_retries: int = 0, page_size: int | None = None) -> list[dict[str, Any]]:
+def _paged_select(
+    client: Any,
+    table: str,
+    fields: str,
+    *,
+    filters: Sequence[tuple[str, str, Any]] = (),
+    order: str,
+    read_timeout_retries: int = 0,
+    page_size: int | None = None,
+    keyset_column: str | None = None,
+    identity_column: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read bounded OFFSET pages or stable composite-keyset pages.
+
+    For keyset reads, the event key is ordered first and the immutable row ID
+    breaks ties. Only an empty response ends the scan: a server row cap can
+    produce a short, nonempty page even when more rows are available.
+    """
+    if keyset_column is not None and (order != keyset_column or identity_column is None):
+        raise ValueError("keyset paging requires the ordered cursor and a unique identity")
+
     rows: list[dict[str, Any]] = []
     page_size = max(1, int(PAGE_SIZE if page_size is None else page_size))
     offset = 0
+    cursor: tuple[str, str] | None = None
+    seen_identities: set[str] = set()
     while True:
         def build_query() -> Any:
             query = client.table(table).select(fields)
             for method, column, value in filters:
                 query = getattr(query, method)(column, value)
-            return query.order(order).range(offset, offset + page_size - 1)
+            query = query.order(order)
+            if keyset_column is None:
+                return query.range(offset, offset + page_size - 1)
+            query = query.order(identity_column)
+            if cursor is not None:
+                event, identity = cursor
+                # Quote and escape raw PostgREST logic values. The leading
+                # lower bound also lets the planner seek into the event index.
+                event_term = json.dumps(event, ensure_ascii=False)
+                identity_term = json.dumps(identity, ensure_ascii=False)
+                query = query.gte(keyset_column, event).or_(
+                    f"{keyset_column}.gt.{event_term},"
+                    f"and({keyset_column}.eq.{event_term},{identity_column}.gt.{identity_term})"
+                )
+            return query.limit(page_size)
 
         response = _execute_read_with_retry(build_query, retries=read_timeout_retries)
-        batch = response.data or []
-        rows.extend(dict(row) for row in batch)
-        if len(batch) < page_size:
+        batch = list(response.data or [])
+        if keyset_column is None:
+            rows.extend(dict(row) for row in batch)
+            if len(batch) < page_size:
+                return rows
+            offset += page_size
+            continue
+        if not batch:
             return rows
-        offset += page_size
+        for row in batch:
+            event = row.get(keyset_column)
+            if event is None:
+                raise SpreadChallengerUnavailable(
+                    "SPREAD_REPLAY_PAGE_CURSOR_MISSING",
+                    f"{table} page is missing its {keyset_column} cursor value",
+                )
+            identity = row.get(identity_column)
+            if identity is None:
+                raise SpreadChallengerUnavailable(
+                    "SPREAD_REPLAY_PAGE_IDENTITY_MISSING",
+                    f"{table} page row is missing its {identity_column} identity",
+                )
+            key = str(identity)
+            if key in seen_identities:
+                raise SpreadChallengerUnavailable(
+                    "SPREAD_REPLAY_PAGE_CURSOR_STALLED",
+                    f"{table} keyset returned a previously read row",
+                )
+            seen_identities.add(key)
+            cursor = (str(event), key)
+            rows.append(dict(row))
 
 
 def _load_ncaaf_game_rows(client: Any) -> list[dict[str, Any]]:
@@ -417,11 +479,18 @@ def _load_ncaaf_persisted_game_rows(client: Any) -> list[dict[str, Any]]:
 
 
 def _load_ncaaf_persisted_feature_rows(client: Any) -> list[dict[str, Any]]:
-    """Load immutable dynamic-team-state rows using their unique event identity."""
+    """Load immutable dynamic-team-state rows using a stable composite cursor.
+
+    This ledger grows by re-ingest, not by settled games, so an OFFSET page deep
+    into it exceeds Postgres' statement_timeout and the warm retry only re-reads
+    the same cancelled page (SQLSTATE 57014). The read now advances by
+    ``(official_event_id, training_row_id)`` so duplicate-event runs can span
+    any number of fixed-size pages without losing or repeating rows.
+    """
     return _paged_select(
         client,
         "wow_d1_training_rows",
-        "official_event_id,event_start_time,feature_as_of,feature_schema_version,model_family,features,source_manifest,market_features_used,can_execute",
+        "training_row_id,official_event_id,event_start_time,feature_as_of,feature_schema_version,model_family,features,source_manifest,market_features_used,can_execute",
         filters=(
             ("eq", "sport", "NCAAF"),
             ("eq", "model_family", NCAAF_PERSISTED_FEATURE_MODEL_FAMILY),
@@ -430,6 +499,8 @@ def _load_ncaaf_persisted_feature_rows(client: Any) -> list[dict[str, Any]]:
         order="official_event_id",
         read_timeout_retries=NCAAF_PERSISTED_READ_TIMEOUT_RETRIES,
         page_size=NCAAF_PERSISTED_PAGE_SIZE,
+        keyset_column="official_event_id",
+        identity_column="training_row_id",
     )
 
 

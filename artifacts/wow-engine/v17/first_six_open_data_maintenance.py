@@ -12,6 +12,7 @@ from typing import Any, Callable
 from fastapi import FastAPI, HTTPException
 
 from github_actions_oidc import scout_route_auth_dependency
+from v17.d1_candidate_dedupe import CANDIDATE_TABLE, register_candidate_row
 
 CAN_EXECUTE = False
 
@@ -232,6 +233,11 @@ def _persist_team_state_batch(db: Any, payload: dict[str, Any]) -> dict[str, Any
             ):
                 raise HTTPException(status_code=400, detail={"code":"TEAM_STATE_TRAINING_ROW_GOVERNANCE_INVALID","can_execute":False})
         else:
+            if str(row.get("source_review_status") or "REQUIRED").strip().upper() == "PASS":
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "D1_CANDIDATE_SOURCE_REVIEW_SELF_APPROVAL_FORBIDDEN", "can_execute": False},
+                )
             required_false = (
                 "promoted",
                 "active",
@@ -247,15 +253,21 @@ def _persist_team_state_batch(db: Any, payload: dict[str, Any]) -> dict[str, Any
             ):
                 raise HTTPException(status_code=400, detail={"code":"TEAM_STATE_ARTIFACT_GOVERNANCE_INVALID","can_execute":False})
 
-    db.table(table).upsert(
-        rows,
-        on_conflict=on_conflict,
-        ignore_duplicates=True,
-    ).execute()
+    already_registered_n = 0
+    if table == CANDIDATE_TABLE:
+        for row in rows:
+            already_registered_n += register_candidate_row(db, row) != row.get("model_artifact_version")
+    else:
+        db.table(table).upsert(
+            rows,
+            on_conflict=on_conflict,
+            ignore_duplicates=True,
+        ).execute()
     return {
         "status":"PERSISTED",
         "table":table,
         "row_count":len(rows),
+        "already_registered_n":already_registered_n,
         "automatic_certification":False,
         "automatic_promotion":False,
         "probability_publishable":False,
@@ -289,13 +301,49 @@ def install_first_six_open_data_maintenance_routes(app: FastAPI, *, auth_depende
         @app.post("/internal/v17/ncaab-model-maintenance",dependencies=[dependency],operation_id="runWowV17NcaabModelMaintenance")
         def run_ncaab_maintenance() -> dict[str, Any]:
             from v17.ncaab_sportsdataverse_candidate import NCAABCandidateUnavailable, train_and_persist as train_ncaab
-            return _run("NCAAB",train_ncaab,db_client_fn(),candidate_errors=(NCAABCandidateUnavailable,))
+            db = db_client_fn()
+            result = _run("NCAAB",train_ncaab,db,candidate_errors=(NCAABCandidateUnavailable,))
+            # Prospective evidence for the frozen research candidate. Isolated:
+            # never raises and never changes the maintenance status.
+            try:
+                from v17.forward_evidence_adapters import ncaab_forward_evidence_after_maintenance
+                forward = ncaab_forward_evidence_after_maintenance(db)
+            except Exception as exc:  # noqa: BLE001
+                forward = {"status":"FAILED","code":f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
+                           "probability_publishable":False,"can_execute":False}
+            # Second research track (team state V3). Isolated from the track above.
+            try:
+                from v17.ncaab_team_state_track import ncaab_challenger_evidence_after_maintenance
+                challenger = ncaab_challenger_evidence_after_maintenance(db)
+            except Exception as exc:  # noqa: BLE001
+                challenger = {"status":"FAILED","code":f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
+                              "probability_publishable":False,"can_execute":False}
+            return {**result,"forward_evidence":forward,"forward_evidence_challenger":challenger}
 
     if "/internal/v17/soccer-model-maintenance" not in routes:
         @app.post("/internal/v17/soccer-model-maintenance",dependencies=[dependency],operation_id="runWowV17SoccerModelMaintenance")
         def run_soccer_maintenance() -> dict[str, Any]:
             from v17.soccer_openfootball_candidate import SoccerCandidateUnavailable, train_all as train_soccer
-            return _run("SOCCER",train_soccer,db_client_fn(),candidate_errors=(SoccerCandidateUnavailable,))
+            db = db_client_fn()
+            result = _run("SOCCER",train_soccer,db,candidate_errors=(SoccerCandidateUnavailable,))
+            # Prospective evidence for each competition's frozen candidate.
+            # Isolated: never raises and never changes the maintenance status.
+            try:
+                from v17.forward_evidence_adapters import soccer_forward_evidence_after_maintenance
+                forward = soccer_forward_evidence_after_maintenance(db)
+            except Exception as exc:  # noqa: BLE001
+                forward = {"status":"FAILED","code":f"FORWARD_EVIDENCE_HOOK_{type(exc).__name__.upper()}",
+                           "probability_publishable":False,"can_execute":False}
+            # Native Research: evidence-only work on the leagues blocked by stale
+            # results. Bounded, deduplicated, never raises, never changes status.
+            try:
+                from v17.native_research.fetcher import NativeFetcher
+                from v17.native_research.runner import soccer_results_research_after_forward
+                research = soccer_results_research_after_forward(db, forward, fetcher=NativeFetcher(deadline_s=60))
+            except Exception as exc:  # noqa: BLE001
+                research = {"status":"FAILED","code":f"NATIVE_RESEARCH_HOOK_{type(exc).__name__.upper()}",
+                            "evidence_only":True,"can_execute":False}
+            return {**result,"forward_evidence":forward,"native_research":research}
 
     if "/internal/v17/tennis-model-maintenance" not in routes:
         @app.post("/internal/v17/tennis-model-maintenance",dependencies=[dependency],operation_id="runWowV17TennisModelMaintenance")

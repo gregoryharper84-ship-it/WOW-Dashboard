@@ -53,6 +53,22 @@ MAX_COMPACT_BLOCKERS = 4
 MAX_COMPACT_BLOCKER_CHARS = 100
 MAX_COMPACT_IDENTITY_ITEMS = 50
 MAX_COMPACT_AUDIT_ITEMS = 4
+MAX_COMPACT_NBA_ROUTES = 7
+MAX_COMPACT_NBA_SLATES = 2
+_COMPACT_NBA_ROUTE_COUNT_FIELDS = ("attempted", "persisted", "readback_verified")
+_COMPACT_NBA_READBACK_FIELDS = (
+    "status",
+    "scope",
+    "expected_rows",
+    "verified_rows",
+    "duplicate_receipt_count",
+    "missing_count",
+    "routes_expected",
+    "routes_persisted",
+    "routes_readback_verified",
+    "all_seven_routes_persisted",
+    "balanced",
+)
 
 DETAIL_PAGE_DEFAULT_LIMIT = 5
 DETAIL_PAGE_MAX_LIMIT = 25
@@ -142,6 +158,9 @@ _COMPACT_MONEYLINE_FIELDS = (
     "selected_calibrated_probability",
     "selected_calibrated_lower_bound",
     "selected_calibrated_upper_bound",
+    "calibrated_selection_probability",
+    "calibrated_selection_lower_bound",
+    "calibrated_selection_upper_bound",
     "calibrated_home_probability",
     "calibrated_home_lower_bound",
     "calibrated_home_upper_bound",
@@ -183,6 +202,8 @@ _COMPACT_ACQUISITION_FIELDS = (
     "explicit_prewrite_exclusions",
     "candidate_source",
     "line_source",
+    "stopped_early",
+    "stop_reason",
 )
 
 _FATAL_MONEYLINE_MODEL_STATUSES = {
@@ -194,6 +215,26 @@ _FATAL_MONEYLINE_MODEL_STATUSES = {
     "RUN_INVALID_ACQUISITION_INCOMPLETE",
 }
 
+_COMPACT_PROP_SPORT_PARITY_FIELDS = (
+    "declared_lane_count",
+    "certified_production_lane_count",
+    "supported_hold_lane_count",
+    "candidate_lane_count",
+    "build_required_lane_count",
+    "automatic_row_hydration_supported",
+    "automatic_row_hydration_provider",
+    "daily_autonomous_discovery_supported",
+    "daily_autonomous_discovery_provider",
+    "can_execute",
+)
+
+_PRESERVED_COMPACT_BLOCKER_PREFIXES = (
+    DETAIL_PERSISTENCE_UNAVAILABLE,
+    "DAILY_ROW_DETAIL_PERSISTED_SET_MISMATCH",
+    ACQUISITION_DETAIL_PERSISTENCE_UNAVAILABLE,
+    ACQUISITION_DETAIL_RETRIEVAL_UNAVAILABLE,
+)
+
 
 def _compact_blocker(value: Any) -> str:
     text = str(value)
@@ -202,11 +243,23 @@ def _compact_blocker(value: Any) -> str:
     return text[:MAX_COMPACT_BLOCKER_CHARS]
 
 
-def _compact_blockers(values: Any) -> tuple[list[str], int]:
+def _compact_blockers(
+    values: Any, *, preserve_prefixes: tuple[str, ...] = (),
+) -> tuple[list[str], int]:
     if not isinstance(values, (list, tuple)):
         return [], 0
     kept = [_compact_blocker(value) for value in values[:MAX_COMPACT_BLOCKERS]]
-    return kept, max(len(values) - MAX_COMPACT_BLOCKERS, 0)
+    if preserve_prefixes and len(values) > MAX_COMPACT_BLOCKERS:
+        replace_index = len(kept) - 1
+        for value in values[MAX_COMPACT_BLOCKERS:]:
+            text = _compact_blocker(value)
+            if replace_index < 0:
+                break
+            if not text.startswith(preserve_prefixes) or text in kept:
+                continue
+            kept[replace_index] = text
+            replace_index -= 1
+    return kept, max(len(values) - len(kept), 0)
 
 
 def _compact_list(values: Any, *, limit: int = MAX_COMPACT_AUDIT_ITEMS) -> tuple[list[Any], int, int]:
@@ -247,9 +300,67 @@ def _moneyline_model_probability_available(result: dict[str, Any]) -> bool:
     return any(_finite_probability(result.get(field)) for field in _MONEYLINE_PROBABILITY_FIELDS)
 
 
+def _compact_nba_readback(readback: dict[str, Any]) -> dict[str, Any]:
+    """Keep bounded canonical readback proof while capping any ID array."""
+    compact = _pick(readback, _COMPACT_NBA_READBACK_FIELDS)
+    missing = readback.get("missing_snapshot_ids")
+    if isinstance(missing, (list, tuple)):
+        kept = [str(item) for item in missing[:MAX_COMPACT_IDENTITY_ITEMS]]
+        compact["missing_snapshot_ids"] = kept
+        compact["missing_snapshot_ids_count"] = len(missing)
+        truncated = max(len(missing) - len(kept), 0)
+        if truncated:
+            compact["missing_snapshot_ids_truncated"] = truncated
+    else:
+        compact["missing_snapshot_ids"] = []
+        compact["missing_snapshot_ids_count"] = 0
+    compact["can_execute"] = False
+    return compact
+
+
+def _compact_nba_count_map(
+    count_map: dict[str, Any], limit: int,
+) -> dict[str, dict[str, int]]:
+    compact: dict[str, dict[str, int]] = {}
+    for key, counts in list(count_map.items())[:limit]:
+        if not isinstance(counts, dict):
+            continue
+        entry: dict[str, int] = {}
+        for field in _COMPACT_NBA_ROUTE_COUNT_FIELDS:
+            value = counts.get(field)
+            if type(value) is int and value >= 0:
+                entry[field] = value
+        if entry:
+            compact[str(key)] = entry
+    return compact
+
+
+def _compact_nba_route_counts(
+    route_counts: dict[str, Any],
+) -> dict[str, dict[str, int]]:
+    """Keep at most seven bounded per-route NBA counts."""
+    return _compact_nba_count_map(route_counts, MAX_COMPACT_NBA_ROUTES)
+
+
 def compact_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
     """Summarize an acquisition packet without inlining per-candidate receipts."""
     compact = _pick(acquisition, _COMPACT_ACQUISITION_FIELDS)
+    readback = acquisition.get("canonical_readback")
+    if isinstance(readback, dict):
+        compact["canonical_readback"] = _compact_nba_readback(readback)
+    route_counts = acquisition.get("route_counts")
+    if isinstance(route_counts, dict):
+        compact["route_counts"] = _compact_nba_route_counts(route_counts)
+    slate_dates = acquisition.get("slate_dates")
+    if isinstance(slate_dates, (list, tuple)):
+        compact["slate_dates"] = [
+            str(slate_date) for slate_date in slate_dates[:MAX_COMPACT_NBA_SLATES]
+        ]
+    slate_counts = acquisition.get("slate_counts")
+    if isinstance(slate_counts, dict):
+        compact["slate_counts"] = _compact_nba_count_map(
+            slate_counts, MAX_COMPACT_NBA_SLATES
+        )
     receipts = acquisition.get("receipts")
     compact["receipts_count"] = len(receipts) if isinstance(receipts, list) else 0
     compact["receipts_inlined"] = False
@@ -275,6 +386,34 @@ def compact_handoff_reconciliation(handoff: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
+def _compact_lane_acquisition(acquisition: dict[str, Any]) -> dict[str, Any]:
+    """Lane rollup keeps bounded counts; full NBA proof stays at run level."""
+    compact = _pick(acquisition, _COMPACT_ACQUISITION_FIELDS)
+    receipts = acquisition.get("receipts")
+    compact["receipts_count"] = len(receipts) if isinstance(receipts, list) else 0
+    compact["receipts_inlined"] = False
+    blockers, truncated = _compact_blockers(acquisition.get("blockers"))
+    compact["blockers"] = blockers
+    if truncated:
+        compact["blockers_truncated"] = truncated
+    compact["can_execute"] = False
+    return compact
+
+
+def compact_prop_sport_parity(parity: dict[str, Any]) -> dict[str, Any]:
+    """Drop repeated static capability boilerplate from compact transport."""
+    compact = dict(parity)
+    sports = parity.get("sports")
+    if isinstance(sports, dict):
+        compact["sports"] = {
+            str(sport): _pick(row, _COMPACT_PROP_SPORT_PARITY_FIELDS)
+            for sport, row in sports.items()
+            if isinstance(row, dict)
+        }
+    compact["can_execute"] = False
+    return compact
+
+
 def compact_lane_reconciliation(lanes: dict[str, Any]) -> dict[str, Any]:
     """Project lane reconciliation without changing counts or terminal meaning."""
     compacted: dict[str, Any] = {}
@@ -286,7 +425,7 @@ def compact_lane_reconciliation(lanes: dict[str, Any]) -> dict[str, Any]:
         if lane_name == "PROPS":
             acquisition = payload.get("acquisition")
             if isinstance(acquisition, dict):
-                lane["acquisition"] = compact_acquisition(acquisition)
+                lane["acquisition"] = _compact_lane_acquisition(acquisition)
             handoff = payload.get("handoff_reconciliation")
             if isinstance(handoff, dict):
                 lane["handoff_reconciliation"] = compact_handoff_reconciliation(handoff)
@@ -441,9 +580,10 @@ def compact_moneyline_result(result: dict[str, Any]) -> dict[str, Any]:
     compact["rank_eligible"] = rank_eligible
     compact["model_probability_available"] = model_available
     compact["official_leaderboard_eligible"] = official
-    compact["probability_visibility_status"] = str(
-        result.get("probability_visibility_status")
-        or ("OFFICIAL_QUALIFIED" if official else "MODELED_HELD" if model_available else "BLOCKED_UNSCORED")
+    # Always derive visibility from final eligibility. A stale
+    # OFFICIAL_QUALIFIED label surviving rank-ceiling demotion must not win.
+    compact["probability_visibility_status"] = (
+        "OFFICIAL_QUALIFIED" if official else "MODELED_HELD" if model_available else "BLOCKED_UNSCORED"
     )
     compact["can_execute"] = False
     return compact
@@ -458,8 +598,15 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         "terminal": True,
         "row_status": row.get("row_status"),
         "probability_publishable": row.get("probability_publishable") is True,
+        "any_direction_publishable": row.get("any_direction_publishable") is True,
+        "row_publication_scope": row.get("row_publication_scope") or (
+            "ROW" if row.get("probability_publishable") is True else "NONE"
+        ),
         "can_execute": False,
     }
+    directional_publication = row.get("directional_publication")
+    if isinstance(directional_publication, dict):
+        compact["directional_publication"] = directional_publication
 
     reduction = row.get("terminal_reduction")
     if isinstance(reduction, dict):
@@ -470,12 +617,53 @@ def compact_row(row: dict[str, Any], *, run_id: str, row_index: int, detail_avai
         compact["directions"] = [
             compact_direction(outcome) for outcome in outcomes if isinstance(outcome, dict)
         ] if isinstance(outcomes, list) else []
+        directional = compact.get("directional_publication")
+        if isinstance(directional, dict):
+            for direction in compact["directions"]:
+                entry = directional.get(str(direction.get("direction") or "").upper())
+                if not isinstance(entry, dict):
+                    continue
+                direction["probability_publishable"] = (
+                    entry.get("probability_publishable") is True
+                )
+                direction["probability_rank_eligible"] = (
+                    entry.get("rank_eligible") is True
+                )
+                direction["rank_eligible"] = entry.get("rank_eligible") is True
+                direction["model_qualified"] = entry.get("model_qualified") is True
+        # Compact is the default transport. Preserve the independent quote
+        # qualification ceiling even when the full scorer detail is paged.
+        # Sporting probability publication is a separate model decision.
+        receipt = row.get("market_offer_verification")
+        if isinstance(receipt, dict):
+            compact["market_offer_verification"] = {
+                "status": str(receipt.get("status") or "MARKET_OFFER_NOT_ATTESTED"),
+                "line_provenance": str(receipt.get("line_provenance") or "UNVERIFIED_SOURCE_LINE"),
+                "exact_offer_verified": receipt.get("exact_offer_verified") is True,
+                "can_execute": False,
+            }
+            compact["market_card_eligible"] = bool(
+                row.get("market_card_eligible") is True
+                and receipt.get("exact_offer_verified") is True
+            )
+            compact["market_value_edge_eligible"] = bool(
+                receipt.get("market_value_edge_eligible") is True
+                and receipt.get("exact_offer_verified") is True
+            )
     else:
         summary = compact_moneyline_result(result)
         compact["result_summary"] = summary
         compact["model_probability_available"] = summary["model_probability_available"]
         compact["probability_visibility_status"] = summary["probability_visibility_status"]
         compact["official_leaderboard_eligible"] = summary["official_leaderboard_eligible"]
+        promotion = row.get("full_model_card_promotion")
+        if isinstance(promotion, dict):
+            compact["full_model_card_promotion"] = promotion
+        compact["market_card_eligible"] = bool(
+            row.get("market_card_eligible") is True
+            and isinstance(promotion, dict)
+            and promotion.get("promoted") is True
+        )
 
     compact["detail_ref"] = {
         "run_id": run_id,
@@ -504,12 +692,23 @@ def compact_response(response: dict[str, Any], *, detail_available: bool) -> dic
     if isinstance(acquisition, dict):
         compacted["prop_acquisition"] = compact_acquisition(acquisition)
 
+    nba_acquisition = response.get("nba_forward_acquisition")
+    if isinstance(nba_acquisition, dict):
+        compacted["nba_forward_acquisition"] = compact_acquisition(nba_acquisition)
+
     cross_sport = response.get("cross_sport_discovery_audit")
     if isinstance(cross_sport, dict):
         compacted["cross_sport_discovery_audit"] = compact_cross_sport_discovery_audit(cross_sport)
 
+    parity = response.get("prop_sport_parity")
+    if isinstance(parity, dict):
+        compacted["prop_sport_parity"] = compact_prop_sport_parity(parity)
+
     if "blockers" in compacted:
-        blockers, truncated = _compact_blockers(compacted.get("blockers"))
+        blockers, truncated = _compact_blockers(
+            compacted.get("blockers"),
+            preserve_prefixes=_PRESERVED_COMPACT_BLOCKER_PREFIXES,
+        )
         compacted["blockers"] = blockers
         if truncated:
             compacted["blockers_truncated"] = truncated
@@ -529,7 +728,10 @@ def compact_response(response: dict[str, Any], *, detail_available: bool) -> dic
     return compacted
 
 
-def persist_row_detail(db: Any, *, run_id: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def persist_row_detail(
+    db: Any, *, run_id: str, rows: list[dict[str, Any]],
+    request_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Persist full per-row evidence once so compact transport loses nothing.
 
     Fails closed and explicitly: a persistence failure is reported as a typed
@@ -546,20 +748,57 @@ def persist_row_detail(db: Any, *, run_id: str, rows: list[dict[str, Any]]) -> d
             "lane": row.get("lane"),
             "row_status": row.get("row_status"),
             "identity": row.get("identity") or {},
-            "detail": row,
+            "detail": ({**row, "daily_request_context": dict(request_context)}
+                       if request_context is not None else row),
             "captured_at": captured_at,
             "can_execute": False,
         }
         for index, row in enumerate(rows)
     ]
     try:
-        db.table(DAILY_ROW_DETAIL_TABLE).upsert(payload).execute()
+        db.table(DAILY_ROW_DETAIL_TABLE).upsert(
+            payload, on_conflict="run_id,row_index"
+        ).execute()
+        # A successful HTTP upsert is not proof that every terminal row was
+        # durably written. Read back the exact run's indices, in bounded pages.
+        stored_indices: list[int] = []
+        page_size = 250
+        for offset in range(0, len(payload), page_size):
+            end = min(offset + page_size, len(payload)) - 1
+            query = (
+                db.table(DAILY_ROW_DETAIL_TABLE)
+                .select("row_index")
+                .eq("run_id", run_id)
+                .order("row_index")
+            )
+            ranged = getattr(query, "range", None)
+            stored = (
+                ranged(offset, end).execute().data
+                if callable(ranged)
+                else (query.limit(end + 1).execute().data or [])[offset:end + 1]
+            ) or []
+            stored_indices.extend(
+                row["row_index"]
+                for row in stored
+                if isinstance(row, dict) and type(row.get("row_index")) is int
+            )
     except Exception as exc:
         return {
             "status": "PERSISTENCE_UNAVAILABLE",
             "detail_available": False,
             "rows_persisted": 0,
             "blockers": [f"{DETAIL_PERSISTENCE_UNAVAILABLE}:{type(exc).__name__}"],
+            "can_execute": False,
+        }
+    expected_indices = set(range(len(payload)))
+    actual_indices = set(stored_indices)
+    if len(stored_indices) != len(payload) or actual_indices != expected_indices:
+        return {
+            "status": "PERSISTENCE_RECONCILIATION_FAILED",
+            "detail_available": False,
+            "rows_persisted": len(actual_indices & expected_indices),
+            "rows_expected": len(payload),
+            "blockers": ["DAILY_ROW_DETAIL_PERSISTED_SET_MISMATCH"],
             "can_execute": False,
         }
     return {
@@ -1189,6 +1428,7 @@ __all__ = [
     "compact_handoff_reconciliation",
     "compact_lane_reconciliation",
     "compact_moneyline_result",
+    "compact_prop_sport_parity",
     "compact_response",
     "compact_row",
     "persist_acquisition_detail",

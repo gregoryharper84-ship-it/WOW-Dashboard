@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
-from urllib import request, error
+from urllib import request, error, parse
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 APP_AUTHOR = "wow-engineering[bot]"
@@ -60,6 +60,59 @@ def paginate(fetch, path, *, key=None):
                 raise Blocked("INVENTORY_TRUNCATED:" + path)
             return rows
     raise Blocked("INVENTORY_PAGE_CAP:" + path)
+
+
+def fallback_open_pulls(fetch, repo):
+    """Independent bounded GitHub Search inventory, then authoritative PR GETs.
+
+    Search results are discovery only: never use their SHA, check status, or
+    metadata as repair authority. Incomplete, inconsistent or capped search
+    results fail closed; normal exact-head checks still apply.
+    """
+    query = parse.urlencode({"q": f"repo:{repo} is:pr is:open base:main",
+                             "sort": "created", "order": "asc"})
+    numbers, rows, expected = set(), [], None
+    for page in range(1, 11):
+        payload = fetch(f"/search/issues?{query}&per_page=100&page={page}")
+        if not isinstance(payload, dict) or payload.get("incomplete_results") is not False:
+            raise Blocked("FALLBACK_SEARCH_INCOMPLETE")
+        total, items = payload.get("total_count"), payload.get("items")
+        if (type(total) is not int or not 0 <= total <= 1000
+                or not isinstance(items, list)
+                or (expected is not None and total != expected)):
+            raise Blocked("FALLBACK_SEARCH_INVENTORY_INVALID")
+        expected = total
+        for item in items:
+            if (not isinstance(item, dict) or not isinstance(item.get("pull_request"), dict)
+                    or type(item.get("number")) is not int or item["number"] <= 0
+                    or item["number"] in numbers):
+                raise Blocked("FALLBACK_SEARCH_ROW_INVALID")
+            number = item["number"]
+            numbers.add(number)
+            # Read the full current PR for every possible App-authored target.
+            if (item.get("user") or {}).get("login") == APP_AUTHOR:
+                pr = fetch(f"/repos/{repo}/pulls/{number}")
+                if not isinstance(pr, dict) or pr.get("number") != number:
+                    raise Blocked("FALLBACK_PR_IDENTITY_INVALID")
+                rows.append(pr)
+        if len(numbers) == expected:
+            return rows
+        if len(items) < 100 or len(numbers) > expected:
+            raise Blocked("FALLBACK_SEARCH_INCOMPLETE")
+    raise Blocked("FALLBACK_SEARCH_PAGE_CAP")
+
+
+def open_pulls(fetch, repo):
+    path = f"/repos/{repo}/pulls?state=open&base=main"
+    try:
+        return paginate(fetch, path), None
+    except Blocked as exc:
+        # Only recover inventory/transport failures. Do not convert invalid
+        # event, App identity, check evidence or source data into authorization.
+        if not (str(exc).startswith("GITHUB_READ_FAILED:")
+                or str(exc) == "INVENTORY_PAGE_CAP:" + path):
+            raise
+        return fallback_open_pulls(fetch, repo), str(exc)
 
 
 def source_role(event, event_name, repo):
@@ -111,8 +164,10 @@ def discover(fetch, event, event_name, repo, qa_id, release_id, now=None):
         now = now or datetime.now(timezone.utc)
         lower, upper = None, now + timedelta(minutes=2)
 
-    prs = paginate(fetch, f"/repos/{repo}/pulls?state=open&base=main")
+    prs, inventory_fallback = open_pulls(fetch, repo)
     targets, deferred = [], []
+    if inventory_fallback is not None:
+        deferred.append({"finding": "HOLD_DISCOVERY_SEARCH_FALLBACK", "reason": inventory_fallback})
     for pr in prs:
         if not isinstance(pr, dict) or pr.get("state") != "open" or pr.get("draft"):
             continue

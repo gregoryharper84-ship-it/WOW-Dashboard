@@ -1,0 +1,41 @@
+{
+  "bridge_version": "V17_MTCE_CONTINUOUS_LEARNING_BRIDGE_V1",
+  "issue_ref": "#2164",
+  "source_head_sha": "d5c5b2b65a96e01f1e07fa1b6693dfa180cc6f49",
+  "invoked_at_utc": "2026-12-05T22:42:47.615896+00:00",
+  "status": "CONTINUOUS_LEARNING_WIRING_RECORDED",
+  "trainer_receipt_sha256": null,
+  "trainer_status": "MTCE_002_PROBE",
+  "route": {},
+  "candidate_model_artifact_version": null,
+  "infrastructure": {
+    "learning_capture_guard": "v17.learning_capture_guard.capture_eligibility",
+    "postmortem_learning_ledger": "v17.postmortem_learning_ledger.build_postmortem_outcome",
+    "si_learning_levels": "v17.si_learning_levels.classify_learning",
+    "continuous_intelligence_cycle": "v17.continuous_intelligence_cycle.run_continuous_intelligence_cycle",
+    "levels_preserved": [
+      "L0",
+      "L1",
+      "L2",
+      "L3",
+      "L4"
+    ]
+  },
+  "grades": {
+    "attempted": 0,
+    "recorded": 0,
+    "blocked": 0,
+    "levels_observed": [],
+    "samples": []
+  },
+  "auto_parameter_adoption": false,
+  "parameter_adoption_attempted": false,
+  "probability_overwrite_forbidden": true,
+  "research_learning_is_not_certification": true,
+  "automatic_certification": false,
+  "automatic_promotion": false,
+  "can_execute": false,
+  "note": "Immutable forecast grading hooks connected to #2164 infrastructure; no automatic parameter adoption; L0\u2013L4 classifications preserved",
+  "receipt_sha256": "6af16a977a2b35d545327cb155a225d53c4df7028d4f9ca4e1cf9d05a092a8af",
+  "mtce_phase": "MTCE-002"
+}

@@ -53,14 +53,8 @@ SLATE_TZ = "UTC"
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _isolated_registry():
-    original = dict(TEAM_EVENT_BRIDGES)
-    TEAM_EVENT_BRIDGES.clear()
-    try:
-        yield
-    finally:
-        TEAM_EVENT_BRIDGES.clear()
-        TEAM_EVENT_BRIDGES.update(original)
+def _isolated_registry(clean_team_event_registry):
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -113,6 +107,16 @@ def _past_iso(hours=3):
 
 def _slate_iso(hour=18):
     return f"{SLATE_DATE}T{hour:02d}:00:00Z"
+
+
+def _off_slate_iso(hour=18):
+    """The day after the slate: always pregame and never the slate itself.
+
+    conftest moves SLATE_DATE to today + 7 days, so a fixed date is one day equal
+    to the slate and later in the past.
+    """
+    day = datetime.fromisoformat(SLATE_DATE) + timedelta(days=1)
+    return f"{day.date().isoformat()}T{hour:02d}:00:00Z"
 
 
 def _discovered(sport, event_id, *, status="SCHEDULED", commence=None, home="Alpha", away="Beta"):
@@ -381,7 +385,7 @@ def test_rt_a18_every_discovered_row_is_accounted_for_exactly_once():
             "NFL": [_discovered("NFL", "nfl-1")],
             # Future and pregame, but on a different slate day: wrong date, not
             # started. A past timestamp would have been bucketed as started.
-            "NHL": [_discovered("NHL", "nhl-1", commence="2027-01-01T18:00:00Z")],
+            "NHL": [_discovered("NHL", "nhl-1", commence=_off_slate_iso())],
             "SOCCER": [
                 _discovered("SOCCER", "soccer-1", status="POSTPONED"),
                 _discovered("SOCCER", None),
@@ -405,7 +409,7 @@ def test_rt_a18_every_discovered_row_is_accounted_for_exactly_once():
 
 
 def test_wrong_date_precedes_alias_only_identity_hold():
-    wrong_date = "2027-01-01T18:00:00Z"
+    wrong_date = _off_slate_iso()
     inventory, rows, audit = _scan(
         {"MLB": [_discovered("MLB", None, commence=wrong_date)]},
         score_row=lambda event, model: pytest.fail(

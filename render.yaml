@@ -14,13 +14,13 @@ services:
   - type: web
     name: wow-governed-probability-engine
     runtime: python
-    plan: free
+    plan: 1c-2g
     region: oregon
     rootDir: artifacts/wow-engine
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn api_ncaaf_acceptance:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health/live
-    autoDeployTrigger: "checksPass"
+    autoDeployTrigger: "off"
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.11
@@ -69,7 +69,7 @@ services:
         # Bound the first production rollout to one row-leased worker.
         value: "1"
       - key: WOW_INTERACTIVE_PROP_HYDRATION_WORKERS
-        # The production web service is limited to 512 MiB. Keep interactive
+        # The production web service is limited to 2 GiB. Keep interactive
         # evidence hydration serial so nested request-local pools cannot multiply
         # memory while the canonical scorer remains unchanged.
         value: "1"
@@ -79,11 +79,11 @@ services:
         value: "1"
       - key: WOW_INTERACTIVE_TEAM_EVENT_RESEARCH_WORKERS
         # NFL prop identity/preflight calls enter the team-event research barrier.
-        # Keep that independent worker pool serial on the same 512 MiB process.
+        # Keep that independent worker pool serial on the same 2 GiB process.
         value: "1"
       - key: WOW_PROP_EVIDENCE_ACQUISITION_ENABLED
         # Keep the multi-minute autonomous MLB evidence sweep out of the
-        # 512-MB interactive web process. It is forward-cohort evidence only;
+        # 2-GiB interactive web process. It is forward-cohort evidence only;
         # user-supplied boards continue through canonical score-pick-request
         # hydration. Re-enable only on an isolated governed worker/runtime.
         value: "0"
@@ -109,7 +109,7 @@ services:
       - key: WOW_KALSHI_WEATHER_V2_ACTIVE
         value: "1"
       - key: WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_ENABLED
-        # Keep Kalshi empirical capture off the shared 512-MiB LLP/WOW web process.
+        # Keep Kalshi empirical capture off the shared 2-GiB LLP/WOW web process.
         # Re-enable only on an isolated governed weather runtime.
         value: "0"
       - key: WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_INTERVAL_SECONDS
@@ -144,6 +144,11 @@ services:
         value: https://us.i.posthog.com
       - key: WOW_ENVIRONMENT
         value: "production"
+      - key: WOW_RUNTIME_SERVICE_NAME
+        value: wow-governed-probability-engine
+      - key: WOW_EXPECTED_APPLICATION_DATABASE_PROJECT_REF
+        # Owner-managed expected ref; configure only after controlled review.
+        sync: false
       - key: REDIS_URL
         fromService:
           name: wow-jobs
@@ -157,8 +162,9 @@ services:
     region: oregon
     rootDir: artifacts/wow-engine
     buildCommand: pip install -r requirements.txt
-    startCommand: celery -A agent_runtime.celery_app:celery_app worker --loglevel=INFO --concurrency=2
-    autoDeployTrigger: "off"
+    # Keep the engine root importable for dependencies loaded inside tasks.
+    startCommand: python -m celery -A agent_runtime.celery_app:celery_app worker --loglevel=INFO --concurrency=2
+    autoDeployTrigger: "checksPass"
     maxShutdownDelaySeconds: 120
     envVars:
       - key: PYTHON_VERSION
@@ -205,8 +211,72 @@ services:
         value: "0.05"
       - key: WOW_ENVIRONMENT
         value: "production"
+      - key: WOW_RUNTIME_SERVICE_NAME
+        value: wow-agent-worker
+      - key: WOW_EXPECTED_APPLICATION_DATABASE_PROJECT_REF
+        # Must match the owner-designated canonical application project.
+        sync: false
       - key: REDIS_URL
         fromService:
           name: wow-jobs
           type: keyvalue
           property: connectionString
+
+  # Off-GitHub SIRT sentinel (Class B, evidence-only). GitHub's scheduler fires
+  # the 15-minute SIRT sentinel only about every 4.5 hours, so this cron runs
+  # the same read-only assessment outside GitHub and persists a liveness
+  # heartbeat that the resident auditor may accept. Not auto-deployed: creation
+  # and promotion stay under the separately authorized Release Authority.
+  - type: cron
+    name: wow-sirt-external-sentinel
+    runtime: python
+    plan: starter
+    region: oregon
+    rootDir: artifacts/wow-engine
+    schedule: "*/15 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m v17.sirt_external_sentinel
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: WOW_CAN_EXECUTE
+        value: "false"
+      - key: WOW_DRY_RUN_ONLY
+        value: "true"
+      - key: WOW_ENVIRONMENT
+        value: "production"
+
+  # Off-GitHub dispatcher slot recovery (#1021), wake-only. GitHub's scheduler
+  # fires the provider dispatcher's hourly cron only 4-5 times a day, which
+  # stalls the only automatic engineering entrypoint. Every 15 minutes this
+  # replays a missed hourly slot by calling workflow_dispatch on main with the
+  # routing a scheduled run resolves to (force_provider=auto, lease=GLOBAL).
+  # It never enables, disables, cancels, or re-runs a workflow and never picks
+  # a provider, incident, or lease. Token: fine-grained, this repository only,
+  # Actions read/write. Not auto-deployed: creation stays owner-authorized.
+  - type: cron
+    name: wow-v17-dispatcher-slot-recovery
+    runtime: python
+    plan: starter
+    region: oregon
+    rootDir: artifacts/wow-engine
+    schedule: "*/15 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m v17.engineering_dispatch_slot_recovery
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: WOW_DISPATCH_GITHUB_TOKEN
+        sync: false
+      - key: WOW_CAN_EXECUTE
+        value: "false"
+      - key: WOW_DRY_RUN_ONLY
+        value: "true"
+      - key: WOW_ENVIRONMENT
+        value: "production"

@@ -10,6 +10,7 @@ relax publication gates, or authorize wager execution.
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
@@ -27,6 +28,16 @@ INTERNAL_DAILY_SNAPSHOT_ROUTE = "/internal/v17/daily-snapshot"
 INTERNAL_MAX_TEAM_EVENTS = 32
 
 
+def _render_deployed_sha() -> str | None:
+    """Return the process Render tip SHA; malformed values stay explicitly null."""
+    value = str(os.getenv("RENDER_GIT_COMMIT") or "").strip().lower()
+    if len(value) != 40 or any(
+        character not in "0123456789abcdef" for character in value
+    ):
+        return None
+    return value
+
+
 class InternalDailySnapshotRequest(BaseModel):
     """Server-automation request contract, intentionally separate from Action API."""
 
@@ -40,6 +51,20 @@ class InternalDailySnapshotRequest(BaseModel):
     max_props: int = Field(default=0, ge=0, le=12)
     max_team_events: int = Field(default=24, ge=0, le=INTERNAL_MAX_TEAM_EVENTS)
     response_mode: Literal["COMPACT", "FULL"] = "COMPACT"
+    include_nba: bool = Field(
+        default=False,
+        description=(
+            "Run the bounded seven-route NBA forward-evidence acquisition pass "
+            "through Daily even when max_props is zero."
+        ),
+    )
+    include_nba_next_slate: bool = Field(
+        default=False,
+        description=(
+            "When include_nba is true, also seed the next local calendar-date "
+            "NBA slate inside the same bounded candidate budget and deadline."
+        ),
+    )
 
 
 def _authorize(authorization: str | None) -> str:
@@ -99,11 +124,14 @@ def install_daily_snapshot_oidc_bridge(*, app: FastAPI, market_api: Any) -> bool
                 },
             )
 
+        # Bind serving tip to this response so unpaid Actions attribution uses the
+        # SHA of the process that produced run_id, not an earlier preflight GET.
         return {
             **result,
             "automation_auth": auth_mode,
             "global_terminal_authority": "V17_TERMINAL_REDUCER",
             "can_execute": False,
+            "deployed_sha": _render_deployed_sha(),
         }
 
     app.state.v17_daily_snapshot_oidc_bridge_installed = True

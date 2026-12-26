@@ -1,14 +1,21 @@
 import {
   BACKEND_DEFAULT,
   CAN_EXECUTE,
+  RECOMMENDATION_ENVELOPE_IDENTITY_FIELDS,
   TERMINAL_AUTHORITY,
   V17_OPERATIONS,
+  V17_TOOLS,
 } from "./v17_contract.js";
 
 const PUBLIC_UNAUTHENTICATED_OPERATIONS = new Set([
   "getWowV17BackendHealth",
   "getWowV17Governance",
 ]);
+const READ_ONLY_OPERATIONS = new Set(
+  V17_TOOLS.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name),
+);
+const DEFAULT_429_RETRY_DELAY_MS = 1000;
+const MAX_429_RETRY_DELAY_MS = 5000;
 const ACCEPTANCE_BACKEND_MARKER = "V17_MCP_ACCEPTANCE_ONLY";
 
 export class V17GatewayError extends Error {
@@ -17,6 +24,21 @@ export class V17GatewayError extends Error {
     this.name = "V17GatewayError";
     this.code = code;
     this.details = details;
+  }
+}
+
+// Hosts may skip schema validation, so enforce the same non-blank rule at the
+// gateway: a whitespace-only identity fails closed before any ledger write.
+function assertRecommendationEnvelope(args) {
+  const invalid = RECOMMENDATION_ENVELOPE_IDENTITY_FIELDS.filter(
+    (name) => typeof args?.[name] !== "string" || args[name].trim() === "",
+  );
+  if (invalid.length) {
+    throw new V17GatewayError(
+      "MCP_REQUEST_ENVELOPE_INVALID",
+      `recordWowV17Recommendations requires non-blank ${invalid.join(", ")}; the record call was rejected before any ledger write.`,
+      { invalid_fields: invalid },
+    );
   }
 }
 
@@ -138,6 +160,10 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
     throw new V17GatewayError("MCP_TOOL_NOT_REGISTERED", `Unknown WOW V17 MCP operation: ${operationName}`);
   }
 
+  if (operationName === "recordWowV17Recommendations") {
+    assertRecommendationEnvelope(args);
+  }
+
   const credentialMode = options.backendCredentialMode ?? backendCredentialMode();
   if (!new Set(["action", "acceptance"]).has(credentialMode)) {
     throw new V17GatewayError(
@@ -186,23 +212,84 @@ export async function invokeV17Operation(operationName, args = {}, options = {})
     throw new V17GatewayError("MCP_RUNTIME_FETCH_UNAVAILABLE", "Global fetch is unavailable in this Node runtime.");
   }
 
-  let response;
-  try {
-    response = await fetchImpl(url, request);
-  } catch (error) {
-    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
-    throw new V17GatewayError(
-      timeout ? "ACTION_TRANSPORT_TIMEOUT" : "ACTION_TRANSPORT_FAILURE",
-      `WOW V17 backend request failed before a terminal response: ${error?.message || String(error)}`,
-      {
-        operation_id: operationName,
-        recovery_operation_id:
-          operationName === "scoreWowPickRequest" ? "lookupWowV17PredictionReceipts" : null,
-      },
-    );
+  const sleepImpl = options.sleepImpl || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const maxRetryDelayMs = Number.isFinite(options.maxRetryDelayMs) ? options.maxRetryDelayMs : MAX_429_RETRY_DELAY_MS;
+  const defaultRetryDelayMs = Number.isFinite(options.defaultRetryDelayMs)
+    ? options.defaultRetryDelayMs
+    : DEFAULT_429_RETRY_DELAY_MS;
+  const canAutoRetry429 = READ_ONLY_OPERATIONS.has(operationName);
+
+  function parseRetryAfterMs(responseHeaders) {
+    const raw = responseHeaders?.get?.("retry-after");
+    if (!raw) return null;
+    const trimmed = String(raw).trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return Math.max(0, Math.ceil(Number(trimmed) * 1000));
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate)) {
+      return Math.max(0, parsedDate - Date.now());
+    }
+    return null;
   }
 
-  const { payload, wasJson } = await readResponseBody(response);
+  const maxAttempts = canAutoRetry429 ? 2 : 1;
+  let response;
+  let payload;
+  let wasJson;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const attemptRequest = {
+      ...request,
+      signal: AbortSignal.timeout(options.timeoutMs || timeoutFor(operation)),
+    };
+    try {
+      response = await fetchImpl(url, attemptRequest);
+    } catch (error) {
+      const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+      throw new V17GatewayError(
+        timeout ? "ACTION_TRANSPORT_TIMEOUT" : "ACTION_TRANSPORT_FAILURE",
+        `WOW V17 backend request failed before a terminal response: ${error?.message || String(error)}`,
+        {
+          operation_id: operationName,
+          recovery_operation_id:
+            operationName === "scoreWowPickRequest" ? "lookupWowV17PredictionReceipts" : null,
+        },
+      );
+    }
+
+    ({ payload, wasJson } = await readResponseBody(response));
+
+    // HTTP 429 is authoritative: no WOW V17 backend route returns a governed
+    // terminal envelope with it, so a JSON body carrying a generic status or code
+    // key is still a rate limit, never a model result.
+    if (response.status === 429) {
+      assertNoExecutionAuthority(payload);
+      const retryAfterMs = parseRetryAfterMs(response.headers);
+      const delayMs = retryAfterMs ?? defaultRetryDelayMs;
+      if (canAutoRetry429 && attempt < maxAttempts && delayMs <= maxRetryDelayMs) {
+        await sleepImpl(delayMs);
+        continue;
+      }
+      throw new V17GatewayError(
+        "BACKEND_RATE_LIMITED",
+        `WOW V17 backend rate-limited ${operationName} with HTTP 429.${
+          operationName === "scoreWowPickRequest"
+            ? " Call lookupWowV17PredictionReceipts with the same stable request_id and row_key before retrying."
+            : ""
+        }`,
+        {
+          operation_id: operationName,
+          upstream_status: 429,
+          retry_after_ms: retryAfterMs,
+          recovery_operation_id:
+            operationName === "scoreWowPickRequest" ? "lookupWowV17PredictionReceipts" : null,
+          upstream_payload: payload,
+        },
+      );
+    }
+    break;
+  }
 
   if (response.status === 401 || response.status === 403) {
     throw new V17GatewayError(
