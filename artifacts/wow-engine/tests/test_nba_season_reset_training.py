@@ -88,10 +88,13 @@ def test_fit_saves_an_inactive_season_reset_model_without_touching_the_registere
 
 
 def test_new_model_links_and_replays_on_the_features_it_was_fitted_on():
-    db, _fit, row = _fitted()
+    db, fit, row = _fitted()
     version = row["model_artifact_version"]
+    assert fit["candidate_corpus_binding"]["status"] == "BINDING_PERSISTED", fit
+    assert fit["candidate_corpus_binding"]["runtime_ready"] is True
     receipt = producer.persist_candidate_corpus_binding(db, version)
-    assert receipt["status"] == "BINDING_PERSISTED", receipt
+    assert receipt["status"] == "BINDING_ALREADY_PERSISTED", receipt
+    assert receipt["persisted"] is False
     surfaced = producer.build_candidate_binding_payload(db, version)
     assert surfaced["status"] == "BINDING_COMPLETE", surfaced["blockers"]
 
@@ -111,12 +114,16 @@ def test_new_model_links_and_replays_on_the_features_it_was_fitted_on():
 
 def test_changed_score_breaks_the_link():
     db, _fit, row = _fitted()
+    bound_before = copy.deepcopy(row)
+    assert bound_before["calibrator_id"] is not None
+    assert bound_before["ordered_corpus_manifest_sha256"] is not None
     game = next(g for g in db.tables["wow_nba_training_games"] if g["season"] == 2026)
     game["home_score"] += 1 if game["home_win"] else -1
     receipt = producer.persist_candidate_corpus_binding(db, row["model_artifact_version"])
     assert receipt["status"] == "HOLD"
     assert "CANDIDATE_TRAINING_DATASET_HASH_MISMATCH" in receipt["blockers"]
-    assert link._artifact_row(db, row["model_artifact_version"])["ordered_corpus_manifest_sha256"] is None
+    # The fit already wrote the binding; the changed corpus must not rewrite it.
+    assert link._artifact_row(db, row["model_artifact_version"]) == bound_before
 
 
 @pytest.mark.parametrize("claimed", [CUMULATIVE_SCHEMA, "SOMETHING_ELSE"])
@@ -164,9 +171,10 @@ def _current_season(rows):
 
 
 def test_forward_capture_scores_the_training_features(monkeypatch):
-    db, _fit, row = _fitted()
+    db, fit, row = _fitted()
     version = row["model_artifact_version"]
-    assert producer.persist_candidate_corpus_binding(db, version)["status"] == "BINDING_PERSISTED"
+    assert fit["candidate_corpus_binding"]["status"] == "BINDING_PERSISTED", fit
+    assert producer.persist_candidate_corpus_binding(db, version)["status"] == "BINDING_ALREADY_PERSISTED"
     _registered(db, version)
     candidate = shadow.load_candidate(db)
     stored = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -192,12 +200,13 @@ def test_forward_capture_scores_the_training_features(monkeypatch):
 
 def test_three_season_artifacts_still_fit_link_and_capture_their_own_design(monkeypatch):
     monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {"NBA": NBA_STD_LAST3_SEASONS})
-    db, _fit, row = _fitted()
+    db, fit, row = _fitted()
     assert row["feature_schema_version"] == CUMULATIVE_SCHEMA
     assert [f["path"] for f in row["artifact_payload"]["training_code_manifest"]] == list(pipeline.TRAINING_CODE_FILES)
     snapshot = copy.deepcopy(row["artifact_payload"])
+    assert fit["candidate_corpus_binding"]["status"] == "BINDING_PERSISTED", fit
     monkeypatch.setattr(pipeline, "FIT_CORPUS_REGIMES", {"NBA": NBA_SEASON_RESET_LAST3_SEASONS})
-    assert producer.persist_candidate_corpus_binding(db, row["model_artifact_version"])["status"] == "BINDING_PERSISTED"
+    assert producer.persist_candidate_corpus_binding(db, row["model_artifact_version"])["status"] == "BINDING_ALREADY_PERSISTED"
     _games, features = load_governed_corpus(db, fit_regime=NBA_STD_LAST3_SEASONS)
     window = link._training_games([g for g in db.tables["wow_nba_training_games"] if g["season"] >= 2024])
     expected = {f.game_id: f.values for f in build_pregame_features(window, "NBA")}
