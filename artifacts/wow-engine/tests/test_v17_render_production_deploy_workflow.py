@@ -166,7 +166,7 @@ def test_journal_preflight_holds_before_any_render_post():
     assert text.index('if journal_preflight["action"] == "HOLD":') < text.index(
         "created = guarded_render_post("
     )
-    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "checksPass"' in text
+    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "off"' in text
     assert "RELEASE_JOURNAL_PREFLIGHT_HOLD_NO_DEPLOY" in text
     assert "RELEASE_RENDER_CREDENTIAL_SCOPE_UNATTESTED" in text
     assert "service_lock_release_cas_verified" not in text
@@ -213,8 +213,12 @@ def test_preflight_distinguishes_blueprint_from_live_render_writer_state():
         repo_root / "artifacts/wow-engine/v17/secret_sync.py"
     ).read_text(encoding="utf-8")
 
-    assert 'autoDeployTrigger: "checksPass"' in render
-    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "checksPass"' in _workflow_text()
+    web = render.split("name: wow-governed-probability-engine", 1)[1].split("\n  - type: worker", 1)[0]
+    worker = render.split("name: wow-agent-worker", 1)[1].split("\n  # Off-GitHub", 1)[0]
+    assert 'plan: 1c-2g' in web
+    assert 'autoDeployTrigger: "off"' in web
+    assert 'autoDeployTrigger: "checksPass"' in worker
+    assert 'RENDER_BLUEPRINT_AUTO_DEPLOY_TRIGGER = "off"' in _workflow_text()
     assert "RELEASE_RENDER_CREDENTIAL_SCOPE_UNATTESTED" in _workflow_text()
     assert '"render_service_id": "srv-da7sa9gu01pc73brt80g"' in manifest
     assert "wow-v17-secret-sync" in sync_workflow
@@ -527,7 +531,7 @@ def _valid_daily(**overrides) -> dict:
             },
             "route_counts": _nba_route_counts(),
             "canonical_readback": _nba_readback(),
-            "blockers": ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"],
+            "blockers": ["NBA_SCHEDULE_UNAVAILABLE"],
             "can_execute": False,
         },
         "blockers": [],

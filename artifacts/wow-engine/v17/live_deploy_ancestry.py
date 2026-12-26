@@ -1,15 +1,15 @@
-"""GET-only live deployed-SHA ancestry assertion for CI-gated Render deploys.
+"""GET-only live deployed-SHA ancestry assertion for the governed web release and CI-gated worker.
 
 This check runs on protected ``main`` — the same commit the deploy gate acts on.
-Render's native ``checksPass`` trigger, which used to evaluate that commit, was
-retired 2026-11-25. It therefore must never assert that
+The web service native ``checksPass`` trigger was retired 2026-11-25; the
+worker retains its protected ``checksPass`` gate. This check must never assert that
 production already equals HEAD: that would deny the very deployment it is
 waiting for, which is the release-gate circularity the repository already
 repaired once (#2510) in ``lean_production_readback``.
 
 It asserts only invariants a *pending* deployment cannot violate:
 
-* both services still use the canonical repository/branch with a CI-gated trigger;
+* both services use the canonical repository/branch; web trigger is ``off`` and worker trigger is ``checksPass``;
 * each service has exactly one live deploy with a well-formed commit SHA;
 * that live SHA is contained in protected ``main``'s history.
 
@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from v17.lean_production_readback import REPO, SERVICES, SHA, _live_deploy
+from v17.lean_production_readback import REPO, SERVICES, EXPECTED_AUTO_DEPLOY_TRIGGERS, SHA, _live_deploy
 
 BEHIND_REASON_PREFIX = "LIVE_SHA_BEHIND:"
 
@@ -46,7 +46,7 @@ def assert_service(role: str, service: Any) -> None:
     if (service.get("id") != SERVICES[role]
             or service.get("branch") != "main"
             or service.get("repo") != "https://github.com/" + REPO
-            or service.get("autoDeployTrigger") != "checksPass"):
+            or service.get("autoDeployTrigger") != EXPECTED_AUTO_DEPLOY_TRIGGERS[role]):
         raise AncestryHold("RENDER_CI_GATED_SERVICE_CONFIGURATION_MISMATCH:" + role)
 
 
@@ -158,8 +158,8 @@ def main() -> int:
         # deploy) and fails closed. A transport/credential gap is only an
         # unverified observation: this check runs on the same commit the deploy gate
         # acts on, so an infrastructure blip must never deny the deployment it is
-        # meant to observe. Render's checksPass trigger, which such a red check would
-        # once have blocked, retired 2026-11-25.
+        # meant to observe. The web native checksPass trigger was retired
+        # 2026-11-25; the worker still retains its protected checksPass gate.
         hold = isinstance(exc, AncestryHold)
         reason = str(exc) if hold else "ANCESTRY_SOURCE_UNAVAILABLE_OR_INVALID"
         outcome = {

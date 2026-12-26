@@ -494,7 +494,6 @@ def _acquire_nba_daily_prop_snapshots(
         FEATURE_SCHEMA_VERSION,
         INACTIVE_STATUSES,
         NBA_BOXSCORE_URL_TEMPLATE,
-        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
         NBA_SCHEDULE_URL,
         NBAPropHydrationError,
         NBAPregameSourceTrace,
@@ -505,8 +504,7 @@ def _acquire_nba_daily_prop_snapshots(
         _request_json,
         _require_pregame_boxscore_game,
         _team_full_name,
-        require_nba_pregame_snapshot_rights,
-        nba_prop_pregame_sources_ready,
+        validate_nba_pregame_snapshot_trace,
     )
 
     nba_stat_types = NBA_DAILY_STAT_TYPES
@@ -548,10 +546,6 @@ def _acquire_nba_daily_prop_snapshots(
         expected_ids=[],
         verified_ids=set(),
     )
-    if not nba_prop_pregame_sources_ready():
-        result["status"] = "DATA_UNOBTAINABLE"
-        result["blockers"] = [NBA_OFFICIAL_SOURCE_RIGHTS_MISSING]
-        return result
     if max_candidates <= 0:
         return result
     try:
@@ -585,10 +579,7 @@ def _acquire_nba_daily_prop_snapshots(
         )
     except NBAPropHydrationError as exc:
         result["status"] = "DATA_UNOBTAINABLE"
-        result["blockers"] = [
-            exc.code if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING
-            else f"NBA_PROP_SCHEDULE_ACQUISITION_FAILED:{exc.detail.get('error_type', 'RuntimeError')}"
-        ]
+        result["blockers"] = [exc.code]
         return result
 
     def deadline_stop() -> bool:
@@ -633,11 +624,7 @@ def _acquire_nba_daily_prop_snapshots(
                 )
                 box_game = _require_pregame_boxscore_game(box_payload, game_id)
             except NBAPropHydrationError as exc:
-                if exc.code == NBA_OFFICIAL_SOURCE_RIGHTS_MISSING:
-                    result["status"] = "DATA_UNOBTAINABLE"
-                    result["blockers"] = [exc.code]
-                    return result
-                if exc.code in ("PROP_EVENT_IDENTITY_CONFLICT", "NBA_BOXSCORE_PREGAME_STATUS_UNVERIFIED"):
+                if exc.code != "EVENT_ALREADY_STARTED":
                     result["blockers"].append(f"{game_id}:{exc.code}")
                 continue
             for side in ("home", "away"):
@@ -795,7 +782,7 @@ def _acquire_nba_daily_prop_snapshots(
                 }
             )
             try:
-                require_nba_pregame_snapshot_rights(nba_sources)
+                validate_nba_pregame_snapshot_trace(nba_sources)
             except NBAPropHydrationError as exc:
                 # Treat lost source scope as an explicit prewrite exclusion,
                 # never a database failure or a persisted receipt.
@@ -899,9 +886,8 @@ def acquire_daily_prop_snapshots(
             "receipts": [], "blockers": [], "can_execute": False,
         }
 
-    from v17.nba_prop_auto_hydration import nba_prop_pregame_sources_ready
 
-    nba_budget_eligible = include_nba and nba_prop_pregame_sources_ready()
+    nba_budget_eligible = include_nba
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     budget = max(1, int(max_candidates))
     nfl_pages: list[dict[str, Any]] = []

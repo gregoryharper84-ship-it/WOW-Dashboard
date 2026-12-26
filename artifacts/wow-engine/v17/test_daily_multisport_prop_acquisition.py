@@ -261,13 +261,11 @@ def test_scheduled_internal_daily_nba_acquisition_can_execute_true_is_rejected(m
         )
 
 
-def test_scheduled_internal_daily_nba_acquisition_reports_source_rights_hold(monkeypatch):
+def test_scheduled_internal_daily_nba_acquisition_uses_provider_error_not_rights_hold(monkeypatch):
     from v17 import test_active_season_phase_a_daily_chain as fixtures
     from v17 import daily_snapshot_runtime as runtime
-    from v17 import nba_prop_auto_hydration as nba_sources
     from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
 
-    monkeypatch.setattr(nba_sources, "nba_prop_pregame_sources_ready", lambda: False)
     monkeypatch.setattr(
         daily, "_acquire_mlb_daily_prop_snapshots",
         lambda **_k: (_ for _ in ()).throw(AssertionError("MLB_CALLED")),
@@ -276,7 +274,7 @@ def test_scheduled_internal_daily_nba_acquisition_reports_source_rights_hold(mon
 
     def record_http(url, **kwargs):
         http_calls.append(url)
-        raise AssertionError("NBA_SOURCE_CALLED_WITHOUT_RIGHTS")
+        raise RuntimeError("provider unavailable fixture")
 
     real_acquire = runtime.acquire_daily_prop_snapshots
 
@@ -301,26 +299,24 @@ def test_scheduled_internal_daily_nba_acquisition_reports_source_rights_hold(mon
     acquisition = result["nba_forward_acquisition"]
     assert acquisition["status"] == "DATA_UNOBTAINABLE"
     assert acquisition["attempted"] == acquisition["persisted"] == 0
-    assert acquisition["blockers"] == ["NBA_OFFICIAL_SOURCE_RIGHTS_MISSING"]
-    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" in result["blockers"]
-    assert http_calls == []
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" not in acquisition["blockers"]
+    assert "NBA_SCHEDULE_UNAVAILABLE" in acquisition["blockers"]
+    assert http_calls
     assert result["can_execute"] is False
     assert acquisition["can_execute"] is False
 
 
-def test_daily_runtime_prop_acquisition_reports_nba_source_rights_hold(monkeypatch):
+def test_daily_runtime_prop_acquisition_reports_nba_provider_failure_not_rights_hold(monkeypatch):
     from v17 import test_active_season_phase_a_daily_chain as fixtures
     from v17 import daily_snapshot_runtime as runtime
-    from v17 import nba_prop_auto_hydration as nba_sources
 
-    monkeypatch.setattr(nba_sources, "nba_prop_pregame_sources_ready", lambda: False)
     monkeypatch.setattr(nfl, "acquire_nfl_forward_evidence_batch", lambda *_a, **_k: _batch())
     monkeypatch.setattr(daily, "_acquire_mlb_daily_prop_snapshots", lambda **_k: _batch())
     http_calls = []
 
     def record_http(url, **kwargs):
         http_calls.append(url)
-        raise AssertionError("NBA_SOURCE_CALLED_WITHOUT_RIGHTS")
+        raise RuntimeError("provider unavailable fixture")
 
     real_acquire = runtime.acquire_daily_prop_snapshots
     seen = {}
@@ -341,8 +337,9 @@ def test_daily_runtime_prop_acquisition_reports_nba_source_rights_hold(monkeypat
     )
     assert seen["include_nfl"] is True
     assert seen["include_nba"] is True
-    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" in result["blockers"]
-    assert http_calls == []
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" not in result["blockers"]
+    assert "NBA_SCHEDULE_UNAVAILABLE" in result["blockers"]
+    assert http_calls
     assert result["can_execute"] is False
 
 
