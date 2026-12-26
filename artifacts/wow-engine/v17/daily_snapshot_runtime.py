@@ -1892,6 +1892,9 @@ def install_daily_snapshot_route(app: FastAPI, *, auth_dependency: Any, db_clien
     install_v17_detailed_evidence(app, auth_dependency=auth_dependency, market_api=market_api)
     install_prop_forward_cohort_route(app, auth_dependency=auth_dependency, db_client_fn=db_client_fn, market_api=market_api)
     _install_prop_evidence_acquisition_scheduler(app, db_client_fn=db_client_fn)
+    from v17.nba_pretip_prop_intake import install_nba_pretip_prop_intake
+
+    install_nba_pretip_prop_intake(app, db_client_fn=db_client_fn, market_api=market_api)
     # Additive LLP read-only readback is OFF unless explicitly enabled. It
     # consumes durable Daily row details; it never calls the NFL Pick'em runtime,
     # changes the existing /rows contract, or performs any scoring.
