@@ -197,11 +197,149 @@ def test_nonempty_stale_daily_manifest_requests_new_evidence_and_reports_source_
     )
     assert len(calls) == 1
     assert calls[0]["include_nfl"] is True
+    assert calls[0]["include_nba"] is True
     assert calls[0]["max_candidates"] >= 1
     assert calls[0]["refresh_targets"][0]["player"] == "Existing Stale NFL"
     assert "NFL_PROP_DISCOVERY_FAILED:TimeoutError" in result["blockers"]
     assert result["rows"][0]["identity"]["sport"] == "NFL"
     assert result["rows"][0]["probability_publishable"] is False
+    assert result["can_execute"] is False
+
+
+def test_nba_only_daily_acquisition_skips_mlb_source_and_keeps_budget(monkeypatch):
+    from v17 import nba_prop_auto_hydration as nba_sources
+
+    monkeypatch.setattr(nba_sources, "nba_prop_pregame_sources_ready", lambda: True)
+    nba_calls = []
+    monkeypatch.setattr(
+        daily, "_acquire_nba_daily_prop_snapshots",
+        lambda **kwargs: nba_calls.append(kwargs) or _batch(attempted=7, persisted=7),
+    )
+    monkeypatch.setattr(
+        daily, "_acquire_mlb_daily_prop_snapshots",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("MLB_CALLED")),
+    )
+    result = daily.acquire_daily_prop_snapshots(
+        db=object(), requested_date="2026-11-22",
+        requested_timezone="America/Chicago", max_candidates=21,
+        include_nba=True, include_mlb=False, now=NOW,
+    )
+    assert nba_calls[0]["max_candidates"] == 21
+    assert set(result["source_results"]) == {"NBA"}
+    assert result["candidate_source"] == "OFFICIAL_NBA_DISCOVERY"
+    assert result["attempted"] == result["persisted"] == 7
+    assert result["can_execute"] is False
+
+
+def test_scheduled_internal_daily_nba_acquisition_can_execute_true_is_rejected(monkeypatch):
+    from v17 import test_active_season_phase_a_daily_chain as fixtures
+    from v17 import daily_snapshot_runtime as runtime
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+    import pytest
+
+    monkeypatch.setattr(
+        runtime,
+        "acquire_daily_prop_snapshots",
+        lambda **_k: {
+            "status": "COMPLETED", "attempted": 1, "hydrated": 1,
+            "persisted": 1, "held": 0, "blockers": [], "receipts": [],
+            "can_execute": True,
+        },
+    )
+    monkeypatch.setattr(runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError, match="NBA_FORWARD_EVIDENCE_CAN_EXECUTE_INVARIANT_FAILED"):
+        runtime._run_daily_snapshot_impl(
+            InternalDailySnapshotRequest(
+                requested_slate_date=fixtures.SLATE,
+                requested_timezone="America/Chicago",
+                lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+                response_mode="COMPACT", include_nba=True,
+            ),
+            db=fixtures._DB([]), market_api=fixtures._Market(), event_api=object(),
+        )
+
+
+def test_scheduled_internal_daily_nba_acquisition_uses_provider_error_not_rights_hold(monkeypatch):
+    from v17 import test_active_season_phase_a_daily_chain as fixtures
+    from v17 import daily_snapshot_runtime as runtime
+    from v17.daily_snapshot_oidc_bridge import InternalDailySnapshotRequest
+
+    monkeypatch.setattr(
+        daily, "_acquire_mlb_daily_prop_snapshots",
+        lambda **_k: (_ for _ in ()).throw(AssertionError("MLB_CALLED")),
+    )
+    http_calls = []
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        raise RuntimeError("provider unavailable fixture")
+
+    real_acquire = runtime.acquire_daily_prop_snapshots
+
+    def acquire(**kwargs):
+        kwargs["http_get"] = record_http
+        kwargs["now"] = NOW
+        return real_acquire(**kwargs)
+
+    monkeypatch.setattr(runtime, "acquire_daily_prop_snapshots", acquire)
+    monkeypatch.setattr(runtime, "_team_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(runtime, "_cross_sport_moneyline_rows", lambda *_a, **_k: None)
+    monkeypatch.setattr(runtime, "_run_nba_pra_offer_intake", lambda *_a, **_k: None)
+    result = runtime._run_daily_snapshot_impl(
+        InternalDailySnapshotRequest(
+            requested_slate_date=fixtures.SLATE,
+            requested_timezone="America/Chicago",
+            lanes=["MONEYLINE"], max_props=0, max_team_events=0,
+            response_mode="COMPACT", include_nba=True,
+        ),
+        db=fixtures._DB([]), market_api=fixtures._Market(), event_api=object(),
+    )
+    acquisition = result["nba_forward_acquisition"]
+    assert acquisition["status"] == "DATA_UNOBTAINABLE"
+    assert acquisition["attempted"] == acquisition["persisted"] == 0
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" not in acquisition["blockers"]
+    assert "NBA_SCHEDULE_UNAVAILABLE" in acquisition["blockers"]
+    assert http_calls
+    assert result["can_execute"] is False
+    assert acquisition["can_execute"] is False
+
+
+def test_daily_runtime_prop_acquisition_reports_nba_provider_failure_not_rights_hold(monkeypatch):
+    from v17 import test_active_season_phase_a_daily_chain as fixtures
+    from v17 import daily_snapshot_runtime as runtime
+
+    monkeypatch.setattr(nfl, "acquire_nfl_forward_evidence_batch", lambda *_a, **_k: _batch())
+    monkeypatch.setattr(daily, "_acquire_mlb_daily_prop_snapshots", lambda **_k: _batch())
+    http_calls = []
+
+    def record_http(url, **kwargs):
+        http_calls.append(url)
+        raise RuntimeError("provider unavailable fixture")
+
+    real_acquire = runtime.acquire_daily_prop_snapshots
+    seen = {}
+
+    def acquire(**kwargs):
+        seen.update(kwargs)
+        kwargs["http_get"] = record_http
+        kwargs["now"] = NOW
+        return real_acquire(**kwargs)
+
+    monkeypatch.setattr(runtime, "acquire_daily_prop_snapshots", acquire)
+    result = runtime._run_daily_snapshot_impl(
+        runtime.DailySnapshotRequest(
+            requested_slate_date=fixtures.SLATE, requested_timezone="America/Chicago",
+            lanes=["PROPS"],
+        ),
+        db=fixtures._DB([]), market_api=fixtures._Market(), event_api=object(),
+    )
+    assert seen["include_nfl"] is True
+    assert seen["include_nba"] is True
+    assert "NBA_OFFICIAL_SOURCE_RIGHTS_MISSING" not in result["blockers"]
+    assert "NBA_SCHEDULE_UNAVAILABLE" in result["blockers"]
+    assert http_calls
     assert result["can_execute"] is False
 
 
@@ -255,6 +393,7 @@ def test_trusted_forced_acquisition_with_fresh_existing_manifest(monkeypatch):
     assert len(calls) == 1
     assert calls[0]["refresh_targets"] == []
     assert calls[0]["include_nfl"] is True
+    assert calls[0]["include_nba"] is True
     assert len(result["rows"]) == 1
     assert result["rows"][0]["identity"]["player"] == "Already Fresh NFL"
     assert result["can_execute"] is False
@@ -399,6 +538,78 @@ def test_legacy_unproven_offer_also_cannot_authorize_a_card():
     assert result["rows"][0]["market_card_eligible"] is False
     assert result["rows"][0]["result"]["probability_publishable"] is True
     assert result["can_execute"] is False
+
+
+def test_compact_acquisition_bounds_nba_readback_and_route_counts():
+    from v17.daily_response_contract import compact_acquisition
+
+    route_counts = {
+        f"ROUTE_{index}": {
+            "attempted": index + 1,
+            "persisted": index,
+            "readback_verified": index,
+            "extra": "drop",
+        }
+        for index in range(20)
+    }
+    compact = compact_acquisition({
+        "status": "COMPLETED_WITH_SOURCE_BLOCKERS",
+        "attempted": 7,
+        "persisted": 2,
+        "held": 5,
+        "receipts": [],
+        "blockers": ["NBA_DAILY_CANONICAL_READBACK_MISMATCH"],
+        "slate_dates": ["2026-11-22", "2026-11-23", "2026-11-24"],
+        "slate_counts": {
+            "2026-11-22": {
+                "attempted": 4, "persisted": 2, "readback_verified": 1, "extra": "drop",
+            },
+            "2026-11-23": {
+                "attempted": 4, "persisted": 2, "readback_verified": 1,
+            },
+            "2026-11-24": {
+                "attempted": 1, "persisted": 0, "readback_verified": 0,
+            },
+        },
+        "route_counts": route_counts,
+        "canonical_readback": {
+            "status": "MISMATCH",
+            "scope": "RECEIPT_SNAPSHOT_IDS_ONLY",
+            "expected_rows": 100,
+            "verified_rows": 0,
+            "missing_count": 100,
+            "missing_snapshot_ids": [f"missing-{index}" for index in range(100)],
+            "routes_expected": 7,
+            "routes_persisted": 7,
+            "routes_readback_verified": 0,
+            "all_seven_routes_persisted": False,
+            "balanced": False,
+            "can_execute": True,
+            "extra": "drop",
+        },
+        "can_execute": False,
+    })
+    assert len(compact["route_counts"]) == 7
+    assert all(
+        set(counts) == {"attempted", "persisted", "readback_verified"}
+        for counts in compact["route_counts"].values()
+    )
+    assert compact["slate_dates"] == ["2026-11-22", "2026-11-23"]
+    assert set(compact["slate_counts"]) == {"2026-11-22", "2026-11-23"}
+    assert compact["slate_counts"]["2026-11-22"] == {
+        "attempted": 4, "persisted": 2, "readback_verified": 1,
+    }
+    readback = compact["canonical_readback"]
+    assert readback["status"] == "MISMATCH"
+    assert readback["missing_count"] == 100
+    assert len(readback["missing_snapshot_ids"]) == 50
+    assert readback["missing_snapshot_ids_count"] == 100
+    assert readback["missing_snapshot_ids_truncated"] == 50
+    assert readback["all_seven_routes_persisted"] is False
+    assert readback["balanced"] is False
+    assert readback["can_execute"] is False
+    assert "extra" not in readback
+    assert compact["can_execute"] is False
 
 
 def test_compact_mode_preserves_unquoted_market_no_card_ceiling():
