@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import stat
+import sys
 
 import pytest
 
@@ -259,3 +262,185 @@ def test_real_manifest_marks_both_gateway_incidents_amrt_owned():
     )
     assert binding.amrt_owned(manifest, 1021) is True
     assert binding.amrt_owned(manifest, 2136) is True
+
+
+def _evidence_payload(rollup, *, number: int = 2940, head: str = SHA, **overrides):
+    payload = {
+        "number": number, "headRefOid": head, "statusCheckRollup": rollup,
+        "state": "OPEN", "isDraft": False, "baseRefName": "main",
+        "author": {"login": "wow-engineering[bot]"},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_verify_repair_evidence_accepts_current_failed_check_or_status():
+    failed = {
+        "__typename": "CheckRun", "name": "WOW required-three regression",
+        "workflowName": "verify", "status": "completed", "conclusion": "failure",
+    }
+    evidence = binding.verify_repair_evidence(
+        _evidence_payload([failed]), pr_number=2940, head_sha=SHA,
+    )
+    assert evidence["failed_checks"] == ["WOW required-three regression"]
+    status_context = {
+        "__typename": "StatusContext", "context": "ci/build", "state": "error",
+    }
+    evidence = binding.verify_repair_evidence(
+        _evidence_payload([status_context]), pr_number=2940, head_sha=SHA,
+    )
+    assert evidence["failed_checks"] == ["ci/build"]
+
+
+@pytest.mark.parametrize(
+    "rollup, head, code",
+    [
+        ([{"__typename": "CheckRun", "name": "ci", "status": "completed",
+           "conclusion": "success"}], SHA, "REPAIR_TARGET_NO_REPAIR_EVIDENCE"),
+        ([{"__typename": "CheckRun", "name": "ci", "status": "in_progress",
+           "conclusion": None}], SHA, "REPAIR_TARGET_NO_REPAIR_EVIDENCE"),
+        ([], SHA, "REPAIR_TARGET_NO_REPAIR_EVIDENCE"),
+        ([
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "failure",
+             "completedAt": "2026-12-18T11:40:00Z"},
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "success",
+             "completedAt": "2026-12-18T11:50:00Z"},
+        ], SHA, "REPAIR_TARGET_NO_REPAIR_EVIDENCE"),
+        ([{"__typename": "CheckRun", "name": "ci", "status": "completed",
+           "conclusion": "failure"}], "b" * 40, "REPAIR_TARGET_HEAD_MOVED"),
+        (None, SHA, "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        (["not-a-row"], SHA, "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([{"__typename": "CheckRun", "name": "ci", "status": "mystery",
+           "conclusion": "failure"}], SHA,
+         "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        # Malformed CheckRun rows and rows without an explicit kind fail closed.
+        ([{"name": "ci", "status": "completed", "conclusion": "failure"}], SHA,
+         "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([{"__typename": "CheckRun", "name": "ci", "conclusion": "failure"}], SHA,
+         "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([{"__typename": "CheckRun", "name": "ci", "status": "completed",
+           "conclusion": None}], SHA,
+         "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([{"__typename": "CheckRun", "name": "ci", "status": "completed",
+           "conclusion": "mystery"}], SHA,
+         "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([{"__typename": "StatusContext", "context": "ci", "state": "mystery"}],
+         SHA, "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        # A newer queued rerun with no timestamps cannot be ordered against an
+        # older timestamped failure, so the failure must not authorize resume.
+        ([
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "failure",
+             "completedAt": "2026-12-18T11:40:00Z"},
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "queued", "conclusion": None},
+        ], SHA, "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "failure"},
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "success"},
+        ], SHA, "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        ([
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "failure",
+             "completedAt": "2026-12-18T11:40:00Z"},
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "success",
+             "completedAt": "2026-12-18T11:40:00Z"},
+        ], SHA, "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"),
+        # A timestamped newer queued rerun supersedes the old failure.
+        ([
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "completed", "conclusion": "failure",
+             "completedAt": "2026-12-18T11:40:00Z"},
+            {"__typename": "CheckRun", "name": "ci", "workflowName": "verify",
+             "status": "queued", "conclusion": None,
+             "startedAt": "2026-12-18T11:50:00Z"},
+        ], SHA, "REPAIR_TARGET_NO_REPAIR_EVIDENCE"),
+    ],
+)
+def test_verify_repair_evidence_refuses_stale_or_missing_evidence(rollup, head, code):
+    with pytest.raises(binding.RepairEvidenceError) as excinfo:
+        binding.verify_repair_evidence(
+            _evidence_payload(rollup, head=head), pr_number=2940, head_sha=SHA,
+        )
+    assert excinfo.value.code == code
+
+
+def test_verify_repair_evidence_refuses_wrong_or_malformed_pr_payload():
+    failed = [{"__typename": "CheckRun", "name": "ci", "status": "completed",
+               "conclusion": "failure"}]
+    cases = (
+        _evidence_payload(failed, number=2941),
+        _evidence_payload(failed, head="not-a-sha"),
+        {"number": 2940, "headRefOid": SHA},
+    )
+    for payload in cases:
+        with pytest.raises(binding.RepairEvidenceError) as excinfo:
+            binding.verify_repair_evidence(payload, pr_number=2940, head_sha=SHA)
+        assert excinfo.value.code == "REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED"
+
+
+def test_verify_repair_evidence_refuses_stale_trust_state():
+    failed = [{"__typename": "CheckRun", "name": "ci", "status": "completed",
+               "conclusion": "failure"}]
+    cases = (
+        {"state": "CLOSED"},
+        {"state": "MERGED"},
+        {"isDraft": True},
+        {"isDraft": "false"},
+        {"baseRefName": "staging"},
+        {"author": {"login": "owner"}},
+        {"author": None},
+        {"state": None},
+    )
+    for overrides in cases:
+        payload = _evidence_payload(failed, **overrides)
+        with pytest.raises(binding.RepairEvidenceError) as excinfo:
+            binding.verify_repair_evidence(payload, pr_number=2940, head_sha=SHA)
+        assert excinfo.value.code == "REPAIR_TARGET_STALE_OR_UNTRUSTED", overrides
+    missing = _evidence_payload(failed)
+    for key in ("state", "isDraft", "baseRefName", "author"):
+        payload = dict(missing)
+        payload.pop(key)
+        with pytest.raises(binding.RepairEvidenceError) as excinfo:
+            binding.verify_repair_evidence(payload, pr_number=2940, head_sha=SHA)
+        assert excinfo.value.code == "REPAIR_TARGET_STALE_OR_UNTRUSTED", key
+
+
+def test_verify_evidence_cli_checks_exact_head_with_gh(tmp_path, monkeypatch, capsys):
+    payload = tmp_path / "pr.json"
+    failed = [{"__typename": "CheckRun", "name": "ci", "status": "completed",
+               "conclusion": "failure"}]
+    payload.write_text(json.dumps(_evidence_payload(failed)), encoding="utf-8")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "if sys.argv[1:3] == ['pr', 'view']:\n"
+        f"    print(open({str(payload)!r}, encoding='utf-8').read())\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(9)\n"
+    )
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    code = binding.main([
+        "verify-evidence", "--repo", "gregoryharper84-ship-it/WOW-Dashboard",
+        "--pr", "2940", "--head-sha", SHA,
+    ])
+    assert code == 0
+    assert "REPAIR_EVIDENCE_VERIFIED:ci" in capsys.readouterr().out
+
+    payload.write_text(json.dumps(_evidence_payload([
+        {"__typename": "CheckRun", "name": "ci", "status": "completed",
+         "conclusion": "success"},
+    ])), encoding="utf-8")
+    code = binding.main([
+        "verify-evidence", "--repo", "gregoryharper84-ship-it/WOW-Dashboard",
+        "--pr", "2940", "--head-sha", SHA,
+    ])
+    assert code == 1
+    assert "REPAIR_TARGET_NO_REPAIR_EVIDENCE" in capsys.readouterr().err

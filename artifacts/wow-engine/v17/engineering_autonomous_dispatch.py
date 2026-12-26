@@ -5,8 +5,16 @@ Deterministic, evidence-only control plane:
 * diagnoses EMPTY_QUEUE vs BLOCKED_QUEUE vs TARGET_SELECTED;
 * selects one eligible RAPID P0 or STANDARD P1 incident from the approved
   manifest, preserving one concurrent source writer;
-* rejects duplicate writers, existing PR ownership, held incidents, conflict
-  keys and unchanged diagnostic receipts;
+* resumes a bindable existing Engineering App PR through that same writer only
+  when its exact head has verified failed-check repair evidence;
+* re-evaluates recoverable automation holds while explicit owner holds and
+  unverified labels always block;
+* lets only eligible P0 incidents own conflict keys, so independent STANDARD
+  work is never held behind a blocked P0;
+* rejects duplicate writers, existing unresumable PR ownership and unchanged
+  diagnostic receipts;
+* diagnoses failed attempts, retries on new issue or PR evidence, and treats a
+  successful zero-work run as an unproductive cycle with bounded recovery;
 * recovers expired/abandoned executions with bounded attempts and backoff;
 * routes work only to an authorized provider that is not credit-blocked;
 * reduces the full lifecycle (selection -> admission -> dispatch -> regression
@@ -30,9 +38,11 @@ from typing import Any, Mapping, Sequence
 import uuid
 
 try:  # pragma: no cover - exercised by package and direct-script callers
+    from .amrt_repair_binding import REPO_ROOT, repair_evidence, repair_refusals
     from .engineering_dispatch_queue import (
-        automation_hold_labels,
         build_queue,
+        explicit_hold_labels,
+        recoverable_hold_labels,
         standard_conflicts_with_rapid,
     )
     from .engineering_24x7_selector import ATTEMPT_INCIDENT, related_incidents
@@ -50,9 +60,11 @@ try:  # pragma: no cover - exercised by package and direct-script callers
     from .engineering_receipts import ReceiptError, build_receipt
     from .engineering_remote_fallback import ProviderUnavailable, local_heartbeat_state
 except ImportError:  # direct script execution from artifacts/wow-engine/v17
+    from amrt_repair_binding import REPO_ROOT, repair_evidence, repair_refusals  # type: ignore
     from engineering_dispatch_queue import (  # type: ignore
-        automation_hold_labels,
         build_queue,
+        explicit_hold_labels,
+        recoverable_hold_labels,
         standard_conflicts_with_rapid,
     )
     from engineering_24x7_selector import ATTEMPT_INCIDENT, related_incidents  # type: ignore
@@ -233,6 +245,26 @@ def _normalize_runs(runs: Sequence[Any]) -> list[dict[str, Any]]:
     return [_normalize_run(row) for row in runs]
 
 
+def _pr_file_paths(value: Any) -> list[str] | None:
+    """Changed paths from either a path list or GitHub's file objects."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        return []
+    paths: list[str] = []
+    for row in value:
+        if isinstance(row, str):
+            path = row
+        elif isinstance(row, dict):
+            path = row.get("path", row.get("filename"))
+        else:
+            return []
+        if not isinstance(path, str) or not path.strip():
+            return []
+        paths.append(path.strip())
+    return paths
+
+
 def _normalize_pr(pr: Any) -> dict[str, Any]:
     if not isinstance(pr, dict):
         raise ValueError("PR_INVENTORY_INVALID")
@@ -245,11 +277,38 @@ def _normalize_pr(pr: Any) -> dict[str, Any]:
     body = pr.get("body")
     if body is not None and not isinstance(body, str):
         raise ValueError("PR_INVENTORY_INVALID")
+    head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+    base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+    author = pr.get("author") if isinstance(pr.get("author"), dict) else {}
+    user = pr.get("user") if isinstance(pr.get("user"), dict) else {}
+    files = _pr_file_paths(pr.get("files", pr.get("changed_paths")))
+    changed = pr.get("changedFiles", pr.get("changed_files"))
+    if changed is None and files is not None:
+        changed = len(files)
+    head_sha = pr.get("headRefOid", head.get("sha"))
+    head_ref = pr.get("headRefName", head.get("ref"))
+    base_ref = pr.get("baseRefName", base.get("ref"))
+    login = author.get("login", user.get("login"))
+    rollup_present = "statusCheckRollup" in pr or "status_check_rollup" in pr
+    evidence = (
+        repair_evidence(pr.get("statusCheckRollup", pr.get("status_check_rollup")))
+        if rollup_present else None
+    )
     return {
         "number": number,
         "state": (state or "open").strip().lower(),
         "body": body or "",
         "draft": pr.get("draft") is True or pr.get("isDraft") is True,
+        "head_sha": head_sha if isinstance(head_sha, str) else None,
+        "head_ref": head_ref if isinstance(head_ref, str) else None,
+        "base_ref": base_ref if isinstance(base_ref, str) else None,
+        "author": login if isinstance(login, str) else None,
+        "changed_files": changed if type(changed) is int else None,
+        "files": files,
+        "cross_repo": pr.get("isCrossRepository") is True,
+        "updated_ts": _timestamp(pr.get("updatedAt", pr.get("updated_at"))),
+        "failed_checks": None if evidence is None else list(evidence["failed_checks"]),
+        "repair_evidence_ts": None if evidence is None else evidence["evidence_ts"],
     }
 
 
@@ -288,14 +347,46 @@ def _issue_timestamps(issues: Sequence[Any]) -> dict[int, tuple[float | None, An
 # Queue diagnosis and target selection
 # ---------------------------------------------------------------------------
 
-def _related_pr_numbers(prs: Sequence[dict[str, Any]], incident: int) -> list[int]:
-    numbers = []
+def _related_open_prs(prs: Sequence[dict[str, Any]], incident: int) -> list[dict[str, Any]]:
+    related = []
     for pr in prs:
         if pr["state"] != "open":
             continue
         if incident in related_incidents({"body": pr["body"]}):
-            numbers.append(pr["number"])
-    return sorted(set(numbers))
+            related.append(pr)
+    return sorted(related, key=lambda pr: pr["number"])
+
+
+def _related_pr_numbers(prs: Sequence[dict[str, Any]], incident: int) -> list[int]:
+    return [pr["number"] for pr in _related_open_prs(prs, incident)]
+
+
+def _pr_repair_refusals(pr: Mapping[str, Any], incident: int) -> tuple[str, ...]:
+    """Share the worker's bind predicate: never select a PR the writer refuses."""
+    files = pr.get("files")
+    changed = pr.get("changed_files")
+    if isinstance(changed, int) and isinstance(files, list) and len(files) != changed:
+        return ("PR_FILES_INCOMPLETE",)
+    candidate = {
+        "pr": {
+            "number": pr["number"],
+            "state": pr["state"],
+            "draft": pr["draft"],
+            "body": pr["body"],
+            "base": {"ref": pr.get("base_ref"), "repo": {"full_name": REPOSITORY}},
+            "head": {
+                "sha": pr.get("head_sha"),
+                "ref": pr.get("head_ref"),
+                "repo": {
+                    "full_name": "fork/unknown" if pr.get("cross_repo") else REPOSITORY,
+                },
+            },
+            "user": {"login": pr.get("author")},
+            "changed_files": changed,
+        },
+        "files": files if files is not None else [],
+    }
+    return repair_refusals(candidate, incident=incident, root=REPO_ROOT)
 
 
 def _prior_attempt_analysis(
@@ -307,6 +398,8 @@ def _prior_attempt_analysis(
     backoff_minutes: int,
     max_attempts: int,
     attempt_window_minutes: int,
+    delivered: bool = False,
+    evidence_ts: float | None = None,
 ) -> dict[str, Any]:
     matching = [run for run in runs if run["incident_id"] == incident]
     if not matching:
@@ -315,6 +408,7 @@ def _prior_attempt_analysis(
             "decision": "NO_PRIOR_ATTEMPT",
             "retry_count": 0,
             "recovery": None,
+            "diagnosis": None,
             "latest_run_id": None,
         }
     reasons: list[str] = []
@@ -333,6 +427,7 @@ def _prior_attempt_analysis(
             "decision": "UNVERIFIED",
             "retry_count": 0,
             "recovery": None,
+            "diagnosis": None,
             "latest_run_id": None,
         }
     completed = [run for run in matching if run["status"] == "completed"]
@@ -343,6 +438,7 @@ def _prior_attempt_analysis(
             "decision": "ACTIVE",
             "retry_count": 0,
             "recovery": None,
+            "diagnosis": None,
             "latest_run_id": None,
         }
     window_start = now_ts - attempt_window_minutes * 60
@@ -353,42 +449,76 @@ def _prior_attempt_analysis(
     latest = max(completed, key=lambda run: (run["created_ts"] or 0.0, run["run_id"]))
     retry_count = len(attempts)
     conclusion = latest["conclusion"]
+    # New evidence is an issue update or a related PR update after the attempt.
+    evidence_time = max(issue_updated, evidence_ts or 0.0)
+    new_evidence = evidence_time > latest["updated_ts"]
     base = {
         "latest_run_id": latest["run_id"],
         "latest_conclusion": conclusion,
         "retry_count": retry_count,
         "issue_updated_at": issue_updated,
+        "evidence_at": evidence_time,
         "latest_updated_at": latest["updated_ts"],
     }
-    if conclusion in {"success", "failure"}:
-        if issue_updated <= latest["updated_ts"]:
+
+    def diagnosis(classification: str, **extra: Any) -> dict[str, Any]:
+        return {
+            "classification": classification,
+            "previous_conclusion": conclusion,
+            "previous_run_id": latest["run_id"],
+            "latest_updated_at": latest["updated_ts"],
+            "evidence_at": evidence_time,
+            "new_evidence": new_evidence,
+            **extra,
+        }
+
+    if conclusion == "success":
+        if new_evidence:
+            if retry_count >= max_attempts:
+                return {
+                    **base,
+                    "reasons": ["ATTEMPT_CAP_REACHED"],
+                    "decision": "ATTEMPT_CAP",
+                    "recovery": None,
+                    "diagnosis": diagnosis("NEW_EVIDENCE_ATTEMPT_CAP"),
+                }
+            return {
+                **base,
+                "reasons": [],
+                "decision": "NEW_EVIDENCE",
+                "reason": "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT",
+                "recovery": {
+                    "classification": "NEW_EVIDENCE",
+                    "previous_conclusion": conclusion,
+                    "previous_run_id": latest["run_id"],
+                    "new_evidence": True,
+                    "backoff_elapsed": True,
+                    "resume_from": "ADMISSION",
+                },
+                "diagnosis": diagnosis("NEW_EVIDENCE_AFTER_SUCCESS"),
+            }
+        if delivered:
+            # Delivered work with a related PR: unchanged receipt reuse, never a
+            # duplicate writer and never an unproductive-cycle retry.
             return {
                 **base,
                 "reasons": ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"],
                 "decision": "RECEIPT_UNCHANGED",
                 "recovery": None,
+                "diagnosis": diagnosis("DELIVERED_ATTEMPT_AWAITING_DELIVERY_EVIDENCE"),
             }
+        # A successful workflow that delivered no PR and no issue update is an
+        # unproductive zero-work cycle: record it and trigger bounded recovery.
+        zero_work = diagnosis(
+            "ZERO_WORK_SUCCESS", cycle_result="UNPRODUCTIVE", delivered=False,
+        )
         if retry_count >= max_attempts:
             return {
                 **base,
                 "reasons": ["ATTEMPT_CAP_REACHED"],
                 "decision": "ATTEMPT_CAP",
                 "recovery": None,
-            }
-        return {
-            **base,
-            "reasons": [],
-            "decision": "NEW_EVIDENCE",
-            "reason": "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT",
-            "recovery": None,
-        }
-    if conclusion in INTERRUPTED_CONCLUSIONS:
-        if retry_count >= max_attempts:
-            return {
-                **base,
-                "reasons": ["ATTEMPT_CAP_REACHED"],
-                "decision": "ATTEMPT_CAP",
-                "recovery": None,
+                "diagnosis": zero_work,
             }
         elapsed = max(0.0, now_ts - latest["updated_ts"])
         if elapsed < max(0, backoff_minutes) * 60:
@@ -397,6 +527,76 @@ def _prior_attempt_analysis(
                 "reasons": ["RETRY_BACKOFF_ACTIVE"],
                 "decision": "BACKOFF",
                 "recovery": None,
+                "diagnosis": zero_work,
+                "backoff_remaining_seconds": int(max(0, backoff_minutes) * 60 - elapsed),
+            }
+        return {
+            **base,
+            "reasons": [],
+            "decision": "UNPRODUCTIVE_RECOVERY",
+            "reason": "RECOVERY_AFTER_UNPRODUCTIVE_CYCLE",
+            "recovery": {
+                "classification": "ZERO_WORK_SUCCESS",
+                "previous_conclusion": "success",
+                "previous_run_id": latest["run_id"],
+                "new_evidence": False,
+                "backoff_elapsed": True,
+                "resume_from": "INVESTIGATE",
+                "cycle_result": "UNPRODUCTIVE",
+                "trigger": "RECOVERY_AFTER_UNPRODUCTIVE_CYCLE",
+            },
+            "diagnosis": zero_work,
+        }
+    if conclusion == "failure":
+        if not new_evidence:
+            return {
+                **base,
+                "reasons": ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"],
+                "decision": "RECEIPT_UNCHANGED",
+                "recovery": None,
+                "diagnosis": diagnosis("FAILED_ATTEMPT_AWAITING_NEW_EVIDENCE"),
+            }
+        if retry_count >= max_attempts:
+            return {
+                **base,
+                "reasons": ["ATTEMPT_CAP_REACHED"],
+                "decision": "ATTEMPT_CAP",
+                "recovery": None,
+                "diagnosis": diagnosis("FAILED_ATTEMPT_CAP"),
+            }
+        return {
+            **base,
+            "reasons": [],
+            "decision": "NEW_EVIDENCE",
+            "reason": "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT",
+            "recovery": {
+                "classification": "FAILED_ATTEMPT",
+                "previous_conclusion": "failure",
+                "previous_run_id": latest["run_id"],
+                "new_evidence": True,
+                "backoff_elapsed": True,
+                "resume_from": "ADMISSION",
+            },
+            "diagnosis": diagnosis("FAILED_ATTEMPT_NEW_EVIDENCE"),
+        }
+    if conclusion in INTERRUPTED_CONCLUSIONS:
+        interrupted = diagnosis("INTERRUPTED_EXECUTION")
+        if retry_count >= max_attempts:
+            return {
+                **base,
+                "reasons": ["ATTEMPT_CAP_REACHED"],
+                "decision": "ATTEMPT_CAP",
+                "recovery": None,
+                "diagnosis": interrupted,
+            }
+        elapsed = max(0.0, now_ts - latest["updated_ts"])
+        if elapsed < max(0, backoff_minutes) * 60:
+            return {
+                **base,
+                "reasons": ["RETRY_BACKOFF_ACTIVE"],
+                "decision": "BACKOFF",
+                "recovery": None,
+                "diagnosis": interrupted,
                 "backoff_remaining_seconds": int(max(0, backoff_minutes) * 60 - elapsed),
             }
         return {
@@ -411,12 +611,14 @@ def _prior_attempt_analysis(
                 "backoff_elapsed": True,
                 "resume_from": "ADMISSION",
             },
+            "diagnosis": interrupted,
         }
     return {
         **base,
         "reasons": ["PRIOR_ATTEMPT_UNVERIFIED"],
         "decision": "UNVERIFIED",
         "recovery": None,
+        "diagnosis": diagnosis("UNVERIFIED_CONCLUSION"),
     }
 
 
@@ -481,7 +683,11 @@ def select_target(
 
     blocked: list[dict[str, Any]] = []
     eligible: list[dict[str, Any]] = []
+    prepared: list[dict[str, Any]] = []
 
+    # Pass 1: every reason independent of other incidents' conflict keys. A P0
+    # that is held, already delivered or otherwise blocked must not hold
+    # independent STANDARD work behind its conflict keys.
     for record in records:
         incident = str(record["incident_id"])
         number = int(record["issue_number"])
@@ -490,9 +696,10 @@ def select_target(
         lane = str(record.get("execution_lane") or "").upper()
         lease_group = str(record.get("lease_group") or "").upper()
         reasons: list[str] = []
-        held = automation_hold_labels(record)
-        if held:
-            reasons.append("AUTOMATION_HOLD_LABEL:" + "+".join(held))
+        owner_holds = explicit_hold_labels(record)
+        recoverable_holds = recoverable_hold_labels(record)
+        if owner_holds:
+            reasons.append("AUTOMATION_HOLD_LABEL:" + "+".join(owner_holds))
         if severity == "P0":
             if lane != "RAPID":
                 reasons.append("RAPID_LANE_INVALID")
@@ -506,10 +713,6 @@ def select_target(
                 reasons.append("STANDARD_LANE_INVALID")
             if lease_group not in {"", "GLOBAL"}:
                 reasons.append("STANDARD_LEASE_MUST_BE_GLOBAL")
-            if lane == "STANDARD":
-                overlap = standard_conflicts_with_rapid(queue, incident)
-                if overlap:
-                    reasons.append("OPEN_P0_CONFLICT_KEYS:" + "+".join(overlap))
             effective_lease = "GLOBAL"
         if entry.get("amrt_owned") is True:
             if not (
@@ -521,16 +724,57 @@ def select_target(
                 and entry.get("conflict_keys")
             ):
                 reasons.append("AMRT_DISPATCH_NOT_READY")
-        related = _related_pr_numbers(normalized_prs, number)
+        related = _related_open_prs(normalized_prs, number)
+        resume_target: dict[str, Any] | None = None
+        repair_evidence: list[str] = []
+        repair_evidence_ts: float | None = None
         if related:
-            reasons.append("EXISTING_PR:" + "+".join(str(n) for n in related[:5]))
+            pr_numbers = sorted({pr["number"] for pr in related})
+            refusals_by_pr = {
+                pr["number"]: _pr_repair_refusals(pr, number) for pr in related
+            }
+            bindable = [pr for pr in related if not refusals_by_pr[pr["number"]]]
+            if len(bindable) == 1:
+                chosen_pr = bindable[0]
+                failed_checks = chosen_pr.get("failed_checks")
+                if failed_checks is None:
+                    reasons.append("EXISTING_PR:" + "+".join(str(n) for n in pr_numbers[:5]))
+                    reasons.append("EXISTING_PR_REPAIR_EVIDENCE_UNVERIFIED")
+                elif not failed_checks:
+                    reasons.append("EXISTING_PR:" + "+".join(str(n) for n in pr_numbers[:5]))
+                    reasons.append("EXISTING_PR_NO_REPAIR_EVIDENCE")
+                else:
+                    repair_evidence = list(failed_checks)
+                    repair_evidence_ts = chosen_pr.get("repair_evidence_ts")
+                    resume_target = {
+                        "state": "SELECTED",
+                        "pr_number": chosen_pr["number"],
+                        "head_sha": chosen_pr["head_sha"],
+                        "branch": chosen_pr["head_ref"],
+                    }
+            elif len(bindable) > 1:
+                reasons.append("EXISTING_PR:" + "+".join(str(n) for n in pr_numbers[:5]))
+                reasons.append("EXISTING_PR_AMBIGUOUS:" + "+".join(
+                    str(pr["number"]) for pr in bindable[:5]
+                ))
+            else:
+                reasons.append("EXISTING_PR:" + "+".join(str(n) for n in pr_numbers[:5]))
+                refusals = sorted({
+                    why for why_list in refusals_by_pr.values() for why in why_list
+                })
+                reasons.append(
+                    "EXISTING_PR_NOT_RESUMABLE:" + (refusals[0] if refusals else "UNVERIFIED")
+                )
         issue_updated = issue_times.get(number, (None, None))[0]
         if issue_updated is None:
             reasons.append("ISSUE_TIMESTAMP_UNVERIFIED")
+        pr_updated = max((pr["updated_ts"] or 0.0 for pr in related), default=0.0)
+        evidence_ts = max(pr_updated, repair_evidence_ts or 0.0)
         attempts = _prior_attempt_analysis(
             incident, normalized_runs, issue_updated,
             now_ts=now_ts, backoff_minutes=backoff_minutes,
             max_attempts=max_attempts, attempt_window_minutes=attempt_window_minutes,
+            delivered=bool(related), evidence_ts=evidence_ts or None,
         )
         reasons.extend(attempts["reasons"])
         if active_runs:
@@ -544,9 +788,34 @@ def select_target(
             "lease_group": effective_lease,
             "title": str(record.get("title") or ""),
             "issue_updated_ts": issue_updated,
+            "recoverable_holds_reevaluated": recoverable_holds,
+            "repair_evidence": repair_evidence,
             "reasons": sorted(set(reasons)),
             "attempts": attempts,
         }
+        prepared.append({
+            "item": item, "reasons": list(reasons), "resume_target": resume_target,
+        })
+
+    # Pass 2: conflict keys are owned only by P0 incidents that are themselves
+    # eligible for selection. A blocked P0 does not fence independent work.
+    eligible_p0 = {
+        str(row["item"]["incident_id"]) for row in prepared
+        if row["item"]["severity"] == "P0" and not row["reasons"]
+    }
+    for row in prepared:
+        item = row["item"]
+        reasons = list(row["reasons"])
+        if (item["severity"] != "P0" and item["execution_lane"] == "STANDARD"
+                and not any(reason.startswith("STANDARD_") for reason in reasons)):
+            overlap = standard_conflicts_with_rapid(
+                queue, item["incident_id"], rapid_p0_incident_ids=eligible_p0,
+            )
+            if overlap:
+                reasons.append("OPEN_P0_CONFLICT_KEYS:" + "+".join(overlap))
+        item["reasons"] = sorted(set(reasons))
+        if not item["reasons"] and row["resume_target"] is not None:
+            item["resume_target"] = row["resume_target"]
         if item["reasons"]:
             blocked.append(item)
         else:
@@ -562,8 +831,11 @@ def select_target(
     if eligible:
         chosen = eligible[0]
         attempt = chosen["attempts"]
+        resume = chosen.get("resume_target")
         selected_lane_reason = "ELIGIBLE_RAPID_P0" if chosen["severity"] == "P0" else "ELIGIBLE_STANDARD"
-        selection_reason = attempt.get("reason") or selected_lane_reason
+        selection_reason = attempt.get("reason") or (
+            "RESUME_EXISTING_PR" if resume else selected_lane_reason
+        )
         selected = _receipt(
             incident_id=chosen["incident_id"],
             severity=chosen["severity"],
@@ -578,6 +850,14 @@ def select_target(
             retry_count=attempt.get("retry_count", 0),
             prior_attempt_count=attempt.get("retry_count", 0),
             recovery=attempt.get("recovery"),
+            diagnosis=attempt.get("diagnosis"),
+            resume_existing_pr=resume is not None,
+            repair_pr=resume["pr_number"] if resume else None,
+            repair_head_sha=resume["head_sha"] if resume else None,
+            repair_branch=resume["branch"] if resume else None,
+            repair_target=resume or {"state": "NEW_BRANCH"},
+            repair_evidence=list(chosen.get("repair_evidence") or []),
+            recoverable_holds_reevaluated=list(chosen.get("recoverable_holds_reevaluated") or []),
             single_writer=True,
         )
         for item in eligible[1:]:
@@ -595,6 +875,7 @@ def select_target(
         **base_summary,
         "eligible_count": 1 if selected is not None else 0,
         "blocked_count": len(blocked),
+        "eligible_p0_incidents": sorted(eligible_p0),
     }
     if selected is not None:
         return _receipt(
@@ -704,6 +985,9 @@ def route_provider(
         "lease_group": lease,
         "queue_state": "TARGET_SELECTED",
         "selection_reason": chosen.get("reason"),
+        "resume_existing_pr": chosen.get("resume_existing_pr") is True,
+        "repair_pr": chosen.get("repair_pr"),
+        "repair_head_sha": chosen.get("repair_head_sha"),
         "retry_count": chosen.get("retry_count", 0),
         "provider_states": decision["provider_states"],
         "can_execute": CAN_EXECUTE,
@@ -893,6 +1177,31 @@ def _validate_selection_stage(sel: Any, state: Mapping[str, Any]) -> tuple[list[
             blockers.append("SELECTION_STANDARD_CONTRACT_INVALID")
     else:
         blockers.append("SELECTION_SEVERITY_INVALID")
+    resume = chosen.get("resume_existing_pr")
+    if resume not in (True, False, None):
+        blockers.append("SELECTION_RESUME_FLAG_INVALID")
+    elif resume is True:
+        target = chosen.get("repair_target")
+        if not isinstance(target, Mapping) or target.get("state") != "SELECTED":
+            blockers.append("SELECTION_REPAIR_TARGET_INVALID")
+        else:
+            pr_number = target.get("pr_number")
+            head_sha = target.get("head_sha")
+            branch = target.get("branch")
+            if type(pr_number) is not int or pr_number <= 0:
+                blockers.append("SELECTION_REPAIR_PR_INVALID")
+            if not isinstance(head_sha, str) or not SHA_RE.fullmatch(head_sha):
+                blockers.append("SELECTION_REPAIR_HEAD_INVALID")
+            if not isinstance(branch, str) or not branch.strip() or branch.startswith("-"):
+                blockers.append("SELECTION_REPAIR_BRANCH_INVALID")
+            if (chosen.get("repair_pr") != pr_number
+                    or chosen.get("repair_head_sha") != head_sha
+                    or chosen.get("repair_branch") != branch):
+                blockers.append("SELECTION_REPAIR_TARGET_MISMATCH")
+            evidence = chosen.get("repair_evidence")
+            if (not isinstance(evidence, list) or not evidence
+                    or not all(isinstance(name, str) and name.strip() for name in evidence)):
+                blockers.append("SELECTION_REPAIR_EVIDENCE_INVALID")
     if blockers:
         return sorted(set(blockers)), {}
     return [], {
@@ -1639,6 +1948,42 @@ def run_acceptance(*, workdir: Path | None = None,
 # CLI
 # ---------------------------------------------------------------------------
 
+def _blocked_failover_candidates(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Blocked incidents whose failed worker may fail over to another provider.
+
+    Only an incident blocked *solely* by PRIOR_ATTEMPT_NO_NEW_EVIDENCE, with a
+    verified failed latest run, is eligible. Any other blocker (hold, existing
+    PR, attempt cap, active writer) keeps the handoff NO_ACTION.
+    """
+    candidates: list[dict[str, Any]] = []
+    blocked = result.get("blocked")
+    if not isinstance(blocked, list):
+        return candidates
+    for item in blocked:
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("reasons") != ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"]:
+            continue
+        attempts = item.get("attempts")
+        if not isinstance(attempts, Mapping):
+            continue
+        run_id = attempts.get("latest_run_id")
+        if (attempts.get("latest_conclusion") != "failure"
+                or type(run_id) is not int or run_id <= 0):
+            continue
+        incident = str(item.get("incident_id") or "")
+        lease = item.get("lease_group")
+        if not INCIDENT_RE.fullmatch(incident) or not isinstance(lease, str) or not LEASE_RE.fullmatch(lease):
+            continue
+        candidates.append({
+            "incident_id": incident,
+            "lease_group": lease,
+            "latest_run_id": run_id,
+            "latest_conclusion": "failure",
+        })
+    return candidates
+
+
 def _load_json(path: str) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -1699,6 +2044,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             attempt_window_minutes=args.attempt_window_minutes,
         )
         selected = result.get("selected") or {}
+        failover = _blocked_failover_candidates(result)
         _write_github_output(args.github_output, {
             "selection_state": result["state"],
             "selection_reason": result["reason"],
@@ -1707,6 +2053,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "selected_lease_group": selected.get("lease_group", "GLOBAL"),
             "selected_severity": selected.get("severity", ""),
             "selected_execution_lane": selected.get("execution_lane", ""),
+            "selected_repair_pr": selected.get("repair_pr") or "",
+            "selected_repair_head_sha": selected.get("repair_head_sha") or "",
+            "eligible_p0_incidents": (
+                ",".join(result["queue"].get("eligible_p0_incidents") or []) or "NONE"
+            ),
+            "blocked_failover": json.dumps(failover, sort_keys=True, separators=(",", ":")),
             "queue_open_count": result["queue"].get("manifest_open_records", 0),
             "queue_blocked_count": result["queue"].get("blocked_count", 0),
         })

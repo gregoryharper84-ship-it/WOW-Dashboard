@@ -160,7 +160,13 @@ without an explicit target:
   present) requires `RECOVERY_AFTER_INTERRUPTED_EXECUTION` or
   `NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT`. Receipt reuse, attempt cap, hold labels,
   PR ownership, conflict keys and 15-minute interrupted backoff therefore block
-  failover with typed `NO_ACTION` (`BLOCKED_QUEUE:...`). Different or unverified
+  failover with typed `NO_ACTION` (`BLOCKED_QUEUE:...`). The selection step also
+  publishes `blocked_failover`: incidents blocked solely by
+  `PRIOR_ATTEMPT_NO_NEW_EVIDENCE` whose latest related worker run is a verified
+  `failure`. The route step lets an authenticated fallback provider take over
+  that exact incident and lease identity only when the failed source run id
+  matches the published entry; any hold, existing PR, attempt cap, active
+  writer or stale entry stays `NO_ACTION`. Different or unverified
   targets become `NO_ACTION` with `FAILOVER_SOURCE_TARGET_NOT_SELECTED` or
   `FAILOVER_TARGET_NOT_VERIFIED`. Verified interrupted recovery and new issue
   evidence still pass through the unchanged provider identity and single-writer
@@ -391,11 +397,17 @@ Assumptions grounded in the observed live queue and hourly schedule:
   which are explicitly out of scope. Two deterministic offline productive
   cycles are demonstrated through the acceptance mechanism instead; no live
   production dispatch was triggered.
-- The current live manifest queue has no eligible BUILD target: all 12 open P0s
-  are already owned by open PRs or held, and all 7 STANDARD records are held or
-  blocked by open P0 conflict keys. The controller now reports this truthfully
-  as `BLOCKED_QUEUE`; unblocking requires existing PR review/merge or owner label
-  removal, which are protected release/owner actions.
+- At the 2026-12-18 snapshot the live manifest queue had no eligible BUILD
+  target: all 12 open P0s were owned by open PRs or held, and all 7 STANDARD
+  records were held or blocked by open P0 conflict keys. The 2026-12-21 repair
+  changes the controller outcome (§10): a held or PR-owned P0 no longer fences
+  independent STANDARD work, recoverable automation holds are re-evaluated,
+  and exactly one bindable existing Engineering App PR is selected for resume
+  through the same single writer. Live confirmation of productive cycles still
+  requires a scheduled GitHub Actions run with provider credentials.
+- Protected merge, deployment verification and production health confirmation
+  remain with the release authority; this repair changes no merge, release or
+  deployment authority.
 - Offline acceptance cycles are deterministic evidence, not live acceptance,
   and grant no merge authorization for any new head. Protected merge,
   deployment and production verification remain with the release authority.
@@ -419,3 +431,86 @@ Assumptions grounded in the observed live queue and hourly schedule:
 - `artifacts/wow-engine/test_v17_provider_workflow_identity.py`
 - `artifacts/wow-engine/test_v17_multi_agent_engineering_workflows.py`
 - `docs/wow/engineering/WOW_PACKAGE_I_AUTONOMOUS_ENGINEERING_RESTORATION.md` (new)
+
+## 10. Continuous autonomy repair (2026-12-21)
+
+This repair changes only the existing controller, its workflow wiring and tests.
+It adds no service, no provider and no spending authority. `can_execute=false`,
+`V17_TERMINAL_REDUCER`, single-writer ownership and protected acceptance are
+preserved.
+
+| Blocker | Permanent correction |
+| --- | --- |
+| Existing PR | `select_target` normalizes open PRs with branch, head SHA, author, draft, base, changed-file count, changed paths, `updatedAt` and `statusCheckRollup`, then applies the shared worker bind predicate (`amrt_repair_binding.repair_refusals`). The rollup is reduced to the latest check per name/workflow so superseded failures do not count; only failed CheckRun conclusions or failed/error StatusContexts are repair evidence. Exactly one bindable PR **with failed-check evidence** is selected with `reason=RESUME_EXISTING_PR`, `repair_target={state:SELECTED,pr_number,head_sha,branch}`, `repair_evidence=<failed check names>`, `resume_existing_pr=true` and route receipt fields. A bindable PR with empty, passing or pending checks blocks with `EXISTING_PR_NO_REPAIR_EVIDENCE`; an absent or malformed rollup (bad row, status or timestamp) blocks with `EXISTING_PR_REPAIR_EVIDENCE_UNVERIFIED`, and independent eligible incidents can still be selected. Draft, owner-authored, fork, newer-base, missing-marker, unbounded-scope, protected-path, incomplete-file-list, ambiguous and non-bindable PRs stay `BLOCKED_QUEUE` with `EXISTING_PR` plus `EXISTING_PR_NOT_RESUMABLE:<code>` or `EXISTING_PR_AMBIGUOUS`, so no duplicate PR is opened. A failed check completed after the latest worker run counts as new evidence under the existing retry cap. Selection-stage lifecycle validation checks the repair target fields and requires non-empty `repair_evidence` (`SELECTION_REPAIR_EVIDENCE_INVALID`). The selection outputs flow through the route receipt (`repair_pr`, `repair_head_sha`) into the ChatGPT/Claude worker inputs; the route rejects partial, malformed, missing-resume or blocked-state repair targets. Before materializing the worktree, both workers run `amrt_repair_binding.py verify-evidence` to re-read the exact PR; a moved head (`REPAIR_TARGET_HEAD_MOVED`), closed/merged/draft/non-main/non-App PR (`REPAIR_TARGET_STALE_OR_UNTRUSTED`), absent/malformed/ambiguous rollup (`REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED`) or head with no current failed check (`REPAIR_TARGET_NO_REPAIR_EVIDENCE`) rejects the resume. The push-time recheck also rejects those stale trust states. Duplicate checks without a usable timestamp, a tied latest timestamp, or malformed CheckRun kind/status/conclusion fail closed; a timestamped newer queued rerun supersedes an older failure. The gate runs again immediately before push, because checks can turn green during the agent phase; Claude uses the protected-main copy. Both workers then push the new repair commit with a remote head guard: `--force-with-lease=<branch>:<verified head>` fails if another writer moved the PR branch. A lease failure after a moved remote head reports `REPAIR_REMOTE_HEAD_MOVED` (Claude: `CLAUDE_REPAIR_REMOTE_HEAD_MOVED`); other push failures report `REPAIR_GUARDED_PUSH_FAILED` (Claude: `CLAUDE_REPAIR_GUARDED_PUSH_FAILED`). An unreadable remote branch before, during or after the push reports `REPAIR_REMOTE_HEAD_UNVERIFIED` (Claude: `CLAUDE_REPAIR_REMOTE_HEAD_UNVERIFIED`). After push, each worker re-reads the remote branch and fails with `REPAIR_PUSHED_HEAD_MISMATCH` (Claude: `CLAUDE_REPAIR_PUSHED_HEAD_MISMATCH`) unless it equals the pushed commit. The same gate covers resolver-selected targets and manual `workflow_dispatch` `repair_pr`/`repair_head_sha` inputs. Explicit inputs are an authoritative pair: a partial pair fails incomplete and never borrows the missing half from resolver output, while a complete pair takes precedence and the resolver still fences duplicate writers. Only `DISPATCH` to OpenAI/Anthropic may carry a repair target: a repair-targeted Gemini/Cursor route becomes deterministic `SURVIVAL` with `REPAIR_TARGET_PROVIDER_UNSUPPORTED:<PROVIDER>` and a cleared target, and receipt validation enforces the same rule. |
+| Automation hold | `engineering_dispatch_queue.py` splits holds into explicit owner holds (`needs-owner`, `security-hold`, `do-not-automate`, `duplicate`, `wontfix`) and recoverable automation holds (`blocked`, `no-autobuild`, `no-auto-build`). Explicit holds and unverified labels always block. Recoverable holds are re-evaluated every cycle and recorded as `recoverable_holds_reevaluated`. The worker `check-hold` uses the same split. |
+| P0 conflicts | `standard_conflicts_with_rapid` accepts `rapid_p0_incident_ids`; `select_target` passes only P0 incidents that are themselves eligible. A held, PR-owned or otherwise blocked P0 no longer fences independent STANDARD work. |
+| Previous unsuccessful attempt | `_prior_attempt_analysis` records a typed `diagnosis` (`classification`, previous run/conclusion, evidence time, `new_evidence`). Issue **or related PR** updates after the latest run count as new evidence (`NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT`, with `FAILED_ATTEMPT` recovery evidence) and retry within the existing 3-attempt / 24h cap. Unchanged failures stay `PRIOR_ATTEMPT_NO_NEW_EVIDENCE`. |
+| Writer unavailable | The selection CLI publishes `blocked_failover` for incidents blocked only by `PRIOR_ATTEMPT_NO_NEW_EVIDENCE` with a verified failed latest run. The dispatcher route step accepts that handoff only for the exact failed source workflow run id, then runs the existing authenticated fallback routing within existing quotas. |
+| Independent QA failure | Shared #3249 repair is already merged at this HEAD. With existing PRs resumable through the bind predicate, the worker prompt now allows `ADOPT_EXISTING_SOURCE_PR` when the bound repair target names the existing authorized PR (both ChatGPT and Claude workers), so typed QA/Release HOLD repair reaches the original branch. The ChatGPT worker's "Bind independent HOLD evidence" step no longer fails when the exact head has no failed independent QA/Release check: it removes any stale packet, emits `REPAIR_HOLD_EVIDENCE_NOT_REQUIRED` and exits 0. An incomplete latest independent check emits `REPAIR_INDEPENDENT_CHECK_NOT_COMPLETED` and continues. A valid failed independent check still writes `repair-context.json`; malformed check payloads or summaries, missing codes and invalid app identity remain hard failures. The exact-head evidence gate runs first, so the non-fatal HOLD step only applies when another failed check still proves the head is repairable. |
+| Stalled writer | `engineering_remote_fallback.ABANDONED_RUN_CONCLUSIONS` now includes any GitHub-verified completed conclusion (`success`, `failure`, `neutral`, `cancelled`, `timed_out`, `startup_failure`, `action_required`, `stale`). A finished run cannot still hold the writer lease, so a RUNNING heartbeat with future expiry is `ABANDONED` and `diagnose_local_writer` returns `RELEASE_STALE_HEARTBEAT`. Unknown conclusions still fail closed. |
+| Successful workflow with zero work | A `success` run with no related PR and no issue/PR update after the run is classified `ZERO_WORK_SUCCESS` (`cycle_result=UNPRODUCTIVE`, `delivered=false`). After the existing 15-minute backoff it is selected with `reason=RECOVERY_AFTER_UNPRODUCTIVE_CYCLE` and `recovery={classification:ZERO_WORK_SUCCESS,trigger:RECOVERY_AFTER_UNPRODUCTIVE_CYCLE,resume_from:INVESTIGATE}`. It remains bounded by the existing retry cap. A `success` run with a related open PR keeps unchanged-receipt reuse. |
+
+Additional wiring notes:
+
+- Dispatcher PR inventory now fetches `isCrossRepository`, `changedFiles`, `files`,
+  `updatedAt` and `statusCheckRollup` so the controller can apply the shared bind
+  predicate and repair-evidence gate offline. The GitHub outputs add
+  `selected_repair_pr`, `selected_repair_head_sha`, `eligible_p0_incidents` and
+  `blocked_failover`. The route receipt and workflow outputs carry validated
+  `repair_pr`/`repair_head_sha` values, and both worker dispatch commands pass
+  them as `repair_pr`/`repair_head_sha` inputs. Failover recovery for a blocked
+  incident passes no repair target, so the fallback worker resolves and then
+  applies the same exact-head evidence gate.
+- `amrt_repair_binding.py` now owns the shared `statusCheckRollup` parser used by
+  the controller and the worker `verify-evidence` command. It reads only the
+  `gh` fields (`__typename`, checker status/conclusion/state, `completedAt`,
+  `startedAt`, `createdAt`) and fails closed on unknown kinds, states,
+  conclusions or timestamp formats. The resolver itself is unchanged:
+  bindability and repair evidence stay separate checks.
+- The worker's `check-standard` fence must agree with the controller: otherwise a
+  STANDARD target selected because every overlapping P0 is held or PR-owned would
+  still be rejected by the worker. The selection CLI therefore publishes
+  `eligible_p0_incidents` (`NONE` or comma-separated P0 incident ids), the
+  dispatcher route step validates and forwards it to the ChatGPT/Claude workers,
+  and the workers call `check-standard --eligible-p0-incidents`. `UNVERIFIED`
+  (manual dispatch default or older callers) keeps the old all-open-P0 fence.
+  The worker CLI rejects malformed tokens, unknown P0 ids and any claimed
+  eligible P0 that its own verified labels show as explicitly owner-held;
+  recoverable holds are re-evaluated.
+- `select_target` still chooses one writer maximum. A delivery gate (QA, release
+  authority, protected merge, deployment verification) remains unchanged; this
+  repair only restores productive selection and bounded recovery.
+- Offline checks run with `pytest --noconftest`: the new and updated tests in
+  `test_v17_engineering_autonomous_restoration.py`,
+  `test_v17_engineering_queue_selection_cli.py`,
+  `test_v17_chatgpt_engineering_worker_workflow.py` and
+  `test_v17_standard_queue_automation_hold.py` cover resume with verified failed
+  checks, green/pending/absent/malformed rollups, superseded reruns, StatusContext
+  failures, alternative incident selection, failed-check evidence timestamps,
+  lifecycle evidence validation, worker HOLD-step success/skip/failure paths,
+  exact-head evidence gate race (checks turn green, superseded rerun, head moves,
+  missing-timestamp duplicate checks) and manual-dispatch rejection/acceptance
+  and partial-input rejection in both workers, push-time gate recheck, guarded
+  repair push with moved-remote (before and during push), rejected-lease,
+  unreadable-remote and post-push mismatch/unreadable-result races, route
+  repair-target forwarding/validation and provider restriction, receipt
+  validation, refusals, hold split,
+  eligible-P0 conflicts, PR evidence retry, zero-work recovery, CLI failover
+  output, route failover acceptance/rejection and completed-success
+  stale-heartbeat release. None of this is live acceptance; live provider,
+  GitHub and Render evidence must come from scheduled production runs.
+- Files changed by this repair:
+  `artifacts/wow-engine/v17/amrt_repair_binding.py`,
+  `artifacts/wow-engine/v17/engineering_autonomous_dispatch.py`,
+  `artifacts/wow-engine/v17/engineering_dispatch_queue.py`,
+  `artifacts/wow-engine/v17/engineering_remote_fallback.py`,
+  `.github/workflows/wow-v17-engineering-provider-dispatcher.yml`,
+  `.github/workflows/wow-v17-chatgpt-engineering-worker.yml`,
+  `.github/workflows/wow-v17-claude-engineering-worker.yml`,
+  `artifacts/wow-engine/test_v17_amrt_repair_binding.py`,
+  `artifacts/wow-engine/test_v17_engineering_autonomous_restoration.py`,
+  `artifacts/wow-engine/test_v17_engineering_queue_selection_cli.py`,
+  `artifacts/wow-engine/test_v17_chatgpt_engineering_worker_workflow.py`,
+  `artifacts/wow-engine/test_v17_claude_exact_head_fallback_workflow.py`,
+  `artifacts/wow-engine/test_v17_provider_workflow_identity.py`,
+  `artifacts/wow-engine/test_v17_standard_queue_automation_hold.py`.
