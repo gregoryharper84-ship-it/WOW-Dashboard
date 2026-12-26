@@ -1,0 +1,308 @@
+{
+ "replay_runtime_parent": {
+  "env": {
+   "MKL_NUM_THREADS": null,
+   "OMP_NUM_THREADS": null,
+   "OPENBLAS_CORETYPE": null,
+   "OPENBLAS_NUM_THREADS": "1",
+   "PYTHONHASHSEED": null
+  },
+  "numpy": "2.4.6",
+  "python": "3.11.15",
+  "scikit_learn": "1.9.1",
+  "scipy": "1.17.1",
+  "threadpools": [
+   {
+    "architecture": "SkylakeX",
+    "internal_api": "openblas",
+    "num_threads": 1,
+    "user_api": "blas",
+    "version": "0.3.30"
+   },
+   {
+    "architecture": "SkylakeX",
+    "internal_api": "openblas",
+    "num_threads": 1,
+    "user_api": "blas",
+    "version": "0.3.31.188.0"
+   },
+   {
+    "architecture": null,
+    "internal_api": "openmp",
+    "num_threads": 2,
+    "user_api": "openmp",
+    "version": null
+   }
+  ]
+ },
+ "seconds": 164.3,
+ "v1_certification_dispatch": {
+  "blockers": [
+   "SOURCE_REVIEW_REQUIRED"
+  ],
+  "canonical_replay_status": "REPLAY_REPRODUCED",
+  "replay_status": "PASS",
+  "source_review_status": "FAIL",
+  "status": "CERTIFICATION_EVIDENCE_FAILED"
+ },
+ "v1_default_kernel_in_process": {
+  "artifact_checksum": "c57b95fd02795fc45a8de2240af16d22da4cb93de706a1c90a460b3fe22d1589",
+  "blas_kernel": [],
+  "calibrator_sha256": "9e08358a7b4fecbcc9c85cb41b87e6c3ff92ce987603cec6d7ed9e3718559daa",
+  "child_runtime_identity": null,
+  "dataset_hash": "c5e99b10dbb4b676670feb3af943fa4666349fb396ec5ef344f966ec04239033",
+  "mismatch_codes": [
+   "NCAAB_REPLAY_ARTIFACT_CHECKSUM_MISMATCH",
+   "NCAAB_REPLAY_CALIBRATOR_MISMATCH"
+  ],
+  "numeric_runtime_profile": "IN_PROCESS_UNPINNED",
+  "receipt_sha256": "bd7257cb04d2d37aac2fde492f8afa1b174c3ff07d8bc5d51289ac22dad85c3a",
+  "rows": 28142,
+  "source_hashes": null,
+  "splits": {
+   "calibration_n": 5628,
+   "test_n": 5629,
+   "train_n": 16885
+  },
+  "status": "REPLAY_MISMATCH_HOLD",
+  "test_metrics": {
+   "baseline_brier": 0.23103613629269773,
+   "calibrated_brier": 0.19414882129646888,
+   "ece": 0.03222546115870758,
+   "raw_brier": 0.19414882129646888
+  }
+ },
+ "v1_expected": {
+  "artifact_checksum": "c86e11cf76f07deca94b6e3fe539071487d052b2e4587f2a9ce9547805b07801",
+  "calibrator_sha256": "31845f68c734ab797d00b0b4f4070e5bd04cc0b50c9748b04553f2a092238ad2",
+  "dataset_hash": "c5e99b10dbb4b676670feb3af943fa4666349fb396ec5ef344f966ec04239033"
+ },
+ "v1_pinned_runtime": {
+  "artifact_checksum": "c86e11cf76f07deca94b6e3fe539071487d052b2e4587f2a9ce9547805b07801",
+  "blas_kernel": [
+   "Haswell",
+   "Haswell"
+  ],
+  "calibrator_sha256": "31845f68c734ab797d00b0b4f4070e5bd04cc0b50c9748b04553f2a092238ad2",
+  "child_runtime_identity": {
+   "env": {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_CORETYPE": "Haswell",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": "0"
+   },
+   "numpy": "2.4.6",
+   "python": "3.11.15",
+   "scikit_learn": "1.9.1",
+   "scipy": "1.17.1",
+   "threadpools": [
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.30"
+    },
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.31.188.0"
+    },
+    {
+     "architecture": null,
+     "internal_api": "openmp",
+     "num_threads": 1,
+     "user_api": "openmp",
+     "version": null
+    }
+   ]
+  },
+  "dataset_hash": "c5e99b10dbb4b676670feb3af943fa4666349fb396ec5ef344f966ec04239033",
+  "mismatch_codes": [],
+  "numeric_runtime_profile": "NCAAB_REPLAY_RUNTIME_PY311_OPENBLAS_HASWELL_1T_V1",
+  "receipt_sha256": "657394193bce4c28bf3a48377f37a0e6cd09a2b881511ec61246e163fd18066e",
+  "rows": 28142,
+  "source_hashes": null,
+  "splits": {
+   "calibration_n": 5628,
+   "test_n": 5629,
+   "train_n": 16885
+  },
+  "status": "REPLAY_REPRODUCED",
+  "test_metrics": {
+   "baseline_brier": 0.23103613629269773,
+   "calibrated_brier": 0.19414882129646888,
+   "ece": 0.032225461158707815,
+   "raw_brier": 0.19414882129646888
+  }
+ },
+ "v1_receipts_recorded_in_memory_only": 1,
+ "v1_rows": {
+  "count": 28142,
+  "row_set_sha256": "c94d8e548dd81e07536d99fb82a849a6b909dcc40cdc4f5e6d866fa8e19a7707",
+  "unique_ids": 28142
+ },
+ "v3_certification_dispatch": {
+  "blockers": [
+   "SOURCE_REVIEW_REQUIRED"
+  ],
+  "canonical_replay_status": "SOURCE_PINNED_REPLAY_REPRODUCED",
+  "replay_status": "PASS",
+  "source_review_status": "FAIL",
+  "status": "CERTIFICATION_EVIDENCE_FAILED"
+ },
+ "v3_default_kernel_in_process": {
+  "artifact_checksum": "c7ffb4edf0fdef838f0039bc2d8260421656257caeff31054a36084969e6aac9",
+  "blas_kernel": [
+   "SkylakeX",
+   "SkylakeX"
+  ],
+  "calibrator_sha256": "779f3212f0339e043ce20b90623b88c85c30e47c59e2aeba7664a80d34b14f3e",
+  "child_runtime_identity": {
+   "env": {
+    "MKL_NUM_THREADS": null,
+    "OMP_NUM_THREADS": null,
+    "OPENBLAS_CORETYPE": null,
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": null
+   },
+   "numpy": "2.4.6",
+   "python": "3.11.15",
+   "scikit_learn": "1.9.1",
+   "scipy": "1.17.1",
+   "threadpools": [
+    {
+     "architecture": "SkylakeX",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.30"
+    },
+    {
+     "architecture": "SkylakeX",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.31.188.0"
+    },
+    {
+     "architecture": null,
+     "internal_api": "openmp",
+     "num_threads": 2,
+     "user_api": "openmp",
+     "version": null
+    }
+   ]
+  },
+  "dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323",
+  "mismatch_codes": [
+   "NCAAB_V3_ARTIFACT_CHECKSUM_MISMATCH",
+   "NCAAB_V3_CALIBRATOR_MISMATCH"
+  ],
+  "numeric_runtime_profile": "INJECTED_FOR_TEST",
+  "receipt_sha256": "259d3eafaa61be02847675556a008310ff81b1357e43db2b1b19f09a10b83e6d",
+  "rows": 28142,
+  "source_hashes": {
+   "2022": "c7cbbb2db7a94fce24f1e928ce43a83e56d15be1ed99cb037e39056d70d2f5ca",
+   "2023": "b27ad896915b6748d8cf5d5346116a7348e875a7b7a22c474b7cd3dd20f2a194",
+   "2024": "9cd1dbe1ac541b8201a8042f1335685e7d7b1147eeacd66bafb5343b33a07ffe",
+   "2025": "023df3305f9c99d4844a8b4ee35dae5ec248762ad3cc4ccc0c85e6791ed2cabb",
+   "2026": "91cd43084ee9c5c783ba0ca03c2e0dbe5c314df2c1ce5a683aaa02a414502a96"
+  },
+  "splits": {
+   "calibration_n": 5628,
+   "test_n": 5629,
+   "train_n": 16885
+  },
+  "status": "SOURCE_PINNED_REPLAY_MISMATCH_HOLD",
+  "test_metrics": {
+   "baseline_brier": 0.23103613629269773,
+   "baseline_log_loss": 0.6547267141664782,
+   "calibrated_brier": 0.1879766278448943,
+   "calibrated_log_loss": 0.5502042057403642,
+   "ece": 0.020487267834324637,
+   "raw_brier": 0.1879766278448943,
+   "raw_log_loss": 0.5502042057403642
+  }
+ },
+ "v3_expected": {
+  "artifact_checksum": "a56d3a074165b86fbfa8965921695d718d71f3bb95bbce9d24feba18297beecf",
+  "calibrator_sha256": "c8c329de8ea3981206038ffe36bf5699b5c9a5b612a6e0872094f889c07b9285",
+  "dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323"
+ },
+ "v3_pinned_runtime": {
+  "artifact_checksum": "a56d3a074165b86fbfa8965921695d718d71f3bb95bbce9d24feba18297beecf",
+  "blas_kernel": [
+   "Haswell",
+   "Haswell"
+  ],
+  "calibrator_sha256": "c8c329de8ea3981206038ffe36bf5699b5c9a5b612a6e0872094f889c07b9285",
+  "child_runtime_identity": {
+   "env": {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_CORETYPE": "Haswell",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": "0"
+   },
+   "numpy": "2.4.6",
+   "python": "3.11.15",
+   "scikit_learn": "1.9.1",
+   "scipy": "1.17.1",
+   "threadpools": [
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.30"
+    },
+    {
+     "architecture": "Haswell",
+     "internal_api": "openblas",
+     "num_threads": 1,
+     "user_api": "blas",
+     "version": "0.3.31.188.0"
+    },
+    {
+     "architecture": null,
+     "internal_api": "openmp",
+     "num_threads": 1,
+     "user_api": "openmp",
+     "version": null
+    }
+   ]
+  },
+  "dataset_hash": "85f58f6daa9f7eed599cdbb8fdc489ea1e2bc21f33204f4b8a8b468894b5f323",
+  "mismatch_codes": [],
+  "numeric_runtime_profile": "NCAAB_REPLAY_RUNTIME_PY311_OPENBLAS_HASWELL_1T_V1",
+  "receipt_sha256": "f44f274f9f7e8413290d6ced11c64d12929a442b61f1af3a58b678726c6396bd",
+  "rows": 28142,
+  "source_hashes": {
+   "2022": "c7cbbb2db7a94fce24f1e928ce43a83e56d15be1ed99cb037e39056d70d2f5ca",
+   "2023": "b27ad896915b6748d8cf5d5346116a7348e875a7b7a22c474b7cd3dd20f2a194",
+   "2024": "9cd1dbe1ac541b8201a8042f1335685e7d7b1147eeacd66bafb5343b33a07ffe",
+   "2025": "023df3305f9c99d4844a8b4ee35dae5ec248762ad3cc4ccc0c85e6791ed2cabb",
+   "2026": "91cd43084ee9c5c783ba0ca03c2e0dbe5c314df2c1ce5a683aaa02a414502a96"
+  },
+  "splits": {
+   "calibration_n": 5628,
+   "test_n": 5629,
+   "train_n": 16885
+  },
+  "status": "SOURCE_PINNED_REPLAY_REPRODUCED",
+  "test_metrics": {
+   "baseline_brier": 0.23103613629269773,
+   "baseline_log_loss": 0.6547267141664782,
+   "calibrated_brier": 0.18797662784489758,
+   "calibrated_log_loss": 0.5502042057403721,
+   "ece": 0.020487267834324193,
+   "raw_brier": 0.18797662784489758,
+   "raw_log_loss": 0.5502042057403721
+  }
+ },
+ "v3_receipts_recorded_in_memory_only": 1
+}
