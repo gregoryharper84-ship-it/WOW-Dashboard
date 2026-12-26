@@ -52,32 +52,41 @@ def test_daily_acquisition_repair_installer_is_reversible_and_idempotent():
             install_daily_current_acquisition_repair()
 
 
-def test_rundown_quota_repair_installer_is_reversible_and_idempotent():
+def test_rundown_quota_repair_installer_is_reversible_and_idempotent(monkeypatch):
     from v17 import cross_sport_discovery_feed as feed
-    from v17.sep21_orchestration_integrity_repair import (
-        install_rundown_quota_circuit_repair,
-        uninstall_rundown_quota_circuit_repair,
-    )
+    from v17 import sep21_orchestration_integrity_repair as repair
 
     flag = "_v17_sep21_rundown_quota_circuit_installed"
-    was_installed = bool(getattr(feed, flag, False))
-    if was_installed:
-        assert uninstall_rundown_quota_circuit_repair() is True
+    had_flag = hasattr(feed, flag)
+    old_flag = getattr(feed, flag, None)
+
+    def isolated_factory(*_args, **_kwargs):
+        raise AssertionError("isolated factory must not run")
+
+    # Production observability installs this repair before the quota-aware
+    # outer wrapper, so another test can leave the repair installed underneath
+    # an outer wrapper that the uninstaller must not clobber. Isolate the
+    # installer's own layer here and restore the process state afterward.
+    monkeypatch.setattr(feed, "rundown_board_feed", isolated_factory)
+    monkeypatch.setattr(repair, "_RUNDOWN_REPAIR_ORIGINAL", None)
+    monkeypatch.setattr(repair, "_RUNDOWN_REPAIR_WRAPPER", None)
+    setattr(feed, flag, False)
+
     try:
         original = feed.rundown_board_feed
-        assert install_rundown_quota_circuit_repair() is True
-        assert install_rundown_quota_circuit_repair() is True
+        assert repair.install_rundown_quota_circuit_repair() is True
+        assert repair.install_rundown_quota_circuit_repair() is True
         assert bool(getattr(feed, flag, False)) is True
         assert feed.rundown_board_feed is not original
-        assert uninstall_rundown_quota_circuit_repair() is True
-        assert uninstall_rundown_quota_circuit_repair() is False
+        assert repair.uninstall_rundown_quota_circuit_repair() is True
+        assert repair.uninstall_rundown_quota_circuit_repair() is False
         assert feed.rundown_board_feed is original
         assert bool(getattr(feed, flag, False)) is False
     finally:
-        if bool(getattr(feed, flag, False)):
-            uninstall_rundown_quota_circuit_repair()
-        if was_installed:
-            install_rundown_quota_circuit_repair()
+        if had_flag:
+            setattr(feed, flag, old_flag)
+        elif hasattr(feed, flag):
+            delattr(feed, flag)
 
 
 def test_daily_uninstaller_refuses_to_clobber_an_outer_wrapper():
