@@ -768,8 +768,12 @@ def capture_nba_points_offer(
     environ: Mapping[str, str] = os.environ,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     log: Callable[[str], None] | None = None,
+    event_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    """Visit eligible games within existing shared caps, selecting at most one confirmed offer."""
+    """Visit eligible games within existing shared caps, selecting at most one confirmed offer.
+
+    ``event_ids`` limits the visit to those PropLine events; every rule still applies.
+    """
     out: dict[str, Any] = {"intake": INTAKE_VERSION, "sport": SPORT, "stat_type": STAT_TYPE,
                            "market_key": MARKET_KEY, "can_execute": False, "holds": [], "game_outcomes": []}
     try:
@@ -781,6 +785,8 @@ def capture_nba_points_offer(
         now = clock().astimezone(timezone.utc)
         events, events_receipt = _get_json(EVENTS_URL, {}, key, fetch, clock, "EVENTS")
         upcoming = _upcoming_events(events, now)
+        if event_ids is not None:
+            upcoming = [event for event in upcoming if event[1] in event_ids]
         out["upcoming_events"] = len(upcoming)
         if not upcoming:
             raise _Hold("NO_UPCOMING_NBA_EVENT")

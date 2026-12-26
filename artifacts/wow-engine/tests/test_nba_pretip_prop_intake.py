@@ -13,6 +13,9 @@ import v17.daily_snapshot_runtime as daily
 import v17.nba_pretip_prop_intake as pretip
 import v17.nba_propline_lineup_loader as loader
 import v17.nba_propline_lineup_probe as probe
+import v17.nba_propline_points_offer_intake as points
+import v17.nba_propline_pra_offer_intake as pra
+from v17 import memory_admission
 from v17.interactive_runtime_optimizations import clear_interactive_runtime_caches
 
 TIP = datetime(2026, 12, 26, 20, 30, tzinfo=timezone.utc)
@@ -30,12 +33,16 @@ def _fresh_state():
 class _World:
     def __init__(self, *, tips=(("1", TIP),), confirmed=(), remaining="900", key="k"):
         self.now, self.tips, self.confirmed = TIP - timedelta(hours=5), tips, set(confirmed)
-        self.remaining, self.calls, self.runs, self.status = remaining, [], 0, 200
+        self.remaining, self.calls, self.ran, self.status = remaining, [], [], 200
         self.checker = pretip.PretipIntake(run_intakes=self._run, fetch=self._fetch,
                                            environ={probe.KEY_ENV: key}, clock=lambda: self.now)
 
-    def _run(self):
-        self.runs += 1
+    def _run(self, event_id):
+        self.ran.append(event_id)
+
+    @property
+    def runs(self):
+        return len(self.ran)
 
     def _fetch(self, url, _timeout):
         kind = urlsplit(url).path.rsplit("/", 1)[-1]
@@ -66,10 +73,10 @@ def test_expected_lineup_never_runs_the_intakes():
     assert world.runs == 0
 
 
-def test_confirmed_lineup_runs_the_intakes_with_a_cap_per_tip():
+def test_confirmed_lineup_runs_the_intakes_with_a_cap_per_game():
     world = _World(confirmed={"1"})
     assert [world.at(m) for m in (44, 40, 36, 32)] == ["INTAKES_RUN"] * 3 + ["NO_GAME_IN_WINDOW"]
-    assert world.runs == pretip.MAX_RUNS_PER_TIP
+    assert world.runs == pretip.MAX_RUNS_PER_EVENT
 
 
 @pytest.mark.parametrize("minutes", [20, 5, 0, -10])
@@ -81,6 +88,58 @@ def test_cutoff_is_never_crossed(minutes):
 def test_only_the_game_in_the_window_counts_as_confirmed():
     world = _World(tips=(("1", TIP), ("2", TIP + timedelta(hours=2))), confirmed={"2"})
     assert world.at(30) == "LINEUPS_NOT_CONFIRMED" and world.runs == 0
+
+
+def test_overlapping_games_each_get_their_own_runs():
+    # Codex review of 794056df: a shared counter let the first game use up the second game's runs.
+    tips = tuple((str(n), TIP + timedelta(minutes=5 * (n - 1))) for n in range(1, 5))
+    world = _World(tips=tips, confirmed={"1", "2", "3", "4"})
+    for minutes in (29, 28, 27, 26):
+        assert world.at(minutes) == "INTAKES_RUN"
+    assert {e: world.ran.count(e) for e in "1234"} == {"1": 3, "2": 3, "3": 3, "4": 3}
+    assert world.ran[:3] == ["1", "2", "3"] and world.ran[3] == "4"
+
+
+def test_busy_heavy_slot_defers_without_using_a_run(monkeypatch):
+    monkeypatch.setattr(pretip, "PERMIT_WAIT_SECONDS", 0.0)
+    world = _World(confirmed={"1"})
+    permit = memory_admission.acquire_heavy_job("TEST", wait_seconds=1)
+    try:
+        assert [world.at(m) for m in (44, 40, 36)] == ["HEAVY_JOB_BUSY"] * 3 and world.runs == 0
+    finally:
+        permit.release()
+    assert world.at(32) == "INTAKES_RUN" and world.ran == ["1"]
+
+
+def test_permit_is_held_during_the_run_and_released_after_a_failure():
+    world, held = _World(confirmed={"1"}), []
+
+    def run(_event):
+        with pytest.raises(memory_admission.HeavyJobDeferred):
+            memory_admission.acquire_heavy_job("OTHER", wait_seconds=0)
+        held.append(True)
+        raise RuntimeError("boom")
+
+    world.checker._run_intakes = run
+    assert world.at(30) == "CHECK_ERROR_RuntimeError" and held == [True]
+    memory_admission.acquire_heavy_job("AFTER", wait_seconds=0).release()
+
+
+@pytest.mark.parametrize("module,name", [(points, "capture_nba_points_offer"), (pra, "capture_nba_pra_offer")])
+def test_event_filter_limits_the_real_intakes_to_that_game(module, name):
+    now = TIP - timedelta(minutes=30)
+    events = [{"id": i, "commence_time": TIP.isoformat()} for i in ("1", "2")]
+
+    def fetch(url, _timeout):
+        body = events if urlsplit(url).path.endswith("/events") else {"games": []}
+        return 200, {}, json.dumps(body).encode()
+
+    kwargs = {"fetch": fetch, "environ": {probe.KEY_ENV: "k"}, "clock": lambda: now, "log": lambda _s: None}
+    capture = getattr(module, name)
+    only = capture(object(), event_ids=frozenset({"2"}), **kwargs)
+    assert [g["propline_event_id"] for g in only["game_outcomes"]] == ["2"]
+    assert capture(object(), event_ids=frozenset(), **kwargs)["status"] == "NO_UPCOMING_NBA_EVENT"
+    assert len(capture(object(), **kwargs)["game_outcomes"]) == 2
 
 
 def test_quota_floor_and_missing_key_stop_before_the_lineup_call():
@@ -104,7 +163,7 @@ def test_provider_failure_is_typed_and_retried():
 
 def test_intake_exception_never_escapes():
     world = _World(confirmed={"1"})
-    world.checker._run_intakes = lambda: 1 / 0
+    world.checker._run_intakes = lambda _event: 1 / 0
     assert world.at(30) == "CHECK_ERROR_ZeroDivisionError"
 
 
@@ -117,8 +176,8 @@ def test_install_needs_a_key_runs_both_daily_intakes_and_is_idempotent(monkeypat
     monkeypatch.setenv(pretip.DISABLE_ENV, "0")
     assert pretip.install_nba_pretip_prop_intake(app, db_client_fn=object, market_api="M") is False
     monkeypatch.delenv(pretip.DISABLE_ENV)
-    monkeypatch.setattr(daily, "_run_nba_points_offer_intake", lambda db, api: seen.append(("POINTS", db, api)))
-    monkeypatch.setattr(daily, "_run_nba_pra_offer_intake", lambda db, api: seen.append(("PRA", db, api)))
+    monkeypatch.setattr(daily, "_run_nba_points_offer_intake", lambda db, api, event_ids: seen.append(("POINTS", db, api, event_ids)))
+    monkeypatch.setattr(daily, "_run_nba_pra_offer_intake", lambda db, api, event_ids: seen.append(("PRA", db, api, event_ids)))
     captured = {}
 
     async def fake_loop(checker):
@@ -133,8 +192,8 @@ def test_install_needs_a_key_runs_both_daily_intakes_and_is_idempotent(monkeypat
         await app.state.wow_nba_pretip_prop_intake_task
 
     asyncio.run(start())
-    captured["checker"]._run_intakes()
-    assert seen == [("POINTS", "DB", "M"), ("PRA", "DB", "M")]
+    captured["checker"]._run_intakes("7")
+    assert seen == [("POINTS", "DB", "M", frozenset({"7"})), ("PRA", "DB", "M", frozenset({"7"}))]
 
 
 # --- far games share one lineup response ------------------------------------
