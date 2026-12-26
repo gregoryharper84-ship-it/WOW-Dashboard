@@ -63,6 +63,10 @@ BASKETBALL_POINTS_REBOUNDS = "POINTS_REBOUNDS"
 BASKETBALL_POINTS_ASSISTS = "POINTS_ASSISTS"
 BASKETBALL_REBOUNDS_ASSISTS = "REBOUNDS_ASSISTS"
 NFL_TARGETS = "TARGETS"
+NHL_BLOCKED_SHOTS = "BLOCKED_SHOTS"
+SOCCER_CLEARANCES = "CLEARANCES"
+SOCCER_TACKLES = "TACKLES"
+SOCCER_INTERCEPTIONS = "INTERCEPTIONS"
 NFL_PASSING_YARDS = "PASSING_YARDS"
 NFL_RUSHING_YARDS = "RUSHING_YARDS"
 NFL_RECEIVING_YARDS = "RECEIVING_YARDS"
@@ -372,6 +376,34 @@ DECLARED_PROP_LANES: dict[tuple[str, str], PropCapability] = {
         notes="Exact NFL targets route; a receptions model never certifies targets.",
     ),
 
+    # Defensive counting lanes for hockey and soccer. Each is a distinct exact
+    # stat. NHL blocked shots is not an NBA block; soccer clearances, tackles
+    # and interceptions are separate models and none substitutes for another.
+    ("NHL", NHL_BLOCKED_SHOTS): _build_required(
+        "NHL",
+        NHL_BLOCKED_SHOTS,
+        blocker="NHL_BLOCKED_SHOTS_BUILD_REQUIRED",
+        notes="Exact NHL player blocked-shots route; never substitute shots on goal or goals.",
+    ),
+    ("SOCCER", SOCCER_CLEARANCES): _build_required(
+        "SOCCER",
+        SOCCER_CLEARANCES,
+        blocker="SOCCER_CLEARANCES_BUILD_REQUIRED",
+        notes="Exact soccer clearances route; a tackles model never certifies clearances.",
+    ),
+    ("SOCCER", SOCCER_TACKLES): _build_required(
+        "SOCCER",
+        SOCCER_TACKLES,
+        blocker="SOCCER_TACKLES_BUILD_REQUIRED",
+        notes="Exact soccer tackles route; interceptions are a separate lane.",
+    ),
+    ("SOCCER", SOCCER_INTERCEPTIONS): _build_required(
+        "SOCCER",
+        SOCCER_INTERCEPTIONS,
+        blocker="SOCCER_INTERCEPTIONS_BUILD_REQUIRED",
+        notes="Exact soccer interceptions route; a tackles model never certifies interceptions.",
+    ),
+
     # Fitted research candidates: explicit, nonpublishable until exact-route lifecycle graduation.
     ("NFL", FANTASY_SCORE): _fantasy_candidate("NFL", FANTASY_SCORE, NFL_FANTASY_SCORE_EXPERT, source="services/nfl_dfs_fitted_simulator.py"),
     ("NBA", FANTASY_SCORE): _fantasy_candidate("NBA", FANTASY_SCORE, NBA_FANTASY_SCORE_EXPERT, source="services/fantasy_score_fitted_candidates.py"),
@@ -675,7 +707,8 @@ __all__ = [
     "MLB_PITCHER_STRIKEOUTS", "MLB_PLATE_APPEARANCES", "MLB_PLATE_APPEARANCES_EXPERT",
     "MLB_PITCH_COMPOSITION_EXPERT", "MLB_STRIKES_THROWN", "MLB_STRIKEOUT_EXPERT", "MLB_TOTAL_PITCHES",
     "NBA_FANTASY_SCORE_EXPERT", "NBA_FIRST_HALF", "NBA_FIRST_QUARTER", "NBA_PLAYER_PROP_EXPERT", "NFL_ANYTIME_TD", "NFL_FANTASY_SCORE_EXPERT", "NFL_PASSING_YARDS",
-    "NFL_PLAYER_PROP_EXPERT", "NFL_RECEIVING_YARDS", "NFL_RUSHING_YARDS", "NFL_TARGETS", "NOT_DECLARED",
+    "NFL_PLAYER_PROP_EXPERT", "NFL_RECEIVING_YARDS", "NFL_RUSHING_YARDS", "NFL_TARGETS",
+    "NHL_BLOCKED_SHOTS", "NOT_DECLARED", "SOCCER_CLEARANCES", "SOCCER_INTERCEPTIONS", "SOCCER_TACKLES",
     "PUBLICATION_ALLOWED_LANES", "STAT_ALIASES", "SUPPORTED_HOLD_ONLY", "TEST_ONLY",
     "WNBA_ASSISTS", "WNBA_COMPOSITE_PROP_EXPERT", "WNBA_FANTASY_SCORE_EXPERT", "WNBA_PLAYER_PROP_EXPERT",
     "WNBA_POINTS", "WNBA_REBOUNDS", "WNBA_THREES_MADE", "PropCapability", "declared_prop_lane_manifest",
