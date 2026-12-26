@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 import csv
 import io
@@ -73,20 +74,22 @@ def _bool(value: Any) -> bool:
     return str(value or "").strip().lower() in {"true", "t", "1", "yes"}
 
 
+_EASTERN = ZoneInfo("America/New_York")
+
+
 def _event_time(row: dict[str, Any]) -> datetime:
+    if "time_valid" in row and str(row.get("time_valid") or "").strip() != "" and not _bool(row.get("time_valid")):
+        raise NCAABCandidateUnavailable("NCAAB_EVENT_TIME_INVALID", str(row.get("game_id") or ""))
     text = str(row.get("game_date_time") or "").strip().replace("Z", "+00:00")
     if text:
         try:
             parsed = datetime.fromisoformat(text)
             if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
+                parsed = parsed.replace(tzinfo=_EASTERN)
             return parsed.astimezone(timezone.utc)
         except ValueError:
-            pass
-    date_text = str(row.get("game_date") or "").strip()
-    if not date_text:
-        raise NCAABCandidateUnavailable("NCAAB_EVENT_DATE_MISSING", str(row.get("game_id") or ""))
-    return datetime.fromisoformat(f"{date_text}T12:00:00+00:00")
+            raise NCAABCandidateUnavailable("NCAAB_EVENT_TIME_UNPARSEABLE", str(row.get("game_id") or ""))
+    raise NCAABCandidateUnavailable("NCAAB_EVENT_TIME_MISSING", str(row.get("game_id") or ""))
 
 
 def fetch_games(*, seasons: tuple[int, ...] = SEASONS) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
