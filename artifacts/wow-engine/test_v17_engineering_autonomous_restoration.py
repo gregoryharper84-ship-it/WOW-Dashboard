@@ -105,11 +105,39 @@ def run(number: int = 900, *, incident: str | int = 1988,
     }
 
 
-def pr(number: int, *, incident: int | None = 1988, draft: bool = False) -> dict:
-    return {
-        "number": number, "state": "open", "draft": draft,
+DEFAULT_FAILED_CHECK = {
+    "__typename": "CheckRun",
+    "name": "WOW required-three regression",
+    "workflowName": "verify",
+    "status": "completed",
+    "conclusion": "failure",
+}
+_UNSET = object()
+
+
+def pr(number: int, *, incident: int | None = 1988, draft: bool = False,
+       author: str = "wow-engineering[bot]",
+       files: tuple[str, ...] | None = ("artifacts/wow-engine/test_v17_fixture.py",),
+       changed: int | None = None, updated: datetime | None = None,
+       sha: str = HEAD_A, branch: str | None = None, base: str = "main",
+       cross: bool = False, checks: object = _UNSET) -> dict:
+    paths = list(files) if files is not None else None
+    row = {
+        "number": number, "state": "open", "isDraft": draft,
+        "isCrossRepository": cross,
         "body": f"Repair\n\nIncident: `{incident}`\n" if incident else "Unrelated change",
+        "headRefName": branch or f"wow/fix-{incident or number}",
+        "headRefOid": sha, "baseRefName": base,
+        "author": {"login": author},
+        "changedFiles": len(paths) if changed is None and paths is not None else changed,
+        "files": [{"path": path} for path in paths] if paths is not None else None,
+        "updatedAt": iso(updated or (NOW - timedelta(minutes=60))),
     }
+    if checks is _UNSET:
+        checks = (DEFAULT_FAILED_CHECK,)
+    if checks is not None:
+        row["statusCheckRollup"] = list(checks)
+    return row
 
 
 def providers(**overrides) -> dict:
@@ -212,7 +240,8 @@ def test_standard_rapid_filtering_and_open_p0_conflicts():
         entry(1087, severity="P1", rank=10, lease=None, keys=("PROP_LIFECYCLE", "ALL_SPORTS_PROPS")),
         entry(1309, severity="P1", rank=7, lease=None, keys=("NBA_PROPS",)),
     )
-    # P0 held, but its open conflict keys still block overlapping STANDARD work.
+    # The only P0 is held, so it owns no conflict keys: overlapping STANDARD
+    # work is eligible and the higher-priority STANDARD incident is selected.
     result = mod.select_target(
         doc,
         [issue(1021, labels=("needs-owner",)), issue(1087), issue(1309)],
@@ -223,11 +252,39 @@ def test_standard_rapid_filtering_and_open_p0_conflicts():
     assert result["selected"]["incident_id"] == "1309"
     assert result["selected"]["lease_group"] == "GLOBAL"
     assert result["selected"]["reason"] == "ELIGIBLE_STANDARD"
+    assert result["queue"]["eligible_p0_incidents"] == []
     blocked = {row["incident_id"]: row["reasons"] for row in result["blocked"]}
     assert "AUTOMATION_HOLD_LABEL:needs-owner" in blocked["1021"]
+    assert blocked["1087"] == ["DEFERRED_BEHIND_SELECTED:1309"]
+    assert "1309" not in blocked
+
+    # An eligible P0 owns its conflict keys: overlapping STANDARD work is held
+    # behind it while independent STANDARD work stays selectable.
+    doc_block = manifest(
+        entry(1988, rank=1, keys=("NBA_PROPS", "ALL_SPORTS_PROPS")),
+        entry(1087, severity="P1", rank=10, lease=None, keys=("ALL_SPORTS_PROPS",)),
+        entry(1309, severity="P1", rank=7, lease=None, keys=("IPO",)),
+    )
+    with_p0 = mod.select_target(
+        doc_block, [issue(1988), issue(1087), issue(1309)], [], [], now=NOW,
+    )
+    assert with_p0["state"] == "TARGET_SELECTED"
+    assert with_p0["selected"]["incident_id"] == "1988"
+    assert with_p0["queue"]["eligible_p0_incidents"] == ["1988"]
+    blocked = {row["incident_id"]: row["reasons"] for row in with_p0["blocked"]}
     assert any(reason.startswith("OPEN_P0_CONFLICT_KEYS:") and "ALL_SPORTS_PROPS" in reason
                for reason in blocked["1087"])
-    assert "1309" not in blocked
+    assert blocked["1309"] == ["DEFERRED_BEHIND_SELECTED:1988"]
+
+    # A blocked P0 (owner hold) does not fence independent overlapping STANDARD.
+    independent = mod.select_target(
+        doc_block, [issue(1988, labels=("needs-owner",)), issue(1087)], [], [], now=NOW,
+    )
+    assert independent["state"] == "TARGET_SELECTED"
+    assert independent["selected"]["incident_id"] == "1087"
+    assert independent["selected"]["reason"] == "ELIGIBLE_STANDARD"
+    assert independent["blocked"][0]["incident_id"] == "1988"
+    assert independent["blocked"][0]["reasons"] == ["AUTOMATION_HOLD_LABEL:needs-owner"]
 
     # An eligible P0 always preempts an eligible STANDARD incident.
     doc_p0 = manifest(
@@ -244,17 +301,271 @@ def test_standard_rapid_filtering_and_open_p0_conflicts():
 
 def test_existing_open_pr_owns_incident_but_loose_mentions_do_not():
     doc = manifest(entry(1988, keys=("NBA_PROPS",)))
-    for draft in (False, True):
-        result = mod.select_target(doc, [issue(1988)], [pr(3300, incident=1988, draft=draft)],
-                                   [], now=NOW)
-        assert result["state"] == "BLOCKED_QUEUE"
-        assert result["blocked"][0]["reasons"] == ["EXISTING_PR:3300"]
+    # One bindable Engineering App PR is resumed through the same writer.
+    resumed = mod.select_target(doc, [issue(1988)], [pr(3300, incident=1988)], [], now=NOW)
+    assert resumed["state"] == "TARGET_SELECTED"
+    selected = resumed["selected"]
+    assert selected["reason"] == "RESUME_EXISTING_PR"
+    assert selected["resume_existing_pr"] is True
+    assert selected["repair_pr"] == 3300
+    assert selected["repair_head_sha"] == HEAD_A
+    assert selected["repair_branch"] == "wow/fix-1988"
+    assert selected["repair_target"] == {
+        "state": "SELECTED", "pr_number": 3300, "head_sha": HEAD_A,
+        "branch": "wow/fix-1988",
+    }
+    assert selected["repair_evidence"] == ["WOW required-three regression"]
+    route = mod.route_provider(resumed, providers())
+    assert route["resume_existing_pr"] is True and route["repair_pr"] == 3300
+    assert route["repair_head_sha"] == HEAD_A
+    lifecycle = mod.reduce_lifecycle({"selection": resumed, "admission": None}, now=NOW)
+    assert lifecycle["blockers"] == ["MISSING_STAGE_EVIDENCE:ADMISSION"]
+
+    # Draft, owner-authored, fork, newer-base or protected-path PRs are refused
+    # with typed reasons: never adopted and never duplicated.
+    cases = (
+        (pr(3300, incident=1988, draft=True), "PR_DRAFT"),
+        (pr(3300, incident=1988, author="owner"), "PR_NOT_ENGINEERING_APP"),
+        (pr(3300, incident=1988, cross=True), "PR_FORK"),
+        (pr(3300, incident=1988, base="develop"), "PR_BASE_NOT_MAIN"),
+        (pr(3300, incident=1988, files=(".github/workflows/example.yml",)),
+         "PR_PROTECTED_PATH:.github/workflows/example.yml"),
+        (pr(3300, incident=1988, files=None), "PR_FILES_UNVERIFIED"),
+        (pr(3300, incident=1988, changed=2), "PR_FILES_INCOMPLETE"),
+    )
+    for candidate, refusal in cases:
+        result = mod.select_target(doc, [issue(1988)], [candidate], [], now=NOW)
+        assert result["state"] == "BLOCKED_QUEUE", (refusal, result)
+        assert result["blocked"][0]["reasons"] == [
+            "EXISTING_PR:3300", "EXISTING_PR_NOT_RESUMABLE:" + refusal,
+        ], refusal
+
+    # Two bindable PRs stay ambiguous: never pick one arbitrarily.
+    ambiguous = mod.select_target(
+        doc, [issue(1988)],
+        [pr(3300, incident=1988), pr(3301, incident=1988)], [], now=NOW,
+    )
+    assert ambiguous["state"] == "BLOCKED_QUEUE"
+    assert ambiguous["blocked"][0]["reasons"] == [
+        "EXISTING_PR:3300+3301", "EXISTING_PR_AMBIGUOUS:3300+3301",
+    ]
+
     unrelated = mod.select_target(
         doc, [issue(1988)],
         [{"number": 3301, "state": "open", "body": "See #1988 for context."}],
         [], now=NOW,
     )
     assert unrelated["state"] == "TARGET_SELECTED"
+
+
+def test_existing_pr_resume_requires_verified_failed_check_evidence():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    passing = {
+        "__typename": "CheckRun", "name": "WOW Independent QA exact-head",
+        "status": "completed", "conclusion": "success",
+    }
+    pending = {
+        "__typename": "CheckRun", "name": "WOW required-three regression",
+        "status": "in_progress", "conclusion": None,
+    }
+    old_failed = {
+        "__typename": "CheckRun", "name": "WOW required-three regression",
+        "workflowName": "verify", "status": "completed", "conclusion": "failure",
+        "completedAt": iso(NOW - timedelta(minutes=10)),
+    }
+    queued_untimed = {
+        "__typename": "CheckRun", "name": "WOW required-three regression",
+        "workflowName": "verify", "status": "queued", "conclusion": None,
+    }
+    queued_timed = {**queued_untimed, "startedAt": iso(NOW - timedelta(minutes=5))}
+    cases = (
+        ((), "NO_REPAIR_EVIDENCE"),
+        ((passing,), "NO_REPAIR_EVIDENCE"),
+        ((pending,), "NO_REPAIR_EVIDENCE"),
+        ((old_failed, queued_timed), "NO_REPAIR_EVIDENCE"),
+        ((old_failed, queued_untimed), "REPAIR_EVIDENCE_UNVERIFIED"),
+        (None, "REPAIR_EVIDENCE_UNVERIFIED"),
+        (("malformed",), "REPAIR_EVIDENCE_UNVERIFIED"),
+        (({"status": "completed", "conclusion": "failure"},),
+         "REPAIR_EVIDENCE_UNVERIFIED"),
+        (({"name": "x", "conclusion": "failure", "workflowName": 7},),
+         "REPAIR_EVIDENCE_UNVERIFIED"),
+        (({"name": "x", "status": "weird", "conclusion": "failure"},),
+         "REPAIR_EVIDENCE_UNVERIFIED"),
+        (({"name": "x", "status": "in_progress", "conclusion": "failure"},),
+         "REPAIR_EVIDENCE_UNVERIFIED"),
+        (({"name": "x", "conclusion": "failure", "completedAt": "bad-time"},),
+         "REPAIR_EVIDENCE_UNVERIFIED"),
+    )
+    for checks, suffix in cases:
+        result = mod.select_target(
+            doc, [issue(1988)], [pr(3300, incident=1988, checks=checks)], [], now=NOW,
+        )
+        assert result["state"] == "BLOCKED_QUEUE", (checks, result)
+        assert result["selected"] is None
+        assert result["blocked"][0]["reasons"] == [
+            "EXISTING_PR:3300", "EXISTING_PR_" + suffix,
+        ], checks
+
+
+def test_failed_check_evidence_resumes_pr_and_superseded_failures_do_not():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    failed = {
+        "__typename": "CheckRun", "name": "WOW Independent QA exact-head",
+        "status": "completed", "conclusion": "FAILURE",
+        "completedAt": iso(NOW - timedelta(minutes=10)),
+    }
+    resumed = mod.select_target(
+        doc, [issue(1988)], [pr(3300, incident=1988, checks=(failed,))], [], now=NOW,
+    )
+    assert resumed["state"] == "TARGET_SELECTED"
+    selected = resumed["selected"]
+    assert selected["reason"] == "RESUME_EXISTING_PR"
+    assert selected["repair_evidence"] == ["WOW Independent QA exact-head"]
+    assert selected["repair_target"] == {
+        "state": "SELECTED", "pr_number": 3300, "head_sha": HEAD_A,
+        "branch": "wow/fix-1988",
+    }
+    lifecycle = mod.reduce_lifecycle({"selection": resumed, "admission": None}, now=NOW)
+    assert lifecycle["blockers"] == ["MISSING_STAGE_EVIDENCE:ADMISSION"]
+
+    status_context = {
+        "__typename": "StatusContext", "context": "ci/build", "state": "FAILURE",
+    }
+    context_result = mod.select_target(
+        doc, [issue(1988)],
+        [pr(3300, incident=1988, checks=(status_context,))], [], now=NOW,
+    )
+    assert context_result["state"] == "TARGET_SELECTED"
+    assert context_result["selected"]["repair_evidence"] == ["ci/build"]
+
+    old_failure = {
+        "__typename": "CheckRun", "name": "WOW required-three regression",
+        "workflowName": "verify", "status": "completed", "conclusion": "FAILURE",
+        "completedAt": iso(NOW - timedelta(minutes=20)),
+    }
+    new_success = {
+        "__typename": "CheckRun", "name": "WOW required-three regression",
+        "workflowName": "verify", "status": "completed", "conclusion": "SUCCESS",
+        "completedAt": iso(NOW - timedelta(minutes=10)),
+    }
+    superseded = mod.select_target(
+        doc, [issue(1988)],
+        [pr(3300, incident=1988, checks=(old_failure, new_success))], [], now=NOW,
+    )
+    assert superseded["state"] == "BLOCKED_QUEUE"
+    assert superseded["blocked"][0]["reasons"] == [
+        "EXISTING_PR:3300", "EXISTING_PR_NO_REPAIR_EVIDENCE",
+    ]
+    new_failure = {**old_failure, "completedAt": iso(NOW - timedelta(minutes=5))}
+    rerun_failed = mod.select_target(
+        doc, [issue(1988)],
+        [pr(3300, incident=1988, checks=(new_success, new_failure))], [], now=NOW,
+    )
+    assert rerun_failed["state"] == "TARGET_SELECTED"
+    assert rerun_failed["selected"]["repair_evidence"] == [
+        "WOW required-three regression",
+    ]
+
+
+def test_pr_without_repair_evidence_does_not_block_independent_work():
+    doc = manifest(
+        entry(1988, rank=1, keys=("NBA_PROPS",)),
+        entry(1021, rank=2, stream="AUTONOMY_RESTORE",
+              lease="P0_ENGINEERING_AUTONOMY", keys=("ENGINEERING_AUTONOMY",)),
+    )
+    passing = {
+        "__typename": "CheckRun", "name": "WOW Independent QA exact-head",
+        "status": "completed", "conclusion": "success",
+    }
+    result = mod.select_target(
+        doc, [issue(1988), issue(1021)],
+        [pr(3300, incident=1988, checks=(passing,))], [], now=NOW,
+    )
+    assert result["state"] == "TARGET_SELECTED"
+    assert result["selected"]["incident_id"] == "1021"
+    assert result["selected"]["resume_existing_pr"] is False
+    blocked = {row["incident_id"]: row for row in result["blocked"]}
+    assert blocked["1988"]["reasons"] == [
+        "EXISTING_PR:3300", "EXISTING_PR_NO_REPAIR_EVIDENCE",
+    ]
+
+
+def test_failed_check_after_prior_success_is_new_evidence():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    old_issue = issue(1988, updated=NOW - timedelta(minutes=60))
+    success = run(
+        960, conclusion="success", updated=NOW - timedelta(minutes=20),
+        created=NOW - timedelta(minutes=30),
+    )
+    check = {
+        "__typename": "CheckRun", "name": "WOW Independent QA exact-head",
+        "status": "completed", "conclusion": "failure",
+        "completedAt": iso(NOW - timedelta(minutes=5)),
+    }
+    fresh_pr = pr(
+        3300, incident=1988, updated=NOW - timedelta(minutes=30), checks=(check,),
+    )
+    result = mod.select_target(doc, [old_issue], [fresh_pr], [success], now=NOW)
+    assert result["state"] == "TARGET_SELECTED"
+    selected = result["selected"]
+    assert selected["reason"] == "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT"
+    assert selected["resume_existing_pr"] is True
+    assert selected["repair_pr"] == 3300
+    assert selected["repair_evidence"] == ["WOW Independent QA exact-head"]
+    assert selected["diagnosis"]["classification"] == "NEW_EVIDENCE_AFTER_SUCCESS"
+    assert selected["diagnosis"]["new_evidence"] is True
+    assert selected["retry_count"] == 1
+
+    stale_check = {**check, "completedAt": iso(NOW - timedelta(minutes=25))}
+    stale_pr = pr(
+        3300, incident=1988, updated=NOW - timedelta(minutes=30),
+        checks=(stale_check,),
+    )
+    stale = mod.select_target(doc, [old_issue], [stale_pr], [success], now=NOW)
+    assert stale["state"] == "BLOCKED_QUEUE"
+    assert stale["blocked"][0]["reasons"] == ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"]
+
+
+def test_lifecycle_rejects_resume_selection_without_repair_evidence():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    selection = mod.select_target(
+        doc, [issue(1988)], [pr(3300, incident=1988)], [], now=NOW,
+    )
+    assert selection["state"] == "TARGET_SELECTED"
+    for value in (None, [], [""], "failed"):
+        broken = json.loads(json.dumps(selection))
+        broken["selected"]["repair_evidence"] = value
+        result = mod.reduce_lifecycle(
+            {"selection": broken, "admission": None}, now=NOW,
+        )
+        assert result["status"] == "REJECTED", value
+        assert result["stage"] == "INCIDENT_SELECTION"
+        assert result["blockers"] == ["SELECTION_REPAIR_EVIDENCE_INVALID"]
+
+
+@pytest.mark.parametrize("label", ["blocked", "no-autobuild", "no-auto-build"])
+def test_recoverable_automation_holds_are_reevaluated_each_cycle(label):
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    result = mod.select_target(doc, [issue(1988, labels=(label,))], [], [], now=NOW)
+    assert result["state"] == "TARGET_SELECTED"
+    assert result["selected"]["incident_id"] == "1988"
+    assert result["selected"]["recoverable_holds_reevaluated"] == [label]
+
+
+@pytest.mark.parametrize("label", ["needs-owner", "security-hold", "do-not-automate",
+                                   "duplicate", "wontfix"])
+def test_explicit_owner_holds_always_block_selection(label):
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    result = mod.select_target(doc, [issue(1988, labels=(label,))], [], [], now=NOW)
+    assert result["state"] == "BLOCKED_QUEUE"
+    assert result["blocked"][0]["reasons"] == ["AUTOMATION_HOLD_LABEL:" + label]
+    assert result["blocked"][0]["recoverable_holds_reevaluated"] == []
+    unverified = mod.select_target(
+        doc, [{"number": 1988, "title": "incident", "body": "", "state": "open",
+               "updatedAt": iso(NOW - timedelta(minutes=5))}], [], [], now=NOW,
+    )
+    assert unverified["blocked"][0]["reasons"] == ["AUTOMATION_HOLD_LABEL:labels-unverified"]
 
 
 def test_active_writer_blocks_dispatch_and_duplicate_writer_is_rejected():
@@ -319,12 +630,19 @@ def test_reuses_diagnostic_receipt_until_new_issue_evidence():
     )
     assert unchanged["state"] == "BLOCKED_QUEUE"
     assert unchanged["blocked"][0]["reasons"] == ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"]
-    success_unchanged = mod.select_target(
-        doc, [issue(1988, updated=NOW - timedelta(minutes=60))], [],
+    assert unchanged["blocked"][0]["attempts"]["diagnosis"]["classification"] == (
+        "FAILED_ATTEMPT_AWAITING_NEW_EVIDENCE")
+
+    # A successful attempt that delivered an open PR reuses its receipt.
+    delivered = mod.select_target(
+        doc, [issue(1988, updated=NOW - timedelta(minutes=60))],
+        [pr(3300, incident=1988, updated=NOW - timedelta(minutes=30))],
         [run(902, conclusion="success", updated=NOW - timedelta(minutes=20))], now=NOW,
     )
-    assert success_unchanged["state"] == "BLOCKED_QUEUE"
-    assert success_unchanged["blocked"][0]["reasons"] == ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"]
+    assert delivered["state"] == "BLOCKED_QUEUE"
+    assert delivered["blocked"][0]["reasons"] == ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"]
+    assert delivered["blocked"][0]["attempts"]["diagnosis"]["classification"] == (
+        "DELIVERED_ATTEMPT_AWAITING_DELIVERY_EVIDENCE")
 
     new_evidence = mod.select_target(
         doc, [issue(1988, updated=NOW - timedelta(minutes=5))], [], [failed], now=NOW,
@@ -332,6 +650,64 @@ def test_reuses_diagnostic_receipt_until_new_issue_evidence():
     assert new_evidence["state"] == "TARGET_SELECTED"
     assert new_evidence["selected"]["reason"] == "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT"
     assert new_evidence["selected"]["retry_count"] == 1
+    assert new_evidence["selected"]["recovery"]["classification"] == "FAILED_ATTEMPT"
+    assert new_evidence["selected"]["diagnosis"]["classification"] == "FAILED_ATTEMPT_NEW_EVIDENCE"
+
+
+def test_failed_attempt_retries_on_new_pr_evidence_and_resumes_that_pr():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    failed = run(905, conclusion="failure", updated=NOW - timedelta(minutes=20))
+    old_issue = issue(1988, updated=NOW - timedelta(minutes=60))
+    stale_pr = pr(3300, incident=1988, updated=NOW - timedelta(minutes=30))
+    stale = mod.select_target(doc, [old_issue], [stale_pr], [failed], now=NOW)
+    assert stale["state"] == "BLOCKED_QUEUE"
+    assert stale["blocked"][0]["reasons"] == ["PRIOR_ATTEMPT_NO_NEW_EVIDENCE"]
+
+    fresh_pr = pr(3300, incident=1988, updated=NOW - timedelta(minutes=5))
+    fresh = mod.select_target(doc, [old_issue], [fresh_pr], [failed], now=NOW)
+    assert fresh["state"] == "TARGET_SELECTED"
+    selected = fresh["selected"]
+    assert selected["reason"] == "NEW_EVIDENCE_AFTER_PRIOR_ATTEMPT"
+    assert selected["resume_existing_pr"] is True
+    assert selected["repair_pr"] == 3300
+    assert selected["diagnosis"]["new_evidence"] is True
+    assert selected["diagnosis"]["classification"] == "FAILED_ATTEMPT_NEW_EVIDENCE"
+
+
+def test_successful_zero_work_cycle_is_unproductive_and_recovers_with_bounded_retries():
+    doc = manifest(entry(1988, keys=("NBA_PROPS",)))
+    old_issue = issue(1988, updated=NOW - timedelta(hours=2))
+    fresh_success = run(940, conclusion="success", updated=NOW - timedelta(minutes=5))
+    backoff = mod.select_target(doc, [old_issue], [], [fresh_success], now=NOW)
+    assert backoff["state"] == "BLOCKED_QUEUE"
+    assert backoff["blocked"][0]["reasons"] == ["RETRY_BACKOFF_ACTIVE"]
+    assert backoff["blocked"][0]["attempts"]["diagnosis"]["classification"] == "ZERO_WORK_SUCCESS"
+    assert backoff["blocked"][0]["attempts"]["diagnosis"]["cycle_result"] == "UNPRODUCTIVE"
+
+    elapsed = run(941, conclusion="success", updated=NOW - timedelta(minutes=20))
+    recovered = mod.select_target(doc, [old_issue], [], [elapsed], now=NOW)
+    assert recovered["state"] == "TARGET_SELECTED"
+    selected = recovered["selected"]
+    assert selected["reason"] == "RECOVERY_AFTER_UNPRODUCTIVE_CYCLE"
+    assert selected["recovery"]["classification"] == "ZERO_WORK_SUCCESS"
+    assert selected["recovery"]["cycle_result"] == "UNPRODUCTIVE"
+    assert selected["recovery"]["trigger"] == "RECOVERY_AFTER_UNPRODUCTIVE_CYCLE"
+    assert selected["recovery"]["resume_from"] == "INVESTIGATE"
+    assert selected["diagnosis"]["cycle_result"] == "UNPRODUCTIVE"
+    assert selected["retry_count"] == 1
+    assert mod.route_provider(recovered, providers())["selection_reason"] == (
+        "RECOVERY_AFTER_UNPRODUCTIVE_CYCLE")
+
+    capped_runs = [
+        run(950 + index, conclusion="success",
+            updated=NOW - timedelta(minutes=60 - index * 10),
+            created=NOW - timedelta(minutes=70 - index * 10))
+        for index in range(3)
+    ]
+    capped = mod.select_target(doc, [old_issue], [], capped_runs, now=NOW)
+    assert capped["state"] == "BLOCKED_QUEUE"
+    assert capped["blocked"][0]["reasons"] == ["ATTEMPT_CAP_REACHED"]
+    assert capped["blocked"][0]["attempts"]["diagnosis"]["classification"] == "ZERO_WORK_SUCCESS"
 
 
 def test_attempt_cap_is_bounded_per_window():
@@ -550,17 +926,27 @@ def test_expired_local_reservation_is_recoverable():
 
 def test_abandoned_execution_is_recoverable_only_with_completed_run_proof():
     comments = [heartbeat(700)]
-    abandoned_runs = {700: {"id": 700, "status": "completed", "conclusion": "cancelled"}}
-    rows = remote.local_heartbeat_state(
-        comments, get_run=lambda rid: abandoned_runs.get(rid), now=NOW,
-    )
-    assert rows[0]["state"] == "ABANDONED"
-    remote.assert_no_local_writer(
-        comments, get_run=lambda rid: abandoned_runs.get(rid), now=NOW,
-    )
-    state = mod.diagnose_local_writer(comments, get_run=lambda rid: abandoned_runs.get(rid), now=NOW)
-    assert state["state"] == "RECOVERABLE_LOCAL_WRITER"
-    assert state["reason"] == "ABANDONED_EXECUTION_VERIFIED"
+    # Any GitHub-verified completed run (cancelled, failed or successful) proves
+    # the run cannot still be writing, even with a future lease expiry.
+    for conclusion in ("cancelled", "failure", "success"):
+        abandoned_runs = {700: {"id": 700, "status": "completed", "conclusion": conclusion}}
+        rows = remote.local_heartbeat_state(
+            comments, get_run=lambda rid: abandoned_runs.get(rid), now=NOW,
+        )
+        assert rows[0]["state"] == "ABANDONED"
+        remote.assert_no_local_writer(
+            comments, get_run=lambda rid: abandoned_runs.get(rid), now=NOW,
+        )
+        state = mod.diagnose_local_writer(
+            comments, get_run=lambda rid: abandoned_runs.get(rid), now=NOW,
+        )
+        assert state["state"] == "RECOVERABLE_LOCAL_WRITER"
+        assert state["reason"] == "ABANDONED_EXECUTION_VERIFIED"
+        assert state["action"] == "RELEASE_STALE_HEARTBEAT"
+    unknown_conclusion = {700: {"id": 700, "status": "completed", "conclusion": None}}
+    assert mod.diagnose_local_writer(
+        comments, get_run=lambda rid: unknown_conclusion.get(rid), now=NOW,
+    )["state"] == "ACTIVE_LOCAL_WRITER"
 
     active_runs = {700: {"id": 700, "status": "in_progress", "conclusion": None}}
     active = mod.diagnose_local_writer(comments, get_run=lambda rid: active_runs.get(rid), now=NOW)
@@ -961,6 +1347,9 @@ def test_provider_dispatcher_runs_queue_diagnosis_before_provider_routing():
     assert "inputs.force_provider == 'auto'" in conditions
     run = queue_step["run"]
     assert "--json number,title,body,state,updatedAt,labels" in run
+    assert "isCrossRepository" in run and "changedFiles" in run and "files" in run
+    assert "AUTO_BLOCKED_FAILOVER: ${{ steps.queue.outputs.blocked_failover }}" in text
+    assert "AUTO_ELIGIBLE_P0_INCIDENTS: ${{ steps.queue.outputs.eligible_p0_incidents }}" in text
     assert "--limit 1000" in run
     assert "OPEN_ISSUE_INVENTORY_TRUNCATED" in run
     assert "OPEN_PR_INVENTORY_TRUNCATED" in run
@@ -974,11 +1363,34 @@ def test_provider_dispatcher_runs_queue_diagnosis_before_provider_routing():
     assert "WORKER_RUN_INVENTORY_INVALID" in run
     assert "WORKER_RUN_INVENTORY_INCOMPLETE" in run
     assert "engineering_autonomous_dispatch.py select" in run
+    assert "files,updatedAt,statusCheckRollup" in run
     assert "AUTO_SELECTION_STATE: ${{ steps.queue.outputs.selection_state }}" in text
     assert "AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}" in text
     assert "AUTO_SELECTED_REASON: ${{ steps.queue.outputs.selected_reason }}" in text
     assert "AUTO_SELECTION_LEASE_GROUP: ${{ steps.queue.outputs.selected_lease_group }}" in text
+    assert "AUTO_SELECTED_REPAIR_PR: ${{ steps.queue.outputs.selected_repair_pr }}" in text
+    assert "AUTO_SELECTED_REPAIR_HEAD_SHA: ${{ steps.queue.outputs.selected_repair_head_sha }}" in text
     route = _route_script()
+    assert "blocked_failover_recovered" in route
+    assert "eligible_p0_incidents" in route
+    assert "AUTO_SELECTION_REPAIR_TARGET_INVALID" in route
+    assert "REPAIR_TARGET_PROVIDER_UNSUPPORTED" in route
+    assert '[ -z "$repair_pr" ] && gemini_backup_ready' in route
+    assert '[ -z "$repair_pr" ] && gemini_canary_healthy' in route
+    assert 'echo "repair_pr=$repair_pr" >> "$GITHUB_OUTPUT"' in route
+    assert 'echo "repair_head_sha=$repair_head_sha" >> "$GITHUB_OUTPUT"' in route
+    assert '-f eligible_p0_incidents="$ELIGIBLE_P0_INCIDENTS"' in text
+    assert '-f repair_pr="$REPAIR_PR"' in text
+    assert '-f repair_head_sha="$REPAIR_HEAD_SHA"' in text
+    for worker in ("wow-v17-chatgpt-engineering-worker.yml",
+                   "wow-v17-claude-engineering-worker.yml"):
+        worker_text = _workflow(worker)
+        assert "eligible_p0_incidents:" in worker_text
+        assert "ELIGIBLE_P0_INCIDENTS: ${{ inputs.eligible_p0_incidents }}" in worker_text
+        assert '--eligible-p0-incidents "${ELIGIBLE_P0_INCIDENTS:-UNVERIFIED}"' in worker_text
+        assert "ADOPT_EXISTING_SOURCE_PR" in worker_text
+        assert "Require exact-head failed-check repair evidence" in worker_text
+        assert "amrt_repair_binding.py verify-evidence" in worker_text
     assert "selection_blocked" in route
     assert "AUTO_SELECTION_STATE" in route
     assert "queue_state" in route
@@ -1079,7 +1491,9 @@ def test_route_script_propagates_selected_target_and_lease_to_dispatch(tmp_path)
     env = _route_env(
         tmp_path, AUTO_SELECTION_STATE="TARGET_SELECTED",
         AUTO_SELECTION_REASON="TARGET_SELECTED:RAPID_P0",
+        AUTO_SELECTED_REASON="RESUME_EXISTING_PR",
         AUTO_TARGET_INCIDENT="1988", AUTO_SELECTION_LEASE_GROUP="P0_NBA_RESTORE",
+        AUTO_SELECTED_REPAIR_PR="3300", AUTO_SELECTED_REPAIR_HEAD_SHA=HEAD_A,
     )
     result = subprocess.run(["bash", "-c", _route_script()], env=env,
                             capture_output=True, text=True, timeout=30)
@@ -1089,11 +1503,79 @@ def test_route_script_propagates_selected_target_and_lease_to_dispatch(tmp_path)
     assert receipt["provider"] == "openai"
     assert receipt["target_incident"] == "1988"
     assert receipt["lease_group"] == "P0_NBA_RESTORE"
+    assert receipt["repair_pr"] == "3300"
+    assert receipt["repair_head_sha"] == HEAD_A
     assert receipt["queue_state"] == "TARGET_SELECTED"
     assert receipt["can_execute"] is False
     output = (tmp_path / "github-output").read_text()
     assert "target_incident=1988" in output
     assert "lease_group=P0_NBA_RESTORE" in output
+    assert "repair_pr=3300" in output
+    assert f"repair_head_sha={HEAD_A}" in output
+
+
+def test_route_script_drops_repair_target_and_blocks_gemini_dispatch(tmp_path):
+    env = _route_env(
+        tmp_path,
+        AUTO_SELECTION_STATE="TARGET_SELECTED",
+        AUTO_SELECTION_REASON="TARGET_SELECTED:RAPID_P0",
+        AUTO_SELECTED_REASON="RESUME_EXISTING_PR",
+        AUTO_TARGET_INCIDENT="1988", AUTO_SELECTION_LEASE_GROUP="P0_NBA_RESTORE",
+        AUTO_SELECTED_REPAIR_PR="3300", AUTO_SELECTED_REPAIR_HEAD_SHA=HEAD_A,
+        FORCE_PROVIDER="gemini", GEMINI_ENGINEERING_ENABLED="true",
+        GEMINI_SPEND_CAP_CONFIRMED="true",
+    )
+    result = subprocess.run(["bash", "-c", _route_script()], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads((tmp_path / "provider-route.json").read_text())
+    assert receipt["action"] == "SURVIVAL"
+    assert receipt["provider"] == "deterministic"
+    assert receipt["reason"] == "REPAIR_TARGET_PROVIDER_UNSUPPORTED:GEMINI"
+    assert receipt["repair_pr"] == ""
+    assert receipt["repair_head_sha"] == ""
+    assert receipt["target_incident"] == "1988"
+    assert receipt["lease_group"] == "P0_NBA_RESTORE"
+    output = (tmp_path / "github-output").read_text()
+    assert "repair_pr=\n" in output
+    assert "repair_head_sha=\n" in output
+
+
+def test_route_script_fails_closed_on_incoherent_repair_target(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text("#!/usr/bin/env bash\necho UNEXPECTED_GH_CALL >&2\nexit 99\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    base = dict(
+        AUTO_SELECTION_STATE="TARGET_SELECTED",
+        AUTO_SELECTION_REASON="TARGET_SELECTED:RAPID_P0",
+        AUTO_TARGET_INCIDENT="1988",
+        AUTO_SELECTION_LEASE_GROUP="P0_NBA_RESTORE",
+    )
+    cases = (
+        ("partial", {**base, "AUTO_SELECTED_REPAIR_PR": "3300"}),
+        ("bad_sha", {**base, "AUTO_SELECTED_REPAIR_PR": "3300",
+                     "AUTO_SELECTED_REPAIR_HEAD_SHA": "not-a-sha"}),
+        ("resume_without_target", {**base, "AUTO_SELECTED_REASON": "RESUME_EXISTING_PR"}),
+        ("blocked_with_target", {
+            "AUTO_SELECTION_STATE": "BLOCKED_QUEUE",
+            "AUTO_SELECTION_REASON": "BLOCKED_QUEUE:EXISTING_PR",
+            "AUTO_SELECTED_REPAIR_PR": "3300",
+            "AUTO_SELECTED_REPAIR_HEAD_SHA": HEAD_A,
+        }),
+    )
+    for name, overrides in cases:
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        (case_dir / "bin").mkdir()
+        (case_dir / "bin" / "gh").write_text(gh.read_text())
+        (case_dir / "bin" / "gh").chmod(0o755)
+        env = _route_env(case_dir, **overrides)
+        result = subprocess.run(["bash", "-c", _route_script()], env=env,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode != 0, name
+        assert "AUTO_SELECTION_REPAIR_TARGET_INVALID" in result.stderr, name
 
 
 def test_selection_step_executes_with_fake_gh_and_writes_outputs(tmp_path):
@@ -1556,6 +2038,117 @@ def test_worker_failure_route_rejects_source_target_not_selected_by_queue(tmp_pa
     assert unverified_receipt["queue_state"] == "TARGET_SELECTED"
     assert unverified_receipt["can_execute"] is False
     assert unverified_receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+
+
+def test_route_script_recovers_blocked_failover_for_verified_failed_attempt(tmp_path):
+    real_now = datetime.now(timezone.utc)
+    updated = real_now - timedelta(minutes=20)
+    failed_run = {
+        "databaseId": 9001,
+        "displayTitle": "wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+        "status": "completed", "conclusion": "failure",
+        "createdAt": iso(updated - timedelta(minutes=10)), "updatedAt": iso(updated),
+    }
+
+    def route_case(name, failover):
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        fixture = case_dir / "fixture"
+        fixture.mkdir()
+        (fixture / "runs.json").write_text(json.dumps([failed_run]))
+        calls = case_dir / "gh-calls"
+        calls.write_text("")
+        bin_dir = case_dir / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text(textwrap.dedent("""\
+            #!/usr/bin/env bash
+            printf '%s\\n' "$*" >> "$GH_CALLS"
+            case "$1 $2" in
+              "run view") printf 'fixture failed worker log\\n' ;;
+              "run list")
+                workflow=""; limit=""; prev=""
+                for arg in "$@"; do
+                  if [ "$prev" = "--workflow" ]; then workflow="$arg"; fi
+                  if [ "$prev" = "--limit" ]; then limit="$arg"; fi
+                  prev="$arg"
+                done
+                if [ "$limit" = "1" ] \
+                    && [ "$workflow" = "wow-v17-claude-engineering-worker.yml" ]; then
+                  printf '[{"databaseId":77,"conclusion":"success","updatedAt":"%s"}]\\n' \
+                    "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                elif [ "$limit" = "1000" ] \
+                    && [ "$workflow" = "wow-v17-chatgpt-engineering-worker.yml" ]; then
+                  cat "$FIXTURE_DIR/runs.json"
+                else
+                  printf '[]\\n'
+                fi ;;
+              "api "*) printf '{"total_count":0,"workflow_runs":[]}\\n' ;;
+              *) echo "unexpected gh $*" >&2; exit 9 ;;
+            esac
+        """))
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        py = bin_dir / "python"
+        py.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            case "$*" in
+              *"engineering_provider_failover.py classify"*)
+                printf '{{"code":"OPENAI_API_QUOTA_EXCEEDED","failover_eligible":true}}\\n' ;;
+              *) exec "{sys.executable}" "$@" ;;
+            esac
+        """))
+        py.chmod(py.stat().st_mode | stat.S_IEXEC)
+        env = _route_env(
+            case_dir,
+            EVENT_NAME="workflow_run",
+            SOURCE_WORKFLOW="wow-v17-chatgpt-engineering-worker",
+            SOURCE_RUN_ID="9001", SOURCE_CONCLUSION="failure",
+            SOURCE_DISPLAY_TITLE="wow-v17-chatgpt-engineering-worker lease=P0_NBA_RESTORE incident=1988",
+            AUTO_SELECTION_STATE="BLOCKED_QUEUE",
+            AUTO_SELECTION_REASON="BLOCKED_QUEUE:PRIOR_ATTEMPT_NO_NEW_EVIDENCE",
+            AUTO_SELECTED_REASON="",
+            AUTO_BLOCKED_FAILOVER=failover,
+            OPENAI_API_KEY="", ANTHROPIC_API_KEY="fixture",
+            FIXTURE_DIR=str(fixture), GH_CALLS=str(calls),
+        )
+        proc = subprocess.run(["bash", "-c", _route_script()], env=env,
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        receipt = json.loads((case_dir / "provider-route.json").read_text())
+        return receipt, (case_dir / "github-output").read_text(), calls.read_text()
+
+    eligible = json.dumps([{
+        "incident_id": "1988", "latest_conclusion": "failure",
+        "latest_run_id": 9001, "lease_group": "P0_NBA_RESTORE",
+    }])
+    receipt, output, calls = route_case("eligible", eligible)
+    assert receipt["action"] == "DISPATCH"
+    assert receipt["provider"] == "anthropic"
+    assert receipt["reason"] == "OPENAI_API_QUOTA_EXCEEDED"
+    assert receipt["target_incident"] == "1988"
+    assert receipt["lease_group"] == "P0_NBA_RESTORE"
+    assert receipt["repair_pr"] == ""
+    assert receipt["repair_head_sha"] == ""
+    assert receipt["queue_state"] == "BLOCKED_QUEUE"
+    assert receipt["parent_run_id"] == "9001"
+    assert receipt["can_execute"] is False
+    assert receipt["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    assert "target_incident=1988" in output
+    assert "lease_group=P0_NBA_RESTORE" in output
+    assert calls != ""
+
+    # A stale entry for another failed run never authorizes a handoff.
+    stale = json.dumps([{
+        "incident_id": "1988", "latest_conclusion": "failure",
+        "latest_run_id": 8999, "lease_group": "P0_NBA_RESTORE",
+    }])
+    blocked, _, calls = route_case("stale", stale)
+    assert blocked["action"] == "NO_ACTION"
+    assert blocked["provider"] == "none"
+    assert blocked["reason"] == "BLOCKED_QUEUE:PRIOR_ATTEMPT_NO_NEW_EVIDENCE"
+    assert blocked["target_incident"] == ""
+    assert blocked["queue_state"] == "BLOCKED_QUEUE"
+    assert calls == ""
 
 
 def test_worker_failure_failover_gate_applies_queue_rules_but_allows_recovery(tmp_path):

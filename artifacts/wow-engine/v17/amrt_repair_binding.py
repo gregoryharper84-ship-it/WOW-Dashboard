@@ -25,12 +25,17 @@ trust-root PR would fail the worker's own diff guard after the branch was
 checked out, and binding an owner-authored PR would fail the App-author gate.
 Both are reported as typed refusals instead.
 
+The same module also owns the shared ``statusCheckRollup`` evidence rule. A
+worker re-reads the exact bound PR head before resume and refuses it unless a
+current failed check or failed status still exists (``verify-evidence``).
+
 Read-only: this module performs no GitHub write, no merge, no dispatch and sets
 ``can_execute=false``.
 """
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import re
 import subprocess
@@ -72,6 +77,173 @@ SELECTED = "SELECTED"
 NONE = "NONE"
 AMBIGUOUS = "AMBIGUOUS"
 NOT_AMRT_OWNED = "NOT_AMRT_OWNED"
+
+FAILED_CHECK_CONCLUSIONS = frozenset({"failure"})
+CHECK_CONCLUSIONS = frozenset({
+    "action_required", "cancelled", "failure", "neutral", "skipped", "stale",
+    "startup_failure", "success", "timed_out",
+})
+FAILED_STATUS_STATES = frozenset({"failure", "error"})
+STATUS_STATES = frozenset({"error", "expected", "failure", "pending", "success"})
+CHECK_STATUSES = frozenset({"completed", "in_progress", "queued"})
+CHECK_TIMESTAMP_KEYS = ("completedAt", "startedAt", "createdAt")
+
+
+def _check_timestamp(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc).timestamp()
+
+
+def repair_evidence(value: Any) -> dict[str, Any] | None:
+    """Latest check state per name from ``gh pr list --json statusCheckRollup``.
+
+    ``None`` means the rollup was absent or malformed and must fail closed.
+    GitHub returns every check run, including superseded reruns, so the newest
+    entry per workflow/name wins; a failed rerun that later passed is not repair
+    evidence. Status contexts use the same latest-entry rule.
+    """
+    if not isinstance(value, list):
+        return None
+    grouped: dict[tuple[str, str, str], list[tuple[float | None, int, bool]]] = {}
+    for index, row in enumerate(value):
+        if not isinstance(row, dict):
+            return None
+        kind = row.get("__typename")
+        if kind not in {"CheckRun", "StatusContext"}:
+            return None
+        stamp = None
+        for key in CHECK_TIMESTAMP_KEYS:
+            raw = row.get(key)
+            if raw is None:
+                continue
+            stamp = _check_timestamp(raw)
+            if stamp is None:
+                return None
+            break
+        if kind == "StatusContext":
+            name = row.get("context")
+            state = row.get("state")
+            if not isinstance(name, str) or not name.strip() or not isinstance(state, str):
+                return None
+            state = state.strip().lower()
+            if state not in STATUS_STATES:
+                return None
+            failed_here = state in FAILED_STATUS_STATES
+            key = ("status", name.strip(), "")
+        else:
+            name = row.get("name")
+            status = row.get("status")
+            conclusion = row.get("conclusion")
+            workflow = row.get("workflowName")
+            if not isinstance(name, str) or not name.strip() or not isinstance(status, str):
+                return None
+            if workflow is not None and not isinstance(workflow, str):
+                return None
+            status = status.strip().lower()
+            if status not in CHECK_STATUSES:
+                return None
+            if status == "completed":
+                if not isinstance(conclusion, str):
+                    return None
+                conclusion = conclusion.strip().lower()
+                if conclusion not in CHECK_CONCLUSIONS:
+                    return None
+                failed_here = conclusion in FAILED_CHECK_CONCLUSIONS
+            else:
+                if conclusion not in (None, ""):
+                    return None
+                failed_here = False
+            key = ("check", name.strip(), workflow.strip() if isinstance(workflow, str) else "")
+        grouped.setdefault(key, []).append((stamp, index, failed_here))
+    latest: dict[tuple[str, str, str], tuple[float | None, int, bool]] = {}
+    for key, rows in grouped.items():
+        stamps = [stamp for stamp, _, _ in rows]
+        if len(rows) > 1:
+            # A newer queued rerun may have no completion time yet. Without a
+            # usable timestamp on every duplicate, the latest row is unknown;
+            # fail closed instead of letting an older failure win.
+            if any(stamp is None for stamp in stamps) or stamps.count(max(stamps)) != 1:
+                return None
+        latest[key] = max(
+            rows,
+            key=lambda row: (
+                row[0] if row[0] is not None else float("-inf"), row[1],
+            ),
+        )
+    failed = sorted({
+        name for (_, name, _), (_, _, is_failed) in latest.items() if is_failed
+    })
+    failed_ts = [
+        stamp for stamp, _, is_failed in latest.values()
+        if is_failed and stamp is not None
+    ]
+    return {
+        "failed_checks": failed,
+        "evidence_ts": max(failed_ts) if failed_ts else None,
+    }
+
+
+class RepairEvidenceError(RuntimeError):
+    """Typed refusal for a repair head without verified failed-check evidence."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def verify_repair_evidence(payload: Any, *, pr_number: int, head_sha: str) -> dict[str, Any]:
+    """Require failed-check evidence on the exact current head of one PR."""
+    if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
+    if not isinstance(payload, dict) or type(payload.get("number")) is not int \
+            or payload.get("number") != pr_number:
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
+    head = payload.get("headRefOid")
+    if not isinstance(head, str) or not SHA.fullmatch(head):
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
+    if head != head_sha:
+        raise RepairEvidenceError("REPAIR_TARGET_HEAD_MOVED")
+    if "statusCheckRollup" not in payload:
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
+    author = payload.get("author")
+    if (payload.get("state") != "OPEN"
+            or payload.get("isDraft") is not False
+            or payload.get("baseRefName") != "main"
+            or not isinstance(author, dict)
+            or author.get("login") != "wow-engineering[bot]"):
+        raise RepairEvidenceError("REPAIR_TARGET_STALE_OR_UNTRUSTED")
+    evidence = repair_evidence(payload.get("statusCheckRollup"))
+    if evidence is None:
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
+    if not evidence["failed_checks"]:
+        raise RepairEvidenceError("REPAIR_TARGET_NO_REPAIR_EVIDENCE")
+    return evidence
+
+
+def _gh_pr_view(repo: str, pr_number: int) -> Any:
+    """Bounded read through the worker's own authenticated ``gh`` CLI."""
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "view", str(pr_number), "--repo", repo,
+             "--json",
+             "number,headRefOid,statusCheckRollup,state,isDraft,baseRefName,author"],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED") from None
+    if proc.returncode != 0:
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED")
+    try:
+        return json.loads(proc.stdout or "null")
+    except json.JSONDecodeError:
+        raise RepairEvidenceError("REPAIR_TARGET_REPAIR_EVIDENCE_UNVERIFIED") from None
 
 
 @dataclass(frozen=True)
@@ -366,9 +538,9 @@ def _write_outputs(path: Path, outputs: Mapping[str, str]) -> None:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["resolve"])
+    parser.add_argument("command", choices=["resolve", "verify-evidence"])
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--incident", type=int, required=True)
+    parser.add_argument("--incident", type=int)
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument(
         "--manifest", type=Path,
@@ -376,7 +548,27 @@ def main(argv: Iterable[str] | None = None) -> int:
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--candidates", type=Path)
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--head-sha")
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "verify-evidence":
+        if args.pr is None or args.pr < 1:
+            print("::error::REPAIR_TARGET_EVIDENCE_INVALID", file=sys.stderr)
+            return 1
+        try:
+            payload = _gh_pr_view(args.repo, args.pr)
+            evidence = verify_repair_evidence(
+                payload, pr_number=args.pr, head_sha=args.head_sha,
+            )
+        except RepairEvidenceError as exc:
+            print(f"::error::{exc.code}", file=sys.stderr)
+            return 1
+        print("REPAIR_EVIDENCE_VERIFIED:" + ",".join(evidence["failed_checks"]))
+        return 0
+    if args.incident is None:
+        print("::error::INCIDENT_REQUIRED", file=sys.stderr)
+        return 2
 
     manifest = json.loads((args.root / args.manifest).read_text(encoding="utf-8"))
     candidates = None

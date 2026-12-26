@@ -175,7 +175,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --state open \
             --limit 1000 \
-            --json number,title,body,state,isDraft,headRefName,headRefOid,baseRefName,author \
+            --json number,title,body,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,author,changedFiles,files,updatedAt,statusCheckRollup \
             > "$RUNNER_TEMP/wow-autonomous-prs.json"
           jq -e 'type == "array" and length < 1000' "$RUNNER_TEMP/wow-autonomous-prs.json" > /dev/null || {
             echo "::error::OPEN_PR_INVENTORY_TRUNCATED"; exit 1
@@ -298,6 +298,10 @@ jobs:
           AUTO_SELECTED_REASON: ${{ steps.queue.outputs.selected_reason }}
           AUTO_TARGET_INCIDENT: ${{ steps.queue.outputs.selected_incident }}
           AUTO_SELECTION_LEASE_GROUP: ${{ steps.queue.outputs.selected_lease_group }}
+          AUTO_ELIGIBLE_P0_INCIDENTS: ${{ steps.queue.outputs.eligible_p0_incidents }}
+          AUTO_BLOCKED_FAILOVER: ${{ steps.queue.outputs.blocked_failover }}
+          AUTO_SELECTED_REPAIR_PR: ${{ steps.queue.outputs.selected_repair_pr }}
+          AUTO_SELECTED_REPAIR_HEAD_SHA: ${{ steps.queue.outputs.selected_repair_head_sha }}
         run: |
           set -euo pipefail
           action=NO_ACTION
@@ -336,6 +340,20 @@ jobs:
           # selected target is passed unchanged to the existing single writer.
           queue_state="NOT_EVALUATED"
           selection_blocked=false
+          repair_pr=""
+          repair_head_sha=""
+          # Controller-proven P0 eligibility for STANDARD targets. UNVERIFIED
+          # (manual dispatch or older caller) keeps the all-open-P0 fence.
+          eligible_p0_incidents="UNVERIFIED"
+          if [ -n "${AUTO_ELIGIBLE_P0_INCIDENTS:-}" ]; then
+            if [ "$AUTO_ELIGIBLE_P0_INCIDENTS" = "NONE" ] \
+                || [[ "$AUTO_ELIGIBLE_P0_INCIDENTS" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]; then
+              eligible_p0_incidents="$AUTO_ELIGIBLE_P0_INCIDENTS"
+            else
+              echo "AUTO_ELIGIBLE_P0_INCIDENTS_INVALID" >&2
+              exit 1
+            fi
+          fi
           if [ -n "${AUTO_SELECTION_STATE:-}" ]; then
             queue_state="$AUTO_SELECTION_STATE"
             case "$queue_state" in
@@ -347,8 +365,23 @@ jobs:
                   echo "AUTO_SELECTION_TARGET_INVALID" >&2
                   exit 1
                 fi
+                repair_pr="${AUTO_SELECTED_REPAIR_PR:-}"
+                repair_head_sha="${AUTO_SELECTED_REPAIR_HEAD_SHA:-}"
+                if [ -n "$repair_pr" ] || [ -n "$repair_head_sha" ] \
+                    || [ "${AUTO_SELECTED_REASON:-}" = "RESUME_EXISTING_PR" ]; then
+                  if ! [[ "$repair_pr" =~ ^[1-9][0-9]*$ ]] \
+                      || ! [[ "$repair_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                    echo "AUTO_SELECTION_REPAIR_TARGET_INVALID" >&2
+                    exit 1
+                  fi
+                fi
                 ;;
               EMPTY_QUEUE|BLOCKED_QUEUE)
+                if [ -n "${AUTO_SELECTED_REPAIR_PR:-}" ] \
+                    || [ -n "${AUTO_SELECTED_REPAIR_HEAD_SHA:-}" ]; then
+                  echo "AUTO_SELECTION_REPAIR_TARGET_INVALID" >&2
+                  exit 1
+                fi
                 action=NO_ACTION
                 provider=none
                 reason="${AUTO_SELECTION_REASON:-$queue_state}"
@@ -368,6 +401,35 @@ jobs:
                 exit 1
                 ;;
             esac
+          fi
+          # Provider failover for a failed worker: the controller blocks the
+          # source incident when its latest failed attempt has no newer
+          # evidence. An authenticated fallback provider may still take over
+          # that exact incident and lease identity within existing quotas.
+          blocked_failover_recovered=false
+          if [ "$selection_blocked" = "true" ] \
+              && [ "$queue_state" = "BLOCKED_QUEUE" ] \
+              && [ "$EVENT_NAME" = "workflow_run" ] \
+              && { [ "$source_workflow_id" = "wow-v17-chatgpt-engineering-worker" ] \
+                   || [ "$source_workflow_id" = "wow-v17-claude-engineering-worker" ]; } \
+              && [ -n "${source_incident:-}" ] \
+              && [[ "${SOURCE_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] \
+              && [ -n "${AUTO_BLOCKED_FAILOVER:-}" ]; then
+            failover_entry=""
+            if failover_entry=$(jq -c --arg incident "$source_incident" \
+                --argjson run "$SOURCE_RUN_ID" \
+                '[.[] | select(.incident_id == $incident and .latest_run_id == $run)] | first // empty' \
+                <<<"$AUTO_BLOCKED_FAILOVER" 2>/dev/null); then
+              if [ -n "$failover_entry" ] \
+                  && [ "$(jq -r '.latest_conclusion // empty' <<<"$failover_entry" 2>/dev/null)" = "failure" ] \
+                  && [[ "$(jq -r '.lease_group // empty' <<<"$failover_entry" 2>/dev/null)" =~ ^(GLOBAL|P0_[A-Z0-9_]+)$ ]] \
+                  && [ "$(jq -r '.incident_id // empty' <<<"$failover_entry" 2>/dev/null)" = "$source_incident" ]; then
+                target_incident=$(jq -r '.incident_id' <<<"$failover_entry")
+                lease_group=$(jq -r '.lease_group' <<<"$failover_entry")
+                selection_blocked=false
+                blocked_failover_recovered=true
+              fi
+            fi
           fi
           # Worker-failure failover must target the incident selected by the
           # controller. A different selected incident means the failed source
@@ -1240,7 +1302,7 @@ jobs:
                 --state-json "$backup_state" 2>/dev/null) || backup_policy=""
               if [ -n "$backup_policy" ] \
                   && [ "$(jq -r '.gemini_backup_eligible // false' <<<"$backup_policy" 2>/dev/null)" = "true" ]; then
-                if gemini_backup_ready; then
+                if [ -z "$repair_pr" ] && gemini_backup_ready; then
                   action=DISPATCH
                   provider=gemini
                   reason="${code}:${gemini_route_reason}"
@@ -1285,7 +1347,7 @@ jobs:
                 provider=deterministic
                 reason=ANTHROPIC_AUTH_MISSING
               fi
-            elif gemini_canary_healthy; then
+            elif [ -z "$repair_pr" ] && gemini_canary_healthy; then
               action=DISPATCH
               provider=gemini
               reason="$gemini_route_reason"
@@ -1295,6 +1357,23 @@ jobs:
           fi
           fi
 
+          # Only the two workers that enforce the exact-head evidence gate may
+          # receive a repair target. Never dispatch an unsupported provider or
+          # carry a repair target into SURVIVAL / NO_ACTION.
+          if [ -n "$repair_pr" ] || [ -n "$repair_head_sha" ]; then
+            if [ "$action" != "DISPATCH" ] \
+                || { [ "$provider" != "openai" ] && [ "$provider" != "anthropic" ]; }; then
+              if [ "$action" = "DISPATCH" ]; then
+                unsupported_provider="${provider^^}"
+                action=SURVIVAL
+                provider=deterministic
+                reason="REPAIR_TARGET_PROVIDER_UNSUPPORTED:${unsupported_provider}"
+              fi
+              repair_pr=""
+              repair_head_sha=""
+            fi
+          fi
+
           jq -n \
             --arg action "$action" \
             --arg provider "$provider" \
@@ -1302,6 +1381,8 @@ jobs:
             --arg parent_run_id "$parent_run" \
             --arg target_incident "$target_incident" \
             --arg lease_group "$lease_group" \
+            --arg repair_pr "$repair_pr" \
+            --arg repair_head_sha "$repair_head_sha" \
             --arg queue_state "${queue_state:-NOT_EVALUATED}" \
             --arg secondary_decision "${secondary_decision:-NOT_EVALUATED}" \
             --argjson secondary_evidence "${secondary_evidence:-null}" \
@@ -1313,6 +1394,8 @@ jobs:
               parent_run_id: $parent_run_id,
               target_incident: $target_incident,
               lease_group: $lease_group,
+              repair_pr: $repair_pr,
+              repair_head_sha: $repair_head_sha,
               queue_state: $queue_state,
               cursor_status: (if $provider == "cursor" then null else "CURSOR_NOT_CONFIGURED" end),
               independent_fallback_allowed: $independent_fallback_allowed,
@@ -1328,9 +1411,12 @@ jobs:
           echo "parent_run_id=$parent_run" >> "$GITHUB_OUTPUT"
           echo "target_incident=$target_incident" >> "$GITHUB_OUTPUT"
           echo "lease_group=$lease_group" >> "$GITHUB_OUTPUT"
+          echo "repair_pr=$repair_pr" >> "$GITHUB_OUTPUT"
+          echo "repair_head_sha=$repair_head_sha" >> "$GITHUB_OUTPUT"
           echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
           echo "independent_fallback_allowed=$independent_fallback_allowed" >> "$GITHUB_OUTPUT"
           echo "secondary_decision=${secondary_decision:-NOT_EVALUATED}" >> "$GITHUB_OUTPUT"
+          echo "eligible_p0_incidents=$eligible_p0_incidents" >> "$GITHUB_OUTPUT"
 
       - name: Record AI resource pressure
         id: resource_pressure
@@ -1358,13 +1444,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_INCIDENT: ${{ steps.route.outputs.target_incident }}
           LEASE_GROUP: ${{ steps.route.outputs.lease_group }}
+          ELIGIBLE_P0_INCIDENTS: ${{ steps.route.outputs.eligible_p0_incidents }}
+          REPAIR_PR: ${{ steps.route.outputs.repair_pr }}
+          REPAIR_HEAD_SHA: ${{ steps.route.outputs.repair_head_sha }}
         run: |
           set -euo pipefail
           gh workflow run wow-v17-chatgpt-engineering-worker.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref main \
             -f target_incident="$TARGET_INCIDENT" \
-            -f lease_group="$LEASE_GROUP"
+            -f lease_group="$LEASE_GROUP" \
+            -f eligible_p0_incidents="$ELIGIBLE_P0_INCIDENTS" \
+            -f repair_pr="$REPAIR_PR" \
+            -f repair_head_sha="$REPAIR_HEAD_SHA"
 
       - name: Dispatch Anthropic fallback worker
         id: dispatch_anthropic
@@ -1375,6 +1467,9 @@ jobs:
           PARENT_RUN_ID: ${{ steps.route.outputs.parent_run_id }}
           TARGET_INCIDENT: ${{ steps.route.outputs.target_incident }}
           LEASE_GROUP: ${{ steps.route.outputs.lease_group }}
+          ELIGIBLE_P0_INCIDENTS: ${{ steps.route.outputs.eligible_p0_incidents }}
+          REPAIR_PR: ${{ steps.route.outputs.repair_pr }}
+          REPAIR_HEAD_SHA: ${{ steps.route.outputs.repair_head_sha }}
         run: |
           set -euo pipefail
           gh workflow run wow-v17-claude-engineering-worker.yml \
@@ -1383,7 +1478,10 @@ jobs:
             -f fallback_reason="$FALLBACK_REASON" \
             -f parent_run_id="$PARENT_RUN_ID" \
             -f target_incident="$TARGET_INCIDENT" \
-            -f lease_group="$LEASE_GROUP"
+            -f lease_group="$LEASE_GROUP" \
+            -f eligible_p0_incidents="$ELIGIBLE_P0_INCIDENTS" \
+            -f repair_pr="$REPAIR_PR" \
+            -f repair_head_sha="$REPAIR_HEAD_SHA"
 
       - name: Dispatch opt-in Gemini headless worker
         id: dispatch_gemini
@@ -1449,6 +1547,8 @@ jobs:
           PARENT_RUN_ID: ${{ steps.route.outputs.parent_run_id }}
           TARGET_INCIDENT: ${{ steps.route.outputs.target_incident }}
           LEASE_GROUP: ${{ steps.route.outputs.lease_group }}
+          REPAIR_PR: ${{ steps.route.outputs.repair_pr }}
+          REPAIR_HEAD_SHA: ${{ steps.route.outputs.repair_head_sha }}
           ROUTE_OUTCOME: ${{ steps.route.outcome }}
           REMOTE_FENCE_OUTCOME: ${{ steps.remote_fence.outcome }}
           SURVIVAL_OUTCOME: ${{ steps.survival.outcome }}
@@ -1468,6 +1568,8 @@ jobs:
               --arg parent "$PARENT_RUN_ID" \
               --arg target "$TARGET_INCIDENT" \
               --arg lease "$LEASE_GROUP" \
+              --arg repair_pr "${REPAIR_PR:-}" \
+              --arg repair_head_sha "${REPAIR_HEAD_SHA:-}" \
               '
                 type == "object"
                 and .action == $action
@@ -1492,6 +1594,17 @@ jobs:
                 and .target_incident == $target
                 and .lease_group == $lease
                 and ($lease | length > 0)
+                and .repair_pr == $repair_pr
+                and .repair_head_sha == $repair_head_sha
+                and (
+                  ($repair_pr == "" and $repair_head_sha == "")
+                  or (
+                    $action == "DISPATCH"
+                    and (.provider == "openai" or .provider == "anthropic")
+                    and ($repair_pr | type == "string" and test("^[1-9][0-9]*$"))
+                    and ($repair_head_sha | type == "string" and test("^[0-9a-f]{40}$"))
+                  )
+                )
                 and .can_execute == false
                 and .terminal_authority == "V17_TERMINAL_REDUCER"
                 and (.independent_fallback_allowed | type == "boolean")
