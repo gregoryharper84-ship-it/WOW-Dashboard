@@ -49,28 +49,12 @@ def _hash(value: Any) -> str:
     ).hexdigest()
 
 
-def _paginate_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        page = (
-            db.table("wow_d1_training_rows")
-            .select("official_event_id,event_start_time,features,outcome_json,can_execute,market_features_used")
-            .eq("sport", candidate["sport"])
-            .eq("league", candidate["league"])
-            .eq("model_family", candidate["model_family"])
-            .eq("feature_schema_version", candidate["feature_schema_version"])
-            .order("event_start_time")
-            .order("official_event_id")
-            .range(offset, offset + 999)
-            .execute()
-        )
-        batch = [dict(row) for row in (getattr(page, "data", None) or [])]
-        rows.extend(batch)
-        if len(batch) < 1000:
-            break
-        offset += 1000
-    return rows
+def _candidate_bound_rows(db: Any, candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
+    # Reuse the frozen-candidate reader: it applies created_at <= candidate.created_at,
+    # deduplicates exact official events, and rejects ambiguous same-instant versions.
+    from v17 import candidate_certification_evidence
+
+    return candidate_certification_evidence._all_rows(db, candidate)
 
 
 def _exact_candidate(db: Any, candidate_id: str) -> dict[str, Any]:
@@ -106,6 +90,16 @@ def _exact_candidate(db: Any, candidate_id: str) -> dict[str, Any]:
     return candidate
 
 
+def _receipt_fingerprint(receipt: Mapping[str, Any]) -> str:
+    # Receipt ID and creation time identify the row, not its evidence content.
+    # Every other field participates so same-time contradictory evidence holds.
+    return _hash({
+        key: value
+        for key, value in receipt.items()
+        if key not in {"receipt_id", "created_at"}
+    })
+
+
 def _verified_receipt(db: Any, candidate: Mapping[str, Any]) -> dict[str, Any]:
     result = (
         db.table("wow_d1_certification_evidence_receipts")
@@ -114,18 +108,68 @@ def _verified_receipt(db: Any, candidate: Mapping[str, Any]) -> dict[str, Any]:
         .eq("model_artifact_version", candidate["model_artifact_version"])
         .eq("training_dataset_hash", candidate["training_dataset_hash"])
         .eq("artifact_checksum", candidate["artifact_checksum"])
-        .eq("source_review_status", "PASS")
-        .eq("replay_status", "PASS")
+        # Do not filter PASS before choosing the newest exact-identity receipt:
+        # a later FAIL must supersede an older PASS.
         .order("created_at", desc=True)
-        .limit(1)
+        .order("receipt_id", desc=True)
         .execute()
     )
-    rows = [dict(row) for row in (getattr(result, "data", None) or [])]
-    if len(rows) != 1:
-        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_SOURCE_REPLAY_NOT_VERIFIED")
-    receipt = rows[0]
-    if receipt.get("probability_publishable") is not False or receipt.get("can_execute") is not False:
-        raise NCAAFPublicationBoundExperimentError("NCAAF_BOUND_EVIDENCE_GOVERNANCE_INVALID")
+    rows = list(result.data or [])
+    if not rows:
+        raise NCAAFPublicationBoundExperimentError(
+            "NCAAF_BOUND_SOURCE_REPLAY_NOT_VERIFIED",
+            "A matching candidate-bound source/replay evidence receipt is required.",
+        )
+
+    from v17 import candidate_certification_evidence
+
+    try:
+        ordered = [
+            (row, candidate_certification_evidence._iso(row.get("created_at")))
+            for row in rows
+        ]
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NCAAFPublicationBoundExperimentError(
+            "NCAAF_BOUND_SOURCE_REPLAY_TIMESTAMP_INVALID",
+            "Candidate-bound evidence receipt timestamps must be valid.",
+        ) from exc
+    if any(timestamp is None for _row, timestamp in ordered):
+        raise NCAAFPublicationBoundExperimentError(
+            "NCAAF_BOUND_SOURCE_REPLAY_TIMESTAMP_INVALID",
+            "Candidate-bound evidence receipt timestamps must be valid.",
+        )
+
+    ordered.sort(
+        key=lambda item: (item[1], str(item[0].get("receipt_id") or "")),
+        reverse=True,
+    )
+    newest_timestamp = ordered[0][1]
+    newest_rows = [
+        row for row, timestamp in ordered if timestamp == newest_timestamp
+    ]
+    if len({_receipt_fingerprint(row) for row in newest_rows}) > 1:
+        raise NCAAFPublicationBoundExperimentError(
+            "NCAAF_BOUND_SOURCE_REPLAY_RECEIPT_AMBIGUOUS",
+            "Conflicting candidate-bound source/replay receipts share the newest timestamp.",
+        )
+
+    receipt = newest_rows[0]
+    if (
+        receipt.get("source_review_status") != "PASS"
+        or receipt.get("replay_status") != "PASS"
+    ):
+        raise NCAAFPublicationBoundExperimentError(
+            "NCAAF_BOUND_SOURCE_REPLAY_NOT_VERIFIED",
+            "The newest exact-identity source/replay receipt is not PASS.",
+        )
+    if (
+        receipt.get("probability_publishable") is not False
+        or receipt.get("can_execute") is not False
+    ):
+        raise NCAAFPublicationBoundExperimentError(
+            "NCAAF_BOUND_EVIDENCE_GOVERNANCE_INVALID",
+            "Candidate-bound evidence must remain non-publishable and non-executable.",
+        )
     return receipt
 
 
@@ -304,7 +348,7 @@ def _counterexample_bins(lower: np.ndarray, correct: np.ndarray, bins: int = 5) 
 def run_ncaaf_publication_bound_challenger(db: Any, candidate_id: str) -> dict[str, Any]:
     candidate = _exact_candidate(db, candidate_id)
     receipt = _verified_receipt(db, candidate)
-    rows = _paginate_rows(db, candidate)
+    rows = _candidate_bound_rows(db, candidate)
     train_n = int(candidate.get("training_rows") or 0)
     calibration_n = int(candidate.get("calibration_rows") or 0)
     test_n = int(candidate.get("test_rows") or 0)
