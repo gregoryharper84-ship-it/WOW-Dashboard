@@ -592,3 +592,81 @@ def test_fit_end_before_last_calibration_row_start_blocks_replay(monkeypatch):
     assert result["replay_status"] == "FAIL"
     assert result["probability_publishable"] is False
     assert result["can_execute"] is False
+
+
+def test_receipt_disagreement_is_research_calibrator_hash_versus_bound_wilson(monkeypatch):
+    """Reproduce the 2e9f1d14 FAIL vs 72fd57e7 PASS cause without rewriting receipts.
+
+    The first immutable receipt compared train_binary_candidate's research
+    calibrator hash to the persisted certification-bound Wilson payload.
+    Those hashes differ, so the pre-#2810 comparison path emits
+    REPLAY_CALIBRATOR_MISMATCH. The current verifier refits the bound Wilson
+    calibrator and compares hashes exactly. Source review stays REQUIRED.
+    """
+    from dataclasses import asdict
+
+    from v17.binary_candidate_lifecycle import BinaryTrainingRow, train_binary_candidate
+
+    train_n, cal_n, test_n = _patch_small_split(monkeypatch)
+    _ready_source(monkeypatch)
+    training_rows, record = _wilson_bound_corpus(train_n + cal_n + test_n)
+    binary_rows = [
+        BinaryTrainingRow(
+            event_id=str(row["official_event_id"]),
+            event_start_time=str(row["event_start_time"]),
+            feature_as_of=str(row["feature_as_of"]),
+            positive_outcome=bool(row["outcome_json"]["positive_outcome"]),
+            features=dict(row["features"]),
+            source_manifest_sha256=str(row["source_manifest_sha256"]),
+        )
+        for row in training_rows
+    ]
+    fitted = train_binary_candidate(
+        binary_rows,
+        model_family=nhl.MODEL_FAMILY,
+        feature_names=FEATURE_NAMES,
+        min_rows=300,
+    )
+    bound = dict(record["calibrator_payload"])
+    research = dict(fitted.calibrator_payload)
+
+    assert nhl._is_certification_bound_wilson(bound) is True
+    assert _hash(research) != _hash(bound)
+    # Pre-repair comparison path: research calibrator vs persisted bound Wilson.
+    assert _hash(fitted.calibrator_payload) != _hash(bound)
+
+    replayed = nhl._replay_certification_bound_calibrator(
+        fitted,
+        binary_rows,
+        FEATURE_NAMES,
+        fit_end_timestamp=bound.get("fit_end_timestamp"),
+    )
+    assert _hash(replayed) == _hash(bound)
+
+    db = _Database(candidates=[record], training_rows=training_rows)
+    result = nhl.verify_nhl_candidate_certification_evidence(db, "nhl-wilson-1")
+    assert "REPLAY_CALIBRATOR_MISMATCH" not in result["blockers"]
+    assert "SOURCE_REVIEW_REQUIRED" in result["blockers"]
+    assert result["replay_status"] == "PASS"
+    assert result["source_review_status"] == "FAIL"
+    assert result["probability_publishable"] is False
+    assert result["can_execute"] is False
+    assert asdict(fitted.metrics)["calibration_n"] == cal_n
+
+
+def test_research_wilson_without_certification_version_still_hash_compares(monkeypatch):
+    """A Wilson payload missing the bound version must not skip the hash check."""
+    train_n, cal_n, test_n = _patch_small_split(monkeypatch)
+    _ready_source(monkeypatch)
+    training_rows, record = _wilson_bound_corpus(train_n + cal_n + test_n)
+    unbound = deepcopy(record)
+    payload = dict(unbound["calibrator_payload"])
+    payload.pop("certification_calibrator_version", None)
+    unbound["calibrator_payload"] = payload
+    assert nhl._is_certification_bound_wilson(payload) is False
+    db = _Database(candidates=[unbound], training_rows=training_rows)
+    result = nhl.verify_nhl_candidate_certification_evidence(db, "nhl-wilson-1")
+    assert "REPLAY_CALIBRATOR_MISMATCH" in result["blockers"]
+    assert result["replay_status"] == "FAIL"
+    assert result["probability_publishable"] is False
+    assert result["can_execute"] is False
