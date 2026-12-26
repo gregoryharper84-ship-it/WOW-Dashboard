@@ -48,6 +48,7 @@ GEMINI.md @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_protected_worker_adoption.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_receipt_bridge.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/amrt_specialist_agents.py @gregoryharper84-ship-it
+/artifacts/wow-engine/v17/engineering_delivery_ledger.py @gregoryharper84-ship-it
 /artifacts/wow-engine/v17/engineering_receipts.py @gregoryharper84-ship-it
 # Protected list mirrored from .github/workflows/wow-v17-existing-pr-governance-review.yml:
 /.github/workflows/wow-verify.yml @gregoryharper84-ship-it

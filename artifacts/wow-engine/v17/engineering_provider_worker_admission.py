@@ -58,6 +58,36 @@ INCIDENT_SCOPED_REFUSALS = {
     "ACTIONABLE_REPAIR_POLICY_BOUNDARY": "BLOCKED_WITH_EXACT_REASON",
 }
 _EMITTED_DELIVERY_CODE = re.compile(r"##\[error\](ACTIONABLE_REPAIR_[A-Z_]+):")
+_READ_MAX_BYTES = 1048576
+# A failed-step log is larger than an API page but is still classified whole:
+# dropping lines first could change which typed signal the classifier sees.
+_FAILURE_LOG_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _failure_log_command(ident: int, number: int, job: dict[str, Any]) -> list[str]:
+    command = ["gh", "run", "view", str(ident), "--repo", REPO,
+               "--attempt", str(number), "--log-failed"]
+    job_id = job.get("id")
+    if type(job_id) is int and job_id > 0:
+        command.extend(["--job", str(job_id)])
+    return command
+
+
+def _failure_log_context(command: list[str]) -> dict[str, int | None]:
+    context: dict[str, int | None] = {"run_id": None, "attempt": None, "job_id": None}
+    if command[:3] != ["gh", "run", "view"] or len(command) < 4:
+        return context
+    if command[3].isdecimal() and int(command[3]) > 0:
+        context["run_id"] = int(command[3])
+    for index, arg in enumerate(command[:-1]):
+        value = command[index + 1]
+        if not value.isdecimal() or int(value) <= 0:
+            continue
+        if arg == "--attempt" and int(value) <= 10:
+            context["attempt"] = int(value)
+        elif arg == "--job":
+            context["job_id"] = int(value)
+    return context
 
 
 def _delivery_only_steps(provider: str) -> tuple[tuple[str, str], ...]:
@@ -101,6 +131,47 @@ def _scoped_refusal(job: dict[str, Any], log: str, provider: str) -> tuple[str, 
         log,
     )
     return (finding.code, originals[0]) if len(originals) == 1 else None
+
+
+def _typed_non_provider_task_failure(job: dict[str, Any], log: str,
+                                     provider: str) -> tuple[str, str] | None:
+    """(code, incident) when complete evidence proves the provider worked and
+    the run failed in a typed task/plumbing gate, without a provider signal.
+
+    These failures are not provider-capacity evidence. They are never accepted
+    as owner holds (the scoped pair above stays strict), and any missing,
+    ambiguous or provider-bearing evidence still fails closed to review hold.
+    """
+    if provider not in AUTH_STEPS or job.get("conclusion") != "failure":
+        return None
+    steps = job.get("steps")
+    if not isinstance(steps, list) or any(not isinstance(s, dict) for s in steps):
+        return None
+
+    def unique(name: str, conclusion: str) -> bool:
+        rows = [s for s in steps if s.get("name") == name]
+        return (len(rows) == 1 and rows[0].get("status") == "completed"
+                and rows[0].get("conclusion") == conclusion)
+
+    if not unique(AUTH_STEPS[provider], "success") or not unique(AGENT_STEP, "success"):
+        return None
+    if not any(s.get("conclusion") == "failure" for s in steps):
+        return None
+    finding = classify_provider_failure(provider, log)
+    code = finding.code
+    if (finding.disposition != "UNRESOLVED_TYPED_FAILURE"
+            or finding.provider_signal is not None
+            or not isinstance(code, str)
+            or not re.fullmatch(r"ACTIONABLE_REPAIR_[A-Z_]+", code)
+            or code in INCIDENT_SCOPED_REFUSALS):
+        return None
+    if set(_EMITTED_DELIVERY_CODE.findall(log)) != {code}:
+        return None
+    originals = re.findall(
+        rf"##\[error\]{re.escape(code)}:\s*incident=([1-9][0-9]*);",
+        log,
+    )
+    return (code, originals[0]) if len(originals) == 1 else None
 
 
 def _verified_different_incident_delivery(job: dict[str, Any], log: str,
@@ -161,8 +232,7 @@ def _older_same_incident_hold(job: dict[str, Any], ident: int, number: int, job_
             or not _delivery_only_profile(job, provider)):
         return None
     try:
-        logs = read(["gh", "run", "view", str(ident), "--repo", REPO,
-                     "--attempt", str(number), "--log-failed"])
+        logs = read(_failure_log_command(ident, number, job))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return "PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED"
     scoped = _scoped_refusal(job, logs, provider)
@@ -333,10 +403,7 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                 if age < 0:
                     return held("PROVIDER_WORKER_FUTURE_FAILURE")
                 try:
-                    logs = read([
-                        "gh", "run", "view", str(ident), "--repo", REPO,
-                        "--attempt", str(number), "--log-failed",
-                    ])
+                    logs = read(_failure_log_command(ident, number, job))
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     return held("PROVIDER_WORKER_FAILURE_LOG_UNVERIFIED")
                 finding = classify_provider_failure(provider, logs)
@@ -368,6 +435,17 @@ def admission(provider: str, run_id: int, read: Callable[[list[str]], str],
                     continue
                 if scoped is not None and _owner_resolved_after(read, effective_incident, completed):
                     candidate_code = "PROVIDER_TASK_ONLY_OWNER_RESOLVED"
+                    continue
+                task_failure = (
+                    _typed_non_provider_task_failure(job, logs, provider)
+                    if current_seen and run.get("conclusion") == "failure"
+                    and run.get("head_branch") == "main"
+                    and run.get("event") == "workflow_dispatch"
+                    and run.get("path") == f".github/workflows/{workflow}"
+                    else None)
+                if task_failure is not None:
+                    if candidate_code is None:
+                        candidate_code = "PROVIDER_TASK_FAILURE_NON_PROVIDER:" + task_failure[0]
                     continue
                 # All other policy, code and unclassified failures remain held.
                 return held("PROVIDER_WORKER_FAILED_REVIEW_REQUIRED:"+finding.code)
@@ -401,12 +479,15 @@ def _read_github(command: list[str]) -> str:
     )
     kind = "RUN_INVENTORY" if is_inventory else "JOB_EVIDENCE" if is_api else "FAILURE_LOG"
     argv = [*command, "--jq", _RUN_INVENTORY_JQ] if is_inventory else command
+    failure_context = _failure_log_context(command) if kind == "FAILURE_LOG" else {}
 
     def fail(reason: str, *, size: int | None = None, returncode: int | None = None):
         # Fixed fields only: never emit API bodies, stderr, URLs or credentials.
-        print(json.dumps({"provider_worker_read_failure": reason, "kind": kind,
-                          "output_bytes": size, "returncode": returncode,
-                          "can_execute": False}, sort_keys=True), file=sys.stderr)
+        payload = {"provider_worker_read_failure": reason, "kind": kind,
+                   "output_bytes": size, "returncode": returncode,
+                   "can_execute": False}
+        payload.update(failure_context)
+        print(json.dumps(payload, sort_keys=True), file=sys.stderr)
         raise ValueError("PROVIDER_WORKER_API_UNVERIFIED")
 
     try:
@@ -419,7 +500,7 @@ def _read_github(command: list[str]) -> str:
     size = len(completed.stdout.encode("utf-8"))
     if completed.returncode:
         fail("API_NONZERO", size=size, returncode=completed.returncode)
-    if size > 1048576:
+    if size > (_FAILURE_LOG_MAX_BYTES if kind == "FAILURE_LOG" else _READ_MAX_BYTES):
         fail("OUTPUT_TOO_LARGE", size=size)
     if is_api:
         try:

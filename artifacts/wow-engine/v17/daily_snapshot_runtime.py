@@ -55,7 +55,10 @@ from v17.player_availability_gate import (
 )
 from v17.prop_canonical_identity import canonical_event_start_time, canonical_source_snapshot_ids, canonical_sporting_key, canonicalize_prop_manifest
 from v17.team_event_official_publication_guard import evaluate_team_event_official_publication
-from v17.team_event_request_runtime import TeamEventRequest, score_team_event_request
+from v17 import team_event_request_runtime as team_event_runtime
+from v17.full_model_card_promotion import attach_full_model_card_promotion
+
+TeamEventRequest = team_event_runtime.TeamEventRequest
 
 
 class DailySnapshotRequest(BaseModel):
@@ -107,6 +110,50 @@ def _withhold_publication(value: Any) -> Any:
     return projected
 
 
+def _direction_publication_entry(outcome: dict[str, Any]) -> dict[str, Any]:
+    payload = outcome.get("payload") if isinstance(outcome.get("payload"), dict) else {}
+    qualification = (
+        payload.get("probability_qualification")
+        if isinstance(payload.get("probability_qualification"), dict)
+        else {}
+    )
+    terminal_label = (
+        payload.get("terminal_label")
+        or qualification.get("terminal_label")
+        or outcome.get("code")
+    )
+    blockers = payload.get("blockers")
+    if not isinstance(blockers, (list, tuple)):
+        blockers = qualification.get("blockers")
+    return {
+        "direction": str(outcome.get("direction") or "").upper() or None,
+        "stage_status": outcome.get("status"),
+        "terminal_label": terminal_label,
+        "probability_publishable": payload.get("probability_publishable") is True,
+        "rank_eligible": _prop_outcome_rank_eligible(payload),
+        "model_qualified": bool(
+            payload.get("model_qualified") is True
+            or qualification.get("model_qualified") is True
+        ),
+        "blockers": [str(item) for item in blockers] if isinstance(blockers, (list, tuple)) else [],
+        "can_execute": False,
+    }
+
+
+def _directional_publication(outcomes: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(outcomes, list):
+        return {}
+    publication: dict[str, dict[str, Any]] = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            continue
+        entry = _direction_publication_entry(outcome)
+        direction = entry.get("direction")
+        if direction:
+            publication[str(direction)] = entry
+    return publication
+
+
 def _terminal_row(
     lane: str,
     identity: dict[str, Any],
@@ -119,11 +166,34 @@ def _terminal_row(
     wrapper cannot report a terminal softer than the stages it aggregated.
     """
     row_status = reduction["final_terminal"]
+    directional = _directional_publication(payload.get("outcomes"))
+    any_direction_publishable = any(
+        entry.get("probability_publishable") is True for entry in directional.values()
+    )
+    any_direction_rank_eligible = any(
+        entry.get("probability_publishable") is True
+        and entry.get("rank_eligible") is True
+        for entry in directional.values()
+    )
+    # Keep the strict row ceiling: row-level publication still requires the
+    # aggregate payload flags and a COMPLETED row. Rows with no directional
+    # outcomes (for example MONEYLINE) keep their original payload behavior.
+    # A direction that is merely model-qualified or publishable stays visible
+    # in directional_publication and never promotes the row or its blocked
+    # complement.
+    directional_gate = any_direction_rank_eligible if directional else True
     publishable = bool(
-        payload.get("probability_publishable") is True
+        directional_gate
+        and payload.get("probability_publishable") is True
         and payload.get("rank_eligible") is True
         and row_status == "COMPLETED"
     )
+    if publishable:
+        publication_scope = "ROW"
+    elif any_direction_publishable:
+        publication_scope = "DIRECTION_ONLY"
+    else:
+        publication_scope = "NONE"
     if not publishable:
         payload = _withhold_publication(payload)
         payload = {**payload, "probability_publishable": False, "rank_eligible": False}
@@ -136,6 +206,9 @@ def _terminal_row(
         "terminal_reduction": reduction,
         "probability_publishable": publishable,
         "rank_eligible": publishable,
+        "directional_publication": directional,
+        "any_direction_publishable": any_direction_publishable,
+        "row_publication_scope": publication_scope,
         "can_execute": False,
     }
 
@@ -678,12 +751,21 @@ def _prop_manifest_rows(
                 "can_execute": False,
             })
 
+    # Event start belongs to the identity. Bound the slate before paging,
+    # but retain every version within it, including failed evidence.
+    zone = ZoneInfo(requested_timezone)
+    midnight = datetime.combine(date.fromisoformat(requested_date), datetime.min.time(), tzinfo=zone)
+    lower = midnight.astimezone(timezone.utc).isoformat()
+    upper = (midnight + timedelta(days=1)).astimezone(timezone.utc).isoformat()
+
     while True:
         # Intentionally no hydration_status=PASS SQL prefilter: newer FAILED or
         # blocked evidence must participate in canonical newest-wins selection.
         query = (
             db.table("wow_prop_evidence_snapshots")
             .select(selected)
+            .gte("event_start_time", lower)
+            .lt("event_start_time", upper)
             .order("event_start_time")
             .order("source_snapshot_id")
         )
@@ -773,8 +855,13 @@ def _acquisition_counts(acquisition: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-def _score_just_confirmed_pra(db: Any, market_api: Any, receipt: Any) -> dict[str, Any]:
-    """Attempt only the newly read-back, confirmed offer; never backfill a past event."""
+_SAME_PASS_NBA_STAT_TYPES = frozenset({"PRA", "POINTS", "REBOUNDS", "ASSISTS"})
+
+
+def _score_just_confirmed_nba_offer(
+    db: Any, market_api: Any, receipt: Any, stat_type: str | None = None
+) -> dict[str, Any]:
+    """Attempt only the newly read-back, confirmed NBA offer; never backfill a past event."""
     if not isinstance(receipt, dict) or receipt.get("status") != "READBACK_VERIFIED" or receipt.get("can_execute") is not False:
         return {"status": "NO_VERIFIED_CAPTURE", "can_execute": False}
     capture = receipt.get("capture")
@@ -783,18 +870,51 @@ def _score_just_confirmed_pra(db: Any, market_api: Any, receipt: Any) -> dict[st
             or capture.get("snapshot_blockers") != [] or not isinstance(capture.get("source_snapshot_id"), str)
             or not capture["source_snapshot_id"] or market_api is None):
         return {"status": "NO_CONFIRMED_CAPTURE", "can_execute": False}
+    requested_stat = stat_type
+    if requested_stat is None:
+        requested_stat = receipt.get("stat_type") or capture.get("stat_type") or "PRA"
+    normalized_stat = str(requested_stat).strip().upper()
+    if normalized_stat not in _SAME_PASS_NBA_STAT_TYPES:
+        return {"status": "UNSUPPORTED_EXACT_STAT_TYPE", "stat_type": normalized_stat, "can_execute": False}
     from v17.prop_forward_cohort_market_adapter import ForwardCohortMarketAdapter
     from v17.prop_universal_forward_evidence import run_generic_forward_route
 
-    out = run_generic_forward_route(sport="NBA", stat_type="PRA", max_snapshots=1, db=db,
+    out = run_generic_forward_route(sport="NBA", stat_type=normalized_stat, max_snapshots=1, db=db,
                                     market_api=ForwardCohortMarketAdapter(market_api),
                                     now=datetime.now(timezone.utc), source_snapshot_id=capture["source_snapshot_id"])
     status = "HELD_EXACT_SNAPSHOT_INELIGIBLE" if out.get("snapshots_considered") == 0 else out.get("status")
     return {"status": status, "source_snapshot_id": capture["source_snapshot_id"],
+            "stat_type": normalized_stat,
             "snapshots_considered": out.get("snapshots_considered"),
             "captured_forward_predictions": out.get("captured_forward_predictions"),
-            "held": out.get("held"), "row_reconciliation": out.get("row_reconciliation"),
+            "held": out.get("held"), "blockers": list(out.get("blockers") or []),
+            "row_reconciliation": out.get("row_reconciliation"),
             "can_execute": False}
+
+
+def _score_just_confirmed_pra(
+    db: Any, market_api: Any, receipt: Any, stat_type: str | None = None
+) -> dict[str, Any]:
+    """Backward-compatible PRA default for the Daily same-pass confirmed-offer scorer."""
+    return _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type=stat_type)
+
+
+def _run_nba_points_offer_intake(db: Any, market_api: Any = None) -> None:
+    """#1988: select at most one confirmed pregame NBA POINTS offer per Daily pass."""
+    try:
+        from v17.nba_propline_points_offer_intake import capture_nba_points_offer
+
+        receipt = capture_nba_points_offer(db)
+        try:
+            scored = _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type="POINTS")
+            _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD %s", scored)
+        except Exception as exc:
+            _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD status=SCORING_FAILED error_type=%s can_execute=false", type(exc).__name__)
+    except Exception as exc:  # the intake never raises; an import failure must not break Daily
+        _ACQUISITION_LOGGER.warning(
+            "WOW_NBA_POINTS_OFFER_INTAKE status=INTAKE_UNAVAILABLE error_type=%s can_execute=false",
+            type(exc).__name__,
+        )
 
 
 def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
@@ -1023,23 +1143,22 @@ def _build_cross_sport_terminal_rows(
             # only depublish/hold; hard terminals and typed failures never
             # reach this branch, so they pass through unchanged.
             payload, stage_status = _guard_moneyline_result(payload)
-        rows.append(
-            _terminal_row(
-                "MONEYLINE",
-                {
-                    key: row.get(key)
-                    for key in (
-                        "official_event_id",
-                        "commence_time_utc",
-                        "home_team",
-                        "away_team",
-                        "sport",
-                    )
-                },
-                payload,
-                assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
-            )
+        terminal_row = _terminal_row(
+            "MONEYLINE",
+            {
+                key: row.get(key)
+                for key in (
+                    "official_event_id",
+                    "commence_time_utc",
+                    "home_team",
+                    "away_team",
+                    "sport",
+                )
+            },
+            payload,
+            assert_no_terminal_upgrade(reduce_row_terminal([stage_status])),
         )
+        rows.append(attach_full_model_card_promotion(terminal_row))
     return rows
 
 
@@ -1111,9 +1230,8 @@ def _cross_sport_moneyline_rows(
             # The registered bridge owns its own canonical acquisition, so a
             # discovered row that cannot be hydrated terminates as
             # MODEL_INPUTS_INSUFFICIENT rather than as a missing model.
-            return score_team_event_request(
-                request, event_api=event_api, canonical_hydration_required=True
-            )
+            scored = _score_team_event_request(request, event_api=event_api)
+            return _attach_post_score_market_evidence(request, scored)
         except HTTPException as exc:
             return _detail(exc)
         except Exception as exc:  # noqa: BLE001 - an invoked scorer that throws
@@ -1142,6 +1260,113 @@ def _cross_sport_moneyline_rows(
     return rows, scan
 
 
+def score_team_event_request(
+    request: Any,
+    *,
+    event_api: Any,
+    canonical_hydration_required: bool = False,
+) -> dict[str, Any]:
+    """Resolve the installed team-event scorer at call time.
+
+    The registered bridge replaces the shared runtime's scorer after this
+    module is imported. A module-level function binding keeps the pre-install
+    MLB-only scorer, so discovered NFL rows would fail as MODEL_UNAVAILABLE
+    before the NFL specialist, its calibrated bounds, or its receipts run.
+    """
+    scorer = getattr(team_event_runtime, "score_team_event_request", None)
+    if not callable(scorer):
+        scorer = bridge_runtime.score_registered_team_event_request
+    return scorer(
+        request,
+        event_api=event_api,
+        canonical_hydration_required=canonical_hydration_required,
+    )
+
+
+def _score_team_event_request(request: Any, *, event_api: Any) -> dict[str, Any]:
+    return score_team_event_request(
+        request, event_api=event_api, canonical_hydration_required=True
+    )
+
+
+def _has_scored_model_package(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return False
+    return any(
+        result.get(field) is not None
+        for field in (
+            "calibrated_selection_probability",
+            "calibrated_probability",
+            "calibrated_home_probability",
+            "calibrated_away_probability",
+        )
+    )
+
+
+def _attach_post_score_market_evidence(
+    request: Any,
+    result: Any,
+    *,
+    resolver: Any = None,
+) -> Any:
+    """Attach post-score exact-line market context without changing model values."""
+    if not isinstance(result, dict) or not _has_scored_model_package(result):
+        return result
+    if isinstance(result.get("llp_rundown_market_evidence"), dict):
+        return result
+    timing = "POST_SPORTING_SCORE_PRE_DOWNSTREAM_MARKET_GOVERNANCE"
+    if resolver is None:
+        try:
+            from v17.llp_rundown_market_bridge import (
+                POST_SCORE_TIMING,
+                resolve_rundown_market_context,
+            )
+
+            timing = POST_SCORE_TIMING
+            resolver = resolve_rundown_market_context
+        except Exception:  # noqa: BLE001 - missing bridge is an explicit hold
+            resolver = None
+    if resolver is None:
+        context: dict[str, Any] = {
+            "status": "MARKET_BRIDGE_UNAVAILABLE",
+            "prediction_authority": False,
+            "market_role_evidence_only": True,
+            "can_execute": False,
+        }
+    else:
+        try:
+            raw_context = resolver(request)
+            if (
+                not isinstance(raw_context, dict)
+                or raw_context.get("can_execute") not in (None, False)
+                or raw_context.get("probability_mutated_by_bridge") not in (None, False)
+            ):
+                context = {
+                    "status": "MARKET_CONTEXT_INVALID",
+                    "prediction_authority": False,
+                    "market_role_evidence_only": True,
+                    "can_execute": False,
+                }
+            else:
+                context = dict(raw_context)
+        except Exception as exc:  # noqa: BLE001 - market evidence never rewrites model terminal
+            context = {
+                "status": "MARKET_DATA_UNOBTAINABLE",
+                "reason_code": type(exc).__name__,
+                "prediction_authority": False,
+                "market_role_evidence_only": True,
+                "can_execute": False,
+            }
+    out = dict(result)
+    out["llp_rundown_market_evidence"] = {
+        **context,
+        "market_context_timing": context.get("market_context_timing") or timing,
+        "probability_mutated_by_bridge": False,
+        "can_execute": False,
+    }
+    return out
+
+
 def _guard_moneyline_result(result: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Apply official-publication proof without erasing the sporting output."""
     guard = evaluate_team_event_official_publication(result)
@@ -1162,6 +1387,59 @@ def _guard_moneyline_result(result: dict[str, Any]) -> tuple[dict[str, Any], str
         guarded["rank_eligible"] = False
         return guarded, inner_status if inner_status in ("REJECTED", "PURGED") else "HELD"
     return guarded, "COMPLETED"
+
+
+# Bounded scheduled Daily NBA forward-evidence pass: seven exact scalar/composite
+# routes x two candidate players per call, optionally split across the current
+# and next local slate within the same total candidate budget. The existing
+# acquisition helper's deterministic hourly rotation advances across a larger
+# slate. The wall-clock guard checks the deadline between discovery and
+# hydration requests so a slow NBA source truncates the pass instead of running
+# toward the scheduled Daily client's 240 s POST timeout.
+NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES = 14
+NBA_FORWARD_EVIDENCE_DAILY_MAX_SECONDS = 45.0
+
+
+def _acquire_nba_daily_forward_evidence(
+    db: Any, req: Any
+) -> tuple[dict[str, Any], list[str]]:
+    """Seed bounded NBA snapshots through the existing Daily acquisition path.
+
+    Called only when the Daily request opts in. It seeds all seven fitted
+    routes, optionally across the next local slate, within one shared candidate
+    budget and deadline without scoring Daily rows or adding a second producer
+    or scheduler; source-rights and pregame gates stay inside the existing
+    acquisition helper.
+    """
+    deadline = time.monotonic() + NBA_FORWARD_EVIDENCE_DAILY_MAX_SECONDS
+
+    def past_deadline() -> bool:
+        return time.monotonic() >= deadline
+
+    next_slate_date = None
+    if bool(getattr(req, "include_nba_next_slate", False)):
+        next_slate_date = (
+            date.fromisoformat(req.requested_slate_date) + timedelta(days=1)
+        ).isoformat()
+
+    acquisition = acquire_daily_prop_snapshots(
+        db=db,
+        requested_date=req.requested_slate_date,
+        requested_timezone=req.requested_timezone,
+        max_candidates=NBA_FORWARD_EVIDENCE_DAILY_MAX_CANDIDATES,
+        include_nfl=False,
+        include_nba=True,
+        include_mlb=False,
+        nba_should_stop=past_deadline,
+        nba_next_slate_date=next_slate_date,
+    )
+    if acquisition.get("can_execute") is not False:
+        raise RuntimeError("NBA_FORWARD_EVIDENCE_CAN_EXECUTE_INVARIANT_FAILED")
+    blockers: list[str] = []
+    if acquisition.get("status") == "RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE":
+        blockers.append("RUN_INVALID_PROP_SNAPSHOT_WRITE_FAILURE")
+    blockers.extend(acquisition.get("blockers") or [])
+    return acquisition, blockers
 
 
 def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: Any, event_api: Any) -> dict[str, Any]:
@@ -1193,6 +1471,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     prop_exclusions: list[dict[str, Any]] = []
     prop_read_stats: dict[str, Any] = {}
     prop_candidate_accounting: dict[str, Any] | None = None
+    nba_forward_acquisition: dict[str, Any] | None = None
 
     if "PROPS" in requested_lanes:
         try:
@@ -1230,6 +1509,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
                 requested_timezone=req.requested_timezone,
                 max_candidates=max(req.max_props * 3, req.max_props),
                 include_nfl=True,
+                include_nba=True,
                 refresh_targets=refresh_targets,
             )
             if prop_acquisition.get("status") in {"DATA_UNOBTAINABLE", "COMPLETED_WITH_SOURCE_BLOCKERS"}:
@@ -1364,14 +1644,15 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             identity["sport"] = str(event.get("sport") or "MLB")
             request = TeamEventRequest(requester_host_identity="WOW_BETTING_ENGINE", research_run_id=run_id, requested_slate_date=req.requested_slate_date, requested_timezone=req.requested_timezone, candidate_family="OUTRIGHT_WINNER", decision_intent="BEST_SIDE", event_key=f"MLB:{event['official_event_id']}", official_event_id=str(event["official_event_id"]), event_start_time_utc=event["event_start_time"], sport="MLB", league="MLB", settlement_basis="FULL_GAME_INCLUDING_EXTRA_INNINGS", home_team=event["home_team"], away_team=event["away_team"], source_snapshot_id=str(event["snapshot_id"]), latest_material_update_timestamp=event.get("snapshot_timestamp"), sport_specific_evidence={"venue": event.get("venue_name"), "home_starting_pitcher": event.get("home_probable_pitcher"), "away_starting_pitcher": event.get("away_probable_pitcher"), "home_starter_status": "PROBABLE", "away_starter_status": "PROBABLE", "home_lineup_status": "PROJECTED", "away_lineup_status": "PROJECTED"})
             try:
-                result = score_team_event_request(request, event_api=event_api, canonical_hydration_required=True)
+                result = _score_team_event_request(request, event_api=event_api)
             except HTTPException as exc:
                 result = _detail(exc)
             except Exception as exc:
                 result = {"code": "TEAM_EVENT_SCORER_EXCEPTION", "error_type": type(exc).__name__, "probability_publishable": False, "can_execute": False}
+            result = _attach_post_score_market_evidence(request, result)
             result, stage_status = _guard_moneyline_result(result)
             reduction = assert_no_terminal_upgrade(reduce_row_terminal([stage_status]))
-            rows.append(_terminal_row("MONEYLINE", identity, result, reduction))
+            rows.append(attach_full_model_card_promotion(_terminal_row("MONEYLINE", identity, result, reduction)))
 
         # Broad discovery runs after — never instead of — the certified MLB
         # canonical lane, and never filtered by which sports have a model.
@@ -1436,6 +1717,10 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
             if cross_sport_audit["reconciliation"]["row_reconciliation"] != "PASS":
                 blockers.append("RUN_INVALID_CROSS_SPORT_ROW_RECONCILIATION")
 
+    if bool(getattr(req, "include_nba", False)):
+        nba_forward_acquisition, nba_blockers = _acquire_nba_daily_forward_evidence(db, req)
+        blockers.extend(nba_blockers)
+
     prop_counts = _acquisition_counts(prop_acquisition)
     true_zero_upstream = (
         "PROPS" in requested_lanes
@@ -1481,6 +1766,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     # Independent evidence lane: runs on every pass, including the hourly
     # team-event pass (max_props=0), because it never adds Daily rows.
     _run_nba_pra_offer_intake(db, market_api)
+    _run_nba_points_offer_intake(db, market_api)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]
@@ -1504,6 +1790,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
         "lane_reconciliation": lane_reconciliation,
         "cross_sport_discovery_audit": cross_sport_audit,
         "prop_acquisition": prop_acquisition,
+        "nba_forward_acquisition": nba_forward_acquisition,
         "prop_candidate_accounting": prop_candidate_accounting,
         "row_detail_persistence": detail_persistence,
         "blockers": list(dict.fromkeys(blockers)),

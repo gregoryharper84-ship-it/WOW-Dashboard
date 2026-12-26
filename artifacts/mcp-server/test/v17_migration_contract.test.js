@@ -286,3 +286,169 @@ test("stage 3 owner scoring surface is exact and reuses the governed operation s
   ]);
   assert.throws(() => getV17VisibleTools({ allowedTools: ["placeBet"] }), /MCP_VISIBLE_TOOL_UNKNOWN/);
 });
+
+test("read-only operations perform one bounded Retry-After retry on HTTP 429 while stateful scoring fails closed with receipt recovery", async () => {
+  let healthCalls = 0;
+  const slept = [];
+  const healthResult = await invokeV17Operation(
+    "getWowV17BackendHealth",
+    {},
+    {
+      baseUrl: "https://backend.example",
+      sleepImpl: async (ms) => { slept.push(ms); },
+      fetchImpl: async () => {
+        healthCalls += 1;
+        if (healthCalls === 1) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "2" },
+          });
+        }
+        return new Response(JSON.stringify({ status: "ok", runtime_generation: "V17_ACTIVE", can_execute: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    },
+  );
+  assert.equal(healthCalls, 2);
+  assert.deepEqual(slept, [2000]);
+  assert.equal(healthResult.status, "ok");
+  assert.equal(healthResult.can_execute, false);
+
+  let scoreCalls = 0;
+  await assert.rejects(
+    invokeV17Operation(
+      "scoreWowPickRequest",
+      { request_id: "req-429", rows: [{ row_key: "row-1" }] },
+      {
+        backendKey: "secret",
+        baseUrl: "https://backend.example",
+        sleepImpl: async () => { throw new Error("must not sleep or retry stateful scoring"); },
+        fetchImpl: async () => {
+          scoreCalls += 1;
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "3" },
+          });
+        },
+      },
+    ),
+    (error) => {
+      assert.equal(error instanceof V17GatewayError, true);
+      assert.equal(error.code, "BACKEND_RATE_LIMITED");
+      assert.equal(error.details.upstream_status, 429);
+      assert.equal(error.details.retry_after_ms, 3000);
+      assert.equal(error.details.recovery_operation_id, "lookupWowV17PredictionReceipts");
+      return true;
+    },
+  );
+  assert.equal(scoreCalls, 1);
+});
+
+const GENERIC_JSON_429_BODIES = [
+  { status: 429, message: "Too Many Requests" },
+  { code: "RATE_LIMITED", message: "Too Many Requests" },
+];
+
+function json429(body, headers = {}) {
+  return new Response(JSON.stringify(body), {
+    status: 429,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+for (const body of GENERIC_JSON_429_BODIES) {
+  const label = JSON.stringify(body);
+
+  test(`read-only health retries a generic JSON 429 once, then recovers: ${label}`, async () => {
+    let calls = 0;
+    const slept = [];
+    const result = await invokeV17Operation("getWowV17BackendHealth", {}, {
+      baseUrl: "https://backend.example",
+      sleepImpl: async (ms) => { slept.push(ms); },
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return json429(body, { "retry-after": "2" });
+        return new Response(JSON.stringify({ status: "ok", can_execute: false }), { status: 200 });
+      },
+    });
+    assert.equal(calls, 2);
+    assert.deepEqual(slept, [2000]);
+    assert.equal(result.status, "ok");
+  });
+
+  test(`read-only health fails typed after two generic JSON 429s: ${label}`, async () => {
+    let calls = 0;
+    const slept = [];
+    await assert.rejects(
+      invokeV17Operation("getWowV17BackendHealth", {}, {
+        baseUrl: "https://backend.example",
+        sleepImpl: async (ms) => { slept.push(ms); },
+        fetchImpl: async () => { calls += 1; return json429(body); },
+      }),
+      (error) => {
+        assert.equal(error instanceof V17GatewayError, true);
+        assert.equal(error.code, "BACKEND_RATE_LIMITED");
+        assert.equal(error.details.upstream_status, 429);
+        assert.equal(error.details.recovery_operation_id, null);
+        return true;
+      },
+    );
+    assert.equal(calls, 2);
+    assert.deepEqual(slept, [1000]);
+  });
+
+  test(`stateful scoring sends one request and keeps receipt recovery on a generic JSON 429: ${label}`, async () => {
+    const sent = [];
+    await assert.rejects(
+      invokeV17Operation(
+        "scoreWowPickRequest",
+        { request_id: "req-json-429", rows: [{ row_key: "row-1" }] },
+        {
+          backendKey: "secret",
+          baseUrl: "https://backend.example",
+          sleepImpl: async () => { throw new Error("must not sleep or retry stateful scoring"); },
+          fetchImpl: async (_url, request) => {
+            sent.push(JSON.parse(request.body));
+            return json429(body, { "retry-after": "1" });
+          },
+        },
+      ),
+      (error) => {
+        assert.equal(error instanceof V17GatewayError, true);
+        assert.equal(error.code, "BACKEND_RATE_LIMITED");
+        assert.equal(error.details.retry_after_ms, 1000);
+        assert.equal(error.details.recovery_operation_id, "lookupWowV17PredictionReceipts");
+        assert.match(error.message, /same stable request_id and row_key/);
+        assert.deepEqual(error.details.upstream_payload, body);
+        return true;
+      },
+    );
+    assert.deepEqual(sent, [{ request_id: "req-json-429", rows: [{ row_key: "row-1" }] }]);
+  });
+}
+
+test("read-only health does not wait for a Retry-After above the bound", async () => {
+  let calls = 0;
+  await assert.rejects(
+    invokeV17Operation("getWowV17BackendHealth", {}, {
+      baseUrl: "https://backend.example",
+      sleepImpl: async () => { throw new Error("must not sleep past the bound"); },
+      fetchImpl: async () => { calls += 1; return json429({ status: 429 }, { "retry-after": "6" }); },
+    }),
+    (error) => error.code === "BACKEND_RATE_LIMITED" && error.details.retry_after_ms === 6000,
+  );
+  assert.equal(calls, 1);
+});
+
+test("an HTTP 429 body cannot smuggle execution authority", async () => {
+  await assert.rejects(
+    invokeV17Operation("getWowV17BackendHealth", {}, {
+      baseUrl: "https://backend.example",
+      sleepImpl: async () => {},
+      fetchImpl: async () => json429({ status: 429, can_execute: true }),
+    }),
+    (error) => error.code === "MCP_GOVERNANCE_VIOLATION",
+  );
+});

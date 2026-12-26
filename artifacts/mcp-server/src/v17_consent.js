@@ -64,7 +64,8 @@ export function assertVerifiedOwner(ctx, config, binding) {
 }
 
 // Executed in the browser. Credentials travel directly to the pinned Supabase origin.
-export function signIn({issuer, client, callback, key, ownerDigest, scoring}, id) {
+export function signIn({issuer, key, ownerDigest, bindings}, id) {
+  let selected;
   const form = document.querySelector('form');
   const status = document.querySelector('p');
   const choices = document.querySelector('section');
@@ -87,7 +88,7 @@ export function signIn({issuer, client, callback, key, ownerDigest, scoring}, id
   function finish(result) {
     token = undefined;
     const url = new URL(result.redirect_url);
-    if (url.origin + url.pathname !== callback || url.username || url.password || url.hash ||
+    if (!selected || url.origin + url.pathname !== selected.callback || url.username || url.password || url.hash ||
         !(url.searchParams.has('code') || url.searchParams.has('error'))) return fail();
     location.replace(url.href);
   }
@@ -108,13 +109,21 @@ export function signIn({issuer, client, callback, key, ownerDigest, scoring}, id
       const digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
       if (digest !== ownerDigest || user.is_anonymous || !user.email_confirmed_at) return fail();
       const details = await api(path);
-      if (details.redirect_url) return finish(details);
-      if (details.authorization_id !== id || details.client?.id !== client ||
-          details.user?.id !== user.id || details.redirect_uri !== callback ||
-          details.scope !== 'openid') return fail();
-      status.textContent = (scoring
+      if (details.redirect_url) {
+        // An already-consented request is only usable if its redirect matches
+        // one of the admitted bindings; no unregistered redirect is allowed.
+        const redirect = new URL(details.redirect_url);
+        selected = bindings.find(b => redirect.origin + redirect.pathname === b.callback);
+        return finish(details);
+      }
+      selected = bindings.find(b => details.client?.id === b.client && details.redirect_uri === b.callback);
+      if (details.authorization_id !== id || !selected ||
+          details.user?.id !== user.id || details.scope !== 'openid') return fail();
+      status.textContent = (selected.extension
+        ? 'Allow the WOW Chrome extension to start bounded governed Daily scans and verify immutable receipts? Return to '
+        : selected.scoring
         ? 'Allow ChatGPT WOW V17 MCP to identify you (openid), read backend health, and score governed pick requests plus read their immutable receipts? Return to '
-        : 'Allow ChatGPT WOW V17 MCP to identify you (openid) and read backend health only? Return to ') + callback;
+        : 'Allow ChatGPT WOW V17 MCP to identify you (openid) and read backend health only? Return to ') + selected.callback;
       choices.hidden = false;
       for (const button of choices.querySelectorAll('button')) button.onclick = async () => {
         if (choices.hidden) return;
@@ -127,7 +136,7 @@ export function signIn({issuer, client, callback, key, ownerDigest, scoring}, id
   };
 }
 
-export function consent(req, res, url, binding) {
+export function consent(req, res, url, binding, extension = null) {
   const ids = url.searchParams.getAll('authorization_id');
   res.setHeader('Cache-Control','no-store');
   res.setHeader('Referrer-Policy','no-referrer');
@@ -136,8 +145,9 @@ export function consent(req, res, url, binding) {
     res.writeHead(400);
     return res.end('Invalid authorization request');
   }
-  const { owner, ...publicConfig } = binding;
-  publicConfig.ownerDigest = createHash('sha256').update(owner).digest('hex');
+  const { owner, issuer, key } = binding;
+  const bindings = [binding, ...(extension ? [extension] : [])].map(({client,callback,scoring,extension})=>({client,callback,scoring:Boolean(scoring),extension:Boolean(extension)}));
+  const publicConfig = {issuer,key,bindings,ownerDigest:createHash('sha256').update(owner).digest('hex')};
   const nonce = randomBytes(24).toString('base64');
   res.writeHead(200, {'Content-Type':'text/html; charset=utf-8',
     'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; connect-src " +
@@ -150,3 +160,4 @@ export function consent(req, res, url, binding) {
     <button value="deny">Deny</button></section></main>
     <script nonce="${nonce}">(${signIn})(${JSON.stringify(publicConfig)}, "${ids[0]}")</script>`);
 }
+

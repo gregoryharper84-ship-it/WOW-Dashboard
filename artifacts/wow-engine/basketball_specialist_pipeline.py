@@ -25,7 +25,7 @@ import numpy as np
 
 from basketball_team_event_specialist import (
     FEATURE_NAMES,
-    FEATURE_SCHEMA_VERSION,
+    FEATURE_SCHEMA_VERSION,  # noqa: F401 - re-exported for callers and fixtures
     MIN_PRIOR_GAMES,
     MODEL_FAMILY,
     TrainingGame,
@@ -41,9 +41,13 @@ from v17.basketball_team_event_calibration_artifact import (
     build_shadow_binary_calibration_artifact,
 )
 from nba_fit_corpus_window import (
-    NBA_STD_LAST3_SEASONS,
+    NBA_SEASON_RESET_LAST3_SEASONS,
     FitCorpusRegime,
     apply_fit_corpus_regime,
+    build_fit_features,
+    fit_feature_schema_version,
+    games_with_previous_season,
+    is_season_reset,
 )
 
 can_execute: bool = False
@@ -53,8 +57,9 @@ TRAIN_TABLE = {"NBA": "wow_nba_training_games", "WNBA": "wow_wnba_training_games
 # Class C (#1950), owner decision 2026-12-03: the NBA fit corpus is the last
 # three complete seasons, standings games only. Opt-in for fit_and_persist
 # only; load_games() without a regime is unchanged for every other caller.
-# WNBA has no regime and is unchanged.
-FIT_CORPUS_REGIMES: dict[str, FitCorpusRegime] = {"NBA": NBA_STD_LAST3_SEASONS}
+# WNBA has no regime and is unchanged. Since the owner decision of 2026-12-21 the
+# NBA features restart each season (evidence: #3306).
+FIT_CORPUS_REGIMES: dict[str, FitCorpusRegime] = {"NBA": NBA_SEASON_RESET_LAST3_SEASONS}
 
 TRAINING_CODE_FILES = (
     "basketball_specialist_pipeline.py",
@@ -63,6 +68,15 @@ TRAINING_CODE_FILES = (
     "calibration.py",
     "v17/basketball_team_event_calibration_artifact.py",
 )
+# Extra files behind a season-reset fit. The list above must not change: saved
+# artifacts are linked by the exact file list they recorded.
+SEASON_RESET_CODE_FILES = ("nba_fit_corpus_window.py", "nba_season_isolated_features.py")
+
+
+def training_code_files(fit_regime: FitCorpusRegime | None = None) -> tuple[str, ...]:
+    return TRAINING_CODE_FILES + (SEASON_RESET_CODE_FILES if is_season_reset(fit_regime) else ())
+
+
 TRAINING_DATASET_HASH_SCOPE = "WOW_BASKETBALL_TRAINING_DATASET_MANIFEST_V1"
 TRAINING_EVENT_IDS_HASH_SCOPE = "WOW_BASKETBALL_GAME_ID_SET_V1"
 TRAINING_CODE_HASH_SCOPE = "WOW_BASKETBALL_TRAINING_CODE_FILE_MANIFEST_V1"
@@ -122,7 +136,9 @@ def _training_dataset_identity(
     features: list[Any],
     *,
     provenance_complete: bool,
+    fit_regime: FitCorpusRegime | None = None,
 ) -> dict[str, Any]:
+    schema_version = fit_feature_schema_version(fit_regime)
     ordered_games = sorted(games, key=lambda row: (row.game_date, row.game_id))
     ordered_features = sorted(features, key=lambda row: (row.game_date, row.game_id))
     game_ids = [str(row.game_id) for row in ordered_games]
@@ -131,7 +147,10 @@ def _training_dataset_identity(
     # Games without enough team history have no feature row by design. Every
     # other corpus game must have exactly one, and no row may come from outside.
     unexplained = set(game_ids) - set(feature_ids)
-    unexplained &= _game_ids_with_required_history(ordered_games)
+    unexplained &= (
+        games_with_previous_season(ordered_games) if is_season_reset(fit_regime)
+        else _game_ids_with_required_history(ordered_games)
+    )
     if (
         len(set(feature_ids)) != len(feature_ids)
         or not set(feature_ids) <= set(game_ids)
@@ -150,7 +169,7 @@ def _training_dataset_identity(
                 "game_date": row.game_date.isoformat(),
                 "home_games_prior": int(row.home_games_prior),
                 "away_games_prior": int(row.away_games_prior),
-                "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                "feature_schema_version": schema_version,
                 "feature_names": list(FEATURE_NAMES),
                 "feature_values": values,
                 "outcome": int(row.outcome),
@@ -198,7 +217,7 @@ def _training_dataset_identity(
             {
                 "kind": TRAINING_DATASET_HASH_SCOPE,
                 "sport": sport.upper(),
-                "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                "feature_schema_version": schema_version,
                 "feature_names": list(FEATURE_NAMES),
                 "game_rows": game_rows,
                 "feature_rows": feature_rows,
@@ -215,10 +234,12 @@ def _training_dataset_identity(
     }
 
 
-def _training_code_identity() -> tuple[str, list[dict[str, str]]]:
+def _training_code_identity(
+    fit_regime: FitCorpusRegime | None = None,
+) -> tuple[str, list[dict[str, str]]]:
     root = Path(__file__).resolve().parent
     files = []
-    for relative_path in TRAINING_CODE_FILES:
+    for relative_path in training_code_files(fit_regime):
         path = root / relative_path
         if not path.is_file():
             raise RuntimeError("BASKETBALL_TRAINING_CODE_IDENTITY_UNAVAILABLE")
@@ -460,14 +481,17 @@ def fit_and_persist(
     fit_regime = FIT_CORPUS_REGIMES.get(sport)
     # Positional regime argument: WNBA keeps the exact two-argument call.
     games = load_games(client, sport) if fit_regime is None else load_games(client, sport, fit_regime)
-    features = build_pregame_features(games, sport)
+    features = build_fit_features(games, sport, fit_regime, build_pregame_features)
+    schema_version = fit_feature_schema_version(fit_regime)
     version_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if fit_regime is not None:
         # The regime is part of the artifact identity, so forward features can
         # be matched to it before any future promotion.
         version_stamp = f"{fit_regime.tag}_{version_stamp}"
     model_version = f"{sport}_TEAM_EVENT_LOGISTIC_V1_{version_stamp}"
-    artifact = train_specialist(features, sport, model_artifact_version=model_version)
+    artifact = train_specialist(
+        features, sport, model_artifact_version=model_version, feature_schema_version=schema_version,
+    )
 
     calibration_train, untouched_holdout = disjoint_calibration_and_holdout(features, artifact)
     raw, outcomes, folds, timestamps = _walk_forward_raw(calibration_train)
@@ -521,9 +545,9 @@ def fit_and_persist(
     if observed_artifact_checksum != artifact.artifact_checksum:
         raise RuntimeError("BASKETBALL_ARTIFACT_CHECKSUM_MISMATCH")
     dataset_identity = _training_dataset_identity(
-        sport, games, features, provenance_complete=bool(provenance_complete),
+        sport, games, features, provenance_complete=bool(provenance_complete), fit_regime=fit_regime,
     )
-    training_code_sha, training_code_manifest = _training_code_identity()
+    training_code_sha, training_code_manifest = _training_code_identity(fit_regime)
     artifact_payload.update(dataset_identity)
     artifact_payload.update(
         {
@@ -532,10 +556,40 @@ def fit_and_persist(
             "training_code_manifest": training_code_manifest,
         }
     )
+    regime_evidence = {} if fit_regime is None else {"fit_corpus_regime": fit_regime.describe()}
+    certification_notes = {
+        "fit_decision": asdict(decision),
+        "calibration_status": calibration_status,
+        "calibration_artifact_block": calibration_artifact_block,
+        "calibration_training_cutoff": artifact.train_end_date,
+        "calibration_training_rows": len(calibration_train),
+        "calibration_holdout_overlap_rows": 0,
+        "untouched_holdout_evidence": holdout_evidence,
+        "provenance_complete": candidate_provenance,
+        "training_dataset_hash": dataset_identity["training_dataset_hash"],
+        "training_dataset_hash_scope": dataset_identity["training_dataset_hash_scope"],
+        "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
+        "training_code_sha": training_code_sha,
+        "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
+        "promotion_attempted": False, "can_execute": False,
+        **regime_evidence,
+    }
+    if fit_regime is not None:
+        # Fixed-regime artifacts are immutable after insert. Persist the
+        # candidate-scoped replay's holdout/calibration evidence in the
+        # artifact payload at insert time, bound to this exact version.
+        artifact_payload["certification_notes"] = {
+            "model_artifact_version": model_version,
+            **certification_notes,
+            "untouched_holdout_evidence": {
+                **holdout_evidence,
+                "model_artifact_version": model_version,
+            },
+        }
     client.table("wow_basketball_team_event_model_artifacts").insert({
         "sport": sport, "model_family": MODEL_FAMILY,
         "model_artifact_version": model_version,
-        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_schema_version": schema_version,
         "artifact_format": "WOW_BASKETBALL_LOGISTIC_JSON_V1",
         "artifact_payload": artifact_payload,
         "artifact_checksum": artifact.artifact_checksum,
@@ -569,7 +623,6 @@ def fit_and_persist(
     if calibration_artifact_block is not None:
         persisted_status = "SHADOW"
         persisted_reason = "BASKETBALL_CALIBRATION_ARTIFACT_BLOCKED"
-    regime_evidence = {} if fit_regime is None else {"fit_corpus_regime": fit_regime.describe()}
     if fit_regime is not None:
         persisted_status = "SHADOW"
         persisted_reason = "NBA_FIXED_WINDOW_FORWARD_FEATURE_REGIME_UNVERIFIED"
@@ -580,23 +633,7 @@ def fit_and_persist(
             "model_artifact_version": model_version,
             "calibrator_version": calibrator_version,
             "corpus_rows": len(games), "settled_rows": len(games),
-            "certification_notes": {
-                "fit_decision": asdict(decision),
-                "calibration_status": calibration_status,
-                "calibration_artifact_block": calibration_artifact_block,
-                "calibration_training_cutoff": artifact.train_end_date,
-                "calibration_training_rows": len(calibration_train),
-                "calibration_holdout_overlap_rows": 0,
-                "untouched_holdout_evidence": holdout_evidence,
-                "provenance_complete": candidate_provenance,
-                "training_dataset_hash": dataset_identity["training_dataset_hash"],
-                "training_dataset_hash_scope": dataset_identity["training_dataset_hash_scope"],
-                "training_event_ids_sha256": dataset_identity["training_event_ids_sha256"],
-                "training_code_sha": training_code_sha,
-                "training_code_sha_scope": TRAINING_CODE_HASH_SCOPE,
-                "promotion_attempted": False, "can_execute": False,
-                **regime_evidence,
-            },
+            "certification_notes": certification_notes,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }, on_conflict="sport").execute()
 

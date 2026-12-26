@@ -111,3 +111,55 @@ def test_exact_line_match_defaults_to_zero_business_tolerance_with_float_guard()
 
 def test_settlement_self_acceptance_fixture_is_green():
     assert settlement_self_acceptance() is True
+
+
+def _kalshi_rule(**overrides):
+    values = dict(
+        settlement_basis="KALSHI_FOOTBALLENTITYSTAT_FULL_GAME_INCL_OVERTIME",
+        boundary_operator="GT",
+        equality_treatment="LOSS",
+        void_treatment="SETTLE_AT_FAIR_PRICE",
+        rule_version="KALSHI_TEST",
+        source="fixture",
+        money_semantics="CONTRACT_PRICE_CONTEXT_REQUIRED",
+    )
+    values.update(overrides)
+    return SettlementRule(**values)
+
+
+def _settle_kalshi(rule, **overrides):
+    values = dict(
+        direction="MORE", probability_more=0.24, probability_less=0.76,
+        equality_probability=0.0, rule=rule, american_odds=-150,
+    )
+    values.update(overrides)
+    return settle_prop_probability(**values)
+
+
+def test_fair_price_settlement_resolves_outcome_but_never_fabricates_ev():
+    result = _settle_kalshi(_kalshi_rule())
+    assert result.status == "PASS"
+    assert (result.p_win, result.p_loss) == (0.24, 0.76)
+    assert result.money_context_required is True
+    assert result.expected_profit_per_unit_staked is None
+    assert result.break_even_unconditional is None
+    assert result.can_execute is False
+
+
+def test_fair_price_cannot_be_mixed_with_refund_or_lineup_semantics():
+    for rule in (
+        _kalshi_rule(money_semantics="FIXED_ODDS_RETURN_STAKE"),
+        _kalshi_rule(money_semantics="LINEUP_CONTEXT_REQUIRED"),
+        _kalshi_rule(void_treatment="RETURN_STAKE"),
+    ):
+        assert _settle_kalshi(rule).blocker == SETTLEMENT_RULE_UNRESOLVED
+
+
+def test_whole_number_line_equality_loses_on_both_kalshi_sides():
+    more = _settle_kalshi(_kalshi_rule(), probability_more=0.4, probability_less=0.5, equality_probability=0.1)
+    less = _settle_kalshi(
+        _kalshi_rule(boundary_operator="LT"), direction="LESS",
+        probability_more=0.4, probability_less=0.5, equality_probability=0.1,
+    )
+    assert abs(more.p_win - 0.4) < 1e-12 and abs(more.p_loss - 0.6) < 1e-12
+    assert abs(less.p_win - 0.5) < 1e-12 and abs(less.p_loss - 0.5) < 1e-12

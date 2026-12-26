@@ -497,6 +497,18 @@ class ProviderControlPlaneHandoffTests(unittest.TestCase):
             "lease_group": "P0_LLP_RESTORE",
             "cursor_status": "CURSOR_NOT_CONFIGURED",
             "independent_fallback_allowed": True,
+            "secondary_decision": "HELD:PROVIDER_FAILURE_POLICY",
+            "secondary_evidence": {
+                "run_id": 50420568744,
+                "run_attempt": 1,
+                "head_sha": "a" * 40,
+                "auth_step": "success",
+                "lead_step": "success",
+                "code": "ANTHROPIC_API_RATE_LIMITED",
+                "provider_signal": "ANTHROPIC_API_RATE_LIMITED",
+                "disposition": None,
+                "evidence": "PROVIDER_FAILURE_POLICY=CIRCUIT_BREAKER",
+            },
             "can_execute": False,
             "terminal_authority": "V17_TERMINAL_REDUCER",
         }
