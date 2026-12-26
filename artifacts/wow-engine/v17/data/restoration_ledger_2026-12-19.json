@@ -1,0 +1,991 @@
+{
+  "ledger_version": "WOW_V17_RECONCILED_RESTORATION_LEDGER_V1",
+  "as_of": "2026-12-19T15:37:57Z",
+  "can_execute": false,
+  "terminal_authority": "V17_TERMINAL_REDUCER",
+  "scope": "V17 full restoration: eight owner-visible milestones and every work item claimed toward them.",
+  "reported_owner_estimate": {
+    "percentage": 69,
+    "reconciled": false,
+    "note": "Provisional owner estimate from the 2026-12-19 status report. It is recorded for comparison only and is not used by the milestone gate completion percentage."
+  },
+  "measurement_policy": {
+    "milestone_weighting": "EQUAL_WEIGHT_ACROSS_THE_EIGHT_DECLARED_MILESTONES",
+    "gate_status": "Derived from observations or an explicit evidence rule; gates cannot declare their own status.",
+    "gate_credit": "Only a VERIFIED gate earns completion credit. IN_PROGRESS and BLOCKED gates earn zero.",
+    "independent_evidence_rule": "A VERIFIED gate requires at least one independently verified evidence source and only merged or deployed work item references. Owner-reported facts alone cannot earn verified credit.",
+    "engineering_work_credit": "An open, draft or merged PR never earns verified-gate credit. Merged and deployed repairs count only for the exact repair gate they evidence.",
+    "blocker_rule": "Every non-VERIFIED gate must name at least one blocker. A VERIFIED gate must name none.",
+    "restored_rule": "100% requires every gate to be VERIFIED, the frozen scorecard to prove 100% independently verified production coverage, and the governance readback to report probability publication enabled.",
+    "scorecard_relationship": "The equal-weight milestone-gate percentage and the frozen route-weighted scorecard are separate measurement frames. Both are shown and neither substitutes for independent production acceptance.",
+    "provenance": "Evidence is dated and frozen by ledger digest. It is not a substitute for independent production acceptance or model certification."
+  },
+  "evidence_sources": [
+    {
+      "id": "render_health_20261219",
+      "kind": "RUNTIME_HEALTH",
+      "reference": "GET https://wow-governed-probability-engine.onrender.com/health",
+      "observed_at": "2026-12-19T15:37:57Z",
+      "independently_verified": true,
+      "summary": "HTTP 200; runtime_generation=V17_ACTIVE; deployed_sha=9f05417d996e5a476933dd771c5680e2d6b4aa24; can_execute=false; global_terminal_authority=V17_TERMINAL_REDUCER; 10 registered and 13 cataloged team-event sports; model_capability_ready_sports=[MLB,NFL]; NFL champion NFL_EVENT_LOGREG_PLATT_V1_5d603a873fbb with Platt calibrator NFL_PLATT_TIME_SPLIT_V1_5d603a873fbb and 285 calibration observations."
+    },
+    {
+      "id": "render_governance_20261219",
+      "kind": "GOVERNANCE_READBACK",
+      "reference": "GET https://wow-governed-probability-engine.onrender.com/governance and /v17/governance-detail",
+      "observed_at": "2026-12-19T15:37:57Z",
+      "independently_verified": true,
+      "summary": "HTTP 200; deployed_sha matches health; 11/11 deployment gates PASS; calibration_health_status=PASS; can_execute=false; probability_publishable=false; PROP_PROBABILITY.declared_lane_count reports 17 against 93 declared prop routes in PR #3254."
+    },
+    {
+      "id": "frozen_scorecard_20261219",
+      "kind": "FROZEN_SCORECARD",
+      "reference": "python -m v17.full_restoration_scorecard on protected main 9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "observed_at": "2026-12-19T15:37:57Z",
+      "independently_verified": true,
+      "summary": "engineering_restoration_progress=0.0397; independently_verified_production_coverage=0.0; verified_route_count=0 of 132; independently_certified_route_count=1 (MLB baseline); overall_status=WORKING_NOT_COMPLETE; verdict_blockers=[UNVERIFIED_PRODUCTION_ROUTES,UNCOVERED_TARGET_SCOPE]."
+    },
+    {
+      "id": "github_snapshot_20261219",
+      "kind": "GITHUB_SNAPSHOT",
+      "reference": "GitHub pull-request metadata plus git ls-remote origin refs/pull/<n>/head at 2026-12-19T15:37:57Z",
+      "observed_at": "2026-12-19T15:37:57Z",
+      "independently_verified": true,
+      "summary": "protected main=9f05417d996e5a476933dd771c5680e2d6b4aa24; merged #3245, #3250, #3251, #3252, #3259; open #3200, #3234, #3253, #3254, #3255, #3257, #3258, #3260, #3261, #3262, #3265 at the exact head SHAs recorded below."
+    },
+    {
+      "id": "owner_status_report_20261219",
+      "kind": "OWNER_STATUS_REPORT",
+      "reference": "Owner-supplied WOW V17 - Model Restoration Status, December 19, 2026",
+      "observed_at": "2026-12-19T15:09:00Z",
+      "independently_verified": false,
+      "summary": "Reports production worker live on deployed SHA 9f05417d, MCP candidate service live on earlier revision f50f0b45, PR statuses #3253-#3262, 69% provisional restoration estimate, and the outstanding NBA, prop, authenticated-scoring and acceptance blockers."
+    },
+    {
+      "id": "nba_w3std_provenance_doc_20261217",
+      "kind": "REPOSITORY_DOCUMENT",
+      "reference": "docs/wow/evidence/NBA_W3STD_SOURCE_PROVENANCE_INVENTORY_20261217.md",
+      "observed_at": "2026-12-17T00:00:00Z",
+      "independently_verified": false,
+      "summary": "Historical raw-byte recovery for the fitted W3STD corpus is impossible with authentic evidence available today; prospective archive capture is implementable; certification remains blocked until real archives cover a future fitted corpus."
+    }
+  ],
+  "work_items": [
+    {
+      "id": "deploy:render-backend-20261219",
+      "kind": "deployment",
+      "title": "Render governed backend and worker at protected-main 9f05417d",
+      "owner": "RELEASE_VERIFICATION",
+      "state": "deployed",
+      "deployed_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "source_pr": 3259,
+      "reference": "https://wow-governed-probability-engine.onrender.com/health",
+      "evidence_ref": "render_health_20261219",
+      "can_execute": false
+    },
+    {
+      "id": "deploy:mcp-candidate-20261219",
+      "kind": "deployment",
+      "title": "Render candidate MCP service at f50f0b45",
+      "owner": "PLATFORM_INTEGRATION",
+      "state": "deployed",
+      "deployed_sha": "f50f0b455a4e3786d04afd10cc485fd296dea481",
+      "source_pr": 3245,
+      "reference": "Owner status report 2026-12-19",
+      "evidence_ref": "owner_status_report_20261219",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3200",
+      "kind": "pull_request",
+      "number": 3200,
+      "title": "[DRAFT][Class C] Link W3STD NBA candidates to their exact training data (#1950)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": true,
+      "head_sha": "fe5c63f2fe9c03d8c478b211eba0f035d3bc42fd",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3200",
+      "change_summary": "NBA W3STD candidate binding, windowed corpus reader and fail-closed provenance gate.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3234",
+      "kind": "pull_request",
+      "number": 3234,
+      "title": "fix(nhl): wire Action assembler + prefer Wilson candidate (#1952)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": false,
+      "head_sha": "57f7f14bed2e66cb7c84d9729bf87ff02f32e001",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3234",
+      "change_summary": "NHL Action assembler wiring and candidate preference.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3245",
+      "kind": "pull_request",
+      "number": 3245,
+      "title": "Stage 3 owner scoring connectivity (#718 #2817)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "merged",
+      "draft": false,
+      "head_sha": "f5ed58b705d9b99b54298800255b876860ba1e9f",
+      "merge_sha": "f50f0b455a4e3786d04afd10cc485fd296dea481",
+      "merged_at": "2026-12-18T21:10:58Z",
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3245",
+      "change_summary": "Scoped owner-only MCP scoring surface, Stage 3 boundary and SQL candidate.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3250",
+      "kind": "pull_request",
+      "number": 3250,
+      "title": "Claude Engineering: 1806",
+      "owner": "wow-engineering[bot]",
+      "state": "merged",
+      "draft": false,
+      "head_sha": "9878f77a6d393e721c317d9581160eaf559f4d67",
+      "merge_sha": "35099fa8f1f397dddac98d2d2074e35272d6317b",
+      "merged_at": "2026-12-19T13:20:27Z",
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3250",
+      "change_summary": "Cross-sport publication guard repair.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3251",
+      "kind": "pull_request",
+      "number": 3251,
+      "title": "fix(engineering): gate Anthropic auth check on INFERENCE_AVAILABLE so non-invoked admission holds do not burn daily cap (#1021)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "merged",
+      "draft": false,
+      "head_sha": "43c213a7c532435f6aa171000b3677875fabc997",
+      "merge_sha": "ddf5b9c69a2f10b99c64a8094440bd689b2253f6",
+      "merged_at": "2026-12-19T13:42:38Z",
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3251",
+      "change_summary": "Provider admission and quota accounting repair.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3252",
+      "kind": "pull_request",
+      "number": 3252,
+      "title": "fix(engineering): emit scalar triage outputs from the Claude worker (#1951)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "merged",
+      "draft": false,
+      "head_sha": "80d9b9a34eb5d5b7328f1120374a79fa8d884b41",
+      "merge_sha": "b9f97e446846796338dacbdce8071179ce1e7d11",
+      "merged_at": "2026-12-19T14:07:40Z",
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3252",
+      "change_summary": "Engineering worker triage-output repair.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3253",
+      "kind": "pull_request",
+      "number": 3253,
+      "title": "feat(v17): add common specialist restoration framework, six sport adapters, and NFL parity tests",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": true,
+      "head_sha": "645b7eaf6f35d8c67db3b0206137176b69b4c196",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3253",
+      "change_summary": "Common specialist restoration framework and six sport adapters; NFL parity tests are not proof that six sports are restored.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3254",
+      "kind": "pull_request",
+      "number": 3254,
+      "title": "feat(v17): all-sport player-prop infrastructure inventory and lifecycle",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": false,
+      "head_sha": "9fcf689f4b69de232c0671e3162e526d6814d9bf",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3254",
+      "change_summary": "Inventory of 93 declared prop routes across 13 sports; zero production-registered routes in the inventory.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3255",
+      "kind": "pull_request",
+      "number": 3255,
+      "title": "fix(v17): report declared prop lane count from the route manifest",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": false,
+      "head_sha": "f64815244ac24513c7f2a56e86679abc382c6d0b",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3255",
+      "change_summary": "Report the 93 declared prop routes instead of the 17 top-level manifest fields; stacked on PR #3254.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3257",
+      "kind": "pull_request",
+      "number": 3257,
+      "title": "[DRAFT] Restore WNBA hydration and MLB 1IP scoring receipts",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": true,
+      "head_sha": "708d119aaee58bad93a6be9e8c8c88280c51b194",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3257",
+      "change_summary": "WNBA official web hydration fallback and MLB 1IP prediction persistence receipts.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3258",
+      "kind": "pull_request",
+      "number": 3258,
+      "title": "[Class C] Six-sport specialist calibration, clock, lower-bound, and replay repairs",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": true,
+      "head_sha": "20b9f1446c1641e8977784f2d0038dd02d4f03c8",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3258",
+      "change_summary": "Class C calibration, clock, lower-bound and replay repairs for six sports; no promotion or certification claim.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3259",
+      "kind": "pull_request",
+      "number": 3259,
+      "title": "fix(1021): bind Claude secondary evidence to exact runs and reconcile 24x7 providers",
+      "owner": "gregoryharper84-ship-it",
+      "state": "merged",
+      "draft": false,
+      "head_sha": "e92f63818ab760d974a940c412c9ec32f84207de",
+      "merge_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "merged_at": "2026-12-19T14:53:27Z",
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3259",
+      "deployed_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "change_summary": "Exact-run secondary provider evidence and 24x7 provider reconciliation; latest worker deployment.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3260",
+      "kind": "pull_request",
+      "number": 3260,
+      "title": "fix(v17): score the latest pregame prop snapshot so immutable receipts can persist",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": false,
+      "head_sha": "2b72880563371efd0222088d66f3be107fd1b52d",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3260",
+      "change_summary": "Select the latest unique pregame prop snapshot so immutable receipts can persist; open, not deployed.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3261",
+      "kind": "pull_request",
+      "number": 3261,
+      "title": "feat(nba): historical W3STD source manifest and archive backfill (Blocker A)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": true,
+      "head_sha": "c104b7e5be5df7453138a4e9f9600211f0c7cf16",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3261",
+      "change_summary": "NBA historical W3STD source manifest and archive backfill proposal; migration, bucket upload and archive receipt are not done.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3262",
+      "kind": "pull_request",
+      "number": 3262,
+      "title": "feat(v17): fail-closed player-prop acceptance harness",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": false,
+      "head_sha": "f698471101e101ea236afff828e1abbd1a57bca4",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3262",
+      "change_summary": "Fail-closed player-prop acceptance harness; open, not merged or deployed.",
+      "can_execute": false
+    },
+    {
+      "id": "pr:3265",
+      "kind": "pull_request",
+      "number": 3265,
+      "title": "[Class B][Owner source] Fail-closed cross-sport evidence inventory (#3264)",
+      "owner": "gregoryharper84-ship-it",
+      "state": "open",
+      "draft": false,
+      "head_sha": "311f381932a52939261483e86a0a81d582e1e2a6",
+      "merge_sha": null,
+      "merged_at": null,
+      "url": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/pull/3265",
+      "change_summary": "Fail-closed cross-sport evidence inventory; evidence only, no serving or publication authority.",
+      "can_execute": false
+    }
+  ],
+  "observations": {
+    "render_health": {
+      "evidence_source": "render_health_20261219",
+      "url": "https://wow-governed-probability-engine.onrender.com/health",
+      "http_status": 200,
+      "runtime_generation": "V17_ACTIVE",
+      "deployed_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "can_execute": false,
+      "global_terminal_authority": "V17_TERMINAL_REDUCER",
+      "team_event_registered": 10,
+      "team_event_cataloged": 13,
+      "model_capability_ready_sports": [
+        "MLB",
+        "NFL"
+      ],
+      "nfl_fitted_champion": {
+        "model_artifact_version": "NFL_EVENT_LOGREG_PLATT_V1_5d603a873fbb",
+        "calibration_version": "NFL_PLATT_TIME_SPLIT_V1_5d603a873fbb",
+        "calibration_training_n": 285
+      }
+    },
+    "render_governance": {
+      "evidence_source": "render_governance_20261219",
+      "http_status": 200,
+      "deployed_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "deployment_gates_status": "PASS",
+      "deployment_gates_count": 11,
+      "calibration_health_status": "PASS",
+      "probability_publishable": false,
+      "can_execute": false,
+      "declared_prop_lane_count_reported": 17,
+      "declared_prop_routes_expected": 93
+    },
+    "frozen_scorecard": {
+      "evidence_source": "frozen_scorecard_20261219",
+      "inventory_version": "WOW_V17_FULL_RESTORATION_INVENTORY_V6",
+      "inventory_digest": "5712a4f9712fca4b2696da72dffb7a913fc168389a494bac29011af2772bf1f8",
+      "inventory_route_count": 132,
+      "verified_route_count": 0,
+      "independently_certified_route_count": 1,
+      "engineering_restoration_progress": 0.0397,
+      "independently_verified_production_coverage": 0.0,
+      "overall_status": "WORKING_NOT_COMPLETE",
+      "verdict_blockers": [
+        "UNVERIFIED_PRODUCTION_ROUTES",
+        "UNCOVERED_TARGET_SCOPE"
+      ],
+      "can_execute": false,
+      "terminal_authority": "V17_TERMINAL_REDUCER"
+    },
+    "worker_liveness": {
+      "evidence_source": "owner_status_report_20261219",
+      "live": true,
+      "sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24"
+    },
+    "mcp_candidate": {
+      "evidence_source": "owner_status_report_20261219",
+      "source_pr": 3245,
+      "live": true,
+      "deployed_sha": "f50f0b455a4e3786d04afd10cc485fd296dea481",
+      "production_backend_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24",
+      "revision_parity": false
+    },
+    "github_snapshot": {
+      "evidence_source": "github_snapshot_20261219",
+      "main_sha": "9f05417d996e5a476933dd771c5680e2d6b4aa24"
+    },
+    "acceptance_facts": {
+      "runtime_v17_live": true,
+      "worker_live_at_deployed_sha": true,
+      "authenticated_connectivity_end_to_end": false,
+      "baseline_mlb_nfl_inputs_verified": true,
+      "nba_w3std_historical_provenance_verified": false,
+      "cross_sport_and_prop_provenance_accepted": false,
+      "mlb_specialist_ready": true,
+      "nfl_artifact_and_calibrator_proven": true,
+      "nba_certified_artifact_and_calibrator": false,
+      "remaining_sports_certified": false,
+      "team_event_scoring_receipt_verified": false,
+      "player_prop_immutable_receipt_verified": false,
+      "exact_line_and_official_settlement_accepted": false,
+      "mlb_baseline_certification_accepted": true,
+      "nba_independent_certification_accepted": false,
+      "six_sport_independent_certification_accepted": false,
+      "lower_bounds_and_terminal_eligibility_verified": false,
+      "player_prop_publication_restored": false,
+      "mcp_candidate_service_live": true,
+      "authenticated_gpt_scoring_and_receipt_retrieval": false,
+      "unattended_execution_and_recovery_verified": false
+    }
+  },
+  "milestones": [
+    {
+      "milestone_id": "BACKEND",
+      "title": "Stable V17 runtime and authenticated connectivity",
+      "owner": "RELEASE_VERIFICATION",
+      "gates": [
+        {
+          "gate_id": "BACKEND_V17_RUNTIME_LIVE",
+          "requirement": "The governed V17 backend responds with runtime_generation=V17_ACTIVE and can_execute=false.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "runtime_v17_live"
+          },
+          "evidence_refs": [
+            "render_health_20261219",
+            "render_governance_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "BACKEND_RENDER_REVISION_MATCHES_MAIN",
+          "requirement": "The deployed Render backend revision equals protected main 9f05417d996e5a476933dd771c5680e2d6b4aa24.",
+          "derivation": {
+            "type": "SHA_MATCH",
+            "left": "render_health.deployed_sha",
+            "right": "github_snapshot.main_sha"
+          },
+          "evidence_refs": [
+            "render_health_20261219",
+            "github_snapshot_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219",
+            "pr:3259"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "BACKEND_WORKER_LIVE_AT_DEPLOYED_SHA",
+          "requirement": "The production worker is live on the latest deployed SHA 9f05417d996e5a476933dd771c5680e2d6b4aa24.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "worker_live_at_deployed_sha"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": [
+            "WORKER_LIVENESS_OWNER_REPORTED_ONLY_NOT_INDEPENDENTLY_VERIFIED"
+          ]
+        },
+        {
+          "gate_id": "BACKEND_AUTHENTICATED_CONNECTIVITY_END_TO_END",
+          "requirement": "Authenticated client scoring and receipt retrieval work end to end.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "authenticated_connectivity_end_to_end"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:mcp-candidate-20261219",
+            "pr:3245"
+          ],
+          "blockers": [
+            "AUTHENTICATED_GPT_SCORING_NOT_VERIFIED",
+            "MCP_CANDIDATE_REVISION_BEHIND_PRODUCTION"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "DATA",
+      "title": "Verified official inputs, provenance and settlement",
+      "owner": "ENGINEERING",
+      "gates": [
+        {
+          "gate_id": "DATA_CERTIFIED_BASELINE_INPUTS_VERIFIED",
+          "requirement": "The certified MLB and ready NFL bridges report operational readiness with no readiness blockers.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "baseline_mlb_nfl_inputs_verified"
+          },
+          "evidence_refs": [
+            "render_health_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "DATA_NBA_W3STD_HISTORICAL_PROVENANCE_VERIFIED",
+          "requirement": "The NBA W3STD historical corpus has immutable raw preimages, independent hash recomputation, and tipoff and settlement attestations.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "nba_w3std_historical_provenance_verified"
+          },
+          "evidence_refs": [
+            "nba_w3std_provenance_doc_20261217",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3200",
+            "pr:3261"
+          ],
+          "blockers": [
+            "SOURCE_PROVENANCE_NOT_CERTIFIED",
+            "NBA_HISTORICAL_RAW_PREIMAGES_MISSING",
+            "NBA_TRAINING_ATTESTATION_RECEIPTS_MISSING"
+          ]
+        },
+        {
+          "gate_id": "DATA_CROSS_SPORT_AND_PROP_PROVENANCE_ACCEPTED",
+          "requirement": "Official inputs, provenance and settlement are accepted for the remaining declared sports and exact prop routes.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "cross_sport_and_prop_provenance_accepted"
+          },
+          "evidence_refs": [
+            "frozen_scorecard_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3253",
+            "pr:3258",
+            "pr:3262",
+            "pr:3265"
+          ],
+          "blockers": [
+            "CURRENT_DATA_AND_SETTLEMENT_NOT_CERTIFIED",
+            "CROSS_SPORT_PROVENANCE_AND_SETTLEMENT_NOT_ACCEPTED"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "SPECIALISTS",
+      "title": "Fitted artifacts and valid calibration",
+      "owner": "MODEL_EXCELLENCE",
+      "gates": [
+        {
+          "gate_id": "SPECIALISTS_MLB_READY",
+          "requirement": "The MLB controlling specialist is operationally ready and certified.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "mlb_specialist_ready"
+          },
+          "evidence_refs": [
+            "render_health_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "SPECIALISTS_NFL_ARTIFACT_AND_CALIBRATOR_PROVEN",
+          "requirement": "The NFL fitted artifact NFL_EVENT_LOGREG_PLATT_V1_5d603a873fbb and Platt calibrator NFL_PLATT_TIME_SPLIT_V1_5d603a873fbb are proven by the runtime with 285 calibration observations.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "nfl_artifact_and_calibrator_proven"
+          },
+          "evidence_refs": [
+            "render_health_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "SPECIALISTS_NBA_CERTIFIED_ARTIFACT_AND_CALIBRATOR",
+          "requirement": "The NBA fitted candidate has exact training-data integration, a certified artifact and a validated calibrator.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "nba_certified_artifact_and_calibrator"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219",
+            "nba_w3std_provenance_doc_20261217"
+          ],
+          "work_item_refs": [
+            "pr:3200",
+            "pr:3261",
+            "pr:3258"
+          ],
+          "blockers": [
+            "NBA_CONTROLLING_SPECIALIST_NOT_CERTIFIED",
+            "NBA_EXACT_TRAINING_DATA_INTEGRATION_PENDING",
+            "NBA_FITTED_MODEL_RESTORATION_NOT_ACCEPTED"
+          ]
+        },
+        {
+          "gate_id": "SPECIALISTS_REMAINING_SPORTS_CERTIFIED",
+          "requirement": "WNBA, NCAAF, NCAAB, NHL, Soccer, Tennis and MMA have certified fitted artifacts and valid calibrators, and PGA, Boxing and Cricket have registered bridges.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "remaining_sports_certified"
+          },
+          "evidence_refs": [
+            "render_health_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3253",
+            "pr:3258",
+            "pr:3234",
+            "pr:3257"
+          ],
+          "blockers": [
+            "REMAINING_SPORT_SPECIALISTS_NOT_CERTIFIED",
+            "THREE_SPORT_BRIDGES_NOT_REGISTERED",
+            "SHARED_FRAMEWORK_IS_NOT_FITTED_MODEL_CERTIFICATION"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "SCORING",
+      "title": "Authentic end-to-end scoring receipts",
+      "owner": "ENGINEERING",
+      "gates": [
+        {
+          "gate_id": "SCORING_TEAM_EVENT_RECEIPT_VERIFIED",
+          "requirement": "A current pregame event traverses the fitted scorer, calibration, terminal reducer and immutable receipt.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "team_event_scoring_receipt_verified"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219",
+            "frozen_scorecard_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3200"
+          ],
+          "blockers": [
+            "AUTHENTIC_END_TO_END_SCORING_RECEIPT_NOT_PROVEN",
+            "LIVE_AUTHORIZED_SCORING_NOT_EXECUTED"
+          ]
+        },
+        {
+          "gate_id": "SCORING_PLAYER_PROP_IMMUTABLE_RECEIPT_VERIFIED",
+          "requirement": "The latest pregame prop snapshot is scored and an immutable prediction receipt is retrieved.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "player_prop_immutable_receipt_verified"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219",
+            "github_snapshot_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3260",
+            "pr:3257",
+            "pr:3262"
+          ],
+          "blockers": [
+            "PRODUCTION_IMMUTABLE_PROP_RECEIPT_NOT_PROVEN",
+            "PROP_RECEIPT_PERSISTENCE_REPAIR_NOT_DEPLOYED"
+          ]
+        },
+        {
+          "gate_id": "SCORING_EXACT_LINE_AND_OFFICIAL_SETTLEMENT_ACCEPTED",
+          "requirement": "Exact-line scoring and official settlement-source acceptance are proven for the restored prop routes.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "exact_line_and_official_settlement_accepted"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3262",
+            "pr:3257"
+          ],
+          "blockers": [
+            "EXACT_LINE_SCORING_NOT_ACCEPTED",
+            "OFFICIAL_SETTLEMENT_SOURCE_NOT_ACCEPTED"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "CERTIFICATION",
+      "title": "Independent replay, holdout and calibration acceptance",
+      "owner": "INDEPENDENT_QA",
+      "gates": [
+        {
+          "gate_id": "CERTIFICATION_MLB_BASELINE_ACCEPTED",
+          "requirement": "The existing certified MLB chain remains independently accepted.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "mlb_baseline_certification_accepted"
+          },
+          "evidence_refs": [
+            "render_health_20261219",
+            "frozen_scorecard_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "CERTIFICATION_NBA_INDEPENDENT_ACCEPTED",
+          "requirement": "NBA chronological holdout, Brier score, calibration bias and lower-bound reliability are independently accepted.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "nba_independent_certification_accepted"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3200",
+            "pr:3261"
+          ],
+          "blockers": [
+            "NBA_INDEPENDENT_HOLDOUT_VALIDATION_NOT_ACCEPTED",
+            "NBA_CERTIFICATION_AND_AUTHENTIC_PRODUCTION_SCORING_PENDING"
+          ]
+        },
+        {
+          "gate_id": "CERTIFICATION_SIX_SPORT_INDEPENDENT_ACCEPTED",
+          "requirement": "The six-sport framework passes exact-head review, replay, counterexamples and certification, and each sport has its own fitted artifact, replay and production receipts.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "six_sport_independent_certification_accepted"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219",
+            "frozen_scorecard_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3253",
+            "pr:3258",
+            "pr:3234"
+          ],
+          "blockers": [
+            "SIX_SPORT_INDEPENDENT_CERTIFICATION_NOT_ACCEPTED",
+            "SPORT_SPECIFIC_REPLAY_AND_RECEIPTS_MISSING"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "PUBLICATION",
+      "title": "Valid lower bounds and terminal eligibility",
+      "owner": "RELEASE_VERIFICATION",
+      "gates": [
+        {
+          "gate_id": "PUBLICATION_LOWER_BOUNDS_AND_TERMINAL_ELIGIBILITY",
+          "requirement": "Publishable specialists produce valid calibrated lower bounds and terminal eligibility.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "lower_bounds_and_terminal_eligibility_verified"
+          },
+          "evidence_refs": [
+            "frozen_scorecard_20261219",
+            "render_governance_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3258",
+            "pr:3260",
+            "pr:3262"
+          ],
+          "blockers": [
+            "VALID_LOWER_BOUNDS_NOT_CERTIFIED",
+            "ZERO_INDEPENDENTLY_VERIFIED_PRODUCTION_ROUTES"
+          ]
+        },
+        {
+          "gate_id": "PUBLICATION_PLAYER_PROP_OUTPUT_RESTORED",
+          "requirement": "Player-prop output is publishable and rank-eligible across the governed route set.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "player_prop_publication_restored"
+          },
+          "evidence_refs": [
+            "frozen_scorecard_20261219",
+            "render_governance_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3254",
+            "pr:3255",
+            "pr:3257",
+            "pr:3260",
+            "pr:3262"
+          ],
+          "blockers": [
+            "PROP_PUBLICATION_NOT_RESTORED",
+            "ZERO_PRODUCTION_REGISTERED_PROP_ROUTES"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "GPT_INTEGRATION",
+      "title": "Actual user-facing scoring and receipt retrieval",
+      "owner": "PLATFORM_INTEGRATION",
+      "gates": [
+        {
+          "gate_id": "GPT_MCP_CANDIDATE_SERVICE_LIVE",
+          "requirement": "The Render candidate MCP service is live on its recorded revision.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "mcp_candidate_service_live"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:mcp-candidate-20261219",
+            "pr:3245"
+          ],
+          "blockers": [
+            "MCP_CANDIDATE_LIVENESS_OWNER_REPORTED_ONLY_NOT_INDEPENDENTLY_VERIFIED"
+          ]
+        },
+        {
+          "gate_id": "GPT_REVISION_PARITY_WITH_PRODUCTION",
+          "requirement": "The MCP service runs the same revision as the production backend.",
+          "derivation": {
+            "type": "SHA_MATCH",
+            "left": "mcp_candidate.deployed_sha",
+            "right": "render_health.deployed_sha"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219",
+            "render_health_20261219"
+          ],
+          "work_item_refs": [
+            "deploy:mcp-candidate-20261219",
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": [
+            "MCP_CANDIDATE_REVISION_BEHIND_PRODUCTION"
+          ]
+        },
+        {
+          "gate_id": "GPT_AUTHENTICATED_SCORING_AND_RECEIPT_RETRIEVAL",
+          "requirement": "OAuth or owner-only access, actual scoring invocation and immutable receipt retrieval work end to end for a real user request.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "authenticated_gpt_scoring_and_receipt_retrieval"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3245"
+          ],
+          "blockers": [
+            "AUTHENTICATED_GPT_SCORING_NOT_VERIFIED",
+            "IMMUTABLE_RECEIPT_RETRIEVAL_NOT_PROVEN"
+          ]
+        }
+      ]
+    },
+    {
+      "milestone_id": "RELIABILITY",
+      "title": "Verified unattended execution and recovery",
+      "owner": "ENGINEERING",
+      "gates": [
+        {
+          "gate_id": "RELIABILITY_CROSS_SPORT_PUBLICATION_GUARD_REPAIRED",
+          "requirement": "The cross-sport publication guard repair is merged.",
+          "derivation": {
+            "type": "MERGED_WORK",
+            "ref": "pr:3250"
+          },
+          "evidence_refs": [
+            "github_snapshot_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3250"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "RELIABILITY_PROVIDER_ADMISSION_AND_QUOTA_REPAIRED",
+          "requirement": "The provider admission and quota accounting repair is merged.",
+          "derivation": {
+            "type": "MERGED_WORK",
+            "ref": "pr:3251"
+          },
+          "evidence_refs": [
+            "github_snapshot_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3251"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "RELIABILITY_TRIAGE_OUTPUT_REPAIRED",
+          "requirement": "The engineering worker triage-output repair is merged.",
+          "derivation": {
+            "type": "MERGED_WORK",
+            "ref": "pr:3252"
+          },
+          "evidence_refs": [
+            "github_snapshot_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3252"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "RELIABILITY_SECONDARY_PROVIDER_EVIDENCE_AND_24X7_RECONCILED",
+          "requirement": "Exact-run secondary provider evidence and 24x7 reconciliation are deployed on the production revision.",
+          "derivation": {
+            "type": "DEPLOYED_REVISION",
+            "deployment_ref": "deploy:render-backend-20261219",
+            "runtime_sha_path": "render_health.deployed_sha"
+          },
+          "evidence_refs": [
+            "github_snapshot_20261219",
+            "render_health_20261219",
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [
+            "pr:3259",
+            "deploy:render-backend-20261219"
+          ],
+          "blockers": []
+        },
+        {
+          "gate_id": "RELIABILITY_UNATTENDED_EXECUTION_AND_RECOVERY_VERIFIED",
+          "requirement": "Unattended execution and recovery are independently verified in production.",
+          "derivation": {
+            "type": "OBSERVATION_TRUE",
+            "key": "unattended_execution_and_recovery_verified"
+          },
+          "evidence_refs": [
+            "owner_status_report_20261219"
+          ],
+          "work_item_refs": [],
+          "blockers": [
+            "UNATTENDED_EXECUTION_AND_RECOVERY_NOT_INDEPENDENTLY_VERIFIED"
+          ]
+        }
+      ]
+    }
+  ]
+}
