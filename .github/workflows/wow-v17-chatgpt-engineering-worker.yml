@@ -340,6 +340,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python artifacts/wow-engine/v17/engineering_remote_fallback.py guard
 
+      - name: Claim canonical writer admission lease
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          RESTORATION: ${{ steps.dispatch.outputs.restoration }}
+          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "::error::PROVIDER_WORKER_TRUSTED_CHECKOUT_MOVED"; exit 1; }
+          if [ "$RESTORATION" = "823" ]; then
+            echo "::error::MANUAL_WRITER_RESERVED:823:PR_1728"
+            exit 1
+          fi
+          # Copy trusted protected-main admission code outside the workspace so
+          # later implementation edits can never replace code run with secrets.
+          install -d -m 0700 "$RUNNER_TEMP/wow-writer-admission"
+          install -m 0444 artifacts/wow-engine/v17/engineering_writer_admission.py \
+            artifacts/wow-engine/v17/engineering_fenced_writer.py \
+            artifacts/wow-engine/v17/agent_identity_policy.py \
+            "$RUNNER_TEMP/wow-writer-admission/"
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" claim \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+            --incidents "$RESTORATION" \
+            --group "${LEASE_GROUP:-GLOBAL}"
+
+      - name: Start canonical writer lease heartbeat
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/wow-writer-lease.json" || { echo "::error::LEASE_RECEIPT_MISSING"; exit 1; }
+          nohup python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" heartbeat \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json" > "$RUNNER_TEMP/wow-lease-heartbeat.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/wow-lease-heartbeat.pid"
+
       - name: Initialize persistent-worker safety state
         id: safety
         shell: bash
@@ -919,6 +961,9 @@ jobs:
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
           GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
           EXPECTED_INCIDENT: ${{ steps.triage.outputs.incident }}
           EXPECTED_RISK: ${{ steps.triage.outputs.risk }}
           REPAIR_BRANCH: ${{ steps.repair_target.outputs.branch }}
@@ -962,11 +1007,10 @@ jobs:
             }
             git -C "$target" add --all
             # Enforce changed-file policy using ONLY trusted protected-main code.
-            WOW_PATCH_TARGET="$target" python - <<'PY'
-          import os, pathlib, subprocess, sys
+            (cd "$RUNNER_TEMP/wow-writer-admission" && WOW_PATCH_TARGET="$target" python - <<'PY'
+          import os, pathlib, subprocess
           root = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
           target = pathlib.Path(os.environ["WOW_PATCH_TARGET"])
-          sys.path.insert(0, str(root / "artifacts/wow-engine/v17"))
           from agent_identity_policy import governance_trust_roots
           protected = set(governance_trust_roots(root))
           blocked_prefixes = (".github/", ".agents/", ".codex/", ".git/", ".wow-repair-target/",
@@ -999,12 +1043,16 @@ jobs:
           git("diff", "--cached", "--check")
           print("REPAIR_STAGED_DIFF_GUARD_PASS", len(paths))
           PY
+          )
             git -C "$target" config user.name "github-actions[bot]"
             git -C "$target" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             if [ -z "${REPAIR_BRANCH:-}" ]; then
               git -C "$target" switch -c "$branch"
             fi
             git -C "$target" commit -m "ChatGPT Engineering: ${incident:-nightly-repair}"
+            python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" gate \
+              --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+              --incident "$EXPECTED_INCIDENT"
             if [ -n "${REPAIR_BRANCH:-}" ]; then
               [ "$(git -C "$target" rev-parse HEAD^)" = "$REPAIR_SHA" ] || {
                 echo "::error::REPAIR_PARENT_SHA_MISMATCH"; exit 1;
@@ -1362,6 +1410,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.eng_token.outputs.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
           BRANCH: ${{ steps.impl.outputs.branch }}
           INCIDENT: ${{ steps.impl.outputs.incident }}
           RISK: ${{ steps.impl.outputs.risk }}
@@ -1421,11 +1472,32 @@ jobs:
             fi
           } > "$body"
           title="ChatGPT Engineering: ${INCIDENT:-repair}"
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" gate \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+            --incident "$INCIDENT"
           if [ "$gates" = "PASS" ]; then
             gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$title" --body-file "$body"
           else
             gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$title" --body-file "$body" --draft
           fi
+
+      - name: Release canonical writer admission lease
+        if: always()
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/wow-lease-heartbeat.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/wow-lease-heartbeat.pid")" 2>/dev/null || true
+          fi
+          if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then
+            exit 0
+          fi
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" release \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: Persist dual-stream heartbeat and receipt
         if: always()

@@ -13,16 +13,23 @@ from pathlib import Path
 
 try:
     from .engineering_fenced_writer import (
-        REPO, FencingHold, Gateway, GitHubAppWriter, Intent, SupabaseRpcStore,
+        GROUP, REPO, FencingHold, Gateway, GitHubAppWriter, Intent, store_from_env,
+    )
+    from .engineering_writer_admission import (
+        AdmissionError, TRUSTED_WORKFLOWS, canonical_owner,
     )
 except ImportError:  # trusted direct-script Actions invocation
     from engineering_fenced_writer import (
-        REPO, FencingHold, Gateway, GitHubAppWriter, Intent, SupabaseRpcStore,
+        GROUP, REPO, FencingHold, Gateway, GitHubAppWriter, Intent, store_from_env,
+    )
+    from engineering_writer_admission import (
+        AdmissionError, TRUSTED_WORKFLOWS, canonical_owner,
     )
 
 
 def receipt_identity(path: Path, env: dict) -> tuple[int, str, int, str]:
     try:
+        expected_owner = canonical_owner(env)
         items = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(items, list) or len(items) != 1:
             raise ValueError("one canonical lease receipt required")
@@ -31,17 +38,14 @@ def receipt_identity(path: Path, env: dict) -> tuple[int, str, int, str]:
         owner = row["owner_id"]
         epoch = row["epoch"]
         group = env["WOW_ENGINEERING_LEASE_GROUP"]
-        run = env["GITHUB_RUN_ID"]
-        attempt = env["GITHUB_RUN_ATTEMPT"]
         if (type(incident) is not int or incident <= 0 or
                 type(epoch) is not int or epoch <= 0 or
-                not isinstance(owner, str) or
-                not owner.startswith(f"github-actions:{run}:{attempt}:") or
-                len(owner) > 256 or
-                not isinstance(group, str) or not group):
+                owner != expected_owner or
+                not isinstance(group, str) or not GROUP.fullmatch(group) or
+                row.get("lease_group") != group):
             raise ValueError("untrusted actor or lease identity")
         return incident, owner, epoch, group
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AdmissionError):
         raise FencingHold("WRITER_LEASE_RECEIPT_UNVERIFIED") from None
 
 
@@ -50,7 +54,7 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
     # This can never be invoked as provider-supplied code or on a PR checkout.
     if (env.get("GITHUB_REPOSITORY") != REPO
             or env.get("GITHUB_REF") != "refs/heads/main"
-            or env.get("GITHUB_WORKFLOW") != "wow-v17-engineering-auto-repair"
+            or env.get("GITHUB_WORKFLOW") not in TRUSTED_WORKFLOWS
             or env.get("WOW_CAN_EXECUTE") != "false"
             or env.get("WOW_DRY_RUN_ONLY") != "true"):
         raise FencingHold("UNTRUSTED_ENGINEERING_WORKFLOW_CONTEXT")
@@ -64,9 +68,7 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
                 "mutation_id", "branch", "sha", "payload_file", "source_pr", "source_sha")):
             raise FencingHold("EPOCH_CLOSE_MUTATION_ARGUMENTS_FORBIDDEN")
         if store is None:
-            store = SupabaseRpcStore(env.get("SUPABASE_URL", ""),
-                                    env.get("SUPABASE_SERVICE_ROLE_KEY", ""),
-                                    env.get("WOW_ENGINEERING_SUPABASE_PROJECT_ID", ""))
+            store = store_from_env(env)
         status = store.close_epoch(incident, owner, epoch, group)
         if status not in {"DRAINED", "DRAINING"}:
             raise FencingHold("WRITER_EPOCH_CLOSE_DENIED")
@@ -101,9 +103,7 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
                 f"https://github.com/{REPO}", f"https://github.com/{REPO}.git"}:
             raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED")
     if store is None:
-        store = SupabaseRpcStore(env.get("SUPABASE_URL", ""),
-                                env.get("SUPABASE_SERVICE_ROLE_KEY", ""),
-                                env.get("WOW_ENGINEERING_SUPABASE_PROJECT_ID", ""))
+        store = store_from_env(env)
     if github is None:
         github = GitHubAppWriter(app)
     return Gateway(store, github).deliver(intent)

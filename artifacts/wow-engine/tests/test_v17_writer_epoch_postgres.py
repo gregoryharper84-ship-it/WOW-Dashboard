@@ -281,3 +281,178 @@ def test_legacy_claim_upsert_checks_actual_incremented_epoch():
           owner_id=excluded.owner_id,epoch=l.epoch+1,state='HELD',
           expires_at=excluded.expires_at WHERE l.state='RELEASED' OR l.expires_at<=clock_timestamp()""")
         assert begin(db, epoch=2, owner="github-actions:new-worker") == "STARTED"
+
+
+def claim_rpc(db, incident=1800, owner=OWNER, group="GLOBAL"):
+    return db.execute(
+        "SELECT public.wow_engineering_claim_writer_lease(%s,%s,%s,'',NULL,900)",
+        (incident, owner, group)).fetchone()[0]
+
+
+def check_rpc(db, incident, owner, epoch):
+    return db.execute("SELECT public.wow_engineering_check_writer_lease(%s,%s,%s)",
+                      (incident, owner, epoch)).fetchone()[0]
+
+
+def renew_rpc(db, incident, owner, epoch):
+    return db.execute("SELECT public.wow_engineering_renew_writer_lease(%s,%s,%s,900)",
+                      (incident, owner, epoch)).fetchone()[0]
+
+
+def release_rpc(db, incident, owner, epoch):
+    return db.execute("SELECT public.wow_engineering_release_writer_lease(%s,%s,%s)",
+                      (incident, owner, epoch)).fetchone()[0]
+
+
+def test_service_role_cannot_mutate_lease_table_directly():
+    with connection() as db:
+        assert claim_rpc(db)["ok"] is True
+        assert db.execute("SELECT has_table_privilege('service_role',"
+                          "'public.wow_engineering_incident_writer_leases','INSERT')"
+                          ).fetchone()[0] is False
+        assert db.execute("SELECT has_table_privilege('service_role',"
+                          "'public.wow_engineering_incident_writer_leases','UPDATE')"
+                          ).fetchone()[0] is False
+        db.execute("SET ROLE service_role")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            db.execute("""INSERT INTO public.wow_engineering_incident_writer_leases
+                (incident_id,owner_id,epoch,lease_group,state,acquired_at,expires_at,updated_at)
+                VALUES (1809,%s,1,'GLOBAL','HELD',now(),now()+interval '1 hour',now())""",
+                (OWNER,))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            db.execute("UPDATE public.wow_engineering_incident_writer_leases SET owner_id='forged-owner' WHERE incident_id=1800")
+        assert check_rpc(db, 1800, OWNER, 1) is True
+        assert renew_rpc(db, 1800, OWNER, 1) is True
+        assert close(db, incident=1800, owner=OWNER, epoch=1) == "DRAINED"
+        assert release_rpc(db, 1800, OWNER, 1) is True
+
+
+def test_legacy_claim_rpc_is_security_definer_and_untrusted_roles_denied():
+    with connection() as db:
+        rows = db.execute("""SELECT p.proname, p.prosecdef,
+                pg_catalog.pg_get_userbyid(p.proowner), p.proconfig
+            FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='public' AND p.proname IN
+              ('wow_engineering_claim_writer_lease','wow_engineering_check_writer_lease',
+               'wow_engineering_renew_writer_lease','wow_engineering_release_writer_lease')""").fetchall()
+        assert len(rows) == 4
+        for name, is_definer, owner, settings in rows:
+            assert is_definer is True, name
+            assert owner == 'postgres', name
+            assert 'search_path=pg_catalog' in settings, name
+        for role in ("anon", "authenticated"):
+            db.execute("SET ROLE " + role)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                claim_rpc(db)
+            db.execute("RESET ROLE")
+
+
+def test_repaired_claim_rpc_and_stale_epoch_rejected_after_takeover():
+    with connection() as db:
+        first = claim_rpc(db, incident=1806, owner=OWNER)
+        assert first["ok"] is True and first["epoch"] == 1
+        mutation = str(uuid4())
+        assert begin(db, incident=1806, owner=OWNER, epoch=1, mutation=mutation) == "STARTED"
+        assert db.execute(
+            "SELECT public.wow_engineering_confirm_writer_mutation(%s,1806,%s,1,%s)",
+            (mutation, OWNER, "b" * 64)).fetchone()[0] is True
+        assert close(db, incident=1806, owner=OWNER, epoch=1) == "DRAINED"
+        assert release_rpc(db, 1806, OWNER, 1) is True
+        second = claim_rpc(db, incident=1806, owner="github-actions:new-worker")
+        assert second["ok"] is True and second["epoch"] == 2
+        assert check_rpc(db, 1806, OWNER, 1) is False
+        assert renew_rpc(db, 1806, OWNER, 1) is False
+        assert release_rpc(db, 1806, OWNER, 1) is False
+        assert begin(db, incident=1806, owner=OWNER, epoch=1, mutation=str(uuid4())) == "DENIED"
+        assert begin(db, incident=1806, owner="github-actions:new-worker", epoch=2,
+                     mutation=str(uuid4())) == "STARTED"
+
+
+def test_concurrent_same_incident_claims_have_single_winner():
+    barrier = Barrier(2)
+    owners = ["github-actions:worker-a", "github-actions:worker-b"]
+
+    def race(owner):
+        with connection() as db:
+            barrier.wait(timeout=10)
+            return claim_rpc(db, incident=1801, owner=owner)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [f.result(timeout=15) for f in
+                   [pool.submit(race, o) for o in owners]]
+    assert sorted(bool(r["ok"]) for r in results) == [False, True]
+    with connection() as db:
+        assert db.execute("SELECT count(*) FROM public.wow_engineering_incident_writer_leases "
+                          "WHERE incident_id=1801 AND state='HELD'").fetchone()[0] == 1
+
+
+def test_concurrent_distinct_incidents_same_group_cannot_both_claim():
+    barrier = Barrier(2)
+    incidents = [1802, 1803]
+
+    def race(incident):
+        with connection() as db:
+            barrier.wait(timeout=10)
+            return claim_rpc(db, incident=incident,
+                             owner="github-actions:worker-" + str(incident))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [f.result(timeout=15) for f in
+                   [pool.submit(race, i) for i in incidents]]
+    assert sorted(bool(r["ok"]) for r in results) == [False, True]
+    with connection() as db:
+        assert db.execute("SELECT count(*) FROM public.wow_engineering_incident_writer_leases "
+                          "WHERE state='HELD' AND lease_group='GLOBAL'"
+                          ).fetchone()[0] == 1
+
+
+def test_disjoint_lease_groups_can_claim_concurrently():
+    with connection() as db:
+        one = claim_rpc(db, incident=1804, owner="github-actions:worker-nfl", group="P0_NFL")
+        two = claim_rpc(db, incident=1805, owner="github-actions:worker-nba", group="P0_NBA")
+        assert one["ok"] is True and one["epoch"] == 1
+        assert two["ok"] is True and two["epoch"] == 1
+        assert claim_rpc(db, incident=1810, owner="github-actions:worker-global",
+                         group="GLOBAL")["ok"] is False
+
+
+def test_pending_mutation_blocks_legacy_claim_rpc_takeover():
+    with connection() as db:
+        first = claim_rpc(db, incident=1807, owner=OWNER)
+        assert first["ok"] is True
+        assert begin(db, incident=1807, owner=OWNER, epoch=1) == "STARTED"
+        assert close(db, incident=1807, owner=OWNER, epoch=1) == "DRAINING"
+        db.execute("UPDATE public.wow_engineering_incident_writer_leases "
+                   "SET expires_at=clock_timestamp()-interval '1 hour' WHERE incident_id=1807")
+        denied = claim_rpc(db, incident=1807, owner="github-actions:new-worker")
+        assert denied["ok"] is False
+        assert denied["reason"] in {"WRITER_MUTATION_IN_FLIGHT", "WRITER_EPOCH_NOT_CLOSED"}
+
+
+def test_check_and_renew_rpc_reject_closed_epoch():
+    with connection() as db:
+        assert claim_rpc(db, incident=1808, owner=OWNER)["ok"] is True
+        assert check_rpc(db, 1808, OWNER, 1) is True
+        assert renew_rpc(db, 1808, OWNER, 1) is True
+        assert close(db, incident=1808, owner=OWNER, epoch=1) == "DRAINED"
+        assert check_rpc(db, 1808, OWNER, 1) is False
+        assert renew_rpc(db, 1808, OWNER, 1) is False
+
+
+def test_close_and_release_rpc_are_retry_safe_and_still_deny_new_epoch():
+    with connection() as db:
+        assert claim_rpc(db, incident=1811, owner=OWNER)["ok"] is True
+        # A HELD lease cannot be released before its epoch is closed.
+        assert release_rpc(db, 1811, OWNER, 1) is False
+        assert close(db, incident=1811, owner=OWNER, epoch=1) == "DRAINED"
+        assert release_rpc(db, 1811, OWNER, 1) is True
+        # Exact retries are idempotent; foreign identities remain denied.
+        assert close(db, incident=1811, owner=OWNER, epoch=1) == "DRAINED"
+        assert release_rpc(db, 1811, OWNER, 1) is True
+        assert close(db, incident=1811, owner="github-actions:other-worker", epoch=1) == "DENIED"
+        assert release_rpc(db, 1811, "github-actions:other-worker", 1) is False
+        takeover = claim_rpc(db, incident=1811, owner="github-actions:new-worker")
+        assert takeover["ok"] is True and takeover["epoch"] == 2
+        assert close(db, incident=1811, owner=OWNER, epoch=1) == "DENIED"
+        assert release_rpc(db, 1811, OWNER, 1) is False
+        assert claim_rpc(db, incident=1811, owner="github-actions:new-worker")["ok"] is False

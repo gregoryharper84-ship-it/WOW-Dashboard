@@ -47,17 +47,25 @@ def test_no_new_writer_only_protected_lease_fenced_amrt_worker_step(path):
     assert "PYTHONPATH=" in handoff["run"]
 
 
-def test_claude_worker_ledger_step_accepts_either_service_key_name():
+def test_claude_worker_trusted_steps_accept_either_service_key_name():
     """Run 51064893344: only SUPABASE_SERVICE_KEY is configured in Actions."""
     source = WORKFLOWS[1].read_text()
     steps = yaml.safe_load(source)["jobs"]["multi-agent-engineering"]["steps"]
     holders = [step for step in steps if "SUPABASE_SERVICE" in json.dumps(step)]
-    # The credential stays in the lease-fenced ledger step; no agent step gets it.
+    # The credential stays in trusted runner steps; no agent step gets it.
     assert [step["name"] for step in holders] == [
-        "Record lease-fenced AMRT specialist decisions"]
-    assert holders[0]["env"]["SUPABASE_SERVICE_ROLE_KEY"] == (
-        "$" + "{{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}")
-    assert source.count("secrets.SUPABASE_SERVICE_KEY") == 1
+        "Claim canonical writer admission lease",
+        "Start canonical writer lease heartbeat",
+        "Record lease-fenced AMRT specialist decisions",
+        "Normalize Implementation result",
+        "Open governed engineering PR",
+        "Release canonical writer admission lease",
+    ]
+    for step in holders:
+        assert step.get("uses") is None
+        assert step["env"]["SUPABASE_SERVICE_ROLE_KEY"] == (
+            "$" + "{{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}")
+    assert source.count("secrets.SUPABASE_SERVICE_KEY") == len(holders)
 
 
 def test_existing_open_p0_sport_recovery_lanes_admitted_without_second_queue():
