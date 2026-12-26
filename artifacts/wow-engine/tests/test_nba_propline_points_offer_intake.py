@@ -459,6 +459,71 @@ def test_readback_verifies_full_history_and_both_quote_prices(corrupt_field):
     assert out["status"] == "READBACK_MISMATCH"
 
 
+def _confirmed_lineups_since(since):
+    lineups = deepcopy(LINEUPS)
+    player = lineups["games"][0]["teams"][0]["players"][0]
+    player.update(status="confirmed", since=since)
+    return lineups
+
+
+def _postgres_role_timestamp(db, rewrite):
+    """Serve ``role_timestamp`` the way the timestamptz column returns it."""
+    original = db.snapshots.upsert
+
+    def upsert(payload, on_conflict=None):
+        payload = {**payload, "role_timestamp": rewrite(payload["role_timestamp"])}
+        return original(payload, on_conflict=on_conflict)
+
+    db.snapshots.upsert = upsert
+
+
+def test_fresh_readback_accepts_postgres_trimmed_microseconds():
+    # Production 2026-12-26 11:08Z: wrote ...54.176050+00:00, read ...54.17605+00:00.
+    since = (NOW - timedelta(minutes=4)).replace(microsecond=176050).isoformat()
+    db = _DB()
+    _postgres_role_timestamp(db, lambda value: value.replace(".176050+", ".17605+"))
+    _db, out = _run(db, lineups=_confirmed_lineups_since(since))
+    stored = next(iter(db.snapshots.rows.values()))
+    assert ".17605+" in stored["role_timestamp"]
+    assert out["status"] == "READBACK_VERIFIED"
+    assert out["capture"]["availability_basis"] == "CONFIRMED_STARTER"
+    assert out["capture"]["fingerprint"]
+
+
+@pytest.mark.parametrize("rewrite", [
+    lambda _v: None,
+    lambda _v: "not-a-time",
+    lambda v: (datetime.fromisoformat(v) + timedelta(microseconds=1)).isoformat(),
+])
+def test_fresh_readback_still_rejects_a_different_role_timestamp(rewrite):
+    db = _DB()
+    _postgres_role_timestamp(db, rewrite)
+    _db, out = _run(db)
+    assert out["status"] == "READBACK_MISMATCH"
+
+
+def test_odds_body_above_the_general_limit_is_used():
+    odds = {**deepcopy(ODDS), "padding": "x" * (probe.MAX_BYTES + 1)}
+    _db, out = _run(odds=odds)
+    assert out["status"] == "READBACK_VERIFIED"
+
+
+@pytest.mark.parametrize("body,reason", [(b"", "EMPTY"), (b"x" * 101, "TOO_LARGE")])
+def test_unusable_odds_body_is_held_with_its_reason(monkeypatch, body, reason):
+    monkeypatch.setattr(probe, "ODDS_MAX_BYTES", 100)
+    base = _fetcher()
+
+    def fetch(url, timeout):
+        status, headers, original = base(url, timeout)
+        return status, headers, body if urlsplit(url).path.endswith("/odds") else original
+
+    db, out = _run(fetch=fetch)
+    hold = out["holds"][0]
+    assert hold["code"] == "PROPLINE_ODDS_BODY_INVALID" and hold["reason"] == reason
+    assert hold["bytes_read"] == len(body) and hold["byte_limit"] == 100
+    assert db.snapshots.upserts == 0
+
+
 def test_committed_snapshot_readback_recovers_without_duplicate_write():
     db = _DB()
     db.snapshots.readback_failures = 1

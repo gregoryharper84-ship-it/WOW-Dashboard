@@ -40,6 +40,10 @@ NBA_LINEUPS_URL = f"https://{PROPLINE_HOST}/v1/sports/basketball_nba/lineups"
 KEY_ENV = "PROPLINE_API_KEY"
 TIMEOUT_SECONDS = 5.0
 MAX_BYTES = 2_000_000
+# One event's odds carry every book's quotes and alternates. Accepted bodies
+# reached 1,995,203 bytes (2026-12), so the general limit cut off busy games.
+ODDS_MAX_BYTES = 8_000_000
+_ODDS_PATH = re.compile(r"/v1/sports/basketball_nba/events/[A-Za-z0-9_-]{1,32}/odds")
 LOG_PREFIX = "WOW_NBA_PROPLINE_LINEUP_OBSERVATION"
 CACHE_NAMESPACE = "propline_nba_lineups_probe"
 DAILY_REMAINING_FLOOR = 200
@@ -86,11 +90,16 @@ def _assert_pinned(url: str) -> None:
         raise ProbeHostError("PROPLINE_HOST_NOT_PINNED")
 
 
+def response_byte_limit(url: str) -> int:
+    """Return the body limit for one URL; only the event-odds path gets the larger one."""
+    return ODDS_MAX_BYTES if _ODDS_PATH.fullmatch(urlsplit(url).path) else MAX_BYTES
+
+
 def _open_no_redirect(url: str, timeout: float) -> tuple[int, Mapping[str, str], bytes]:
     req = Request(url, headers={"Accept": "application/json", "User-Agent": "WOW-V17-NBA-Lineup-Probe/2.0"})
     try:
         with _OPENER.open(req, timeout=timeout) as response:
-            return int(response.status), dict(response.headers.items()), response.read(MAX_BYTES + 1)
+            return int(response.status), dict(response.headers.items()), response.read(response_byte_limit(url) + 1)
     except HTTPError as exc:
         return int(exc.code), dict(exc.headers.items()) if exc.headers else {}, b""
 

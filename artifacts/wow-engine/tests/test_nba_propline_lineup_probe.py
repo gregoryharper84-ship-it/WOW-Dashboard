@@ -164,6 +164,32 @@ def test_redirect_is_refused_and_target_never_contacted():
         target.shutdown(); redirector.shutdown()
 
 
+def test_only_the_event_odds_path_gets_the_larger_byte_limit():
+    base = f"https://{probe.PROPLINE_HOST}/v1/sports/basketball_nba"
+    assert probe.response_byte_limit(f"{base}/events/1023891/odds?markets=player_points") == probe.ODDS_MAX_BYTES
+    for path in ("/events", "/lineups", "/players/x/games", "/events/1/odds/history", "/events/a/b/odds"):
+        assert probe.response_byte_limit(base + path) == probe.MAX_BYTES
+
+
+def test_transport_reads_an_odds_body_past_the_general_limit():
+    size = probe.MAX_BYTES + 500_000
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b"x" * size)
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{server.server_port}/v1/sports/basketball_nba"
+    try:
+        assert len(probe._open_no_redirect(f"{root}/events/1023891/odds", 5.0)[2]) == size
+        assert len(probe._open_no_redirect(f"{root}/lineups", 5.0)[2]) == probe.MAX_BYTES + 1
+    finally:
+        server.shutdown()
+
+
 # --- 2. one upstream call per slate; quota floor ---------------------------
 
 def test_slate_fetch_is_shared_across_games_and_threads():
