@@ -507,7 +507,7 @@ def test_cdn_requests_include_official_nba_origin_and_referer():
     healthy = _make_http_get()
 
     def _http_get(url: str, **kwargs: Any) -> _FakeResponse:
-        if "cdn.nba.com" in url:
+        if urlparse(url).hostname == "cdn.nba.com":
             seen.append((url, dict(kwargs.get("headers") or {})))
         return healthy(url, **kwargs)
 
