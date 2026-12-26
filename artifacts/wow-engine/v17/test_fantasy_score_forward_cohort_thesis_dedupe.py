@@ -28,8 +28,8 @@ class _Query:
         allowed = set(values)
         self.rows = [row for row in self.rows if row.get(field) in allowed]
         return self
-    def order(self, field):
-        self.rows.sort(key=lambda row: str(row.get(field) or ""))
+    def order(self, field, desc=False):
+        self.rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
         return self
     def limit(self, value): self._limit = value; return self
     def range(self, start, end): self.rows = self.rows[start:end + 1]; return self
@@ -85,6 +85,7 @@ def test_refreshed_snapshots_of_same_fantasy_thesis_count_once_at_capture():
     })
     rows = runtime._eligible_snapshots(db, runtime.LANE_SPECS["NBA"], 10, now=NOW)
     assert len(rows) == 1
+    assert rows[0]["source_snapshot_id"] == "s2"
     assert dedupe.thesis_key(rows[0]) == ("NBA:TEST-1", "player a", "FANTASY_SCORE", "30.5")
 
 
