@@ -39,8 +39,8 @@ jobs:
       run:
         working-directory: artifacts/wow-engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
@@ -389,6 +389,45 @@ jobs:
               "serving_sha_preflight_matches_post": serving_preflight.get("serving_sha_preflight")
               == serving_sha_for_run,
           }
+          health_flags = []
+          rows_total = len(rows)
+          rows_completed = int(reconciliation.get("rows_completed") or 0)
+          rows_held = int(reconciliation.get("rows_held") or 0)
+          if rows_total == 0 or rows_completed == 0:
+              health_flags.append("ZERO_ROWS_COMPLETED")
+          if rows_total > 0 and rows_held > 0 and rows_held * 2 >= rows_total:
+              health_flags.append("HIGH_HELD_ROWS")
+          if nba_acquisition.get("stopped_early") is True:
+              health_flags.append("NBA_ACQUISITION_STOPPED_EARLY")
+          summary["health_flags"] = health_flags
+          for flag in health_flags:
+              print(f"::warning::DAILY_SNAPSHOT_HEALTH_{flag}")
+          try:
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary_file:
+                      summary_file.write("### V17 Daily snapshot summary\n\n")
+                      if health_flags:
+                          summary_file.write(
+                              "**Health flags:** "
+                              + ", ".join(f"`{flag}`" for flag in health_flags)
+                              + "\n\n"
+                          )
+                      summary_file.write(
+                          "```json\n" + json.dumps(summary, indent=2, sort_keys=True) + "\n```\n"
+                      )
+              workspace = os.environ.get("GITHUB_WORKSPACE")
+              if workspace:
+                  with open(
+                      os.path.join(workspace, "wow-v17-daily-snapshot-summary.json"),
+                      "w",
+                      encoding="utf-8",
+                  ) as summary_file:
+                      json.dump(summary, summary_file, indent=2, sort_keys=True)
+                      summary_file.write("\n")
+          except OSError as exc:
+              print(f"::warning::DAILY_SNAPSHOT_SUMMARY_WRITE_FAILED:{type(exc).__name__}")
+
           prog = result.get("stage_progression_by_sport") or {}
           print("\n=== V17 SCORING STAGE PROGRESSION (discovered -> hydrated -> evaluated -> certified -> publishable) ===")
           print(f"{'SPORT':<10} | {'DISCOVERED':<11} | {'HYDRATED':<10} | {'EVALUATED':<10} | {'CERTIFIED':<10} | {'PUBLISHABLE':<12}")
@@ -402,6 +441,15 @@ jobs:
 
           print(json.dumps(summary, sort_keys=True))
           PY
+
+      - name: Preserve Daily snapshot summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wow-v17-daily-snapshot-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: wow-v17-daily-snapshot-summary.json
+          if-no-files-found: warn
+          retention-days: 30
 
   nfl-full-slate-exact-once-acceptance:
     name: Verify next NFL pregame slate exact-once discovery (not model certification)

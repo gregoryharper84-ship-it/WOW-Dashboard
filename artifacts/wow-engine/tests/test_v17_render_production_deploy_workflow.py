@@ -172,7 +172,7 @@ def test_journal_preflight_holds_before_any_render_post():
     assert "service_lock_release_cas_verified" not in text
     assert "updateRefs" not in text
     assert "github_graphql" in text
-    assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" in text
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in text
     assert "environment: wow-release" in text
     assert "contents: write" in text
     assert "qa_app_id = str(AUTHENTIC_QA_APP_ID)" in text
@@ -255,7 +255,7 @@ def test_render_deploy_receipt_is_durable_and_pointer_reconciler_is_governed():
     assert 'body["workflow_run_attempt"]' in text
     assert "Reconcile exact Render receipt to durable deployment pointer" in text
     assert "python artifacts/wow-engine/v17/render_deployment_pointer.py" in text
-    assert "actions/checkout@v4" in text
+    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in text
     assert "ref: main" in text
 
 
@@ -540,14 +540,20 @@ def _valid_daily(**overrides) -> dict:
     return payload
 
 
-def _run_daily_snapshot_workflow_python(*, governance: dict, daily: dict | Exception) -> str:
+def _run_daily_snapshot_workflow_python(
+    *, governance: dict, daily: dict | Exception, extra_env: dict | None = None
+) -> str:
     code = _daily_snapshot_workflow_python()
     env = {
         "WOW_ACTION_ORIGIN": "https://wow-governed-probability-engine.onrender.com",
         "WOW_USER_TIMEZONE": "America/Chicago",
         "ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.test/idtoken?audience=x",
         "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "token",
+        "GITHUB_STEP_SUMMARY": "",
+        "GITHUB_WORKSPACE": "",
     }
+    if extra_env:
+        env.update(extra_env)
     stdout = io.StringIO()
     with patch.dict(os.environ, env, clear=False):
         with patch("urllib.request.urlopen", side_effect=_mock_urlopen_factory(governance=governance, daily=daily)):
@@ -607,6 +613,7 @@ def test_daily_workflow_summary_reports_nba_deadline_stop():
         ),
     )
     summary = json.loads(out.strip().splitlines()[-1])
+    assert "NBA_ACQUISITION_STOPPED_EARLY" in summary["health_flags"]
     nba = summary["nba_forward_acquisition"]
     assert nba["stopped_early"] is True
     assert nba["stop_reason"] == "NBA_DAILY_ACQUISITION_DEADLINE"
@@ -665,6 +672,30 @@ def test_daily_workflow_summary_reports_all_seven_nba_route_readback():
     assert nba["canonical_readback"]["all_seven_routes_persisted"] is True
     assert nba["canonical_readback"]["balanced"] is True
     assert nba["canonical_readback"]["can_execute"] is False
+
+
+def test_daily_workflow_flags_zero_completed_and_high_held_rows_and_publishes_summary(tmp_path):
+    summary_path = tmp_path / "step-summary.md"
+    out = _run_daily_snapshot_workflow_python(
+        governance=_valid_governance(),
+        daily=_valid_daily(),
+        extra_env={
+            "GITHUB_STEP_SUMMARY": str(summary_path),
+            "GITHUB_WORKSPACE": str(tmp_path),
+        },
+    )
+    summary = json.loads(out.strip().splitlines()[-1])
+    assert summary["health_flags"] == ["ZERO_ROWS_COMPLETED", "HIGH_HELD_ROWS"]
+    assert "::warning::DAILY_SNAPSHOT_HEALTH_ZERO_ROWS_COMPLETED" in out
+    assert "::warning::DAILY_SNAPSHOT_HEALTH_HIGH_HELD_ROWS" in out
+    saved = json.loads(
+        (tmp_path / "wow-v17-daily-snapshot-summary.json").read_text(encoding="utf-8")
+    )
+    assert saved == summary
+    step_summary = summary_path.read_text(encoding="utf-8")
+    assert "### V17 Daily snapshot summary" in step_summary
+    assert "`ZERO_ROWS_COMPLETED`" in step_summary
+    assert '"can_execute": false' in step_summary
 
 
 def test_daily_workflow_python_rejects_missing_post_sha_and_logs_run_id():

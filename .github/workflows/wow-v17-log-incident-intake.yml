@@ -245,7 +245,7 @@ jobs:
           cp "$RUNNER_TEMP/wow-v17-log-intake-validated.json" "$RUNNER_TEMP/wow-v17-validated/wow-v17-log-intake.json"
       - name: Preserve bounded redacted intake artifact
         if: steps.intake.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wow-v17-log-incident-candidates
           path: ${{ runner.temp }}/wow-v17-validated/wow-v17-log-intake.json
