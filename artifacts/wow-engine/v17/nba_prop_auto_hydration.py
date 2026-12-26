@@ -317,6 +317,7 @@ def _schedule_candidates(
     event_start: datetime,
     *,
     http_get: Callable[..., Any],
+    expected_game_id: str | None = None,
 ) -> list[dict[str, Any]]:
     payload = _request_json(
         NBA_SCHEDULE_URL,
@@ -340,6 +341,8 @@ def _schedule_candidates(
         for game in games:
             if not isinstance(game, Mapping):
                 continue
+            if expected_game_id is not None and str(game.get("gameId") or "") != expected_game_id:
+                continue
             raw_start = game.get("gameDateTimeUTC") or game.get("gameDateUTC")
             if not raw_start:
                 continue
@@ -351,11 +354,18 @@ def _schedule_candidates(
             if delta <= MAX_EVENT_START_DELTA_SECONDS:
                 matches.append((delta, dict(game)))
     if not matches:
+        detail: dict[str, Any] = {"event_start_time": event_start.isoformat()}
+        if expected_game_id is not None:
+            detail["game_id"] = expected_game_id
         raise NBAPropHydrationError(
             "PROP_EVENT_IDENTITY_CONFLICT",
-            "no official NBA schedule event matched the requested start time",
-            detail={"event_start_time": event_start.isoformat()},
+            "no official NBA schedule event matched the requested identity",
+            detail=detail,
         )
+    if expected_game_id is not None:
+        # The caller already bound the exact official gameId. Return only that
+        # identity so a nearby game can never replace it.
+        return [game for _delta, game in sorted(matches, key=lambda item: item[0])]
     nearest = min(delta for delta, _ in matches)
     return [game for delta, game in matches if abs(delta - nearest) <= 60.0]
 

@@ -855,8 +855,13 @@ def _acquisition_counts(acquisition: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-def _score_just_confirmed_pra(db: Any, market_api: Any, receipt: Any) -> dict[str, Any]:
-    """Attempt only the newly read-back, confirmed offer; never backfill a past event."""
+_SAME_PASS_NBA_STAT_TYPES = frozenset({"PRA", "POINTS", "REBOUNDS", "ASSISTS"})
+
+
+def _score_just_confirmed_nba_offer(
+    db: Any, market_api: Any, receipt: Any, stat_type: str | None = None
+) -> dict[str, Any]:
+    """Attempt only the newly read-back, confirmed NBA offer; never backfill a past event."""
     if not isinstance(receipt, dict) or receipt.get("status") != "READBACK_VERIFIED" or receipt.get("can_execute") is not False:
         return {"status": "NO_VERIFIED_CAPTURE", "can_execute": False}
     capture = receipt.get("capture")
@@ -865,18 +870,51 @@ def _score_just_confirmed_pra(db: Any, market_api: Any, receipt: Any) -> dict[st
             or capture.get("snapshot_blockers") != [] or not isinstance(capture.get("source_snapshot_id"), str)
             or not capture["source_snapshot_id"] or market_api is None):
         return {"status": "NO_CONFIRMED_CAPTURE", "can_execute": False}
+    requested_stat = stat_type
+    if requested_stat is None:
+        requested_stat = receipt.get("stat_type") or capture.get("stat_type") or "PRA"
+    normalized_stat = str(requested_stat).strip().upper()
+    if normalized_stat not in _SAME_PASS_NBA_STAT_TYPES:
+        return {"status": "UNSUPPORTED_EXACT_STAT_TYPE", "stat_type": normalized_stat, "can_execute": False}
     from v17.prop_forward_cohort_market_adapter import ForwardCohortMarketAdapter
     from v17.prop_universal_forward_evidence import run_generic_forward_route
 
-    out = run_generic_forward_route(sport="NBA", stat_type="PRA", max_snapshots=1, db=db,
+    out = run_generic_forward_route(sport="NBA", stat_type=normalized_stat, max_snapshots=1, db=db,
                                     market_api=ForwardCohortMarketAdapter(market_api),
                                     now=datetime.now(timezone.utc), source_snapshot_id=capture["source_snapshot_id"])
     status = "HELD_EXACT_SNAPSHOT_INELIGIBLE" if out.get("snapshots_considered") == 0 else out.get("status")
     return {"status": status, "source_snapshot_id": capture["source_snapshot_id"],
+            "stat_type": normalized_stat,
             "snapshots_considered": out.get("snapshots_considered"),
             "captured_forward_predictions": out.get("captured_forward_predictions"),
-            "held": out.get("held"), "row_reconciliation": out.get("row_reconciliation"),
+            "held": out.get("held"), "blockers": list(out.get("blockers") or []),
+            "row_reconciliation": out.get("row_reconciliation"),
             "can_execute": False}
+
+
+def _score_just_confirmed_pra(
+    db: Any, market_api: Any, receipt: Any, stat_type: str | None = None
+) -> dict[str, Any]:
+    """Backward-compatible PRA default for the Daily same-pass confirmed-offer scorer."""
+    return _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type=stat_type)
+
+
+def _run_nba_points_offer_intake(db: Any, market_api: Any = None) -> None:
+    """#1988: select at most one confirmed pregame NBA POINTS offer per Daily pass."""
+    try:
+        from v17.nba_propline_points_offer_intake import capture_nba_points_offer
+
+        receipt = capture_nba_points_offer(db)
+        try:
+            scored = _score_just_confirmed_nba_offer(db, market_api, receipt, stat_type="POINTS")
+            _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD %s", scored)
+        except Exception as exc:
+            _ACQUISITION_LOGGER.warning("WOW_NBA_POINTS_SAME_PASS_FORWARD status=SCORING_FAILED error_type=%s can_execute=false", type(exc).__name__)
+    except Exception as exc:  # the intake never raises; an import failure must not break Daily
+        _ACQUISITION_LOGGER.warning(
+            "WOW_NBA_POINTS_OFFER_INTAKE status=INTAKE_UNAVAILABLE error_type=%s can_execute=false",
+            type(exc).__name__,
+        )
 
 
 def _run_nba_pra_offer_intake(db: Any, market_api: Any = None) -> None:
@@ -1728,6 +1766,7 @@ def _run_daily_snapshot_impl(req: DailySnapshotRequest, *, db: Any, market_api: 
     # Independent evidence lane: runs on every pass, including the hourly
     # team-event pass (max_props=0), because it never adds Daily rows.
     _run_nba_pra_offer_intake(db, market_api)
+    _run_nba_points_offer_intake(db, market_api)
 
     stage_progression = _compute_stage_progression_by_sport(rows)
     stage_progression_by_sport = stage_progression["by_sport"]
