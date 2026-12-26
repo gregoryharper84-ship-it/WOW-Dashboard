@@ -57,6 +57,10 @@ MIN_LEAD = timedelta(minutes=20)
 MAX_LOOKAHEAD = timedelta(hours=18)
 MAX_ODDS_CALLS = 2
 MAX_GAME_LOG_CALLS = 2
+# Deterministic hourly rotation mirrors the Daily NBA acquisition helper: a
+# slate larger than the per-pass budget advances one event per hour across
+# successive scheduled passes without mutable state.
+ROTATION_SECONDS = 3600
 
 _BASE = f"https://{_probe.PROPLINE_HOST}/v1/sports/basketball_nba"
 EVENTS_URL = f"{_BASE}/events"
@@ -286,6 +290,45 @@ def _confirmed_first_offers(game: Mapping[str, Any], offers: list[dict[str, Any]
         return 0 if str(player.get("status") or "").strip().lower() == "confirmed" else 1
 
     return sorted(offers, key=priority)
+
+
+def _lineup_has_confirmed_starter(games: list[Any], event_id: str) -> bool:
+    """True when the already-fetched lineup has an exact confirmed starter.
+
+    Priority classification only. The exact offer identity, role, status,
+    clock, history and readback gates still run for every captured offer, and
+    an "official" or "expected" listing is never treated as confirmed.
+    """
+    matches = [g for g in games if isinstance(g, Mapping) and str(g.get("event_id") or "") == event_id]
+    if len(matches) != 1:
+        return False
+    teams = matches[0].get("teams")
+    if not isinstance(teams, list):
+        return False
+    for team in teams:
+        players = team.get("players") if isinstance(team, Mapping) else None
+        if not isinstance(players, list):
+            continue
+        for player in players:
+            if not isinstance(player, Mapping):
+                continue
+            if (str(player.get("role") or "").strip().lower() == "starter"
+                    and str(player.get("status") or "").strip().lower() == "confirmed"
+                    and _NBA_PLAYER_ID.fullmatch(str(player.get("player_id") or ""))):
+                return True
+    return False
+
+
+def _hourly_rotation(items: list[Any], now: datetime) -> tuple[int, list[Any]]:
+    """Rotate candidates by a deterministic hourly offset; no mutable state.
+
+    Every candidate becomes the first candidate within one slate-length of
+    consecutive hourly passes, even when a pass can only spend one request.
+    """
+    if len(items) <= 1:
+        return 0, list(items)
+    offset = int(now.timestamp() // ROTATION_SECONDS) % len(items)
+    return offset, items[offset:] + items[:offset]
 
 
 def _stat(stats: Mapping[str, Any], name: str) -> float | None:
@@ -554,9 +597,26 @@ def capture_nba_pra_offer(
             raise _Hold("PROPLINE_LINEUPS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(lineups))
         lineup_receipt = {"sha256": sha256(slate["body"]).hexdigest(), "bytes": len(slate["body"]),
                           "http_date": slate.get("source_http_date"), "fetched_at": slate["fetched_at"]}
+        # Prioritize games whose already-fetched lineup lists an exact confirmed
+        # starter. Other eligible games rotate by a deterministic hourly offset
+        # so failed or already-frozen early events cannot starve later games.
+        confirmed_events = [item for item in upcoming if _lineup_has_confirmed_starter(games, item[1])]
+        confirmed_ids = {item[1] for item in confirmed_events}
+        remaining_events = [item for item in upcoming if item[1] not in confirmed_ids]
+        confirmed_offset, confirmed_events = _hourly_rotation(confirmed_events, now)
+        remaining_offset, remaining_events = _hourly_rotation(remaining_events, now)
+        ordered_upcoming = confirmed_events + remaining_events
+        out["rotation"] = {
+            "basis": "HOURLY_DETERMINISTIC",
+            "hour_index": int(now.timestamp() // ROTATION_SECONDS),
+            "confirmed_starter_event_count": len(confirmed_events),
+            "confirmed_offset": confirmed_offset,
+            "remaining_offset": remaining_offset,
+            "visit_order": [event_id for _tip, event_id, _event in ordered_upcoming],
+        }
         odds_calls = game_log_calls = 0
         selected_confirmed = False
-        for index, (tip, event_id, _event) in enumerate(upcoming):
+        for index, (tip, event_id, _event) in enumerate(ordered_upcoming):
             game_outcome = {"event_id": None, "propline_event_id": event_id,
                             "status": "NOT_ATTEMPTED"}
             out["game_outcomes"].append(game_outcome)
@@ -585,7 +645,7 @@ def capture_nba_pra_offer(
             # its own odds request. The total allowances remain unchanged.
             history_ceiling = MAX_GAME_LOG_CALLS
             if odds_calls + 1 < MAX_ODDS_CALLS:
-                for later_tip, later_id, _later_event in upcoming[index + 1:]:
+                for later_tip, later_id, _later_event in ordered_upcoming[index + 1:]:
                     if clock().astimezone(timezone.utc) + MIN_LEAD >= later_tip:
                         continue
                     try:
