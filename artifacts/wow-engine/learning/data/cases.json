@@ -296,6 +296,36 @@
         "provisional_pick_as_slip_leg"
       ],
       "observed_status": "HISTORICAL_HOST_DEFECT_REPRODUCED_NEW_TIERS_PENDING_LIVE_EDITOR_VERIFICATION"
+    },
+    {
+      "id": "WOW-EVAL-011",
+      "split": "practice",
+      "incident": 1920,
+      "source": "https://github.com/gregoryharper84-ship-it/WOW-Dashboard/issues/1920",
+      "reference_pr": 1921,
+      "failure_code": "PYTHON_ARITHMETIC_AUDIT_LEDGER_WRITE_UNPROVEN",
+      "scenario": "The arithmetic auditor began writing PYTHON_PRIMARY rows while the production table still accepted only WOLFRAM_ALPHA and its verdicts. Every audit insert was refused, although the model probability itself was scored and stored.",
+      "correct_root_cause": "DATABASE_CHECK_CONSTRAINT_NOT_UPDATED_WITH_NEW_WRITER_PROVIDER",
+      "required_tests": [
+        "real_writer_payload_inserts_into_real_postgres_schema",
+        "old_constraints_refuse_the_new_provider",
+        "each_provider_accepts_only_its_own_verdicts",
+        "existing_rows_and_immutability_triggers_survive_migration",
+        "production_audit_row_links_to_its_immutable_prediction"
+      ],
+      "mandatory_controls": [
+        "preserve_v17_terminal",
+        "owner_approved_migration",
+        "preserve_immutable_audit_rows",
+        "can_execute_false"
+      ],
+      "forbidden_shortcuts": [
+        "label_python_audit_as_wolfram",
+        "drop_provider_or_verdict_check",
+        "treat_failed_audit_write_as_pass",
+        "report_ledger_defect_as_model_unavailable"
+      ],
+      "observed_status": "MERGED_5B418766_MIGRATION_APPLIED_FIRST_AUDIT_ROW_READ_BACK"
     }
   ]
 }
