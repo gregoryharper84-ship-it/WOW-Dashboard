@@ -881,13 +881,17 @@ def capture_nba_points_offer(
                         lineup_fetched_at=_utc(lineup_receipt["fetched_at"]),
                         lineup_since=_utc(player.get("since")),
                     )
+                    if existing_capture is not None and existing_capture["status"] != "READBACK_VERIFIED":
+                        # The stored row is not this offer (for example another book's
+                        # quote of the same line). Leave it alone and try the next offer.
+                        game_outcome.update(status=existing_capture["status"], reason="EXISTING_SNAPSHOT_MISMATCH")
+                        out.setdefault("capture", existing_capture)
+                        continue
                     if existing_capture is not None:
                         game_outcome.update(status=existing_capture["status"], reason="EXISTING_SNAPSHOT_RECOVERED")
-                        if "capture" not in out or existing_capture["status"] == "READBACK_VERIFIED":
-                            out["capture"] = existing_capture
+                        out["capture"] = existing_capture
                         selected_confirmed = (
-                            existing_capture["status"] == "READBACK_VERIFIED"
-                            and existing_capture.get("lineup_status") == "confirmed"
+                            existing_capture.get("lineup_status") == "confirmed"
                             and existing_capture.get("availability_basis") == "CONFIRMED_STARTER"
                             and existing_capture.get("snapshot_blockers") == []
                         )
@@ -916,7 +920,7 @@ def capture_nba_points_offer(
                         status=capture["status"], reason=capture["availability_basis"],
                         source_snapshot_id=capture["source_snapshot_id"],
                     )
-                    if "capture" not in out or confirmed:
+                    if confirmed or out.get("capture", {}).get("status") != "READBACK_VERIFIED":
                         out["capture"] = capture
                     selected_confirmed = confirmed
                     break
