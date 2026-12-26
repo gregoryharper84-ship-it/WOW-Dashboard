@@ -8,10 +8,12 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
 
 from .bounded_cohort import run_bounded_capture_only_cohort_once
+from .dispatch_queue import DispatchLeaseLost, claim_next_dispatch, finish_dispatch
 from .http_client import ReadOnlyJsonClient
 from .operational_cycle import VERIFIED_HOURLY_TARGETS
 from .shadow_cohort import HourlyCohortTarget, _settle_ready_predictions
@@ -77,36 +79,29 @@ def _automated_shadow_targets() -> tuple[HourlyCohortTarget, ...]:
 
 
 def _scheduled_shadow_targets() -> tuple[HourlyCohortTarget, ...]:
-    """Rotate a small target slice through the shared low-resource web process.
+    """Keep the empirical collector pinned to the Miami hourly pilot only.
 
-    The empirical collector is calibration-first, not the full live market
-    monitor. Defaulting to one city per 15-minute pass prevents NWS/Open-Meteo
-    acquisition plus historical settlement backlog from destabilizing V17. The
-    exact on-demand Weather routes remain available for any individual contract.
+    No automatic rotation or fallback to another city is allowed. An explicit
+    non-Miami override is a configuration blocker, not permission to expand.
     """
     enabled = tuple(target for target in _automated_shadow_targets() if target.enabled)
     if not enabled:
         return ()
-    pinned_city = os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_TARGET_CITY", "").strip().lower()
-    if pinned_city:
-        # An unknown explicit target fails closed rather than rotating stations.
-        return tuple(t for t in enabled if t.index_city == pinned_city)[:1]
-    try:
-        max_targets = int(os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_MAX_TARGETS", "1"))
-    except ValueError:
-        max_targets = 1
-    max_targets = max(1, min(max_targets, len(enabled)))
-    slot = int(datetime.now(timezone.utc).timestamp() // 900)
-    start = slot % len(enabled)
-    return tuple(enabled[(start + offset) % len(enabled)] for offset in range(max_targets))
+    pinned_city = os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_TARGET_CITY", "miami").strip().lower()
+    if pinned_city != "miami":
+        return ()
+    return tuple(target for target in enabled if target.index_city == "miami")[:1]
 
 
 def _run_bounded_shadow_cycle(*, db_client_fn: Callable[[], object]):
     # Capture and grading remain separate operations. Settlement can run only
     # on the explicitly owned singleton and is capped to avoid replay storms.
+    targets = _scheduled_shadow_targets()
+    if len(targets) != 1 or targets[0].index_city != "miami":
+        raise RuntimeError("MIAMI_ONLY_TARGET_CONFIGURATION_INVALID")
     result = run_bounded_capture_only_cohort_once(
         db_client_fn=db_client_fn,
-        targets=_scheduled_shadow_targets(),
+        targets=targets,
     )
     if (
         os.getenv("WOW_KALSHI_WEATHER_ISOLATED_CAPTURE_OWNER", "0") != "1"
@@ -136,6 +131,73 @@ def _run_bounded_shadow_cycle(*, db_client_fn: Callable[[], object]):
     )
 
 
+def _run_fenced_dispatch_once(*, db_client_fn: Callable[[], object]) -> dict[str, object]:
+    """Run one bounded collection pass under an atomic, expiring writer lease."""
+    worker_id = str(uuid4())
+    lease = claim_next_dispatch(
+        db_client_fn,
+        worker_id=worker_id,
+        lease_seconds=900,
+    )
+    if lease is None:
+        return {
+            "status": "NO_DISPATCH_READY",
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+
+    try:
+        result = _run_bounded_shadow_cycle(db_client_fn=db_client_fn)
+        clean_pass = (
+            result.status == "EMPIRICAL_SHADOW_COHORT_PASS"
+            and not result.capture_failures
+            and not result.supplemental_failures
+            and not result.settlement_failures
+            and not result.market_microstructure_failures
+        )
+        dispatch_status = (
+            "COMPLETED"
+            if clean_pass
+            else ("PENDING" if lease.attempts < 3 else "FAILED")
+        )
+        finish_dispatch(
+            db_client_fn,
+            dispatch_id=lease.dispatch_id,
+            worker_id=lease.worker_id,
+            fencing_token=lease.fencing_token,
+            status=dispatch_status,
+            error_code=None if clean_pass else "SHADOW_COHORT_PARTIAL",
+            result=asdict(result),
+        )
+        return {
+            **asdict(result),
+            "dispatch_id": lease.dispatch_id,
+            "fencing_token": lease.fencing_token,
+            "queue_status": dispatch_status,
+            "status": (
+                "DISPATCH_COMPLETED"
+                if clean_pass
+                else ("DISPATCH_PARTIAL_REQUEUED" if dispatch_status == "PENDING" else "DISPATCH_FAILED")
+            ),
+            "probability_publishable": False,
+            "can_execute": False,
+        }
+    except DispatchLeaseLost:
+        # A reclaimed/expired worker must never try an un-fenced fallback write.
+        raise
+    except Exception as exc:
+        finish_dispatch(
+            db_client_fn,
+            dispatch_id=lease.dispatch_id,
+            worker_id=lease.worker_id,
+            fencing_token=lease.fencing_token,
+            status="PENDING" if lease.attempts < 3 else "FAILED",
+            error_code=type(exc).__name__,
+            result={"error_type": type(exc).__name__, "can_execute": False},
+        )
+        raise
+
+
 def install_empirical_cohort_scheduler(
     app: FastAPI,
     *,
@@ -143,14 +205,15 @@ def install_empirical_cohort_scheduler(
 ) -> None:
     """Install bounded automated Weather calibration collection plus trigger.
 
-    The shared web process captures one representative threshold sibling and a
-    small rotating target slice per pass. Historical settlement backlog is kept
+    The shared web process captures one representative threshold sibling for
+    the Miami hourly pilot only. Historical settlement backlog is kept
     out of this process boundary so old rows cannot recycle the production API.
     Exact sibling contracts remain available through authenticated on-demand
     Weather routes.
 
     Nothing here can promote model capability, publish an uncertified
-    probability, or execute a trade.
+    probability, or execute a trade. Queue-driven mode is the only supported
+    external scheduler for this isolated pilot.
     """
     if getattr(app.state, "kalshi_weather_empirical_scheduler_installed", False):
         return
@@ -187,6 +250,15 @@ def install_empirical_cohort_scheduler(
                     "can_execute": False,
                 },
             )
+        if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_DISPATCH_QUEUE_ENABLED", "0") != "1":
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "KALSHI_WEATHER_DISPATCH_QUEUE_DISABLED",
+                    "probability_publishable": False,
+                    "can_execute": False,
+                },
+            )
         under_pressure, memory_ratio = _weather_memory_pressure()
         if under_pressure:
             _logger.warning(
@@ -202,10 +274,21 @@ def install_empirical_cohort_scheduler(
                 "can_execute": False,
             }
 
-        result = _run_bounded_shadow_cycle(db_client_fn=db_client_fn)
+        try:
+            result = _run_fenced_dispatch_once(db_client_fn=db_client_fn)
+        except DispatchLeaseLost as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "LEASE_LOST",
+                    "dispatch_id": exc.dispatch_id,
+                    "probability_publishable": False,
+                    "can_execute": False,
+                },
+            ) from exc
         return {
-            **asdict(result),
-            "trigger": "EXTERNAL_LEAST_PRIVILEGE_SCHEDULER",
+            **result,
+            "trigger": "AUTHENTICATED_FENCED_QUEUE_DISPATCH",
             "collection_mode": "BOUNDED_ROTATING_CAPTURE_ONLY_SHADOW",
             "probability_publishable": False,
             "can_execute": False,
@@ -213,6 +296,16 @@ def install_empirical_cohort_scheduler(
 
     @app.on_event("startup")
     async def _schedule_empirical_cohort() -> None:
+        if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_DISPATCH_QUEUE_ENABLED", "0") == "1":
+            if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_ENABLED", "0") == "1":
+                _logger.error(
+                    "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT status=MULTIPLE_SCHEDULERS_BLOCKED probability_publishable=false can_execute=false"
+                )
+            else:
+                _logger.warning(
+                    "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT status=QUEUE_DRIVEN_NO_IN_PROCESS_WRITER probability_publishable=false can_execute=false"
+                )
+            return
         if os.getenv("WOW_KALSHI_WEATHER_EMPIRICAL_COHORT_ENABLED", "0") != "1":
             _logger.warning(
                 "WOW_KALSHI_WEATHER_EMPIRICAL_COHORT status=DISABLED probability_publishable=false can_execute=false"
