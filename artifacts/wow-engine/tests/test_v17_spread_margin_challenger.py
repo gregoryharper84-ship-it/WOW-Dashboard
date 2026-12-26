@@ -192,3 +192,29 @@ def test_unsupported_sport_does_not_fall_back_to_generic_probability():
     with pytest.raises(SpreadChallengerUnavailable) as exc:
         train_margin_distribution_candidate(rows, sport="MLB", min_rows=100)
     assert exc.value.code == "SPREAD_SPORT_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("key_line", (-10.0, -7.0, -3.0, 0.0, 3.0, 7.0, 10.0))
+def test_nfl_key_number_integer_lines_preserve_explicit_push_mass_and_normalization(key_line: float):
+    residuals = (-14.0, -10.0, -7.0, -3.0, 0.0, 3.0, 7.0, 10.0, 14.0)
+    scored = score_home_spread(_artifact(residuals=residuals), {"x": 0.0}, home_spread=key_line)
+    assert scored["p_push"] == pytest.approx(1.0 / len(residuals))
+    assert scored["p_push"] > 0.0
+    assert 0.0 <= scored["p_cover"] <= 1.0
+    assert 0.0 <= scored["p_not_cover"] <= 1.0
+    assert scored["p_cover"] + scored["p_push"] + scored["p_not_cover"] == pytest.approx(1.0)
+    assert scored["probability_sum"] == pytest.approx(1.0)
+    assert scored["p_cover_given_no_push"] == pytest.approx(
+        scored["p_cover"] / (scored["p_cover"] + scored["p_not_cover"])
+    )
+
+
+@pytest.mark.parametrize("half_line", (-10.5, -7.5, -3.5, -2.5, 2.5, 3.5, 7.5, 10.5))
+def test_nfl_half_point_lines_have_zero_push_and_normalized_binary_mass(half_line: float):
+    residuals = (-14.0, -10.0, -7.0, -3.0, 0.0, 3.0, 7.0, 10.0, 14.0)
+    scored = score_home_spread(_artifact(residuals=residuals), {"x": 0.0}, home_spread=half_line)
+    assert scored["p_push"] == 0.0
+    assert scored["push_count"] == 0
+    assert scored["p_cover"] + scored["p_not_cover"] == pytest.approx(1.0)
+    assert scored["p_cover_given_no_push"] == pytest.approx(scored["p_cover"])
+
