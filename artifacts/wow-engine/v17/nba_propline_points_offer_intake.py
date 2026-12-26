@@ -177,8 +177,12 @@ def _get_json(url: str, params: Mapping[str, Any], key: str, fetch: _probe.Fetch
     lower = {str(k).lower(): v for k, v in headers.items()}
     if int(status) != 200:
         raise _Hold(f"PROPLINE_{kind}_HTTP_{int(status)}")
-    if not isinstance(body, bytes) or not 0 < len(body) <= _probe.MAX_BYTES:
-        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID")
+    limit = _probe.response_byte_limit(url)
+    if not isinstance(body, bytes) or not 0 < len(body) <= limit:
+        size = len(body) if isinstance(body, bytes) else None
+        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID",
+                    reason="NOT_BYTES" if size is None else "EMPTY" if size == 0 else "TOO_LARGE",
+                    bytes_read=size, byte_limit=limit)
     try:
         data = json.loads(body)
     except ValueError:
@@ -772,7 +776,9 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
         and _utc(stored.get("captured_at")) == _utc(snapshot.get("captured_at"))
         and _utc(stored.get("event_start_time")) == _utc(snapshot.get("event_start_time"))
         and stored.get("role_status") == snapshot.get("role_status")
-        and stored.get("role_timestamp") == snapshot.get("role_timestamp")
+        # Compare instants: Postgres drops trailing zeros of the microseconds.
+        and _utc(stored.get("role_timestamp")) is not None
+        and _utc(stored.get("role_timestamp")) == _utc(snapshot.get("role_timestamp"))
         and stored.get("game_log") == snapshot.get("game_log")
         and stored.get("box_score_log") == snapshot.get("box_score_log")
         and stored.get("source_timestamps") == snapshot.get("source_timestamps")

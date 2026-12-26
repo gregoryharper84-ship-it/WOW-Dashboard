@@ -162,8 +162,12 @@ def _get_json(url: str, params: Mapping[str, Any], key: str, fetch: _probe.Fetch
     lower = {str(k).lower(): v for k, v in headers.items()}
     if int(status) != 200:
         raise _Hold(f"PROPLINE_{kind}_HTTP_{int(status)}")
-    if not isinstance(body, bytes) or not 0 < len(body) <= _probe.MAX_BYTES:
-        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID")
+    limit = _probe.response_byte_limit(url)
+    if not isinstance(body, bytes) or not 0 < len(body) <= limit:
+        size = len(body) if isinstance(body, bytes) else None
+        raise _Hold(f"PROPLINE_{kind}_BODY_INVALID",
+                    reason="NOT_BYTES" if size is None else "EMPTY" if size == 0 else "TOO_LARGE",
+                    bytes_read=size, byte_limit=limit)
     try:
         data = json.loads(body)
     except ValueError:
