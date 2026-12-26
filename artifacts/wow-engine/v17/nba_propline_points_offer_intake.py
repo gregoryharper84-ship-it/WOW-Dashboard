@@ -66,7 +66,9 @@ MAX_GAME_LOG_CALLS = 2
 MAX_QUOTE_AGE = timedelta(minutes=10)
 OFFICIAL_TIP_SOURCE = "NBA_CDN_SCHEDULE_V2"
 OFFICIAL_TIP_SOURCE_KIND = "INDEPENDENT_OFFICIAL_SCHEDULE"
-OFFICIAL_TIP_MAX_DELTA = timedelta(minutes=5)
+# Match the official hydration identity window: book commence times can trail
+# the official schedule tip by 10 minutes (2026-12-08/09 and 2026-12-25).
+OFFICIAL_TIP_MAX_DELTA = timedelta(minutes=15)
 
 _BASE = f"https://{_probe.PROPLINE_HOST}/v1/sports/basketball_nba"
 EVENTS_URL = f"{_BASE}/events"
