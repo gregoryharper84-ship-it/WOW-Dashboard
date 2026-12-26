@@ -143,6 +143,16 @@ def _persist(db: Any, candidate: Mapping[str, Any], source_pass: bool, replay_pa
     return dict(inserted[0]) if inserted else record
 
 
+# Exact NCAAB candidate contracts (#1391). Family, source policy and feature
+# schema must all match; a family match alone never grants replay entitlement.
+NCAAB_RESULT_FORM_MODEL_FAMILY = "NCAAB_RESULT_FORM_LOGIT_V1"
+NCAAB_TEAM_BOX_SOURCE_POLICY = "SPORTSDATAVERSE_NCAAB_TEAM_BOX_CC_BY_4_V1"
+NCAAB_RESULT_FORM_FEATURE_SCHEMA = "NCAAB_TEAM_FORM_PRIOR_V1"
+NCAAB_TEAM_STATE_V3_MODEL_FAMILY = "NCAAB_DYNAMIC_TEAM_STATE_LOGIT_V3"
+NCAAB_TEAM_STATE_V3_SOURCE_POLICY = "TEAM_STATE_DYNAMIC_PRIOR_ONLY_V1"
+NCAAB_TEAM_STATE_V3_FEATURE_SCHEMA = "NCAAB_DYNAMIC_TEAM_STATE_FEATURES_V3"
+
+
 def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[str, Any]:
     # Deterministic replay imports the binary training lifecycle (and sklearn).
     # Keep that research dependency off the production application import path.
@@ -164,6 +174,22 @@ def verify_candidate_certification_evidence(db: Any, candidate_id: str) -> dict[
     if str(c.get("sport") or "").upper() == "NHL" and str(c.get("model_family") or "") == "NHL_REGULAR_SEASON_LOGISTIC_V1":
         from v17.nhl_certification_evidence import verify_nhl_candidate_certification_evidence
         return verify_nhl_candidate_certification_evidence(db, candidate_id)
+    # NCAAB has sport-owned verifiers. Delegate only the exact contracts; any
+    # other NCAAB family stays on the generic path and its existing holds.
+    ncaab_contract = (
+        str(c.get("sport") or "").upper(),
+        str(c.get("model_family") or ""),
+        str(c.get("source_policy_id") or ""),
+        str(c.get("feature_schema_version") or ""),
+    )
+    if ncaab_contract == ("NCAAB", NCAAB_RESULT_FORM_MODEL_FAMILY, NCAAB_TEAM_BOX_SOURCE_POLICY,
+                          NCAAB_RESULT_FORM_FEATURE_SCHEMA):
+        from v17.ncaab_moneyline_replay import verify_ncaab_candidate_certification_evidence
+        return verify_ncaab_candidate_certification_evidence(db, candidate_id)
+    if ncaab_contract == ("NCAAB", NCAAB_TEAM_STATE_V3_MODEL_FAMILY, NCAAB_TEAM_STATE_V3_SOURCE_POLICY,
+                          NCAAB_TEAM_STATE_V3_FEATURE_SCHEMA):
+        from v17.ncaab_team_state_v3_replay import verify_v3_candidate_certification_evidence
+        return verify_v3_candidate_certification_evidence(db, candidate_id)
     blockers: list[str] = []
     for flag in ("promoted", "active", "automatic_certification", "automatic_promotion", "probability_publishable"):
         if bool(c.get(flag)):
