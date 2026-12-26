@@ -522,7 +522,7 @@ def test_official_schedule_http_failure_is_a_typed_hold_before_odds():
 
 @pytest.mark.parametrize("mutation,code", [
     ({"homeTeam": {"teamTricode": "NYK"}}, "OFFICIAL_SCHEDULE_TEAM_MISMATCH"),
-    ({"gameDateTimeUTC": _z(TIP + timedelta(minutes=6))}, "OFFICIAL_GAME_START_TIME_UNVERIFIED"),
+    ({"gameDateTimeUTC": _z(TIP + timedelta(minutes=16))}, "OFFICIAL_GAME_START_TIME_UNVERIFIED"),
     ({"gameStatus": 2}, "EVENT_ALREADY_STARTED"),
     ({"gameStatus": "scheduled"}, "OFFICIAL_GAME_STATUS_INVALID"),
 ])
@@ -626,6 +626,25 @@ def test_logging_failure_does_not_mask_successful_capture():
         environ={probe.KEY_ENV: KEY}, clock=lambda: NOW, log=broken_log)
     assert out["status"] == "READBACK_VERIFIED"
     assert db.snapshots.upserts == 1
+
+
+def test_official_schedule_binding_accepts_observed_ten_minute_book_lag_and_preserves_both_times():
+    book_tip = datetime(2026, 12, 9, 0, 10, tzinfo=timezone.utc)
+    official_tip = datetime(2026, 12, 9, 0, 0, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 12, 8, 23, 0, tzinfo=timezone.utc)
+    schedule = {"leagueSchedule": {"gameDates": [{"games": [{
+        "gameId": "0022601229", "gameStatus": 1, "gameDateTimeUTC": _z(official_tip),
+        "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"},
+    }]}]}}
+    game = {"event_id": "991179", "game_date": probe._eastern_date(book_tip).isoformat(),
+            "source_game_id": "0022601229",
+            "teams": [{"team_abbr": "ATL", "home": True}, {"team_abbr": "BOS", "home": False}]}
+    lookup = intake._official_schedule_lookup(
+        http_get=_official_fetcher(schedule=schedule), clock=lambda: observed_at)
+    resolved = lookup(game, book_tip)
+    assert resolved["official_start_time_utc"] == official_tip.isoformat()
+    assert resolved["official_start_time_source"] == intake.OFFICIAL_TIP_SOURCE
+    assert resolved["official_schedule_observed_at"] == observed_at.isoformat()
 
 
 def test_capture_cutoff_uses_official_tip_not_later_book_tip():

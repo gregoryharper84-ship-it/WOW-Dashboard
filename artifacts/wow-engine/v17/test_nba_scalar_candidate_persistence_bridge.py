@@ -289,8 +289,8 @@ def _collector_harness(monkeypatch, *, stat_type: str = "PRA"):
             self.rows = [row for row in self.rows if str(row.get(field) or "") > str(value)]
             return self
 
-        def order(self, field):
-            self.rows.sort(key=lambda row: str(row.get(field) or ""))
+        def order(self, field, desc=False):
+            self.rows.sort(key=lambda row: str(row.get(field) or ""), reverse=desc)
             return self
 
         def limit(self, value):
