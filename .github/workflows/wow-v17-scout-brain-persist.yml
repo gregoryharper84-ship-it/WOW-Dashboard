@@ -69,13 +69,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/scout-brain"
-          artifact_name=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/artifacts" --jq '.artifacts | map(select(.name | test("^wow-v17-multiscout-wow-scout-.*-discovery$"))) | sort_by(.created_at) | last | .name // ""')
-          if [ -n "$artifact_name" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-            echo "name=$artifact_name" >> "$GITHUB_OUTPUT"
-            exit 0
+          artifact_meta=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/artifacts" --jq '(.artifacts | map(select(.name | test("^wow-v17-multiscout-wow-scout-.*-discovery$"))) | sort_by(.created_at) | last) // empty')
+          if [ -z "$artifact_meta" ] || [ "$artifact_meta" = "null" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            artifact_name=$(printf '%s' "$artifact_meta" | jq -r '.name // empty')
+            artifact_id=$(printf '%s' "$artifact_meta" | jq -r '.id // empty')
+            if [ -n "$artifact_name" ]; then
+              echo "present=true" >> "$GITHUB_OUTPUT"
+              echo "name=$artifact_name" >> "$GITHUB_OUTPUT"
+              echo "id=$artifact_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "present=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "present=false" >> "$GITHUB_OUTPUT"
           source_event=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '.event // ""')
           if [ "$source_event" = "pull_request" ] || [ "$source_event" = "push" ]; then
             echo "Source run ${SOURCE_RUN_ID} is a ${source_event} run; discovery is skipped by design and persistence is not applicable." >> "$GITHUB_STEP_SUMMARY"
@@ -93,6 +100,7 @@ jobs:
           echo "No recoverable Scout discovery artifact exists for source run ${SOURCE_RUN_ID} (event '${source_event:-unknown}'); persistence failed closed rather than reporting success without fabricating a run." >> "$GITHUB_STEP_SUMMARY"
           exit 1
       - name: Download recoverable Scout handoff artifact
+        id: handoff
         if: steps.artifact.outputs.present == 'true'
         shell: bash
         env:
@@ -101,6 +109,10 @@ jobs:
         run: |
           gh run download "$SOURCE_RUN_ID" --name "$ARTIFACT_NAME" --dir "$RUNNER_TEMP/scout-brain"
           test -f "$RUNNER_TEMP/scout-brain/model-handoff.json"
+          # Immutable provenance of the downloaded discovery payload before
+          # transport sanitizer mutates the local file in place.
+          original_sha=$(sha256sum "$RUNNER_TEMP/scout-brain/model-handoff.json" | awk '{print $1}')
+          echo "original_sha=$original_sha" >> "$GITHUB_OUTPUT"
       - name: Bound persistence transport metadata
         if: steps.artifact.outputs.present == 'true'
         run: |
@@ -108,29 +120,46 @@ jobs:
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json"
       - name: Persist through direct database credential
         if: steps.artifact.outputs.present == 'true' && steps.credential.outputs.configured == 'true'
+        env:
+          ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
+          DISCOVERY_ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+          ORIGINAL_HANDOFF_SHA256: ${{ steps.handoff.outputs.original_sha }}
         run: |
           python -m v17.scout_brain_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \
             --receipt "$RUNNER_TEMP/scout-brain/persistence-receipt.json"
       - name: Persist through governed Supabase Edge OIDC
         if: steps.artifact.outputs.present == 'true' && steps.credential.outputs.configured != 'true'
+        env:
+          ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
+          DISCOVERY_ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+          ORIGINAL_HANDOFF_SHA256: ${{ steps.handoff.outputs.original_sha }}
         run: |
           python -m v17.scout_brain_edge_sync \
             --input "$RUNNER_TEMP/scout-brain/model-handoff.json" \
             --receipt "$RUNNER_TEMP/scout-brain/persistence-receipt.json"
+      # Fail-closed sync writes a durable blocked receipt then raises. Report and
+      # upload must still run so resume can treat NOT_APPLICABLE as terminal and
+      # stop redispatches the same oversized source. Board materialize stays
+      # success-only so blocked receipts never refresh boards as if persisted.
       - name: Report persistence receipt
-        if: steps.artifact.outputs.present == 'true'
-        run: cat "$RUNNER_TEMP/scout-brain/persistence-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+        if: always() && !cancelled() && steps.artifact.outputs.present == 'true'
+        run: |
+          if [ -f "$RUNNER_TEMP/scout-brain/persistence-receipt.json" ]; then
+            cat "$RUNNER_TEMP/scout-brain/persistence-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No persistence receipt file was written (transient failure before durable receipt)." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload persistence receipt
-        if: steps.artifact.outputs.present == 'true'
+        if: always() && !cancelled() && steps.artifact.outputs.present == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: wow-v17-scout-brain-persistence-${{ env.SOURCE_RUN_ID }}
           path: ${{ runner.temp }}/scout-brain/persistence-receipt.json
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 90
       - name: Materialize current Scout boards after successful persistence
-        if: steps.artifact.outputs.present == 'true'
+        if: success() && steps.artifact.outputs.present == 'true'
         shell: bash
         run: |
           today=$(date -u +%F)
