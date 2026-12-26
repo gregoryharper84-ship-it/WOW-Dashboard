@@ -76,18 +76,82 @@ def read_rate_limit() -> Any:
         return None
 
 
+def _utc_stamp(epoch: Any) -> str:
+    if type(epoch) is not int:
+        return "unknown"
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def budget_details(payload: Any, decision: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """Return bounded, human-readable budget facts for logs and job summary."""
+    core = None
+    if isinstance(payload, dict) and isinstance(payload.get("resources"), dict):
+        core = payload["resources"].get("core")
+    remaining = core.get("remaining") if isinstance(core, dict) else None
+    reset_epoch = core.get("reset") if isinstance(core, dict) else None
+    wait_seconds = int(decision.get("wait_seconds") or 0)
+    resume_epoch = int(now.timestamp()) + wait_seconds
+    return {
+        "reason": decision["reason"],
+        "remaining": remaining if type(remaining) is int else "unknown",
+        "minimum_remaining": MINIMUM_REMAINING,
+        "reset_at": _utc_stamp(reset_epoch),
+        "wait_seconds": wait_seconds,
+        "resume_at": _utc_stamp(resume_epoch) if wait_seconds else None,
+        "can_execute": False,
+    }
+
+
+def write_step_summary(details: dict[str, Any]) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not path:
+        return
+    lines = [
+        "### QA App rate-budget wait",
+        "",
+        f"- reason: `{details['reason']}`",
+        f"- remaining: `{details['remaining']}` (minimum `{details['minimum_remaining']}`)",
+        f"- reset_at: `{details['reset_at']}`",
+        f"- wait_seconds: `{details['wait_seconds']}`",
+        f"- resume_at: `{details['resume_at'] or 'not_waiting'}`",
+        "- can_execute: `false`",
+        "",
+    ]
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+    except OSError:
+        pass
+
+
 def main(
     *, read: Callable[[], Any] = read_rate_limit, sleep: Callable[[float], None] = time.sleep,
+    now: Callable[[], datetime] | None = None,
 ) -> int:
     raw_run_id = os.environ.get("GITHUB_RUN_ID", "")
+    observed_at = now() if now is not None else datetime.now(timezone.utc)
+    payload = read()
     decision = wait_decision(
-        read(), run_id=int(raw_run_id) if raw_run_id.isdigit() else 0,
-        now=datetime.now(timezone.utc),
+        payload, run_id=int(raw_run_id) if raw_run_id.isdigit() else 0,
+        now=observed_at,
     )
+    details = budget_details(payload, decision, now=observed_at)
     level = "warning" if decision["reason"] != "QA_RATE_BUDGET_AVAILABLE" else "notice"
     print(f"::{level}::{decision['reason']}: wait_seconds={decision['wait_seconds']}", flush=True)
+    print(
+        "QA_RATE_BUDGET_DETAIL "
+        f"remaining={details['remaining']} reset_at={details['reset_at']} "
+        f"wait_seconds={details['wait_seconds']} resume_at={details['resume_at'] or 'not_waiting'}",
+        flush=True,
+    )
     if decision["wait_seconds"]:
+        print(f"::notice::QA_RATE_BUDGET_WAITING_UNTIL {details['resume_at']}", flush=True)
         sleep(decision["wait_seconds"])
+        print(
+            f"::notice::QA_RATE_BUDGET_RESUMED wait_seconds={decision['wait_seconds']}",
+            flush=True,
+        )
+    write_step_summary(details)
     return 0
 
 

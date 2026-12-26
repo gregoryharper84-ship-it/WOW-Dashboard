@@ -153,7 +153,7 @@ def test_independent_watchdog_is_separate_from_resident_auditor():
     assert "sirt_assurance.py sentinel" in workflow
     assert "secrets.SUPABASE_SERVICE_ROLE_KEY" in workflow
     assert "if: always()" in workflow
-    assert "actions/upload-artifact@v4" in workflow
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
     assert "can_execute=true" not in workflow
 
 

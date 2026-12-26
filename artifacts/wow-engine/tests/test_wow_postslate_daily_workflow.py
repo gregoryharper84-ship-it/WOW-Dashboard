@@ -104,7 +104,7 @@ class TestAutomatedPregameAndPostSlateWorkflows(unittest.TestCase):
             self.assertIn("contents: read", raw)
             self.assertIn("persist-credentials: false", raw)
             self.assertIn("github.repository == 'gregoryharper84-ship-it/WOW-Dashboard' && github.ref == 'refs/heads/main'", raw)
-            self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", raw)
+            self.assertIn("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", raw)
 
             for forbidden in (
                 "contents: write",
