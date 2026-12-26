@@ -45,4 +45,6 @@ Revert the merge commit for this fix. Strict missing-policy raise is restored.
 
 - No probability, calibration, Action auth, or `can_execute` changes.
 - Does not certify or publish sporting models.
-- Does not manually trigger Render deploy; `checksPass` remains authoritative.
+- Does not manually trigger Render deploy; at the time of this record `checksPass`
+  was authoritative (retired 2026-11-25; `wow-v17-required-checks-deploy` is now
+  the only deploy writer).
