@@ -329,3 +329,10 @@ class ReviewerReadTokenWorkflowTests(unittest.TestCase):
         # Publishing still uses its own separately minted checks-write token.
         self.assertIn("QA_APP_TOKEN: ${{ steps.qa.outputs.token }}", text)
 
+    def test_workflow_installs_pinned_yaml_dependency_for_yaml_contract_tests(self):
+        text = self.WF.read_text()
+        install = text.split("- name: Install pinned reviewer quota ledger driver", 1)[1].split(
+            "- name: Validate reviewer code locally", 1
+        )[0]
+        self.assertIn("'PyYAML==6.0.3'", install)
+
