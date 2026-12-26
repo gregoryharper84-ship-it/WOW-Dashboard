@@ -1,0 +1,328 @@
+"""Fail-closed canonical writer admission and receipt tests."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from v17 import engineering_writer_admission as admission
+from v17.engineering_fenced_writer import FencingHold
+
+
+ROOT = Path(__file__).resolve().parents[3]
+OWNER = "github-actions:401111:2:wow-v17-chatgpt-engineering-worker"
+SERVICE_SECRET = "$" + "{{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}"
+
+
+class Store:
+    """In-memory model of the canonical close-then-release SQL semantics."""
+
+    def __init__(self, leases=None):
+        self.leases = leases if leases is not None else {
+            1740: {"owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL",
+                   "closed": False, "released": False}}
+        self.calls = []
+
+    def claim_writer_lease(self, incident_id, owner_id, group):
+        self.calls.append(("claim", incident_id, owner_id, group))
+        row = self.leases.get(incident_id)
+        if row and not row.get("released"):
+            raise FencingHold("LEASE_BUSY")
+        row = {"owner_id": owner_id, "epoch": (row["epoch"] + 1 if row else 1),
+               "lease_group": group, "closed": False, "released": False}
+        self.leases[incident_id] = row
+        return {"incident_id": incident_id, "owner_id": owner_id, "epoch": row["epoch"]}
+
+    def _match(self, incident_id, owner_id, epoch):
+        row = self.leases.get(incident_id)
+        if row and row["owner_id"] == owner_id and row["epoch"] == epoch:
+            return row
+        return None
+
+    def check_writer_lease(self, incident_id, owner_id, epoch):
+        row = self._match(incident_id, owner_id, epoch)
+        return bool(row and not row["closed"] and not row["released"])
+
+    def renew_writer_lease(self, incident_id, owner_id, epoch, ttl):
+        return self.check_writer_lease(incident_id, owner_id, epoch)
+
+    def close_epoch(self, incident_id, owner_id, epoch, group):
+        self.calls.append(("close", incident_id))
+        row = self._match(incident_id, owner_id, epoch)
+        if not row or row["lease_group"] != group:
+            return "DENIED"
+        row["closed"] = True
+        return "DRAINED"
+
+    def release_writer_lease(self, incident_id, owner_id, epoch):
+        self.calls.append(("release", incident_id))
+        row = self._match(incident_id, owner_id, epoch)
+        if not row:
+            return False
+        if row["released"]:
+            return True
+        if not row["closed"]:
+            return False
+        row["released"] = True
+        return True
+
+
+def _held_lease(owner=OWNER, epoch=1, group="GLOBAL"):
+    return {"owner_id": owner, "epoch": epoch, "lease_group": group,
+            "closed": False, "released": False}
+
+
+def _receipt(path, rows):
+    path.write_text(json.dumps(rows, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def test_claim_rolls_back_partial_claims_through_closed_epoch(tmp_path):
+    store = Store()
+    path = tmp_path / "lease.json"
+    with pytest.raises(FencingHold, match="LEASE_BUSY"):
+        admission.claim([1739, 1740], OWNER, "GLOBAL", path, store=store)
+    assert not path.exists()
+    assert store.leases[1739]["closed"] is True
+    assert store.leases[1739]["released"] is True
+    assert store.leases[1740]["released"] is False
+    assert store.calls[-2:] == [("close", 1739), ("release", 1739)]
+
+
+def test_claim_rollback_leaves_lease_held_if_epoch_cannot_close(tmp_path):
+    class Draining(Store):
+        def close_epoch(self, incident_id, owner_id, epoch, group):
+            self.calls.append(("close", incident_id))
+            return "DRAINING"
+    store = Draining()
+    path = tmp_path / "lease.json"
+    with pytest.raises(FencingHold, match="LEASE_BUSY"):
+        admission.claim([1739, 1740], OWNER, "GLOBAL", path, store=store)
+    assert not path.exists()
+    assert store.leases[1739]["released"] is False
+    assert ("release", 1739) not in store.calls
+
+
+def test_claim_rolls_back_when_store_returns_mismatched_owner(tmp_path):
+    class BadOwner(Store):
+        def claim_writer_lease(self, incident_id, owner_id, group):
+            lease = super().claim_writer_lease(incident_id, owner_id, group)
+            return {**lease, "owner_id": "github-actions:9:1:wow-v17-claude-engineering-worker"}
+
+    store = BadOwner(leases={})
+    path = tmp_path / "lease.json"
+    with pytest.raises(FencingHold, match="LEASE_STORE_INVALID_RESPONSE"):
+        admission.claim([1739], OWNER, "GLOBAL", path, store=store)
+    assert not path.exists()
+    assert store.leases[1739]["closed"] is True
+    assert store.leases[1739]["released"] is True
+
+
+def test_claim_refuses_existing_receipt_and_invalid_identity(tmp_path):
+    store = Store()
+    path = tmp_path / "lease.json"
+    path.write_text("[]")
+    with pytest.raises(admission.AdmissionError, match="RECEIPT_ALREADY_EXISTS"):
+        admission.claim([1739], OWNER, "GLOBAL", path, store=store)
+    with pytest.raises(admission.AdmissionError, match="CLAIM_INVALID"):
+        admission.claim([1739], "manual:other", "GLOBAL", tmp_path / "other.json", store=store)
+    with pytest.raises(admission.AdmissionError, match="CLAIM_INVALID"):
+        admission.claim([], OWNER, "GLOBAL", tmp_path / "empty.json", store=store)
+    with pytest.raises(admission.AdmissionError, match="CLAIM_INVALID"):
+        admission.claim([1739], OWNER, "unknown", tmp_path / "group.json", store=store)
+    with pytest.raises(admission.AdmissionError, match="CLAIM_INVALID"):
+        admission.claim([True], OWNER, "GLOBAL", tmp_path / "bool.json", store=store)
+
+
+def test_claim_gate_heartbeat_and_release_roundtrip(tmp_path):
+    store = Store(leases={})
+    path = tmp_path / "lease.json"
+    held = admission.claim([1739], OWNER, "GLOBAL", path, store=store)
+    assert held == [{"incident_id": 1739, "owner_id": OWNER, "epoch": 1,
+                     "lease_group": "GLOBAL"}]
+    assert json.loads(path.read_text())[0]["epoch"] == 1
+    admission.gate(path, store=store, incident_id=1739, expected_owner=OWNER)
+    admission.heartbeat(path, store=store, rounds=1, interval=60, expected_owner=OWNER)
+    admission.release(path, store=store, expected_owner=OWNER)
+    assert not path.exists()
+    assert store.leases[1739]["released"] is True
+
+
+def test_gate_fails_closed_after_lost_or_closed_epoch(tmp_path):
+    store = Store(leases={})
+    path = tmp_path / "lease.json"
+    admission.claim([1739], OWNER, "GLOBAL", path, store=store)
+    store.leases[1739]["epoch"] = 2
+    with pytest.raises(admission.AdmissionError, match="LEASE_LOST:1739"):
+        admission.gate(path, store=store)
+    store.leases[1739]["epoch"] = 1
+    assert store.close_epoch(1739, OWNER, 1, "GLOBAL") == "DRAINED"
+    with pytest.raises(admission.AdmissionError, match="LEASE_LOST:1739"):
+        admission.gate(path, store=store)
+
+
+def test_gate_binds_incident_and_owner_to_receipt(tmp_path):
+    store = Store(leases={})
+    path = tmp_path / "lease.json"
+    admission.claim([1739], OWNER, "GLOBAL", path, store=store)
+    with pytest.raises(admission.AdmissionError, match="INCIDENT_MISMATCH:1740"):
+        admission.gate(path, store=store, incident_id=1740)
+    with pytest.raises(admission.AdmissionError, match="RECEIPT_INVALID"):
+        admission.gate(path, store=store, expected_owner="github-actions:401111:2:wow-v17-claude-engineering-worker")
+    with pytest.raises(admission.AdmissionError, match="GATE_INVALID"):
+        admission.gate(path, store=store, incident_id=True)
+
+
+def test_receipt_rejects_missing_or_invalid_group_and_owner(tmp_path):
+    path = tmp_path / "lease.json"
+    for rows in (
+        [{"incident_id": 1739, "owner_id": OWNER, "epoch": 1}],
+        [{"incident_id": 1739, "owner_id": OWNER, "epoch": 1, "lease_group": "ENGINEERING"}],
+        [{"incident_id": 1739, "owner_id": "manual:operator", "epoch": 1, "lease_group": "GLOBAL"}],
+        [{"incident_id": True, "owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL"}],
+        [{"incident_id": 1739, "owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL"},
+         {"incident_id": 1739, "owner_id": OWNER, "epoch": 2, "lease_group": "GLOBAL"}],
+    ):
+        _receipt(path, rows)
+        with pytest.raises(admission.AdmissionError, match="RECEIPT_INVALID"):
+            admission.gate(path, store=Store())
+
+
+def test_release_drains_all_epochs_before_releasing_any(tmp_path):
+    class DrainingSecond(Store):
+        def __init__(self):
+            super().__init__({1739: _held_lease(), 1740: _held_lease()})
+            self.allow_second = False
+
+        def close_epoch(self, incident_id, owner_id, epoch, group):
+            self.calls.append(("close", incident_id))
+            if incident_id == 1740 and not self.allow_second:
+                return "DRAINING"
+            row = self._match(incident_id, owner_id, epoch)
+            if not row or row["lease_group"] != group:
+                return "DENIED"
+            row["closed"] = True
+            return "DRAINED"
+
+    store = DrainingSecond()
+    path = tmp_path / "lease.json"
+    _receipt(path, [
+        {"incident_id": 1739, "owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL"},
+        {"incident_id": 1740, "owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL"},
+    ])
+    with pytest.raises(admission.AdmissionError, match="NOT_DRAINED:1740:DRAINING"):
+        admission.release(path, store=store)
+    assert store.leases[1739]["released"] is False
+    assert store.leases[1740]["released"] is False
+    assert not any(call[0] == "release" for call in store.calls)
+    assert path.exists()
+    store.allow_second = True
+    admission.release(path, store=store)
+    assert store.leases[1739]["released"] is True
+    assert store.leases[1740]["released"] is True
+    assert not path.exists()
+
+
+def test_release_retry_completes_after_partial_release_failure(tmp_path):
+    class FailSecondOnce(Store):
+        def __init__(self):
+            super().__init__({1739: _held_lease(), 1740: _held_lease()})
+            self.failed = False
+
+        def release_writer_lease(self, incident_id, owner_id, epoch):
+            if incident_id == 1740 and not self.failed:
+                self.failed = True
+                return False
+            return super().release_writer_lease(incident_id, owner_id, epoch)
+
+    store = FailSecondOnce()
+    path = tmp_path / "lease.json"
+    _receipt(path, [
+        {"incident_id": 1739, "owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL"},
+        {"incident_id": 1740, "owner_id": OWNER, "epoch": 1, "lease_group": "GLOBAL"},
+    ])
+    with pytest.raises(admission.AdmissionError, match="LEASE_RELEASE_REJECTED:1740"):
+        admission.release(path, store=store)
+    assert store.leases[1739]["released"] is True
+    assert store.leases[1740]["released"] is False
+    assert path.exists()
+    admission.release(path, store=store)
+    assert store.leases[1740]["released"] is True
+    assert not path.exists()
+
+
+def test_release_without_receipt_is_a_noop(tmp_path):
+    admission.release(tmp_path / "missing.json", store=Store())
+
+
+@pytest.mark.parametrize("workflow", ["wow-v17-chatgpt-engineering-worker.yml",
+                                       "wow-v17-claude-engineering-worker.yml"])
+def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
+    path = ROOT / ".github/workflows" / workflow
+    text = path.read_text()
+    steps = yaml.safe_load(text)["jobs"]["multi-agent-engineering"]["steps"]
+    by_name = {step.get("name"): step for step in steps}
+    names = [step.get("name") for step in steps]
+    claim = by_name["Claim canonical writer admission lease"]
+    assert claim["if"] == "steps.dispatch.outputs.restoration != ''"
+    assert "install -d -m 0700 \"$RUNNER_TEMP/wow-writer-admission\"" in claim["run"]
+    assert "agent_identity_policy.py" in claim["run"]
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in claim["run"]
+    assert '--incidents "$RESTORATION"' in claim["run"]
+    assert "--owner" not in claim["run"]
+    assert (names.index("Claim canonical writer admission lease")
+            < names.index("Implementation agent"))
+    if "Checkout exact existing repair head under fence" in names:
+        assert (names.index("Claim canonical writer admission lease")
+                < names.index("Checkout exact existing repair head under fence"))
+    # Admission code runs only from the installed trusted copy, never workspace code.
+    assert "python artifacts/wow-engine/v17/engineering_writer_admission.py" not in text
+    for action in ("claim", "heartbeat", "release"):
+        assert text.count(f'engineering_writer_admission.py" {action}') == 1
+    gate_steps = [step for step in steps
+                  if "engineering_writer_admission.py\" gate" in step.get("run", "")]
+    assert [step["name"] for step in gate_steps] == [
+        "Normalize Implementation result", "Open governed engineering PR"]
+    for step in gate_steps:
+        assert '--receipt "$RUNNER_TEMP/wow-writer-lease.json"' in step["run"]
+        assert "--incident " in step["run"]
+    release = by_name["Release canonical writer admission lease"]
+    assert release["if"] == "always()"
+    assert 'if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then' in release["run"]
+    for name in ("Claim canonical writer admission lease", "Start canonical writer lease heartbeat",
+                 "Normalize Implementation result", "Open governed engineering PR",
+                 "Release canonical writer admission lease"):
+        assert by_name[name]["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+    if workflow == "wow-v17-chatgpt-engineering-worker.yml":
+        guard = by_name["Normalize Implementation result"]["run"]
+        assert '(cd "$RUNNER_TEMP/wow-writer-admission"' in guard
+        assert "sys.path.insert" not in guard
+    for step in steps:
+        if str(step.get("uses", "")).startswith("./.github/actions/"):
+            assert "SUPABASE_SERVICE" not in json.dumps(step)
+
+
+def test_adoption_workflow_passes_service_key_fallback_and_dry_run_env():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/wow-v17-engineering-auto-repair.yml").read_text())
+    steps = workflow["jobs"]["adopt-reviewed-owner-source"]["steps"]
+    integrate = next(step for step in steps
+                     if "engineering_authorized_adoption.py integrate" in step.get("run", ""))
+    assert integrate["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+    assert integrate["env"]["WOW_ENGINEERING_LEASE_GROUP"] == "GLOBAL"
+    assert integrate["env"]["WOW_CAN_EXECUTE"] == "false"
+    assert integrate["env"]["WOW_DRY_RUN_ONLY"] == "true"
+
+
+def test_canonical_owner_requires_exact_run_identity_and_trusted_workflow():
+    env = {"GITHUB_RUN_ID": "401111", "GITHUB_RUN_ATTEMPT": "2",
+           "GITHUB_WORKFLOW": "wow-v17-claude-engineering-worker"}
+    assert admission.canonical_owner(env) == OWNER.replace("chatgpt", "claude")
+    for workflow in admission.TRUSTED_WORKFLOWS:
+        assert admission.canonical_owner({**env, "GITHUB_WORKFLOW": workflow}).endswith(workflow)
+    for bad in ({}, {"GITHUB_RUN_ID": "x", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_WORKFLOW": "wow-v17-claude-engineering-worker"},
+                {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "11", "GITHUB_WORKFLOW": "wow-v17-claude-engineering-worker"},
+                {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_WORKFLOW": ""},
+                {**env, "GITHUB_WORKFLOW": "untrusted-workflow"}):
+        with pytest.raises(admission.AdmissionError, match="IDENTITY_INVALID"):
+            admission.canonical_owner(bad)

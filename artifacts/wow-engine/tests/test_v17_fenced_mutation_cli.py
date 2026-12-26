@@ -32,9 +32,11 @@ def context():
     }
 
 
-def receipt(tmp_path, *, owner="github-actions:401111:2:wow-v17-engineering-auto-repair"):
+def receipt(tmp_path, *, owner="github-actions:401111:2:wow-v17-engineering-auto-repair",
+            group="GLOBAL"):
     p = tmp_path / "lease.json"
-    p.write_text(json.dumps([{"incident_id": 1739, "owner_id": owner, "epoch": 7}]))
+    p.write_text(json.dumps([{"incident_id": 1739, "owner_id": owner, "epoch": 7,
+                              "lease_group": group}]))
     return p
 
 
@@ -150,10 +152,46 @@ def test_store_not_attested_cannot_be_skipped_with_real_writer(tmp_path):
 def test_boolean_or_duplicate_lease_receipts_rejected(tmp_path):
     path=receipt(tmp_path)
     path.write_text(json.dumps([
-        {"incident_id":1739,"owner_id":"github-actions:401111:2:a","epoch":7},
-        {"incident_id":1739,"owner_id":"github-actions:401111:2:a","epoch":7}]))
+        {"incident_id":1739,"owner_id":"github-actions:401111:2:wow-v17-engineering-auto-repair","epoch":7,"lease_group":"GLOBAL"},
+        {"incident_id":1739,"owner_id":"github-actions:401111:2:wow-v17-engineering-auto-repair","epoch":7,"lease_group":"GLOBAL"}]))
     with pytest.raises(FencingHold,match="WRITER_LEASE_RECEIPT_UNVERIFIED"):
         receipt_identity(path,context())
+
+
+@pytest.mark.parametrize("owner,group", [
+    ("github-actions:401111:2:wow-v17-claude-engineering-worker", "GLOBAL"),
+    ("github-actions:401111:2:wow-v17-engineering-auto-repair", "P0_NFL"),
+])
+def test_receipt_owner_workflow_and_group_must_match_current_context(tmp_path, owner, group):
+    store = Mock()
+    with pytest.raises(FencingHold, match="WRITER_LEASE_RECEIPT_UNVERIFIED"):
+        deliver(args(receipt(tmp_path, owner=owner, group=group)), context(),
+                store=store, github=Mock())
+    store.begin.assert_not_called()
+
+
+@pytest.mark.parametrize("workflow", ["wow-v17-chatgpt-engineering-worker", "wow-v17-claude-engineering-worker"])
+def test_approved_worker_entrypoints_use_same_fenced_context(tmp_path, workflow):
+    env = context()
+    env["GITHUB_WORKFLOW"] = workflow
+    p = receipt(tmp_path, owner=f"github-actions:401111:2:{workflow}")
+    store = Mock()
+    store.begin.return_value = "STARTED"
+    store.confirm.return_value = True
+    github = Mock()
+    github.exact_readback.return_value = True
+    assert deliver(args(p), env, store=store, github=github) == "EXACT_GITHUB_WRITE_CONFIRMED"
+
+
+def test_gateway_and_admission_share_trusted_workflows():
+    from v17 import engineering_fenced_mutation_cli as cli
+    from v17 import engineering_writer_admission as admission
+    assert cli.TRUSTED_WORKFLOWS == admission.TRUSTED_WORKFLOWS == frozenset({
+        "wow-v17-engineering-auto-repair",
+        "wow-v17-chatgpt-engineering-worker",
+        "wow-v17-claude-engineering-worker",
+    })
+
 
 def test_fenced_writer_and_sql_are_explicitly_codeowned():
     root = Path(__file__).resolve().parents[3]
@@ -162,6 +200,7 @@ def test_fenced_writer_and_sql_are_explicitly_codeowned():
     for path in (
         "/artifacts/wow-engine/v17/engineering_fenced_writer.py",
         "/artifacts/wow-engine/v17/engineering_fenced_mutation_cli.py",
+        "/artifacts/wow-engine/v17/engineering_writer_admission.py",
         "/artifacts/wow-engine/migrations/20261027_writer_mutation_fence_REVIEW_ONLY.sql",
     ):
         assert f"{path} {owner}" in text
