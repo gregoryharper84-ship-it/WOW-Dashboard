@@ -170,3 +170,221 @@ def test_event_source_manifest_hashes_are_row_scoped_not_cohort_identity():
         make_row(2, source_manifest_sha256="f" * 64),
     ])
     assert result["status"] == "REVIEW_EVIDENCE_COMPUTED"
+
+
+from v17.sirt_statistical_review import check_certification_registry_consistency
+
+
+def two_sided_rows():
+    home = make_row(1, selection_side="HOME")
+    away = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="AWAY",
+        prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    return home, away
+
+
+def registry_record(**overrides):
+    record = {
+        "certification_id": "cert-1",
+        "sport": "NCAAB",
+        "league_scope": "NCAA",
+        "model_family": "NCAAB_RESULT_FORM_LOGIT_V1",
+        "model_version": "v1",
+        "artifact_sha256": "a" * 64,
+        "calibration_sha256": "b" * 64,
+        "dataset_sha256": "c" * 64,
+        "certification_status": "CERTIFIED",
+        "independent_verification_status": "PASS",
+        "can_execute": False,
+    }
+    record.update(overrides)
+    return record
+
+
+def evaluate_with_registry(rows, registry):
+    return evaluate_statistical_evidence(
+        rows,
+        reviewer_identity="SIRT_STATS_REVIEWER",
+        implementation_owner="NCAAB_ENGINEERING",
+        source_review_ref="source-review-receipt",
+        outcome_review_ref="outcome-review-receipt",
+        exact_cohort_ref="exact-cohort-manifest",
+        certification_registry=registry,
+    )
+
+
+def test_legitimate_two_sided_rows_are_not_duplicates_and_not_independent():
+    home, away = two_sided_rows()
+    result = evaluate([home, away])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    assert result["metrics"]["n"] == 2
+    assert result["metrics"]["directional_two_sided_groups"] == 1
+    assert result["metrics"]["independent_observation_count"] == 1
+    assert not any("DUPLICATE" in b for b in result["blockers"])
+
+
+def test_duplicated_directional_row_is_blocked_while_opposite_side_is_not():
+    home, _away = two_sided_rows()
+    duplicate_side = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="HOME",
+        prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    result = evaluate([home, duplicate_side])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "DUPLICATE_DIRECTIONAL_ROW:NCAAB:event-1:HOME" in result["blockers"]
+    assert "DUPLICATE_EVENT_ID:NCAAB:event-1" in result["blockers"]
+    assert not any(b.startswith("DUPLICATE_PREDICTION_ID") for b in result["blockers"])
+
+
+def test_two_sided_pair_with_a_duplicated_leg_is_blocked():
+    home, away = two_sided_rows()
+    third = make_row(
+        3, official_event_id="NCAAB:event-1", selection_side="AWAY",
+        prediction_timestamp="2026-11-01T10:01:09Z",
+    )
+    result = evaluate([home, away, third])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "DUPLICATE_DIRECTIONAL_ROW:NCAAB:event-1:AWAY" in result["blockers"]
+
+
+def test_same_side_different_line_is_a_distinct_contract_not_a_duplicate():
+    low = make_row(1, selection_side="MORE", line_or_threshold="2.5")
+    high = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="MORE",
+        line_or_threshold="3.5", prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    result = evaluate([low, high])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    assert result["metrics"]["independent_observation_count"] == 2
+    assert result["metrics"]["directional_two_sided_groups"] == 0
+
+
+def test_same_direction_different_period_is_mixed_cohort_not_duplicate():
+    first = make_row(1, selection_side="HOME", period="FIRST_HALF")
+    second = make_row(
+        2, official_event_id="NCAAB:event-1", selection_side="HOME",
+        period="FULL_GAME", prediction_timestamp="2026-11-01T10:01:05Z",
+    )
+    result = evaluate([first, second])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "MIXED_MODEL_COHORT:NCAAB:event-1" in result["blockers"]
+    assert not any("DUPLICATE" in b for b in result["blockers"])
+
+
+def test_consistent_registry_computes_review_without_certifying():
+    result = evaluate_with_registry([make_row(1), make_row(2)], [registry_record()])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    check = result["certification_registry_check"]
+    assert check["status"] == "REGISTRY_CONSISTENT"
+    assert check["consistent"] is True
+    assert check["matched_certification_id"] == "cert-1"
+    assert check["certification_recommendation"] == "NOT_ISSUED"
+    assert check["probability_publishable"] is False
+    assert check["can_execute"] is False
+    assert result["certification_recommendation"] == "NOT_ISSUED"
+
+
+def test_registry_check_accepts_mapping_wrapper_and_case_insensitive_identity():
+    wrapped = {"certifications": [registry_record(
+        certification_id="cert-9", sport="ncaab", league_scope="ncaa",
+        artifact_sha256="A" * 64, calibration_sha256="B" * 64,
+        dataset_sha256="C" * 64,
+    )]}
+    result = evaluate_with_registry([make_row(1)], wrapped)
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    assert result["certification_registry_check"]["matched_certification_id"] == "cert-9"
+
+
+def test_no_registry_reports_not_checked():
+    result = evaluate([make_row(1)])
+    assert result["certification_registry_check"] == "NOT_CHECKED"
+
+
+def test_empty_registry_is_blocked():
+    result = evaluate_with_registry([make_row(1)], [])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "CERTIFICATION_REGISTRY_EMPTY" in result["blockers"]
+    assert result["metrics"] is None
+
+
+def test_registry_not_certified_or_unverified_is_blocked():
+    pending = evaluate_with_registry(
+        [make_row(1)], [registry_record(certification_status="PENDING")])
+    assert "CERTIFICATION_REGISTRY_NOT_CERTIFIED:cert-1" in pending["blockers"]
+    assert "CERTIFICATION_REGISTRY_NO_MATCHING_CERTIFICATION" in pending["blockers"]
+    unverified = evaluate_with_registry(
+        [make_row(1)], [registry_record(independent_verification_status="UNVERIFIED")])
+    assert ("CERTIFICATION_REGISTRY_INDEPENDENT_VERIFICATION_NOT_PASS:cert-1"
+            in unverified["blockers"])
+
+
+def test_registry_artifact_calibrator_and_dataset_mismatches_are_blocked():
+    artifact = evaluate_with_registry(
+        [make_row(1)], [registry_record(artifact_sha256="e" * 64)])
+    assert "CERTIFICATION_REGISTRY_ARTIFACT_MISMATCH:cert-1" in artifact["blockers"]
+    calibrator = evaluate_with_registry(
+        [make_row(1)], [registry_record(calibration_sha256="f" * 64)])
+    assert "CERTIFICATION_REGISTRY_CALIBRATOR_MISMATCH:cert-1" in calibrator["blockers"]
+    dataset = evaluate_with_registry(
+        [make_row(1)], [registry_record(dataset_sha256="9" * 64)])
+    assert "CERTIFICATION_REGISTRY_DATASET_MISMATCH:cert-1" in dataset["blockers"]
+
+
+def test_registry_record_with_can_execute_true_is_blocked():
+    result = evaluate_with_registry(
+        [make_row(1)], [registry_record(can_execute=True)])
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "CERTIFICATION_REGISTRY_CAN_EXECUTE_FORBIDDEN:cert-1" in result["blockers"]
+
+
+def test_registry_multiple_matching_certifications_are_ambiguous():
+    result = evaluate_with_registry(
+        [make_row(1)],
+        [registry_record(), registry_record(certification_id="cert-2")],
+    )
+    assert result["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "CERTIFICATION_REGISTRY_MULTIPLE_MATCHING_CERTIFICATIONS" in result["blockers"]
+
+
+def test_registry_other_model_records_are_ignored_not_treated_as_mismatches():
+    other = registry_record(
+        certification_id="cert-other", sport="NBA", model_version="v9")
+    result = evaluate_with_registry([make_row(1)], [other, registry_record()])
+    assert result["status"] == "REVIEW_EVIDENCE_COMPUTED", result["blockers"]
+    assert result["certification_registry_check"]["matched_certification_id"] == "cert-1"
+    only_other = evaluate_with_registry([make_row(1)], [other])
+    assert only_other["status"] == "BLOCKED_EVIDENCE_INVALID"
+    assert "CERTIFICATION_REGISTRY_NO_MATCHING_CERTIFICATION" in only_other["blockers"]
+    assert not any("MISMATCH" in b for b in only_other["blockers"])
+
+
+def test_malformed_registry_inputs_fail_closed():
+    not_a_registry = evaluate_with_registry([make_row(1)], "cert-1")
+    assert "CERTIFICATION_REGISTRY_INVALID" in not_a_registry["blockers"]
+    non_mapping = evaluate_with_registry([make_row(1)], [None])
+    assert "CERTIFICATION_REGISTRY_RECORD_INVALID:0" in non_mapping["blockers"]
+    missing_field = registry_record()
+    del missing_field["artifact_sha256"]
+    incomplete = evaluate_with_registry([make_row(1)], [missing_field])
+    assert "CERTIFICATION_REGISTRY_RECORD_INVALID:cert-1" in incomplete["blockers"]
+
+
+def test_registry_check_is_read_only_and_never_certifies():
+    check = check_certification_registry_consistency(
+        [registry_record()],
+        {
+            "sport": "NCAAB", "league": "NCAA",
+            "model_family": "NCAAB_RESULT_FORM_LOGIT_V1", "model_version": "v1",
+            "artifact_sha256": "a" * 64, "calibrator_sha256": "b" * 64,
+            "dataset_sha256": "c" * 64,
+        },
+    )
+    assert check["consistent"] is True
+    assert check["certification_recommendation"] == "NOT_ISSUED"
+    assert check["probability_publishable"] is False
+    assert check["can_execute"] is False
+    assert check["terminal_authority"] == "V17_TERMINAL_REDUCER"
+    invalid = check_certification_registry_consistency([registry_record()], {})
+    assert invalid["consistent"] is False
+    assert "CERTIFICATION_REGISTRY_COHORT_IDENTITY_INVALID" in invalid["blockers"]
