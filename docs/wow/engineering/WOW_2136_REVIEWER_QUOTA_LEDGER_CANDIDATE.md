@@ -1,10 +1,12 @@
 # Incident #2136 — reviewer provider quota/reservation ledger: candidate manifest
 
 Status: isolated, review-required candidate. **Not wired into the live reviewer
-dispatcher.** It is a new capability, not a patch to any existing production
-ledger, and it does not duplicate or supersede merged PR #2933 (which recovers
-a different reservation entirely: a GitHub QA App *check* reservation, not a
-provider-call quota window).
+dispatcher**, but its P0–P4 ledger probes now run in the CI lane around the
+2026-12-04 apply path (see "CI apply path and ledger probes" below). It is a
+new capability, not a patch to any existing production ledger, and it does not
+duplicate or supersede merged PR #2933 (which recovers a different reservation
+entirely: a GitHub QA App *check* reservation, not a provider-call quota
+window).
 
 ## Why this exists
 
@@ -37,7 +39,9 @@ by itself, enable paid inference.
 | `artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql` | 2026-12-04 accounting fix: `reserved_count` = outstanding (`state = RESERVED`), `consumed_count` = spent, admission judges their sum; reconciles existing windows |
 | `artifacts/wow-engine/v17/reviewer_provider_quota_ledger.py` | Python ledger client: reserve / consume-before-transport / quarantine / recover-unsent / reconcile |
 | `artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py` | Real ephemeral-PostgreSQL regressions (contract, concurrency, crash-recovery, expiration, late-response, authorization) |
-| `.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml` | CI lane: ephemeral `postgres:17.6`, `psycopg[binary]==3.2.10`, `pytest==8.4.2`, OIDC-backed evidence, fails the job if any mandatory test is skipped |
+| `.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml` | CI lane: ephemeral `postgres:17.6`, `psycopg[binary]==3.2.10`, `pytest==8.4.2`, checksummed (not signed) evidence, fails the job if any mandatory test is skipped or any probe recorded no evidence |
+| `.github/scripts/wow_reviewer_quota_probes/01-probe-scaffold.sql` … `11-p4-capacity.sql` | The 11 ledger probes: `pre` measures the pre-fix state (P0/P1), `post` attests the backfill (P2a/P2b/P3/P4); each asserts by raising, never by printing a soft warning |
+| `.github/scripts/wow_reviewer_quota_probes/run-probes.sh` | Probe runner: the `pre`/`post` step order in one reviewed file; refuses any `PGDATABASE` other than `wow_reviewer_quota_test` and requires `WOW_REVIEWER_QUOTA_PROBE_RUN` plus the deployer/auditor/controller DSNs |
 
 SHA-256 checksums are computed per-run by the CI lane above
 (`Persist hashed non-secret evidence` step) and recorded in the uploaded
@@ -45,6 +49,61 @@ SHA-256 checksums are computed per-run by the CI lane above
 manifest does not hardcode a checksum, since the candidate is expected to
 revise before independent acceptance; the authoritative checksum is always the
 one hashed at the exact reviewed head.
+
+## CI apply path and ledger probes (2026-12-04)
+
+The lane no longer applies the candidate in one pass and only then tests it.
+It wraps the `20261204` accounting fix in probes, so the same run at the exact
+reviewed head measures both sides of the repair on `postgres:17.6`:
+
+1. checkout the exact PR head SHA, then assert it and record
+   `release-evidence/source-identity.txt`;
+2. install the pinned `psycopg[binary]==3.2.10` / `pytest==8.4.2`;
+3. prepare the ephemeral deployer (`extensions` schema + pgcrypto, non-superuser
+   `wow_ci_deployer` with `CREATEROLE`);
+4. apply `20261130` and `20261201` **only**, as that deployer — the fix is not
+   applied yet;
+5. `ALTER ROLE wow_quota_auditor/wow_quota_controller … LOGIN`, so the probes
+   and the regressions run under real authenticated, non-superuser sessions;
+6. `run-probes.sh pre` — P0/P1;
+7. apply `20261204` as the deployer;
+8. `run-probes.sh post` — P2a/P2b/P3/P4;
+9. the three PostgreSQL regression suites (unchanged);
+10. the unchanged skip gate;
+11. the probe evidence gate (new);
+12. `source-hashes.txt` / `evidence-hashes.txt`, then the 30-day artifact
+    upload (`if: always()`).
+
+`run-probes.sh` runs the two phases in the same order on purpose: the probe
+scaffold, its grants and the fixture must exist while the old accounting is
+installed, and P1 must snapshot that state before anything touches the
+counters.
+
+| Probe | Session | Asserts |
+| --- | --- | --- |
+| `01-probe-scaffold.sql` | deployer | creates the `wow_probe.pre_20261204` scaffold; asserts by failing (no `PASS` line) |
+| `02-probe-windows.sql` | auditor | creates the auditor's own probe windows; asserts by failing |
+| `03-probe-grants.sql` | deployer | grants the probe-only privileges, checked as the deployer |
+| `04-fixture.sql` | controller | seeds the incident fixture through the ledger's own API (four charges, one released never-sent, two consumed, one outstanding); fails on mismatch and ends `FIXTURE PASS … (3, 2)` |
+| `05-p0-capacity-pre.sql` | controller | under the *old* accounting, 10 units fund exactly 10 sends, the 11th is refused with `WOW06`, counters end `(10, 10)` |
+| `06-p1-snapshot.sql` | deployer | snapshots `reserved_count` against outstanding rows in one transaction (`SET LOCAL ROLE wow_quota_owner`); asserts by failing |
+| `07-p1-assert.sql` | deployer | P1 asserts the old code never *under*-counts (`reserved_count` ≥ outstanding, divergence ≥ charged-and-consumed rows), which is what makes P2a attributable to the backfill; asserts by failing |
+| `08-p2a-outstanding.sql` | auditor | on every window, `reserved_count` equals its outstanding `RESERVED` rows, in one statement, so a concurrent commit cannot make the two halves disagree |
+| `09-p2b-consumed-untouched.sql` | auditor | `consumed_count`/`limit_count` unchanged on every quiescent window (no spend headroom was granted); windows that saw activity are excluded rather than blamed, all-excluded is `INCONCLUSIVE`, and the fixture window must be attested so the check cannot go vacuous |
+| `10-p3-installed-definitions.sql` | auditor | reads back the *installed* `fn_reserve`/`fn_begin_consumption`, not just the files on `main` |
+| `11-p4-capacity.sql` | controller | after the fix, 10 units still fund 10 sends, the 11th is refused with `WOW06`, counters end `(0, 10)` |
+
+The P0 → P4 gap *is* the repair: `reserved_count` returns to 0 after each
+completed cycle instead of holding the charge count, while the total admitted
+stays ten. Each probe is `tee`'d to `release-evidence/probes/<name>.log`, and
+the script refuses any `PGDATABASE` other than `wow_reviewer_quota_test`, so it
+cannot point at the validation project or production.
+
+The probe evidence gate runs `if: always()` after the skip gate. It fails the
+job if any probe log is missing or empty, or if any of `04`–`11` recorded no
+`PASS` line; `01`, `02`, `03` and `06` assert by failing, so they are checked
+for evidence only. A failing probe therefore fails its own step, and the gate
+fails the job again if the evidence is incomplete.
 
 ## Properties implemented (mapped to the issue-thread spec, hardening pass 2)
 
@@ -115,31 +174,67 @@ requirement) but is no longer called from `fn_reserve`.
 
 ## Test instructions
 
-Requires an ephemeral, non-production PostgreSQL 17.x with the schema above
-applied, and `WOW_REVIEWER_QUOTA_TEST_DSN` pointing at it:
+Requires an ephemeral, non-production PostgreSQL 17.x and the probe
+environment below. This is the same order the CI lane runs, so a local replay
+attests the same thing rather than a different one:
 
 ```bash
 python -m pip install 'psycopg[binary]==3.2.10' 'pytest==8.4.2'
-# Apply all three, in filename order. Every one is required: applying only the
-# first (or the first two) leaves the ledger's counters and admission gate at
-# their previous definitions. The 20261204 file is the one that makes
-# reserved_count mean "outstanding", consumed_count mean "spent", and admits a
-# call only while reserved_count + consumed_count is under limit_count. It also
-# reconciles existing windows to the reservations they actually hold.
-psql "$DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
-psql "$DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql
-psql "$DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql
-WOW_REVIEWER_QUOTA_TEST_DSN="$DSN" python -m pytest -q \
-  artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py
+
+# run-probes.sh refuses any PGDATABASE other than this throwaway database.
+export PGDATABASE=wow_reviewer_quota_test
+# The regression suites TRUNCATE the ledger tables at setup, so their DSN must
+# be allowed to (the CI lane uses the superuser for this one).
+export ADMIN_DSN="postgresql://postgres:...@127.0.0.1:5432/wow_reviewer_quota_test"
+export WOW_REVIEWER_QUOTA_PROBE_RUN="local-$(date +%s)"
+export WOW_REVIEWER_QUOTA_DEPLOYER_DSN="postgresql://wow_ci_deployer:...@127.0.0.1:5432/wow_reviewer_quota_test"
+export WOW_REVIEWER_QUOTA_AUDITOR_DSN="postgresql://wow_quota_auditor:...@127.0.0.1:5432/wow_reviewer_quota_test"
+export WOW_REVIEWER_QUOTA_CONTROLLER_DSN="postgresql://wow_quota_controller:...@127.0.0.1:5432/wow_reviewer_quota_test"
+
+# 1. Schema and B2 usage delta ONLY, as the deployer. The 20261204 fix is
+#    applied below, after P0/P1 have measured the state it repairs.
+psql "$WOW_REVIEWER_QUOTA_DEPLOYER_DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261130_reviewer_provider_quota_ledger_REVIEW_ONLY.sql
+psql "$WOW_REVIEWER_QUOTA_DEPLOYER_DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261201_reviewer_provider_quota_usage.sql
+
+# 2. Real LOGIN roles for the auditor/controller (as the deployer or an
+#    administrator), so probes and tests never run as a superuser standing in
+#    for them.
+psql "$ADMIN_DSN" -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_auditor LOGIN PASSWORD '...';"
+psql "$ADMIN_DSN" -v ON_ERROR_STOP=1 -c "ALTER ROLE wow_quota_controller LOGIN PASSWORD '...';"
+
+# 3. Pre-fix probes (P0/P1), then the fix, then the post-fix probes
+#    (P2a/P2b/P3/P4).
+.github/scripts/wow_reviewer_quota_probes/run-probes.sh pre
+psql "$WOW_REVIEWER_QUOTA_DEPLOYER_DSN" -v ON_ERROR_STOP=1 -f artifacts/wow-engine/migrations/20261204_reviewer_provider_quota_outstanding_reservations.sql
+.github/scripts/wow_reviewer_quota_probes/run-probes.sh post
+
+WOW_REVIEWER_QUOTA_TEST_DSN="$ADMIN_DSN" \
+WOW_REVIEWER_QUOTA_AUDITOR_DSN="$WOW_REVIEWER_QUOTA_AUDITOR_DSN" \
+WOW_REVIEWER_QUOTA_CONTROLLER_DSN="$WOW_REVIEWER_QUOTA_CONTROLLER_DSN" \
+python -m pytest -q \
+  artifacts/wow-engine/tests/test_reviewer_provider_quota_ledger_postgres.py \
+  artifacts/wow-engine/tests/test_reviewer_provider_meter_postgres.py \
+  artifacts/wow-engine/tests/test_reviewer_provider_quota_accounting_invariants.py
 ```
 
-Without `WOW_REVIEWER_QUOTA_TEST_DSN` set, every test in that file is skipped
-with an explicit reason — this sandbox has no local Postgres/Docker, so that
-is the honest local result. The CI lane
-(`.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml`) sets the
-DSN against an ephemeral `postgres:17.6` service and explicitly fails the job
-if any test is skipped there, so "zero skipped" is only ever claimed from that
-CI run, never from local execution.
+All three migrations are still required, and in this order: applying only the
+first (or the first two) leaves the ledger's counters and admission gate at
+their previous definitions, while applying `20261204` before P0/P1 would
+measure the repaired state as if it were the broken one. The 20261204 file is
+the one that makes `reserved_count` mean "outstanding", `consumed_count` mean
+"spent", and admits a call only while `reserved_count + consumed_count` is
+under `limit_count`; it also reconciles existing windows to the reservations
+they actually hold.
+
+Without `WOW_REVIEWER_QUOTA_TEST_DSN` set, every test in those suites is
+skipped with an explicit reason — this sandbox has no local Postgres/Docker, so
+that is the honest local result — and `run-probes.sh` refuses to run at all
+without its run id and three DSNs. The CI lane
+(`.github/workflows/wow-v17-reviewer-quota-ledger-postgres-proof.yml`) sets all
+of them against an ephemeral `postgres:17.6` service, fails the job if any test
+is skipped there, and uploads `release-evidence/probes/*.log` as evidence — so
+"zero skipped" and "P0–P4 PASS" are only ever claimed from that CI run at the
+exact reviewed head, never from local execution.
 
 ## Dependencies
 
@@ -151,7 +246,8 @@ CI run, never from local execution.
 - Owner: `gregoryharper84-ship-it`.
 - Incident: #2136.
 - Acceptance criteria before any integration into the live reviewer path:
-  1. This CI lane green with zero skipped tests at the exact PR head.
+  1. This CI lane green with zero skipped tests and every probe `PASS` with
+     its log uploaded at the exact PR head.
   2. Independent SIRT/governed review of the schema and role boundaries (issue #2136 explicitly requires this before any live use).
-  3. A separate, explicitly reviewed change proposing how/whether this ledger is actually invoked by the reviewer dispatcher — out of scope here. This candidate is schema + library only.
+  3. A separate, explicitly reviewed change proposing how/whether this ledger is actually invoked by the reviewer dispatcher — out of scope here. This candidate is the schema, the library and the CI probes only.
 - Not authorized by this manifest: any change to `can_execute=false`, any wiring into `.github/scripts/wow_v28_reviewer_app_preflight.py` or any governance dispatcher, or any paid provider call.
