@@ -502,6 +502,25 @@ def test_official_source_failures_fail_closed_with_typed_codes(
     assert exc.value.code == expected_code
 
 
+def test_cdn_requests_include_official_nba_origin_and_referer():
+    seen: list[tuple[str, dict[str, str]]] = []
+    healthy = _make_http_get()
+
+    def _http_get(url: str, **kwargs: Any) -> _FakeResponse:
+        if urlparse(url).hostname == "cdn.nba.com":
+            seen.append((url, dict(kwargs.get("headers") or {})))
+        return healthy(url, **kwargs)
+
+    _hydrate(_http_get)
+
+    cdn_calls = [(url, headers) for url, headers in seen if urlparse(url).hostname == "cdn.nba.com"]
+    assert cdn_calls
+    for url, headers in cdn_calls:
+        assert url.startswith("https://cdn.nba.com/")
+        assert headers["Referer"] == "https://www.nba.com/"
+        assert headers["Origin"] == "https://www.nba.com"
+
+
 def test_game_log_excludes_event_day_and_later_games():
     payload = _gamelog_payload(games=10)
     rowset = payload["resultSets"][0]["rowSet"]

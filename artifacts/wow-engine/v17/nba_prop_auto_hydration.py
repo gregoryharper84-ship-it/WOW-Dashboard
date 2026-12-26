@@ -52,6 +52,10 @@ ET = ZoneInfo("America/New_York")
 CDN_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; WOW-V17-ReadOnly-Evidence/1.0)",
     "Accept": "application/json, text/plain, */*",
+    # Mirror the official NBA web request context. The fixed CDN URL rejects
+    # requests that omit these public Origin/Referer headers with HTTP 403.
+    "Referer": "https://www.nba.com/",
+    "Origin": "https://www.nba.com",
 }
 STATS_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; WOW-V17-ReadOnly-Evidence/1.0)",
