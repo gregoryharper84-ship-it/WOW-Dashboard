@@ -87,24 +87,51 @@ columns and claim/release/renew function definitions. It also showed existing
 `service_role` DELETE/TRUNCATE/TRIGGER/REFERENCES privileges on the lease
 table. The candidate explicitly revokes those privileges on all protocol
 tables and UPDATE on closure records, including inherited default grants.
-**service_role still has trusted intent UPDATE authority**; this is not an
-RPC-only security boundary. Keeping that credential out of providers and all
-untrusted code is a mandatory cutover requirement. Database administrators
-remain privileged; these triggers do not claim to constrain the table owner.
+The candidate revokes direct DML on those protocol tables, leaving
+service_role with SELECT on them and EXECUTE on the fenced RPCs. This is still
+not an RPC-only security boundary: direct RPC calls remain privileged, so
+keeping that credential out of providers and all untrusted code is a mandatory
+cutover requirement. Database administrators remain privileged; these triggers
+do not claim to constrain the table owner.
 
 ### Exact remaining activation work
 
 | Existing route | Observed source path | Required cutover evidence |
 |---|---|---|
-| Owner-source adoption | `engineering_authorized_adoption.py::integrate` uses direct App push/PR creation | Same canonical lease/incident binding, gateway invocation, token available only to trusted writer |
+| Owner-source adoption | `engineering_authorized_adoption.py::integrate` uses canonical lease and fenced `PUSH_REF`/`CREATE_PR` gateway | Attested protected workflow environment and live exact-head adoption evidence |
 | Provider launch/recovery | `wow-v17-engineering-provider-dispatcher.yml`, `engineering_remote_fallback.py` | Provider artifacts/read-only access; revoke direct repository mutation permission, prove stale run is denied |
 | Cursor finalization | `engineering_remote_writer_release.py`, source #2198/App #2217 | Close canonical epoch, drain/reconcile, authenticate provider terminal evidence, then release and project ledger state |
 | Protected release | Existing QA/Release/merge and Render workflows | Genuine distinct-actor review, fresh exact-head checks/approval, deployed web+worker SHA and negative production canary |
 
-The current owner-source increment prepares the protocol and its test adapter;
-none of these live routes is switched by this patch. Do not apply SQL alone:
+The current increment switches owner-source adoption's GitHub push/PR mutations
+to the canonical lease and fenced gateway, and gates ChatGPT/Claude worker
+push/PR steps on the canonical admission lease. Worker mutations still use
+direct `git push`/`gh pr create` after the preflight gate rather than durable
+intent records, so they are not full gateway cutover. Do not apply SQL alone:
 legacy releases would now deliberately fail until their worker closes the
 canonical epoch. Preserve the Cursor hold until the complete attested cutover.
+
+### Remaining worker gateway and isolation gaps
+
+- Worker push/PR steps still call `git push` and `gh pr create` directly
+  after the preflight `gate()`. They do not create durable mutation intents
+  through the fenced gateway. A crash or an ambiguous GitHub response in
+  those steps is not covered by the PENDING readback contract.
+- Provider launch/recovery and Cursor finalization are not cut over yet.
+  Keep their direct write credentials revoked and preserve the Cursor hold
+  until the complete attested cutover is complete.
+- `service_role` can still call the fenced RPCs directly. Keep that
+  credential out of providers, worker agents and all untrusted code.
+- Worker agents (including ChatGPT and Claude) run with the runner UID.
+  They can read the trusted files under `$RUNNER_TEMP` and the environment
+  of the heartbeat process, which holds the Supabase credential. A worker
+  is not an isolation boundary until each credential has its own OS
+  identity or process boundary.
+- A store failure after the claim commit can leave a HELD lease. Recovery
+  requires exact-identity close and release, or lease expiry.
+- Native multi-connection PostgreSQL tests need an isolated nonproduction
+  DSN and attestation. Without them, those tests are skipped and are not
+  concurrency evidence.
 
 ### Verification boundaries
 

@@ -346,6 +346,54 @@ def test_database_source_protocol_has_one_canonical_rpc_and_matching_grants():
     assert "p_branch = ('wow-engineering/exact-replay-'" in sql
 
 
+def test_rpc_store_claim_check_renew_release_use_canonical_rpc_contract(monkeypatch):
+    store = SupabaseRpcStore("https://iczfhsmjrrafhvcpmqhr.supabase.co", "dummy", "iczfhsmjrrafhvcpmqhr")
+    calls = []
+    replies = {
+        "wow_engineering_claim_writer_lease": {"ok": True, "incident_id": 1739,
+            "owner_id": "github-actions:1:1:wf", "epoch": 3},
+        "wow_engineering_check_writer_lease": True,
+        "wow_engineering_renew_writer_lease": True,
+        "wow_engineering_release_writer_lease": True,
+    }
+    def rpc(name, payload):
+        calls.append((name, payload))
+        return replies[name]
+    monkeypatch.setattr(store, "_rpc", rpc)
+    lease = store.claim_writer_lease(1739, "github-actions:1:1:wf", "GLOBAL")
+    assert lease == {"incident_id": 1739, "owner_id": "github-actions:1:1:wf", "epoch": 3}
+    assert store.check_writer_lease(1739, "github-actions:1:1:wf", 3) is True
+    assert store.renew_writer_lease(1739, "github-actions:1:1:wf", 3) is True
+    assert store.release_writer_lease(1739, "github-actions:1:1:wf", 3) is True
+    assert [name for name, _ in calls] == [
+        "wow_engineering_claim_writer_lease",
+        "wow_engineering_check_writer_lease",
+        "wow_engineering_renew_writer_lease",
+        "wow_engineering_release_writer_lease",
+    ]
+    assert calls[0][1]["p_owner_id"] == "github-actions:1:1:wf"
+    assert calls[0][1]["p_incident_id"] == 1739
+
+
+def test_rpc_store_busy_and_invalid_responses_fail_closed(monkeypatch):
+    store = SupabaseRpcStore("https://iczfhsmjrrafhvcpmqhr.supabase.co", "dummy", "iczfhsmjrrafhvcpmqhr")
+    monkeypatch.setattr(store, "_rpc", lambda *a: {"ok": False, "reason": "WRITER_LEASE_GROUP_CONFLICT"})
+    with pytest.raises(FencingHold, match="LEASE_BUSY"):
+        store.claim_writer_lease(1739, "github-actions:1:1:wf", "GLOBAL")
+    monkeypatch.setattr(store, "_rpc", lambda *a: {"ok": True, "incident_id": 1739,
+        "owner_id": "github-actions:1:1:wf", "epoch": 0})
+    with pytest.raises(FencingHold, match="LEASE_STORE_INVALID_RESPONSE"):
+        store.claim_writer_lease(1739, "github-actions:1:1:wf", "GLOBAL")
+    monkeypatch.setattr(store, "_rpc", lambda *a: pytest.fail("invalid identity reached store"))
+    with pytest.raises(FencingHold, match="LEASE_CLAIM_IDENTITY_INVALID"):
+        store.claim_writer_lease(1739, "bad", "GLOBAL")
+    with pytest.raises(FencingHold, match="LEASE_CLAIM_IDENTITY_INVALID"):
+        store.claim_writer_lease(1739, "github-actions:1:1:wf", "unknown")
+    assert store.check_writer_lease(True, "github-actions:1:1:wf", 1) is False
+    assert store.renew_writer_lease(1739, "bad", 1) is False
+    assert store.release_writer_lease(1739, "github-actions:1:1:wf", 0) is False
+
+
 def test_review_only_migration_creates_all_columns_referenced_by_cas():
     """Prevent green Python tests while staged PostgreSQL DDL cannot compile."""
     from pathlib import Path
@@ -371,7 +419,26 @@ def test_review_only_migration_creates_all_columns_referenced_by_cas():
     assert "REVOKE ALL ON public.wow_engineering_closed_writer_epochs FROM service_role;" in sql
     assert "GRANT SELECT ON public.wow_engineering_writer_mutation_intents TO service_role;" in sql
     assert "GRANT SELECT ON public.wow_engineering_closed_writer_epochs TO service_role;" in sql
-    assert sql.count("LANGUAGE plpgsql SECURITY DEFINER\\n SET search_path=pg_catalog".replace("\\n", "\n")) == 3
+    # Three mutation RPCs, three legacy lease RPCs, plus the SQL check RPC.
+    assert sql.count("LANGUAGE plpgsql SECURITY DEFINER\n SET search_path=pg_catalog") == 6
+    assert sql.count("LANGUAGE sql VOLATILE SECURITY DEFINER\n SET search_path=pg_catalog") == 1
+
+
+def test_legacy_lease_admission_rpcs_are_repaired_and_privileges_revoked():
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[1] / "migrations" /
+           "20261027_writer_mutation_fence_REVIEW_ONLY.sql").read_text()
+    for name in ("claim", "check", "renew", "release"):
+        assert f"FUNCTION public.wow_engineering_{name}_writer_lease(" in sql
+        assert f"REVOKE ALL ON FUNCTION public.wow_engineering_{name}_writer_lease(" in sql
+        assert f"GRANT EXECUTE ON FUNCTION public.wow_engineering_{name}_writer_lease(" in sql
+    assert "REVOKE INSERT,UPDATE ON public.wow_engineering_incident_writer_leases FROM service_role;" in sql
+    assert "pg_catalog.pg_advisory_xact_lock(901734,1739)" in sql
+    assert "WRITER_CUTOVER_INVENTORY_UNVERIFIED" in sql
+    # Retry-safe close/release plus closed-epoch denial for check/renew.
+    assert "l.state IN ('HELD','RELEASED')" in sql
+    assert "Exact identity already released" in sql
+    assert sql.count("FROM public.wow_engineering_closed_writer_epochs") >= 4
 
 
 @pytest.mark.parametrize("status", ["DRAINING", "DRAINED", "DENIED"])

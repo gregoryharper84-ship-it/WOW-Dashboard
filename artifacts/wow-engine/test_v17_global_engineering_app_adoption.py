@@ -371,9 +371,23 @@ def test_protected_adoption_program_enforces_two_actual_principals():
     assert 'os.environ.get("APP_TOKEN") == os.environ.get("GH_TOKEN")' in text
     assert "author.get(\"login\") == APP_AUTHOR" in text
     assert "validate_created_pr(" in text
-    assert "git\", \"push\"" in text
-    assert "gh\", \"pr\", \"create\"" in text
     assert "git\", \"restore\"" in text
+    # Both mutations now go through the canonical fenced gateway; direct
+    # App-token push / gh pr create bypasses are removed.
+    assert "git\", \"push\"" not in text
+    assert "gh\", \"pr\", \"create\"" not in text
+    assert "_fenced_deliver(" in text
+    assert "operation=\"PUSH_REF\"" in text
+    assert "operation=\"CREATE_PR\"" in text
+    assert "admission.claim(" in text
+    assert "admission.release(" in text
+    assert "engineering_fenced_mutation_cli" in text
+    # Trusted gateway modules bind before any candidate checkout in integrate().
+    import inspect
+    integrate_source = inspect.getsource(adoption.integrate)
+    assert "import engineering" not in integrate_source
+    assert "from . import" not in integrate_source
+    assert text.index("import engineering_writer_admission as admission") < text.index("def integrate(")
     assert "41898282+github-actions[bot]@users.noreply.github.com" in text
     assert "wow-engineering[bot]@users.noreply.github.com" not in text
     assert "auto-merge" in text.lower()
@@ -601,6 +615,124 @@ def test_ci_completion_wakes_existing_single_writer_adoption():
     assert source["env"]["WOW_DRY_RUN_ONLY"] == "true"
     assert '--source-pr "$SOURCE_PR" --source-sha "$SOURCE_SHA"' in source["run"]
     assert source["env"]["APP_TOKEN"] == "${{ steps.engineering_app.outputs.token }}"
+
+
+def test_integrate_requires_trusted_repo_and_main_ref_before_preflight(monkeypatch):
+    monkeypatch.setenv("APP_TOKEN", "app-write-only")
+    monkeypatch.setenv("GH_TOKEN", "read-only")
+    monkeypatch.setenv("WOW_CAN_EXECUTE", "false")
+    monkeypatch.setenv("WOW_DRY_RUN_ONLY", "true")
+    monkeypatch.setattr(adoption, "preflight", lambda *a: pytest.fail("preflight ran"))
+    for repository, ref in (("other/repo", "refs/heads/main"),
+                            (REPO, "refs/pull/1/merge")):
+        monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+        monkeypatch.setenv("GITHUB_REF", ref)
+        with pytest.raises(adoption.AdoptionHold, match="ADOPTION_TRUSTED_CONTEXT_REQUIRED_HOLD"):
+            adoption.integrate(2058, SHA)
+
+
+def test_integrate_uses_claim_fenced_gateway_and_drained_release(monkeypatch, tmp_path):
+    import json
+    import uuid
+    from types import SimpleNamespace
+
+    sha = "b" * 40
+    integrated = "c" * 40
+    main_sha = BASE
+    pr = source_pr(n=2058, sha=sha)
+    body = "Incident: #2136\nindependent review pending"
+    pr["body"] = body
+    created = {"number": 777, "state": "open", "draft": False,
+        "user": {"login": adoption.APP_AUTHOR},
+        "head": {"ref": adoption.branch_for(2058, sha), "sha": integrated,
+                 "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "sha": main_sha, "repo": {"full_name": REPO}}}
+    events = []
+    monkeypatch.setenv("APP_TOKEN", "app-write-only")
+    monkeypatch.setenv("GH_TOKEN", "read-only")
+    monkeypatch.setenv("WOW_CAN_EXECUTE", "false")
+    monkeypatch.setenv("WOW_DRY_RUN_ONLY", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", "401111")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setenv("GITHUB_WORKFLOW", "wow-v17-engineering-auto-repair")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("WOW_ENGINEERING_LEASE_GROUP", "GLOBAL")
+    monkeypatch.setenv("WOW_ENGINEERING_SUPABASE_PROJECT_ID", "iczfhsmjrrafhvcpmqhr")
+    monkeypatch.setenv("SUPABASE_URL", "https://iczfhsmjrrafhvcpmqhr.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "dummy-key")
+    monkeypatch.setattr(adoption, "preflight", lambda *a: (main_sha, ["x.py"], "d" * 40))
+    def api(path):
+        if path == "pulls/2058":
+            return pr
+        if path == "git/ref/heads/main":
+            return {"object": {"sha": main_sha}}
+        if path.startswith("pulls?state=open&head="):
+            return [created]
+        raise AssertionError(path)
+    monkeypatch.setattr(adoption, "api", api)
+    def call(*args, **kwargs):
+        events.append(("git",) + args)
+        if args[:2] == ("git", "rev-parse"):
+            return integrated
+        if args[:2] == ("git", "ls-remote"):
+            return ""
+        if args[:3] == ("git", "diff", "--cached"):
+            return "x.py" if args[-2:] == ("--name-only",) or "--name-only" in args else ""
+        return ""
+    monkeypatch.setattr(adoption, "call", call)
+    import v17.engineering_fenced_writer as fenced_writer
+    class Store:
+        def __init__(self, *a): pass
+        def close_epoch(self, *a):
+            events.append(("close_epoch",) + a)
+            return "DRAINED"
+        def release_writer_lease(self, *a):
+            events.append(("release",) + a)
+            return True
+    monkeypatch.setattr(fenced_writer, "SupabaseRpcStore", Store)
+    import v17.engineering_writer_admission as admission
+    def fake_claim(ids, owner, group, path, **kw):
+        events.append(("claim", ids, owner, group))
+        rows = [{"incident_id": 2136, "owner_id": owner, "epoch": 4,
+                 "lease_group": group}]
+        Path(path).write_text(json.dumps(rows))
+        return rows
+    monkeypatch.setattr(admission, "claim", fake_claim)
+    monkeypatch.setattr(admission, "canonical_owner", lambda env: "github-actions:401111:2:wow-v17-engineering-auto-repair")
+    def deliver(args, env):
+        events.append(("fenced", args.operation, args.branch, args.sha, args.source_pr, args.source_sha))
+        if args.operation == "CREATE_PR":
+            assert "Incident: #2136" in Path(args.payload_file).read_text()
+        return "EXACT_GITHUB_WRITE_CONFIRMED"
+    monkeypatch.setattr(adoption, "_fenced_deliver", deliver)
+    adoption.integrate(2058, sha)
+    operations = [e for e in events if e[0] == "fenced"]
+    assert [(e[1], e[2], e[3], e[4], e[5]) for e in operations] == [
+        ("PUSH_REF", adoption.branch_for(2058, sha), integrated, 2058, sha),
+        ("CREATE_PR", adoption.branch_for(2058, sha), integrated, 2058, sha),
+    ]
+    claim_events = [e for e in events if e[0] == "claim"]
+    assert len(claim_events) == 1 and claim_events[0][1] == [2136]
+    assert events.index(claim_events[0]) < events.index(operations[0])
+    assert events[-2][0] == "close_epoch" and events[-2][2] == "github-actions:401111:2:wow-v17-engineering-auto-repair"
+    assert events[-1][0] == "release"
+    assert all(e[0] != "git" or e[2] != "push" for e in events)
+
+    # A failed fenced mutation still closes and releases the claimed epoch.
+    events.clear()
+    def failing_deliver(args, env):
+        events.append(("fenced", args.operation))
+        raise fenced_writer.FencingHold("LEASE_STORE_UNAVAILABLE")
+    monkeypatch.setattr(adoption, "_fenced_deliver", failing_deliver)
+    with pytest.raises(adoption.AdoptionHold, match="LEASE_STORE_UNAVAILABLE"):
+        adoption.integrate(2058, sha)
+    assert [e[0] for e in events if e[0] in {"claim", "fenced", "close_epoch", "release"}] == [
+        "claim", "fenced", "close_epoch", "release"]
+    assert events[-2] == ("close_epoch", 2136,
+                          "github-actions:401111:2:wow-v17-engineering-auto-repair", 4, "GLOBAL")
+    assert events[-1] == ("release", 2136,
+                          "github-actions:401111:2:wow-v17-engineering-auto-repair", 4)
 
 
 def test_discovery_skips_conflicted_source_and_admits_next_verified_candidate(monkeypatch):

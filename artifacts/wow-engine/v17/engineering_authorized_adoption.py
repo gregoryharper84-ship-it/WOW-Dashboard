@@ -13,8 +13,19 @@ import re
 import sys
 import subprocess
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+
+try:
+    from . import engineering_fenced_mutation_cli as fenced_cli
+    from . import engineering_fenced_writer as fenced_writer
+    from . import engineering_writer_admission as admission
+except ImportError:  # protected-main direct-script invocation
+    import engineering_fenced_mutation_cli as fenced_cli
+    import engineering_fenced_writer as fenced_writer
+    import engineering_writer_admission as admission
 
 REPO = "gregoryharper84-ship-it/WOW-Dashboard"
 APP_AUTHOR = "wow-engineering[bot]"
@@ -539,6 +550,11 @@ def review_boundary_receipt(pr_number: int, integrated_sha: str) -> dict:
     }
 
 
+def _fenced_deliver(args: SimpleNamespace, env: dict) -> str:
+    """Single indirection so tests can bind the gateway without real tokens."""
+    return fenced_cli.deliver(args, env)
+
+
 def integrate(pr_number: int, source_sha: str) -> None:
     if not os.environ.get("APP_TOKEN") or not os.environ.get("GH_TOKEN"):
         raise AdoptionHold("APP_TOKEN_AND_READ_TOKEN_REQUIRED_HOLD")
@@ -546,6 +562,9 @@ def integrate(pr_number: int, source_sha: str) -> None:
         raise AdoptionHold("READ_AND_WRITE_IDENTITY_NOT_SEPARATED_HOLD")
     if os.environ.get("WOW_CAN_EXECUTE") != "false" or os.environ.get("WOW_DRY_RUN_ONLY") != "true":
         raise AdoptionHold("DRY_RUN_INVARIANTS_HOLD")
+    if (os.environ.get("GITHUB_REPOSITORY") != REPO
+            or os.environ.get("GITHUB_REF") != "refs/heads/main"):
+        raise AdoptionHold("ADOPTION_TRUSTED_CONTEXT_REQUIRED_HOLD")
     main_sha, paths, base = preflight(pr_number, source_sha)
     source_before = api(f"pulls/{pr_number}")
     incident = canonical_source_incident(source_before)
@@ -586,40 +605,77 @@ def integrate(pr_number: int, source_sha: str) -> None:
         raise AdoptionHold("SOURCE_MOVED_BEFORE_PUSH_HOLD")
     if canonical_source_incident(current_source) != incident:
         raise AdoptionHold("SOURCE_INCIDENT_MOVED_BEFORE_PUSH_HOLD")
-    with tempfile.TemporaryDirectory(prefix="wow-exact-adoption-") as temp:
-        askpass = Path(temp) / "askpass"
-        askpass.write_text(
-            '#!/bin/sh\n'
-            'case "$1" in *Username*) printf "x-access-token\\n";;'
-            ' *) printf "%s\\n" "$APP_TOKEN";; esac\n'
-        )
-        askpass.chmod(0o700)
-        environment = dict(os.environ, GIT_ASKPASS=str(askpass), GIT_TERMINAL_PROMPT="0")
-        call("git", "push", "origin", f"HEAD:refs/heads/{branch}", env=environment)
-    with tempfile.TemporaryDirectory(prefix="wow-adoption-body-") as temp:
-        body = Path(temp) / "body.md"
-        body.write_text(
-            f"Incident: #{incident}\n\n"
-            f"## Mechanical Engineering App integration\n\n"
-            f"Original author/source: PR #{pr_number}, head `{source_sha}`.\n"
-            f"Source parent: `{base}`; main at adoption: `{main_sha}`.\n"
-            f"Integration head: `{integrated_sha}`.\n"
-            f"**The App did not independently author, assess or approve the source code.**\n"
-            f"Source changed paths: {len(paths)}; copied byte-for-byte for each path.\n"
-            f"Independent exact-head source review is still required; source CI and this "
-            f"copy are not review evidence.\n"
-            f"Indispensable bootstrap action: `{OWNER_LOGIN}` must approve exact head "
-            f"`{integrated_sha}`; no self-approval is performed.\n"
-            f"Mandatory next gates: independent Security/Architect, exact-head QA App, "
-            f"Release Authority App, CODEOWNER approval and protected merge.\n"
-            f"No auto-merge, deploy, probability change, or orders. "
-            f"can_execute=false.\n"
-        )
-        # Only this mutating call receives the short-lived Engineering App token.
-        app_env = dict(os.environ, GH_TOKEN=os.environ["APP_TOKEN"])
-        call("gh", "pr", "create", "--repo", REPO, "--base", "main",
-             "--head", branch, "--title", f"Engineering App: exact source #{pr_number} integration",
-             "--body-file", str(body), env=app_env)
+    # Admission and both mutations now use the single canonical fenced gateway.
+    # The direct App-token git push / gh pr create path is removed. The gateway
+    # modules were imported before any checkout so candidate source can never
+    # replace trusted admission code in this process.
+    group = os.environ.get("WOW_ENGINEERING_LEASE_GROUP", "GLOBAL")
+    if group != "GLOBAL":
+        raise AdoptionHold("ADOPTION_LEASE_GROUP_INVALID_HOLD")
+    fenced_env = dict(os.environ, WOW_ENGINEERING_LEASE_GROUP=group)
+    try:
+        owner = admission.canonical_owner(os.environ)
+        store = fenced_writer.store_from_env(os.environ)
+    except (fenced_writer.FencingHold, admission.AdmissionError) as exc:
+        raise AdoptionHold(str(exc)) from None
+    with tempfile.TemporaryDirectory(prefix="wow-adoption-lease-") as lease_temp:
+        receipt = Path(lease_temp) / "lease.json"
+        claimed = False
+        try:
+            held = admission.claim([int(incident)], owner, group, receipt,
+                                   store=store, env=fenced_env)
+            claimed = True
+            epoch = held[0]["epoch"]
+            push_id = uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"wow-adoption:{incident}:{epoch}:{branch}:PUSH_REF:{integrated_sha}")
+            push_status = _fenced_deliver(SimpleNamespace(
+                receipt=str(receipt), mutation_id=str(push_id),
+                operation="PUSH_REF", branch=branch, sha=integrated_sha,
+                payload_file="", source_pr=pr_number, source_sha=source_sha,
+            ), fenced_env)
+            if push_status not in {"EXACT_GITHUB_WRITE_CONFIRMED", "ALREADY_CONFIRMED"}:
+                raise AdoptionHold("ADOPTION_FENCED_PUSH_UNVERIFIED_HOLD")
+            body_text = (
+                f"Incident: #{incident}\n\n"
+                f"## Mechanical Engineering App integration\n\n"
+                f"Original author/source: PR #{pr_number}, head `{source_sha}`.\n"
+                f"Source parent: `{base}`; main at adoption: `{main_sha}`.\n"
+                f"Integration head: `{integrated_sha}`.\n"
+                f"**The App did not independently author, assess or approve the source code.**\n"
+                f"Source changed paths: {len(paths)}; copied byte-for-byte for each path.\n"
+                f"Independent exact-head source review is still required; source CI and this "
+                f"copy are not review evidence.\n"
+                f"Indispensable bootstrap action: `{OWNER_LOGIN}` must approve exact head "
+                f"`{integrated_sha}`; no self-approval is performed.\n"
+                f"Mandatory next gates: independent Security/Architect, exact-head QA App, "
+                f"Release Authority App, CODEOWNER approval and protected merge.\n"
+                f"No auto-merge, deploy, probability change, or orders. "
+                f"can_execute=false.\n"
+            )
+            body = Path(lease_temp) / "body.md"
+            body.write_text(body_text, encoding="utf-8")
+            pr_id = uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"wow-adoption:{incident}:{epoch}:{branch}:CREATE_PR:{integrated_sha}")
+            pr_status = _fenced_deliver(SimpleNamespace(
+                receipt=str(receipt), mutation_id=str(pr_id),
+                operation="CREATE_PR", branch=branch, sha=integrated_sha,
+                payload_file=str(body), source_pr=pr_number, source_sha=source_sha,
+            ), fenced_env)
+            if pr_status not in {"EXACT_GITHUB_WRITE_CONFIRMED", "ALREADY_CONFIRMED"}:
+                raise AdoptionHold("ADOPTION_FENCED_PR_UNVERIFIED_HOLD")
+            # Both intents are confirmed; close the epoch, then release only DRAINED.
+            admission.release(receipt, store=store, expected_owner=owner)
+        except (fenced_writer.FencingHold, admission.AdmissionError, OSError) as exc:
+            if claimed:
+                # Close the claimed epoch on every failure; DRAINING or store
+                # errors stay fenced rather than forcing a blind lease takeover.
+                try:
+                    admission.release(receipt, store=store, expected_owner=owner)
+                except Exception:
+                    pass
+            raise AdoptionHold(str(exc)) from None
     created = api(f"pulls?state=open&head={REPO.split('/')[0]}:{branch}")
     verified = validate_created_pr(
         created, branch=branch, integrated_sha=integrated_sha, main_sha=main_sha)

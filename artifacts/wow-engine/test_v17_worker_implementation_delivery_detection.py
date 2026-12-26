@@ -79,6 +79,18 @@ def _run(provider: str, work: Path, env: dict, changed: bool):
     workflow, prefix = WORKFLOWS[provider]
     out = work.parent / "github_output"
     out.write_text("")
+    runner_temp = work.parent / "runner_temp"
+    gate_calls = work.parent / "gate-calls.txt"
+    admission = runner_temp / "wow-writer-admission/engineering_writer_admission.py"
+    admission.parent.mkdir(parents=True, exist_ok=True)
+    admission.write_text(
+        "import sys\n"
+        f"open({str(gate_calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+    )
+    shutil.copy(
+        work / "artifacts/wow-engine/v17/agent_identity_policy.py",
+        admission.parent / "agent_identity_policy.py",
+    )
     step_env = dict(env)
     step_env.update(
         {
@@ -92,6 +104,7 @@ def _run(provider: str, work: Path, env: dict, changed: bool):
             "GITHUB_OUTPUT": str(out),
             "GITHUB_WORKSPACE": str(work),
             "GITHUB_SHA": _git(work, "rev-parse", "HEAD", env=env).strip(),
+            "RUNNER_TEMP": str(runner_temp),
         }
     )
     proc = subprocess.run(
@@ -111,6 +124,9 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
     assert outputs["changed"] == "true"
     assert outputs["branch"] == branch
     assert len(outputs["head_sha"]) == 40
+    calls = (work.parent / "gate-calls.txt").read_text()
+    assert calls.startswith("gate --receipt ")
+    assert calls.strip().endswith("--incident 823")
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
 
