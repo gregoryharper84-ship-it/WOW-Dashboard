@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -40,12 +41,36 @@ def _player(pid, name, role="starter", status="expected"):
             "status": status, "since": _z(NOW - timedelta(hours=2))}
 
 
-LINEUPS = {"games": [{"event_id": "991179", "game_date": TIP_DATE, "source_game_id": "0022601229",
-                      "official_start_time_utc": _z(TIP), "official_start_time_source": "NBA_OFFICIAL_SCHEDULE_V1",
+OFFICIAL_GAME_ID = "0022601229"
+OFFICIAL_SCHEDULE = {"leagueSchedule": {"gameDates": [{"games": [{
+    "gameId": OFFICIAL_GAME_ID, "gameStatus": 1, "gameDateTimeUTC": _z(TIP),
+    "homeTeam": {"teamTricode": "ATL"}, "awayTeam": {"teamTricode": "BOS"},
+}]}]}}
+
+LINEUPS = {"games": [{"event_id": "991179", "game_date": TIP_DATE, "source_game_id": OFFICIAL_GAME_ID,
                       "teams": [{"team_abbr": "ATL", "home": True,
                                  "players": [_player("nba:1630700", "Dyson Daniels")]},
                                 {"team_abbr": "BOS", "home": False,
                                  "players": [_player("nba:1628369", "Jayson Tatum")]}]}]}
+
+
+class _ScheduleResponse:
+    def __init__(self, status: int, payload):
+        self.status_code = status
+        self._payload = deepcopy(payload)
+        self.content = json.dumps(payload).encode() if payload is not None else b""
+        self.headers = {"Date": "Tue, 08 Dec 2026 20:00:00 GMT"}
+
+    def json(self):
+        return deepcopy(self._payload)
+
+
+def _official_fetcher(*, schedule=OFFICIAL_SCHEDULE, status=200, calls=None):
+    def get(url, **kwargs):
+        if calls is not None:
+            calls.append((url, kwargs))
+        return _ScheduleResponse(status, schedule)
+    return get
 
 
 def _outcome(side, price, point=24.5, name="Dyson Daniels", pid="nba:1630700"):
@@ -177,10 +202,15 @@ def _fresh_state():
     probe._QUOTA.update(remaining=None, observed_at=None)
 
 
-def _run(db=None, *, permit=PERMIT, logs=None, clock_at=NOW, **kw):
+def _run(db=None, *, permit=PERMIT, logs=None, clock_at=NOW, schedule=None, official_status=200,
+         official_calls=None, **kw):
     db = db or _DB()
     out = intake.capture_nba_points_offer(
-        db, permit=permit, fetch=kw.pop("fetch", None) or _fetcher(**kw), environ={probe.KEY_ENV: KEY},
+        db, permit=permit, fetch=kw.pop("fetch", None) or _fetcher(**kw),
+        official_http_get=_official_fetcher(
+            schedule=OFFICIAL_SCHEDULE if schedule is None else schedule,
+            status=official_status, calls=official_calls),
+        environ={probe.KEY_ENV: KEY},
         clock=lambda: clock_at, log=(logs.append if logs is not None else lambda _s: None))
     return db, out
 
@@ -220,12 +250,14 @@ def test_missing_key_holds():
 
 
 def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
-    calls, logs = [], []
-    db, out = _run(calls=calls, logs=logs)
+    calls, logs, official_calls = [], [], []
+    db, out = _run(calls=calls, logs=logs, official_calls=official_calls)
     capture = out["capture"]
     assert out["status"] == capture["status"] == "READBACK_VERIFIED"
     assert [k for k, _q in calls] == ["EVENTS", "LINEUPS", "ODDS", "GAMES"]
     assert calls[2][1]["markets"] == [intake.MARKET_KEY]
+    assert len(official_calls) == 1
+    assert official_calls[0][0] == intake._official_hydration.NBA_SCHEDULE_URL
     assert db.snapshots.upserts == 1
     row = db.snapshots.rows[capture["source_snapshot_id"]]
     assert (row["event_id"], row["sport"], row["stat_type"], row["player"], row["line"]) == (
@@ -236,14 +268,26 @@ def test_freezes_one_exact_two_sided_offer_and_reads_it_back():
         "draftkings", "OVER", "MORE", intake.MARKET_KEY)
     assert offer["over"]["price_american"] == -115 and offer["under"]["price_american"] == -105
     assert offer["market_last_update"] == (NOW - timedelta(minutes=5)).isoformat()
+    assert offer["book_scheduled_start_utc"] == TIP.isoformat()
+    assert offer["official_start_utc"] == TIP.isoformat()
     assert (offer["tip_basis"], offer["min_lead_minutes"]) == ("PROPLINE_BOOK_SCHEDULED_START", 20)
-    assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == "0022601229"
+    assert row["role_status"]["player_id"] == "1630700" and row["role_status"]["official_game_id"] == OFFICIAL_GAME_ID
     assert row["role_status"]["official_start_time_source"] == intake.OFFICIAL_TIP_SOURCE
-    assert row["role_status"]["official_tip_receipt"] == {
-        "verification_status": "PASS", "source_kind": "INDEPENDENT_OFFICIAL_SCHEDULE",
-        "event_id": "NBA:0022601229", "official_start": TIP.isoformat(),
-        "observed_at": NOW.isoformat(),
-    }
+    assert row["source_timestamps"]["NBA_CDN_SCHEDULE_V2"] == NOW.isoformat()
+    receipt = row["role_status"]["official_tip_receipt"]
+    assert receipt["verification_status"] == "PASS"
+    assert receipt["source_kind"] == "INDEPENDENT_OFFICIAL_SCHEDULE"
+    assert receipt["source"] == intake.OFFICIAL_TIP_SOURCE
+    assert receipt["event_id"] == f"NBA:{OFFICIAL_GAME_ID}"
+    assert receipt["official_game_id"] == OFFICIAL_GAME_ID
+    assert receipt["official_start"] == TIP.isoformat()
+    assert receipt["book_scheduled_start_utc"] == TIP.isoformat()
+    assert receipt["observed_at"] == NOW.isoformat()
+    schedule_receipt = receipt["schedule_receipt"]
+    assert schedule_receipt["source"] == intake.OFFICIAL_TIP_SOURCE
+    assert schedule_receipt["url"] == intake._official_hydration.NBA_SCHEDULE_URL
+    assert schedule_receipt["observed_at"] == NOW.isoformat()
+    assert len(schedule_receipt["sha256"]) == 64
     # Expected (not confirmed) starters are provisional and never read as clearance.
     assert row["role_status"]["availability"]["basis"] == "PROBABLE_STARTER"
     assert "PLAYER_AVAILABILITY_RECHECK_REQUIRED" in row["blockers"]
@@ -454,17 +498,50 @@ def test_write_failure_never_raises():
 
 
 
-def test_missing_official_tip_attribution_holds_before_odds_fetch():
+def test_official_schedule_identity_mismatch_holds_before_odds_fetch():
     lineups = deepcopy(LINEUPS)
-    lineups["games"][0].pop("official_start_time_source")
+    lineups["games"][0]["source_game_id"] = "0022609999"
     calls = []
     db, out = _run(lineups=lineups, calls=calls)
     assert out["holds"][0]["code"] == "OFFICIAL_GAME_START_TIME_UNVERIFIED"
+    assert out["holds"][0]["reason"] == "OFFICIAL_GAME_ID_NOT_IN_SCHEDULE"
     assert "ODDS" not in [kind for kind, _query in calls]
     assert db.snapshots.upserts == 0
     from v17 import daily_snapshot_runtime as daily
     result = daily._score_just_confirmed_nba_offer(db, object(), out)
     assert result == {"status": "NO_VERIFIED_CAPTURE", "can_execute": False}
+
+
+def test_official_schedule_http_failure_is_a_typed_hold_before_odds():
+    calls, official_calls = [], []
+    db, out = _run(calls=calls, official_status=403, official_calls=official_calls)
+    assert out["holds"][0]["code"] == "NBA_SCHEDULE_UNAVAILABLE"
+    assert "ODDS" not in [kind for kind, _query in calls]
+    assert len(official_calls) == 1 and db.snapshots.upserts == 0
+
+
+@pytest.mark.parametrize("mutation,code", [
+    ({"homeTeam": {"teamTricode": "NYK"}}, "OFFICIAL_SCHEDULE_TEAM_MISMATCH"),
+    ({"gameDateTimeUTC": _z(TIP + timedelta(minutes=6))}, "OFFICIAL_GAME_START_TIME_UNVERIFIED"),
+    ({"gameStatus": 2}, "EVENT_ALREADY_STARTED"),
+    ({"gameStatus": "scheduled"}, "OFFICIAL_GAME_STATUS_INVALID"),
+])
+def test_official_schedule_binding_rejects_mismatched_identity(mutation, code):
+    schedule = deepcopy(OFFICIAL_SCHEDULE)
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0].update(mutation)
+    calls = []
+    db, out = _run(schedule=schedule, calls=calls)
+    assert out["holds"][0]["code"] == code and db.snapshots.upserts == 0
+    assert "ODDS" not in [kind for kind, _query in calls]
+
+
+def test_official_schedule_time_receipt_must_not_be_in_the_future():
+    schedule = deepcopy(OFFICIAL_SCHEDULE)
+    db, out = _run(schedule=schedule, clock_at=NOW)
+    assert out["status"] == "READBACK_VERIFIED"
+    row = db.snapshots.rows[out["capture"]["source_snapshot_id"]]
+    row_clock = datetime.fromisoformat(row["source_timestamps"]["NBA_CDN_SCHEDULE_V2"])
+    assert row_clock == NOW
 
 
 def test_daily_pass_points_same_pass_routes_verified_snapshot_to_exact_path(monkeypatch, caplog):
@@ -545,16 +622,61 @@ def test_logging_failure_does_not_mask_successful_capture():
         raise OSError("log sink unavailable")
     db = _DB()
     out = intake.capture_nba_points_offer(
-        db, permit=PERMIT, fetch=_fetcher(), environ={probe.KEY_ENV: KEY},
-        clock=lambda: NOW, log=broken_log)
+        db, permit=PERMIT, fetch=_fetcher(), official_http_get=_official_fetcher(),
+        environ={probe.KEY_ENV: KEY}, clock=lambda: NOW, log=broken_log)
     assert out["status"] == "READBACK_VERIFIED"
     assert db.snapshots.upserts == 1
 
 
 def test_capture_cutoff_uses_official_tip_not_later_book_tip():
-    lineups = deepcopy(LINEUPS)
+    schedule = deepcopy(OFFICIAL_SCHEDULE)
     official_tip = TIP - timedelta(minutes=4)
-    lineups["games"][0]["official_start_time_utc"] = _z(official_tip)
-    db, out = _run(lineups=lineups, clock_at=TIP - timedelta(minutes=23))
+    schedule["leagueSchedule"]["gameDates"][0]["games"][0]["gameDateTimeUTC"] = _z(official_tip)
+    db, out = _run(schedule=schedule, clock_at=TIP - timedelta(minutes=23))
     assert out["game_outcomes"][0]["reason"] == "EVENT_TOO_CLOSE_TO_OFFICIAL_TIP"
     assert db.snapshots.upserts == 0
+
+
+def test_confirmed_points_pregame_capture_produces_more_and_less_forward_rows(monkeypatch):
+    from v17 import daily_snapshot_runtime as daily
+    from v17 import prop_forward_cohort_market_adapter as adapter
+
+    lineups = deepcopy(LINEUPS)
+    lineups["games"][0]["teams"][0]["players"][0]["status"] = "confirmed"
+    db, out = _run(lineups=lineups)
+    assert out["status"] == "READBACK_VERIFIED" and db.snapshots.upserts == 1
+    writes, score_calls = [], []
+    monkeypatch.setattr(adapter, "ForwardCohortMarketAdapter", lambda api: api)
+    monkeypatch.setattr(forward, "_route_readiness", lambda *_a: {})
+    monkeypatch.setattr(forward, "_existing_thesis_directions", lambda *_a: set())
+    monkeypatch.setattr(forward, "_persist_prediction", lambda _db, payload: writes.append(dict(payload)))
+
+    def score_prop(req, _identity):
+        score_calls.append(req.direction)
+        return {
+            "research_only": True, "probability_publishable": False,
+            "research_model_output": {
+                "raw_specialist_probability": 0.62 if req.direction == "MORE" else 0.38,
+                "provider_identity": forward.PROVIDER,
+                "model_family": "NBA_POINTS_TEST_V1",
+                "model_artifact_version": "v1",
+                "model_artifact_checksum": "a" * 64,
+                "model_timestamp": NOW.isoformat(),
+            },
+        }
+
+    market_api = SimpleNamespace(
+        ScorePropRequest=lambda **kwargs: SimpleNamespace(**kwargs), score_prop=score_prop,
+    )
+    scored = daily._score_just_confirmed_nba_offer(db, market_api, out, stat_type="POINTS")
+    assert scored["status"] == "COMPLETED"
+    assert scored["stat_type"] == "POINTS" and scored["snapshots_considered"] == 1
+    assert scored["captured_forward_predictions"] == 2 and scored["held"] == 0
+    assert set(score_calls) == {"MORE", "LESS"} and len(writes) == 2
+    assert {write["direction"] for write in writes} == {"MORE", "LESS"}
+    assert all(write["event_id"] == f"NBA:{OFFICIAL_GAME_ID}" for write in writes)
+    assert all(write["player"] == "Dyson Daniels" and write["line"] == 24.5 for write in writes)
+    assert all(write["team"] == "ATL" and write["opponent"] == "BOS" for write in writes)
+    assert all(write["source_snapshot_id"] == out["capture"]["source_snapshot_id"] for write in writes)
+    assert all(write["probability_publishable"] is False for write in writes)
+    assert scored["row_reconciliation"]["balanced"] is True and scored["can_execute"] is False

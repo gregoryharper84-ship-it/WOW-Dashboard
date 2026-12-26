@@ -32,23 +32,18 @@ jobs:
           - sport: NFL
             producer_path: /internal/v17/nfl-prop-forward-evidence/acquire
             max_candidates: 8
-            expected_routes: 4
             routes_json: '["NFL:PASSING_YARDS","NFL:RUSHING_YARDS","NFL:RECEIVING_YARDS","NFL:ANYTIME_TD"]'
           - sport: MLB
             producer_path: /internal/v17/mlb-prop-forward-evidence/acquire
             max_candidates: 8
-            expected_routes: 4
             routes_json: '["MLB:PITCHER_STRIKEOUTS","MLB:PITCHING_OUTS","MLB:STRIKES_THROWN","MLB:BALLS_THROWN"]'
           - sport: WNBA
             producer_path: /internal/v17/wnba-prop-forward-evidence/acquire
             max_candidates: 8
-            expected_routes: 4
             routes_json: '["WNBA:POINTS","WNBA:REBOUNDS","WNBA:ASSISTS","WNBA:THREE_POINTERS_MADE"]'
-          # NBA has no separate producer. Bounded Daily acquisition owns NBA
-          # evidence (gated by official source rights); this hourly lane only
-          # settles and scores snapshots already persisted there.
+          # NBA consumes snapshots already acquired by the existing Daily
+          # acquisition path. No NBA-specific producer is invoked here.
           - sport: NBA
-            expected_routes: 7
             routes_json: '["NBA:POINTS","NBA:REBOUNDS","NBA:ASSISTS","NBA:PRA","NBA:POINTS_REBOUNDS","NBA:POINTS_ASSISTS","NBA:REBOUNDS_ASSISTS"]'
     env:
       WOW_SERVICE_URL: https://wow-governed-probability-engine.onrender.com
@@ -59,7 +54,6 @@ jobs:
       SPORT: ${{ matrix.sport }}
       PRODUCER_PATH: ${{ matrix.producer_path }}
       MAX_CANDIDATES: ${{ matrix.max_candidates }}
-      EXPECTED_ROUTES: ${{ matrix.expected_routes }}
       ROUTES_JSON: ${{ matrix.routes_json }}
     steps:
       - name: Assert fail-closed context
@@ -205,6 +199,10 @@ jobs:
           seed_date() {
             local slate_date="$1"
             local body request_file
+            if [ "${SPORT}" = "NBA" ]; then
+              echo "NBA forward evidence uses the existing Daily acquisition path; no separate NBA producer is called for ${slate_date}." >&2
+              return 0
+            fi
             case "${SPORT}" in
               NFL)
                 body="$(printf '{"requested_date":"%s","candidate_offset":0,"max_candidates":%s}' "${slate_date}" "${MAX_CANDIDATES}")"
@@ -250,13 +248,6 @@ jobs:
                     return 1
                   fi
                 fi
-                ;;
-              NBA)
-                # No new NBA producer or scheduler: bounded Daily acquisition
-                # owns NBA evidence and official source rights currently hold
-                # acquisition with NBA_OFFICIAL_SOURCE_RIGHTS_MISSING.
-                echo "NBA_FORWARD_SEED_SKIPPED_EXISTING_BOUNDED_DAILY_SNAPSHOTS_ONLY:${slate_date}" >&2
-                return 0
                 ;;
               *)
                 echo "Unsupported priority sport ${SPORT}." >&2
@@ -326,9 +317,8 @@ jobs:
           if payload.get('run_status') not in {'COMPLETED','COMPLETED_WITH_STAGE_BLOCKERS'}:
               raise SystemExit(f"{sport}: unexpected durable audit status {payload.get('run_status')}")
           requested=int(payload.get('routes_requested') or 0)
-          expected=int(os.environ.get('EXPECTED_ROUTES') or 0)
-          if not expected or requested != expected:
-              raise SystemExit(f'{sport}: expected {expected} routes, got {requested}')
+          expected_routes=7 if sport == 'NBA' else 4
+          if requested != expected_routes: raise SystemExit(f'{sport}: expected {expected_routes} core routes, got {requested}')
           persistence=payload.get('health_persistence') or {}
           if persistence.get('status') != 'PASS' or int(persistence.get('persisted_n') or 0) <= 0:
               raise SystemExit(f'{sport}: lifecycle health persistence failed: {persistence}')

@@ -1,4 +1,4 @@
-"""Bounded priority lifecycle endpoints for NFL/MLB/WNBA prop closure.
+"""Bounded priority lifecycle endpoints for NFL/MLB/WNBA/NBA prop closure.
 
 The scheduled priority workflow already owns sport-specific hydration/evidence
 acquisition. Re-running the universal network-backed forward collector inside the
@@ -28,6 +28,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from github_actions_oidc import scout_route_auth_dependency
+# Research-only NBA/WNBA candidate routes join the generic forward collector
+# through this overlay. Import it before binding collector helpers below so
+# direct callers of this module dispatch all seven NBA scalar routes.
+import v17.basketball_candidate_forward_overlay  # noqa: F401
 import v17.prop_exact_route_settlement as settlement_runtime
 import v17.prop_lifecycle_autopilot as lifecycle_base
 from v17.prop_calibrator_candidate_runtime import (
@@ -48,9 +52,9 @@ from v17.prop_production_registration import (
     PropProductionRegistrationAuditRequest,
     run_prop_production_registration_audit,
 )
-import v17.prop_universal_forward_evidence as forward_evidence
 from v17.prop_universal_forward_evidence import (
     COLLECTOR_GENERIC,
+    _collector_for,
     build_forward_evidence_inventory,
     route_key,
     run_generic_forward_route,
@@ -337,9 +341,7 @@ def run_pregame_forward_scoring(
     generic: list[tuple[str, frozenset]] = []
     for token in tokens:
         sport, stat_type = token.split(":", 1)
-        # Resolve on the module so production overlays that replace the
-        # collector mapping after import are honored regardless of import order.
-        collector, _status, blocker = forward_evidence._collector_for(route_key(sport, stat_type))
+        collector, _status, blocker = _collector_for(route_key(sport, stat_type))
         if collector != COLLECTOR_GENERIC:
             routes.append({"route": token, "status": "SKIPPED_NOT_GENERIC_COLLECTOR",
                            "collector": collector, "blocker": blocker, "can_execute": False})
@@ -374,23 +376,11 @@ def run_pregame_forward_scoring(
             if str(row.get("status", "")).startswith("HELD"):
                 detail = row.get("detail") if isinstance(row.get("detail"), Mapping) else {}
                 held_codes[str(detail.get("code") or row.get("status"))] += 1
-        status = out.get("status")
-        blockers: list[str] = []
-        if (
-            status == "COMPLETED"
-            and "snapshots_considered" in out
-            and int(out.get("snapshots_considered") or 0) == 0
-            and not skip
-            and int(out.get("skipped_already_captured") or 0) == 0
-        ):
-            # Absent, stale or unqualified snapshots stay a typed hold rather
-            # than an empty successful capture.
-            status = "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOT"
-            blockers.append("NO_ELIGIBLE_PREGAME_SNAPSHOT")
         routes.append({
             "route": token,
-            "status": status,
-            "blockers": blockers,
+            "collector": out.get("collector"),
+            "status": out.get("status"),
+            "blockers": list(out.get("blockers") or []),
             "skipped_captured_for_active_artifact": len(skip),
             "snapshots_considered": out.get("snapshots_considered"),
             "captured_forward_predictions": out.get("captured_forward_predictions"),

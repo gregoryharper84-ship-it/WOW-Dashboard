@@ -43,10 +43,9 @@ from mlb_1ip_ingress_runtime import score_mlb_1ip_ingress
 from prop_auto_hydration import PITCHER_STRIKEOUT_MIN_REQUIRED_STARTS, PropAutoHydrationError
 from prop_auto_hydration_router import auto_hydrate_prop_evidence, recheck_provisional_participation
 from v17.nba_prop_auto_hydration import (
-    NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
     NBAPropHydrationError,
     NBAPregameSourceTrace,
-    require_nba_pregame_snapshot_rights,
+    validate_nba_pregame_snapshot_trace,
 )
 from qualification_policy_v2 import classify_prop_probability
 from prop_terminal_reducer_v2 import EVENT_BLOCKERS, TRUE_MODEL_REJECTION_LABELS, reduce_prop_terminal
@@ -67,7 +66,7 @@ from v17.provisional_availability_recheck import (
     resolve_provisional_recheck,
 )
 from v17.portfolio_exposure_gate import evaluate_portfolio_qualification
-from v17.reused_snapshot_binding import stored_snapshot_for_reuse
+from v17.reused_snapshot_binding import original_fingerprint_for_reuse, stored_snapshot_for_reuse
 from v17.slip_portfolio_optimizer import optimize_portfolio, thesis_identity
 
 # Exact-route registry codes that mean the lookup itself failed (infrastructure),
@@ -645,12 +644,17 @@ def _terminal(
 
 
 def _auto_hydration_hold(code: str) -> bool:
-    return code in {
-        "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
-        "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
-        NBA_OFFICIAL_SOURCE_RIGHTS_MISSING,
-        "MLB_STARTER_STATUS_UNRESOLVED",
-    }
+    # Sport-scoped NBA source/identity/phase failures are data holds, not model
+    # rejections. This includes provider 403/transport failures after the
+    # non-required permit-registry gate has been removed.
+    return (
+        code in {
+            "PROP_AUTO_HYDRATION_UNSUPPORTED_ROUTE",
+            "PROP_AUTO_HYDRATION_PROVIDER_UNAVAILABLE",
+            "MLB_STARTER_STATUS_UNRESOLVED",
+        }
+        or code.startswith("NBA_")
+    )
 
 
 def _completed_scored_outcome(
@@ -658,7 +662,7 @@ def _completed_scored_outcome(
     row_key: str,
     scored: dict[str, Any],
     snapshot_id: str,
-    fingerprint: str,
+    fingerprint: Optional[str],
     acquisition: dict[str, Any],
     premodel_blockers: Iterable[str] = (),
 ) -> dict[str, Any]:
@@ -1533,7 +1537,7 @@ def install_pick_request_routes(
             )
             if nba_sources is not None:
                 try:
-                    require_nba_pregame_snapshot_rights(nba_sources)
+                    validate_nba_pregame_snapshot_trace(nba_sources)
                 except NBAPropHydrationError as exc:
                     acquisition["status"] = "FAILED_SOURCE_RIGHTS"
                     outcomes.append(
@@ -1557,6 +1561,13 @@ def install_pick_request_routes(
                     snapshot_id = str(stored["source_snapshot_id"])
                     snapshot["source_snapshot_id"] = snapshot_id
                     acquisition["snapshot_reuse"] = "STORED_SNAPSHOT"
+                    # The newly computed marker hash names a different ID.
+                    # Only a durable, UUID-bound original can describe reuse.
+                    fingerprint = original_fingerprint_for_reuse(snapshot_db, snapshot_id=snapshot_id)
+                    acquisition["snapshot_fingerprint_status"] = (
+                        "ORIGINAL_FINGERPRINT_VERIFIED" if fingerprint is not None
+                        else "ORIGINAL_FINGERPRINT_UNVERIFIED"
+                    )
                 else:
                     snapshot_db.table("wow_prop_evidence_snapshots").upsert(
                         snapshot,

@@ -283,10 +283,11 @@ def plan(issues: list, prs: list, *, target: int | None = None,
         if related:
             # A draft PR is a real non-duplicate claim, but not a runnable
             # review/merge step. Keep it untouched and move to another issue.
-            if any(pr.get("draft") is True for pr in related):
+            ready = [pr for pr in related if pr.get("draft") is not True]
+            if not ready:
                 continue
             if resumable is None:
-                pr = min(related, key=lambda row: row["number"])
+                pr = min(ready, key=lambda row: row["number"])
                 resumable = {
                     "action": "RESUME_PR", "incident": number,
                     "pr": pr["number"], "head_sha": pr["head"]["sha"],

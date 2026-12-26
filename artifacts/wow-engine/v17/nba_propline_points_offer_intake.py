@@ -8,8 +8,11 @@ with the evidence the existing V17 snapshot writer already requires:
   ``last_update``; both sides of the same line from the same book must be
   quoted, otherwise the offer is not used;
 - official identity: NBA game id from the PropLine lineup ``source_game_id``
-  and NBA person id from the namespaced ``nba:`` player id; the odds event,
-  the events list and the lineup must agree on the event id and tip time;
+  bound to the existing official NBA CDN schedule hydration (exact game id,
+  teams, Eastern game date, scheduled tip time, and observed receipt time),
+  and NBA person id from the namespaced ``nba:`` player id; the odds event, the
+  events list and the lineup must agree on the event id and PropLine book time;
+  the PropLine book start is never relabeled as the official tip;
 - availability and role: PropLine lineup starter status. ``confirmed`` or
   ``official`` maps to ``CONFIRMED_STARTER``; ``expected`` maps to the
   provisional ``PROBABLE_STARTER`` basis, so the snapshot carries
@@ -38,6 +41,9 @@ import re
 from typing import Any, Callable, Mapping
 from urllib.parse import quote, urlencode
 
+import httpx
+
+from v17 import nba_prop_auto_hydration as _official_hydration
 from v17 import nba_propline_lineup_probe as _probe
 
 CAN_EXECUTE = False
@@ -58,7 +64,9 @@ MAX_LOOKAHEAD = timedelta(hours=18)
 MAX_ODDS_CALLS = 2
 MAX_GAME_LOG_CALLS = 2
 MAX_QUOTE_AGE = timedelta(minutes=10)
-OFFICIAL_TIP_SOURCE = "NBA_OFFICIAL_SCHEDULE_V1"
+OFFICIAL_TIP_SOURCE = "NBA_CDN_SCHEDULE_V2"
+OFFICIAL_TIP_SOURCE_KIND = "INDEPENDENT_OFFICIAL_SCHEDULE"
+OFFICIAL_TIP_MAX_DELTA = timedelta(minutes=5)
 
 _BASE = f"https://{_probe.PROPLINE_HOST}/v1/sports/basketball_nba"
 EVENTS_URL = f"{_BASE}/events"
@@ -190,7 +198,123 @@ def _upcoming_events(data: Any, now: datetime) -> list[tuple[datetime, str, Mapp
     return sorted(upcoming, key=lambda item: (item[0], item[1]))
 
 
-def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str, Any]:
+def _official_schedule_lookup(
+    *, http_get: Callable[..., Any], clock: Callable[[], datetime]
+) -> Callable[[Mapping[str, Any], datetime], Mapping[str, Any]]:
+    """Bind one PropLine lineup game to the official NBA CDN schedule.
+
+    The official schedule response is fetched at most once per intake pass and
+    its observation time is preserved as the official-tip receipt timestamp.
+    The PropLine commence_time remains the book scheduled start only.
+    """
+    state: dict[str, Any] = {"response": None, "observed_at": None, "receipt": None, "error": None}
+
+    def observed_get(url: str, **kwargs: Any) -> Any:
+        if state["response"] is not None:
+            return state["response"]
+        if state["error"] is not None:
+            raise state["error"]
+        response = http_get(url, **kwargs)
+        if int(getattr(response, "status_code", 200)) == 200:
+            observed_at = clock().astimezone(timezone.utc)
+            content = getattr(response, "content", None)
+            if isinstance(content, (bytes, bytearray)):
+                body = bytes(content)
+            else:
+                try:
+                    body = json.dumps(response.json(), sort_keys=True, separators=(",", ":"), default=str).encode()
+                except Exception:
+                    body = b""
+            headers = {str(k).lower(): v for k, v in (getattr(response, "headers", {}) or {}).items()}
+            state["response"] = response
+            state["observed_at"] = observed_at
+            state["receipt"] = {
+                "source": OFFICIAL_TIP_SOURCE,
+                "source_kind": OFFICIAL_TIP_SOURCE_KIND,
+                "url": _official_hydration.NBA_SCHEDULE_URL,
+                "observed_at": observed_at.isoformat(),
+                "http_date": str(headers.get("date") or "")[:64] or None,
+                "sha256": sha256(body).hexdigest() if body else None,
+                "bytes": len(body) if body else None,
+            }
+        return response
+
+    def lookup(game: Mapping[str, Any], book_tip: datetime) -> Mapping[str, Any]:
+        source_game_id = str(game.get("source_game_id") or "")
+        if state["error"] is not None:
+            raise _Hold(state["error"].code, source=OFFICIAL_TIP_SOURCE)
+        try:
+            candidates = _official_hydration._schedule_candidates(
+                book_tip, http_get=observed_get, expected_game_id=source_game_id,
+            )
+        except _official_hydration.NBAPropHydrationError as exc:
+            if exc.code == "PROP_EVENT_IDENTITY_CONFLICT":
+                raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED",
+                            reason="OFFICIAL_GAME_ID_NOT_IN_SCHEDULE",
+                            source_game_id=source_game_id) from None
+            state["error"] = exc
+            raise _Hold(exc.code, source=OFFICIAL_TIP_SOURCE, **dict(exc.detail or {})) from None
+        matches = [g for g in candidates if str(g.get("gameId") or "") == source_game_id]
+        if not matches:
+            raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED",
+                        reason="OFFICIAL_GAME_ID_NOT_IN_SCHEDULE", source_game_id=source_game_id)
+        if len(matches) != 1:
+            raise _Hold("OFFICIAL_GAME_ID_NOT_UNIQUE", source_game_id=source_game_id)
+        official = matches[0]
+        official_tip = _utc(official.get("gameDateTimeUTC") or official.get("gameDateUTC"))
+        if official_tip is None:
+            raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED", reason="OFFICIAL_SCHEDULE_TIME_INVALID")
+        status = official.get("gameStatus")
+        if status is not None:
+            if isinstance(status, bool) or not isinstance(status, int) or status not in (1, 2, 3):
+                raise _Hold("OFFICIAL_GAME_STATUS_INVALID", game_status=status)
+            if status != 1:
+                raise _Hold("EVENT_ALREADY_STARTED", game_status=status)
+        if abs(official_tip - book_tip) > OFFICIAL_TIP_MAX_DELTA:
+            raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED",
+                        reason="OFFICIAL_SCHEDULE_TIME_CONFLICT",
+                        official_start=official_tip.isoformat(),
+                        book_start=book_tip.isoformat())
+        if str(game.get("game_date") or "")[:10] != _probe._eastern_date(official_tip).isoformat():
+            raise _Hold("OFFICIAL_GAME_DATE_MISMATCH")
+        home = official.get("homeTeam")
+        away = official.get("awayTeam")
+        if not isinstance(home, Mapping) or not isinstance(away, Mapping):
+            raise _Hold("OFFICIAL_SCHEDULE_TEAMS_INVALID")
+        official_codes = {
+            True: str(home.get("teamTricode") or "").strip().upper(),
+            False: str(away.get("teamTricode") or "").strip().upper(),
+        }
+        lineup_codes = {
+            bool(team["home"]): str(team.get("team_abbr") or "").strip().upper()
+            for team in game.get("teams") or []
+            if isinstance(team, Mapping) and isinstance(team.get("home"), bool)
+        }
+        if (any(not code for code in official_codes.values())
+                or official_codes != lineup_codes):
+            raise _Hold("OFFICIAL_SCHEDULE_TEAM_MISMATCH",
+                        official_teams=official_codes, lineup_teams=lineup_codes)
+        observed_at = state.get("observed_at")
+        if observed_at is None or observed_at > clock().astimezone(timezone.utc):
+            raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED",
+                        reason="OFFICIAL_SCHEDULE_TIMESTAMP_INVALID")
+        resolved = dict(game)
+        resolved["official_start_time_utc"] = official_tip.isoformat()
+        resolved["official_start_time_source"] = OFFICIAL_TIP_SOURCE
+        resolved["official_schedule_observed_at"] = observed_at.isoformat()
+        resolved["official_schedule_receipt"] = dict(state["receipt"] or {})
+        return resolved
+
+    return lookup
+
+
+def _lineup_game(
+    games: list[Any],
+    event_id: str,
+    tip: datetime,
+    *,
+    schedule_lookup: Callable[[Mapping[str, Any], datetime], Mapping[str, Any]],
+) -> Mapping[str, Any]:
     matches = [g for g in games if isinstance(g, Mapping) and str(g.get("event_id") or "") == event_id]
     if len(matches) != 1:
         raise _Hold("LINEUP_EVENT_NOT_LISTED" if not matches else "LINEUP_EVENT_NOT_UNIQUE")
@@ -199,16 +323,12 @@ def _lineup_game(games: list[Any], event_id: str, tip: datetime) -> Mapping[str,
         raise _Hold("OFFICIAL_GAME_ID_MISSING", game_keys=_keys(game))
     if str(game.get("game_date") or "")[:10] != _probe._eastern_date(tip).isoformat():
         raise _Hold("LINEUP_GAME_DATE_MISMATCH")
-    official_tip = _utc(game.get("official_start_time_utc"))
-    if (official_tip is None or game.get("official_start_time_source") != OFFICIAL_TIP_SOURCE
-            or abs((official_tip - tip).total_seconds()) > 300):
-        raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED")
     teams = game.get("teams")
     if (not isinstance(teams, list) or len(teams) != 2
             or any(not isinstance(t, Mapping) or not isinstance(t.get("home"), bool) for t in teams)
             or {t["home"] for t in teams} != {True, False}):
         raise _Hold("LINEUP_TEAMS_INVALID")
-    return game
+    return schedule_lookup(game, tip)
 
 
 def _two_sided_offers(odds: Any, event_id: str, tip: datetime, fetched_at: datetime) -> list[dict[str, Any]]:
@@ -389,6 +509,15 @@ def _already_frozen(
     prior_at = _utc(prior.get("captured_at"))
     previous_lineup_at = _utc(availability.get("captured_at"))
     previous_since = _utc(availability.get("lineup_since"))
+    source_timestamps = prior.get("source_timestamps")
+    source_timestamps = source_timestamps if isinstance(source_timestamps, Mapping) else {}
+    official_tip = _utc(role.get("official_game_start_utc"))
+    official_receipt = role.get("official_tip_receipt")
+    official_receipt = official_receipt if isinstance(official_receipt, Mapping) else {}
+    schedule_observed_at = _utc(source_timestamps.get("NBA_CDN_SCHEDULE_V2"))
+    quote_over = quote.get("over") if isinstance(quote.get("over"), Mapping) else {}
+    quote_under = quote.get("under") if isinstance(quote.get("under"), Mapping) else {}
+    market_updated = _utc(quote.get("market_last_update"))
     can_refresh = (
         prior.get("hydration_status") == "PASS"
         and prior.get("can_execute") is False
@@ -398,6 +527,8 @@ def _already_frozen(
         and str(availability.get("athlete_id") or "") == person_id
         and str(availability.get("event_id") or "") == event_id.removeprefix("NBA:")
         and str(availability.get("team") or "").upper() == team.upper()
+        and role.get("official_start_time_source") == OFFICIAL_TIP_SOURCE
+        and official_tip is not None and official_tip == _utc(prior.get("event_start_time"))
         and quote.get("provider") == "PROPLINE"
         and quote.get("book") == book
         and quote.get("market_key") == MARKET_KEY
@@ -425,9 +556,27 @@ def _already_frozen(
         and prior.get("can_execute") is False
         and role.get("player_id") == person_id
         and str(role.get("team") or "").upper() == team.upper()
+        and role.get("official_game_id") == event_id.removeprefix("NBA:")
+        and role.get("official_start_time_source") == OFFICIAL_TIP_SOURCE
+        and official_tip is not None and official_tip == _utc(prior.get("event_start_time"))
+        and official_receipt.get("verification_status") == "PASS"
+        and official_receipt.get("source_kind") == OFFICIAL_TIP_SOURCE_KIND
+        and official_receipt.get("event_id") == event_id
+        and _utc(official_receipt.get("official_start")) == official_tip
+        and official_receipt.get("observed_at") == source_timestamps.get("NBA_CDN_SCHEDULE_V2")
+        and official_receipt.get("source") == OFFICIAL_TIP_SOURCE
+        and str(availability.get("athlete_id") or "") == person_id
+        and str(availability.get("event_id") or "") == event_id.removeprefix("NBA:")
+        and str(availability.get("team") or "").upper() == team.upper()
         and isinstance(prior.get("game_log"), list) and len(prior["game_log"]) >= MIN_PRIOR_GAMES
         and isinstance(prior.get("box_score_log"), list) and len(prior["box_score_log"]) >= MIN_PRIOR_GAMES
         and isinstance(prior.get("source_timestamps"), Mapping)
+        and prior_at is not None
+        and schedule_observed_at is not None and schedule_observed_at <= prior_at
+        and _utc(source_timestamps.get("PROPLINE_EVENTS")) is not None
+        and _utc(source_timestamps.get("PROPLINE_NBA_LINEUPS")) is not None
+        and _utc(source_timestamps.get("PROPLINE_EVENT_ODDS")) is not None
+        and _utc(source_timestamps.get("PROPLINE_PLAYER_GAME_LOG")) is not None
         and prior.get("evidence_version") == INTAKE_VERSION
         and ledger.get("status") == "READY"
         and quote.get("provider") == "PROPLINE"
@@ -437,6 +586,14 @@ def _already_frozen(
         and _count(quote.get("line")) == line
         and isinstance(quote.get("over"), Mapping)
         and isinstance(quote.get("under"), Mapping)
+        and isinstance(quote_over.get("price_american"), int)
+        and not isinstance(quote_over.get("price_american"), bool)
+        and abs(quote_over["price_american"]) >= 100
+        and isinstance(quote_under.get("price_american"), int)
+        and not isinstance(quote_under.get("price_american"), bool)
+        and abs(quote_under["price_american"]) >= 100
+        and market_updated is not None
+        and source_timestamps.get("PROPLINE_ODDS_MARKET_LAST_UPDATE") == quote.get("market_last_update")
     )
     fingerprint = sha256(json.dumps(prior, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest() if integrity_ok else None
     return {
@@ -459,7 +616,8 @@ def _price(outcome: Mapping[str, Any]) -> dict[str, Any]:
 
 def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team: Mapping[str, Any],
             player: Mapping[str, Any], person_id: str, games: list[dict[str, Any]], tip: datetime,
-            event_id: str, receipts: Mapping[str, Mapping[str, Any]], now: datetime) -> dict[str, Any]:
+            book_tip: datetime, event_id: str, receipts: Mapping[str, Mapping[str, Any]],
+            now: datetime) -> dict[str, Any]:
     from pick_request_runtime import PickRequestRow, RawPropEvidence, _snapshot_payload, _validate_evidence
 
     official_game_id = str(game["source_game_id"])
@@ -467,7 +625,13 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
     lineup_at = receipts["lineups"]["fetched_at"]
     official_tip = _utc(game.get("official_start_time_utc"))
     official_source = str(game.get("official_start_time_source") or "").strip()
-    if official_tip is None or official_tip != tip or official_source != OFFICIAL_TIP_SOURCE:
+    schedule_observed_at = _utc(game.get("official_schedule_observed_at"))
+    schedule_receipt = game.get("official_schedule_receipt")
+    if (official_tip is None or official_tip != tip or official_source != OFFICIAL_TIP_SOURCE
+            or schedule_observed_at is None or schedule_observed_at > now
+            or not isinstance(schedule_receipt, Mapping)
+            or str(schedule_receipt.get("source") or "") != OFFICIAL_TIP_SOURCE
+            or _utc(schedule_receipt.get("observed_at")) != schedule_observed_at):
         raise _Hold("OFFICIAL_GAME_START_TIME_UNVERIFIED")
     status = str(player.get("status") or "").strip().lower()
     team_abbr = str(team.get("team_abbr") or "").strip().upper()
@@ -483,7 +647,9 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
         "side": "OVER", "direction": "MORE", "over": _price(offer["over"]), "under": _price(offer["under"]),
         "odds_response": dict(receipts["odds"]), "events_response": dict(receipts["events"]),
         "settlement": "OFFICIAL_NBA_FULL_GAME_POINTS", "push_rule": "EXACT_LINE_PUSH",
-        "tip_basis": "PROPLINE_BOOK_SCHEDULED_START", "min_lead_minutes": int(MIN_LEAD.total_seconds() // 60),
+        "tip_basis": "PROPLINE_BOOK_SCHEDULED_START", "book_scheduled_start_utc": book_tip.isoformat(),
+        "official_start_utc": tip.isoformat(), "official_schedule_receipt": dict(schedule_receipt),
+        "min_lead_minutes": int(MIN_LEAD.total_seconds() // 60),
     }
     evidence = RawPropEvidence(
         captured_at=captured,
@@ -501,10 +667,14 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
             "official_start_time_source": official_source,
             "official_tip_receipt": {
                 "verification_status": "PASS",
-                "source_kind": "INDEPENDENT_OFFICIAL_SCHEDULE",
+                "source_kind": OFFICIAL_TIP_SOURCE_KIND,
+                "source": official_source,
                 "event_id": canonical_event_id,
+                "official_game_id": official_game_id,
                 "official_start": tip.isoformat(),
-                "observed_at": lineup_at,
+                "book_scheduled_start_utc": book_tip.isoformat(),
+                "observed_at": schedule_observed_at.isoformat(),
+                "schedule_receipt": dict(schedule_receipt),
             },
             "propline_event_id": event_id,
             "availability": {
@@ -524,6 +694,7 @@ def _freeze(db: Any, *, offer: Mapping[str, Any], game: Mapping[str, Any], team:
             "quoted_offer": offer_receipt,
         },
         source_timestamps={
+            "NBA_CDN_SCHEDULE_V2": schedule_observed_at.isoformat(),
             "PROPLINE_EVENTS": receipts["events"]["fetched_at"],
             "PROPLINE_NBA_LINEUPS": lineup_at,
             "PROPLINE_EVENT_ODDS": receipts["odds"]["fetched_at"],
@@ -591,6 +762,7 @@ def capture_nba_points_offer(
     *,
     permit: PropLineSourceUsePermit | None = None,
     fetch: _probe.Fetch = _probe._http_fetch,
+    official_http_get: Callable[..., Any] | None = None,
     environ: Mapping[str, str] = os.environ,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     log: Callable[[str], None] | None = None,
@@ -619,6 +791,9 @@ def capture_nba_points_offer(
             raise _Hold("PROPLINE_LINEUPS_SHAPE_UNRECOGNIZED", top_level_keys=_keys(lineups))
         lineup_receipt = {"sha256": sha256(slate["body"]).hexdigest(), "bytes": len(slate["body"]),
                           "http_date": slate.get("source_http_date"), "fetched_at": slate["fetched_at"]}
+        schedule_lookup = _official_schedule_lookup(
+            http_get=official_http_get or httpx.get, clock=clock,
+        )
         odds_calls = game_log_calls = 0
         selected_confirmed = False
         for index, (tip, event_id, _event) in enumerate(upcoming):
@@ -631,7 +806,7 @@ def capture_nba_points_offer(
                 else "CONFIRMED_OFFER_ALREADY_SELECTED" if selected_confirmed else None
             )
             try:
-                game = _lineup_game(games, event_id, tip)
+                game = _lineup_game(games, event_id, tip, schedule_lookup=schedule_lookup)
             except _Hold as hold:
                 if skip_reason:
                     game_outcome.update(reason=skip_reason, identity_hold=hold.code)
@@ -657,7 +832,7 @@ def capture_nba_points_offer(
             if odds_calls + 1 < MAX_ODDS_CALLS:
                 for later_tip, later_id, _later_event in upcoming[index + 1:]:
                     try:
-                        later_game = _lineup_game(games, later_id, later_tip)
+                        later_game = _lineup_game(games, later_id, later_tip, schedule_lookup=schedule_lookup)
                         later_official_tip = _utc(later_game.get("official_start_time_utc"))
                     except _Hold:
                         continue
@@ -712,7 +887,7 @@ def capture_nba_points_offer(
                         raise _Hold("EVENT_TOO_CLOSE_TO_OFFICIAL_TIP")
                     capture = _freeze(
                         db, offer=offer, game=game, team=team, player=player, person_id=person_id,
-                        games=recent, tip=official_tip, event_id=event_id,
+                        games=recent, tip=official_tip, book_tip=tip, event_id=event_id,
                         receipts={"events": events_receipt, "lineups": lineup_receipt,
                                   "odds": odds_receipt, "games": games_receipt},
                         now=clock().astimezone(timezone.utc))

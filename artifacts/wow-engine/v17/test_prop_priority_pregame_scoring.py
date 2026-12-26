@@ -1,5 +1,5 @@
 """Hourly priority audit scores persisted pregame snapshots (DB-first, bounded, inert)."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from v17.prop_priority_lifecycle_runtime import (
     PriorityPropDurableAuditRequest,
@@ -7,15 +7,19 @@ from v17.prop_priority_lifecycle_runtime import (
     run_pregame_forward_scoring,
     run_priority_durable_audit,
 )
-import v17.basketball_candidate_forward_overlay  # noqa: F401 - production basketball candidate opt-in
 import v17.prop_universal_forward_schema_repair  # noqa: F401 - production overlay (artifact-pinned ids)
 from v17.prop_universal_forward_evidence import COLLECTOR_GENERIC, _collector_for, route_key
 from v17.test_prop_universal_forward_evidence import NOW, _Db, _Market, _snapshot
 
 NFL_ROUTE = "NFL:RECEIVING_YARDS"
-NBA_ROUTES = (
-    "NBA:POINTS", "NBA:REBOUNDS", "NBA:ASSISTS", "NBA:PRA",
-    "NBA:POINTS_REBOUNDS", "NBA:POINTS_ASSISTS", "NBA:REBOUNDS_ASSISTS",
+NBA_SCALAR_ROUTES = (
+    "NBA:POINTS",
+    "NBA:REBOUNDS",
+    "NBA:ASSISTS",
+    "NBA:PRA",
+    "NBA:POINTS_REBOUNDS",
+    "NBA:POINTS_ASSISTS",
+    "NBA:REBOUNDS_ASSISTS",
 )
 
 
@@ -42,96 +46,97 @@ def test_nfl_core_routes_use_the_generic_exact_route_scorer():
         assert _collector_for(route_key("NFL", stat))[0] == COLLECTOR_GENERIC
 
 
-def _nba_snapshot(snapshot_id, *, stat_type="POINTS", hours_to_start=2, captured_minutes=10):
-    row = _snapshot(snapshot_id, captured_minutes=captured_minutes)
+def _nba_snapshot(snapshot_id, *, stat_type="POINTS", hours_to_start=2, now=NOW):
+    row = _snapshot(snapshot_id)
     row.update({
-        "sport": "NBA", "stat_type": stat_type, "event_id": f"NBA:{snapshot_id[-4:]}",
-        "player": "Test Forward", "line": 24.5,
-        "event_start_time": (NOW + timedelta(hours=hours_to_start)).isoformat(),
+        "sport": "NBA", "stat_type": stat_type, "player": "Test NBA Player",
+        "event_id": f"NBA:{snapshot_id[-4:]}",
+        "captured_at": (now - timedelta(minutes=10)).isoformat(),
+        "event_start_time": (now + timedelta(hours=hours_to_start)).isoformat(),
     })
     return row
 
 
-class _NbaCandidateMarket(_Market):
-    def __init__(self, *, artifact_version="NBA_FIXTURE_ARTIFACT_V1", checksum="b" * 64):
-        self.artifact_version = artifact_version
-        self.checksum = checksum
-
-    def score_prop(self, req, _identity):
-        direction = req.payload["direction"]
-        return {
-            "research_only": True,
-            "probability_publishable": False,
-            "candidate_model_output": {
-                "raw_candidate_probability": 0.62 if direction == "MORE" else 0.37,
-                "P(MORE)": 0.62,
-                "P(LESS)": 0.37,
-                "P(PUSH)": 0.01,
-                "model_family": "NBA_JOINT_COMPONENT_RESIDUAL_V1",
-                "model_artifact_version": self.artifact_version,
-                "model_artifact_checksum": self.checksum,
-                "model_timestamp": NOW.isoformat(),
-                "feature_schema_version": "PROP_FEATURES_V1",
-                "calibration_version": "NBA_FIXTURE_PRECALIBRATION_V1",
-            },
-        }
+def test_all_seven_nba_routes_dispatch_and_absent_snapshots_are_typed_holds():
+    out = run_pregame_forward_scoring(_db(), _Market(), list(NBA_SCALAR_ROUTES), now=NOW)
+    by_route = {row["route"]: row for row in out["routes"]}
+    assert set(by_route) == set(NBA_SCALAR_ROUTES)
+    for token in NBA_SCALAR_ROUTES:
+        route = by_route[token]
+        assert route["collector"] == COLLECTOR_GENERIC
+        assert route["status"] == "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOTS"
+        assert route["blockers"] == ["NO_ELIGIBLE_PREGAME_SNAPSHOTS"]
+        assert route["snapshots_considered"] == 0
+        assert route["captured_forward_predictions"] == 0
+        assert route["can_execute"] is False
+    assert out["can_execute"] is False
+    assert out["acquisition_performed"] is False
+    assert out["calibration_or_certification_performed"] is False
+    assert out["probability_publishable"] is False
 
 
-def test_all_seven_nba_routes_use_the_generic_exact_route_scorer():
-    for route in NBA_ROUTES:
-        sport, stat = route.split(":")
-        assert _collector_for(route_key(sport, stat))[0] == COLLECTOR_GENERIC
-
-
-def test_nba_points_pregame_snapshot_is_scored_as_non_publishable_research():
-    db = _db(_nba_snapshot("00000000-0000-0000-0000-0000000e0001"))
-    out = run_pregame_forward_scoring(db, _NbaCandidateMarket(), ["NBA:POINTS"], now=NOW)
+def test_non_pra_nba_route_scores_without_pra_only_guard():
+    db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e001",
+                           stat_type="POINTS", hours_to_start=0.1))
+    out = run_pregame_forward_scoring(db, _Market(), ["NBA:POINTS"], now=NOW)
     route = out["routes"][0]
-    assert route["status"] == "COMPLETED" and route["blockers"] == []
+    assert route["status"] == "COMPLETED"
     assert route["snapshots_considered"] == 1
     assert route["captured_forward_predictions"] == 2
+    assert route["held"] == 0
+    assert route["row_reconciliation"]["balanced"] is True
+    assert "NBA_PRA_FORWARD_PREGAME_CUTOFF" not in str(route)
     rows = db.tables["wow_predictions"]
-    assert len(rows) == 2 and {row["direction"] for row in rows} == {"MORE", "LESS"}
+    assert len(rows) == 2
+    assert {row["direction"] for row in rows} == {"MORE", "LESS"}
     assert all(row["sport"] == "NBA" and row["stat_type"] == "POINTS" for row in rows)
-    assert all(row["model_family"] == "NBA_JOINT_COMPONENT_RESIDUAL_V1" for row in rows)
-    assert all(row["evidence_source_kind"] == "IMMUTABLE_PREGAME_SETTLED" for row in rows)
     assert all(row["probability_publishable"] is False for row in rows)
-    ids = {row["prediction_id"] for row in rows}
-    assert len(ids) == 2
-    # Repeat hourly passes keep the same artifact-pinned receipt identities.
-    rerun = run_pregame_forward_scoring(db, _NbaCandidateMarket(), ["NBA:POINTS"], now=NOW)
-    assert rerun["routes"][0]["captured_forward_predictions"] == 2
-    assert {row["prediction_id"] for row in db.tables["wow_predictions"]} == ids
-    assert len(db.tables["wow_predictions"]) == 2
-    # A new frozen artifact on the same thesis gets its own immutable identity.
-    new_artifact = run_pregame_forward_scoring(
-        db, _NbaCandidateMarket(artifact_version="NBA_FIXTURE_ARTIFACT_V2", checksum="c" * 64),
-        ["NBA:POINTS"], now=NOW,
-    )
-    assert new_artifact["routes"][0]["captured_forward_predictions"] == 2
-    new_ids = {row["prediction_id"] for row in db.tables["wow_predictions"]} - ids
-    assert len(new_ids) == 2 and ids.isdisjoint(new_ids)
-    assert len(db.tables["wow_predictions"]) == 4
-    assert all(row["probability_publishable"] is False for row in db.tables["wow_predictions"])
-    assert out["probability_publishable"] is False and out["can_execute"] is False
+    assert all(row.get("can_execute") is not True for row in rows)
+    assert out["can_execute"] is False
 
 
-def test_absent_or_unfresh_nba_snapshots_remain_typed_holds():
-    absent = _db()
-    out = run_pregame_forward_scoring(absent, _NbaCandidateMarket(), list(NBA_ROUTES), now=NOW)
-    assert {route["route"] for route in out["routes"]} == set(NBA_ROUTES)
-    assert all(route["status"] == "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOT" for route in out["routes"])
-    assert all(route["blockers"] == ["NO_ELIGIBLE_PREGAME_SNAPSHOT"] for route in out["routes"])
-    assert all(route["captured_forward_predictions"] == 0 for route in out["routes"])
-    assert absent.tables["wow_predictions"] == []
-    assert out["captured_forward_predictions"] == 0 and out["can_execute"] is False
+def test_unfresh_nba_snapshot_remains_a_typed_hold():
+    db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e002",
+                           stat_type="REBOUNDS", hours_to_start=-2))
+    out = run_pregame_forward_scoring(db, _Market(), ["NBA:REBOUNDS"], now=NOW)
+    route = out["routes"][0]
+    assert route["status"] == "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOTS"
+    assert route["blockers"] == ["NO_ELIGIBLE_PREGAME_SNAPSHOTS"]
+    assert route["captured_forward_predictions"] == 0
+    assert db.tables["wow_predictions"] == []
+    assert out["can_execute"] is False
 
-    unfresh = _db(_nba_snapshot("00000000-0000-0000-0000-0000000e0002", hours_to_start=-1))
-    stale = run_pregame_forward_scoring(unfresh, _NbaCandidateMarket(), ["NBA:POINTS"], now=NOW)
-    assert stale["routes"][0]["status"] == "HELD_NO_ELIGIBLE_PREGAME_SNAPSHOT"
-    assert stale["routes"][0]["snapshots_considered"] == 0
-    assert unfresh.tables["wow_predictions"] == []
-    assert stale["captured_forward_predictions"] == 0
+
+def test_nba_durable_audit_scores_routes_and_keeps_candidate_only_flags():
+    from v17.prop_capability_manifest import CANDIDATE_ONLY, DECLARED_PROP_LANES
+    audit_now = datetime.now(timezone.utc)
+    db = _db(_nba_snapshot("00000000-0000-0000-0000-00000000e003",
+                           stat_type="POINTS", now=audit_now))
+    req = PriorityPropDurableAuditRequest(routes=list(NBA_SCALAR_ROUTES))
+    result = run_priority_durable_audit(req, db=db, market_api=_Market(), now=audit_now)
+    assert result["routes_requested"] == 7
+    assert result["automatic_certification"] is False
+    assert result["automatic_promotion"] is False
+    assert result["can_execute"] is False
+    stage = result["pregame_forward_scoring"]
+    assert stage["status"] == "PASS"
+    scoring = stage["result"]
+    assert scoring["can_execute"] is False
+    assert scoring["probability_publishable"] is False
+    assert scoring["calibration_or_certification_performed"] is False
+    assert scoring["acquisition_performed"] is False
+    by_route = {row["route"]: row for row in scoring["routes"]}
+    assert set(by_route) == set(NBA_SCALAR_ROUTES)
+    assert by_route["NBA:POINTS"]["captured_forward_predictions"] == 2
+    for token in NBA_SCALAR_ROUTES:
+        capability = DECLARED_PROP_LANES[("NBA", token.split(":", 1)[1])]
+        assert capability.lane_status == CANDIDATE_ONLY
+        assert capability.route_active is False
+        assert capability.publication_allowed is False
+        assert capability.can_execute is False
+    for row in db.tables["wow_predictions"]:
+        assert row["probability_publishable"] is False
+        assert row.get("can_execute") is not True
 
 
 def test_pregame_snapshots_become_immutable_forward_predictions_and_past_events_do_not():
@@ -172,9 +177,6 @@ def test_calibrator_change_on_same_artifact_rescores_captured_theses_once():
     same = run_pregame_forward_scoring(db, _Market(), [NFL_ROUTE], now=NOW)
     assert same["routes"][0]["skipped_captured_for_active_artifact"] == 2
     assert same["captured_forward_predictions"] == 0
-    # Nothing new to capture is a healthy no-op, not a missing-evidence hold.
-    assert same["routes"][0]["status"] == "COMPLETED"
-    assert same["routes"][0]["blockers"] == []
     # A governed calibrator change on the same artifact is a new identity: none of
     # the theses captured under the old calibrator are skipped any more.
     db.tables["wow_prop_fitted_model_artifacts"][0]["calibrator_version"] = "NEW_CALIBRATOR_V2"

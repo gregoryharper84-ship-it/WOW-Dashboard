@@ -13,6 +13,7 @@ import api_prod_market as market_api
 import pick_request_runtime as runtime
 import pick_request_runtime_core as core
 import v17.interactive_pick_hydration as hydration
+from v17.reused_snapshot_binding import stored_snapshot_for_reuse
 from prop_evidence_repair import repair_prop_evidence
 
 PLAYER, EVENT = "Test Pitcher", "MLB:TEST:REUSE"
@@ -202,3 +203,49 @@ def test_kalshi_contract_row_captures_fresh_evidence(monkeypatch):
                                            source_captured_at=now.isoformat())
     assert hydration._cached_evidence(
         row.model_copy(update={"kalshi_contract_identity": contract}), market_api=market) is None
+
+
+def test_detailed_evidence_fingerprint_is_part_of_reuse_equality(lane):
+    lane.post()
+    (snapshot_id,) = lane.store.rows
+    stored = deepcopy(lane.store.rows[snapshot_id])
+    stored["detailed_evidence_fingerprint"] = "a" * 64
+    lane.store.rows[snapshot_id] = stored
+    candidate = deepcopy(stored)
+    candidate["rate_provenance"] = f"REUSED_IMMUTABLE_SNAPSHOT:{snapshot_id}"
+
+    candidate.pop("detailed_evidence_fingerprint")
+    assert stored_snapshot_for_reuse(
+        lane.store, rate_provenance=candidate["rate_provenance"], snapshot=candidate
+    ) is None
+
+    candidate["detailed_evidence_fingerprint"] = "a" * 64
+    assert stored_snapshot_for_reuse(
+        lane.store, rate_provenance=candidate["rate_provenance"], snapshot=candidate
+    ) is not None
+
+    candidate["detailed_evidence_fingerprint"] = "b" * 64
+    assert stored_snapshot_for_reuse(
+        lane.store, rate_provenance=candidate["rate_provenance"], snapshot=candidate
+    ) is None
+
+
+def test_absent_and_null_detailed_fingerprints_remain_compatible(lane):
+    lane.post()
+    (snapshot_id,) = lane.store.rows
+    stored = deepcopy(lane.store.rows[snapshot_id])
+    candidate = deepcopy(stored)
+    candidate["rate_provenance"] = f"REUSED_IMMUTABLE_SNAPSHOT:{snapshot_id}"
+
+    stored.pop("detailed_evidence_fingerprint", None)
+    candidate.pop("detailed_evidence_fingerprint", None)
+    lane.store.rows[snapshot_id] = stored
+    assert stored_snapshot_for_reuse(
+        lane.store, rate_provenance=candidate["rate_provenance"], snapshot=candidate
+    ) is not None
+
+    stored["detailed_evidence_fingerprint"] = None
+    lane.store.rows[snapshot_id] = stored
+    assert stored_snapshot_for_reuse(
+        lane.store, rate_provenance=candidate["rate_provenance"], snapshot=candidate
+    ) is not None
