@@ -37,7 +37,7 @@ class LearningTests(unittest.TestCase):
             return evaluate.load_cases(p)
 
     def test_valid_corpus(self):
-        self.assertEqual(len(self.doc["cases"]), 10)
+        self.assertEqual(len(self.doc["cases"]), 11)
 
     def test_duplicate_id_denied(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
