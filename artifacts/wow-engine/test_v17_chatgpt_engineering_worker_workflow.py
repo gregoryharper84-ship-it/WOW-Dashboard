@@ -180,10 +180,14 @@ def _guard_repo(tmp_path, *, changes):
     root = tmp_path / "trusted"
     policy = root / "artifacts/wow-engine/v17"
     policy.mkdir(parents=True)
-    (policy / "agent_identity_policy.py").write_text(
+    policy_text = (
         "def governance_trust_roots(root):\n"
         "    return ['artifacts/wow-engine/v17/agent_identity_policy.py',"
         " 'src/protected.py', 'render.yaml']\n")
+    (policy / "agent_identity_policy.py").write_text(policy_text)
+    trusted = tmp_path / "wow-writer-admission"
+    trusted.mkdir()
+    (trusted / "agent_identity_policy.py").write_text(policy_text)
     (root / "src").mkdir()
     (root / "src/ok.py").write_text("value = 1\n")
     (root / "src/protected.py").write_text("DO_NOT_MODIFY = True\n")
@@ -204,8 +208,10 @@ def _guard_repo(tmp_path, *, changes):
             target.write_text(content)
     git("add", "-A")
     env = dict(os.environ, GITHUB_WORKSPACE=str(root), WOW_PATCH_TARGET=str(root))
+    # Production runs the guard from the trusted RUNNER_TEMP copy, never the
+    # candidate workspace, so a candidate agent_identity_policy.py cannot shadow it.
     return subprocess.run([sys.executable, "-c", _trusted_staged_guard()],
-                          cwd=root, capture_output=True, text=True, env=env)
+                          cwd=trusted, capture_output=True, text=True, env=env)
 
 
 def test_staged_guard_accepts_plain_source_patch(tmp_path):
@@ -228,7 +234,7 @@ import pytest
     (".gitattributes", "filter.foo.clean=evil\n", "REPAIR_PROTECTED_PATH_DENIED"),
     ("src/protected.py", "DO_NOT_MODIFY = False\n", "REPAIR_PROTECTED_PATH_DENIED"),
     ("render.yaml", "services: []\n", "REPAIR_PROTECTED_PATH_DENIED"),
-    ("artifacts/wow-engine/v17/agent_identity_policy.py", "pass\n", "ImportError"),
+    ("artifacts/wow-engine/v17/agent_identity_policy.py", "pass\n", "REPAIR_PROTECTED_PATH_DENIED"),
     ("src/evil_link", "SYMLINK", "REPAIR_UNSAFE_FILE_MODE"),
 ])
 def test_staged_guard_rejects_untrusted_changes(tmp_path, path, content, error):

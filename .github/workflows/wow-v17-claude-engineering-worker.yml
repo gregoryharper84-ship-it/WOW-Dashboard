@@ -285,6 +285,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python artifacts/wow-engine/v17/engineering_remote_fallback.py guard
 
+      - name: Claim canonical writer admission lease
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+          RESTORATION: ${{ steps.dispatch.outputs.restoration }}
+          LEASE_GROUP: ${{ steps.dispatch.outputs.lease_group }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "::error::PROVIDER_WORKER_TRUSTED_CHECKOUT_MOVED"; exit 1; }
+          if [ "$RESTORATION" = "823" ]; then
+            echo "::error::MANUAL_WRITER_RESERVED:823:PR_1728"
+            exit 1
+          fi
+          # Copy trusted protected-main admission code outside the workspace so
+          # later implementation edits can never replace code run with secrets.
+          install -d -m 0700 "$RUNNER_TEMP/wow-writer-admission"
+          install -m 0444 artifacts/wow-engine/v17/engineering_writer_admission.py \
+            artifacts/wow-engine/v17/engineering_fenced_writer.py \
+            artifacts/wow-engine/v17/agent_identity_policy.py \
+            "$RUNNER_TEMP/wow-writer-admission/"
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" claim \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+            --incidents "$RESTORATION" \
+            --group "${LEASE_GROUP:-GLOBAL}"
+
+      - name: Start canonical writer lease heartbeat
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/wow-writer-lease.json" || { echo "::error::LEASE_RECEIPT_MISSING"; exit 1; }
+          nohup python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" heartbeat \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json" > "$RUNNER_TEMP/wow-lease-heartbeat.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/wow-lease-heartbeat.pid"
+
       - name: Checkout exact existing repair head under fence
         if: steps.repair_target.outputs.bound == 'true'
         shell: bash
@@ -830,6 +872,9 @@ jobs:
         env:
           RESULT: ${{ steps.implementation_agent.outputs.structured_output }}
           GITHUB_TOKEN: ${{ steps.eng_token.outputs.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
           EXPECTED_INCIDENT: ${{ steps.triage.outputs.incident }}
           EXPECTED_RISK: ${{ steps.triage.outputs.risk }}
           REPAIR_BOUND: ${{ steps.repair_target.outputs.bound }}
@@ -870,6 +915,9 @@ jobs:
             fi
             git add --all
             git commit -m "Claude Engineering: ${incident:-fallback-repair}"
+            python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" gate \
+              --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+              --incident "$EXPECTED_INCIDENT"
             git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
             if [ "${REPAIR_BOUND:-false}" = "true" ]; then
               git push --force-with-lease="refs/heads/$branch:$REPAIR_SHA" origin "HEAD:refs/heads/$branch"
@@ -1095,6 +1143,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.eng_token.outputs.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
           BRANCH: ${{ steps.impl.outputs.branch }}
           INCIDENT: ${{ steps.impl.outputs.incident }}
           RISK: ${{ steps.impl.outputs.risk }}
@@ -1153,6 +1204,9 @@ jobs:
             fi
           } > "$body"
           title="Claude Engineering: ${INCIDENT:-fallback-repair}"
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" gate \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+            --incident "$INCIDENT"
           if [ "$gates" = "PASS" ]; then
             gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$title" --body-file "$body"
           else
@@ -1314,6 +1368,24 @@ jobs:
             echo "revisit_trigger=PR review outcome or new exact-head CI result."
           } >> "$GITHUB_OUTPUT"
           echo "Repair artifact: PR #$pr at $EXPECTED_HEAD for ${INCIDENT:-UNKNOWN} (delivery=$delivery)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release canonical writer admission lease
+        if: always()
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/wow-lease-heartbeat.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/wow-lease-heartbeat.pid")" 2>/dev/null || true
+          fi
+          if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then
+            exit 0
+          fi
+          python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" release \
+            --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: Persist dual-stream heartbeat and receipt
         if: always()

@@ -137,6 +137,16 @@ class Gateway:
         return "EXACT_GITHUB_WRITE_CONFIRMED"
 
 
+def store_from_env(env: dict) -> "SupabaseRpcStore":
+    """Build the trusted service-role store from canonical environment names."""
+    return SupabaseRpcStore(
+        env.get("SUPABASE_URL", ""),
+        env.get("SUPABASE_SERVICE_ROLE_KEY", "")
+        or env.get("SUPABASE_SERVICE_KEY", ""),
+        env.get("WOW_ENGINEERING_SUPABASE_PROJECT_ID", ""),
+    )
+
+
 class SupabaseRpcStore:
     """Trusted-worker-only RPC adapter. The provider never receives this key."""
 
@@ -192,6 +202,84 @@ class SupabaseRpcStore:
             "p_digest": intent.digest,
         })
         return value is True
+
+    def claim_writer_lease(self, incident_id: int, owner_id: str,
+                           lease_group: str, *, branch: str = "",
+                           pr_number: int | None = None,
+                           ttl_seconds: int = 900) -> dict:
+        """Atomic canonical claim. Denial is typed and never retried blindly."""
+        if (type(incident_id) is not int or incident_id <= 0
+                or not isinstance(owner_id, str) or not OWNER.fullmatch(owner_id)
+                or not isinstance(lease_group, str) or not GROUP.fullmatch(lease_group)
+                or not isinstance(branch, str) or len(branch) > 255
+                or (pr_number is not None and
+                    (type(pr_number) is not int or pr_number <= 0))
+                or type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 1800):
+            raise FencingHold("LEASE_CLAIM_IDENTITY_INVALID")
+        value = self._rpc("wow_engineering_claim_writer_lease", {
+            "p_incident_id": incident_id, "p_owner_id": owner_id,
+            "p_lease_group": lease_group, "p_branch": branch,
+            "p_pr_number": pr_number, "p_ttl_seconds": ttl_seconds,
+        })
+        if not isinstance(value, dict) or not isinstance(value.get("ok"), bool):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        if value["ok"] is not True:
+            reason = value.get("reason")
+            if reason in {"LEASE_BUSY", "WRITER_LEASE_GROUP_CONFLICT",
+                          "WRITER_LEASE_TRANSITION_RETRY", "WRITER_MUTATION_IN_FLIGHT",
+                          "WRITER_EPOCH_NOT_CLOSED", "WRITER_EPOCH_CLOSED",
+                          "WRITER_EPOCH_NOT_MONOTONIC"}:
+                raise FencingHold("LEASE_BUSY")
+            if reason == "BAD_PROVENANCE":
+                raise FencingHold("LEASE_CLAIM_IDENTITY_INVALID")
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        epoch = value.get("epoch")
+        if (type(epoch) is not int or epoch <= 0
+                or value.get("incident_id") != incident_id
+                or value.get("owner_id") != owner_id):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return {"incident_id": incident_id, "owner_id": owner_id, "epoch": epoch}
+
+    def check_writer_lease(self, incident_id: int, owner_id: str, epoch: int) -> bool:
+        if (type(incident_id) is not int or incident_id <= 0
+                or not isinstance(owner_id, str) or not OWNER.fullmatch(owner_id)
+                or type(epoch) is not int or epoch <= 0):
+            return False
+        value = self._rpc("wow_engineering_check_writer_lease", {
+            "p_incident_id": incident_id, "p_owner_id": owner_id,
+            "p_epoch": epoch,
+        })
+        if not isinstance(value, bool):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return value
+
+    def renew_writer_lease(self, incident_id: int, owner_id: str, epoch: int,
+                           ttl_seconds: int = 900) -> bool:
+        if (type(incident_id) is not int or incident_id <= 0
+                or not isinstance(owner_id, str) or not OWNER.fullmatch(owner_id)
+                or type(epoch) is not int or epoch <= 0
+                or type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 1800):
+            return False
+        value = self._rpc("wow_engineering_renew_writer_lease", {
+            "p_incident_id": incident_id, "p_owner_id": owner_id,
+            "p_epoch": epoch, "p_ttl_seconds": ttl_seconds,
+        })
+        if not isinstance(value, bool):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return value
+
+    def release_writer_lease(self, incident_id: int, owner_id: str, epoch: int) -> bool:
+        if (type(incident_id) is not int or incident_id <= 0
+                or not isinstance(owner_id, str) or not OWNER.fullmatch(owner_id)
+                or type(epoch) is not int or epoch <= 0):
+            return False
+        value = self._rpc("wow_engineering_release_writer_lease", {
+            "p_incident_id": incident_id, "p_owner_id": owner_id,
+            "p_epoch": epoch,
+        })
+        if not isinstance(value, bool):
+            raise FencingHold("LEASE_STORE_INVALID_RESPONSE")
+        return value
 
     def close_epoch(self, incident_id: int, owner_id: str, epoch: int,
                     lease_group: str) -> str:
