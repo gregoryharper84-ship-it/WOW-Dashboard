@@ -47,6 +47,20 @@ def _issue_labels(issue: dict[str, Any]) -> list[str] | None:
 AUTOMATION_HOLD_UNVERIFIED = "labels-unverified"
 
 
+# A worker can only repair one defect. A program spans several, and a VERIFY
+# incident already has its repair merged, so neither may cost a coding run.
+WORK_TYPE_HOLDS = {
+    "REPAIR": None,
+    "PROGRAM": "PROGRAM_NOT_SINGLE_DEFECT",
+    "VERIFY": "VERIFICATION_ONLY",
+}
+
+
+def work_type_hold(record: dict[str, Any]) -> str | None:
+    """Why this manifest entry or queue record is not coding work, if it is not."""
+    return WORK_TYPE_HOLDS[str(record.get("work_type") or "REPAIR")]
+
+
 def _verified_labels(record: dict[str, Any]) -> set[str] | None:
     labels = record.get("labels")
     if record.get("labels_verified") is not True or not isinstance(labels, list):
@@ -114,6 +128,11 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
                 lease_group = str(entry.get("lease_group") or "").upper()
                 if not rapid_stream or not lease_group:
                     raise ValueError(f"P0 issue {number} requires rapid_stream and lease_group")
+            work_type = str(entry.get("work_type") or "REPAIR")
+            if work_type not in WORK_TYPE_HOLDS:
+                raise ValueError(f"invalid work_type for issue {number}: {work_type}")
+            if (work_type == "VERIFY") != isinstance(entry.get("verification"), dict):
+                raise ValueError(f"VERIFY and verification must come together for issue {number}")
             keys = entry.get("conflict_keys")
             if not isinstance(keys, list) or not [k for k in keys if str(k).strip()]:
                 raise ValueError(f"explicit conflict_keys required for issue {number}")
@@ -147,6 +166,7 @@ def build_queue(manifest: dict[str, Any], issues: list[dict[str, Any]]) -> dict[
                     "rapid_stream": str(entry.get("rapid_stream") or "").upper(),
                     "lease_group": str(entry.get("lease_group") or "").upper(),
                     "state": "OPEN",
+                    "work_type": str(entry.get("work_type") or "REPAIR"),
                     "work_stream": work_stream,
                     "conflict_keys": [str(k).strip().upper() for k in entry["conflict_keys"] if str(k).strip()],
                     "updated_utc": str(issue.get("updatedAt") or issue.get("updated_at") or ""),
@@ -243,6 +263,9 @@ def standard_queue_excluding_rapid_conflicts(queue: dict[str, Any]) -> dict[str,
         if held:
             deferred.append({"incident_id": item["incident_id"], "reason": "AUTOMATION_HOLD_LABEL", "keys": held})
             continue
+        if work_type_hold(item):
+            deferred.append({"incident_id": item["incident_id"], "reason": "NOT_CODING_WORK", "keys": [work_type_hold(item)]})
+            continue
         overlap = standard_conflicts_with_rapid(queue, str(item.get("incident_id")))
         if overlap:
             deferred.append({"incident_id": item["incident_id"], "reason": "OPEN_P0_CONFLICT_KEYS", "keys": list(overlap)})
@@ -287,6 +310,8 @@ def main() -> None:
             if held:
                 print(json.dumps({"held": True, "keys": held, "can_execute": False}, sort_keys=True))
                 raise SystemExit("AUTOMATION_HOLD_LABEL:" + ",".join(held))
+            if work_type_hold(selected[0]):
+                raise SystemExit("NOT_CODING_WORK:" + work_type_hold(selected[0]))
             print(json.dumps({"held": False, "keys": [],
                               "recoverable_holds_reevaluated": recoverable,
                               "can_execute": False}, sort_keys=True))
