@@ -902,7 +902,7 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="wow-replay-schema-") as schema_dir:
         for label, candidate in (
             ("missing sport", {k: v for k, v in schema_row.items() if k != "sport"}),
-            ("resolver-owned event id", {k: v for k, v in schema_row.items() if k != "event_id"}),
+            ("non-string event id", {**schema_row, "event_id": 12345}),
             ("timezone missing", {**schema_row, "event_start_time": "2026-12-27T18:00:00"}),
             ("unknown scoring field", {**schema_row, "source_event_id_alias": "401999001"}),
         ):
