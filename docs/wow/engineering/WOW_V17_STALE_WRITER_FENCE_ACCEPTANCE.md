@@ -126,10 +126,17 @@ attested cutover.
 - `service_role` can still call the fenced RPCs directly. Keep that
   credential out of providers, worker agents and all untrusted code.
 - Worker agents (including ChatGPT and Claude) run with the runner UID.
-  They can read the trusted files under `$RUNNER_TEMP` and the environment
-  of the heartbeat process, which holds the Supabase credential. A worker
-  is not an isolation boundary until each credential has its own OS
-  identity or process boundary.
+  No process holds the Supabase credential while an agent or its tests run:
+  the lease is renewed by a short trusted step before each of them, for at
+  most 1800 s, and a step that outlives it fails the next renewal or gate.
+  Agents can still read or replace the trusted files under `$RUNNER_TEMP`,
+  and a process they leave behind could observe a later trusted step. The
+  worker VM is therefore not a full isolation boundary. That needs the push
+  and PR steps in a separate job that never ran agent code.
+- The migration must be live before a worker runs this code: release calls
+  `wow_engineering_close_writer_epoch`, which production does not have yet
+  (read-only SQL, 2026-12-27). Apply the migration and merge in one window
+  with no worker in flight.
 - A store failure after the claim commit can leave a HELD lease. Recovery
   requires exact-identity close and release, or lease expiry.
 - Durable owned re-entry after a runner crash is not implemented: a PENDING

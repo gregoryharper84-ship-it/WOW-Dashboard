@@ -354,20 +354,6 @@ jobs:
             --incidents "$RESTORATION" \
             --group "${LEASE_GROUP:-GLOBAL}"
 
-      - name: Start canonical writer lease heartbeat
-        if: steps.dispatch.outputs.restoration != ''
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
-          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
-        run: |
-          set -euo pipefail
-          test -s "$RUNNER_TEMP/wow-writer-lease.json" || { echo "::error::LEASE_RECEIPT_MISSING"; exit 1; }
-          nohup python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" heartbeat \
-            --receipt "$RUNNER_TEMP/wow-writer-lease.json" > "$RUNNER_TEMP/wow-lease-heartbeat.log" 2>&1 &
-          echo "$!" > "$RUNNER_TEMP/wow-lease-heartbeat.pid"
-
       - name: Checkout exact existing repair head under fence
         if: steps.repair_target.outputs.bound == 'true'
         shell: bash
@@ -603,6 +589,15 @@ jobs:
             exit 1
           fi
 
+      - name: Renew canonical writer lease before Engineering Lead agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
+
       - name: Engineering Lead agent
         id: lead_agent
         if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE'
@@ -648,6 +643,15 @@ jobs:
           mkdir -p artifacts/wow-engine/v17/.agent-handoff
           printf '%s\n' "$RESULT" > artifacts/wow-engine/v17/.agent-handoff/lead.json
 
+      - name: Renew canonical writer lease before Acceleration evidence / triage agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
+
       - name: Acceleration evidence / triage agent
         id: acceleration_agent
         if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.dispatch.outputs.acceleration != ''
@@ -689,6 +693,15 @@ jobs:
           jq -r '.next_action' <<<"$RESULT" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$RESULT" > artifacts/wow-engine/v17/.agent-handoff/acceleration.json
+
+      - name: Renew canonical writer lease before Research / Root-Cause Triage agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: Research / Root-Cause Triage agent
         id: triage_agent
@@ -737,6 +750,15 @@ jobs:
             --subsystem "$PRIMARY_SUBSYSTEM")
           echo "subagent=$(jq -r '.subagent' <<<"$route")" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$route" > artifacts/wow-engine/v17/.agent-handoff/specialist-route.json
+
+      - name: Renew canonical writer lease before Specialist diagnostic subagent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: Specialist diagnostic subagent
         id: specialist_agent
@@ -866,6 +888,15 @@ jobs:
           test "$(git -C .wow-v17-protected-amrt rev-parse HEAD)" = "$GITHUB_SHA"
           PYTHONPATH=".wow-v17-protected-amrt/artifacts/wow-engine" \
             python .wow-v17-protected-amrt/artifacts/wow-engine/v17/amrt_protected_worker_adoption.py
+
+      - name: Renew canonical writer lease before Implementation agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: Implementation agent
         id: implementation_agent
@@ -1015,6 +1046,15 @@ jobs:
           git fetch origin "${{ steps.impl.outputs.branch }}"
           git switch "${{ steps.impl.outputs.branch }}"
 
+      - name: Renew canonical writer lease before Independent Review agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
+
       - name: Independent Review agent
         id: review_agent
         if: steps.provider_admission.outputs.mode == 'INFERENCE_AVAILABLE' && steps.impl.outputs.changed == 'true'
@@ -1040,6 +1080,15 @@ jobs:
         run: |
           echo "decision=$(jq -r '.decision' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
           echo "architect=$(jq -r '.system_architect_required' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
+
+      - name: Renew canonical writer lease before System Architect agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: System Architect agent
         id: architect_agent
@@ -1071,6 +1120,15 @@ jobs:
             echo "decision=NOT_APPLICABLE" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Renew canonical writer lease before Deterministic QA regression
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
+
       - name: Deterministic QA regression
         id: regression
         if: steps.review.outputs.decision == 'PASS' && (steps.architect.outputs.decision == 'PASS' || steps.architect.outputs.decision == 'NOT_APPLICABLE')
@@ -1082,6 +1140,15 @@ jobs:
           status=${PIPESTATUS[0]}
           echo "status=$status" >> "$GITHUB_OUTPUT"
           exit 0
+
+      - name: Renew canonical writer lease before QA Verification agent
+        if: steps.dispatch.outputs.restoration != ''
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
+        run: python "$RUNNER_TEMP/wow-writer-admission/engineering_writer_admission.py" renew --receipt "$RUNNER_TEMP/wow-writer-lease.json"
 
       - name: QA Verification agent
         id: qa_agent
@@ -1458,9 +1525,6 @@ jobs:
           WOW_ENGINEERING_SUPABASE_PROJECT_ID: ${{ vars.WOW_ENGINEERING_SUPABASE_PROJECT_ID }}
         run: |
           set -euo pipefail
-          if [ -f "$RUNNER_TEMP/wow-lease-heartbeat.pid" ]; then
-            kill "$(cat "$RUNNER_TEMP/wow-lease-heartbeat.pid")" 2>/dev/null || true
-          fi
           if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then
             exit 0
           fi

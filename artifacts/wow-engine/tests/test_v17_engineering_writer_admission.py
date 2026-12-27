@@ -135,7 +135,7 @@ def test_claim_refuses_existing_receipt_and_invalid_identity(tmp_path):
         admission.claim([True], OWNER, "GLOBAL", tmp_path / "bool.json", store=store)
 
 
-def test_claim_gate_heartbeat_and_release_roundtrip(tmp_path):
+def test_claim_gate_renew_and_release_roundtrip(tmp_path):
     store = Store(leases={})
     path = tmp_path / "lease.json"
     held = admission.claim([1739], OWNER, "GLOBAL", path, store=store)
@@ -143,10 +143,24 @@ def test_claim_gate_heartbeat_and_release_roundtrip(tmp_path):
                      "lease_group": "GLOBAL"}]
     assert json.loads(path.read_text())[0]["epoch"] == 1
     admission.gate(path, store=store, incident_id=1739, expected_owner=OWNER)
-    admission.heartbeat(path, store=store, rounds=1, interval=60, expected_owner=OWNER)
+    admission.renew(path, store=store, expected_owner=OWNER)
     admission.release(path, store=store, expected_owner=OWNER)
     assert not path.exists()
     assert store.leases[1739]["released"] is True
+
+
+def test_renew_asks_for_the_longest_lease_once_and_fails_closed_when_lost(tmp_path):
+    store = Store(leases={})
+    path = tmp_path / "lease.json"
+    admission.claim([1739], OWNER, "GLOBAL", path, store=store)
+    calls = []
+    original = store.renew_writer_lease
+    store.renew_writer_lease = lambda *args: calls.append(args) or original(*args)
+    admission.renew(path, store=store, expected_owner=OWNER)
+    assert calls == [(1739, OWNER, 1, 1800)]
+    store.leases[1739]["epoch"] = 2
+    with pytest.raises(admission.AdmissionError, match="LEASE_LOST:1739"):
+        admission.renew(path, store=store, expected_owner=OWNER)
 
 
 def test_gate_fails_closed_after_lost_or_closed_epoch(tmp_path):
@@ -278,7 +292,7 @@ def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
                 < names.index("Checkout exact existing repair head under fence"))
     # Admission code runs only from the installed trusted copy, never workspace code.
     assert "python artifacts/wow-engine/v17/engineering_writer_admission.py" not in text
-    for action in ("claim", "heartbeat", "release"):
+    for action in ("claim", "release"):
         assert text.count(f'engineering_writer_admission.py" {action}') == 1
     assert "engineering_fenced_mutation_cli.py" in claim["run"]
     assert "engineering_incident_identity.py" in claim["run"]
@@ -299,7 +313,24 @@ def test_worker_admission_runs_trusted_copy_and_binds_incident(workflow):
     release = by_name["Release canonical writer admission lease"]
     assert release["if"] == "always()"
     assert 'if [ ! -f "$RUNNER_TEMP/wow-writer-lease.json" ]; then' in release["run"]
-    for name in ("Claim canonical writer admission lease", "Start canonical writer lease heartbeat",
+    # Agent-written code runs in these steps, so no process may outlive a trusted
+    # step while holding the credential, and each one starts with a fresh lease.
+    assert "nohup" not in text and "heartbeat.pid" not in text
+    for step in steps:
+        run = step.get("run", "")
+        if "SUPABASE_SERVICE" in json.dumps(step.get("env", {})):
+            assert not [line for line in run.splitlines()
+                        if line.rstrip().endswith(" &") or "disown" in line or "setsid" in line]
+    untrusted = [step for step in steps
+                 if str(step.get("uses", "")).endswith("-agent")
+                 or step.get("name") == "Deterministic QA regression"]
+    assert len(untrusted) == text.count('engineering_writer_admission.py" renew')
+    for step in untrusted:
+        renewal = steps[steps.index(step) - 1]
+        assert renewal["name"] == f"Renew canonical writer lease before {step['name']}"
+        assert renewal["if"] == claim["if"]
+        assert renewal["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET
+    for name in ("Claim canonical writer admission lease",
                  "Normalize Implementation result", "Open governed engineering PR",
                  "Release canonical writer admission lease"):
         assert by_name[name]["env"]["SUPABASE_SERVICE_ROLE_KEY"] == SERVICE_SECRET

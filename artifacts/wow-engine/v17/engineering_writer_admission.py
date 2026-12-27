@@ -13,7 +13,6 @@ import json
 import os
 import re
 import stat
-import time
 from pathlib import Path
 
 try:
@@ -141,24 +140,25 @@ def gate(path: Path, *, store=None, env: dict | None = None,
             raise AdmissionError(f"LEASE_LOST:{lease['incident_id']}")
 
 
-def heartbeat(path: Path, *, interval: int = 300, store=None,
-              env: dict | None = None, rounds: int | None = None,
-              expected_owner: str | None = None) -> None:
-    if type(interval) is not int or interval < 60 or interval > 600:
-        raise AdmissionError("INVALID_RENEW_INTERVAL")
+# Longest lease the claim and renew RPCs accept. Every agent or test step must
+# finish inside it; if one does not, the next renewal or gate fails closed.
+LEASE_TTL_SECONDS = 1800
+
+
+def renew(path: Path, *, store=None, env: dict | None = None,
+          expected_owner: str | None = None) -> None:
+    """Extend every held lease once, then exit.
+
+    There is no background renewal on purpose. A resident process would keep the
+    store credential in its environment while agents, and the tests they wrote,
+    run under the same UID and can read ``/proc/<pid>/environ``.
+    """
     store = store or store_from_env(env or dict(os.environ))
-    count = 0
-    while True:
-        for lease in _read_receipt(path, expected_owner):
-            ttl = min(1800, max(60, interval * 6))
-            if store.renew_writer_lease(
-                    lease["incident_id"], lease["owner_id"],
-                    lease["epoch"], ttl) is not True:
-                raise AdmissionError(f"LEASE_LOST:{lease['incident_id']}")
-        count += 1
-        if rounds is not None and count >= rounds:
-            return
-        time.sleep(interval)
+    for lease in _read_receipt(path, expected_owner):
+        if store.renew_writer_lease(
+                lease["incident_id"], lease["owner_id"],
+                lease["epoch"], LEASE_TTL_SECONDS) is not True:
+            raise AdmissionError(f"LEASE_LOST:{lease['incident_id']}")
 
 
 def release(path: Path, *, store=None, env: dict | None = None,
@@ -187,7 +187,7 @@ def release(path: Path, *, store=None, env: dict | None = None,
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["claim", "gate", "heartbeat", "release"])
+    parser.add_argument("action", choices=["claim", "gate", "renew", "release"])
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--incidents", default="")
     parser.add_argument("--incident", type=int, default=None)
@@ -207,10 +207,10 @@ def main() -> int:
                 raise AdmissionError("WRITER_ADMISSION_GATE_INCIDENT_REQUIRED")
             gate(args.receipt, env=env, incident_id=args.incident,
                  expected_owner=owner)
-        elif args.action == "heartbeat":
+        elif args.action == "renew":
             if args.incident is not None:
                 raise AdmissionError("WRITER_ADMISSION_ARGUMENT_INVALID")
-            heartbeat(args.receipt, env=env, expected_owner=owner)
+            renew(args.receipt, env=env, expected_owner=owner)
         else:
             if args.incident is not None:
                 raise AdmissionError("WRITER_ADMISSION_ARGUMENT_INVALID")

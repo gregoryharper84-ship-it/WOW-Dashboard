@@ -53,9 +53,11 @@ def test_claude_worker_trusted_steps_accept_either_service_key_name():
     steps = yaml.safe_load(source)["jobs"]["multi-agent-engineering"]["steps"]
     holders = [step for step in steps if "SUPABASE_SERVICE" in json.dumps(step)]
     # The credential stays in trusted runner steps; no agent step gets it.
-    assert [step["name"] for step in holders] == [
+    renewals = [step["name"] for step in holders
+                if step["name"].startswith("Renew canonical writer lease before ")]
+    assert len(renewals) == 9
+    assert [step["name"] for step in holders if step["name"] not in renewals] == [
         "Claim canonical writer admission lease",
-        "Start canonical writer lease heartbeat",
         "Record lease-fenced AMRT specialist decisions",
         "Normalize Implementation result",
         "Open governed engineering PR",
