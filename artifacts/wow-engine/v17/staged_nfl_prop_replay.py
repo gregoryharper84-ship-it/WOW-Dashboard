@@ -22,8 +22,9 @@ Request file
 ------------
 ``--request-file`` is JSON with ``can_execute: false`` and a non-empty
 ``rows`` list; ``request_id`` is optional and names the score batches. Each
-row needs ``row_key``, ``player``, ``event_id``,
-``event_start_time``, ``sport``, ``stat_type``, ``line`` and ``direction``.
+row needs ``row_key``, ``player``, ``event_start_time``, ``sport``,
+``stat_type``, ``line`` and ``direction``. ``event_id`` is optional: the
+authenticated resolver binds player + kickoff + opponent to canonical identity.
 ``row_key`` must end with ``-MORE`` or ``-LESS`` to match ``direction``.
 ``event_id`` may be an ESPN provider alias (digits) or a canonical NFL id.
 Rows may use only fields accepted by the governed ``PickRequestRow`` model;
@@ -128,7 +129,6 @@ SCORING_ROW_FIELDS = frozenset(
 REQUIRED_ROW_KEYS = (
     "row_key",
     "player",
-    "event_id",
     "event_start_time",
     "sport",
     "stat_type",
@@ -260,9 +260,17 @@ def load_rows_with_fingerprint(request_file: str) -> tuple[dict[str, Any], dict[
         if row_key in seen_row_keys:
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: duplicate row_key {row_key}", 3)
         seen_row_keys.add(row_key)
-        for key in ("sport", "player", "event_id", "event_start_time", "stat_type"):
+        for key in ("sport", "player", "event_start_time", "stat_type"):
             if not isinstance(row[key], str):
                 raise TypedExit("SLATE_FILE_INVALID", f"{where}: {key} must be a string", 3)
+        if "event_id" in row and not isinstance(row["event_id"], str):
+            raise TypedExit("SLATE_FILE_INVALID", f"{where}: event_id must be a string when supplied", 3)
+        try:
+            kickoff = datetime.datetime.fromisoformat(row["event_start_time"].replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise TypedExit("SLATE_FILE_INVALID", f"{where}: event_start_time must be ISO-8601", 3) from exc
+        if kickoff.tzinfo is None or kickoff.utcoffset() is None:
+            raise TypedExit("SLATE_FILE_INVALID", f"{where}: event_start_time must include an explicit timezone", 3)
         if isinstance(row["line"], bool) or not isinstance(row["line"], (int, float)):
             raise TypedExit("SLATE_FILE_INVALID", f"{where}: line must be a number", 3)
         if row.get("can_execute") not in (None, False):
@@ -327,10 +335,10 @@ def resolve_event_identities(
                         "player": row["player"],
                         "event_start_time": row["event_start_time"],
                         "opponent": row.get("opponent") or None,
-                        "provider_event_id": provider_alias(row["event_id"]),
+                        "provider_event_id": provider_alias(row.get("event_id")),
                         "current_event_id": (
-                            row["event_id"]
-                            if is_canonical_nfl_event_id(row["event_id"])
+                            row.get("event_id")
+                            if is_canonical_nfl_event_id(row.get("event_id"))
                             else None
                         ),
                     }
@@ -389,7 +397,7 @@ def resolve_event_identities(
                 "row_key": key,
                 "directions": len(group),
                 "player": group[0].get("player"),
-                "source_event_id_alias": group[0].get("event_id"),
+                "source_event_id_alias": group[0].get("event_id") or None,
                 "canonical_event_id": receipt.get("canonical_event_id"),
                 "provider_event_ids": receipt.get("provider_event_ids"),
                 "status": receipt.get("status") or "MISSING",
@@ -404,7 +412,7 @@ def resolve_event_identities(
             {
                 "row_key": row.get("row_key"),
                 "player": row.get("player"),
-                "event_id": row.get("event_id"),
+                "event_id": row.get("event_id") or None,
                 "code": str(receipt.get("code") or "IDENTITY_RESPONSE_INVALID"),
                 "terminal_status": "HELD",
                 "model_evaluated": False,
@@ -894,6 +902,8 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="wow-replay-schema-") as schema_dir:
         for label, candidate in (
             ("missing sport", {k: v for k, v in schema_row.items() if k != "sport"}),
+            ("resolver-owned event id", {k: v for k, v in schema_row.items() if k != "event_id"}),
+            ("timezone missing", {**schema_row, "event_start_time": "2026-12-27T18:00:00"}),
             ("unknown scoring field", {**schema_row, "source_event_id_alias": "401999001"}),
         ):
             schema_path = Path(schema_dir) / f"{label.replace(' ', '_')}.json"
