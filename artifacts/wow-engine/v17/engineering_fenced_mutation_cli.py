@@ -125,27 +125,6 @@ def deliver(args, env: dict | None = None, *, store=None, github=None) -> str:
                     draft=False if (source_pr is not None or non_draft) else True,
                     repair_pr=repair_pr, repair_sha=repair_sha)
     intent.validate()
-    if args.operation in {"PUSH_REF", "REPAIR_REF"} and github is None:
-        # A deterministic local checkout failure must never create a durable
-        # PENDING remote reservation; record it before reserving in the DB.
-        import subprocess
-        try:
-            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-            remote = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip()
-        except (OSError, subprocess.CalledProcessError):
-            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED") from None
-        if sha != args.sha or remote not in {
-                f"https://github.com/{REPO}", f"https://github.com/{REPO}.git"}:
-            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED")
-        if args.operation == "REPAIR_REF":
-            try:
-                ancestor = subprocess.run(
-                    ["git", "merge-base", "--is-ancestor", repair_sha, args.sha],
-                    capture_output=True, timeout=15).returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                ancestor = False
-            if not ancestor:
-                raise FencingHold("REPAIR_REF_LOCAL_HISTORY_INVALID")
     if store is None:
         store = store_from_env(env)
     if github is None:

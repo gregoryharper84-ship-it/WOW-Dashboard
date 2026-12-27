@@ -940,24 +940,17 @@ jobs:
               [ "$(git rev-parse HEAD^)" = "$REPAIR_SHA" ] || {
                 echo "::error::CLAUDE_REPAIR_PARENT_SHA_MISMATCH"; exit 1;
               }
-              # Durable fenced intent binds the exact PR, old head and new SHA.
-              python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" \
-                --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
-                --operation REPAIR_REF \
-                --branch "$branch" \
-                --sha "$head_sha" \
-                --repair-pr "$REPAIR_PR" \
-                --repair-sha "$REPAIR_SHA" \
-                --expected-incident "$EXPECTED_INCIDENT"
+              fence_args=(--operation REPAIR_REF --repair-pr "$REPAIR_PR" --repair-sha "$REPAIR_SHA")
             else
-              # Durable fenced intent replaces the direct shell push; PENDING is readback-only.
-              python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" \
-                --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
-                --operation PUSH_REF \
-                --branch "$branch" \
-                --sha "$head_sha" \
-                --expected-incident "$EXPECTED_INCIDENT"
+              fence_args=(--operation PUSH_REF)
             fi
+            # PENDING stays readback-only; the fenced intent binds branch and SHA.
+            python "$RUNNER_TEMP/wow-writer-admission/engineering_fenced_mutation_cli.py" \
+              --receipt "$RUNNER_TEMP/wow-writer-lease.json" \
+              --branch "$branch" \
+              --sha "$head_sha" \
+              --expected-incident "$EXPECTED_INCIDENT" \
+              "${fence_args[@]}"
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "risk=$risk" >> "$GITHUB_OUTPUT"

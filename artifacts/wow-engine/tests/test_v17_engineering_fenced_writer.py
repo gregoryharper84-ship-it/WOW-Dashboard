@@ -81,6 +81,9 @@ class GitHub:
         self.pause = False
         self.raise_after_write = False
 
+    def preflight(self, intent):
+        pass
+
     def create_branch(self, intent):
         self._write(intent)
 
@@ -352,24 +355,76 @@ def test_worker_non_draft_create_pr_and_repair_ref_provenance():
             bad.validate()
 
 
-def test_repair_ref_preflight_failure_never_reserves_pending():
+@pytest.mark.parametrize("operation", ["PUSH_REF", "REPAIR_REF"])
+def test_preflight_failure_never_reserves_pending(operation):
     class FailingPreflight(GitHub):
         preflight_calls = 0
 
         def preflight(self, intent):
             self.preflight_calls += 1
-            raise FencingHold("REPAIR_REF_REMOTE_HEAD_MISMATCH")
+            raise FencingHold("PUSH_REF_REMOTE_UNTRUSTED")
 
     s, g = Store(), FailingPreflight()
-    repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF", payload="",
-                     repair_pr=2158, repair_sha="c" * 40, draft=True)
-    with pytest.raises(FencingHold, match="REPAIR_REF_REMOTE_HEAD_MISMATCH"):
-        Gateway(s, g).deliver(repair)
+    intent = make(operation="PUSH_REF") if operation == "PUSH_REF" else replace(
+        make(operation="CREATE_PR"), operation="REPAIR_REF", payload="",
+        repair_pr=2158, repair_sha="c" * 40, draft=True)
+    with pytest.raises(FencingHold, match="PUSH_REF_REMOTE_UNTRUSTED"):
+        Gateway(s, g).deliver(intent)
     assert g.preflight_calls == 1
     assert g.writes == [] and s.intents == {}
 
 
-def test_repair_ref_preflight_requires_exact_pr_and_old_remote_head(monkeypatch):
+def test_repair_ref_retry_after_lost_ack_reaches_readback(monkeypatch):
+    app = GitHubAppWriter("dummy")
+    old, new = "c" * 40, "a" * 40
+    repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF",
+                     branch="wow-engineering/fenced-1739-1-claude-99-1", payload="",
+                     sha=new, repair_pr=2158, repair_sha=old, draft=True)
+
+    def make_pr(head_sha):
+        return {"number": 2158, "state": "open", "draft": False,
+                "body": "Incident: `1739`\n\nRepair details",
+                "head": {"sha": head_sha, "ref": repair.branch,
+                         "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+                "base": {"ref": "main", "repo": {"full_name": "gregoryharper84-ship-it/WOW-Dashboard"}},
+                "user": {"login": "wow-engineering[bot]"}}
+
+    remote = {"ref": old, "pr": old}
+
+    def api(method, path, payload=None):
+        assert method == "GET"
+        if "/git/ref/heads/" in path:
+            return {"ref": "refs/heads/" + repair.branch, "object": {"sha": remote["ref"]}}
+        assert path.endswith("/pulls/2158")
+        return make_pr(remote["pr"])
+
+    pushes = []
+
+    def push(intent):
+        pushes.append(intent)
+        remote["ref"] = remote["pr"] = intent.sha
+        raise RuntimeError("lost acknowledgement")
+
+    def output(args, **kwargs):
+        if args[-2:] == ["rev-parse", "HEAD"]:
+            return new + "\n"
+        return "https://github.com/gregoryharper84-ship-it/WOW-Dashboard.git\n"
+
+    monkeypatch.setattr(app, "_call", api)
+    monkeypatch.setattr(app, "_push_exact", push)
+    monkeypatch.setattr(subprocess, "check_output", output)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    s = Store()
+    with pytest.raises(FencingHold, match="GITHUB_MUTATION_OUTCOME_UNKNOWN"):
+        Gateway(s, app).deliver(repair)
+    assert s.intents[ID] == (repair, "PENDING")
+    assert remote == {"ref": new, "pr": new}
+    assert Gateway(s, app).deliver(repair) == "EXACT_GITHUB_WRITE_CONFIRMED"
+    assert s.intents[ID] == (repair, "CONFIRMED")
+    assert pushes == [repair]
+
+
+def test_repair_ref_preflight_requires_exact_pr_and_target_remote_head(monkeypatch):
     app = GitHubAppWriter("dummy")
     old, new = "c" * 40, "a" * 40
     repair = replace(make(operation="CREATE_PR"), operation="REPAIR_REF",
@@ -388,11 +443,21 @@ def test_repair_ref_preflight_requires_exact_pr_and_old_remote_head(monkeypatch)
             if "git/ref/heads/" in path:
                 return {"ref": "refs/heads/" + repair.branch, "object": {"sha": ref_sha}}
             return pr_body
+        def output(args, **kwargs):
+            if args[-2:] == ["rev-parse", "HEAD"]:
+                return new + "\n"
+            return "https://github.com/gregoryharper84-ship-it/WOW-Dashboard.git\n"
         monkeypatch.setattr(app, "_call", api)
+        monkeypatch.setattr(subprocess, "check_output", output)
         monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=run_rc))
-        app.verify_repair_target(repair)
+        app.preflight(repair)
         assert all(method == "GET" for method in methods)
     verify(old, pr)
+    # Retry after a lost acknowledgement: remote and PR head are already the
+    # exact new SHA, so preflight must let PENDING reconciliation proceed.
+    verify(new, {**pr, "head": {**pr["head"], "sha": new}})
+    with pytest.raises(FencingHold, match="REPAIR_REF_PR_PROVENANCE_INVALID"):
+        verify(new, pr)
     with pytest.raises(FencingHold, match="REPAIR_REF_REMOTE_HEAD_MISMATCH"):
         verify("d" * 40, pr)
     with pytest.raises(FencingHold, match="REPAIR_REF_LOCAL_HISTORY_INVALID"):

@@ -60,7 +60,6 @@ def sandbox(tmp_path: Path):
     gitconfig.write_text(
         "[user]\n\tname = t\n\temail = t@example.com\n"
         "[init]\n\tdefaultBranch = main\n"
-        f'[url "{bare}"]\n\tinsteadOf = https://x-access-token:{TOKEN}@github.com/{REPO}.git\n'
     )
     work.mkdir()
     _git(work, "init", "-q", env=env)
@@ -81,14 +80,9 @@ p.add_argument("--receipt", required=True)
 p.add_argument("--operation", required=True)
 p.add_argument("--branch", default="")
 p.add_argument("--sha", default="")
-p.add_argument("--payload-file", default="")
 p.add_argument("--repair-pr", type=int, default=0)
 p.add_argument("--repair-sha", default="")
 p.add_argument("--expected-incident", type=int, default=None)
-p.add_argument("--non-draft", action="store_true")
-p.add_argument("--mutation-id", default="")
-p.add_argument("--source-pr", type=int, default=0)
-p.add_argument("--source-sha", default="")
 args = p.parse_args()
 record = {"args": vars(args), "cwd": os.getcwd(),
           "env": {k: os.environ.get(k, "") for k in
@@ -102,7 +96,8 @@ print(json.dumps({"status": "EXACT_GITHUB_WRITE_CONFIRMED", "can_execute": False
 '''
 
 
-def _run(provider: str, work: Path, env: dict, changed: bool):
+def _run(provider: str, work: Path, env: dict, changed: bool, *,
+         repair_branch: str = "", repair_sha: str = "", repair_pr: int = 0):
     workflow, prefix = WORKFLOWS[provider]
     out = work.parent / "github_output"
     out.write_text("")
@@ -132,6 +127,10 @@ def _run(provider: str, work: Path, env: dict, changed: bool):
             "WOW_ENGINEERING_LEASE_GROUP": "GLOBAL",
             "EXPECTED_INCIDENT": "823",
             "EXPECTED_RISK": "R1",
+            "REPAIR_BOUND": "true" if repair_branch else "",
+            "REPAIR_BRANCH": repair_branch,
+            "REPAIR_SHA": repair_sha,
+            "REPAIR_PR": str(repair_pr) if repair_pr else "",
             "GITHUB_REPOSITORY": REPO,
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_WORKFLOW": workflow.stem,
@@ -183,6 +182,39 @@ def test_untracked_only_repair_is_delivered(provider, sandbox):
     assert call["cwd"] == str(work)
     pushed = _git(bare, "ls-tree", "--name-only", "-r", branch, env=env).split()
     assert "test_new_regression.py" in pushed
+
+
+@pytest.mark.parametrize("provider", sorted(WORKFLOWS))
+def test_repair_ref_is_fenced_with_repair_provenance(provider, sandbox):
+    work, bare, env = sandbox
+    repair_sha = _git(work, "rev-parse", "HEAD", env=env).strip()
+    prefix = WORKFLOWS[provider][1]
+    branch = f"wow-engineering/fenced-823-1-{prefix}-99-1"
+    if provider == "openai":
+        target = work / ".wow-repair-target"
+        _git(work, "worktree", "add", "--detach", str(target), repair_sha, env=env)
+        (target / "module.py").write_text("x = 3\n")
+    else:
+        target = work
+        (work / "module.py").write_text("x = 3\n")
+    proc, outputs, _ = _run(
+        provider, work, env, True,
+        repair_branch=branch, repair_sha=repair_sha, repair_pr=2158,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert outputs["branch"] == branch
+    calls = _calls(work)
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["args"]["operation"] == "REPAIR_REF"
+    assert call["args"]["branch"] == branch
+    assert call["args"]["sha"] == outputs["head_sha"]
+    assert call["args"]["repair_pr"] == 2158
+    assert call["args"]["repair_sha"] == repair_sha
+    assert call["args"]["expected_incident"] == 823
+    assert call["args"]["receipt"] == str(work.parent / "runner_temp" / "wow-writer-lease.json")
+    assert call["cwd"] == str(target)
+    assert _git(bare, "show", f"{branch}:module.py", env=env) == "x = 3\n"
 
 
 @pytest.mark.parametrize("provider", sorted(WORKFLOWS))

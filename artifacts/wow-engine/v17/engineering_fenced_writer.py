@@ -76,7 +76,7 @@ class Intent:
         if self.repair_pr is not None:
             if (type(self.repair_pr) is not int or self.repair_pr <= 0
                     or not SHA.fullmatch(self.repair_sha)
-                    or self.operation != "REPAIR_REF" or self.source_pr is not None
+                    or self.operation != "REPAIR_REF"
                     or self.source_sha or self.draft is not True
                     or not isinstance(self.branch, str)
                     or not REPAIR_BRANCH.fullmatch(self.branch)
@@ -121,6 +121,9 @@ class LeaseStore(Protocol):
 
 
 class GitHubWriter(Protocol):
+    def preflight(self, intent: Intent) -> None:
+        """Read-only target checks before durable PENDING reservation."""
+
     def create_branch(self, intent: Intent) -> None: ...
     def push_ref(self, intent: Intent) -> None: ...
     def repair_ref(self, intent: Intent) -> None: ...
@@ -138,7 +141,7 @@ class Gateway:
         # Read-only owner checks run before durable reservation so a stale
         # target never turns into PENDING without a GitHub write attempt.
         preflight = getattr(self.github, "preflight", None)
-        if intent.operation == "REPAIR_REF" and callable(preflight):
+        if callable(preflight):
             preflight(intent)
         # Durable begin is atomic; never a read-then-write observation.
         # This must run inside the trusted runner which alone holds the token.
@@ -377,14 +380,24 @@ class GitHubAppWriter:
                 or result.get("object", {}).get("sha") != intent.sha):
             raise FencingHold("GITHUB_CREATE_BRANCH_ACK_INVALID")
 
+    def _assert_local_push_target(self, intent: Intent) -> None:
+        try:
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        except (OSError, subprocess.CalledProcessError):
+            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED") from None
+        if sha != intent.sha:
+            raise FencingHold("PUSH_REF_LOCAL_SHA_MISMATCH")
+        try:
+            origin = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip()
+        except (OSError, subprocess.CalledProcessError):
+            raise FencingHold("PUSH_REF_LOCAL_PREFLIGHT_FAILED") from None
+        if origin not in {f"https://github.com/{REPO}", f"https://github.com/{REPO}.git"}:
+            raise FencingHold("PUSH_REF_REMOTE_UNTRUSTED")
+
     def _push_exact(self, intent: Intent) -> None:
         # A newly created App-adoption or worker commit does not yet exist on
         # GitHub. Only an exact, non-force push to the bound branch is permitted.
-        if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != intent.sha:
-            raise FencingHold("PUSH_REF_LOCAL_SHA_MISMATCH")
-        origin = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip()
-        if origin not in {f"https://github.com/{REPO}", f"https://github.com/{REPO}.git"}:
-            raise FencingHold("PUSH_REF_REMOTE_UNTRUSTED")
+        self._assert_local_push_target(intent)
         with tempfile.TemporaryDirectory(prefix="wow-fenced-push-") as temp:
             askpass = Path(temp) / "askpass"
             askpass.write_text('#!/bin/sh\ncase "$1" in *Username*) printf "x-access-token\\n";; *) printf "%s\\n" "$GIT_FENCED_TOKEN";; esac\n')
@@ -401,34 +414,43 @@ class GitHubAppWriter:
         self._push_exact(intent)
 
     @staticmethod
-    def _repair_pr_incident_matches(pr: dict, intent: Intent) -> bool:
-        body = pr.get("body")
-        try:
-            return (isinstance(body, str)
-                    and exact_incident_id(body) == str(intent.incident_id))
-        except ValueError:
+    def _open_engineering_app_pr(pr, *, number: int, head_sha: str, branch: str,
+                                 incident_id: int) -> bool:
+        if not isinstance(pr, dict):
             return False
+        try:
+            incident_match = (isinstance(pr.get("body"), str)
+                              and exact_incident_id(pr["body"]) == str(incident_id))
+        except ValueError:
+            incident_match = False
+        return (incident_match
+                and pr.get("number") == number
+                and pr.get("state") == "open"
+                and pr.get("draft") is False
+                and pr.get("head", {}).get("sha") == head_sha
+                and pr.get("head", {}).get("ref") == branch
+                and pr.get("head", {}).get("repo", {}).get("full_name") == REPO
+                and pr.get("base", {}).get("ref") == "main"
+                and pr.get("base", {}).get("repo", {}).get("full_name") == REPO
+                and pr.get("user", {}).get("login") == "wow-engineering[bot]")
 
     def _verify_repair_target(self, intent: Intent) -> None:
         if intent.operation != "REPAIR_REF" or intent.repair_pr is None:
             raise FencingHold("MUTATION_REPAIR_PROVENANCE_INVALID")
         ref = self._call("GET", f"/repos/{REPO}/git/ref/heads/{intent.branch}")
+        # An earlier attempt may have pushed the exact new head before its
+        # acknowledgement or confirmation was lost; allow that exact state so
+        # PENDING reconciliation can reach readback without reserving stale targets.
         if (not isinstance(ref, dict)
                 or ref.get("ref") != "refs/heads/" + intent.branch
-                or ref.get("object", {}).get("sha") != intent.repair_sha):
+                or ref.get("object", {}).get("sha") not in {intent.repair_sha, intent.sha}):
             raise FencingHold("REPAIR_REF_REMOTE_HEAD_MISMATCH")
+        remote_sha = ref["object"]["sha"]
         pr = self._call("GET", f"/repos/{REPO}/pulls/{intent.repair_pr}")
-        if (not isinstance(pr, dict)
-                or pr.get("number") != intent.repair_pr
-                or pr.get("state") != "open"
-                or pr.get("draft") is not False
-                or pr.get("head", {}).get("sha") != intent.repair_sha
-                or pr.get("head", {}).get("ref") != intent.branch
-                or pr.get("head", {}).get("repo", {}).get("full_name") != REPO
-                or pr.get("base", {}).get("ref") != "main"
-                or pr.get("base", {}).get("repo", {}).get("full_name") != REPO
-                or pr.get("user", {}).get("login") != "wow-engineering[bot]"
-                or not self._repair_pr_incident_matches(pr, intent)):
+        if not self._open_engineering_app_pr(pr, number=intent.repair_pr,
+                                              head_sha=remote_sha,
+                                              branch=intent.branch,
+                                              incident_id=intent.incident_id):
             raise FencingHold("REPAIR_REF_PR_PROVENANCE_INVALID")
         try:
             if subprocess.run(
@@ -440,11 +462,9 @@ class GitHubAppWriter:
         except (OSError, subprocess.SubprocessError):
             raise FencingHold("REPAIR_REF_LOCAL_HISTORY_INVALID") from None
 
-    def verify_repair_target(self, intent: Intent) -> None:
-        """Deterministic pre-DB check so a stale repair never reserves PENDING."""
-        self._verify_repair_target(intent)
-
     def preflight(self, intent: Intent) -> None:
+        if intent.operation in {"PUSH_REF", "REPAIR_REF"}:
+            self._assert_local_push_target(intent)
         if intent.operation == "REPAIR_REF":
             self._verify_repair_target(intent)
 
@@ -474,16 +494,9 @@ class GitHubAppWriter:
                 return True
             if intent.operation == "REPAIR_REF":
                 pr = self._call("GET", f"/repos/{REPO}/pulls/{intent.repair_pr}")
-                return (isinstance(pr, dict)
-                        and pr.get("number") == intent.repair_pr
-                        and pr.get("state") == "open"
-                        and pr.get("draft") is False
-                        and pr.get("head", {}).get("sha") == intent.sha
-                        and pr.get("head", {}).get("ref") == intent.branch
-                        and pr.get("head", {}).get("repo", {}).get("full_name") == REPO
-                        and pr.get("base", {}).get("ref") == "main"
-                        and pr.get("user", {}).get("login") == "wow-engineering[bot]"
-                        and self._repair_pr_incident_matches(pr, intent))
+                return self._open_engineering_app_pr(
+                    pr, number=intent.repair_pr, head_sha=intent.sha,
+                    branch=intent.branch, incident_id=intent.incident_id)
             from urllib.parse import quote
             head = quote(f"{REPO.split('/')[0]}:{intent.branch}", safe=":")
             pulls = self._call("GET", f"/repos/{REPO}/pulls?head={head}&state=all&per_page=100")

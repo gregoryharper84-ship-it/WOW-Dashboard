@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -340,10 +341,17 @@ class StatefulGitHub:
         self.refs = {}
         self.prs = {}
         self.writes = []
+        self.preflights = []
         self.fail_before = False
         self.fail_after = False
 
-    def _apply(self, intent):
+    def preflight(self, intent):
+        self.preflights.append(intent)
+
+    def _write(self, intent):
+        self.writes.append((intent.operation, intent.branch, intent.sha))
+        if self.fail_before:
+            raise FencingHold("GITHUB_API_OUTCOME_UNKNOWN")
         self.refs[intent.branch] = intent.sha
         if intent.operation == "CREATE_PR":
             self.prs[intent.branch] = {
@@ -352,39 +360,26 @@ class StatefulGitHub:
                 "base": "main", "repo": REPO,
             }
         elif intent.operation == "REPAIR_REF":
-            pr = self.prs.get(intent.branch)
-            if pr is not None:
-                pr["sha"] = intent.sha
-
-    def _write(self, intent):
-        self.writes.append((intent.operation, intent.branch, intent.sha))
-        if self.fail_before:
-            raise FencingHold("GITHUB_API_OUTCOME_UNKNOWN")
-        self._apply(intent)
+            self.prs[intent.branch]["sha"] = intent.sha
         if self.fail_after:
             raise FencingHold("GITHUB_API_OUTCOME_UNKNOWN")
 
-    def push_ref(self, intent): self._write(intent)
-    def repair_ref(self, intent): self._write(intent)
-    def create_branch(self, intent): self._write(intent)
-    def create_pr(self, intent): self._write(intent)
+    push_ref = repair_ref = create_branch = create_pr = _write
 
     def exact_readback(self, intent):
         if self.refs.get(intent.branch) != intent.sha:
             return False
         if intent.operation == "CREATE_PR":
-            pr = self.prs.get(intent.branch)
-            return (pr is not None and pr["body"] == intent.payload
-                    and pr["sha"] == intent.sha and pr["ref"] == intent.branch
-                    and pr["draft"] is intent.draft
-                    and pr["author"] == "wow-engineering[bot]"
-                    and pr["base"] == "main" and pr["repo"] == REPO)
+            return self.prs.get(intent.branch) == {
+                "body": intent.payload, "sha": intent.sha, "ref": intent.branch,
+                "draft": intent.draft, "author": "wow-engineering[bot]",
+                "base": "main", "repo": REPO,
+            }
         if intent.operation == "REPAIR_REF":
-            pr = self.prs.get(intent.branch)
-            return (pr is not None and pr["sha"] == intent.sha
-                    and pr["ref"] == intent.branch
-                    and pr["author"] == "wow-engineering[bot]"
-                    and pr["base"] == "main" and pr["repo"] == REPO)
+            pr = self.prs.get(intent.branch, {})
+            return (pr.get("sha") == intent.sha and pr.get("ref") == intent.branch
+                    and pr.get("author") == "wow-engineering[bot]"
+                    and pr.get("base") == "main" and pr.get("repo") == REPO)
         return True
 
 
@@ -407,7 +402,8 @@ def test_worker_push_crash_after_durable_begin_recovers_by_readback_only(tmp_pat
         deliver(q, env, store=store, github=github)
     assert len(github.writes) == 1
     # A delayed acceptance becomes visible; only exact readback confirms it.
-    github._apply(next(iter(store.intents.values()))[0])
+    pending = next(iter(store.intents.values()))[0]
+    github.refs[pending.branch] = pending.sha
     assert deliver(q, env, store=store, github=github) == "EXACT_GITHUB_WRITE_CONFIRMED"
     assert len(github.writes) == 1
     assert list(store.intents.values())[0][1] == "CONFIRMED"
@@ -468,9 +464,26 @@ def test_worker_repair_ref_is_fenced_and_recovers_ambiguous_response(tmp_path):
     intent = next(iter(store.intents.values()))[0]
     assert (intent.operation, intent.repair_pr, intent.repair_sha) == ("REPAIR_REF", 2158, old)
     assert github.refs[branch] == SHA and github.prs[branch]["sha"] == SHA
+    assert github.preflights == [intent]
     github.fail_after = False
     assert deliver(q, env, store=store, github=github) == "EXACT_GITHUB_WRITE_CONFIRMED"
-    assert len(github.writes) == 1
+    assert len(github.writes) == 1 and len(github.preflights) == 2
+
+
+def test_real_writer_preflight_blocks_db_reservation_on_local_mismatch(tmp_path, monkeypatch):
+    p = worker_receipt(tmp_path)
+    q = worker_args(p)
+    store = Mock()
+
+    def output(args, **kwargs):
+        if args[-2:] == ["rev-parse", "HEAD"]:
+            return "b" * 40 + "\n"
+        return f"https://github.com/{REPO}.git\n"
+
+    monkeypatch.setattr(subprocess, "check_output", output)
+    with pytest.raises(FencingHold, match="PUSH_REF_LOCAL_SHA_MISMATCH"):
+        deliver(q, worker_context(), store=store)
+    store.begin.assert_not_called()
 
 
 def test_worker_mutation_identity_is_stable_and_rejects_changed_payload(tmp_path):
