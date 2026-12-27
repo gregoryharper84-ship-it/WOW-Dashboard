@@ -338,6 +338,7 @@ proposed `artifacts/wow-engine/v17/agent_identity/CODEOWNERS.proposed` both add
 owner coverage for:
 
 - `artifacts/wow-engine/v17/engineering_24x7_selector.py`
+- `artifacts/wow-engine/v17/engineering_resume_evidence.py`
 - `artifacts/wow-engine/v17/engineering_autonomous_dispatch.py`
 - `artifacts/wow-engine/v17/engineering_provider_routing.py`
 

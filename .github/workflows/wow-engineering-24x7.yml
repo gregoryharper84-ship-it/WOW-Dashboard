@@ -28,6 +28,8 @@ on:
       - ".github/workflows/wow-engineering-24x7.yml"
       - "artifacts/wow-engine/v17/engineering_24x7_selector.py"
       - "artifacts/wow-engine/test_engineering_24x7_selector.py"
+      - "artifacts/wow-engine/v17/engineering_resume_evidence.py"
+      - "artifacts/wow-engine/test_engineering_resume_evidence.py"
       - "artifacts/wow-engine/v17/engineering_delivery_pipeline.py"
       - "artifacts/wow-engine/test_engineering_delivery_pipeline.py"
       - "artifacts/wow-engine/v17/engineering_intake_api.py"
@@ -39,6 +41,7 @@ permissions:
   contents: read
   issues: read
   pull-requests: read
+  checks: read
 
 concurrency:
   # PR test jobs must not displace queued protected-main controller events.
@@ -65,6 +68,7 @@ jobs:
         run: |
           python artifacts/wow-engine/test_engineering_24x7_selector.py -v
           python artifacts/wow-engine/test_engineering_delivery_pipeline.py -v
+          python artifacts/wow-engine/test_engineering_resume_evidence.py -v
           python artifacts/wow-engine/test_engineering_intake_api.py -q
           python artifacts/wow-engine/test_engineering_intake_workflow.py -q
       - name: Exercise real GitHub intake in READ-ONLY shadow mode
@@ -82,6 +86,7 @@ jobs:
             --issues "$RUNNER_TEMP/engineering-issues.json" \
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json" \
+            --resume-evidence-main-sha "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" \
             --output "$RUNNER_TEMP/engineering-plan.json"
           {
             echo "### Read-only live intake proof (NO DISPATCH)"
@@ -148,6 +153,7 @@ jobs:
         id: plan
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_INCIDENT: ${{ inputs.target_incident }}
           RETRY_AFTER_RUN_ID: ${{ inputs.retry_after_run_id }}
         run: |
@@ -168,6 +174,7 @@ jobs:
             --issues "$RUNNER_TEMP/engineering-issues.json" \
             --prs "$RUNNER_TEMP/engineering-prs.json" \
             --runs "$RUNNER_TEMP/engineering-runs.json" \
+            --resume-evidence-main-sha "$GITHUB_SHA" \
             --output "$RUNNER_TEMP/engineering-plan.json" "${args[@]}"
           action=$(jq -r '.action' "$RUNNER_TEMP/engineering-plan.json")
           incident=$(jq -r '.incident // ""' "$RUNNER_TEMP/engineering-plan.json")
@@ -182,6 +189,7 @@ jobs:
             echo "- Action: $action"
             echo "- Canonical issue: ${incident:-none}"
             echo "- Existing PR: ${pr:-none}"
+            jq -r '"- Reason: \(.reason)", (.resume_held[]? | "- Held PR #\(.pr) (#\(.incident)): \(.decision); re-entry \(.reentry_trigger)")' "$RUNNER_TEMP/engineering-plan.json"
             echo "- Protected main: $GITHUB_SHA"
             echo "- Cutover enabled: ${{ vars.WOW_24X7_ACTIVE == 'true' }}"
             echo "- Old writers retired: ${{ vars.WOW_24X7_LEGACY_ROUTES_OFF == 'true' }}"
@@ -189,7 +197,13 @@ jobs:
             echo "- Cursor: permanently excluded"
             echo "- Betting: can_execute=false; V17_TERMINAL_REDUCER"
           } >> "$GITHUB_STEP_SUMMARY"
-
+      - name: Retain the selection receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engineering-selection-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/engineering-plan.json
+          if-no-files-found: error
+          retention-days: 14
 
   resume:
     # Complete the previously missing RESUME_PR stage without invoking a

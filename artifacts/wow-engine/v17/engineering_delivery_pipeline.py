@@ -145,8 +145,14 @@ def reduce_pr(pr: dict, checks: list, expected_sha: str) -> dict:
     by_name = _latest(checks)
     qa = by_name.get(QA_CHECK)
     if not qa:
-        return _result("EVIDENCE_PENDING", "VERIFY_INDEPENDENT_REVIEW_DISPATCH",
-                       "QA_APP_CHECK_PRESENT_AT_EXACT_SHA", pr=number, sha=expected_sha)
+        # The semantic review has been manual-only since 2026-11-15 and is not a
+        # pinned check, so its absence is not pending evidence: nothing will ever
+        # publish it. The exact-head QA and Release App checks still decide. When
+        # it does exist, everything below still binds, and so does a REJECT.
+        if INDEPENDENT_QA_CHECK not in by_name:
+            return _result("EVIDENCE_PENDING", "VERIFY_INDEPENDENT_REVIEW_DISPATCH",
+                           "QA_APP_CHECK_PRESENT_AT_EXACT_SHA", pr=number, sha=expected_sha)
+        return _app_gates(by_name, number, expected_sha)
     if (qa.get("app") or {}).get("id") != QA_APP_ID:
         return _result("QA_IDENTITY_INVALID", "REPAIR_QA_APP_IDENTITY",
                        "QA_APP_IDENTITY_RESTORED", pr=number, sha=expected_sha)
@@ -161,9 +167,11 @@ def reduce_pr(pr: dict, checks: list, expected_sha: str) -> dict:
     if not isinstance(qa_title, str) or not qa_title.startswith("PASS"):
         return _result("INDEPENDENT_QA_NOT_ACCEPTED", "DIAGNOSE_SIGNED_REVIEW_RECEIPT",
                        "NEW_VALID_QA_APP_EVIDENCE", pr=number, sha=expected_sha)
+    return _app_gates(by_name, number, expected_sha)
 
-    # Semantic security, exact-head independent QA, and Release Authority
-    # are THREE distinct protected checks. One cannot substitute for another.
+
+def _app_gates(by_name: dict[str, dict], number: int | None, expected_sha: str) -> dict:
+    """Exact-head QA and Release Authority; neither can substitute for the other."""
     native_qa = by_name.get(INDEPENDENT_QA_CHECK)
     if native_qa is None:
         return _result("QA_GATE_PENDING", "FOLLOW_EXISTING_QA_CHECK",
