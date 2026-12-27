@@ -39,6 +39,7 @@ carries ``sport: "NFL"`` and only fields accepted by the governed
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import math
 import os
@@ -147,20 +148,22 @@ def resolve_event(
 
     event_id = line_id or (_first_text(event, EVENT_ID_KEYS) if event else "")
     start_time = line_time or (_first_text(event, EVENT_TIME_KEYS) if event else "")
-    if not event_id:
-        raise TypedExit(
-            "EVENT_ID_MISSING",
-            f"{where}: no event_id/provider_event_id on the line and no matching event; "
-            "supply per-line event fields or a saved events list",
-            3,
-        )
+    # Provider IDs are optional: the authenticated V17 identity resolver can
+    # bind player + exact kickoff + opponent to canonical identity. Never treat
+    # a PropsMadness game identifier as a canonical event ID.
     if not start_time:
         raise TypedExit(
             "EVENT_START_TIME_MISSING",
             f"{where}: no event_start_time/scheduled_start_utc on the line or event",
             3,
         )
-    return event_id, start_time
+    try:
+        parsed_start = dt.datetime.fromisoformat(start_time.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise TypedExit("EVENT_START_TIME_INVALID", f"{where}: kickoff must be ISO-8601 with timezone", 3) from exc
+    if parsed_start.tzinfo is None or parsed_start.utcoffset() is None:
+        raise TypedExit("EVENT_START_TIME_INVALID", f"{where}: kickoff must include an explicit timezone", 3)
+    return event_id, parsed_start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def build_rows(document: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -338,6 +341,20 @@ def self_test() -> int:
         check(
             result_events["rows"] == 3 and out_events.is_file(),
             "separate --events file converts the same slate",
+        )
+
+        schedule_only = {
+            **slate,
+            "lines": [{**base, "row_key": "P-SCHEDULE", "event_start_time": "2026-12-27T18:00:00Z"}],
+            "events": [{"home_team": "CHI", "away_team": "SEA", "scheduled_start_utc": "2026-12-27T18:00:00Z"}],
+        }
+        schedule_path = write("schedule_only.json", schedule_only)
+        schedule_out = root / "rows_schedule_only.json"
+        schedule_result = convert(schedule_path, str(schedule_out))
+        schedule_rows = json.loads(schedule_out.read_text(encoding="utf-8"))["rows"]
+        check(
+            schedule_result["rows"] == 2 and all(row["event_id"] == "" and row["event_start_time"] == "2026-12-27T18:00:00Z" for row in schedule_rows),
+            "schedule-only event identity defers provider binding to authenticated resolver",
         )
 
         direct_path = write(
