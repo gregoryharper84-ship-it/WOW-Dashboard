@@ -46,6 +46,7 @@ try:  # pragma: no cover - exercised by package and direct-script callers
         explicit_hold_labels,
         recoverable_hold_labels,
         standard_conflicts_with_rapid,
+        work_type_hold,
     )
     from .engineering_24x7_selector import ATTEMPT_INCIDENT, related_incidents
     from .engineering_provider_routing import (
@@ -70,6 +71,7 @@ except ImportError:  # direct script execution from artifacts/wow-engine/v17
         explicit_hold_labels,
         recoverable_hold_labels,
         standard_conflicts_with_rapid,
+        work_type_hold,
     )
     from engineering_24x7_selector import ATTEMPT_INCIDENT, related_incidents  # type: ignore
     from engineering_provider_routing import (  # type: ignore
@@ -704,6 +706,9 @@ def select_target(
         recoverable_holds = recoverable_hold_labels(record)
         if owner_holds:
             reasons.append("AUTOMATION_HOLD_LABEL:" + "+".join(owner_holds))
+        not_coding = work_type_hold(record)
+        if not_coding:
+            reasons.append("NOT_CODING_WORK:" + not_coding)
         if severity == "P0":
             if lane != "RAPID":
                 reasons.append("RAPID_LANE_INVALID")

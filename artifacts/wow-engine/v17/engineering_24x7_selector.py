@@ -404,20 +404,22 @@ def manifest_issue_allowlist(manifest: dict) -> set[int]:
 
 
 def p0_conflict_held_incidents(manifest: dict, issues: list) -> set[int]:
-    """Open STANDARD incidents the dispatcher holds behind an open P0.
+    """Open incidents the dispatcher holds: not coding work, or behind an open P0.
 
     Uses the dispatcher's own queue functions so the two cannot drift.
     """
     try:
-        from .engineering_dispatch_queue import build_queue, standard_conflicts_with_rapid
+        from .engineering_dispatch_queue import (
+            build_queue, standard_conflicts_with_rapid, work_type_hold,
+        )
     except ImportError:  # executed as a script
         from engineering_dispatch_queue import (  # type: ignore
-            build_queue, standard_conflicts_with_rapid,
+            build_queue, standard_conflicts_with_rapid, work_type_hold,
         )
     queue = build_queue(manifest, issues)
     return {
         row["issue_number"] for row in queue["records"]
-        if row["execution_lane"] == "STANDARD"
+        if work_type_hold(row) or row["execution_lane"] == "STANDARD"
         and standard_conflicts_with_rapid(queue, row["incident_id"])
     }
 
