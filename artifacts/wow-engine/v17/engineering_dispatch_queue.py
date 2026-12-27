@@ -263,6 +263,9 @@ def standard_queue_excluding_rapid_conflicts(queue: dict[str, Any]) -> dict[str,
         if held:
             deferred.append({"incident_id": item["incident_id"], "reason": "AUTOMATION_HOLD_LABEL", "keys": held})
             continue
+        if work_type_hold(item):
+            deferred.append({"incident_id": item["incident_id"], "reason": "NOT_CODING_WORK", "keys": [work_type_hold(item)]})
+            continue
         overlap = standard_conflicts_with_rapid(queue, str(item.get("incident_id")))
         if overlap:
             deferred.append({"incident_id": item["incident_id"], "reason": "OPEN_P0_CONFLICT_KEYS", "keys": list(overlap)})

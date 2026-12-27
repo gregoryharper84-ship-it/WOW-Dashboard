@@ -45,6 +45,22 @@ def test_non_coding_work_never_reaches_a_worker_and_the_next_defect_is_chosen(ex
     assert p0_conflict_held_incidents(manifest, ISSUES) == {1}
 
 
+def test_the_workers_own_selection_also_skips_non_coding_work():
+    built = queue.build_queue(_manifest(**VERIFY), ISSUES)
+    result = queue.standard_queue_excluding_rapid_conflicts(built)
+    assert [r["incident_id"] for r in result["records"]] == ["2"]
+    assert result["deferred_standard"][0]["reason"] == "NOT_CODING_WORK"
+
+
+def test_a_run_whose_final_deployment_readback_failed_is_not_a_pass():
+    checks = next(e for e in MANIFEST["restoration"] if e["issue_number"] == 1087)["verification"]["checks"]
+    final = [c for c in checks if c["job"].startswith("Reconcile")]
+    job = [{"id": 1, "name": "Reconcile serialized domain-isolated post-deploy receipts", "conclusion": "success"}]
+    good = '{"status": "WEB_WORKER_LIVE_SHA_AND_HEALTH_OBSERVED"}'
+    assert v.judge_run(job, final, lambda _: good) == []
+    assert v.judge_run(job, final, lambda _: "ACCEPTANCE_WITHDRAWN_FINAL_IDENTITY_NOT_PROVEN")
+
+
 def test_manifest_rejects_unknown_or_unproven_work_types():
     for extra in ({"work_type": "OTHER"}, {"work_type": "VERIFY"}, {"verification": {}}):
         with pytest.raises(ValueError):
@@ -183,7 +199,7 @@ def _rows(*dispositions):
     (("PR_CREATED", "BLOCKED_WITH_EXACT_REASON", "PR_CREATED"), 1),
     (("PR_CREATED", "PR_CREATED", "BLOCKED_WITH_EXACT_REASON"), 0)])
 def test_only_consecutive_repair_cycles_meet_the_target(rows, streak):
-    report = cycles.summarize(_rows(*rows), lambda run: BOT)
+    report = cycles.summarize(_rows(*rows), lambda run, attempt: BOT)
     assert report["consecutive_repair_cycles"] == streak
     assert report["evidence_target_met"] is (streak >= 2)
     assert report["acceptance"] == "OWNER_DECISION"
@@ -193,7 +209,12 @@ def test_runs_started_or_rerun_by_a_person_do_not_count():
     for field in ("actor", "triggering_actor"):
         run = copy.deepcopy(BOT)
         run[field]["login"] = "gregoryharper84-ship-it"
-        assert cycles.summarize(_rows("PR_CREATED"), lambda _: run)["unattended_cycles"] == 0
+        assert cycles.summarize(_rows("PR_CREATED"), lambda *_: run)["unattended_cycles"] == 0
+    # Scheduled runs name the owner as actor; only a later attempt is a person's rerun.
+    owner = {"login": "gregoryharper84-ship-it"}
+    for attempt, counted in ((1, 1), (2, 0)):
+        run = {"event": "schedule", "actor": owner, "triggering_actor": owner, "run_attempt": attempt}
+        assert cycles.summarize(_rows("PR_CREATED"), lambda *_: run)["unattended_cycles"] == counted
 
 
 def test_workflow_runs_no_agent_and_is_a_protected_control():

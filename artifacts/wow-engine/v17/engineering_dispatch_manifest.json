@@ -216,6 +216,10 @@
           {
             "job": "priority-lifecycle (",
             "proof": "\"failed_stages\": \\[\\]"
+          },
+          {
+            "job": "Reconcile serialized domain-isolated",
+            "proof": "\"status\": \"WEB_WORKER_LIVE_SHA_AND_HEALTH_OBSERVED\""
           }
         ]
       }

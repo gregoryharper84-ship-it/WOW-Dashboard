@@ -29,21 +29,23 @@ from v17.engineering_incident_verification import REPO, _gh
 TARGET = 2
 AUTOMATIC_ACTOR = "github-actions[bot]"
 PRODUCTIVE = {"PR_CREATED": "REPAIR", "FIXED_AND_VERIFIED": "VERIFICATION"}
-_RUN = re.compile(r"github-actions:([1-9][0-9]*):[1-9][0-9]*:(anthropic|verifier:[1-9][0-9]*)\Z")
+_RUN = re.compile(r"github-actions:([1-9][0-9]*):([1-9][0-9]*):(anthropic|verifier:[1-9][0-9]*)\Z")
 
 
 def unattended(run: dict[str, Any]) -> bool:
-    return (run.get("event") == "schedule"
+    # GitHub names the owner as the actor of scheduled runs, so a person shows up
+    # there only as a later attempt.
+    return ((run.get("event") == "schedule" and run.get("run_attempt") == 1)
             or (run.get("event") == "workflow_dispatch"
                 and (run.get("actor") or {}).get("login") == AUTOMATIC_ACTOR
                 and (run.get("triggering_actor") or {}).get("login") == AUTOMATIC_ACTOR))
 
 
-def summarize(rows: list[dict[str, Any]], read_run: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+def summarize(rows: list[dict[str, Any]], read_run: Callable[[str, str], dict[str, Any]]) -> dict[str, Any]:
     cycles = []
     for row in sorted(rows, key=lambda r: str(r.get("recorded_at"))):
         match = _RUN.fullmatch(str(row.get("worker_run_id")))
-        if not match or not unattended(read_run(match.group(1))):
+        if not match or not unattended(read_run(match.group(1), match.group(2))):
             continue
         cycles.append({"incident": row["incident_id"], "run": int(match.group(1)),
                        "recorded_at": row["recorded_at"], "disposition": row["disposition"],
@@ -71,7 +73,8 @@ def main() -> int:
             "&order=recorded_at.desc&limit=100", key, method="GET"), 10)
         if not isinstance(rows, list):
             raise ledger.ReceiptError("RECEIPT_RESPONSE_MALFORMED")
-        report = summarize(rows, lambda run: _gh(f"repos/{REPO}/actions/runs/{run}"))
+        report = summarize(rows, lambda run, attempt: _gh(
+            f"repos/{REPO}/actions/runs/{run}/attempts/{attempt}"))
     except Exception as exc:  # upstream text may carry URLs; log only the type
         print(f"::error::ENGINEERING_CYCLE_EVIDENCE_HELD:{type(exc).__name__.upper()}", file=sys.stderr)
         return 1
